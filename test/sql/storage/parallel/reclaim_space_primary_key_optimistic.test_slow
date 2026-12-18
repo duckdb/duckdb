@@ -73,15 +73,17 @@ SELECT COUNT(*) - {i} FROM integers2;
 ----
 2
 
-# Ensure that the total blocks don't exceed the total blocks after the first iteration by more than 1.2.
+# Ensure that the total blocks don't exceed the total blocks after the first iteration by more
+# than 1.6, plus a small allowance for relocated metadata, whose block count alternates between
+# checkpoints.
 
 query I
 SELECT
 	CASE WHEN {i} = 0 THEN True::test_result
-	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.6 THEN True::test_result
+	WHEN current.total_blocks <= total_blocks_tbl.total_blocks * 1.6 + 6 THEN True::test_result
 	ELSE {
 		'old': total_blocks_tbl.total_blocks,
-		'allowed_max': total_blocks_tbl.total_blocks * 1.6,
+		'allowed_max': total_blocks_tbl.total_blocks * 1.6 + 6,
 		'actual': current.total_blocks
 	}::test_result
 	END

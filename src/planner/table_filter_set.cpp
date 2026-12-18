@@ -730,8 +730,13 @@ void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(Projection
 
 vector<shared_ptr<DynamicTableFilterSet>> DynamicTableFilterSet::AddDisjunction(ProjectionIndex column,
                                                                                 idx_t alternative_count) {
-	D_ASSERT(alternative_count > 1);
-	FilterDisjunction disjunction {column, {}};
+	return AddDisjunction(vector<ProjectionIndex> {column}, alternative_count);
+}
+
+vector<shared_ptr<DynamicTableFilterSet>> DynamicTableFilterSet::AddDisjunction(vector<ProjectionIndex> columns,
+                                                                                idx_t alternative_count) {
+	D_ASSERT(!columns.empty() && alternative_count > 1);
+	FilterDisjunction disjunction {std::move(columns), {}};
 	for (idx_t i = 0; i < alternative_count; i++) {
 		disjunction.alternatives.push_back(make_shared_ptr<DynamicTableFilterSet>());
 	}
@@ -764,19 +769,20 @@ static bool IsConstantFalseExpression(const Expression &expr) {
 	return false;
 }
 
-unique_ptr<Expression> DynamicTableFilterSet::CopyColumnFilter(ProjectionIndex column) const {
+unique_ptr<Expression> DynamicTableFilterSet::CopyFilterOnColumns(const vector<ProjectionIndex> &columns) const {
 	lock_guard<mutex> l(lock);
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	bool has_false = false;
 	for (auto &entry : filters) {
-		auto filter = entry.second->TryGetFilterByColumnIndex(column);
-		if (filter) {
-			auto &expr = *filter->Cast<ExpressionFilter>().expr;
-			if (IsConstantFalseExpression(expr)) {
-				has_false = true;
-				continue;
+		for (auto filter : entry.second->GetFilters()) {
+			if (filter->GetColumnIndexes() == columns) {
+				auto &expr = *filter->Cast<ExpressionFilter>().expr;
+				if (IsConstantFalseExpression(expr)) {
+					has_false = true;
+					continue;
+				}
+				conjunction->GetChildrenMutable().push_back(expr.Copy());
 			}
-			conjunction->GetChildrenMutable().push_back(expr.Copy());
 		}
 	}
 	if (has_false) {
@@ -875,7 +881,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 		vector<unique_ptr<Expression>> expressions;
 		bool complete = true;
 		for (auto &alternative : group.alternatives) {
-			auto expression = alternative->CopyColumnFilter(group.column);
+			auto expression = alternative->CopyFilterOnColumns(group.columns);
 			if (!expression) {
 				complete = false;
 				break;
@@ -887,14 +893,20 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 		if (!complete) {
 			continue;
 		}
+		unique_ptr<Expression> final_expr;
 		if (expressions.empty()) {
-			PushDynamicFilter(*result, group.column, make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+			final_expr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 		} else if (expressions.size() == 1) {
-			PushDynamicFilter(*result, group.column, std::move(expressions[0]));
+			final_expr = std::move(expressions[0]);
 		} else {
 			auto disjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
 			disjunction->GetChildrenMutable() = std::move(expressions);
-			PushDynamicFilter(*result, group.column, std::move(disjunction));
+			final_expr = std::move(disjunction);
+		}
+		if (group.columns.size() == 1) {
+			PushDynamicFilter(*result, group.columns[0], std::move(final_expr));
+		} else {
+			result->PushFilter(make_uniq<ExpressionFilter>(std::move(final_expr), group.columns));
 		}
 	}
 	if (!result->HasFilters()) {

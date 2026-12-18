@@ -58,6 +58,15 @@ TEST_CASE("Test loading a statically linked V2 C API extension", "[capi_v2]") {
 	REQUIRE(CHECK_COLUMN(index_types, 0, {false}));
 	REQUIRE(CHECK_COLUMN(index_types, 1, {"cpp_api_static_demo"}));
 
+	// It registered a COPY TO only copy function, and one reading COPY FROM through its table function cpp_demo_rows
+	auto copy_path = TestCreatePath("cpp_demo_copy_to.out");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 1 AS i) TO '" + copy_path + "' (FORMAT cpp_demo_copy_to)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cpp_demo_target(i BIGINT)"));
+	auto copied = con.Query("COPY cpp_demo_target FROM '" + copy_path + "' (FORMAT cpp_demo_copy_from)");
+	REQUIRE(CHECK_COLUMN(copied, 0, {3}));
+	auto copied_rows = con.Query("SELECT sum(i) FROM cpp_demo_target");
+	REQUIRE(CHECK_COLUMN(copied_rows, 0, {3}));
+
 	// Loading it a second time is a no-op rather than an error
 	db.LoadStaticCAPIExtensionV2("cpp_api_static_demo", cpp_api_static_demo_init_c_api_v2);
 }

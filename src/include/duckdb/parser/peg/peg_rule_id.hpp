@@ -241,6 +241,7 @@ enum class PEGRuleId : uint32_t {
 	GenericCopyOptionValue,
 	GenericCopyOptionOrderList,
 	GenericCopyOptionExpression,
+	GenericCopyOptionKeyword,
 	GenericCopyOptionParenthesizedExpressionList,
 	CopyFromDatabase,
 	CopyFromDatabaseWithFlag,

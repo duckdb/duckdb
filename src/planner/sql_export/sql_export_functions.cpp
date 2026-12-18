@@ -24,14 +24,12 @@ static bool IsOptimizerFunctionQualification(const FUNCTION &function) {
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportLambda(const BoundLambdaExpression &lambda,
-                                                                           const BoundFunctionExpression &function,
-                                                                           idx_t logical_argument_count,
                                                                            const LogicalPlanVerificationPath &path) {
 	const bool has_lambda_body = lambda.GetExpressionType() == ExpressionType::LAMBDA &&
 	                             lambda.GetReturnType() == LogicalType::LAMBDA && lambda.LambdaExpr();
 	const bool has_parameter_names =
 	    lambda.ParameterCount() > 0 && lambda.ParameterNames().size() == lambda.ParameterCount();
-	if (!has_lambda_body || !lambda.Captures().empty() || !has_parameter_names) {
+	if (!has_lambda_body || !has_parameter_names) {
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 		    path, "lambda_binding", "The bound lambda does not retain its SQL parameter binding")});
 	}
@@ -41,8 +39,9 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportLambda(const
 		auto &parameter = lambda.ParameterNames()[lambda.ParameterCount() - index - 1];
 		references.push_back(make_uniq<ColumnRefExpression>(parameter));
 	}
-	for (idx_t index = logical_argument_count; index < function.GetChildren().size(); index++) {
-		auto reference = Export(*function.GetChildren()[index], SQLExportHelpers::ChildPath(path, index));
+	// the captures follow the parameters in the input chunk of the lambda expression
+	for (idx_t index = 0; index < lambda.Captures().size(); index++) {
+		auto reference = Export(*lambda.Captures()[index], SQLExportHelpers::ChildPath(path, index + 1));
 		if (reference.HasError()) {
 			return reference;
 		}
@@ -207,8 +206,8 @@ BoundExpressionSQLExportState::ExportScalarFunction(const BoundFunctionExpressio
 	for (idx_t child_index = 0; child_index < sql_argument_count; child_index++) {
 		auto child =
 		    lambda_index == child_index
-		        ? ExportLambda(expression.GetChildren()[child_index]->Cast<BoundLambdaExpression>(), expression,
-		                       sql_argument_count, SQLExportHelpers::ChildPath(path, child_index))
+		        ? ExportLambda(expression.GetChildren()[child_index]->Cast<BoundLambdaExpression>(),
+		                       SQLExportHelpers::ChildPath(path, child_index))
 		        : Export(*expression.GetChildren()[child_index], SQLExportHelpers::ChildPath(path, child_index));
 		if (child.HasError()) {
 			return child;

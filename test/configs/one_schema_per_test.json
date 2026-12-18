@@ -142,6 +142,12 @@
         "test/optimizer/filter_pushdown/existing_scan_filters.test",
         "test/sql/unnest/unnest_constant_reference_types.test"
       ]
+    },
+    {
+      "reason": "Requires in-memory storage: this config attaches a persistent database, whose blocks are evicted instead of running out of memory",
+      "paths": [
+        "test/sql/storage/checkpoint/in_memory_checkpoint_out_of_memory.test"
+      ]
     }
   ]
 }

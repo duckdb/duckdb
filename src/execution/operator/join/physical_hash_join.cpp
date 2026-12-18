@@ -1259,7 +1259,7 @@ private:
 
 void HashJoinGlobalSinkState::ScheduleFinalize(Pipeline &pipeline, Event &event) {
 	if (hash_table->Count() == 0) {
-		hash_table->finalized = true;
+		hash_table->MarkFinalized();
 		return;
 	}
 	hash_table->AllocatePointerTable(!external && !FinalizeSingleThreaded(*this));
@@ -1299,7 +1299,7 @@ static void FinalizeExternalRuntimeFilters(ClientContext &context, const Physica
 	}
 	auto filter_min_max = op.filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
 	// prefix-range filters are built from the materialized hash table, which only ever holds one round
-	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, true, false,
+	op.filter_pushdown->FinalizeFilters(context, op, std::move(filter_min_max), &ht, JoinFilterBuildMode::EXTERNAL,
 	                                    sink.global_filter_state.get());
 }
 
@@ -1503,7 +1503,7 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 	    !use_perfect_hash && (join_type == JoinType::ANTI || !filter_pushdown || filter_pushdown->probe_info.empty());
 	if (sink.global_filter_state && ht.Count() > 0) {
 		auto filter_min_max = filter_pushdown->FinalizeMinMax(*sink.global_filter_state);
-		if (!use_perfect_hash) {
+		if (filter_min_max && !use_perfect_hash) {
 			const auto min = filter_min_max->data[0].GetValue(0);
 			const auto max = filter_min_max->data[1].GetValue(0);
 			ht.TryInitializeExactProbeFilter(estimated_probe_count, min, max);
@@ -1512,8 +1512,15 @@ SinkFinalizeType PhysicalHashJoin::Finalize(Pipeline &pipeline, Event &event, Cl
 				ht.InitializeProbeFilter(estimated_probe_count, min, max);
 			}
 		}
-		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht, !use_perfect_hash, true,
+		const auto tuple_only = !filter_min_max;
+		filter_pushdown->FinalizeFilters(context, *this, std::move(filter_min_max), &ht,
+		                                 use_perfect_hash ? JoinFilterBuildMode::PERFECT_HASH
+		                                                  : JoinFilterBuildMode::IN_MEMORY,
 		                                 sink.global_filter_state.get());
+		if (tuple_only && !use_perfect_hash) {
+			// Rows admitted by the other arm can still miss this join. Reuse the scan's tuple bitmap when possible.
+			ht.InitializeProbeFilter(estimated_probe_count, Value(), Value());
+		}
 	} else {
 		if (sink.global_filter_state) {
 			filter_pushdown->FinalizeEmpty(*this);
@@ -1936,7 +1943,7 @@ bool HashJoinGlobalSourceState::TryPrepareNextStage(HashJoinGlobalSinkState &sin
 	case HashJoinSourceStage::BUILD:
 		if (build_chunk_done == build_chunk_count) {
 			sink.hash_table->GetDataCollection().VerifyEverythingPinned();
-			sink.hash_table->finalized = true;
+			sink.hash_table->MarkFinalized();
 			PrepareProbe(sink);
 			return true;
 		}

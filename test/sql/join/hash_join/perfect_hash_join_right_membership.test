@@ -42,3 +42,51 @@ FROM duckdb_logs_parsed('PhysicalOperator')
 WHERE class='PhysicalHashJoin' AND event='Lookup';
 ----
 true
+
+# Both joins publish build membership to the probe scan and record matches for the final build-side scan.
+statement ok
+SET disabled_optimizers='join_order,compressed_materialization';
+
+statement ok
+PRAGMA verify_parallelism;
+
+statement ok
+CREATE TABLE keys AS SELECT ((i%64)*2)::BIGINT k FROM range(16384) t(i);
+
+statement ok
+INSERT INTO keys VALUES (NULL);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM keys SEMI JOIN b USING (k);
+----
+8192
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k IS NULL) FROM keys ANTI JOIN b USING (k);
+----
+8193	1
+
+# Inspect the optimized plans. A serialized plan omits the optional join filter.
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+EXPLAIN ANALYZE SELECT count(*) FROM keys SEMI JOIN b USING (k);
+
+statement ok
+EXPLAIN ANALYZE SELECT count(*) FROM keys ANTI JOIN b USING (k);
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_perfect_activation') OR (
+    count(DISTINCT parameters['Join Type']) FILTER (WHERE event='Lookup' AND info['backend']='bitmap') = 2 AND
+    count(DISTINCT parameters['Join Type']) FILTER (WHERE event='PublishRuntimeFilter' AND info['kind']='PREFIX_RANGE') = 2)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND parameters['Join Type'] IN ('RIGHT_SEMI','RIGHT_ANTI');
+----
+true
