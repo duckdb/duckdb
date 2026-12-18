@@ -844,6 +844,16 @@ for run in range(1, runs + 1):
         self.assertEqual(order, self.expected_order(10, batch_size=1))
         self.assertIn("samples: fake.benchmark: 10 pairs", process.stdout)
 
+    def test_batch_size_rejects_sizes_outside_the_sampling_plan(self):
+        for batch_size in ("2", "7", "10"):
+            with self.subTest(batch_size=batch_size):
+                process, order, _ = self.run_regression_test(
+                    self.stable_runner_source, new_timing="1.08", extra_args=["--batch-size", batch_size]
+                )
+                self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+                self.assertIn("invalid choice", process.stderr)
+                self.assertEqual(order, [])
+
     def test_confirmed_noise_does_not_fail_geomean(self):
         runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
         process, order, _ = self.run_regression_test(runner_source)
