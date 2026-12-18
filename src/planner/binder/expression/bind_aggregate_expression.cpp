@@ -349,15 +349,20 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
-	auto entry = node.aggregate_map.find(*aggregate);
-	if (entry == node.aggregate_map.end()) {
-		// new aggregate: insert into aggregate list
-		auto &aggr_ref = *aggregate;
+	if (aggregate->IsVolatile()) {
+		// volatile aggregates must not be deduplicated
 		aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-		node.aggregate_map[aggr_ref] = aggr_index;
 	} else {
-		// duplicate aggregate: simplify refer to this aggregate
-		aggr_index = entry->second;
+		auto entry = node.aggregate_map.find(*aggregate);
+		if (entry == node.aggregate_map.end()) {
+			// new aggregate: insert into aggregate list
+			auto &aggr_ref = *aggregate;
+			aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+			node.aggregate_map[aggr_ref] = aggr_index;
+		} else {
+			// duplicate aggregate: simplify refer to this aggregate
+			aggr_index = entry->second;
+		}
 	}
 	auto &bound_aggr = *node.aggregates[aggr_index];
 
