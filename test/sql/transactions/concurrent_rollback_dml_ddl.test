@@ -1,0 +1,144 @@
+# name: test/sql/transactions/concurrent_rollback_dml_ddl.test
+# description: Test concurrent rollbacks of DDL and DML racing with commits and reads
+# group: [transactions]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(100) r(i);
+
+statement ok
+INSERT INTO t SELECT 2000 + i, 0 FROM range(50) r(i);
+
+statement ok
+CREATE TABLE t_alter (id INTEGER);
+
+statement ok
+INSERT INTO t_alter SELECT i FROM range(100) r(i);
+
+statement ok
+CREATE TABLE t_drop (id INTEGER);
+
+statement ok
+INSERT INTO t_drop SELECT i FROM range(100) r(i);
+
+statement ok
+CREATE TABLE other (id INTEGER);
+
+statement ok
+INSERT INTO other SELECT i FROM range(100) r(i);
+
+# Part 1: concurrent ALTER/DROP rollbacks racing with INSERT/UPDATE/DELETE commits and reads
+concurrentloop threadid 0 4
+
+loop i 0 50
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+ALTER TABLE t_alter ADD COLUMN extra INTEGER
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement ok
+DROP TABLE t_drop
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+onlyif threadid=2
+statement ok
+INSERT INTO t VALUES (1000 + {i}, {i})
+
+onlyif threadid=3
+statement ok
+UPDATE t SET v = v + 1 WHERE id = {i} % 100
+
+onlyif threadid=3
+statement ok
+DELETE FROM t WHERE id = 2000 + {i}
+
+onlyif threadid=3
+query III
+SELECT (SELECT count(*) FROM other), (SELECT count(*) FROM t_alter), (SELECT count(*) FROM t_drop)
+----
+100	100	100
+
+endloop
+
+endloop
+
+# No rolled-back DDL took effect
+query I
+SELECT count(*) FROM pragma_table_info('t_alter')
+----
+1
+
+query I
+SELECT count(*) FROM t_drop
+----
+100
+
+query IIIII
+SELECT count(*) FILTER (id < 100), sum(v) FILTER (id < 100), count(*) FILTER (id BETWEEN 1000 AND 1049),
+       sum(v) FILTER (id BETWEEN 1000 AND 1049), count(*) FILTER (id >= 2000)
+FROM t
+----
+100	50	50	1225	0
+
+# Part 2: concurrent bulk rollbacks and PK-conflict rollbacks alongside concurrent reads
+statement ok
+CREATE TABLE b (id INTEGER PRIMARY KEY);
+
+concurrentloop threadid 0 4
+
+loop i 0 25
+
+onlyif threadid<2
+statement maybe
+INSERT INTO b VALUES ({i})
+----
+<REGEX>:(Constraint Error|TransactionContext Error):.*
+
+onlyif threadid=2
+statement ok
+BEGIN
+
+onlyif threadid=2
+statement ok
+INSERT INTO other SELECT 1000 + range FROM range(2000)
+
+onlyif threadid=2
+statement ok
+DELETE FROM other WHERE id < 50
+
+onlyif threadid=2
+statement ok
+ROLLBACK
+
+onlyif threadid=3
+query I
+SELECT count(*) FROM other
+----
+100
+
+endloop
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM b), (SELECT count(*) FROM other)
+----
+25	100

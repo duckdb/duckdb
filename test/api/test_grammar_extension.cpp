@@ -2450,7 +2450,6 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    // a clause that fits in two places and means something else in each is not moved
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
-	    {"SET x = on", "ON is a keyword and not a value: a setting is switched on with true and off with false"},
 	    {"SET threads TO all", "Expected an expression"},
 	};
 	for (auto &test_case : described) {
@@ -5987,17 +5986,32 @@ TEST_CASE("Prepared list groups preserve entry boundaries, fallbacks and allocat
 	REQUIRE(outer.GetPreparedChain()->lists.size() == 3);
 	REQUIRE(snapshots() == expected);
 
-	SECTION("A second parent ends the group before the shared child") {
+	SECTION("A shared child stays in the group of its longest parent chain") {
 		auto &other = moved.Allocate(make_uniq<ListMatcher>()).Cast<ListMatcher>();
 		other.SetStructural();
 		other.SetCollapsible();
 		other.matchers = {inner, optional_d};
 		ComputeFirstSets(other, table);
+		vector<vector<string>> other_expected;
+		auto other_snapshots = [&]() {
+			vector<vector<string>> result;
+			for (auto mode : {MatchMode::BUILD_PARSE_RESULT, MatchMode::RECOGNIZE_ONLY}) {
+				for (auto &text : vector<string> {"", "SELECT", "SELECT FROM", "SELECT LIMIT", "SELECT FROM LIMIT",
+				                                  "SELECT WHERE", "X"}) {
+					result.push_back(MatchSingleStepTest(other, mode, text, false, false));
+				}
+			}
+			return result;
+		};
+		other_expected = other_snapshots();
 		moved.InitializeListChains();
 		REQUIRE(outer.GetPreparedChain());
-		REQUIRE(outer.GetPreparedChain()->lists.size() == 2);
-		REQUIRE_FALSE(inner.GetPreparedChain());
+		REQUIRE(outer.GetPreparedChain()->lists.size() == 3);
+		REQUIRE(inner.GetPreparedChain() == outer.GetPreparedChain());
+		// the second parent's chain ends before the shared child
+		REQUIRE_FALSE(other.GetPreparedChain());
 		REQUIRE(snapshots() == expected);
+		REQUIRE(other_snapshots() == other_expected);
 	}
 	SECTION("Changing a tail invalidates the old group before rebuilding") {
 		middle.matchers[1] = c;

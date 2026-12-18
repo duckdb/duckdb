@@ -951,15 +951,6 @@ block_id_t SingleFileBlockManager::GetFreeBlockIdForCheckpoint() {
 	return GetFreeBlockIdInternal(FreeBlockType::CHECKPOINTED_BLOCK);
 }
 
-block_id_t SingleFileBlockManager::PeekFreeBlockId() {
-	lock_guard<mutex> lock(single_file_block_lock);
-	if (!free_list.empty()) {
-		return *free_list.begin();
-	} else {
-		return max_block;
-	}
-}
-
 void SingleFileBlockManager::MarkBlockAsCheckpointed(block_id_t block_id) {
 	lock_guard<mutex> lock(single_file_block_lock);
 	D_ASSERT(block_id >= 0);
