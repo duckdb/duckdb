@@ -31,6 +31,8 @@ public:
 
 public:
 	DUCKDB_API void WriteData(const_data_ptr_t buffer, idx_t write_size) override;
+	//! Compress and write what was not written yet as complete frames, without finishing the writer
+	DUCKDB_API void Flush();
 	//! Compress and write what was not written yet, once all data was written. An empty stream is written as one
 	//! empty frame
 	DUCKDB_API void Finish();

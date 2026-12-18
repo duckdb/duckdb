@@ -1732,7 +1732,8 @@ static string EvaluatePartitionPath(ClientContext &context, const PhysicalCopyTo
 	return StringValue::Get(path);
 }
 
-void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode overwrite_mode) {
+void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode overwrite_mode,
+                    CopyOutputLifecycle &output_lifecycle) {
 	if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE_OR_IGNORE ||
 	    overwrite_mode == CopyOverwriteMode::COPY_APPEND) {
 		// with overwrite or ignore we fully ignore the presence of any files instead of erasing them
@@ -1756,6 +1757,7 @@ void CheckDirectory(FileSystem &fs, const string &file_path, CopyOverwriteMode o
 		return;
 	}
 	if (overwrite_mode == CopyOverwriteMode::COPY_OVERWRITE) {
+		output_lifecycle.RegisterRemovedFiles(file_list);
 		fs.RemoveFiles(file_list);
 	} else {
 		throw IOException("Directory \"%s\" is not empty! Enable OVERWRITE option to overwrite files", file_path);
@@ -4035,6 +4037,7 @@ public:
 			partitioned_copy.FinalizeActiveWrites();
 			partitioned_copy.copy_gstate.TryFinalizeOwnedFileState();
 			partitioned_copy.copy_gstate.WaitForLifecycleTasks();
+			partitioned_copy.copy_gstate.output_lifecycle.SyncDirectories();
 			partitioned_copy.copy_gstate.MarkSuccessful();
 		}
 	}
@@ -4065,6 +4068,7 @@ void PartitionedCopy::Finalize(Pipeline &pipeline, Event &event, InterruptState 
 		FinalizeActiveWrites();
 		copy_gstate.TryFinalizeOwnedFileState();
 		copy_gstate.WaitForLifecycleTasks();
+		copy_gstate.output_lifecycle.SyncDirectories();
 		copy_gstate.MarkSuccessful();
 	}
 }
@@ -4525,7 +4529,8 @@ void PartitionedCopy::FinalizeFileStates(vector<FileStateHandle> files_to_finali
 // Copy Global State
 //===--------------------------------------------------------------------===//
 CopyToFileGlobalState::CopyToFileGlobalState(const PhysicalCopyToFile &op_p, ClientContext &context_p)
-    : op(op_p), context(context_p), output_lifecycle(context_p), initialized(false), prepare_global_state(nullptr),
+    : op(op_p), context(context_p), output_lifecycle(context_p, op_p.fsync), initialized(false),
+      prepare_global_state(nullptr),
       create_file_state_fun([&](FileStateHandle &file_state) DUCKDB_EXCLUDES(lock) { RequestFileState(file_state); }),
       lifecycle_executor(context_p), output_files(op_p), rows_copied(0), last_file_offset(0) {
 }
@@ -4565,10 +4570,10 @@ void PhysicalCopyToFile::PrepareOutputDirectory(ClientContext &context, const st
 		if (fs.CreateDirectoryExtended(directory, {CreateDirectoryMode::SINGLE})) {
 			output_lifecycle.RegisterCreatedDirectory(directory);
 		} else {
-			CheckDirectory(fs, directory, overwrite_mode);
+			CheckDirectory(fs, directory, overwrite_mode, output_lifecycle);
 		}
 	} else {
-		CheckDirectory(fs, directory, overwrite_mode);
+		CheckDirectory(fs, directory, overwrite_mode, output_lifecycle);
 	}
 }
 
@@ -4621,8 +4626,9 @@ void CopyToFileGlobalState::RegisterPendingFileStatePathLocked(PendingFileState 
 }
 
 unique_ptr<GlobalFileState> CopyToFileGlobalState::InitializeFileState(PendingFileState pending_file_state) {
-	output_lifecycle.RegisterFile(pending_file_state.output_path);
+	auto fsync = output_lifecycle.RegisterFile(pending_file_state.output_path);
 	auto data = op.function.copy_to_initialize_global(context, *op.bind_data, pending_file_state.output_path);
+	data->fsync = fsync;
 	if (pending_file_state.written_file_info && pending_file_state.written_file_info->file_stats) {
 		op.function.copy_to_get_written_statistics(context, *op.bind_data, *data,
 		                                           *pending_file_state.written_file_info->file_stats);
@@ -4895,12 +4901,6 @@ string PhysicalCopyToFile::GetTrimmedPath(ClientContext &context, const string &
 	string trimmed_path = file_path;
 	StringUtil::RTrim(trimmed_path, fs.PathSeparator(trimmed_path));
 	return trimmed_path;
-}
-
-void PhysicalCopyToFile::MoveTmpFile(ClientContext &context, const string &tmp_file_path) {
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto file_path = GetNonTmpFile(context, tmp_file_path);
-	fs.MoveFile(tmp_file_path, file_path);
 }
 
 string PhysicalCopyToFile::GetNonTmpFile(ClientContext &context, const string &tmp_file_path) {
@@ -5184,8 +5184,9 @@ SinkFinalizeType PhysicalCopyToFile::Finalize(Pipeline &pipeline, Event &event, 
 		D_ASSERT(!partition_output);
 		D_ASSERT(!file_size_bytes.IsValid());
 		D_ASSERT(!Rotate());
-		MoveTmpFile(context, file_path);
+		gstate.output_lifecycle.MoveFile(file_path, GetNonTmpFile(context, file_path));
 	}
+	gstate.output_lifecycle.SyncDirectories();
 	gstate.MarkSuccessful();
 
 	return SinkFinalizeType::READY;
