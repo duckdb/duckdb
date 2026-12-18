@@ -20,7 +20,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/secret/secret.hpp"
-#include "duckdb/transaction/meta_transaction.hpp"
+
+#include <cerrno>
 
 namespace duckdb {
 
@@ -128,12 +129,20 @@ SecretMatch SecretStorage::SelectBestMatch(SecretEntry &secret_entry, const stri
 	}
 }
 
-unique_ptr<SecretEntry> CatalogSetSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
-                                                             OnCreateConflict on_conflict,
-                                                             optional_ptr<CatalogTransaction> transaction) {
+GlobalSecretStorage::GlobalSecretStorage(DatabaseInstance &db_instance, const string &name_p, const int64_t offset)
+    : SecretStorage(name_p, offset), db(db_instance) {
+}
+
+GlobalSecretStorage::~GlobalSecretStorage() {
+}
+
+unique_ptr<SecretEntry> GlobalSecretStorage::StoreSecret(unique_ptr<const BaseSecret> secret,
+                                                         OnCreateConflict on_conflict,
+                                                         optional_ptr<CatalogTransaction> transaction) {
 	lock_guard<mutex> guard(store_lock);
 	auto secret_name = secret->GetName();
-	auto existing = secrets->GetEntry(GetTransactionOrDefault(transaction), secret_name);
+	LoadSecret(secret_name);
+	auto existing = GetSecretInternal(secret_name);
 	if (existing) {
 		if (on_conflict == OnCreateConflict::ERROR_ON_CONFLICT) {
 			string persist_string = persistent ? "Persistent" : "Temporary";
@@ -147,38 +156,32 @@ unique_ptr<SecretEntry> CatalogSetSecretStorage::StoreSecret(unique_ptr<const Ba
 		}
 	}
 
-	// the secret is written completely before the catalog changes, so a failed write leaves the catalog as it was
+	// the secret is written completely before it is stored, so a failed write leaves the stored secrets as they were
 	WriteSecret(*secret, on_conflict);
-	if (existing) {
-		secrets->DropEntry(GetTransactionOrDefault(transaction), secret_name, true, true);
-	}
-	auto secret_entry = make_uniq<SecretCatalogEntry>(std::move(secret), Catalog::GetSystemCatalog(db));
-	secret_entry->temporary = !persistent;
-	secret_entry->secret->storage_mode = storage_name;
-	secret_entry->secret->persist_type = persistent ? SecretPersistType::PERSISTENT : SecretPersistType::TEMPORARY;
-	LogicalDependencyList l;
-	secrets->CreateEntry(GetTransactionOrDefault(transaction), secret_name, std::move(secret_entry), l);
-
-	auto secret_catalog_entry =
-	    &secrets->GetEntry(GetTransactionOrDefault(transaction), secret_name)->Cast<SecretCatalogEntry>();
-	return make_uniq<SecretEntry>(*secret_catalog_entry->secret);
+	auto secret_entry = make_uniq<SecretEntry>(std::move(secret));
+	secret_entry->storage_mode = storage_name;
+	secret_entry->persist_type = persistent ? SecretPersistType::PERSISTENT : SecretPersistType::TEMPORARY;
+	auto result = make_uniq<SecretEntry>(*secret_entry);
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets[secret_name] = std::move(secret_entry);
+	return result;
 }
 
-vector<SecretEntry> CatalogSetSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
+vector<SecretEntry> GlobalSecretStorage::AllSecrets(optional_ptr<CatalogTransaction> transaction) {
+	LoadAllSecrets();
 	vector<SecretEntry> ret_value;
-	const std::function<void(CatalogEntry &)> callback = [&](CatalogEntry &entry) {
-		auto &cast_entry = entry.Cast<SecretCatalogEntry>();
-		ret_value.push_back(*cast_entry.secret);
-	};
-	secrets->Scan(GetTransactionOrDefault(transaction), callback);
+	lock_guard<mutex> secret_guard(secret_lock);
+	for (auto &entry : secrets) {
+		ret_value.push_back(*entry.second);
+	}
 	return ret_value;
 }
 
-void CatalogSetSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
-                                               optional_ptr<CatalogTransaction> transaction) {
+void GlobalSecretStorage::DropSecretByName(const Identifier &name, OnEntryNotFound on_entry_not_found,
+                                           optional_ptr<CatalogTransaction> transaction) {
 	lock_guard<mutex> guard(store_lock);
-	auto entry = secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name));
-	if (!entry) {
+	LoadSecret(name);
+	if (!GetSecretInternal(name)) {
 		if (on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 			string persist_string = persistent ? "persistent" : "temporary";
 			string storage_string = persistent ? " in secret storage '" + storage_name + "'" : "";
@@ -188,39 +191,72 @@ void CatalogSetSecretStorage::DropSecretByName(const Identifier &name, OnEntryNo
 		return;
 	}
 
-	secrets->DropEntry(GetTransactionOrDefault(transaction), Identifier(name), true, true);
+	// the secret is forgotten only once its file is gone, so a failed removal keeps both
 	RemoveSecret(name.GetIdentifierName(), on_entry_not_found);
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets.erase(name);
 }
 
-SecretMatch CatalogSetSecretStorage::LookupSecret(const string &path, const string &type,
-                                                  optional_ptr<CatalogTransaction> transaction) {
+SecretMatch GlobalSecretStorage::LookupSecret(const string &path, const string &type,
+                                              optional_ptr<CatalogTransaction> transaction) {
+	LoadAllSecrets();
 	auto best_match = SecretMatch();
-
-	const std::function<void(CatalogEntry &)> callback = [&](CatalogEntry &entry) {
-		auto &cast_entry = entry.Cast<SecretCatalogEntry>();
-		if (cast_entry.secret->secret->GetType() == type) {
-			best_match = SelectBestMatch(*cast_entry.secret, path, tie_break_offset, best_match);
+	lock_guard<mutex> secret_guard(secret_lock);
+	for (auto &entry : secrets) {
+		if (entry.second->secret->GetType() == type) {
+			best_match = SelectBestMatch(*entry.second, path, tie_break_offset, best_match);
 		}
-	};
-	secrets->Scan(GetTransactionOrDefault(transaction), callback);
-
-	if (best_match.HasMatch()) {
-		return best_match;
 	}
-
-	return SecretMatch();
+	return best_match;
 }
 
-unique_ptr<SecretEntry> CatalogSetSecretStorage::GetSecretByName(const string &name,
-                                                                 optional_ptr<CatalogTransaction> transaction) {
-	auto res = secrets->GetEntry(GetTransactionOrDefault(transaction), Identifier(name));
+unique_ptr<SecretEntry> GlobalSecretStorage::GetSecretByName(const string &name,
+                                                             optional_ptr<CatalogTransaction> transaction) {
+	Identifier secret_name(name);
+	LoadSecret(secret_name);
+	return GetSecretInternal(secret_name);
+}
 
-	if (res) {
-		auto &cast_entry = res->Cast<SecretCatalogEntry>();
-		return make_uniq<SecretEntry>(*cast_entry.secret);
+unique_ptr<SecretEntry> GlobalSecretStorage::GetSecretInternal(const Identifier &name) {
+	lock_guard<mutex> secret_guard(secret_lock);
+	auto entry = secrets.find(name);
+	if (entry == secrets.end()) {
+		return nullptr;
 	}
+	return make_uniq<SecretEntry>(*entry->second);
+}
 
-	return nullptr;
+void GlobalSecretStorage::AddLoadedSecret(const Identifier &name, unique_ptr<SecretEntry> secret) {
+	lock_guard<mutex> secret_guard(secret_lock);
+	secrets.emplace(name, std::move(secret));
+}
+
+void GlobalSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
+	// By default, this writes nothing
+}
+
+void GlobalSecretStorage::RemoveSecret(const string &name, OnEntryNotFound on_entry_not_found) {
+	// By default, this writes nothing
+}
+
+void GlobalSecretStorage::LoadSecret(const Identifier &name) {
+	// By default, all secrets are in memory
+}
+
+void GlobalSecretStorage::LoadAllSecrets() {
+	// By default, all secrets are in memory
+}
+
+//! Whether the error reports a missing file, which the local file system marks with ENOENT, on Windows too
+static bool IsFileNotFoundError(const ErrorData &error) {
+	if (error.Type() == ExceptionType::FILE_NOT_FOUND) {
+		return true;
+	}
+	if (error.Type() != ExceptionType::IO) {
+		return false;
+	}
+	auto entry = error.ExtraInfo().find("errno");
+	return entry != error.ExtraInfo().end() && entry->second == std::to_string(ENOENT);
 }
 
 void PersistentSecretFiles::Set(const Identifier &secret_name, const string &path) {
@@ -271,7 +307,7 @@ static bool TryReadSecretName(Context &context, FileSystem &fs, const string &pa
 
 LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseInstance &db_p, const string &name_p,
                                                const string &secret_path_p)
-    : CatalogSetSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), files(make_shared_ptr<PersistentSecretFiles>()),
+    : GlobalSecretStorage(db_p, name_p, LOCAL_FILE_STORAGE_OFFSET), manager(manager),
       secret_path(FileSystem::ExpandPathWithHome(secret_path_p, FileSystem::GetDefaultHomeDirectory())) {
 	persistent = true;
 
@@ -291,7 +327,7 @@ LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseI
 						TryReadSecretName(db.GetContext(), fs, full_path, secret_name);
 					}
 					persistent_secrets.insert(Identifier(secret_name));
-					files->Set(Identifier(secret_name), full_path);
+					files.Set(Identifier(secret_name), full_path);
 				}
 			});
 		}
@@ -301,24 +337,90 @@ LocalFileSecretStorage::LocalFileSecretStorage(SecretManager &manager, DatabaseI
 			throw;
 		}
 	}
-
-	auto &catalog = Catalog::GetSystemCatalog(db);
-	secrets = make_uniq<CatalogSet>(Catalog::GetSystemCatalog(db),
-	                                make_uniq<DefaultSecretGenerator>(catalog, manager, persistent_secrets, files));
 }
 
-void CatalogSetSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConflict on_conflict) {
-	// By default, this writes nothing
-}
-void CatalogSetSecretStorage::RemoveSecret(const string &name, OnEntryNotFound on_entry_not_found) {
-	// By default, this writes nothing
-}
-
-CatalogTransaction CatalogSetSecretStorage::GetTransactionOrDefault(optional_ptr<CatalogTransaction> transaction) {
-	if (transaction) {
-		return *transaction;
+void LocalFileSecretStorage::LoadSecret(const Identifier &entry_name) {
+	lock_guard<mutex> guard(load_lock);
+	auto secret_lu = persistent_secrets.find(entry_name);
+	if (secret_lu == persistent_secrets.end()) {
+		return;
 	}
-	return CatalogTransaction::GetSystemTransaction(db);
+
+	auto &fs = FileSystem::GetLocal(db);
+
+	// the file that was found for this secret, as the file name does not always identify the secret
+	string secret_path = files.Get(entry_name);
+	if (secret_path.empty()) {
+		return;
+	}
+
+	// Note each file should contain 1 secret
+	bool opened = false;
+	try {
+		auto file_reader = BufferedFileReader(fs, secret_path.c_str());
+		opened = true;
+
+		if (!LocalFileSystem::IsPrivateFile(secret_path)) {
+			throw IOException(
+			    "The secret file '%s' has incorrect permissions! Please set correct permissions or remove file",
+			    secret_path);
+		}
+
+		if (!file_reader.Finished()) {
+			BinaryDeserializer deserializer(file_reader);
+
+			deserializer.Begin();
+			auto deserialized_secret = manager.DeserializeSecret(deserializer, secret_path);
+			deserializer.End();
+
+			auto entry = make_uniq<SecretEntry>(std::move(deserialized_secret));
+			entry->storage_mode = SecretManager::LOCAL_FILE_STORAGE_NAME;
+			entry->persist_type = SecretPersistType::PERSISTENT;
+
+			persistent_secrets.erase(secret_lu);
+			files.Set(entry->secret->GetName(), secret_path);
+			AddLoadedSecret(entry_name, std::move(entry));
+			return;
+		}
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		// a file that another duckdb instance removed leaves no secret
+		if (!opened && IsFileNotFoundError(error)) {
+			persistent_secrets.erase(entry_name);
+			files.Remove(entry_name);
+			return;
+		}
+		switch (error.Type()) {
+		case ExceptionType::SERIALIZATION:
+			throw SerializationException(
+			    "Failed to deserialize the persistent secret file: '%s'. The file maybe be "
+			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
+			    secret_path, error.RawMessage());
+		case ExceptionType::IO:
+		case ExceptionType::FILE_NOT_FOUND:
+			throw IOException("Failed to open the persistent secret file: '%s'. (error message: '%s')", secret_path,
+			                  error.RawMessage());
+		default:
+			throw;
+		}
+	}
+
+	throw SerializationException("Failed to deserialize secret %s from '%s': file appears empty! Please remove the "
+	                             "file, restart and try again",
+	                             entry_name, secret_path);
+}
+
+void LocalFileSecretStorage::LoadAllSecrets() {
+	vector<Identifier> names;
+	{
+		lock_guard<mutex> guard(load_lock);
+		for (auto &name : persistent_secrets) {
+			names.push_back(name);
+		}
+	}
+	for (auto &name : names) {
+		LoadSecret(name);
+	}
 }
 
 static void WriteSecretFileToDisk(Context &context, FileSystem &fs, const string &path, const BaseSecret &secret) {
@@ -407,11 +509,11 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 
 	auto &secret_name = secret.GetName();
 	// a replaced secret keeps its file, which can predate escaped names, and a new secret gets its escaped name
-	string file_path = files->Get(secret_name);
+	string file_path = files.Get(secret_name);
 	if (file_path.empty()) {
 		file_path = fs.JoinPath(secret_path, SecretFileName(secret_name.GetIdentifierName()));
 		string other_secret;
-		if (files->TryGetOtherSecretAt(file_path, secret_name, other_secret)) {
+		if (files.TryGetOtherSecretAt(file_path, secret_name, other_secret)) {
 			throw IOException(
 			    "Failed to write the file '%s' of the secret \"%s\": the file belongs to the secret \"%s\"", file_path,
 			    secret_name.GetIdentifierName(), other_secret);
@@ -431,28 +533,32 @@ void LocalFileSecretStorage::WriteSecret(const BaseSecret &secret, OnCreateConfl
 		}
 		throw;
 	}
-	files->Set(secret_name, file_path);
+	files.Set(secret_name, file_path);
 }
 
 void LocalFileSecretStorage::RemoveSecret(const string &secret, OnEntryNotFound on_entry_not_found) {
 	auto &fs = FileSystem::GetLocal(db);
-	string file = files->Get(Identifier(secret));
+	Identifier secret_name(secret);
+	string file = files.Get(secret_name);
 	if (file.empty()) {
 		file = fs.JoinPath(secret_path, SecretFileName(secret));
 	}
-	files->Remove(Identifier(secret));
-	persistent_secrets.erase(Identifier(secret));
 	try {
 		fs.RemoveFile(file);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		if (error.Type() == ExceptionType::IO || error.Type() == ExceptionType::FILE_NOT_FOUND) {
-			throw IOException("Failed to remove secret file '%s', the file may have been removed by another duckdb "
-			                  "instance. (original error: '%s')",
-			                  file, error.RawMessage());
+		// only a file that is gone already, e.g. removed by another duckdb instance, leaves nothing to remove
+		if (!IsFileNotFoundError(error)) {
+			if (error.Type() == ExceptionType::IO) {
+				throw IOException("Failed to remove secret file '%s'. (original error: '%s')", file,
+				                  error.RawMessage());
+			}
+			throw;
 		}
-		throw;
 	}
+	files.Remove(secret_name);
+	lock_guard<mutex> guard(load_lock);
+	persistent_secrets.erase(secret_name);
 }
 
 //===--------------------------------------------------------------------===//
@@ -464,53 +570,11 @@ constexpr const char *CONNECTION_SECRET_STATE_KEY = "connection_secret_storage";
 
 //! Per-connection secret container. Lives on the ClientContext's RegisteredStateManager, so it is destroyed exactly
 //! when the connection (its ClientContext) goes away - giving automatic, crash-robust cleanup with no cooperation.
-//! Rollback is implemented here rather than by storing the secrets in a CatalogSet: the container is private to a
-//! single connection, and a connection runs one transaction at a time, so there is never a second snapshot to serve.
-//! All that is needed is undo - the pre-image of every secret the active transaction touched, replayed if it aborts.
+//! Like the global storages, the container is not transactional. A rollback does not undo its changes.
 struct ConnectionSecretState : public ClientContextState {
 	mutex lock;
-	//! The secrets of this connection: the last committed state, plus the changes of the active transaction
+	//! The secrets of this connection
 	identifier_map_t<unique_ptr<SecretEntry>> secrets;
-
-	//! Records the pre-image of `name` before the active transaction modifies it, so that a rollback can restore it.
-	//! Only the first change per name is recorded, making the undo replay order-independent.
-	void StageChange(MetaTransaction &transaction, const Identifier &name) {
-		if (undo_transaction_id != transaction.global_transaction_id) {
-			// First change of a new transaction: any leftover pre-images belong to a transaction that already ended
-			undo_log.clear();
-			undo_transaction_id = transaction.global_transaction_id;
-		}
-		if (undo_log.find(name) != undo_log.end()) {
-			return;
-		}
-		auto entry = secrets.find(name);
-		auto pre_image = entry == secrets.end() ? nullptr : make_uniq<SecretEntry>(*entry->second);
-		undo_log.emplace(name, std::move(pre_image));
-	}
-
-	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
-		lock_guard<mutex> guard(lock);
-		undo_log.clear();
-	}
-
-	void TransactionRollback(MetaTransaction &transaction, ClientContext &context) override {
-		lock_guard<mutex> guard(lock);
-		for (auto &entry : undo_log) {
-			if (entry.second) {
-				secrets[entry.first] = std::move(entry.second);
-			} else {
-				// The secret did not exist before the transaction
-				secrets.erase(entry.first);
-			}
-		}
-		undo_log.clear();
-	}
-
-private:
-	//! Pre-images of the secrets modified by the active transaction, a null entry meaning "did not exist"
-	identifier_map_t<unique_ptr<SecretEntry>> undo_log;
-	//! The transaction the pre-images belong to
-	transaction_t undo_transaction_id = 0;
 };
 
 //! Fetch the calling connection's secret container. With create=false returns nullptr when there is no context or no
@@ -559,7 +623,6 @@ unique_ptr<SecretEntry> ConnectionSecretStorage::StoreSecret(unique_ptr<const Ba
 	entry->persist_type = SecretPersistType::TEMPORARY;
 	entry->storage_mode = storage_name;
 	auto result = make_uniq<SecretEntry>(*entry);
-	state->StageChange(MetaTransaction::Get(transaction->GetContext()), name);
 	state->secrets[name] = std::move(entry);
 	return result;
 }
@@ -601,10 +664,7 @@ void ConnectionSecretStorage::DropSecretByName(const Identifier &name, OnEntryNo
 	idx_t erased = 0;
 	if (state) {
 		lock_guard<mutex> guard(state->lock);
-		if (state->secrets.find(name) != state->secrets.end()) {
-			state->StageChange(MetaTransaction::Get(transaction->GetContext()), name);
-			erased = state->secrets.erase(name);
-		}
+		erased = state->secrets.erase(name);
 	}
 	if (erased == 0 && on_entry_not_found == OnEntryNotFound::THROW_EXCEPTION) {
 		throw InvalidInputException("Connection secret with name '%s' not found", name.GetIdentifierName());

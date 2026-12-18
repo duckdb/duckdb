@@ -96,6 +96,9 @@ public:
 	optional_ptr<CatalogEntry> CreateIndex(ClientContext &context, CreateIndexInfo &info, TableCatalogEntry &table);
 	//! Create a scalar or aggregate function within the given schema
 	virtual optional_ptr<CatalogEntry> CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) = 0;
+	//! Create the catalog entry for a function or macro described by info, without adding it to the schema
+	static unique_ptr<StandardEntry> CreateFunctionEntry(Catalog &catalog, SchemaCatalogEntry &schema,
+	                                                     CreateFunctionInfo &info);
 	//! Creates a table with the given name in the schema
 	virtual optional_ptr<CatalogEntry> CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) = 0;
 	//! Creates a view with the given name in the schema

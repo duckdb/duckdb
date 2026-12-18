@@ -14,6 +14,11 @@
 #include <functional>
 #include <thread>
 
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 using namespace duckdb;
 
 namespace {
@@ -26,7 +31,7 @@ public:
 	std::atomic<bool> fail_secret_remove {false};
 	//! Runs when a secret file is synced, with the file complete and nothing replaced yet
 	std::function<void()> on_secret_sync;
-	//! Runs when a secret file was renamed into place, before the catalog changes
+	//! Runs when a secret file was renamed into place, before the stored secret changes
 	std::function<void()> on_secret_moved;
 	//! Renames of a secret file over an existing file
 	std::atomic<idx_t> moves_over_existing_file {0};
@@ -69,6 +74,9 @@ public:
 	}
 
 	void RemoveFile(Context &context, const string &filename) override {
+		if (fail_secret_remove && IsSecretFile(filename) && LocalFileSystem::FileExists(context, filename)) {
+			throw IOException("Could not remove file \"%s\": Permission denied", filename);
+		}
 		if (IsStoredSecretFile(filename)) {
 			stored_secret_files_removed++;
 		}
@@ -197,6 +205,147 @@ TEST_CASE("A persistent secret whose file cannot be synced is not created", "[ap
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "xyz");
 }
 
+TEST_CASE("A persistent secret whose file cannot be removed is not dropped", "[api][secrets]") {
+	auto observing_fs = make_uniq<SecretFileSystem>();
+	auto &fs = *observing_fs;
+	auto config = ObservedConfig(std::move(observing_fs));
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto secret_dir = TestCreatePath("persistent_secret_remove_failure");
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+
+	// the drop fails, so the secret stays, both stored and in its file
+	fs.fail_secret_remove = true;
+	auto result = con.Query("DROP PERSISTENT SECRET s1");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	result = con.Query("SELECT name, secret_string LIKE '%bearer_token=abc%' FROM duckdb_secrets(redact := false)");
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(CHECK_COLUMN(result, 0, {"s1"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {true}));
+	fs.fail_secret_remove = false;
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
+	CheckFreshDatabaseReadsToken(secret_dir, "s1", "abc");
+
+	// once the file can be removed, a retry drops the secret
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s1"));
+	result = con.Query("SELECT count(*) FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	REQUIRE(SecretFiles(secret_dir).empty());
+
+	// a secret whose file was removed already is dropped
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	LocalFileSystem local;
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, "s2.duckdb_secret"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+	result = con.Query("SELECT count(*) FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	REQUIRE_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+}
+
+TEST_CASE("A secret not loaded yet is gone once another instance removed its file", "[api][secrets]") {
+	auto secret_dir = TestCreatePath("persistent_secret_removed_unloaded");
+	{
+		auto config = GetTestConfig();
+		DuckDB db(nullptr, config.get());
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	}
+	auto config = GetTestConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMPORARY SECRET t (TYPE HTTP)"));
+	LocalFileSystem local;
+	local.RemoveFile(TestServicesContext(), local.JoinPath(secret_dir, "s.duckdb_secret"));
+
+	// the secret is forgotten rather than failing every later access, so dropping it finds no secret
+	auto result = con.Query("DROP PERSISTENT SECRET s");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "non-existent"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET IF EXISTS s"));
+	result = con.Query("SELECT name FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t"}));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'def')"));
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s.duckdb_secret"});
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s"));
+
+	// a secret whose file goes before it is loaded is gone from the listing as well
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	DuckDB db2(nullptr, config.get());
+	Connection con2(db2);
+	REQUIRE_NO_FAIL(con2.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con2.Query("CREATE TEMPORARY SECRET t2 (TYPE HTTP)"));
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+	result = con2.Query("SELECT name FROM duckdb_secrets()");
+	REQUIRE(CHECK_COLUMN(result, 0, {"t2"}));
+}
+
+#ifndef _WIN32
+namespace {
+
+//! Restores the permissions of a path when it goes out of scope
+struct PermissionGuard {
+	PermissionGuard(string path_p, mode_t mode_p) : path(std::move(path_p)), mode(mode_p) {
+	}
+	~PermissionGuard() {
+		chmod(path.c_str(), mode);
+	}
+	string path;
+	mode_t mode;
+};
+
+} // namespace
+
+TEST_CASE("A persistent secret whose file cannot be accessed is not dropped", "[api][secrets]") {
+	if (geteuid() == 0) {
+		// permissions do not restrict root
+		return;
+	}
+	auto config = UnredactedConfig();
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	auto secret_dir = TestCreatePath("persistent_secret_access_failure");
+	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s (TYPE HTTP, BEARER_TOKEN 'abc')"));
+	LocalFileSystem local;
+	auto secret_file = local.JoinPath(secret_dir, "s.duckdb_secret");
+
+	// the file cannot be removed, so the drop fails and the secret stays
+	{
+		PermissionGuard guard(secret_dir, 0700);
+		REQUIRE(chmod(secret_dir.c_str(), 0) == 0);
+		auto result = con.Query("DROP PERSISTENT SECRET s");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	}
+	auto result = con.Query("SELECT count(*) FROM duckdb_secrets() WHERE name = 's'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s.duckdb_secret"});
+	CheckFreshDatabaseReadsToken(secret_dir, "s", "abc");
+
+	// a secret that cannot be loaded is not forgotten either
+	DuckDB db2(nullptr, config.get());
+	Connection con2(db2);
+	REQUIRE_NO_FAIL(con2.Query("SET secret_directory = '" + secret_dir + "'"));
+	REQUIRE_NO_FAIL(con2.Query("CREATE TEMPORARY SECRET t (TYPE HTTP)"));
+	{
+		PermissionGuard guard(secret_file, 0600);
+		REQUIRE(chmod(secret_file.c_str(), 0) == 0);
+		result = con2.Query("DROP PERSISTENT SECRET s");
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Permission denied"));
+	}
+	result = con2.Query("SELECT name FROM duckdb_secrets() ORDER BY name");
+	REQUIRE(CHECK_COLUMN(result, 0, {"s", "t"}));
+
+	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s"));
+	REQUIRE(SecretFiles(secret_dir).empty());
+}
+#endif
+
 TEST_CASE("A replacement renames the new file over the old one and removes no file", "[api][secrets]") {
 	auto observing_fs = make_uniq<SecretFileSystem>();
 	auto &fs = *observing_fs;
@@ -215,7 +364,7 @@ TEST_CASE("A replacement renames the new file over the old one and removes no fi
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "xyz");
 
-	// a rename that fails leaves the old file, removes the new one and keeps the old secret in the catalog
+	// a rename that fails leaves the old file, removes the new one and keeps the old secret stored
 	fs.fail_secret_move = true;
 	auto result = con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'lost')");
 	REQUIRE(result->HasError());
@@ -265,50 +414,46 @@ TEST_CASE("A replaced secret keeps the file it was loaded from", "[api][secrets]
 	REQUIRE(SecretFiles(secret_dir).empty());
 }
 
-TEST_CASE("A write the catalog rejects leaves its file, and the catalog the committed secret", "[api][secrets]") {
+TEST_CASE("Persistent secret changes apply immediately, so the secrets and their files agree after a rollback",
+          "[api][secrets]") {
 	auto config = UnredactedConfig();
 	DuckDB db(nullptr, config.get());
 	Connection con(db);
-	auto secret_dir = TestCreatePath("persistent_secret_rejected_write");
+	auto secret_dir = TestCreatePath("persistent_secret_non_transactional");
 	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'first')"));
+	auto token_is = [&](Connection &connection, const string &name, const string &token) {
+		auto result = connection.Query("SELECT secret_string LIKE '%bearer_token=" + token +
+		                               "%' FROM duckdb_secrets(redact := false) WHERE name = '" + name + "'");
+		REQUIRE(result->RowCount() == 1);
+		REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	};
 
-	// a transaction reads the secret, another connection replaces it, and the transaction's own replacement conflicts
+	// a running transaction sees a replacement by another connection, and its own replacement wins
 	Connection reader(db);
 	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
-	auto result = reader.Query("SELECT name FROM duckdb_secrets()");
-	REQUIRE(CHECK_COLUMN(result, 0, {"s1"}));
-	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'winner')"));
-	result = reader.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'loser')");
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "conflict"));
+	token_is(reader, "s1", "first");
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'second')"));
+	token_is(reader, "s1", "second");
+	REQUIRE_NO_FAIL(reader.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'third')"));
 	REQUIRE_NO_FAIL(reader.Query("ROLLBACK"));
-
-	// the catalog keeps the committed secret, the file holds the rejected one until the next replacement
-	result = con.Query("SELECT secret_string LIKE '%bearer_token=winner%' FROM duckdb_secrets(redact := false)");
-	REQUIRE(result->RowCount() == 1);
-	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	token_is(con, "s1", "third");
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
-	CheckFreshDatabaseReadsToken(secret_dir, "s1", "loser");
-	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE PERSISTENT SECRET s1 (TYPE HTTP, BEARER_TOKEN 'third')"));
 	CheckFreshDatabaseReadsToken(secret_dir, "s1", "third");
 
-	// a creation conflicts the same way when another connection created the secret after the transaction's snapshot
+	// a creation and a drop in transactions that roll back are kept, in the secrets and on disk
 	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
-	result = reader.Query("SELECT count(*) FROM duckdb_secrets() WHERE name = 's2'");
-	REQUIRE(CHECK_COLUMN(result, 0, {0}));
-	REQUIRE_NO_FAIL(con.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'first')"));
-	result = reader.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'second')");
-	REQUIRE(result->HasError());
-	REQUIRE(StringUtil::Contains(result->GetError(), "conflict"));
+	REQUIRE_NO_FAIL(reader.Query("CREATE PERSISTENT SECRET s2 (TYPE HTTP, BEARER_TOKEN 'created')"));
+	token_is(con, "s2", "created");
 	REQUIRE_NO_FAIL(reader.Query("ROLLBACK"));
-	result = con.Query("SELECT secret_string LIKE '%bearer_token=first%' FROM duckdb_secrets(redact := false) WHERE "
-	                   "name = 's2'");
-	REQUIRE(result->RowCount() == 1);
-	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+	token_is(con, "s2", "created");
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret", "s2.duckdb_secret"});
-	CheckFreshDatabaseReadsToken(secret_dir, "s2", "second");
-	REQUIRE_NO_FAIL(con.Query("DROP PERSISTENT SECRET s2"));
+	CheckFreshDatabaseReadsToken(secret_dir, "s2", "created");
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	REQUIRE_NO_FAIL(reader.Query("DROP PERSISTENT SECRET s2"));
+	REQUIRE_NO_FAIL(reader.Query("ROLLBACK"));
+	auto result = con.Query("SELECT count(*) FROM duckdb_secrets() WHERE name = 's2'");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 	REQUIRE(SecretFiles(secret_dir) == vector<string> {"s1.duckdb_secret"});
 }
 
@@ -321,7 +466,7 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 	auto secret_dir = TestCreatePath("persistent_secret_system_transaction");
 	REQUIRE_NO_FAIL(con.Query("SET secret_directory = '" + secret_dir + "'"));
 
-	// extensions use the system transaction, which has no rollback, so the catalog changes after the file is in place
+	// the stored secret changes only after the file is in place
 	auto &secret_manager = SecretManager::Get(*db.instance);
 	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
 	auto register_secret = [&](const string &name, const string &token) {
@@ -344,14 +489,14 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 		CheckFreshDatabaseReadsToken(secret_dir, "s1", "abc");
 	};
 
-	// while the new file is written, the replaced secret is still in the catalog with its token
+	// while the new file is written, the replaced secret is still stored with its token
 	unique_ptr<QueryResult> secret_during_write;
 	fs.on_secret_sync = [&]() {
 		secret_during_write = con.Query("SELECT secret_string LIKE '%bearer_token=abc%' FROM duckdb_secrets(redact := "
 		                                "false) WHERE name = 's1'");
 	};
 
-	// the replacement's write fails, so the replaced secret stays in the catalog and in its file
+	// the replacement's write fails, so the replaced secret stays stored and in its file
 	fs.fail_secret_sync = true;
 	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not fsync"));
 	fs.fail_secret_sync = false;
@@ -360,7 +505,7 @@ TEST_CASE("A failed replacement through the system transaction keeps the replace
 	REQUIRE(CHECK_COLUMN(secret_during_write, 0, {true}));
 	check_replaced_secret_kept();
 
-	// a rename that fails changes nothing either, as the catalog changes only after the file is in place
+	// a rename that fails changes nothing either, as the stored secret changes only after the file is in place
 	fs.fail_secret_move = true;
 	REQUIRE_THROWS_WITH(register_secret("s1", "xyz"), Catch::Contains("Could not rename"));
 	fs.fail_secret_move = false;

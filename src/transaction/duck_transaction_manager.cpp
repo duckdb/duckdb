@@ -63,8 +63,9 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	current_transaction_id = TRANSACTION_ID_START;
 	lowest_visibility_bound = VisibilityBound::IncludingUncommitted();
 	active_checkpoint = 0;
-	if (!db.GetCatalog().IsDuckCatalog()) {
+	if (!db.GetCatalog().IsDuckCatalog() && !db.IsSystem()) {
 		// Specifically the StorageManager of the DuckCatalog is relied on, with `db.GetStorageManager`
+		// The system database has no storage. Its transactions only roll back ATTACH and DETACH.
 		throw InternalException("DuckTransactionManager should only be created together with a DuckCatalog");
 	}
 }
