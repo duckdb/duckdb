@@ -91,6 +91,15 @@ public:
 	}
 	virtual void OnTaskStop(Context &context) {
 	}
+	//! An interrupt or the max_execution_time deadline (see context.query_deadline) is about to fail the query.
+	//! Returning true handles it instead, e.g. for a query that executes elsewhere and should only fail if it is
+	//! interrupted there: the query does not fail on it, and interrupts are suppressed for the rest of it. The executor
+	//! stopping its own tasks, after a task error or for a closed result, never calls this.
+	//! This runs on whichever thread notices the interrupt, possibly concurrently and while holding engine locks. So it
+	//! must be cheap and must not block: only record or signal the interrupt.
+	virtual bool OnInterrupt(const ClientContext &context) {
+		return false;
+	}
 
 public:
 	template <class TARGET>
