@@ -194,6 +194,10 @@ struct ArrowToDuckDBConversion {
 	                                          ArrowArrayScanState &array_state, idx_t size, const ArrowType &arrow_type,
 	                                          int64_t nested_offset = -1, const ValidityMask *parent_mask = nullptr,
 	                                          uint64_t parent_offset = 0);
+
+	//! Verifies the BIT entries a row of the converted column reaches. Every caller of a ColumnArrowToDuckDB*
+	//! runs this once the column is converted, since BIT arrives from the producer as opaque bytes.
+	static void VerifyBitStorage(const Vector &vector, idx_t count);
 };
 
 struct ArrowTableFunction {
