@@ -58,8 +58,6 @@ private:
 	                                bool is_map_variant);
 	void EliminateCandidateTypes(idx_t vec_count, Vector &string_vector, MutableDateFormatMap &date_format_map,
 	                             bool user_specified_timestamp_format, bool is_map_variant);
-	bool EliminateCandidateFormats(idx_t vec_count, Vector &string_vector, LogicalTypeId type,
-	                               MutableDateFormatMap &date_format_map, bool is_map_variant);
 
 public:
 	unique_ptr<string> key;

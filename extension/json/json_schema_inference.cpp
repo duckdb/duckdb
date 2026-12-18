@@ -575,16 +575,6 @@ static bool EliminateCandidateFormatsInState(type_id_map_t<vector<idx_t>> &candi
 	return !surviving.empty();
 }
 
-bool JSONStructureNode::EliminateCandidateFormats(const idx_t vec_count, Vector &string_vector,
-                                                  const LogicalTypeId type, MutableDateFormatMap &date_format_map,
-                                                  const bool is_map_variant) {
-	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::VARCHAR);
-	auto &desc = descriptions[0];
-	auto &formats = is_map_variant && desc.map_variant_candidates ? desc.map_variant_candidates->candidate_formats
-	                                                              : desc.candidate_formats;
-	return EliminateCandidateFormatsInState(formats, vec_count, string_vector, type, date_format_map);
-}
-
 JSONStructureDescription::JSONStructureDescription(const LogicalTypeId type_p, const bool case_insensitive_keys)
     : type(type_p),
       key_map(0, JSONKeyOptionalCaseHash {case_insensitive_keys}, JSONKeyOptionalCaseEquality {case_insensitive_keys}) {
@@ -738,7 +728,7 @@ static LogicalType StructureToTypeArray(ClientContext &context, const JSONStruct
 		list_fmt->child = std::move(child_fmt);
 		*detected_formats = std::move(list_fmt);
 	}
-	return LogicalType::LIST(std::move(elem_type));
+	return LogicalType::LIST(elem_type);
 }
 
 static void MergeNodeArray(JSONStructureNode &merged, const JSONStructureDescription &child_desc,
@@ -751,14 +741,15 @@ static void MergeNodeArray(JSONStructureNode &merged, const JSONStructureDescrip
 	}
 }
 
-static void MergeNodeObject(JSONStructureNode &merged, const JSONStructureDescription &child_desc,
-                            const bool merge_map_variants) {
+static void MergeNodeObject(JSONStructureNode &merged, const JSONStructureDescription &child_desc) {
 	D_ASSERT(child_desc.type == LogicalTypeId::STRUCT);
 	auto &merged_desc = merged.GetOrCreateDescription(LogicalTypeId::STRUCT);
 	for (auto &struct_child : child_desc.children) {
 		const auto &struct_child_key = *struct_child.key;
 		auto &merged_child = merged_desc.GetOrCreateChild(struct_child_key.c_str(), struct_child_key.length());
-		JSONStructure::MergeNodes(merged_child, struct_child, merge_map_variants);
+		// Nested objects inside a map entry are scanned as STRUCTs (duplicates dropped) unless themselves inferred
+		// as MAP.
+		JSONStructure::MergeNodes(merged_child, struct_child, false);
 	}
 }
 
@@ -885,7 +876,7 @@ void JSONStructure::MergeNodes(JSONStructureNode &merged, const JSONStructureNod
 			MergeNodeArray(merged, child_desc, merge_map_variants);
 			break;
 		case LogicalTypeId::STRUCT:
-			MergeNodeObject(merged, child_desc, merge_map_variants);
+			MergeNodeObject(merged, child_desc);
 			break;
 		default:
 			MergeNodeVal(merged, child_desc, node.initialized, merge_map_variants);

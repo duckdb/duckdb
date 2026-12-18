@@ -134,21 +134,18 @@ public:
 			is_special = true;
 			return true;
 		}
-		// Accept optional leading spaces and YYYY-M[M]-D[D] followed by 'T' or ' ' so bare dates stay DATE
-		// and regional DD-MM-YYYY / YY-MM-DD strings stay on their StrpTimeFormat templates.
+		// Accept optional leading spaces and 3- or 4-digit year YYYY-M[M]-D[D] followed by 'T' or whitespace
+		// so bare dates stay DATE and regional DD-MM-YYYY / YY-MM-DD strings stay on their StrpTimeFormat templates.
 		idx_t pos = 0;
 		while (pos < len && StringUtil::CharacterIsSpace(str[pos])) {
 			pos++;
 		}
-		if (pos + 4 > len) {
-			return false;
+		idx_t year_digits = 0;
+		while (pos < len && year_digits < 4 && StringUtil::CharacterIsDigit(str[pos])) {
+			pos++;
+			year_digits++;
 		}
-		for (idx_t i = 0; i < 4; i++, pos++) {
-			if (!StringUtil::CharacterIsDigit(str[pos])) {
-				return false;
-			}
-		}
-		if (pos >= len || str[pos] != '-') {
+		if (year_digits < 3 || pos >= len || str[pos] != '-') {
 			return false;
 		}
 		pos++;
@@ -169,7 +166,7 @@ public:
 		if (day_digits == 0 || pos >= len) {
 			return false;
 		}
-		return str[pos] == 'T' || str[pos] == ' ';
+		return str[pos] == 'T' || StringUtil::CharacterIsSpace(str[pos]);
 	}
 
 	static string IsoTimestampFormatError(const string_t &value) {

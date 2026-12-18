@@ -271,7 +271,7 @@ copy (select * from (values ('bad-first'), ('bad-second')) t(d)) to '{TEMP_DIR}/
 statement error
 select d from read_json('{TEMP_DIR}/date_bad_multi.json', columns={d: 'DATE'}, dateformat='%Y-%m-%d');
 ----
-bad-first
+in line 1: Could not parse string "bad-first"
 
 # union_by_name, records=false, and GeoJSON properties resolve consistent date formats
 statement ok
@@ -348,3 +348,52 @@ statement error
 select count(ts) from read_json('{TEMP_DIR}/iso_unsampled_offset.json', sample_size=2048);
 ----
 without timezone offset
+
+# Mixed fractional and whole-second ISO timestamps and multi-file incompatible dates
+statement ok
+copy (select '{"ts":"2023-01-01 10:00:00"}' union all select '{"ts":"2023-01-01 10:00:00.5"}') to '{TEMP_DIR}/iso_frac.json' (format csv, quote '', header 0);
+
+query II
+select typeof(ts), ts from read_json('{TEMP_DIR}/iso_frac.json') order by ts;
+----
+TIMESTAMP	2023-01-01 10:00:00
+TIMESTAMP	2023-01-01 10:00:00.5
+
+statement ok
+copy (select '11-30-2026' as d) to '{TEMP_DIR}/mf_mdy.json' (format json);
+
+statement ok
+copy (select '30-11-2026' as d) to '{TEMP_DIR}/mf_dmy.json' (format json);
+
+query II
+select typeof(d), d from read_json(['{TEMP_DIR}/mf_mdy.json', '{TEMP_DIR}/mf_dmy.json']) order by d;
+----
+VARCHAR	11-30-2026
+VARCHAR	30-11-2026
+
+# Three-digit years and tab separators before time remain TIMESTAMP
+statement ok
+copy (select '{"ts":"123-01-02 10:00:00"}' union all select E'{"ts":"2023-01-02\\t10:00:00"}') to '{TEMP_DIR}/iso_y3_tab.json' (format csv, quote '', header 0);
+
+query II
+select typeof(ts), ts from read_json('{TEMP_DIR}/iso_y3_tab.json', sample_size=1) order by ts;
+----
+TIMESTAMP	0123-01-02 10:00:00
+TIMESTAMP	2023-01-02 10:00:00
+
+# Dropped case-variant duplicate keys inside a MAP's STRUCT values do not choose the date format
+statement ok
+copy (select '{"m":{"a":{"d":"11-30-2026","D":"30-11-2026"},"b":{"d":"11-30-2026","D":"30-11-2026"}}}') to '{TEMP_DIR}/map_struct_ci1.json' (format csv, quote '', header 0);
+
+query II
+select typeof(m), m['a'].d from read_json('{TEMP_DIR}/map_struct_ci1.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
+----
+MAP(VARCHAR, STRUCT(d DATE))	2026-11-30
+
+statement ok
+copy (select '{"m":{"a":{"d":"01-02-2026","D":"11-30-2026"},"b":{"d":"01-02-2026","D":"11-30-2026"}}}') to '{TEMP_DIR}/map_struct_ci2.json' (format csv, quote '', header 0);
+
+query II
+select typeof(m), m['a'].d from read_json('{TEMP_DIR}/map_struct_ci2.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
+----
+MAP(VARCHAR, STRUCT(d DATE))	2026-02-01

@@ -527,10 +527,10 @@ static bool TransformFromStringWithFormat(yyjson_val *vals[], Vector &result, co
 
 	const auto result_type_id = result.GetType().id();
 	D_ASSERT(result_type_id == LogicalTypeId::DATE || result_type_id == LogicalTypeId::TIMESTAMP);
-	static const vector<StrpTimeFormat> EMPTY_FORMATS;
+	const vector<StrpTimeFormat> no_formats;
 	const auto &formats = options.date_format_map->HasFormats(result_type_id)
 	                          ? options.date_format_map->GetFormats(result_type_id)
-	                          : EMPTY_FORMATS;
+	                          : no_formats;
 	const bool allow_iso_timestamp =
 	    result_type_id == LogicalTypeId::TIMESTAMP && options.date_format_map->AllowIsoTimestamp();
 	const auto source_strings = FlatVector::GetData<string_t>(string_vector);
