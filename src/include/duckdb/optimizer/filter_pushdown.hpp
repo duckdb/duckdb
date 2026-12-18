@@ -48,6 +48,10 @@ public:
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
 
+	//! Whether replacing the columns of these inputs with NULL makes the predicate reject the row.
+	static bool FilterRemovesNull(Optimizer &optimizer, const Expression &expr,
+	                              const unordered_set<TableIndex> &bindings);
+
 	struct Filter {
 		unordered_set<TableIndex> bindings;
 		unique_ptr<Expression> filter;

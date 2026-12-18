@@ -525,13 +525,20 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// COMMIT not successful: ROLLBACK.
 		checkpoint_decision = CheckpointDecision(error.Message());
 		transaction.commit_id = 0;
+		if (lock) {
+			skip_wal_write_due_to_checkpoint = false;
+			lock.Reset();
+		}
 
+		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
+		t_lock.unlock();
 		auto rollback_error = transaction.Rollback();
 		if (rollback_error.HasError()) {
 			throw FatalException(
 			    "Failed to rollback transaction. Cannot continue operation.\nOriginal Error: %s\nRollback Error: %s",
 			    error.Message(), rollback_error.Message());
 		}
+		t_lock.lock();
 	} else {
 		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;
@@ -664,20 +671,20 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
-	ErrorData error;
-	{
-		// Obtain the transaction lock and roll back.
-		lock_guard<mutex> t_lock(transaction_lock);
-		error = transaction.Rollback();
+	// Roll back outside transaction_lock so concurrent transactions are not stalled; writers touching unreverted
+	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
+	ErrorData error = transaction.Rollback();
 
+	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.
+		lock_guard<mutex> t_lock(transaction_lock);
 		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
 	}
 
 	CleanupTransactions();
 
 	// Run external-resource teardowns the rollback queued (see RollbackState): they execute SQL, so
-	// they can only run here, after the transaction lock is released.
+	// they can only run here, after rollback finishes and the transaction is removed.
 	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 
 	if (error.HasError()) {
