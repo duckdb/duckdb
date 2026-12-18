@@ -6,6 +6,7 @@
 
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/fsst_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
 namespace duckdb {
@@ -42,11 +43,18 @@ bool VectorOperations::HasNotNull(const Vector &input) {
 	if (count == 0) {
 		return false;
 	}
-	if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+	switch (input.GetVectorType()) {
+	case VectorType::FLAT_VECTOR:
+		return !FlatVector::Validity(input).CheckAllInvalid(count);
+	case VectorType::FSST_VECTOR:
+		return !FSSTVector::Validity(input).CheckAllInvalid(count);
+	case VectorType::CONSTANT_VECTOR:
 		return !ConstantVector::IsNull(input);
-	} else {
+	case VectorType::SEQUENCE_VECTOR:
+		return true;
+	default: {
 		auto entries = input.Validity();
-		if (!entries.CanHaveNull()) {
+		if (entries.CannotHaveNull()) {
 			return true;
 		}
 		for (idx_t i = 0; i < count; i++) {
@@ -56,6 +64,7 @@ bool VectorOperations::HasNotNull(const Vector &input) {
 		}
 		return false;
 	}
+	}
 }
 
 bool VectorOperations::HasNull(const Vector &input) {
@@ -63,11 +72,18 @@ bool VectorOperations::HasNull(const Vector &input) {
 	if (count == 0) {
 		return false;
 	}
-	if (input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+	switch (input.GetVectorType()) {
+	case VectorType::FLAT_VECTOR:
+		return !FlatVector::Validity(input).CheckAllValid(count);
+	case VectorType::FSST_VECTOR:
+		return !FSSTVector::Validity(input).CheckAllValid(count);
+	case VectorType::CONSTANT_VECTOR:
 		return ConstantVector::IsNull(input);
-	} else {
+	case VectorType::SEQUENCE_VECTOR:
+		return false;
+	default: {
 		auto entries = input.Validity();
-		if (!entries.CanHaveNull()) {
+		if (entries.CannotHaveNull()) {
 			return false;
 		}
 		for (idx_t i = 0; i < count; i++) {
@@ -77,19 +93,23 @@ bool VectorOperations::HasNull(const Vector &input) {
 		}
 		return false;
 	}
+	}
 }
 
 idx_t VectorOperations::CountNotNull(const Vector &input) {
 	auto count = input.size();
-
+	if (count == 0) {
+		return 0;
+	}
 	switch (input.GetVectorType()) {
 	case VectorType::FLAT_VECTOR:
 		return FlatVector::Validity(input).CountValid(count);
+	case VectorType::FSST_VECTOR:
+		return FSSTVector::Validity(input).CountValid(count);
 	case VectorType::CONSTANT_VECTOR:
-		if (!ConstantVector::IsNull(input)) {
-			return count;
-		}
-		return 0;
+		return ConstantVector::IsNull(input) ? 0 : count;
+	case VectorType::SEQUENCE_VECTOR:
+		return count;
 	default: {
 		auto validity = input.Validity();
 		if (validity.CannotHaveNull()) {
