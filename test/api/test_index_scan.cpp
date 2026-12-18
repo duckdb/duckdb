@@ -18,6 +18,7 @@
 #include "test_helpers.hpp"
 
 #include <chrono>
+#include <future>
 #include <thread>
 
 using namespace duckdb; // NOLINT
@@ -916,6 +917,44 @@ TEST_CASE("Index scan of an index without deltas sees rows deleted by a later co
 	result = con.Query("SELECT v FROM tbl WHERE k = 42");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
 	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE k = 43"));
+}
+
+TEST_CASE("Index scan filters run without the index entry lock", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection reader(db), writer(db);
+	REQUIRE_NO_FAIL(reader.Query("CREATE TABLE t AS SELECT range::INTEGER AS i FROM range(100)"));
+	REQUIRE_NO_FAIL(reader.Query("CREATE INDEX idx ON t(i)"));
+
+	const string operation = GENERATE("COMMIT", "DROP INDEX idx");
+	CAPTURE(operation);
+	if (operation == "COMMIT") {
+		writer.BeginTransaction();
+		REQUIRE_NO_FAIL(writer.Query("INSERT INTO t VALUES (1)"));
+	}
+
+	// Only the NULL-key check sees a NULL. The writer must finish before index_key runs.
+	std::future<unique_ptr<QueryResult>> write;
+	bool finished = false;
+	auto on_null = [&](DataChunk &args, ExpressionState &, Vector &result) {
+		if (args.size() == 1 && !args.data[0].Validity().IsValid(0) && !write.valid()) {
+			write = std::async(std::launch::async, [&]() { return writer.Query(operation); });
+			finished = write.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+			if (!finished) {
+				throw IOException("Writer blocked by index scan filter");
+			}
+		}
+		result.Reference(args.data[0]);
+	};
+	ScalarFunction gate("write_on_null", {LogicalType::INTEGER}, LogicalType::INTEGER, on_null);
+	gate.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	RegisterFunction(reader, gate);
+
+	auto result =
+	    reader.Query("SELECT count(*) FROM t WHERE i < 10 AND "
+	                 "octet_length(index_key({'table':'t', 'index':'idx'}, coalesce(write_on_null(i), 0))) > 0");
+	REQUIRE(finished);
+	REQUIRE_NO_FAIL(write.get());
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
 }
 
 TEST_CASE("Index scans of one index run concurrently", "[index_scan]") {
