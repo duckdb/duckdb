@@ -170,6 +170,18 @@ void TableStatistics::MergeStats(TableStatisticsLock &lock, idx_t i, BaseStatist
 	column_stats[i]->Statistics().Merge(stats, merge_type);
 }
 
+void TableStatistics::MergeDistinctStats(TableStatisticsLock &lock, TableStatistics &other) {
+	D_ASSERT(stats_lock.get() != other.stats_lock.get());
+	D_ASSERT(column_stats.size() == other.column_stats.size());
+	// Caller must have exclusive access to `other` (matching MergeStats); statistics locks are never nested.
+	for (idx_t i = 0; i < column_stats.size(); i++) {
+		if (column_stats[i] && other.column_stats[i] && column_stats[i]->HasDistinctStats() &&
+		    other.column_stats[i]->HasDistinctStats()) {
+			column_stats[i]->DistinctStats().Merge(other.column_stats[i]->DistinctStats());
+		}
+	}
+}
+
 ColumnStatistics &TableStatistics::GetStats(TableStatisticsLock &lock, idx_t i) {
 	return *column_stats[i];
 }

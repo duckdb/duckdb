@@ -220,8 +220,8 @@ ErrorData LocalTableStorage::AppendToTable(DuckTransaction &transaction, TableAp
 	auto &table = table_ref.get();
 	const auto index_end = append_state.current_row;
 	try {
-		table.InitializeAppend(transaction, append_state);
 		auto &collection = *row_groups->collection;
+		table.InitializeAppend(transaction, append_state, deleted_rows == 0 ? &collection : nullptr);
 		for (auto &table_chunk : collection.Chunks(transaction)) {
 			// Append to the base table.
 			table.Append(table_chunk, append_state);

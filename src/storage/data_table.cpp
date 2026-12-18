@@ -1344,12 +1344,13 @@ optional_idx DataTableInfo::CheckpointRowGroupCount(const CheckpointOptions &opt
 	return checkpoint_row_group_count;
 }
 
-void DataTable::InitializeAppend(DuckTransaction &transaction, TableAppendState &state) {
+void DataTable::InitializeAppend(DuckTransaction &transaction, TableAppendState &state,
+                                 optional_ptr<RowGroupCollection> distinct_stats_source) {
 	// obtain the append lock for this table
 	if (!state.append_lock) {
 		throw InternalException("DataTable::AppendLock should be called before DataTable::InitializeAppend");
 	}
-	row_groups->InitializeAppend(transaction, state);
+	row_groups->InitializeAppend(transaction, state, distinct_stats_source);
 }
 
 void DataTable::Append(DataChunk &chunk, TableAppendState &state) {
