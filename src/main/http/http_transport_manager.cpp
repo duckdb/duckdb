@@ -1,4 +1,5 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/http/http_transport_manager_state.hpp"
 
 #include "duckdb/common/exception.hpp"

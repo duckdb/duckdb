@@ -1,4 +1,5 @@
 #include "parquet_reader.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types/decimal.hpp"
 
 #include <string.h>
