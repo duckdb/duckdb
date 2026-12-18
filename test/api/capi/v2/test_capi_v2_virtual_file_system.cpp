@@ -3026,6 +3026,11 @@ TEST_CASE("V2 virtual file system: an overlay's file of an attached database out
 		ExecSQL(fx.conn, "CREATE TABLE seed.t AS SELECT range AS id, hash(range) AS payload FROM range(100000)");
 		ExecSQL(fx.conn, "DETACH seed");
 
+		if (request_cache) {
+			// Local files are only read through the cache when asked to.
+			ExecSQL(fx.conn, "SET cache_local_files = true");
+		}
+
 		// The overlay delegates the open through the context of the connection attaching the database.
 		duckdb_v2_connection_handle attaching = nullptr;
 		REQUIRE(duckdb_v2_connection_create(fx.instance, &attaching, nullptr) == DUCKDB_V2_ERROR_NONE);
@@ -3035,6 +3040,11 @@ TEST_CASE("V2 virtual file system: an overlay's file of an attached database out
 		REQUIRE((overlay.cached_opens > 0) == request_cache);
 		// The file it keeps open underneath holds the database's context, not that of the connection.
 		REQUIRE(overlay.open_files_holding_client == 0);
+		if (request_cache) {
+			// A new cache generation makes the scan reopen the file through the file system the cache handle kept.
+			ExecSQL(fx.conn, "SET enable_external_file_cache = false");
+			ExecSQL(fx.conn, "SET enable_external_file_cache = true");
+		}
 
 		// Reads after the connection is gone reach the profiler and the logger of the reading query.
 		ExecSQL(fx.conn, "PRAGMA enable_profiling = 'no_output'");
