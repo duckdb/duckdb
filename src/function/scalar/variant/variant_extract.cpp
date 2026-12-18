@@ -96,21 +96,7 @@ static ShreddedExtractResult TryShreddedExtractRecursive(const Vector &input,
 			// we only support this for non-nested types for now
 			return ShreddedExtractResult::NOT_SUPPORTED;
 		}
-		// create the shredded vector with an empty unshredded part
-		auto shredded_type = VariantUtils::ShreddedType(input.GetType());
-		Vector shredded_vector(shredded_type, count);
-		auto &top_shredded = StructVector::GetEntries(shredded_vector);
-		// NULL out everything in the unshredded part
-		auto &unshredded_child = top_shredded[0];
-		for (auto &unshredded_entry : StructVector::GetEntries(unshredded_child)) {
-			ConstantVector::SetNull(unshredded_entry, count_t(count));
-		}
-		ConstantVector::SetNull(unshredded_child, count_t(count));
-		auto &shredded_child = top_shredded[1];
-		shredded_child.Reference(input);
-
-		FlatVector::SetSize(shredded_vector, count_t(count));
-		result.Shred(shredded_vector, count);
+		VariantUtils::ShredPrimitive(input, result, count);
 		return ShreddedExtractResult::SUCCESS;
 	}
 	auto &component = components[path_index];
@@ -185,9 +171,8 @@ void VariantUtils::VariantExtract(const Vector &variant_vec, const vector<Varian
 		return;
 	}
 	if (variant_vec.GetVectorType() == VectorType::SHREDDED_VECTOR) {
-		//! Extract without unshredding, by copying the extracted values
-		VariantPathFunction::ExecuteUnary<VectorVariantType>(variant_vec, components, result, count,
-		                                                     WriteExtractResult);
+		//! Extract without unshredding, by referencing the typed column or copying the extracted values
+		VariantPathFunction::ExecuteUnaryVariant(variant_vec, components, result, count, WriteExtractResult);
 		return;
 	}
 

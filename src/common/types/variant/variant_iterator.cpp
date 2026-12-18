@@ -57,9 +57,23 @@ VariantNestedData DecodeNestedData(const string_t &blob, uint32_t byte_offset) {
 	return result;
 }
 
-//! Whether the value at logical position 'index' of a shredded layer is valid (non-NULL)
-bool ShreddedIsValid(const ShreddedVariantIterator &node, idx_t index) {
-	return node.unified.validity.RowIsValid(node.unified.sel->get_index(index));
+//! Reads the untyped_value_index of a wrapper at 'index': 0 is a missing value, and n is the 1-based index of a value
+//! in the unshredded component. Returns false if it is NULL, which is a VARIANT null.
+bool TryGetUntypedValueIndex(const ShreddedVariantIterator &wrapper, idx_t index, uint32_t &result) {
+	auto &untyped = wrapper.GetChild(UNTYPED_VALUE_INDEX).unified;
+	const auto untyped_idx = untyped.sel->get_index(index);
+	if (!untyped.validity.RowIsValid(untyped_idx)) {
+		return false;
+	}
+	result = untyped.GetData<uint32_t>()[untyped_idx];
+	return true;
+}
+
+//! A VariantNode stores its row and its index into a shredded layer in 32 bits
+void CheckIndexWidth(const Vector &vec) {
+	if (vec.size() > NumericLimits<uint32_t>::Maximum()) {
+		throw NotImplementedException("Reading a VARIANT vector with more than 2^32 - 1 values is not supported");
+	}
 }
 
 //! Clears the rows of 'rows' (sized 'count') in which a shredded layer is NULL
@@ -107,6 +121,7 @@ VariantIterator::VariantIterator(const Vector &variant)
     : unshredded(variant.GetVectorType() == VectorType::SHREDDED_VECTOR ? ShreddedVector::GetUnshreddedVector(variant)
                                                                         : variant) {
 	if (variant.GetVectorType() != VectorType::SHREDDED_VECTOR) {
+		CheckIndexWidth(variant);
 		return;
 	}
 	is_shredded = true;
@@ -127,11 +142,14 @@ VariantIterator::VariantIterator(const Vector &unshredded_vec, const Vector &shr
 // ShreddedVariantIterator
 //===--------------------------------------------------------------------===//
 void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
+	CheckIndexWidth(vec);
 	source = vec;
 	vec.ToUnifiedFormat(unified);
 	logical_type = vec.GetType();
 	type_size = GetTypeIdSize(unified.physical_type);
 	type_id = ResolveShreddedTypeId(logical_type, has_fixed_type_id);
+	kind = ShreddedLayerKind::VALUE;
+	can_have_null = unified.validity.CanHaveNull();
 
 	children.clear();
 	sorted_fields.clear();
@@ -156,8 +174,16 @@ void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
 		if (is_wrapper) {
 			//! typed_value and untyped_value_index are read for every value of the wrapper
 			auto &entries = StructVector::GetEntries(vec);
+			D_ASSERT(!entries.empty());
 			for (idx_t i = 0; i < entries.size(); i++) {
 				children[i].Build(entries[i], false);
+			}
+			if (children.size() == 1) {
+				kind = ShreddedLayerKind::TYPED;
+			} else if (children[TYPED_VALUE_INDEX].logical_type.id() == LogicalTypeId::STRUCT) {
+				kind = ShreddedLayerKind::OBJECT_WITH_UNTYPED;
+			} else {
+				kind = ShreddedLayerKind::TYPED_WITH_UNTYPED;
 			}
 		} else {
 			fields_built = children.empty();
@@ -229,7 +255,7 @@ VariantNode VariantIterator::Root(idx_t row) const {
 		//! has the whole shredded struct set to NULL). This must be checked separately because
 		//! ResolveShredded only inspects the typed_value / untyped_value_index of a wrapper, never the
 		//! wrapper's own struct validity.
-		if (!ShreddedIsValid(shredded_format, row)) {
+		if (!shredded_format.IsValid(row)) {
 			return VariantNode::MakeNull(*this);
 		}
 		auto root = VariantNode::ResolveShredded(*this, shredded_format, row, row);
@@ -251,6 +277,7 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 	result.typed_rows.Reset(count);
 	//! A SQL NULL row is resolved from the root
 	CombineShreddedValidity(result.typed_rows, shredded_format, count);
+	bool aligned = true;
 	reference<const ShreddedVariantIterator> layer(shredded_format);
 	for (auto &component : path) {
 		auto &object = layer.get();
@@ -269,9 +296,12 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 		}
 		//! The fields of an object that is not typed in a row are in the unshredded component
 		CombineShreddedValidity(result.typed_rows, typed_value, count);
+		aligned = aligned && !object.unified.sel->IsSet() && !typed_value.unified.sel->IsSet();
 		layer = typed_value.GetField(field.GetIndex());
 	}
-	result.target = layer.get();
+	auto &target = layer.get();
+	result.target = target;
+	result.aligned = aligned && (target.kind == ShreddedLayerKind::VALUE || !target.unified.sel->IsSet());
 	return result;
 }
 
@@ -279,6 +309,57 @@ VariantNode VariantIterator::GetTypedPathValue(const VariantTypedPath &path, idx
 	D_ASSERT(path.IsTypedRow(row));
 	//! Struct fields share the index of their parent, which is the row for the fields of the root
 	return VariantNode::ResolveShredded(*this, *path.target, row, row);
+}
+
+bool VariantIterator::IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const {
+	D_ASSERT(path.IsTypedRow(row));
+	//! Only a NULL typed_value with an untyped_value_index of 0 is missing, see ResolveShredded
+	auto &target = *path.target;
+	if (target.kind == ShreddedLayerKind::VALUE || target.kind == ShreddedLayerKind::TYPED ||
+	    target.GetChild(TYPED_VALUE_INDEX).IsValid(row)) {
+		return false;
+	}
+	uint32_t untyped_value_index;
+	return TryGetUntypedValueIndex(target, row, untyped_value_index) && untyped_value_index == 0;
+}
+
+optional_ptr<const Vector> VariantIterator::GetTypedPathColumn(const VariantTypedPath &path, idx_t count) const {
+	if (!path.target || !path.aligned) {
+		return nullptr;
+	}
+	auto &target = *path.target;
+	auto &typed_value = target.kind == ShreddedLayerKind::VALUE ? target : target.GetChild(TYPED_VALUE_INDEX);
+	if (typed_value.logical_type.IsNested() ||
+	    (!typed_value.has_fixed_type_id && typed_value.logical_type.id() != LogicalTypeId::BOOLEAN)) {
+		return nullptr;
+	}
+	if (!typed_value.can_have_null && !path.typed_rows.IsMaskSet()) {
+		return typed_value.GetVector();
+	}
+	const bool has_untyped = target.kind == ShreddedLayerKind::TYPED_WITH_UNTYPED;
+	for (idx_t row = 0; row < count; row++) {
+		const bool typed_row = path.typed_rows.RowIsValid(row);
+		if (typed_value.IsValid(row)) {
+			if (!typed_row) {
+				//! The typed column is not NULL in a SQL NULL row
+				return nullptr;
+			}
+			continue;
+		}
+		if (!typed_row) {
+			if (shredded_format.IsValid(row)) {
+				//! An object on the path is not typed in this row
+				return nullptr;
+			}
+			continue;
+		}
+		//! A value that is not missing or a VARIANT null is in the unshredded component
+		uint32_t untyped_value_index;
+		if (has_untyped && TryGetUntypedValueIndex(target, row, untyped_value_index) && untyped_value_index != 0) {
+			return nullptr;
+		}
+	}
+	return typed_value.GetVector();
 }
 
 bool VariantIterator::RowIsValid(idx_t row) const {
@@ -310,9 +391,9 @@ VariantNode VariantNode::MakeShredded(const VariantIterator &state, const Shredd
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::SHREDDED;
-	result.row = row;
+	result.row = UnsafeNumericCast<uint32_t>(row);
 	result.shredded_format = content;
-	result.shredded_index = index;
+	result.shredded_index = UnsafeNumericCast<uint32_t>(index);
 	result.overlay_value_index = overlay_value_index;
 	return result;
 }
@@ -322,9 +403,9 @@ VariantNode VariantNode::MakeShredded(const VariantIterator &state, const Shredd
 //===--------------------------------------------------------------------===//
 VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const ShreddedVariantIterator &node, idx_t index,
                                          idx_t row) {
-	if (node.logical_type.id() != LogicalTypeId::STRUCT) {
+	if (node.kind == ShreddedLayerKind::VALUE) {
 		//! A flattened (fully-consistent) primitive - a NULL here represents a VARIANT_NULL value
-		if (!ShreddedIsValid(node, index)) {
+		if (!node.IsValid(index)) {
 			return MakeNull(state);
 		}
 		return MakeShredded(state, node, index, row, 0);
@@ -332,37 +413,32 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 
 	//! A "STRUCT(typed_value, [untyped_value_index])" wrapper
 	auto &typed_value = node.GetChild(TYPED_VALUE_INDEX);
-	const bool has_overlay = node.ChildCount() > 1;
 
-	if (ShreddedIsValid(typed_value, index)) {
+	if (typed_value.IsValid(index)) {
 		//! The value is (at least partially) shredded. The untyped_value_index (overlay) is only relevant
 		//! for OBJECTs (to merge leftover fields) - for primitives and ARRAYs we avoid reading it entirely,
 		//! which is the hot path for fully-shredded values.
-		if (!has_overlay || typed_value.logical_type.id() != LogicalTypeId::STRUCT) {
+		if (node.kind != ShreddedLayerKind::OBJECT_WITH_UNTYPED) {
 			return MakeShredded(state, typed_value, index, row, 0);
 		}
 		//! OBJECT: read the overlay - either NULL (fully shredded) or a 1-based index to the leftover object
-		auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
-		auto untyped_sel = untyped.unified.sel->get_index(index);
-		uint32_t overlay = 0;
-		if (untyped.unified.validity.RowIsValid(untyped_sel)) {
-			overlay = untyped.unified.GetData<uint32_t>()[untyped_sel];
+		uint32_t overlay;
+		if (!TryGetUntypedValueIndex(node, index, overlay)) {
+			overlay = 0;
 		}
 		return MakeShredded(state, typed_value, index, row, overlay);
 	}
 
 	//! The typed value is absent - the value (if any) lives entirely in the unshredded component
-	if (!has_overlay) {
+	if (node.kind == ShreddedLayerKind::TYPED) {
 		//! No unshredded value -> VARIANT_NULL
 		return MakeNull(state);
 	}
-	auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
-	auto untyped_sel = untyped.unified.sel->get_index(index);
-	if (!untyped.unified.validity.RowIsValid(untyped_sel)) {
+	uint32_t overlay_value_index;
+	if (!TryGetUntypedValueIndex(node, index, overlay_value_index)) {
 		//! NULL untyped value -> VARIANT_NULL
 		return MakeNull(state);
 	}
-	auto overlay_value_index = untyped.unified.GetData<uint32_t>()[untyped_sel];
 	if (overlay_value_index == 0) {
 		//! 0 is reserved to indicate a missing value
 		return MakeMissing(state);
@@ -492,8 +568,8 @@ VariantArrayIterator::VariantArrayIterator(const VariantNode &array)
 	auto &content = *array.shredded_format;
 	auto list_data = content.unified.GetData<list_entry_t>();
 	auto &entry = list_data[content.unified.sel->get_index(array.shredded_index)];
-	base = entry.offset;
-	length = entry.length;
+	base = UnsafeNumericCast<uint32_t>(entry.offset);
+	length = UnsafeNumericCast<uint32_t>(entry.length);
 	element_node = content.GetChild(0);
 }
 
@@ -519,23 +595,24 @@ LogicalTypeId VariantArrayIterator::GetTypeId(idx_t i) const {
 // VariantObjectIterator
 //===--------------------------------------------------------------------===//
 VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantIterationOrder order)
-    : state(*object.state), row(object.row), order(order), shredded(object.kind == VariantNode::Kind::SHREDDED) {
+    : state(*object.state), row(object.row), order(order) {
 	auto &unshredded = state.get().unshredded;
+	const bool shredded = object.kind == VariantNode::Kind::SHREDDED;
 	if (!shredded) {
 		auto nested = DecodeNestedData(unshredded.GetBlob(row), unshredded.GetByteOffset(row, object.value_index));
-		base = nested.children_idx;
+		untyped_base = nested.children_idx;
 		raw_count = nested.child_count;
 	} else {
 		//! Shredded object: the typed struct fields, followed by the leftover (overlay) object's fields
 		content = object.shredded_format;
 		shredded_index = object.shredded_index;
 		content->BuildFields();
-		typed_field_count = content->ChildCount();
+		typed_field_count = UnsafeNumericCast<uint32_t>(content->ChildCount());
 		raw_count = typed_field_count;
 		if (object.overlay_value_index != 0) {
 			auto overlay_value_index = object.overlay_value_index - 1;
 			auto nested = DecodeNestedData(unshredded.GetBlob(row), unshredded.GetByteOffset(row, overlay_value_index));
-			overlay_base = nested.children_idx;
+			untyped_base = nested.children_idx;
 			raw_count += nested.child_count;
 		}
 	}
@@ -560,7 +637,7 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 		}
 		untyped_from = ordered_entries.size();
 	}
-	for (idx_t raw_pos = shredded ? typed_field_count : 0; raw_pos < raw_count; raw_pos++) {
+	for (idx_t raw_pos = typed_field_count; raw_pos < raw_count; raw_pos++) {
 		ordered_entries.push_back(RawEntry(raw_pos));
 	}
 	const auto untyped = ordered_entries.begin() + NumericCast<int64_t>(untyped_from);

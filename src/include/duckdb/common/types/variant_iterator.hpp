@@ -106,6 +106,18 @@ private:
 	VectorIterator<UnshreddedVariantLayout> data;
 };
 
+//! How a value of a shredded layer is resolved, decided once per layer in ShreddedVariantIterator::Build
+enum class ShreddedLayerKind : uint8_t {
+	//! A typed value without a wrapper, e.g. a fully-consistent primitive
+	VALUE,
+	//! A wrapper with only a typed_value
+	TYPED,
+	//! A wrapper with a typed_value that is not an object, and an untyped_value_index
+	TYPED_WITH_UNTYPED,
+	//! A wrapper with a typed object, and an untyped_value_index that also holds its leftover fields
+	OBJECT_WITH_UNTYPED
+};
+
 //! A recursive, self-similar view over the typed ("shredded") component of a variant
 struct ShreddedVariantIterator {
 public:
@@ -150,6 +162,15 @@ public:
 		}
 		return optional_idx();
 	}
+	//! Whether the value at logical position 'index' of this layer is not NULL
+	bool IsValid(idx_t index) const {
+		return !can_have_null || unified.validity.RowIsValidUnsafe(unified.sel->get_index(index));
+	}
+	//! The vector of this layer
+	const Vector &GetVector() const {
+		D_ASSERT(source);
+		return *source;
+	}
 
 public:
 	//! The unified format of this layer
@@ -160,6 +181,10 @@ public:
 	VariantLogicalType type_id = VariantLogicalType::VARIANT_NULL;
 	//! Whether type_id holds for every value of this layer (BOOLEAN resolves per value)
 	bool has_fixed_type_id = false;
+	//! How a value of this layer is resolved
+	ShreddedLayerKind kind = ShreddedLayerKind::VALUE;
+	//! Whether this layer has a validity mask
+	bool can_have_null = true;
 	//! The size of the physical payload of this layer
 	idx_t type_size = 0;
 	//! STRUCT: the field names
@@ -197,6 +222,8 @@ private:
 	optional_ptr<const ShreddedVariantIterator> target;
 	//! The rows that are not NULL and have every object on the path typed
 	ValidityMask typed_rows;
+	//! Whether the rows of the target layer are the rows of the vector, i.e. no layer on the path has a selection
+	bool aligned = false;
 
 	friend class VariantIterator;
 };
@@ -220,6 +247,11 @@ public:
 	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const;
 	//! The value at a typed path in a typed row (MISSING if absent)
 	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const;
+	//! Whether the value at a typed path is missing in a typed row, read from the validity of the typed layers
+	bool IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const;
+	//! The typed column of a typed path that ends in a primitive, if it holds the value of every row that has a value
+	//! at the path other than a VARIANT null. The other rows are NULL in it.
+	optional_ptr<const Vector> GetTypedPathColumn(const VariantTypedPath &path, idx_t count) const;
 
 private:
 	//! The "core": the unshredded component reader (plain vector iterators)
@@ -242,7 +274,7 @@ struct VariantNodeStorageAccess;
 //! A lightweight cursor pointing at a single logical VARIANT value.
 class VariantNode {
 public:
-	enum class Kind {
+	enum class Kind : uint8_t {
 		NULL_VALUE, //! a (SQL/variant) NULL value
 		MISSING,    //! an absent value (e.g. a missing object field)
 		UNSHREDDED, //! a value living in the unshredded component
@@ -317,21 +349,21 @@ private:
 private:
 	//! The owning iterator this value lives in (null only for a default-constructed cursor)
 	optional_ptr<const VariantIterator> state;
-	Kind kind;
-
-	//! The row this value belongs to (used for the unshredded component / overlay lookups)
-	idx_t row = 0;
-	//! UNSHREDDED: 0-based index into the 'values' array of the unshredded component
-	uint32_t value_index = 0;
-
 	//! SHREDDED: the current layer in the shredded format tree (the resolved 'typed_value', i.e. the
 	//! object struct, the array list, or the primitive)
 	optional_ptr<const ShreddedVariantIterator> shredded_format;
-	//! SHREDDED: the (logical) index into shredded_format
-	idx_t shredded_index = 0;
+	//! The row this value belongs to (used for the unshredded component / overlay lookups)
+	uint32_t row = 0;
+	union {
+		//! UNSHREDDED: 0-based index into the 'values' array of the unshredded component
+		uint32_t value_index = 0;
+		//! SHREDDED: the (logical) index into shredded_format
+		uint32_t shredded_index;
+	};
 	//! SHREDDED OBJECT: 1-based index into the unshredded component holding the leftover fields
 	//! (0 means there is no leftover object to merge)
 	uint32_t overlay_value_index = 0;
+	Kind kind;
 
 	friend class VariantIterator;
 	friend class VariantArrayIterator;
@@ -343,7 +375,7 @@ inline VariantNode VariantNode::MakeUnshredded(const VariantIterator &state, idx
 	VariantNode result;
 	result.state = &state;
 	result.kind = Kind::UNSHREDDED;
-	result.row = row;
+	result.row = UnsafeNumericCast<uint32_t>(row);
 	result.value_index = value_index;
 	return result;
 }
@@ -391,13 +423,13 @@ public:
 private:
 	//! The owning iterator this array's elements live in (always non-null for a real ARRAY node)
 	reference<const VariantIterator> state;
-	idx_t row;
-	idx_t length;
-	bool shredded;
-	//! UNSHREDDED: the 'children' base index; SHREDDED: the list offset of the array's elements
-	idx_t base;
 	//! SHREDDED: the element layer of the array
 	optional_ptr<const ShreddedVariantIterator> element_node;
+	uint32_t row;
+	uint32_t length;
+	//! UNSHREDDED: the 'children' base index; SHREDDED: the list offset of the array's elements
+	uint32_t base;
+	bool shredded;
 };
 
 //! A single (key, value) entry of an OBJECT
@@ -475,7 +507,7 @@ public:
 	}
 	//! The number of typed fields, which are the first raw entries
 	idx_t GetTypedFieldCount() const {
-		return shredded ? typed_field_count : 0;
+		return typed_field_count;
 	}
 	//! The value of a typed field of a shredded object, MISSING if the field is absent in this row
 	VariantNode TypedFieldValue(idx_t field) const;
@@ -487,34 +519,30 @@ private:
 	}
 	//! Whether the raw position is a typed field of a shredded object
 	bool IsTypedField(idx_t raw_pos) const {
-		return shredded && raw_pos < typed_field_count;
+		return raw_pos < typed_field_count;
 	}
 	//! The 'children' index of an unshredded entry or of a leftover entry of a shredded object
 	idx_t UntypedChildIndex(idx_t raw_pos) const {
-		return shredded ? overlay_base + (raw_pos - typed_field_count) : base + raw_pos;
+		return untyped_base + (raw_pos - typed_field_count);
 	}
 
 private:
 	//! The owning iterator this object's values live in (always non-null for a real OBJECT node)
 	reference<const VariantIterator> state;
-	idx_t row;
-	VariantIterationOrder order;
-	bool shredded;
-	//! Total number of raw entries (typed fields + leftover fields), before missing-field skipping
-	idx_t raw_count;
-
-	//! UNSHREDDED: the 'children' base index of the object
-	idx_t base;
-
-	//! SHREDDED: the object's typed struct layer + its index, the number of typed fields, and the
-	//! 'children' base index of the leftover (overlay) object
+	//! SHREDDED: the object's typed struct layer
 	optional_ptr<const ShreddedVariantIterator> content;
-	idx_t shredded_index;
-	idx_t typed_field_count;
-	idx_t overlay_base;
-
 	//! LEXICOGRAPHIC: the entries materialized and sorted by key up-front
 	vector<VariantObjectEntry> ordered_entries;
+	uint32_t row;
+	//! Total number of raw entries (typed fields + leftover fields), before missing-field skipping
+	uint32_t raw_count;
+	//! The number of typed fields, 0 for an unshredded object
+	uint32_t typed_field_count = 0;
+	//! The 'children' base index of the untyped entries: the unshredded object, or the leftover (overlay) object
+	uint32_t untyped_base = 0;
+	//! SHREDDED: the index of the object in its typed struct layer
+	uint32_t shredded_index = 0;
+	VariantIterationOrder order;
 
 	friend class Iterator;
 };
@@ -567,6 +595,14 @@ public:
 	//! See VariantIterator::GetTypedPathValue
 	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
 		return state.GetTypedPathValue(path, row);
+	}
+	//! See VariantIterator::IsTypedPathMissing
+	bool IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const {
+		return state.IsTypedPathMissing(path, row);
+	}
+	//! See VariantIterator::GetTypedPathColumn
+	optional_ptr<const Vector> GetTypedPathColumn(const VariantTypedPath &path, idx_t row_count) const {
+		return state.GetTypedPathColumn(path, row_count);
 	}
 	idx_t size() const {
 		return count;
