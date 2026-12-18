@@ -6426,9 +6426,10 @@ public:
 	}
 };
 
-enum class ProbeToken { OPEN_BRACKET, WORD };
+enum class ProbeToken { OPEN_BRACKET, OPTIONAL_PARENTHESIS, WORD };
 
-//! Consumes one token: '(' or '[', or a token with the WORD class, which string literals have as well
+//! Consumes one token: '(' or '[', a '(' when there is one, or a token with the WORD class, which string literals
+//! have as well
 class SingleTokenProbeMatcher final : public AtomicMatcher {
 public:
 	explicit SingleTokenProbeMatcher(ProbeToken probe_token_p)
@@ -6440,13 +6441,25 @@ public:
 		if (!token) {
 			return MatcherResult::Failure();
 		}
-		const bool matches = probe_token == ProbeToken::OPEN_BRACKET
-		                         ? token->text == "(" || token->text == "["
-		                         : (token->token_class & MatcherTokenClass::WORD) != 0;
-		if (!matches) {
-			return MatcherResult::Failure();
+		bool matches = false;
+		switch (probe_token) {
+		case ProbeToken::OPEN_BRACKET:
+			matches = token->text == "(" || token->text == "[";
+			break;
+		case ProbeToken::OPTIONAL_PARENTHESIS:
+			matches = token->text == "(";
+			break;
+		case ProbeToken::WORD:
+			matches = (token->token_class & MatcherTokenClass::WORD) != 0;
+			break;
 		}
 		auto start_offset = optional_idx(token->offset);
+		if (!matches) {
+			if (probe_token != ProbeToken::OPTIONAL_PARENTHESIS) {
+				return MatcherResult::Failure();
+			}
+			return state.AllocateParseResult<IdentifierParseResult>(string("probe"), start_offset, optional_idx(0));
+		}
 		auto length = optional_idx(token->length);
 		state.token_iterator.Advance(1);
 		return state.AllocateParseResult<IdentifierParseResult>(string("probe"), start_offset, length);
@@ -6458,13 +6471,24 @@ public:
 		return "SINGLE_TOKEN_PROBE";
 	}
 	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
-		if (probe_token == ProbeToken::OPEN_BRACKET) {
+		switch (probe_token) {
+		case ProbeToken::OPEN_BRACKET:
 			first_set.AddLiteral(table.Lookup("(").LiteralId());
 			first_set.AddLiteral(table.Lookup("[").LiteralId());
-		} else {
+			break;
+		case ProbeToken::OPTIONAL_PARENTHESIS:
+			first_set.AddLiteral(table.Lookup("(").LiteralId());
+			first_set.nullable = true;
+			break;
+		case ProbeToken::WORD:
 			first_set.class_mask = MatcherTokenClass::WORD;
+			break;
 		}
 		first_set.SetSingleToken();
+	}
+	bool FirstSetsListAllTokens() const override {
+		// a string literal is not in the sets of the matcher of words
+		return probe_token != ProbeToken::WORD;
 	}
 
 private:
@@ -6506,6 +6530,10 @@ unique_ptr<Matcher> CreateTripleMatcher(const PEGKeywordHelper &) {
 
 unique_ptr<Matcher> CreateOpenBracketMatcher(const PEGKeywordHelper &) {
 	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::OPEN_BRACKET);
+}
+
+unique_ptr<Matcher> CreateOptionalParenthesisMatcher(const PEGKeywordHelper &) {
+	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::OPTIONAL_PARENTHESIS);
 }
 
 unique_ptr<Matcher> CreateWordMatcher(const PEGKeywordHelper &) {
@@ -6569,6 +6597,13 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEOB ( 'x' PROBEEND", CreateOpenBracketMatcher) == "42");
 		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEOB [ 'x' PROBEEND", CreateOpenBracketMatcher) == "42");
 	}
+	SECTION("A matcher that consumes a bracket only when there is one") {
+		const vector<string> rules {"ProbeNOpen <- 'PROBENOPEN'", "ProbeNDecoy <- 'PROBEO' 'DECOY'",
+		                            "ProbeNSeq <- 'PROBEO' ProbeNOpen Identifier ')' StringLiteral",
+		                            "ProbeNChoice <- ProbeNDecoy / ProbeNSeq"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEO foo ) 'x'", CreateOptionalParenthesisMatcher) == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEO ( foo ) 'x'", CreateOptionalParenthesisMatcher) == "42");
+	}
 	SECTION("A matcher of words consumes a string") {
 		const vector<string> rules {
 		    "ProbeWord <- 'PROBEWORDRULE'", "ProbeWordDecoy <- 'PROBEWORD' 'PROBEWORDX'? StringLiteral 'DECOY'",
@@ -6601,6 +6636,21 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeCycA <- ProbeCycB", "ProbeCycB <- ProbeCycA"}, "SELECT 1") ==
 		        "1");
 		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeLeft <- ProbeLeft 'PROBEX'"}, "SELECT 1") == "1");
+	}
+	SECTION("A leading choice with an alternative that refers back to its rule") {
+		const vector<string> rules {"ProbeCycOk <- ('PROBEX' / ProbeCycOk / 'PROBEX' 'PROBEY') 'PROBEZ'",
+		                            "ProbeCycOther <- 'PROBEX' 'PROBEY' 'PROBEW'",
+		                            "ProbeCycOkAtom <- ProbeCycOk / ProbeCycOther"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEX PROBEY PROBEW") == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEX PROBEZ") == "42");
+	}
+	SECTION("Leading choices of two rules that refer to each other") {
+		const vector<string> rules {"ProbeMutA <- ('PROBEX' / ProbeMutB / 'PROBEX' 'PROBEY') 'PROBEZ'",
+		                            "ProbeMutB <- ('PROBEX' / ProbeMutA / 'PROBEX' 'PROBEY') 'PROBEV'",
+		                            "ProbeMutOther <- 'PROBEX' 'PROBEY' 'PROBEW'",
+		                            "ProbeMutAtom <- ProbeMutA / ProbeMutOther"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEX PROBEY PROBEW") == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEX PROBEZ") == "42");
 	}
 	SECTION("The error of a statement is where it is without the checks") {
 		// the tail check skips the sequence at the number, the sequence itself fails at the second name

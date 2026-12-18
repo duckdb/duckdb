@@ -572,19 +572,14 @@ public:
 	virtual void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const {
 		first_set.SetAny();
 	}
-	//! Whether every token the matcher consumes is in its FIRST or SECOND set; only asked of matchers that can consume
-	//! more than one token, as the sets describe the first two
+	//! Whether the FIRST and SECOND sets list every token the matcher consumes, a string literal through the STRING
+	//! class. The sequence checks assume nothing about the tokens of a matcher that does not state this
 	virtual bool FirstSetsListAllTokens() const {
 		return false;
 	}
-	//! Whether the matcher can consume a bracket; only asked of matchers whose tokens are not all known
+	//! Whether the matcher can consume a bracket; only asked of matchers whose sets do not list all their tokens
 	virtual bool ConsumesBrackets() const {
 		return true;
-	}
-	//! Whether the matcher fails on every string literal, which has the WORD class as well; only asked of matchers
-	//! whose FIRST or SECOND set has the WORD class without the STRING class
-	virtual bool RejectsStringLiterals() const {
-		return false;
 	}
 };
 

@@ -402,7 +402,7 @@ private:
 
 	const GrammarLiteralTable &table;
 	vector<SequenceCheckNode> nodes;
-	//! a matcher of the grammar may consume a string literal through the WORD class of its sets alone
+	//! a matcher whose tokens are not known may consume a string literal through the WORD class of its sets alone
 	bool strings_match_words = false;
 	//! literal ids of the brackets of each pair of BRACKET_PAIRS
 	vector<uint16_t> open_literals;
@@ -514,15 +514,10 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 		return;
 	}
 	auto &atomic = static_cast<const AtomicMatcher &>(matcher);
-	// a string literal passes a test for the WORD class
-	const bool consumes_strings = WordsWithoutStrings(first) && !atomic.RejectsStringLiterals();
-	strings_match_words = strings_match_words || consumes_strings;
-	bool tokens_known = !first.any && !first.one.any && !first.second.any;
-	if (tokens_known && !first.second.IsEmpty()) {
-		// the sets describe two tokens: a longer match has to state that it stays within them
-		tokens_known = atomic.FirstSetsListAllTokens();
-	}
+	// the sets only bound the first two tokens: the matcher has to state that it consumes nothing else
+	const bool tokens_known = !first.any && !first.one.any && !first.second.any && atomic.FirstSetsListAllTokens();
 	if (!tokens_known) {
+		strings_match_words = strings_match_words || WordsWithoutStrings(first);
 		if (atomic.ConsumesBrackets()) {
 			node.consumed.MarkUnbalanced();
 		} else {
@@ -534,9 +529,6 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 	// the matcher consumes tokens of its FIRST and SECOND sets only
 	AddTokens(node.consumed, first);
 	AddTokens(node.consumed, first.second);
-	if (consumes_strings) {
-		node.consumed.class_mask |= MatcherTokenClass::STRING;
-	}
 	node.bracket = SingleBracket(first, node.bracket_pair);
 	if (node.bracket != BracketKind::NONE || HasBracket(first) || HasBracket(first.second)) {
 		// a bracket is only consumed as part of a balanced pair in one sequence, by matchers of that bracket alone
@@ -617,7 +609,8 @@ void SequenceCheckAnalysis::AddTokens(ConsumedTokens &target, const MatcherToken
 }
 
 BracketKind SequenceCheckAnalysis::SingleBracket(const MatcherFirstSet &first, idx_t &pair_idx) const {
-	if (first.class_mask || !first.second.IsEmpty()) {
+	// a matcher that can match nothing leaves the bracket out
+	if (first.nullable || first.class_mask || !first.second.IsEmpty()) {
 		return BracketKind::NONE;
 	}
 	idx_t literal_count = 0;
@@ -1013,6 +1006,42 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 	return sequence_checks;
 }
 
+//! Clears the alternative checks (one-based indexes per check, zero for none) that lead back to a check they are
+//! reached from: evaluating a check would never return from them
+void RemoveAlternativeCycles(vector<vector<uint16_t>> &alternative_indexes) {
+	enum class Visit : uint8_t { NOT_VISITED, ON_PATH, DONE };
+	vector<Visit> visits(alternative_indexes.size(), Visit::NOT_VISITED);
+	vector<idx_t> next_alternative(alternative_indexes.size(), 0);
+	vector<idx_t> path;
+	for (idx_t root = 0; root < alternative_indexes.size(); root++) {
+		if (visits[root] != Visit::NOT_VISITED) {
+			continue;
+		}
+		visits[root] = Visit::ON_PATH;
+		path.push_back(root);
+		while (!path.empty()) {
+			auto current = path.back();
+			auto &alternatives = alternative_indexes[current];
+			if (next_alternative[current] == alternatives.size()) {
+				visits[current] = Visit::DONE;
+				path.pop_back();
+				continue;
+			}
+			auto &alternative = alternatives[next_alternative[current]++];
+			if (!alternative) {
+				continue;
+			}
+			auto target = alternative - 1U;
+			if (visits[target] == Visit::ON_PATH) {
+				alternative = 0;
+			} else if (visits[target] == Visit::NOT_VISITED) {
+				visits[target] = Visit::ON_PATH;
+				path.push_back(target);
+			}
+		}
+	}
+}
+
 } // namespace
 
 void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table, const Tokenizer &tokenizer) {
@@ -1045,12 +1074,12 @@ void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table
 		first.first_suffices = false;
 	}
 	// the alternatives of a leading choice that are checked sequences themselves, behind their rule wrappers
-	for (auto &check : sequence_checks) {
-		auto leading_choice = check->GetLeadingChoice();
+	vector<vector<uint16_t>> alternative_indexes(sequence_checks.size());
+	for (idx_t check_idx = 0; check_idx < sequence_checks.size(); check_idx++) {
+		auto leading_choice = sequence_checks[check_idx]->GetLeadingChoice();
 		if (!leading_choice) {
 			continue;
 		}
-		vector<optional_ptr<const MatcherSequenceCheck>> alternative_checks;
 		for (auto &alternative : leading_choice->matchers) {
 			reference<const Matcher> sequence(alternative.get());
 			// a walk of more steps than there are matchers is in a cycle of rules that only refer to each other
@@ -1062,10 +1091,19 @@ void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table
 				}
 				sequence = sequence.get().Cast<ListMatcher>().matchers[0].get();
 			}
-			auto index = sequence.get().first_set.sequence_check_index;
+			alternative_indexes[check_idx].push_back(sequence.get().first_set.sequence_check_index);
+		}
+	}
+	RemoveAlternativeCycles(alternative_indexes);
+	for (idx_t check_idx = 0; check_idx < sequence_checks.size(); check_idx++) {
+		if (alternative_indexes[check_idx].empty()) {
+			continue;
+		}
+		vector<optional_ptr<const MatcherSequenceCheck>> alternative_checks;
+		for (auto index : alternative_indexes[check_idx]) {
 			alternative_checks.push_back(index ? sequence_checks[index - 1].get() : nullptr);
 		}
-		check->SetAlternativeChecks(std::move(alternative_checks));
+		sequence_checks[check_idx]->SetAlternativeChecks(std::move(alternative_checks));
 	}
 	// a repetition of a checked sequence starts like the sequence
 	for (auto &repetition : analysis.Repetitions()) {
