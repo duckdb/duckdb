@@ -15,9 +15,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundRefere
 		return nullptr;
 	}
 	// statistics of another type describe a different input of the lambda body
-	if (ref_stats[index]->GetType() != ref.GetReturnType()) {
-		return nullptr;
-	}
+	D_ASSERT(ref_stats[index]->GetType() == ref.GetReturnType());
 	return ref_stats[index]->ToUnique();
 }
 
