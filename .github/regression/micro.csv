@@ -48,6 +48,7 @@ benchmark/micro/result_collection/stream_drop.benchmark
 benchmark/micro/result_collection/stream_materialize.benchmark
 benchmark/parquet/dlba_read-long-1000000.benchmark
 benchmark/micro/parquet/read_ahead_delayed_files.benchmark
+benchmark/micro/parquet/read_shredded_variant_field.benchmark
 benchmark/micro/update/upsert_select_cast_key.benchmark
 benchmark/micro/update/upsert_enum_key.benchmark
 benchmark/micro/aggregate/min_double.benchmark
