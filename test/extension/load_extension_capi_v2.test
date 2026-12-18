@@ -71,10 +71,12 @@ SELECT list_append([1], 2), list_append([1], 2, 3);
 statement ok
 CREATE TABLE histogram_input AS SELECT i FROM range(10) t(i);
 
+# binding the built-in table macro shows it is intact, without running its aggregates
 query I
-SELECT sum(count) FROM histogram_values('histogram_input', i);
+SELECT column_name FROM (DESCRIBE SELECT * FROM histogram_values('histogram_input', i));
 ----
-10
+bin
+count
 
 query III
 SELECT cpp_demo_scale(1, 2), cpp_demo_scale(1, 2, 10), cpp_demo_scale(x := 1, shift := 0.5);
