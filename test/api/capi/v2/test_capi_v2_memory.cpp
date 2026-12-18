@@ -167,6 +167,10 @@ TEST_CASE("V2 memory: reserve, resize and release", "[capi_v2][memory]") {
 	REQUIRE(observed.grow_error.find("Out of Memory") != std::string::npos);
 	REQUIRE(observed.sizes == std::vector<idx_t> {40000000, 40000000, 20000000});
 
+	// a size past the limit is refused before it is charged
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM capi_reserve(4611686018427387904)") ==
+	        DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY);
+
 	// everything was released
 	duckdb_v2_result_handle r = nullptr;
 	REQUIRE(Query(fx.conn,

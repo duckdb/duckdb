@@ -424,6 +424,7 @@ DuckDB::DuckDB(const char *path, DBConfig *new_config) : instance(make_shared_pt
 		ExtensionHelper::LoadAllExtensions(*this);
 	}
 	instance->db_manager->FinalizeStartup();
+	instance->FinishStartup();
 }
 
 DuckDB::DuckDB(const string &path, DBConfig *config) : DuckDB(path.c_str(), config) {
@@ -436,6 +437,7 @@ shared_ptr<DuckDB> DuckDB::CreateEmpty(DBConfig *config) {
 	if (instance->config.options.load_extensions) {
 		ExtensionHelper::LoadAllExtensions(*db);
 	}
+	instance->FinishStartup();
 	return db;
 }
 
@@ -443,6 +445,14 @@ DuckDB::DuckDB(DatabaseInstance &instance_p) : instance(instance_p.shared_from_t
 }
 
 DuckDB::~DuckDB() {
+}
+
+bool DatabaseInstance::StartupFinished() const {
+	return startup_finished;
+}
+
+void DatabaseInstance::FinishStartup() {
+	startup_finished = true;
 }
 
 SecretManager &DatabaseInstance::GetSecretManager() {

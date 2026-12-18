@@ -95,6 +95,9 @@ public:
 	DUCKDB_API static const DatabaseInstance &GetDatabase(const ClientContext &context);
 
 	DUCKDB_API bool ExtensionIsLoaded(const string &name);
+	//! Whether opening finished: until then no connection or query of another thread can exist
+	bool StartupFinished() const;
+	void FinishStartup();
 
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
 
@@ -153,6 +156,7 @@ private:
 	//! Set in Initialize. TableFunctionQueryFilter runs a query - naming it from the multi-file scan, which extensions
 	//! instantiate, would link the entire engine into them.
 	create_file_filter_fun_t create_file_filter;
+	atomic<bool> startup_finished {false};
 };
 
 //! A describe function for an extension class, so that loading it by class goes through the same path as linked

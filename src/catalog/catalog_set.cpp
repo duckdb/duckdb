@@ -423,11 +423,11 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
-	} else if (!catalog.IsSystemCatalog()) {
+	} else if (!catalog.IsSystemCatalog() || !transaction.db.StartupFinished()) {
 		// a non-transactional alter can destroy the old entry right away
 		entry_to_destroy = new_entry->TakeChild();
 	}
-	// extension loads alter system catalog entries while queries run, so there the old entry stays as the child
+	// after startup, extension loads alter system catalog entries while queries run, so the old entry stays
 
 	// Update shared entry state only after the alter is installed and rollbackable.
 	if (new_entry->name != entry->name) {

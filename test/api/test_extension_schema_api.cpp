@@ -552,6 +552,72 @@ TEST_CASE("Test concurrent extension loads adding overloads to one macro", "[api
 	}
 }
 
+static void ReturnArgumentCount(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(Value::INTEGER(NumericCast<int32_t>(args.ColumnCount())), count_t(args.size()));
+}
+
+static ScalarFunction ArgumentCountFunction(idx_t arguments) {
+	return ScalarFunction("uaf_probe", duckdb::vector<LogicalType>(arguments, LogicalType::INTEGER),
+	                      LogicalType::INTEGER, ReturnArgumentCount);
+}
+
+TEST_CASE("Test concurrent extension loads adding overloads to a scalar function set", "[api]") {
+	for (idx_t iteration = 0; iteration < 30; iteration++) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		// registered after startup, so every load below replaces an entry a query may still be binding
+		ExtensionLoader(*db.instance, "ext_base").RegisterFunction(ArgumentCountFunction(3));
+		std::mutex error_lock;
+		duckdb::vector<string> errors;
+		auto record_error = [&](const string &error) {
+			std::lock_guard<std::mutex> guard(error_lock);
+			errors.push_back(error);
+		};
+		std::atomic<bool> loading {true};
+		std::atomic<idx_t> queries {0};
+		std::thread reader([&]() {
+			Connection reader_con(db);
+			do {
+				auto result = reader_con.Query("SELECT uaf_probe(1, 2, 3)");
+				if (result->HasError()) {
+					record_error("reader: " + result->GetError());
+				} else if (result->Collection().GetValue(0, 0) != Value::INTEGER(3)) {
+					record_error("reader: " + result->Collection().GetValue(0, 0).ToString());
+				}
+				queries++;
+			} while (loading);
+		});
+		// each load adds overloads one by one, so the set is replaced many times while the reader runs
+		std::thread loads([&]() {
+			idx_t arguments = 4;
+			for (auto &extension : {"ext_a", "ext_b", "ext_c"}) {
+				try {
+					ExtensionLoader loader(*db.instance, extension);
+					for (idx_t i = 0; i < 4; i++) {
+						loader.RegisterFunction(ArgumentCountFunction(arguments++));
+					}
+				} catch (std::exception &ex) {
+					record_error(string(extension) + ": " + ErrorData(ex).Message());
+				}
+			}
+		});
+		loads.join();
+		loading = false;
+		reader.join();
+		INFO("iteration " << iteration);
+		INFO("errors: " << StringUtil::Join(errors, "; "));
+		REQUIRE(errors.empty());
+		REQUIRE(queries > 0);
+
+		auto result = con.Query("SELECT uaf_probe(1, 2, 3), uaf_probe(1, 2, 3, 4), "
+		                        "uaf_probe(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {3}));
+		REQUIRE(CHECK_COLUMN(result, 1, {4}));
+		REQUIRE(CHECK_COLUMN(result, 2, {15}));
+	}
+}
+
 TEST_CASE("Test an extension load refuses a macro overload with existing parameter types", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
