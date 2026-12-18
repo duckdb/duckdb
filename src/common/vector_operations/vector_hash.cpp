@@ -21,11 +21,9 @@ namespace duckdb {
 namespace {
 
 struct HashOp {
-	static const hash_t NULL_HASH = 0xbf58476d1ce4e5b9;
-
 	template <class T>
 	static hash_t Operation(T input, bool is_null) {
-		return is_null ? NULL_HASH : duckdb::Hash<T>(input);
+		return is_null ? VectorOperations::NULL_HASH : duckdb::Hash<T>(input);
 	}
 };
 
@@ -39,12 +37,6 @@ struct CachedHashOp {
 template <>
 hash_t CachedHashOp::Operation(hash_t input) {
 	return input;
-}
-
-hash_t CombineHashScalar(hash_t a, hash_t b) {
-	a ^= a >> 32;
-	a *= 0xd6e8feb86659fd93U;
-	return a ^ b;
 }
 
 template <bool HAS_RSEL, bool HAS_SEL_VECTOR, class T, bool INPUT_IS_ALREADY_HASH>
@@ -177,7 +169,7 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 			cursor.set_index(ridx, entry.offset);
 			referenced += entry.length;
 		} else if (FIRST_HASH) {
-			hdata[ridx] = HashOp::NULL_HASH;
+			hdata[ridx] = VectorOperations::NULL_HASH;
 		}
 		// Empty or NULL non-first elements have no effect.
 	}
@@ -291,7 +283,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					hdata[i] = CombineHashScalar(hdata[i], chdata[offset]);
 				}
 			} else if (FIRST_HASH) {
-				hdata[i] = HashOp::NULL_HASH;
+				hdata[i] = VectorOperations::NULL_HASH;
 			}
 		}
 	} else {
@@ -323,7 +315,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					ahdata[j] = 0;
 				}
 			} else if (FIRST_HASH) {
-				hdata[ridx] = HashOp::NULL_HASH;
+				hdata[ridx] = VectorOperations::NULL_HASH;
 			}
 		}
 	}

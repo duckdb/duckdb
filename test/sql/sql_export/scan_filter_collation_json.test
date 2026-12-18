@@ -1,0 +1,66 @@
+# name: test/sql/sql_export/scan_filter_collation_json.test
+# description: A pushed scan filter keeps an aliased string type as it is
+# group: [sql_export]
+
+require json
+
+statement ok
+CREATE TABLE documents(k INTEGER, j JSON);
+
+statement ok
+INSERT INTO documents VALUES (1, '"a"'), (2, '"A"'), (3, NULL);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+statement ok
+SET debug_verify_serializer=true;
+
+# the default collation is one that compares bytes, so the operands stay JSON when the filter is bound
+statement ok
+SET default_collation='C';
+
+query II
+EXPLAIN (SQL) SELECT k FROM documents WHERE j = '"A"'::JSON;
+----
+sql	<!REGEX>:(?s).*COLLATE.*
+
+query I
+SELECT k FROM documents WHERE j = '"A"'::JSON;
+----
+2
+
+query I
+SELECT k FROM documents WHERE list_position(['"A"'::JSON], j) = 1;
+----
+2
+
+statement ok
+RESET default_collation;
+
+# beside a string under a collation with a key function, the string is stated as binary and the JSON column is not
+query II
+EXPLAIN (SQL) SELECT k FROM documents WHERE hash(j, 'x' COLLATE nocase) = hash('"A"'::JSON, 'x' COLLATE nocase);
+----
+sql	<REGEX>:(?s).*hash\(r0\.column1, CAST\('x' COLLATE "binary" AS VARCHAR\)\).*
+
+query I
+SELECT k FROM documents WHERE hash(j, 'x' COLLATE nocase) = hash('"A"'::JSON, 'x' COLLATE nocase);
+----
+2
+
+# Under a default collation with a key function the binder collates the JSON column as well. The key function stays
+# in the generated text, and its result is stated as binary beside the string.
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (SQL) SELECT k FROM documents WHERE hash(j, 'x') = hash('"A"'::JSON, 'x');
+----
+sql	<REGEX>:(?s).*nocase\(CAST\(r0\.column1 AS VARCHAR\)\) COLLATE "binary", CAST\('x' COLLATE "binary" AS VARCHAR\)\).*
+
+query I
+SELECT k FROM documents WHERE hash(j, 'x') = hash('"A"'::JSON, 'x') ORDER BY k;
+----
+1
+2

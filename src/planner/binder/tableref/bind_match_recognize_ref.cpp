@@ -474,7 +474,7 @@ static case_insensitive_map_t<vector<string>> BuildMeasureSymbols(const case_ins
 		if (measure_symbols.find(subset.name) != measure_symbols.end()) {
 			throw BinderException("SUBSET name \"%s\" is already a pattern variable", subset.name);
 		}
-		vector<string> members;
+		auto members = vector<string>::WithCapacity(subset.members.size());
 		for (auto &member : subset.members) {
 			if (union_names.count(member)) {
 				throw BinderException("SUBSET \"%s\" is built out of \"%s\", which is itself a SUBSET - a union "
@@ -524,7 +524,7 @@ BuildMatcherInputs(BoundSelectNode &define_node, const vector<MatchRecognizeNavi
 
 	// an aggregate reads its operand off the rows the matcher has mapped, so the operand is one of the
 	// columns it is handed, the same as a navigation's is
-	vector<optional_idx> aggregate_operands;
+	auto aggregate_operands = vector<optional_idx>::WithCapacity(aggregates.size());
 	for (auto &aggregate : aggregates) {
 		if (!aggregate.column.IsValid()) {
 			// COUNT(*) reads no column: what it counts is the rows themselves
@@ -661,9 +661,11 @@ static void FinishMatchData(const MatchRecognizeConfig &config, vector<string> d
 	if (!config.after_match_variable.empty()) {
 		match_data.after_match_variable = MatchRecognizeDefineColumn(config.after_match_variable);
 	}
+	match_data.subsets.reserve(config.subsets.size());
 	for (auto &subset : config.subsets) {
 		MatchRecognizeFunctionData::Subset union_variable;
 		union_variable.name = MatchRecognizeDefineColumn(subset.name);
+		union_variable.members.reserve(subset.members.size());
 		for (auto &member : subset.members) {
 			union_variable.members.push_back(MatchRecognizeDefineColumn(member));
 		}
@@ -771,7 +773,7 @@ static unique_ptr<SelectNode> BuildOutputNode(const MatchRecognizeConfig &config
 	// a row in no match has no measures to report, only itself
 	const auto unmatched = config.rows_per_match == MatchRecognizeRows::MATCH_RECOGNIZE_ROWS_ALL_UNMATCHED;
 	// both shapes report the measures after the columns that identify the match
-	vector<unique_ptr<ParsedExpression>> measure_list;
+	auto measure_list = vector<unique_ptr<ParsedExpression>>::WithCapacity(measures.columns.size());
 	for (idx_t i = 0; i < measures.columns.size(); i++) {
 		unique_ptr<ParsedExpression> measure = make_uniq<ColumnRefExpression>(Identifier(measures.columns[i]));
 		if (unmatched) {
@@ -872,7 +874,7 @@ static vector<unique_ptr<Expression>> BindDefineConditions(MatchRecognizeDefineB
 		condition_binder.BeginDefine(define_name);
 		// the matcher reads a condition as a boolean, so the plan has to produce one
 		unique_ptr<ParsedExpression> condition = make_uniq<CastExpression>(LogicalType::BOOLEAN, std::move(expr));
-		conditions.push_back(condition_binder.Bind(condition));
+		conditions.push_back(condition_binder.Bind(*condition));
 		pattern_symbols.insert(define_name);
 		define_symbols.push_back(MatchRecognizeDefineColumn(define_name));
 	}
@@ -899,7 +901,7 @@ static vector<unique_ptr<Expression>> BindDefineConditions(MatchRecognizeDefineB
 				    return;
 			    }
 		    }
-		    undefined_symbols.push_back(column_name);
+		    undefined_symbols.push_back(std::move(column_name));
 	    });
 	for (auto &column_name : undefined_symbols) {
 		define_symbols.push_back(column_name);
@@ -912,7 +914,7 @@ static vector<unique_ptr<Expression>> BindDefineConditions(MatchRecognizeDefineB
 			condition = make_uniq<CastExpression>(LogicalType::BOOLEAN, ConstantExpression::Boolean(true));
 		}
 		condition_binder.BeginDefine(symbol);
-		conditions.push_back(condition_binder.Bind(condition));
+		conditions.push_back(condition_binder.Bind(*condition));
 		pattern_symbols.insert(symbol);
 	}
 	return conditions;
@@ -1032,29 +1034,27 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 		SelectBinder navigation_binder(*define_binder, context, define_node);
 		for (auto &expr : measure_navigation) {
 			auto column = expr->GetAlias().GetIdentifierName();
-			inputs.ProjectAs(navigation_binder.Bind(expr), column);
+			inputs.ProjectAs(navigation_binder.Bind(*expr), column);
 		}
 	}
 
 	auto match_data = make_uniq<MatchRecognizeFunctionData>();
 
 	// the frame the matcher walks is evaluated over the same projection the conditions are
-	vector<unique_ptr<Expression>> bound_partitions;
+	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(ref.config->partition_expressions.size());
 	for (auto &expr : ref.config->partition_expressions) {
-		auto partition = expr->Copy();
 		condition_binder.BeginFrame(MatchRecognizeScope::PARTITION_BY);
-		bound_partitions.push_back(condition_binder.Bind(partition));
+		bound_partitions.push_back(condition_binder.Bind(*expr));
 		RejectMatcherFields(*bound_partitions.back(), match_number_index, "PARTITION BY");
 	}
 	auto &order_config = DBConfig::GetConfig(context);
-	vector<BoundOrderByNode> bound_orders;
+	auto bound_orders = vector<BoundOrderByNode>::WithCapacity(ref.config->order_by_expressions.size());
 	for (auto &order : ref.config->order_by_expressions) {
-		auto expr = order.expression->Copy();
 		// an ordering the query left unsaid is resolved here rather than reaching the sorter unresolved
 		const auto type = order_config.ResolveOrder(context, order.type);
 		const auto null_order = order_config.ResolveNullOrder(context, type, order.null_order);
 		condition_binder.BeginFrame(MatchRecognizeScope::ORDER_BY);
-		bound_orders.emplace_back(type, null_order, condition_binder.Bind(expr));
+		bound_orders.emplace_back(type, null_order, condition_binder.Bind(*order.expression));
 		RejectMatcherFields(*bound_orders.back().expression, match_number_index, "ORDER BY");
 	}
 
@@ -1133,10 +1133,10 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 		                                                      *ref.config, measure_symbols, input_refs.universal,
 		                                                      all_rows);
 		for (auto &expr : ref.config->measures_expression_list) {
-			D_ASSERT(!expr->GetAlias().empty());
+			D_ASSERT(expr->HasAlias());
 			measure_names.aliases.push_back(expr->GetAlias());
 			measure_names.columns.push_back(names.Reserve("__mr_measure_" + to_string(measure_names.columns.size())));
-			auto bound = measure_expression_binder.Bind(expr);
+			auto bound = measure_expression_binder.Bind(*expr);
 			// one more measure is now there to be named by the ones after it
 			measures.bound_column_count++;
 			bound->SetAlias(Identifier(measure_names.columns.back()));

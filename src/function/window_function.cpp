@@ -1,8 +1,30 @@
+#include "duckdb/function/window_function_input.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
 namespace duckdb {
+
+unique_ptr<GlobalSinkState> BoundWindowFunction::GetGlobalState(ClientContext &client, const WindowExecutor &executor,
+                                                                const idx_t payload_count,
+                                                                const ValidityMask &partition_mask,
+                                                                const ValidityMask &order_mask) const {
+	D_ASSERT(HasGlobalCallback());
+	return GetGlobalCallback()(client, executor, payload_count, partition_mask, order_mask);
+}
+
+unique_ptr<LocalSinkState> BoundWindowFunction::GetLocalState(ExecutionContext &context,
+                                                              const GlobalSinkState &gstate) const {
+	D_ASSERT(HasLocalCallback());
+	return GetLocalCallback()(context, gstate);
+}
+
+unique_ptr<WindowExecutorStreamingState>
+BoundWindowFunction::GetStreamingState(ClientContext &client, DataChunk &input,
+                                       const BoundWindowExpression &wexpr) const {
+	D_ASSERT(HasStreamingStateCallback());
+	return GetStreamingStateCallback()(client, input, wexpr);
+}
 
 unique_ptr<BoundWindowExpression> WindowFunction::Bind(ClientContext &context) const {
 	vector<unique_ptr<Expression>> arguments;

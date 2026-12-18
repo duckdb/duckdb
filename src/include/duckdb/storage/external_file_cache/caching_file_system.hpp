@@ -123,7 +123,7 @@ private:
 	shared_ptr<CachedFile> EnsureCachedFileCurrent();
 	//! Whether validation metadata permits using cached blocks.
 	bool CanUseCache();
-	bool CanUseCache(const CacheValidationInfo &cached) const DUCKDB_REQUIRES(file_handle_mutex);
+	bool CanUseCache(const CacheValidationInfo &cached) const DUCKDB_REQUIRES_SHARED(file_handle_mutex);
 	//! Read without caching, splitting large reads of cacheable files into parallel reads of at most a block.
 	void ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location);
 	//! Reconcile cached blocks with validation metadata observed while reading them.
@@ -147,14 +147,14 @@ private:
 	//! Cache validation mode for this file
 	CacheValidationMode validate;
 	//! Associated cached file.
-	shared_ptr<CachedFile> cached_file;
+	shared_ptr<CachedFile> cached_file DUCKDB_GUARDED_BY(file_handle_mutex);
 
-	//! Used to ensure file handle and cached file metadata is only initialized once.
-	annotated_mutex file_handle_mutex;
+	//! Protects handle initialization, cache adoption and the validation snapshot.
+	annotated_shared_mutex file_handle_mutex;
 	//! File handle for the internal filesystem.
-	shared_ptr<FileHandle> file_handle;
+	shared_ptr<FileHandle> file_handle DUCKDB_GUARDED_BY(file_handle_mutex);
 	//! Metadata snapshot taken with a single Stats call when the file handle is opened.
-	CacheValidationInfo validation_info;
+	CacheValidationInfo validation_info DUCKDB_GUARDED_BY(file_handle_mutex);
 
 	//! Current position (if non-seeking reads)
 	idx_t position;

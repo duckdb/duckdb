@@ -1,0 +1,51 @@
+# name: test/sql/generated_columns/generated_column_group_by_expression.test
+# description: A generated column matches its expression in GROUP BY and HAVING
+# group: [generated_columns]
+
+statement ok
+CREATE TABLE t(x VARCHAR, g VARCHAR GENERATED ALWAYS AS (lower(x)));
+
+statement ok
+INSERT INTO t VALUES ('A'), ('b'), ('a');
+
+# group by the expression, select the column
+query II
+SELECT g, count(*) AS c FROM t GROUP BY lower(x) ORDER BY g;
+----
+a	2
+b	1
+
+# order by the column
+query I
+SELECT count(*) AS c FROM t GROUP BY lower(x) ORDER BY g;
+----
+2
+1
+
+# HAVING on the column
+query II
+SELECT lower(x), count(*) AS c FROM t GROUP BY lower(x) HAVING g = 'a';
+----
+a	2
+
+query II
+SELECT g, count(*) AS c FROM t GROUP BY lower(x) HAVING g = 'b';
+----
+b	1
+
+statement ok
+CREATE TABLE n(i INTEGER, j INTEGER GENERATED ALWAYS AS (i + i));
+
+statement ok
+INSERT INTO n VALUES (1), (2), (1);
+
+query II
+SELECT j, count(*) FROM n GROUP BY i + i ORDER BY j;
+----
+2	2
+4	1
+
+query I
+SELECT i + i FROM n GROUP BY i + i HAVING j > 2;
+----
+4

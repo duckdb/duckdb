@@ -205,15 +205,6 @@ struct FirstFunction : public FirstFunctionBase {
 			target = source;
 		}
 	}
-
-	template <class T, class STATE>
-	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (!state.is_set || !state.value_is_valid) {
-			finalize_data.ReturnNull();
-		} else {
-			target = state.value;
-		}
-	}
 };
 
 template <bool LAST, bool SKIP_NULLS>
@@ -396,10 +387,10 @@ AggregateFunction GetFirstAggregateTemplated(const LogicalType &type) {
 	    AggregateFunction({type}, type, AggregateFunction::StateSize<FirstState<T>>,
 	                      AggregateFunction::StateInitialize<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
 	                      AggregateFunction::UnaryScatterUpdate<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>,
-	                      AggregateFunction::StateFinalize<FirstState<T>, T, FirstFunction<LAST, SKIP_NULLS>>,
+	                      AggregateFunction::StateCombine<FirstState<T>, FirstFunction<LAST, SKIP_NULLS>>, nullptr,
 	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, FirstFunctionClusterUpdate<T, LAST, SKIP_NULLS>);
 	AggregateFunction::WireStructStateType<FirstState<T>>(result);
+	AggregateFunction::UseStateLayoutFinalize<FirstState<T>>(result);
 	return result;
 }
 
@@ -478,38 +469,14 @@ AggregateFunction GetFirstFunction(const LogicalType &type) {
 }
 
 template <bool LAST, bool SKIP_NULLS>
-unique_ptr<FunctionData> BindDecimalFirst(BindAggregateFunctionInput &input) {
-	auto &function = input.GetBoundFunction();
-	auto &arguments = input.GetArguments();
-
-	auto decimal_type = arguments[0]->GetReturnType();
-	auto name = function.GetName();
-	function.ReplaceImplementation(GetFirstFunction<LAST, SKIP_NULLS>(decimal_type));
-	function.SetName(std::move(name));
-	function.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
-	function.SetDirectRewriteCallback(RewriteOrderedFirst<LAST, SKIP_NULLS>);
-	function.SetSingleValueIdentity(true);
-	function.SetStatisticsCallback(AggregateFunction::PropagateInputValueStats);
-	function.SetReturnType(decimal_type);
-	return nullptr;
-}
-
-template <bool LAST, bool SKIP_NULLS>
-AggregateFunction GetFirstOperator(const LogicalType &type) {
-	if (type.id() == LogicalTypeId::DECIMAL) {
-		throw InternalException("FIXME: this shouldn't happen...");
-	}
-	return GetFirstFunction<LAST, SKIP_NULLS>(type);
-}
-
-template <bool LAST, bool SKIP_NULLS>
 unique_ptr<FunctionData> BindFirst(BindAggregateFunctionInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 
+	// both overloads bind here, GetFirstFunction handles a DECIMAL also under an alias such as an exported state
 	auto input_type = arguments[0]->GetReturnType();
 	auto name = function.GetName();
-	function.ReplaceImplementation(GetFirstOperator<LAST, SKIP_NULLS>(input_type));
+	function.ReplaceImplementation(GetFirstFunction<LAST, SKIP_NULLS>(input_type));
 	function.SetName(std::move(name));
 	function.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
 	function.SetDirectRewriteCallback(RewriteOrderedFirst<LAST, SKIP_NULLS>);
@@ -521,8 +488,7 @@ unique_ptr<FunctionData> BindFirst(BindAggregateFunctionInput &input) {
 template <bool LAST, bool SKIP_NULLS>
 void AddFirstOperator(AggregateFunctionSet &set) {
 	AggregateFunction decimal_fun({}, LogicalTypeId::DECIMAL, nullptr, nullptr, nullptr, nullptr, nullptr,
-	                              FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr,
-	                              BindDecimalFirst<LAST, SKIP_NULLS>);
+	                              FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, BindFirst<LAST, SKIP_NULLS>);
 	decimal_fun.GetSignature().AddParameter("arg", LogicalTypeId::DECIMAL);
 	set.AddFunction(decimal_fun);
 

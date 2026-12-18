@@ -70,6 +70,7 @@ public:
 	                    Identifier name,
 	                    SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence = SemiAntiJoinDomainEvidence());
 	optional<CardinalityValue> GetSupportedSemiAntiDomainSize() const;
+	void MarkNullExtended();
 
 public:
 	ColumnBinding binding;
@@ -115,7 +116,7 @@ public:
 	//! Cumulative estimated fraction of rows retained from the most recent statistics source.
 	//! Aggregation and DISTINCT establish a new source.
 	CardinalityValue row_retention = 1;
-	//! Alternative unique keys from Distinctness, expressed as column indexes in this relation.
+	//! Alternative unique keys from RelationProperties, expressed as column indexes in this relation.
 	vector<vector<idx_t>> unique_keys;
 	bool stats_initialized = false;
 	Identifier table_name;

@@ -46,10 +46,19 @@ string ConstPrefixHandle::ToString(ART &art, const NodePtr &node_ptr, const ToSt
 }
 
 void ConstPrefixHandle::Verify(ART &art, const NodePtr &node_ptr) {
+	const auto max_count = art.PrefixCount();
+	uint8_t prev_count = 0;
 	auto tail = Iterator(art, node_ptr, true,
 	                     [&](const ConstNodeHandle &handle, const_data_ptr_t data, const NodePtr &child_ptr) {
-		                     D_ASSERT(data[art.PrefixCount()] != 0);
-		                     D_ASSERT(data[art.PrefixCount()] <= art.PrefixCount());
+		                     const auto count = data[max_count];
+		                     D_ASSERT(count != 0);
+		                     D_ASSERT(count <= max_count);
+		                     const bool has_next_prefix = child_ptr.HasMetadata() && child_ptr.GetType() == PREFIX &&
+		                                                  child_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET;
+		                     if (prev_count != 0 && has_next_prefix) {
+			                     D_ASSERT(prev_count + count > max_count);
+		                     }
+		                     prev_count = count;
 	                     });
 
 	tail.Verify(art);
