@@ -42,24 +42,27 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		}
 	}
 
-	// Reuse an already-bound SELECT alias expression when it only references group/aggregate columns
-	// so volatile aggregates referenced by alias (e.g. HAVING k = k) are not re-evaluated.
+	// Reuse an already-bound SELECT alias expression when it references an aggregate (and only group/aggregate
+	// columns) so volatile aggregates referenced by alias (e.g. HAVING k = k) are not re-evaluated.
 	if (ExpressionBinder::IsPotentialAlias(col_ref)) {
 		auto alias_entry = node.bind_state.alias_map.find(col_ref.ColumnNames().back());
 		if (alias_entry != node.bind_state.alias_map.end() && alias_entry->second < node.select_list.size() &&
 		    node.select_list[alias_entry->second]) {
 			auto &select_expr = *node.select_list[alias_entry->second];
 			bool valid_in_having = !select_expr.HasSubquery();
+			bool has_aggregate_ref = false;
 			if (valid_in_having) {
 				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 				    select_expr, [&](const BoundColumnRefExpression &bound_colref) {
 					    if (bound_colref.Depth() != 0 || (bound_colref.Binding().table_index != node.group_index &&
 					                                      bound_colref.Binding().table_index != node.aggregate_index)) {
 						    valid_in_having = false;
+					    } else if (bound_colref.Binding().table_index == node.aggregate_index) {
+						    has_aggregate_ref = true;
 					    }
 				    });
 			}
-			if (valid_in_having) {
+			if (valid_in_having && has_aggregate_ref) {
 				if (depth > 0) {
 					throw BinderException("Having clause cannot reference alias %s in correlated subquery",
 					                      column_name);
