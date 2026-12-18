@@ -79,6 +79,19 @@ struct MakeUnsigned<uhugeint_t> {
 	using type = uhugeint_t;
 };
 
+//! The type an unchecked kernel computes in so that its integer overflow wraps: the unsigned twin of the type the
+//! promotion to int yields, other types as they are
+template <class T, bool INTEGRAL = std::is_integral<T>::value>
+struct WrappingType {
+	using type = T;
+};
+template <class T>
+struct WrappingType<T, true> {
+	using type = typename std::make_unsigned<decltype(T() + T())>::type;
+};
+template <class T>
+using wrapping_t = typename WrappingType<T>::type;
+
 template <class TO, class FROM>
 static void ThrowNumericCastError(FROM in, TO minval, TO maxval) {
 	throw InternalException("Information loss on integer cast: value %d outside of target range [%d, %d]", in, minval,
