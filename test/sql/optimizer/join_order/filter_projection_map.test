@@ -1,0 +1,89 @@
+# name: test/sql/optimizer/join_order/filter_projection_map.test
+# description: Preserve filter projection maps during join-order optimization
+# group: [join_order]
+
+# Issue #30520: remap the filter projection map when join order moves a RIGHT JOIN subtree.
+statement ok
+CREATE TABLE table_30520(c0 INTEGER);
+
+statement ok
+INSERT INTO table_30520 VALUES (1), (2);
+
+query I
+WITH cte AS (SELECT c0 FROM table_30520)
+SELECT a.c0
+FROM cte AS a
+RIGHT JOIN cte AS b ON EXISTS (SELECT 1)
+INNER JOIN table_30520 AS t0
+    ON t0.c0 <= b.c0 AND a.c0 IS NOT DISTINCT FROM b.c0
+ORDER BY ALL;
+----
+1
+2
+2
+
+statement ok
+DROP TABLE table_30520;
+
+# Issue #30519: retain both LEFT JOIN input bindings for the predicates above it.
+statement ok
+CREATE TABLE table_30519(c0 INTEGER);
+
+statement ok
+INSERT INTO table_30519 VALUES (1), (2);
+
+query I
+SELECT a.c0
+FROM table_30519 AS a
+LEFT JOIN table_30519 AS b ON EXISTS (SELECT 1)
+INNER JOIN table_30519 AS t1
+    ON t1.c0 = a.c0
+   AND t1.c0 = b.c0
+   AND a.c0 = b.c0
+ORDER BY ALL;
+----
+1
+2
+
+statement ok
+DROP TABLE table_30519;
+
+# Issue #30522: preserve bindings used by the IN-subquery predicate.
+statement ok
+CREATE TABLE table_30522(c0 INTEGER);
+
+statement ok
+INSERT INTO table_30522 VALUES (1), (2);
+
+query I
+SELECT 1
+FROM table_30522 AS t3
+LEFT JOIN table_30522 AS t2 ON EXISTS (SELECT 1 FROM table_30522)
+RIGHT JOIN table_30522 AS h ON t2.c0 IS NULL
+INNER JOIN table_30522 AS x ON t3.c0 IN (SELECT c0 FROM table_30522);
+----
+
+statement ok
+CREATE TABLE table_30522_null(c0 INTEGER);
+
+statement ok
+INSERT INTO table_30522_null VALUES (1), (NULL);
+
+query IIII
+SELECT t3.c0, t2.c0, h.c0, x.c0
+FROM table_30522_null AS t3
+LEFT JOIN table_30522_null AS t2 ON EXISTS (SELECT 1 FROM table_30522_null)
+RIGHT JOIN table_30522_null AS h ON t2.c0 IS NULL
+INNER JOIN table_30522_null AS x ON t3.c0 IN (SELECT c0 FROM table_30522_null)
+ORDER BY ALL;
+----
+1	NULL	1	1
+1	NULL	1	NULL
+1	NULL	NULL	1
+1	NULL	NULL	NULL
+
+statement ok
+DROP TABLE table_30522;
+
+statement ok
+DROP TABLE table_30522_null;
