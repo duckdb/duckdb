@@ -82,6 +82,7 @@ class BoundAtClause;
 struct CreateInfo;
 struct CreateSchemaInfo;
 struct CreateTriggerInfo;
+struct TriggerTransition;
 struct QualifiedName;
 struct BoundCreateTableInfo;
 struct CreateMacroInfo;
@@ -235,8 +236,8 @@ struct GlobalBinderState {
 	identifier_map_t<idx_t> statement_parameters;
 	//! Tables whose triggers have already been expanded in this query (recursion detection)
 	reference_set_t<TableCatalogEntry> trigger_expanded_tables;
-	//! Reserved names for the OLD values requested by each statement-trigger UPDATE, in declaration order.
-	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture;
+	//! Statement trigger base DML and the transition table aliases scoped to its actions.
+	reference_map_t<QueryNode, reference<TriggerTransition>> trigger_transitions;
 	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros of the enclosing WITH clauses
 	reference_set_t<QueryNode> scoped_macro_barriers;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
@@ -633,9 +634,6 @@ private:
 	//! and registers the catalog modification. IF EXISTS only guards the trigger, not the table.
 	void BindDropTrigger(DropStatement &stmt, StatementProperties &properties);
 	void BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<unique_ptr<Expression>> &expressions);
-	//! Append references to the scanned pre-update (OLD) value of every logical column, in table order, to the
-	//! UPDATE child projection (before rowid). Records the input-chunk offset of the OLD block on the update.
-	void BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj, LogicalUpdate &update);
 	//! Map deleted values to the input of a DELETE or MERGE action.
 	void BindDeleteColumns(TableCatalogEntry &table, LogicalGet &get, bool returning,
 	                       const vector<column_t> &returning_generated_columns, vector<idx_t> &slots,

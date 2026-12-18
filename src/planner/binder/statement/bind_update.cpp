@@ -3,6 +3,8 @@
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/trigger_transition.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/tableref/bound_joinref.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -118,12 +120,16 @@ void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<
 	}
 }
 
-void Binder::BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
-                               LogicalUpdate &update) {
-	// Capture the same logical values used by WHERE and SET.
-	for (auto &column : table.GetColumns().Logical()) {
-		auto get_pos = get.GetOrAddColumnId(column.Logical().index);
+static void BindOldRowCapture(const TriggerTransition &transition, LogicalGet &get, LogicalProjection &proj,
+                              LogicalUpdate &update) {
+	// Capture the same logical values used by WHERE and SET, preserving the transition schema.
+	for (auto &column : transition.table.GetColumns().Logical()) {
 		update.old_row_columns.push_back(proj.expressions.size());
+		if (column.Generated() && !transition.old_requested[column.Oid()]) {
+			proj.expressions.push_back(make_uniq<BoundConstantExpression>(Value(column.Type())));
+			continue;
+		}
+		auto get_pos = get.GetOrAddColumnId(column.Logical().index);
 		proj.expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(get.table_index, get_pos)));
 	}
@@ -169,9 +175,8 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	GetStatementProperties().RegisterDBModify(table.catalog, context, DatabaseModificationType::UPDATE_DATA);
 	auto update = make_uniq<LogicalUpdate>(table);
 
-	// The trigger CTE needs the complete OLD image alongside RETURNING *.
-	auto &captures = global_binder_state->trigger_old_capture;
-	update->capture_old_rows = captures.count(node) != 0;
+	auto transition = TriggerTransition::Find(*global_binder_state, node);
+	update->capture_old_rows = transition && !transition->old_names.empty();
 	update->return_chunk = !node.returning_list.empty() || update->capture_old_rows;
 	// bind the default values
 	auto &catalog_name = table.ParentCatalog().GetName();
@@ -203,7 +208,7 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 
 	// capture the pre-update (OLD) row image before rowid so rowid stays the final input column
 	if (update->capture_old_rows) {
-		BindOldRowCapture(table, *get, *proj, *update);
+		BindOldRowCapture(*transition, *get, *proj, *update);
 	}
 
 	// finally bind the row id column and add them to the projection list
@@ -218,10 +223,10 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 		auto returning_result = BindReturning(std::move(node.returning_list), table, node.table->alias,
 		                                      update_table_index, update->returning.generated);
 		if (update->capture_old_rows) {
-			auto &names = captures.at(node);
+			auto &names = transition->old_names;
 			auto &projection = returning_result.plan->Cast<LogicalProjection>();
-			auto offset = table.GetColumns().LogicalColumnCount();
-			D_ASSERT(names.size() == offset && returning_result.types.size() == offset);
+			auto offset = update->returning.ColumnCount(table);
+			D_ASSERT(names.size() == returning_result.types.size());
 			for (auto &column : table.GetColumns().Logical()) {
 				auto &name = names[column.Oid()];
 				auto slot = ProjectionIndex(offset + column.Oid());

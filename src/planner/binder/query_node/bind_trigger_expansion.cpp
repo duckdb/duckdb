@@ -8,9 +8,9 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
-#include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -23,6 +23,8 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/planner/trigger_transition.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_delete.hpp"
@@ -32,7 +34,6 @@
 #include "duckdb/planner/operator/logical_update.hpp"
 
 #include <algorithm>
-#include <unordered_set>
 
 namespace duckdb {
 
@@ -101,29 +102,7 @@ static constexpr const char *TRIGGER_BASE_CTE_PREFIX = "__duckdb_trigger_base_";
 static constexpr const char *TRIGGER_BODY_CTE_PREFIX = "__duckdb_trigger_body_";
 static constexpr const char *TRIGGER_BEFORE_BODY_CTE_PREFIX = "__duckdb_trigger_before_body_";
 
-static unique_ptr<CommonTableExpressionInfo> MakeTransitionTableAliasCTE(const Identifier &base_cte_name,
-                                                                         const identifier_set_t &exclude_columns) {
-	auto alias_cte = make_uniq<CommonTableExpressionInfo>();
-	auto alias_select = make_uniq<SelectNode>();
-	auto star = make_uniq<StarExpression>();
-	// Hide injected virtual columns from trigger bodies that SELECT * over the transition table.
-	for (auto &name : exclude_columns) {
-		star->ExcludeListMutable().insert(QualifiedColumnName(name));
-	}
-	alias_select->select_list.push_back(std::move(star));
-	auto alias_ref = make_uniq<BaseTableRef>();
-	alias_ref->SetTable(base_cte_name);
-	alias_select->from_table = std::move(alias_ref);
-	alias_cte->query_node = std::move(alias_select);
-	alias_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
-	return alias_cte;
-}
-
-// Reserved names under which the base UPDATE CTE exposes the captured OLD logical columns, one per logical
-// column in table order. Computed once per expansion and threaded to every consumer (the base UPDATE binding,
-// the OLD transition alias, and the NEW-alias exclude set), so no layer re-derives the contract independently.
-// The prefix is extended until it is not a case-insensitive prefix of any real column name, so the reserved
-// names cannot collide with a user column (which would otherwise make the OLD alias silently read the NEW value).
+// Reserve an OLD prefix distinct from every user column, including case-insensitive matches.
 static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) {
 	string prefix = "__duckdb_old_col_";
 	bool collides = true;
@@ -146,25 +125,6 @@ static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) 
 	return names;
 }
 
-// The base UPDATE has already captured all logical columns, including generated values.
-static unique_ptr<CommonTableExpressionInfo> MakeUpdateOldAliasCTE(const TableCatalogEntry &table,
-                                                                   const Identifier &base_cte_name,
-                                                                   const vector<Identifier> &old_capture_names) {
-	auto select = make_uniq<SelectNode>();
-	for (auto &column : table.GetColumns().Logical()) {
-		auto ref = make_uniq<ColumnRefExpression>(old_capture_names[column.Oid()]);
-		ref->SetAlias(column.Name());
-		select->select_list.push_back(std::move(ref));
-	}
-	auto from = make_uniq<BaseTableRef>();
-	from->SetTable(base_cte_name);
-	select->from_table = std::move(from);
-	auto alias_cte = make_uniq<CommonTableExpressionInfo>();
-	alias_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_DEFAULT;
-	alias_cte->query_node = std::move(select);
-	return alias_cte;
-}
-
 static vector<unique_ptr<ParsedExpression>> &GetDMLReturningList(QueryNode &node) {
 	switch (node.type) {
 	case QueryNodeType::INSERT_QUERY_NODE:
@@ -175,6 +135,81 @@ static vector<unique_ptr<ParsedExpression>> &GetDMLReturningList(QueryNode &node
 		return node.Cast<DeleteQueryNode>().returning_list;
 	default:
 		throw InternalException("GetDMLReturningList: unexpected node type");
+	}
+}
+
+TriggerTransition::TriggerTransition(const TableCatalogEntry &table)
+    : table(table), names(table.GetColumns().GetColumnIdentifiers()), types(table.GetColumns().GetColumnTypes()),
+      requested(names.size(), false), old_requested(names.size(), false) {
+}
+
+optional_ptr<TriggerTransition> TriggerTransition::Find(GlobalBinderState &state, QueryNode &node) {
+	auto entry = state.trigger_transitions.find(node);
+	if (entry == state.trigger_transitions.end()) {
+		return nullptr;
+	}
+	return entry->second.get();
+}
+
+optional_ptr<TriggerTransition> TriggerTransition::PrepareCTE(GlobalBinderState &state, QueryNode &node,
+                                                              TableIndex index) {
+	auto transition = Find(state, node);
+	if (!transition || transition->base == &node) {
+		return transition;
+	}
+	transition->readers.emplace(index, transition->aliases.at(node));
+	return nullptr;
+}
+
+//! Translate bound column references through CTE scans to the corresponding OLD or NEW row.
+class TransitionReferences : public LogicalOperatorVisitor {
+public:
+	explicit TransitionReferences(const unordered_map<TableIndex, reference<vector<bool>>> &readers)
+	    : readers(readers) {
+	}
+
+	void VisitOperator(LogicalOperator &op) override {
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = op.Cast<LogicalCTERef>();
+			auto reader = readers.find(ref.cte_index);
+			if (reader != readers.end()) {
+				scans.emplace(ref.table_index, reader->second);
+			}
+		}
+		LogicalOperatorVisitor::VisitOperator(op);
+	}
+
+	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &ref, unique_ptr<Expression> *) override {
+		auto scan = scans.find(ref.Binding().table_index);
+		if (scan != scans.end()) {
+			scan->second.get()[ref.Binding().column_index.GetIndex()] = true;
+		}
+		return nullptr;
+	}
+
+private:
+	const unordered_map<TableIndex, reference<vector<bool>>> &readers;
+	unordered_map<TableIndex, reference<vector<bool>>> scans;
+};
+
+void TriggerTransition::BindColumns(LogicalOperator &consumers) {
+	if (table.HasGeneratedColumns() && !readers.empty()) {
+		TransitionReferences(readers).VisitOperator(consumers);
+	}
+
+	// Keep the declared schema for the already-bound aliases without evaluating unused definitions.
+	auto &returning = GetDMLReturningList(*base);
+	for (auto &column : table.GetColumns().Logical()) {
+		if (column.Generated() && !requested[column.Oid()]) {
+			auto unused = ConstantExpression::FromValue(Value(column.Type()));
+			unused->SetAlias(column.Name());
+			returning.push_back(std::move(unused));
+		} else {
+			returning.push_back(make_uniq<ColumnRefExpression>(column.Name()));
+		}
+	}
+	for (idx_t i = requested.size(); i < names.size() - old_names.size(); i++) {
+		returning.push_back(make_uniq<ColumnRefExpression>(names[i]));
 	}
 }
 
@@ -224,13 +259,7 @@ static Identifier GetReturningAlias(const QueryNode &node) {
 
 static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                 const Identifier &base_cte_name, const string &uuid_suffix,
-                                const identifier_set_t &injected_names, const TableCatalogEntry &table,
-                                const vector<Identifier> &old_capture_names) {
-	// For UPDATE with OLD capture the base CTE also carries the reserved OLD columns; keep them out of the NEW alias.
-	bool update_old_capture = !old_capture_names.empty();
-	identifier_set_t new_alias_exclude = injected_names;
-	new_alias_exclude.insert(old_capture_names.begin(), old_capture_names.end());
-
+                                TriggerTransition &transition) {
 	for (idx_t i = 0; i < after_triggers.size(); i++) {
 		auto &trigger = after_triggers[i].get();
 		Identifier body_cte_name(string(TRIGGER_BODY_CTE_PREFIX) + to_string(i + 1) + "_" + uuid_suffix);
@@ -242,33 +271,43 @@ static void AddAfterTriggerCTEs(SelectNode &outer, const vector<const_reference<
 
 		// Scoped to this body so sibling triggers can't see the alias.
 		auto &body_map = trig_cte->query_node->cte_map.map;
-		if (!trigger.referencing_new_table.empty() && body_map.find(trigger.referencing_new_table) == body_map.end()) {
-			body_map[trigger.referencing_new_table] = MakeTransitionTableAliasCTE(base_cte_name, new_alias_exclude);
-		}
-		if (!trigger.referencing_old_table.empty() && body_map.find(trigger.referencing_old_table) == body_map.end()) {
-			// UPDATE captures OLD as reserved columns that must be renamed; INSERT/DELETE expose it as-is.
-			body_map[trigger.referencing_old_table] =
-			    update_old_capture ? MakeUpdateOldAliasCTE(table, base_cte_name, old_capture_names)
-			                       : MakeTransitionTableAliasCTE(base_cte_name, injected_names);
-		}
+		auto add_alias = [&](const Identifier &name, bool capture_old) {
+			if (name.empty() || body_map.find(name) != body_map.end()) {
+				return;
+			}
+			auto select = make_uniq<SelectNode>();
+			for (auto &column : transition.table.GetColumns().Logical()) {
+				auto &source = capture_old ? transition.old_names[column.Oid()] : column.Name();
+				auto ref = make_uniq<ColumnRefExpression>(source);
+				ref->SetAlias(column.Name());
+				select->select_list.push_back(std::move(ref));
+			}
+			auto from = make_uniq<BaseTableRef>();
+			from->SetTable(base_cte_name);
+			select->from_table = std::move(from);
+			transition.aliases.emplace(*select, capture_old ? transition.old_requested : transition.requested);
+			auto alias = make_uniq<CommonTableExpressionInfo>();
+			alias->query_node = std::move(select);
+			body_map[name] = std::move(alias);
+		};
+		add_alias(trigger.referencing_new_table, false);
+		add_alias(trigger.referencing_old_table, !transition.old_names.empty());
 
 		outer.cte_map.map[body_cte_name] = std::move(trig_cte);
 	}
 }
 
 // Build the trigger CTE chain as a SelectNode: BEFORE bodies → base DML → AFTER bodies.
-// The outer SELECT * supplies the input to the user's RETURNING projection.
+// The outer SELECT supplies the input slots of the user's RETURNING projection.
 static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const TableCatalogEntry &table,
                                                 const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
                                                 const vector<const_reference<TriggerCatalogEntry>> &after_triggers,
                                                 const string &uuid_suffix, const Identifier &base_cte_name,
-                                                bool has_returning, const vector<Identifier> &injected_virtuals,
-                                                const vector<Identifier> &old_capture_names,
-                                                optional_ptr<QueryNode> &out_capture_base) {
+                                                vector<unique_ptr<ParsedExpression>> result_columns,
+                                                TriggerTransition &transition) {
 	auto outer = make_uniq<SelectNode>();
-	if (has_returning) {
-		outer->select_list.push_back(make_uniq<StarExpression>());
-	} else {
+	outer->select_list = std::move(result_columns);
+	if (outer->select_list.empty()) {
 		outer->select_list.push_back(
 		    make_uniq<FunctionExpression>("count_star", vector<unique_ptr<ParsedExpression>>()));
 	}
@@ -287,32 +326,50 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 		outer->cte_map.map[body_cte_name] = std::move(trig_cte);
 	}
 
-	// Base CTE: the DML with RETURNING * (full rows for transition tables), plus referenced
-	// virtual columns appended so they are materialised for the RETURNING projection.
-	auto base_node = node.Copy();
-	// the statement's binder already holds its WITH clause macros
-	base_node->cte_map.macros.clear();
-	auto &base_returning = GetDMLReturningList(*base_node);
-	base_returning.push_back(make_uniq<StarExpression>());
-	identifier_set_t injected_names;
-	for (auto &vc : injected_virtuals) {
-		base_returning.push_back(make_uniq<ColumnRefExpression>(vc));
-		injected_names.insert(vc);
-	}
 	auto base_cte = make_uniq<CommonTableExpressionInfo>();
-	base_cte->query_node = std::move(base_node);
+	base_cte->query_node = node.Copy();
+	// The enclosing binder already owns the WITH clause, including any enclosing transition aliases.
+	base_cte->query_node->cte_map = CommonTableExpressionMap();
 	base_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	base_cte->is_trigger_generated = true;
-	// Expose the base UPDATE node so ExpandTriggers can flag it for OLD capture in scoped binder state
-	// (instead of a transient field on the parsed AST).
-	if (!old_capture_names.empty()) {
-		out_capture_base = base_cte->query_node.get();
-	}
+	transition.base = *base_cte->query_node;
 	outer->cte_map.map[base_cte_name] = std::move(base_cte);
 
-	AddAfterTriggerCTEs(*outer, after_triggers, base_cte_name, uuid_suffix, injected_names, table, old_capture_names);
+	AddAfterTriggerCTEs(*outer, after_triggers, base_cte_name, uuid_suffix, transition);
 	return outer;
 }
+
+// Keep each expansion's transition bindings and catalog-owned macro scopes local to its CTE chain.
+class TriggerBindingScope {
+public:
+	TriggerBindingScope(GlobalBinderState &state, TriggerTransition &transition, SelectNode &outer)
+	    : state(state), transition(transition), outer(outer) {
+		state.trigger_transitions.emplace(*transition.base, transition);
+		for (auto &alias : transition.aliases) {
+			state.trigger_transitions.emplace(alias.first, transition);
+		}
+		for (auto &cte : outer.cte_map.map) {
+			if (transition.base != cte.second->query_node.get()) {
+				state.scoped_macro_barriers.insert(*cte.second->query_node);
+			}
+		}
+	}
+
+	~TriggerBindingScope() {
+		for (auto &cte : outer.cte_map.map) {
+			state.scoped_macro_barriers.erase(*cte.second->query_node);
+		}
+		for (auto &alias : transition.aliases) {
+			state.trigger_transitions.erase(alias.first);
+		}
+		state.trigger_transitions.erase(*transition.base);
+	}
+
+private:
+	GlobalBinderState &state;
+	TriggerTransition &transition;
+	SelectNode &outer;
+};
 
 BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
                                       const vector<const_reference<TriggerCatalogEntry>> &before_triggers,
@@ -328,20 +385,30 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// Bind against the transition row first. Only resolved virtual references need extra CTE columns.
 	BoundStatement returning;
 	TableIndex returning_index;
-	vector<Identifier> injected_virtuals;
+	TriggerTransition transition(table);
+	vector<unique_ptr<ParsedExpression>> result_columns;
 	if (has_returning) {
 		returning_index = GenerateTableIndex();
 		vector<ColumnIndex> columns;
-		for (auto &column : table.GetColumns().Logical()) {
-			columns.emplace_back(column.Oid());
-		}
 		auto virtual_columns =
 		    node.type == QueryNodeType::DELETE_QUERY_NODE ? table.GetVirtualColumns() : virtual_column_map_t();
 		returning = BindReturningProjection(std::move(user_returning_list), table, GetReturningAlias(node),
 		                                    returning_index, virtual_columns, columns, true);
-		for (idx_t i = table.GetColumns().LogicalColumnCount(); i < columns.size(); i++) {
-			D_ASSERT(columns[i].IsVirtualColumn());
-			injected_virtuals.push_back(virtual_columns.at(columns[i].GetPrimaryIndex()).name);
+		for (auto &column : columns) {
+			auto id = column.GetPrimaryIndex();
+			if (column.IsVirtualColumn()) {
+				auto &vc = virtual_columns.at(id);
+				transition.names.push_back(vc.name);
+				transition.types.push_back(vc.type);
+				result_columns.push_back(make_uniq<ColumnRefExpression>(vc.name));
+			} else {
+				transition.requested[id] = true;
+				result_columns.push_back(make_uniq<ColumnRefExpression>(transition.names[id]));
+			}
+		}
+		// A constant RETURNING still emits one result per affected row.
+		if (result_columns.empty()) {
+			result_columns.push_back(ConstantExpression::Integer(1));
 		}
 	}
 
@@ -350,34 +417,20 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 
 	// Capture the pre-update (OLD) image when this is an UPDATE and at least one AFTER trigger references OLD.
 	// The reserved OLD-capture column names are computed once here and threaded to every consumer.
-	vector<Identifier> old_capture_names;
 	if (node.type == QueryNodeType::UPDATE_QUERY_NODE &&
 	    std::any_of(after_triggers.begin(), after_triggers.end(),
 	                [](const_reference<TriggerCatalogEntry> t) { return !t.get().referencing_old_table.empty(); })) {
-		old_capture_names = OldCaptureColumnNames(table);
-	}
-
-	optional_ptr<QueryNode> capture_base;
-	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
-	                               has_returning, injected_virtuals, old_capture_names, capture_base);
-	// the trigger bodies are owned by the catalog, so they do not see the macros of the triggering statement
-	vector<reference<QueryNode>> trigger_bodies;
-	for (auto &cte : outer->cte_map.map) {
-		if (cte.first != base_cte_name) {
-			trigger_bodies.push_back(*cte.second->query_node);
-			global_binder_state->scoped_macro_barriers.insert(*cte.second->query_node);
+		transition.old_names = OldCaptureColumnNames(table);
+		for (auto &column : table.GetColumns().Logical()) {
+			transition.names.push_back(transition.old_names[column.Oid()]);
+			transition.types.push_back(column.Type());
 		}
 	}
-	if (capture_base) {
-		global_binder_state->trigger_old_capture.emplace(*capture_base, std::move(old_capture_names));
-	}
+
+	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
+	                               std::move(result_columns), transition);
+	TriggerBindingScope scope(*global_binder_state, transition, *outer);
 	auto chain = Bind(*outer);
-	for (auto &body : trigger_bodies) {
-		global_binder_state->scoped_macro_barriers.erase(body);
-	}
-	if (capture_base) {
-		global_binder_state->trigger_old_capture.erase(*capture_base);
-	}
 
 	// The outer statement determines the result kind after binding the trigger bodies.
 	GetStatementProperties().return_type =
@@ -483,8 +536,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 
 	auto base_cte = make_uniq<CommonTableExpressionInfo>();
 	base_cte->query_node = node.Copy();
-	// the statement's binder already holds its WITH clause macros
-	base_cte->query_node->cte_map.macros.clear();
+	// Reuse the enclosing WITH bindings, including any enclosing transition aliases.
+	base_cte->query_node->cte_map = CommonTableExpressionMap();
 	base_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	base_cte->is_trigger_generated = true;
 
