@@ -3720,6 +3720,14 @@ public:
 	/// The kind of SQL statement this result came from, as written: MULTI for one that expands into several.
 	auto GetStatementType() const -> StatementType;
 
+	/// Whether the statement leaves the database as it found it. A reader that may stop before the end has to run a
+	/// statement that is not read-only to its end first, with `Drain` or by fetching every chunk: destroying such a
+	/// result earlier abandons the statement and undoes what it wrote under autocommit. A SELECT can write, through
+	/// a data-modifying CTE, so neither `GetResultType` nor `GetStatementType` answers this.
+	/// @throws Exception With code `DUCKDB_V2_ERROR_INPUT_METADATA_DEFERRED` when it is not known yet, for a statement
+	/// that expands into several; step the result first.
+	auto IsReadOnly() const -> bool;
+
 	/// Does a bounded amount of work and returns without blocking.
 	/// @return What the step accomplished, and the chunk if it produced one.
 	/// @throws Exception On an execution error; the error is sticky, and later `Step`s rethrow it.
