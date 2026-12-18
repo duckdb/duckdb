@@ -329,11 +329,11 @@ COPY multi_partitioned_test TO '{TEST_DIR}/multi_partitioned_test' (FORMAT PARQU
 statement ok
 COPY (SELECT * EXCLUDE (empty_struct) FROM test_all_types()) TO '{TEST_DIR}/test_all_types.parquet' (RETURN_STATS);
 
-# unsupported format (CSV)
-statement error
-COPY integers TO '{TEST_DIR}/test_copy_to_file.csv' (RETURN_STATS);
+# CSV reports the row count and file size
+query II
+WITH w AS (COPY integers TO '{TEST_DIR}/test_copy_to_file.csv' (RETURN_STATS)) SELECT count, file_size_bytes > 0 FROM w;
 ----
-not supported
+200000	true
 
 # 128-bit decimal stats are big-endian; unifying row-group bounds must decode
 # before comparing, otherwise the file-level min/max get swapped
