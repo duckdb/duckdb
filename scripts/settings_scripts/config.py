@@ -293,6 +293,7 @@ SRC_CODE_END_MARKER = "} // namespace duckdb"
 
 # global method
 GeneratedFiles = {}
+GeneratedFileDeletions = set()
 
 
 def write_content_if_changed(new_content, path):
@@ -302,7 +303,15 @@ def write_content_if_changed(new_content, path):
 
 
 def write_content_to_file(new_content, path):
-    GeneratedFiles[Path(path)] = "".join(new_content)
+    path = Path(path)
+    GeneratedFileDeletions.discard(path)
+    GeneratedFiles[path] = "".join(new_content)
+
+
+def queue_file_deletion(path):
+    path = Path(path)
+    GeneratedFiles.pop(path, None)
+    GeneratedFileDeletions.add(path)
 
 
 def get_setting_heading(setting_struct_name):
@@ -314,6 +323,8 @@ def get_setting_heading(setting_struct_name):
 
 def make_format():
     format_python = os.environ.get("FORMAT_PYTHON", "python3")
+    if os.path.dirname(format_python):
+        format_python = str(DUCKDB_DIR / format_python)
     with tempfile.TemporaryDirectory() as directory:
         staging = Path(directory)
         shutil.copyfile(DUCKDB_DIR / '.clang-format', staging / '.clang-format')
@@ -341,4 +352,7 @@ def make_format():
         )
         for path in GeneratedFiles:
             write_content_if_changed((staging / path.relative_to(DUCKDB_DIR)).read_text(), path)
+        for path in GeneratedFileDeletions:
+            path.unlink()
     GeneratedFiles.clear()
+    GeneratedFileDeletions.clear()
