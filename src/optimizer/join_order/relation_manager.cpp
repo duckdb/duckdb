@@ -792,7 +792,6 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		// e.g. suppose we have (left LEFT OUTER JOIN right WHERE right IS NOT NULL), the join can generate
 		// new NULL values in the right side, so pushing this condition through the join leads to incorrect results
 		// for this reason, we just start a new JoinOptimizer pass in each of the children of the join
-		// stats.cardinality will be initiated to highest cardinality of the children.
 		vector<RelationStats> children_stats;
 		for (idx_t child_index = 0; child_index < op->children.size(); child_index++) {
 			auto stats = RelationStats();
@@ -1099,7 +1098,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			for (auto &column : dj_stats.columns) {
 				column.semi_anti_join_domain_evidence.Invalidate();
 				if (delim_join.join_type == JoinType::OUTER) {
-					column.base_stats = nullptr;
+					column.MarkNullExtended();
 				}
 			}
 		}

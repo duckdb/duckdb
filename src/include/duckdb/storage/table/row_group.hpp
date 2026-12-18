@@ -308,6 +308,7 @@ public:
 	void WriteRows(TransactionData transaction, DuckTableEntry &table_entry, idx_t vector_idx, idx_t base_row,
 	               const row_t ids[], idx_t count, row_t offset, bool is_update, WrittenRows &written);
 	RowVersionManager &GetOrCreateVersionInfo();
+	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 
 	// Serialization
 	static void Serialize(RowGroupPointer &pointer, Serializer &serializer, bool supports_per_column_writes);
@@ -339,7 +340,6 @@ private:
 	void FinishVector(CollectionScanState &state);
 	void InitializeAppendInternal(RowGroupAppendState &append_state);
 	optional_ptr<RowVersionManager> GetVersionInfo();
-	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 	shared_ptr<RowVersionManager> GetOrCreateVersionInfoPtr();
 
 	ColumnData &GetColumn(storage_t c) const;

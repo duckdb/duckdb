@@ -36,6 +36,8 @@ struct LeftRightGrapheme {
 template <class OP>
 static string_t LeftScalarFunction(Vector &result, const string_t str, int64_t pos) {
 	if (pos >= 0) {
+		// a count beyond the number of characters returns the whole string, as right does
+		pos = MinValue<int64_t>(pos, UnsafeNumericCast<int64_t>(str.GetSize()));
 		return OP::Substring(result, str, 1, pos);
 	}
 

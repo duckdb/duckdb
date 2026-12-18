@@ -5,6 +5,7 @@ add_library_unity(
   test_arena_allocator.cpp
   test_async_file_writer.cpp
   test_managed_async_task_queue.cpp
+  test_bitpacking.cpp
   test_bloom_filter.cpp
   test_cast.cpp
   test_checked_integer.cpp
@@ -26,7 +27,6 @@ add_library_unity(
   test_file_system.cpp
   test_fsst.cpp
   test_deflate.cpp
-  test_gzip_file_system.cpp
   test_geometry_extent.cpp
   test_hashed_sort.cpp
   test_caching_file_system_wrapper.cpp
@@ -44,6 +44,7 @@ add_library_unity(
   test_literal.cpp
   test_lru_cache.cpp
   test_map_value.cpp
+  test_map_value_entries.cpp
   test_minmax_n_heap.cpp
   test_numeric_utils.cpp
   test_optional_idx.cpp

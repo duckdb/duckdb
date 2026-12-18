@@ -84,7 +84,7 @@ bool UserSettingsMap::SetUserSetting(idx_t setting_index, Value target_value) {
 		settings.resize(setting_index + 1);
 	}
 	auto &generic_setting = settings[setting_index];
-	// Extension type equality can ignore missing modifiers and properties.
+	// Extension type equality can ignore missing modifiers.
 	if (generic_setting.is_set && !HasUserSettingExtensionType(generic_setting.value.type()) &&
 	    !HasUserSettingExtensionType(target_value.type()) &&
 	    UserSettingValuesEqual(generic_setting.value, target_value)) {
