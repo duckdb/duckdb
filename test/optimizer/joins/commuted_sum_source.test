@@ -111,3 +111,62 @@ JOIN read_parquet('data/parquet-testing/userdata1.parquet') b ON b.id = {lhs} + 
 endloop
 
 endloop
+
+# The larger scan cap cannot widen c.pos because the earlier join adds a second observed source.
+statement ok
+COPY (SELECT range::INTEGER AS pos FROM range(1, 1001)) TO '{TEST_DIR}/keys.parquet' (FORMAT PARQUET);
+
+statement ok
+CREATE TABLE endpoints AS SELECT CASE WHEN range % 2 = 0 THEN 1 ELSE 1000 END AS pos FROM range(1000);
+
+statement ok
+ANALYZE;
+
+statement ok
+CREATE VIEW joined_keys AS
+SELECT p.pos, row_number() OVER () AS rn
+FROM read_parquet('{TEST_DIR}/keys.parquet') p JOIN endpoints e ON p.pos = e.pos;
+
+statement ok
+CREATE VIEW odd_keys AS SELECT pos FROM read_parquet('{TEST_DIR}/keys.parquet') WHERE pos % 2 = 1;
+
+foreach first,second joined_keys,odd_keys odd_keys,joined_keys
+
+foreach lhs,rhs joined_keys.pos,odd_keys.pos odd_keys.pos,joined_keys.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM {first} CROSS JOIN {second} JOIN c ON c.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"1000000".*
+
+query I
+SELECT count(*) FROM {first} CROSS JOIN {second} JOIN c ON c.pos = {lhs} + {rhs};
+----
+225000
+
+endloop
+
+endloop
+
+# Only the filtered cap (1200) fits the observed population (2000).
+statement ok
+CREATE TABLE smaller AS SELECT i % 20 AS d FROM range(2000) t(i);
+
+statement ok
+ANALYZE smaller;
+
+foreach lhs,rhs all_positions.pos,odd_positions.pos odd_positions.pos,all_positions.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM all_positions CROSS JOIN odd_positions JOIN smaller ON {lhs} + {rhs} = smaller.d;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"12000000".*
+
+query I
+SELECT count(*) FROM all_positions CROSS JOIN odd_positions JOIN smaller ON {lhs} + {rhs} = smaller.d;
+----
+10000
+
+endloop

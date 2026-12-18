@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
-#include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
+#include "duckdb/optimizer/join_order/cardinality_estimation.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
 #include "duckdb/common/assert.hpp"
@@ -387,7 +387,7 @@ static ColumnBinding GetSequenceInput(const Expression &expr) {
 		for (idx_t i = 0; i < 2; i++) {
 			if (args[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
 			    !args[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
-				return JoinOrderUtil::GetEquivalenceBinding(*args[1 - i]);
+				return GetSequenceInput(*args[1 - i]);
 			}
 		}
 	}
@@ -396,7 +396,7 @@ static ColumnBinding GetSequenceInput(const Expression &expr) {
 		auto &cast = expr.Cast<BoundFunctionExpression>();
 		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
 		    BoundCastExpression::SourceType(cast).IsIntegral()) {
-			return JoinOrderUtil::GetEquivalenceBinding(BoundCastExpression::Child(cast));
+			return GetSequenceInput(BoundCastExpression::Child(cast));
 		}
 	}
 	return JoinOrderUtil::GetEquivalenceBinding(expr);
@@ -469,8 +469,9 @@ static idx_t CountObservedSources(const JoinColumnSources &sources) {
 	return count;
 }
 
-static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnBinding left, ColumnBinding right,
-                                   AddendEvidence evidence, CardinalityValue domain) {
+static bool PreferLeftAddendSource(const RelationManager &manager, ColumnBinding comparison, ColumnBinding left,
+                                   ColumnBinding right, AddendEvidence evidence, CardinalityValue domain) {
+	auto &sources = manager.GetColumnSources();
 	auto lhs = sources.find(left);
 	auto rhs = sources.find(right);
 	const bool stable_order = left.table_index != right.table_index ? left.table_index < right.table_index
@@ -481,11 +482,16 @@ static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnB
 	auto &left_source = lhs->second.direct;
 	auto &right_source = rhs->second.direct;
 	if (evidence == AddendEvidence::MIN_MAX) {
-		// DomainEstimate::Update caps min/max candidates by the filtered scan size.
-		auto left_domain = MinValue(domain, left_source.scan_cardinality);
-		auto right_domain = MinValue(domain, right_source.scan_cardinality);
-		if (left_domain != right_domain) {
-			return left_domain > right_domain;
+		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(comparison)).stats;
+		auto index = comparison.column_index.GetIndex();
+		auto other = sources.find(comparison);
+		if (other != sources.end() && index < stats.columns.size() && stats.columns[index].total_domain.IsObserved()) {
+			auto &observed = stats.columns[index].total_domain;
+			auto left_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, lhs->second, observed, other->second);
+			auto right_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, rhs->second, observed, other->second);
+			if (left_domain != right_domain) {
+				return left_domain > right_domain;
+			}
 		}
 	}
 	// Only a single observed source can support a wider min/max domain.
@@ -500,12 +506,13 @@ static bool PreferLeftAddendSource(const join_column_sources_t &sources, ColumnB
 	return stable_order;
 }
 
-static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding &binding) {
+static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding comparison,
+                               ColumnBinding &binding) {
 	if (BoundCastExpression::IsCast(expr)) {
 		auto &cast = expr.Cast<BoundFunctionExpression>();
 		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
 		    BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast), expr.GetReturnType())) {
-			BindAdditiveDomain(manager, BoundCastExpression::Child(cast), binding);
+			BindAdditiveDomain(manager, BoundCastExpression::Child(cast), comparison, binding);
 		}
 		return;
 	}
@@ -536,8 +543,7 @@ static void BindAdditiveDomain(const RelationManager &manager, const Expression 
 		if (left != right) {
 			binding = left > right ? inputs[0] : inputs[1];
 		} else {
-			auto prefer_left =
-			    PreferLeftAddendSource(manager.GetColumnSources(), inputs[0], inputs[1], left, domains[0]);
+			auto prefer_left = PreferLeftAddendSource(manager, comparison, inputs[0], inputs[1], left, domains[0]);
 			binding = prefer_left ? inputs[0] : inputs[1];
 		}
 		return;
@@ -587,10 +593,12 @@ void QueryGraphManager::BindFilterEndpoints() {
 				            filter->GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
 					if (left_bindings.size() == 2 &&
 					    JoinOrderUtil::GetEquivalenceBinding(right).table_index.IsValid()) {
-						BindAdditiveDomain(relation_manager, left, filter_info->left_binding);
+						BindAdditiveDomain(relation_manager, left, filter_info->right_binding,
+						                   filter_info->left_binding);
 					} else if (right_bindings.size() == 2 &&
 					           JoinOrderUtil::GetEquivalenceBinding(left).table_index.IsValid()) {
-						BindAdditiveDomain(relation_manager, right, filter_info->right_binding);
+						BindAdditiveDomain(relation_manager, right, filter_info->left_binding,
+						                   filter_info->right_binding);
 					}
 				}
 			}
