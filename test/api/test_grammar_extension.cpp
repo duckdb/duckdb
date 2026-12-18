@@ -4710,7 +4710,8 @@ TEST_CASE("Tail checks skip sequences whose later element cannot follow the pref
 	auto &root = Structural(make_uniq<ChoiceMatcher>(
 	    vector<reference<Matcher>> {type_literal, unbalanced, overlapping, led, dotted, name}));
 	ComputeFirstSets(root, table);
-	matcher_allocator.InitializeSequenceChecks(table);
+	Tokenizer tokenizer(helper);
+	matcher_allocator.InitializeSequenceChecks(table, tokenizer);
 
 	REQUIRE(type_literal.first_set.sequence_check_index != 0);
 	REQUIRE_FALSE(type_literal.first_set.first_suffices);
@@ -4835,7 +4836,8 @@ TEST_CASE("Tail checks only need balanced brackets from what a bracket pair encl
 	auto &bare = List({List({identifier, no_brackets}), string_literal});
 	auto &root = Structural(make_uniq<ChoiceMatcher>(vector<reference<Matcher>> {enclosed, unbalanced, bare}));
 	ComputeFirstSets(root, table);
-	matcher_allocator.InitializeSequenceChecks(table);
+	Tokenizer tokenizer(helper);
+	matcher_allocator.InitializeSequenceChecks(table, tokenizer);
 
 	REQUIRE(enclosed.first_set.sequence_check_index != 0);
 	REQUIRE(unbalanced.first_set.sequence_check_index == 0);
@@ -6424,12 +6426,58 @@ public:
 	}
 };
 
-//! Adds rules and makes the last one the first alternative of SelectAtom; the statement it matches is SELECT 42
+enum class ProbeToken { OPEN_BRACKET, WORD };
+
+//! Consumes one token: '(' or '[', or a token with the WORD class, which string literals have as well
+class SingleTokenProbeMatcher final : public AtomicMatcher {
+public:
+	explicit SingleTokenProbeMatcher(ProbeToken probe_token_p)
+	    : AtomicMatcher(MatcherType::VARIABLE), probe_token(probe_token_p) {
+	}
+
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		auto token = state.token_iterator.Current();
+		if (!token) {
+			return MatcherResult::Failure();
+		}
+		const bool matches = probe_token == ProbeToken::OPEN_BRACKET
+		                         ? token->text == "(" || token->text == "["
+		                         : (token->token_class & MatcherTokenClass::WORD) != 0;
+		if (!matches) {
+			return MatcherResult::Failure();
+		}
+		auto start_offset = optional_idx(token->offset);
+		auto length = optional_idx(token->length);
+		state.token_iterator.Advance(1);
+		return state.AllocateParseResult<IdentifierParseResult>(string("probe"), start_offset, length);
+	}
+	SuggestionType AddSuggestionInternal(MatchState &state) const override {
+		return SuggestionType::MANDATORY;
+	}
+	string ToString() const override {
+		return "SINGLE_TOKEN_PROBE";
+	}
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
+		if (probe_token == ProbeToken::OPEN_BRACKET) {
+			first_set.AddLiteral(table.Lookup("(").LiteralId());
+			first_set.AddLiteral(table.Lookup("[").LiteralId());
+		} else {
+			first_set.class_mask = MatcherTokenClass::WORD;
+		}
+		first_set.SetSingleToken();
+	}
+
+private:
+	ProbeToken probe_token;
+};
+
+//! Adds rules and makes the last one the first alternative of SelectAtom; the statement it matches is SELECT 42.
+//! The first rule is matched by custom_matcher when there is one
 class SequenceCheckTestExtension final : public GrammarExtension {
 public:
-	SequenceCheckTestExtension(vector<string> rules_p, bool override_triple_p)
+	SequenceCheckTestExtension(vector<string> rules_p, terminal_rule_matcher_factory_t custom_matcher_p)
 	    : GrammarExtension("sequence_check_test", "Sequence check test"), rules(std::move(rules_p)),
-	      override_triple(override_triple_p) {
+	      custom_matcher(std::move(custom_matcher_p)) {
 	}
 
 	vector<GrammarChange> GetChanges() const override {
@@ -6437,9 +6485,10 @@ public:
 		for (auto &rule : rules) {
 			changes.push_back(GrammarChange::AddRule(rule, StartSequenceCheckTestTransform));
 		}
-		if (override_triple) {
-			changes.push_back(GrammarChange::AddTerminalRuleOverride(
-			    "ProbeTriple", [](const PEGKeywordHelper &) { return make_uniq<IdentifierDotNumberMatcher>(); }));
+		if (custom_matcher) {
+			auto &terminal = rules.front();
+			changes.push_back(
+			    GrammarChange::AddTerminalRuleOverride(terminal.substr(0, terminal.find(' ')), custom_matcher));
 		}
 		auto &atom = rules.back();
 		changes.push_back(GrammarChange::PrependChoice("SelectAtom", atom.substr(0, atom.find(' '))));
@@ -6448,14 +6497,27 @@ public:
 
 private:
 	vector<string> rules;
-	bool override_triple;
+	terminal_rule_matcher_factory_t custom_matcher;
 };
 
+unique_ptr<Matcher> CreateTripleMatcher(const PEGKeywordHelper &) {
+	return make_uniq<IdentifierDotNumberMatcher>();
+}
+
+unique_ptr<Matcher> CreateOpenBracketMatcher(const PEGKeywordHelper &) {
+	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::OPEN_BRACKET);
+}
+
+unique_ptr<Matcher> CreateWordMatcher(const PEGKeywordHelper &) {
+	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::WORD);
+}
+
 //! The value the statement returns with the rules active, or its error
-string QueryWithSequenceCheckTestRules(vector<string> rules, const string &sql, bool override_triple = false) {
+string QueryWithSequenceCheckTestRules(vector<string> rules, const string &sql,
+                                       terminal_rule_matcher_factory_t custom_matcher = nullptr) {
 	DuckDB db(nullptr);
-	GrammarExtension::Register(*db.instance,
-	                           make_shared_ptr<SequenceCheckTestExtension>(std::move(rules), override_triple));
+	GrammarExtension::Register(
+	    *db.instance, make_shared_ptr<SequenceCheckTestExtension>(std::move(rules), std::move(custom_matcher)));
 	Connection con(db);
 	auto set_result = con.Query("SET active_grammar_extensions = ['sequence_check_test']");
 	if (set_result->HasError()) {
@@ -6481,7 +6543,7 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 	SECTION("A matcher of an extension can consume tokens its FIRST and SECOND sets do not list") {
 		REQUIRE(QueryWithSequenceCheckTestRules(
 		            {"ProbeTriple <- 'PROBETRIPLE'", "ProbeAtAtom <- 'PROBEAT' ProbeTriple StringLiteral"},
-		            "PROBEAT a . 42 'x'", true) == "42");
+		            "PROBEAT a . 42 'x'", CreateTripleMatcher) == "42");
 	}
 	SECTION("A literal that is a number is not consumed as a number of the prefix") {
 		REQUIRE(QueryWithSequenceCheckTestRules(
@@ -6499,6 +6561,46 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBENEST ( [ foo ] ) 'x'") == "42");
 		REQUIRE_THAT(QueryWithSequenceCheckTestRules(rules, "PROBENEST ( [ foo ] ) 1"),
 		             Catch::Contains("syntax error at or near \"1\""));
+	}
+	SECTION("A matcher that consumes a bracket of either kind") {
+		const vector<string> rules {"ProbeOpen <- 'PROBEOPEN'", "ProbeOpenDecoy <- 'PROBEOB' 'PROBEOBX'? '(' 'DECOY'",
+		                            "ProbeOpenSeq <- 'PROBEOB' ProbeOpen StringLiteral 'PROBEEND'",
+		                            "ProbeOpenChoice <- ProbeOpenDecoy / ProbeOpenSeq"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEOB ( 'x' PROBEEND", CreateOpenBracketMatcher) == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEOB [ 'x' PROBEEND", CreateOpenBracketMatcher) == "42");
+	}
+	SECTION("A matcher of words consumes a string") {
+		const vector<string> rules {
+		    "ProbeWord <- 'PROBEWORDRULE'", "ProbeWordDecoy <- 'PROBEWORD' 'PROBEWORDX'? StringLiteral 'DECOY'",
+		    "ProbeWordSeq <- 'PROBEWORD' ProbeWord NumberLiteral", "ProbeWordChoice <- ProbeWordDecoy / ProbeWordSeq"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEWORD 'x' 42", CreateWordMatcher) == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEWORD abc 42", CreateWordMatcher) == "42");
+	}
+	SECTION("A string can start an element that starts with a matcher of words") {
+		const vector<string> rules {"ProbeWord <- 'PROBEWORDRULE'",
+		                            "ProbeTailDecoy <- 'PROBETAIL' 'PROBETAILX'? NumberLiteral NumberLiteral 'DECOY'",
+		                            "ProbeTailInner <- NumberLiteral+ ProbeWord 'PROBEEND'",
+		                            "ProbeTailSeq <- 'PROBETAIL' ProbeTailInner",
+		                            "ProbeTailChoice <- ProbeTailDecoy / ProbeTailSeq"};
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBETAIL 1 2 'x' PROBEEND", CreateWordMatcher) == "42");
+		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBETAIL 1 2 abc PROBEEND", CreateWordMatcher) == "42");
+	}
+	SECTION("A literal that is a quoted identifier is consumed as an identifier of the prefix") {
+		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeQuoteSel <- 'SELECT' ColId '\"foo\"' 'FROM' ColId"},
+		                                        "SELECT bar \"foo\" FROM t") == "42");
+	}
+	SECTION("A literal that is a dollar-quoted string is consumed as a string of the prefix") {
+		REQUIRE(QueryWithSequenceCheckTestRules(
+		            {"ProbeDollarDecoy <- 'PROBED' 'PROBEDX'? StringLiteral StringLiteral 'DECOY'",
+		             "ProbeDollarSeq <- 'PROBED' StringLiteral '$$x$$' NumberLiteral",
+		             "ProbeDollarChoice <- ProbeDollarDecoy / ProbeDollarSeq"},
+		            "PROBED 'one' $$x$$ 1") == "42");
+	}
+	SECTION("Rules that refer back to themselves never match") {
+		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeDead <- ProbeDead"}, "SELECT 1") == "1");
+		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeCycA <- ProbeCycB", "ProbeCycB <- ProbeCycA"}, "SELECT 1") ==
+		        "1");
+		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeLeft <- ProbeLeft 'PROBEX'"}, "SELECT 1") == "1");
 	}
 	SECTION("The error of a statement is where it is without the checks") {
 		// the tail check skips the sequence at the number, the sequence itself fails at the second name

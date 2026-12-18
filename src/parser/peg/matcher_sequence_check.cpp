@@ -201,7 +201,7 @@ struct ConsumedTokens {
 };
 
 //! Every class the tokenizer can give a token with the text of a literal
-uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info) {
+uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info, const Tokenizer &tokenizer) {
 	if (info.IsKeyword()) {
 		return MatcherTokenClass::WORD;
 	}
@@ -214,7 +214,24 @@ uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info) {
 	if (!text.empty() && Tokenizer::CharacterIsKeyword(text[0])) {
 		token_class |= MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	}
+	// quoted identifiers and the other forms of a string are what the tokenizer makes of the text on its own
+	TokenizerBehavior behavior(text);
+	tokenizer.TokenizeInput(behavior);
+	for (auto &token : behavior.tokens) {
+		if (token.length == text.size()) {
+			token_class |= token.token_class;
+		}
+	}
 	return token_class;
+}
+
+//! The set has the WORD class without the STRING class: its tokens include string literals, which are words too
+bool WordsWithoutStrings(const MatcherTokenSet &tokens) {
+	return (tokens.class_mask & MatcherTokenClass::WORD) && !(tokens.class_mask & MatcherTokenClass::STRING);
+}
+
+bool WordsWithoutStrings(const MatcherFirstSet &first) {
+	return WordsWithoutStrings(static_cast<const MatcherTokenSet &>(first)) || WordsWithoutStrings(first.second);
 }
 
 template <class FUN>
@@ -311,7 +328,8 @@ struct CheckedSequence {
 
 class SequenceCheckAnalysis {
 public:
-	SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &all_matchers, const GrammarLiteralTable &table);
+	SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &all_matchers, const GrammarLiteralTable &table,
+	                      const Tokenizer &tokenizer);
 
 public:
 	//! The check of every sequence that has one
@@ -321,8 +339,13 @@ public:
 
 private:
 	//! Appends the tokens of a matcher that consumes a fixed number of tokens; false once the length can vary
-	//! length counts the tokens so far; only the tokens after the first two are recorded, in later_tokens
-	bool AppendFixedPrefix(idx_t node_index, idx_t &length, vector<MatcherTokenSet> &later_tokens) const;
+	//! length counts the tokens so far; only the tokens after the first two are recorded, in later_tokens. path
+	//! holds the sequences being appended: one that contains itself has no fixed length
+	bool AppendFixedPrefix(idx_t node_index, idx_t &length, vector<MatcherTokenSet> &later_tokens,
+	                       vector<idx_t> &path) const;
+	//! The matcher behind the one-element sequences that rules wrap their body in; such a sequence itself when
+	//! they only lead back to each other
+	idx_t UnwrapRules(idx_t node_index) const;
 	//! The check of a sequence, created on first use
 	MatcherSequenceCheck &CheckFor(SequenceCheckNode &node) const;
 
@@ -332,6 +355,10 @@ private:
 	BracketKind BracketLiteral(idx_t literal_id, idx_t &pair_idx) const;
 	//! The bracket a matcher consumes when it matches exactly one literal, a bracket
 	BracketKind SingleBracket(const MatcherFirstSet &first, idx_t &pair_idx) const;
+	//! Whether a bracket is among the literals of a token set
+	bool HasBracket(const MatcherTokenSet &tokens) const;
+	//! The classes of the tokens an element with this FIRST set can start with, as the tail scan sees them
+	uint8_t RequiredClasses(const MatcherTokenSet &first) const;
 	//! Merges the tokens children[covered, end) consume outside of the bracket pairs among them into prefix, which
 	//! holds those of children[0, covered). False while a bracket pair is still open at end
 	bool ExtendPrefix(const NodeChildren &children, idx_t end, idx_t &covered, ConsumedTokens &prefix, bool &changed);
@@ -362,8 +389,8 @@ private:
 		}
 		return result;
 	}
-	//! No token can be consumed by the prefix and start the element
-	bool Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required) const;
+	//! No token can be consumed by the prefix and start the element, whose FIRST set has the literals of required
+	bool Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required, uint8_t required_classes) const;
 
 private:
 	//! The number of bits of a token class
@@ -375,6 +402,8 @@ private:
 
 	const GrammarLiteralTable &table;
 	vector<SequenceCheckNode> nodes;
+	//! a matcher of the grammar may consume a string literal through the WORD class of its sets alone
+	bool strings_match_words = false;
 	//! literal ids of the brackets of each pair of BRACKET_PAIRS
 	vector<uint16_t> open_literals;
 	vector<uint16_t> close_literals;
@@ -395,7 +424,7 @@ private:
 };
 
 SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &all_matchers,
-                                             const GrammarLiteralTable &table_p)
+                                             const GrammarLiteralTable &table_p, const Tokenizer &tokenizer)
     : table(table_p) {
 	for (auto &bracket_pair : BRACKET_PAIRS) {
 		open_literals.push_back(table.Lookup(&bracket_pair.open, 1).LiteralId());
@@ -403,7 +432,7 @@ SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &
 	}
 	class_literals.resize(TOKEN_CLASS_BITS);
 	table.ForEachLiteralText([&](const string &text, const LiteralInfo &info) {
-		auto token_class = LiteralTokenClass(text, info);
+		auto token_class = LiteralTokenClass(text, info, tokenizer);
 		for (idx_t bit = 0; bit < TOKEN_CLASS_BITS; bit++) {
 			if (token_class & (1U << bit)) {
 				SetBit(class_literals[bit], info.LiteralId());
@@ -466,6 +495,8 @@ SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &
 			} else {
 				child_array.resize(offset);
 				node.consumed.MarkUnbalanced();
+				// what the missing child does with a string is not known here
+				strings_match_words = strings_match_words || WordsWithoutStrings(matcher.first_set);
 			}
 		} else {
 			InitializeLeaf(node);
@@ -475,13 +506,17 @@ SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &
 
 void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 	auto &matcher = node.matcher;
+	auto &first = matcher.first_set;
 	if (!matcher.IsAtomic()) {
 		// a matcher with a match process of its own can consume anything
 		node.consumed.MarkUnbalanced();
+		strings_match_words = strings_match_words || WordsWithoutStrings(first);
 		return;
 	}
 	auto &atomic = static_cast<const AtomicMatcher &>(matcher);
-	auto &first = matcher.first_set;
+	// a string literal passes a test for the WORD class
+	const bool consumes_strings = WordsWithoutStrings(first) && !atomic.RejectsStringLiterals();
+	strings_match_words = strings_match_words || consumes_strings;
 	bool tokens_known = !first.any && !first.one.any && !first.second.any;
 	if (tokens_known && !first.second.IsEmpty()) {
 		// the sets describe two tokens: a longer match has to state that it stays within them
@@ -499,11 +534,42 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 	// the matcher consumes tokens of its FIRST and SECOND sets only
 	AddTokens(node.consumed, first);
 	AddTokens(node.consumed, first.second);
+	if (consumes_strings) {
+		node.consumed.class_mask |= MatcherTokenClass::STRING;
+	}
 	node.bracket = SingleBracket(first, node.bracket_pair);
-	if (node.bracket != BracketKind::NONE) {
-		// a bracket is only consumed as part of a balanced pair in one sequence
+	if (node.bracket != BracketKind::NONE || HasBracket(first) || HasBracket(first.second)) {
+		// a bracket is only consumed as part of a balanced pair in one sequence, by matchers of that bracket alone
 		node.consumed.MarkUnbalanced();
 	}
+}
+
+bool SequenceCheckAnalysis::HasBracket(const MatcherTokenSet &tokens) const {
+	for (idx_t word = 0; word < tokens.literals.size(); word++) {
+		if (tokens.literals[word] & (Word(open_brackets, word) | Word(close_brackets, word))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+uint8_t SequenceCheckAnalysis::RequiredClasses(const MatcherTokenSet &first) const {
+	if (strings_match_words && (first.class_mask & MatcherTokenClass::WORD)) {
+		return first.class_mask | MatcherTokenClass::STRING;
+	}
+	return first.class_mask;
+}
+
+idx_t SequenceCheckAnalysis::UnwrapRules(idx_t node_index) const {
+	// a walk of more steps than there are nodes is in a cycle
+	for (idx_t steps = 0; steps < nodes.size(); steps++) {
+		auto &node = nodes[node_index];
+		if (!node.composite || node.type != MatcherType::LIST || node.children.size() != 1) {
+			break;
+		}
+		node_index = node.children[0];
+	}
+	return node_index;
 }
 
 bool SequenceCheckAnalysis::Merge(ConsumedTokens &target, const ConsumedTokens &source) {
@@ -640,8 +706,8 @@ bool SequenceCheckAnalysis::ExtendPrefix(const NodeChildren &children, idx_t end
 	return true;
 }
 
-bool SequenceCheckAnalysis::AppendFixedPrefix(idx_t node_index, idx_t &length,
-                                              vector<MatcherTokenSet> &later_tokens) const {
+bool SequenceCheckAnalysis::AppendFixedPrefix(idx_t node_index, idx_t &length, vector<MatcherTokenSet> &later_tokens,
+                                              vector<idx_t> &path) const {
 	auto &node = nodes[node_index];
 	auto &matcher = node.matcher;
 	auto &first = matcher.first_set;
@@ -666,11 +732,18 @@ bool SequenceCheckAnalysis::AppendFixedPrefix(idx_t node_index, idx_t &length,
 	}
 	switch (matcher.Type()) {
 	case MatcherType::LIST:
-		for (auto child : node.children) {
-			if (!AppendFixedPrefix(child, length, later_tokens)) {
+		for (auto on_path : path) {
+			if (on_path == node_index) {
 				return false;
 			}
 		}
+		path.push_back(node_index);
+		for (auto child : node.children) {
+			if (!AppendFixedPrefix(child, length, later_tokens, path)) {
+				return false;
+			}
+		}
+		path.pop_back();
 		return !node.children.empty();
 	case MatcherType::CHOICE: {
 		// alternatives that are all single tokens: any of them
@@ -756,7 +829,8 @@ bool SequenceCheckAnalysis::Update(idx_t node_index) {
 	return changed;
 }
 
-bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required) const {
+bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required,
+                                     uint8_t required_classes) const {
 	auto alphabet_base = prefix.slot * literal_words;
 	// A token's class can have two bits (an identifier is WORD | IDENTIFIER), so two masks without a common bit can
 	// still accept the same token. Test every class the tokenizer assigns (ComputeMatcherTokenClass) instead.
@@ -765,7 +839,7 @@ bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const Matcher
 	    MatcherTokenClass::STRING,   MatcherTokenClass::NUMBER,
 	    MatcherTokenClass::OPERATOR, MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR};
 	for (auto token_class : TOKEN_CLASSES) {
-		if ((token_class & prefix.class_mask) && (token_class & required.class_mask)) {
+		if ((token_class & prefix.class_mask) && (token_class & required_classes)) {
 			return false;
 		}
 	}
@@ -784,7 +858,7 @@ bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const Matcher
 		}
 	}
 	for (idx_t word = 0; word < literal_words; word++) {
-		if (literal_pool[alphabet_base + word] & ClassLiterals(required.class_mask, word)) {
+		if (literal_pool[alphabet_base + word] & ClassLiterals(required_classes, word)) {
 			return false;
 		}
 	}
@@ -859,18 +933,20 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 				// the element is inside a bracket pair of the prefix
 				continue;
 			}
-			if (!Disjoint(prefix, element_first)) {
+			const auto required_classes = RequiredClasses(element_first);
+			if (!Disjoint(prefix, element_first, required_classes)) {
 				continue;
 			}
 			// the element has to start with a token of its FIRST set
-			const MatcherTokenSet &required = element_first;
+			MatcherTokenSet required = element_first;
+			required.class_mask = required_classes;
 			MatcherTokenSet alphabet;
 			alphabet.class_mask = prefix.class_mask;
 			alphabet.literals.reserve(literal_words);
 			for (idx_t word = prefix.slot * literal_words; word < literal_pool.size(); word++) {
 				alphabet.literals.push_back(literal_pool[word]);
 			}
-			CheckFor(node).SetTail(std::move(alphabet), required, !prefix.brackets);
+			CheckFor(node).SetTail(std::move(alphabet), std::move(required), !prefix.brackets);
 			break;
 		}
 	}
@@ -879,16 +955,7 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 		if (!node.composite || node.type != MatcherType::LIST || node.children.empty()) {
 			continue;
 		}
-		// rules wrap their body in a one-element sequence
-		auto leading_index = node.children[0];
-		while (true) {
-			auto &leading_node = nodes[leading_index];
-			if (leading_node.composite && leading_node.type == MatcherType::LIST && leading_node.children.size() == 1) {
-				leading_index = leading_node.children[0];
-				continue;
-			}
-			break;
-		}
+		auto leading_index = UnwrapRules(node.children[0]);
 		if (!nodes[leading_index].composite || nodes[leading_index].type != MatcherType::CHOICE) {
 			continue;
 		}
@@ -930,7 +997,8 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 		}
 		idx_t length = 0;
 		vector<MatcherTokenSet> later_tokens;
-		AppendFixedPrefix(node_index, length, later_tokens);
+		vector<idx_t> path;
+		AppendFixedPrefix(node_index, length, later_tokens, path);
 		if (later_tokens.empty()) {
 			continue;
 		}
@@ -947,7 +1015,7 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 
 } // namespace
 
-void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table) {
+void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table, const Tokenizer &tokenizer) {
 	if (shared_packrat_ids) {
 		// the analysis finds a matcher through its packrat id, which has to be its position in this allocator
 		throw InternalException("Sequence checks cannot be derived for matchers whose packrat ids are shared");
@@ -963,7 +1031,7 @@ void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table
 		}
 		sequence_checks.clear();
 	}
-	SequenceCheckAnalysis analysis(matchers, table);
+	SequenceCheckAnalysis analysis(matchers, table, tokenizer);
 	auto checks = analysis.CreateSequenceChecks();
 	sequence_checks.reserve(checks.size());
 	for (auto &entry : checks) {
@@ -985,9 +1053,13 @@ void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table
 		vector<optional_ptr<const MatcherSequenceCheck>> alternative_checks;
 		for (auto &alternative : leading_choice->matchers) {
 			reference<const Matcher> sequence(alternative.get());
-			while (!sequence.get().first_set.sequence_check_index && sequence.get().IsStructural() &&
-			       sequence.get().Type() == MatcherType::LIST &&
-			       sequence.get().Cast<ListMatcher>().matchers.size() == 1) {
+			// a walk of more steps than there are matchers is in a cycle of rules that only refer to each other
+			for (idx_t steps = 0; steps < matchers.size(); steps++) {
+				if (sequence.get().first_set.sequence_check_index || !sequence.get().IsStructural() ||
+				    sequence.get().Type() != MatcherType::LIST ||
+				    sequence.get().Cast<ListMatcher>().matchers.size() != 1) {
+					break;
+				}
 				sequence = sequence.get().Cast<ListMatcher>().matchers[0].get();
 			}
 			auto index = sequence.get().first_set.sequence_check_index;

@@ -581,6 +581,11 @@ public:
 	virtual bool ConsumesBrackets() const {
 		return true;
 	}
+	//! Whether the matcher fails on every string literal, which has the WORD class as well; only asked of matchers
+	//! whose FIRST or SECOND set has the WORD class without the STRING class
+	virtual bool RejectsStringLiterals() const {
+		return false;
+	}
 };
 
 class KeywordInfo {
@@ -611,7 +616,7 @@ public:
 	Matcher &Allocate(unique_ptr<Matcher> matcher);
 	void InitializeListChains();
 	//! Derive the sequence checks after the FIRST sets are final
-	DUCKDB_API void InitializeSequenceChecks(const GrammarLiteralTable &table);
+	DUCKDB_API void InitializeSequenceChecks(const GrammarLiteralTable &table, const Tokenizer &tokenizer);
 	const vector<unique_ptr<MatcherSequenceCheck>> &GetSequenceChecks() const {
 		return sequence_checks;
 	}
