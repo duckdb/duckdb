@@ -2,6 +2,7 @@ add_subdirectory(catalog)
 add_library_unity(
   test_sql_storage
   OBJECT
+  metadata_block_torn_write.cpp
   test_buffer_manager.cpp
   test_checksum.cpp
   test_storage.cpp
@@ -9,6 +10,7 @@ add_library_unity(
   test_database_size.cpp
   test_dict_fsst_size_estimate.cpp
   test_revert_append_segments.cpp
+  test_scan_range.cpp
   wal_checkpoint_marker.cpp
   wal_checkpoint_unknown_index_type.cpp
   wal_prescan.cpp

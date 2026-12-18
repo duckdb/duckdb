@@ -1102,7 +1102,7 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
 	}
 
-	// capture the (lambda) columns
+	// Keep captures on the lambda so the function children remain the original arguments.
 	auto &bound_lambda_expr = bound_children[lambda_expr_idx]->Cast<BoundLambdaExpression>();
 	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), capture_bind_lambda,
 	                     override_bind_lambda_context, capture_child_types);
@@ -1125,43 +1125,6 @@ BindResult ExpressionBinder::BindLambdaFunction(const FunctionExpression &functi
 	    (lambda_arg.stored_lambda && lambda_expr.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW_STORAGE)) {
 		*lambda_arg.stored_lambda = true;
 	}
-	if (result->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return BindResult(std::move(result));
-	}
-	auto &bound_function_expr = result->Cast<BoundFunctionExpression>();
-
-	// the lambda expression stays in the children, so that the argument positions do not shift.
-	// it has no runtime value - the expression executor fills its slot with a constant placeholder
-	auto &bound_lambda = bound_function_expr.GetChildrenMutable()[binding->child_index]->Cast<BoundLambdaExpression>();
-
-	// push back (in reverse order) any nested lambda parameters so that we can later use them in the lambda
-	// expression (rhs). This happens after we bound the lambda expression of this depth. So it is relevant for
-	// correctly binding lambdas one level 'out'. Therefore, the current parameter count does not matter here.
-	if (lambda_bindings) {
-		idx_t offset = 0;
-
-		for (idx_t i = lambda_bindings->size(); i > 0; i--) {
-			auto &binding = (*lambda_bindings)[i - 1];
-			auto &column_names = binding.GetColumnNames();
-			auto &column_types = binding.GetColumnTypes();
-			D_ASSERT(column_names.size() == column_types.size());
-
-			for (idx_t column_idx = column_names.size(); column_idx > 0; column_idx--) {
-				auto bound_lambda_param = make_uniq<BoundReferenceExpression>(column_names[column_idx - 1],
-				                                                              column_types[column_idx - 1], offset);
-				offset++;
-				bound_function_expr.GetChildrenMutable().push_back(std::move(bound_lambda_param));
-			}
-		}
-	}
-
-	// push back the captures into the children vector
-	for (auto &capture : bound_lambda.CapturesMutable()) {
-		bound_function_expr.GetChildrenMutable().push_back(std::move(capture));
-	}
-	// the lambda stays in the children, so it must not hold on to the moved-from capture slots
-	bound_lambda.CapturesMutable().clear();
-
 	return BindResult(std::move(result));
 }
 

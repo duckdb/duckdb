@@ -388,6 +388,9 @@ public:
 	                                                  TableFunction single_file_function,
 	                                                  TableFunctionMultiFileSettings settings);
 
+	//! Whether the function is a multi-file wrapper that carries the wrapped function as its info
+	static bool IsMultiFileFunction(const TableFunction &function);
+
 	//! Binds a COPY ... FROM over the wrapped function - assign this to CopyFunction::copy_from_bind, together with
 	//! the wrapped multi-file function as CopyFunction::copy_from_function
 	static unique_ptr<FunctionData> MultiFileBindCopy(ClientContext &context, CopyFromFunctionBindInput &input,
