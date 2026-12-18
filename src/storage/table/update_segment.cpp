@@ -202,9 +202,6 @@ template <class T>
 struct UpdateDataResult {
 	explicit UpdateDataResult(Vector &result) : data(FlatVector::GetDataMutable<T>(result)) {
 	}
-	T Get(idx_t idx) const {
-		return data[idx];
-	}
 	void Set(idx_t idx, T value) {
 		data[idx] = value;
 	}
@@ -217,9 +214,6 @@ struct UpdateDataResult {
 
 struct UpdateValidityResult {
 	explicit UpdateValidityResult(Vector &result) : mask(FlatVector::ValidityMutable(result)) {
-	}
-	bool Get(idx_t idx) const {
-		return mask.RowIsValid(idx);
 	}
 	void Set(idx_t idx, bool value) {
 		mask.Set(idx, value);
@@ -825,39 +819,102 @@ static bool FindUpdatedTuple(UpdateInfo &current, idx_t row_idx, idx_t &update_i
 	return false;
 }
 
+//! Undo an invisible update for row_idx; returns false if this was its first update (keeps base value)
+template <class T>
+static bool UndoInvisibleUpdate(UpdateInfo &info, idx_t row_idx, T &value) {
+	idx_t update_idx;
+	if (!FindUpdatedTuple(info, row_idx, update_idx)) {
+		return true;
+	}
+	auto value_mask = info.GetValueMask();
+	if (!value_mask.RowIsValid(update_idx)) {
+		return false;
+	}
+	// values are only stored for the valid tuples
+	value = info.GetData<T>()[value_mask.CountValid(update_idx)];
+	return true;
+}
+
+template <class T, class RESULT>
+static void ApplyInvisibleUpdates(vector<UndoBufferReference> &invisible, idx_t row_idx, T value, RESULT &result,
+                                  idx_t result_idx) {
+	// undo the invisible updates from newest to oldest
+	for (auto &pin : invisible) {
+		if (!UndoInvisibleUpdate<T>(UpdateInfo::Get(pin), row_idx, value)) {
+			return;
+		}
+	}
+	result.Set(result_idx, value);
+}
+
+template <class T, class RESULT>
+static void FetchRowFromChain(const SnapshotView &view, UpdateInfo &root, idx_t row_idx, T value, RESULT &result,
+                              idx_t result_idx) {
+	// undo the invisible updates from newest to oldest without collecting pins into a vector
+	auto update_ptr = root.next;
+	while (update_ptr.IsSet()) {
+		auto pin = update_ptr.Pin();
+		auto &info = UpdateInfo::Get(pin);
+		update_ptr = info.next;
+		if (!info.AppliesToTransaction(view)) {
+			continue;
+		}
+		if (!UndoInvisibleUpdate<T>(info, row_idx, value)) {
+			return;
+		}
+	}
+	result.Set(result_idx, value);
+}
+
 template <class T, class RESULT>
 static void FetchRowsInternal(const SnapshotView &view, UpdateInfo &root, const idx_t *offsets,
                               const SelectionVector &sel, idx_t fetch_offset, idx_t count, idx_t vector_offset,
                               RESULT &result, idx_t result_offset) {
+	if (root.N == 0) {
+		return;
+	}
+	struct MatchedRow {
+		idx_t row_idx = 0;
+		idx_t update_idx = 0;
+		idx_t result_idx = 0;
+	};
+	idx_t idx = 0;
+	auto find_next = [&](MatchedRow &match) {
+		while (idx < count) {
+			const idx_t cur = idx++;
+			const idx_t row_idx = offsets[sel.get_index(fetch_offset + cur)] - vector_offset;
+			idx_t update_idx;
+			if (FindUpdatedTuple(root, row_idx, update_idx)) {
+				match = {row_idx, update_idx, result_offset + fetch_offset + cur};
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// every update in the chain is also present in the root
+	MatchedRow first;
+	if (!find_next(first)) {
+		return;
+	}
+	auto root_data = root.GetData<T>();
+	if (!root.HasNext()) {
+		do {
+			result.Set(first.result_idx, root_data[first.update_idx]);
+		} while (find_next(first));
+		return;
+	}
+	MatchedRow match;
+	if (!find_next(match)) {
+		FetchRowFromChain<T>(view, root, first.row_idx, root_data[first.update_idx], result, first.result_idx);
+		return;
+	}
 	vector<UndoBufferReference> invisible;
 	UpdateInfo::GetInvisibleUpdates(root, view, invisible);
-	auto root_data = root.GetData<T>();
-	for (idx_t idx = 0; idx < count; idx++) {
-		const idx_t row_idx = offsets[sel.get_index(fetch_offset + idx)] - vector_offset;
-		const idx_t result_idx = result_offset + fetch_offset + idx;
-		idx_t update_idx;
-		if (!FindUpdatedTuple(root, row_idx, update_idx)) {
-			// every update in the chain is also present in the root
-			continue;
-		}
-		auto base_value = result.Get(result_idx);
-		auto value = root_data[update_idx];
-		// undo the invisible updates from newest to oldest
-		for (auto &pin : invisible) {
-			auto &info = UpdateInfo::Get(pin);
-			if (!FindUpdatedTuple(info, row_idx, update_idx)) {
-				continue;
-			}
-			auto value_mask = info.GetValueMask();
-			if (!value_mask.RowIsValid(update_idx)) {
-				value = base_value;
-			} else {
-				// values are only stored for the valid tuples
-				value = info.GetData<T>()[value_mask.CountValid(update_idx)];
-			}
-		}
-		result.Set(result_idx, value);
-	}
+	ApplyInvisibleUpdates<T>(invisible, first.row_idx, root_data[first.update_idx], result, first.result_idx);
+	do {
+		ApplyInvisibleUpdates<T>(invisible, match.row_idx, root_data[match.update_idx], result, match.result_idx);
+	} while (find_next(match));
 }
 
 static void FetchRowsValidity(const SnapshotView &view, UpdateInfo &info, const idx_t *offsets,
