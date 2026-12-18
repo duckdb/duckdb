@@ -122,24 +122,25 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 }
 
-bool BaseSelectBinder::ForwardsProvisionalType(const CatalogEntry &entry,
+bool BaseSelectBinder::ForwardsProvisionalType(const CatalogEntry &entry, const LogicalType &declared_type,
+                                               const LogicalType &result_type,
                                                const vector<unique_ptr<Expression>> &children) {
 	if (children.empty() || !children[0]->HasProvisionalType() || !entry.internal) {
 		return false;
 	}
-	// Only the value argument determines the result type. The top-N overloads return lists.
-	auto &name = entry.name;
-	// LAG and LEAD cast their default to the value type, even when the default is supplied.
-	if (name == "lag" || name == "lead") {
+	const auto &value_type = children[0]->GetReturnType();
+	if (result_type != value_type &&
+	    !(result_type.id() == LogicalTypeId::LIST && ListType::GetChildType(result_type) == value_type)) {
+		return false;
+	}
+	// A fixed result such as count(BIGINT) can coincide with its input type.
+	if (!declared_type.IsComplete()) {
 		return true;
 	}
-	if (children.size() == 1) {
-		return name == "min" || name == "max" || name == "first" || name == "last" || name == "any_value" ||
-		       name == "arbitrary" || name == "first_value" || name == "last_value";
-	}
-	return children.size() == 2 &&
-	       (name == "arg_min" || name == "arg_max" || name == "arg_min_null" || name == "arg_max_null" ||
-	        name == "min_by" || name == "max_by" || name == "nth_value");
+	// arg_min and arg_max also register concrete overloads for common value types.
+	const auto &name = entry.name;
+	return name == "arg_min" || name == "arg_max" || name == "arg_min_null" || name == "arg_max_null" ||
+	       name == "min_by" || name == "max_by";
 }
 
 BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
@@ -368,7 +369,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	}
 
 	// Capture this call's certainty before deduplicating equal typed NULL arguments.
-	const bool provisional = !aggr.ExportState() && ForwardsProvisionalType(func, aggregate->GetChildren());
+	const bool provisional =
+	    !aggr.ExportState() && ForwardsProvisionalType(func, aggregate->Function().GetDefinition()->GetReturnType(),
+	                                                   aggregate->GetReturnType(), aggregate->GetChildren());
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
 	auto entry = node.aggregate_map.find(*aggregate);

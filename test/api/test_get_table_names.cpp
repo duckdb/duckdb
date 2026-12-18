@@ -1365,6 +1365,19 @@ TEST_CASE("GetTableNames follows applicable DML triggers without executing them"
 	CHECK(CHECK_COLUMN(audit, 0, {10}));
 	auto tail = con.Query("SELECT a FROM trg_tail");
 	CHECK(CHECK_COLUMN(tail, 0, {42}));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO fetch_value() AS (SELECT max(a) FROM trg_lookup); "
+	                          "CREATE TRIGGER trg_delete AFTER DELETE ON trg_target FOR EACH STATEMENT "
+	                          "INSERT INTO trg_audit VALUES (fetch_value())"));
+	const auto shadow = "WITH MACRO fetch_value() AS 0 DELETE FROM trg_target";
+	for (bool qualified : {false, true}) {
+		const unordered_set<string> delete_names {"trg_target", "trg_audit", "trg_tail", "trg_lookup"};
+		CHECK(con.GetTableNames("DELETE FROM trg_target", qualified) == delete_names);
+		CHECK(con.GetTableNames(shadow, qualified) == delete_names);
+	}
+	REQUIRE_NO_FAIL(con.Query(shadow));
+	auto fetched = con.Query("SELECT a FROM trg_audit ORDER BY a");
+	CHECK(CHECK_COLUMN(fetched, 0, {9, 10}));
 }
 
 TEST_CASE("GetTableNames defers ROW arity only for unknown-width unpacked arguments", "[api]") {
@@ -1942,15 +1955,20 @@ TEST_CASE("GetTableNames preserves scalar arity after excluding placeholder name
 TEST_CASE("GetTableNames tracks provisional types through expression binding", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w(c INTEGER, k INTEGER, j INTEGER); CREATE TABLE dep(v VARCHAR); "
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w(c INTEGER, k BIGINT, j INTEGER); CREATE TABLE dep(v VARCHAR); "
 	                          "CREATE MACRO id_value(x) AS x; CREATE MACRO fixed_value(x) AS 1; "
 	                          "CREATE MACRO typed_value(x) RETURNS INTEGER AS x"));
 	const string source = " FROM (SELECT c FROM m UNION ALL SELECT c FROM w) u";
 	const unordered_set<string> expected {"dep", "m", "w"};
 	vector<string> queries;
-	for (auto expr : {"id_value(c)", "nullif(c, c)", "first(c)", "any_value(c)", "arg_max(c, 1)", "max(c) OVER ()",
-	                  "lag(c) OVER ()", "lead(c, 1, NULL) OVER ()", "TRY(c)"}) {
+	for (auto expr : {"id_value(c)", "nullif(c, c)", "first(c)", "any_value(c)", "mode(c)", "quantile_disc(c, 0.5)",
+	                  "arg_max(c, 1)", "max(c) OVER ()", "lag(c) OVER ()", "lead(c, 1, NULL) OVER ()", "TRY(c)"}) {
 		queries.push_back("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source);
+	}
+	queries.push_back("SELECT coalesce(c, (SELECT v FROM dep))" + source + " GROUP BY c");
+	queries.push_back("SELECT coalesce(c, (SELECT v FROM dep))" + source + " GROUP BY ROLLUP(c)");
+	for (auto expr : {"list(c)", "array_agg(c) OVER ()", "max(c, 2)", "list(c) OVER ()"}) {
+		queries.push_back("SELECT coalesce(" + string(expr) + ", (SELECT list(v) FROM dep))" + source);
 	}
 	queries.push_back("SELECT coalesce((SELECT c" + source + " LIMIT 1), (SELECT v FROM dep))");
 	queries.push_back("SELECT first(TRY_CAST(c AS INTEGER)), coalesce(first(c), (SELECT v FROM dep))" + source);
@@ -1963,8 +1981,12 @@ TEST_CASE("GetTableNames tracks provisional types through expression binding", "
 			CAPTURE(sql);
 			CHECK(con.GetTableNames(sql, qualified) == expected);
 		}
-		for (auto expr : {"fixed_value(c)", "typed_value(c)", "count(c)", "arg_max(1, c)", "id_value(c::INTEGER)",
-		                  "first(c::INTEGER)"}) {
+		CHECK_THROWS_WITH(con.GetTableNames("SELECT coalesce(count(k), (SELECT v FROM dep)) FROM "
+		                                    "(SELECT k FROM m UNION ALL SELECT k FROM w) u",
+		                                    qualified),
+		                  Catch::Contains("Cannot mix values"));
+		for (auto expr : {"fixed_value(c)", "typed_value(c)", "count(c)", "count(c) OVER ()", "arg_max(1, c)",
+		                  "id_value(c::INTEGER)", "first(c::INTEGER)"}) {
 			CAPTURE(expr);
 			CHECK_THROWS_WITH(
 			    con.GetTableNames("SELECT coalesce(" + string(expr) + ", (SELECT v FROM dep))" + source, qualified),

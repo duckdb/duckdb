@@ -100,6 +100,7 @@ void Binder::BindTriggerTableNames(QueryNode &node, TableCatalogEntry &table) {
 			auto &trigger = entry.get();
 			auto body = trigger.trigger_action->Copy();
 			auto body_scope = CreateBinder(context, this);
+			body_scope->HideEnclosingScopedMacros();
 			for (auto &alias : {trigger.referencing_new_table, trigger.referencing_old_table}) {
 				if (!alias.empty() && body->cte_map.map.find(alias) == body->cte_map.map.end()) {
 					auto select = make_uniq<SelectNode>();

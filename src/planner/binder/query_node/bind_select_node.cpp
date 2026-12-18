@@ -490,9 +490,11 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 static unique_ptr<Expression> BindUncollatedFirst(Binder &binder, unique_ptr<Expression> uncollated_expr) {
 	auto first_fun = GetBuiltinAggregateFunction(binder.context, FirstFun::Name, {uncollated_expr->GetReturnType()});
 	vector<unique_ptr<Expression>> first_children;
+	const bool provisional = uncollated_expr->HasProvisionalType();
 	first_children.push_back(std::move(uncollated_expr));
 	FunctionBinder function_binder(binder);
 	auto function = function_binder.BindAggregateFunction(first_fun, std::move(first_children));
+	function->SetProvisionalType(provisional);
 	function->SetAlias("__collated_group");
 	return std::move(function);
 }

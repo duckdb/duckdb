@@ -476,7 +476,10 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 
 	// move the WINDOW expression into the set of bound windows
 	auto &window_type = result->GetReturnType();
-	const bool provisional = ForwardsProvisionalType(*entry, result->GetChildren());
+	const auto &declared_type = result->AggregateFunction()
+	                                ? result->AggregateFunction()->GetDefinition()->GetReturnType()
+	                                : result->WindowFunction()->GetDefinition()->GetReturnType();
+	const bool provisional = ForwardsProvisionalType(*entry, declared_type, window_type, result->GetChildren());
 	auto window_idx = ColumnBinding::PushExpression(node.windows, std::move(result));
 	auto colref = make_uniq<BoundColumnRefExpression>(std::move(name), window_type,
 	                                                  ColumnBinding(node.window_index, window_idx), depth);
