@@ -478,6 +478,40 @@ static optional<RelationStats> ExtractCrossProductStats(LogicalOperator &op,
 	return ProjectChildStats(op, child_stats, bindings, cardinality, maximum);
 }
 
+static optional<RelationStats> ExtractNearestJoinStats(LogicalNearestJoin &join,
+                                                       const vector<reference<const RelationStats>> &child_stats,
+                                                       const vector<ColumnBinding> &bindings) {
+	auto &left = child_stats[0].get();
+	auto &right = child_stats[1].get();
+	auto cardinality = join.GetCardinality(left.cardinality.GetIndex(), right.cardinality.GetIndex());
+	// every left row has at most nearest_count matches
+	auto maximum =
+	    RelationStatisticsHelper::MultiplyCardinalityBounds(left.max_cardinality, optional_idx(join.nearest_count));
+	// the ranking output is not a column of the children
+	vector<ColumnBinding> child_bindings;
+	optional_idx ranking_position;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		if (join.OutputsRanking() && bindings[i] == join.GetRankingBinding()) {
+			ranking_position = i;
+		} else {
+			child_bindings.push_back(bindings[i]);
+		}
+	}
+	auto result = ProjectChildStats(join, child_stats, child_bindings, cardinality, maximum,
+	                                {false, join.join_type == JoinType::LEFT});
+	if (!result || !ranking_position.IsValid()) {
+		return result;
+	}
+	// every match can have its own ranking
+	RelationColumnStats ranking_stats(bindings[ranking_position.GetIndex()],
+	                                  DistinctCount(result->cardinality, DistinctCountSource::CARDINALITY),
+	                                  Identifier("ranking"));
+	result->columns.insert(result->columns.begin() + NumericCast<int64_t>(ranking_position.GetIndex()),
+	                       std::move(ranking_stats));
+	result->Verify(bindings);
+	return result;
+}
+
 struct UnionColumnRange {
 	Value min;
 	Value max;
@@ -771,6 +805,11 @@ RelationStatisticsHelper::ExtractValidatedOperatorStats(LogicalOperator &op, Cli
 			return {};
 		}
 		return ExtractCrossProductStats(op, child_stats, get_bindings());
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN:
+		if (child_stats.size() != 2) {
+			return {};
+		}
+		return ExtractNearestJoinStats(op.Cast<LogicalNearestJoin>(), child_stats, get_bindings());
 	case LogicalOperatorType::LOGICAL_UNION:
 	case LogicalOperatorType::LOGICAL_INTERSECT:
 	case LogicalOperatorType::LOGICAL_EXCEPT:

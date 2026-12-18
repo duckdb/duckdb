@@ -4,7 +4,6 @@
 #include "duckdb/planner/subquery/column_binding_layout.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
-#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -873,29 +872,6 @@ void FlattenDependentJoins::AddCorrelatedFirstAggregates(LogicalAggregate &aggr,
 	}
 }
 
-static bool
-ExpressionCanThrowOnNullInput(ClientContext &context, const Expression &expr,
-                              const std::function<bool(const BoundColumnRefExpression &)> &column_becomes_null) {
-	bool can_throw = false;
-	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (can_throw || !child.CanThrow()) {
-			return;
-		}
-		// CanThrow is conservative for foldable children such as implicit constant casts.
-		Value constant_value;
-		if (child.IsConsistent() && child.IsFoldable() &&
-		    ExpressionExecutor::TryEvaluateScalar(context, child, constant_value)) {
-			return;
-		}
-		if (!ExpressionBecomesNull(child, column_becomes_null) ||
-		    ExpressionCanThrowOnNullInput(context, child, column_becomes_null)) {
-			// Independent children are evaluated before the parent can propagate NULL.
-			can_throw = true;
-		}
-	});
-	return can_throw;
-}
-
 //! Whether every expression of the operator is NULL for an input row whose columns are all NULL, without side effects.
 //! Such an expression is not volatile, NULL when the columns of the child are, and unable to throw on that input
 static bool ExpressionsBecomeNull(ClientContext &context, LogicalOperator &op) {
@@ -1325,6 +1301,28 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownJoin(unique
 	return left_state;
 }
 
+FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownNearestJoin(unique_ptr<LogicalOperator> &plan,
+                                                                                 vector<ColumnBinding> state) {
+	// A nearest join selects the matches of a left row from its entire right input, so the left input always
+	// carries the domain. If the right input varies per domain, the selection is partitioned per domain.
+	if (!RequiresDomain(*plan->children[1])) {
+		return PushDownSingleCorrelatedChild(plan, false, std::move(state), true);
+	}
+	auto left_state = PushDownChild(plan, false, std::move(state), false, 0);
+	auto right_state = PushDownChild(plan, false, left_state.bindings, false, 1);
+	auto &join = plan->Cast<LogicalNearestJoin>();
+	auto key_count = perform_delim ? correlated_columns.size() : 1;
+	for (idx_t i = 0; i < key_count; i++) {
+		auto key_index = GetDelimKeyIndex(i);
+		auto &col = correlated_columns[key_index];
+		join.AddKey(make_uniq<BoundColumnRefExpression>(col.name, col.type, left_state.bindings[key_index]),
+		            make_uniq<BoundColumnRefExpression>(col.name, col.type, right_state.bindings[key_index]));
+	}
+	RewriteCorrelatedBindings(*plan, left_state.bindings);
+	left_state.replacement_graph.Merge(right_state.replacement_graph);
+	return left_state;
+}
+
 FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownLimit(unique_ptr<LogicalOperator> &plan,
                                                                            bool propagate_null_values,
                                                                            vector<ColumnBinding> state) {
@@ -1677,6 +1675,9 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		return PushDownJoin(plan, false, std::move(state));
+	}
+	case LogicalOperatorType::LOGICAL_NEAREST_JOIN: {
+		return PushDownNearestJoin(plan, std::move(state));
 	}
 	case LogicalOperatorType::LOGICAL_LIMIT: {
 		return PushDownLimit(plan, propagate_null_values, std::move(state));

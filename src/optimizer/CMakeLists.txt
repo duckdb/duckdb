@@ -37,6 +37,8 @@ set(OPTIMIZER_JOIN_REWRITES
     build_probe_side_optimizer.cpp
     deliminator.cpp
     mark_join_simplifier.cpp
+    nearest_join_ranking.cpp
+    nearest_join_top_n.cpp
     join_simplification.cpp
     join_elimination.cpp
     join_to_semi_join.cpp

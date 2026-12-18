@@ -4105,7 +4105,7 @@ namespace {
 template <>
 struct EnumStringInfo<LogicalOperatorType> {
 	static constexpr const char *NAME = "LogicalOperatorType";
-	static constexpr uint32_t COUNT = 68;
+	static constexpr uint32_t COUNT = 69;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INVALID), "LOGICAL_INVALID" },
@@ -4139,6 +4139,7 @@ struct EnumStringInfo<LogicalOperatorType> {
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_POSITIONAL_JOIN), "LOGICAL_POSITIONAL_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_ASOF_JOIN), "LOGICAL_ASOF_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_DEPENDENT_JOIN), "LOGICAL_DEPENDENT_JOIN" },
+		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_NEAREST_JOIN), "LOGICAL_NEAREST_JOIN" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_UNION), "LOGICAL_UNION" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_EXCEPT), "LOGICAL_EXCEPT" },
 		{ static_cast<uint32_t>(LogicalOperatorType::LOGICAL_INTERSECT), "LOGICAL_INTERSECT" },
@@ -4926,7 +4927,7 @@ namespace {
 template <>
 struct EnumStringInfo<OptimizerType> {
 	static constexpr const char *NAME = "OptimizerType";
-	static constexpr uint32_t COUNT = 61;
+	static constexpr uint32_t COUNT = 63;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(OptimizerType::INVALID), "INVALID" },
@@ -4989,7 +4990,9 @@ struct EnumStringInfo<OptimizerType> {
 		{ static_cast<uint32_t>(OptimizerType::JOIN_TO_SEMI_JOIN), "JOIN_TO_SEMI_JOIN" },
 		{ static_cast<uint32_t>(OptimizerType::MARK_JOIN_SIMPLIFIER), "MARK_JOIN_SIMPLIFIER" },
 		{ static_cast<uint32_t>(OptimizerType::GROUP_BY_TOP_KEY), "GROUP_BY_TOP_KEY" },
-		{ static_cast<uint32_t>(OptimizerType::CONSTANT_PROPAGATION), "CONSTANT_PROPAGATION" }
+		{ static_cast<uint32_t>(OptimizerType::CONSTANT_PROPAGATION), "CONSTANT_PROPAGATION" },
+		{ static_cast<uint32_t>(OptimizerType::NEAREST_JOIN_RANKING), "NEAREST_JOIN_RANKING" },
+		{ static_cast<uint32_t>(OptimizerType::NEAREST_JOIN_TOP_N), "NEAREST_JOIN_TOP_N" }
 	};
 	return values;
 	}
