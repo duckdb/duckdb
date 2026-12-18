@@ -1,0 +1,59 @@
+# name: test/sql/storage/external_file_cache/external_file_cache_session_speculative_read_size.test
+# description: The external file cache speculative read size can be set per session
+# group: [external_file_cache]
+
+require parquet
+
+# the cache skips local files unless forced, these tests exercise it with local files
+statement ok
+set cache_local_files=true;
+
+statement ok
+set enable_external_file_cache=true;
+
+# with the global speculative read size at the block size, con2 fetches a small file whole, while con1 only fetches
+# what it reads
+statement ok
+copy (select hash(range) h from range(3000)) to '{TEST_DIR}/session_speculative_a.parquet';
+
+statement ok
+copy (select hash(range) h from range(3000)) to '{TEST_DIR}/session_speculative_b.parquet';
+
+statement ok
+set global external_file_cache_local_max_block_size=65536;
+
+statement ok
+set global external_file_cache_local_speculative_read_size=65536;
+
+statement ok con1
+set session external_file_cache_local_speculative_read_size=4096;
+
+query I con1
+select current_setting('external_file_cache_local_speculative_read_size');
+----
+4096
+
+query I con2
+select current_setting('external_file_cache_local_speculative_read_size');
+----
+65536
+
+query I con1
+select count(distinct h) from '{TEST_DIR}/session_speculative_a.parquet';
+----
+3000
+
+query I con2
+select count(distinct h) from '{TEST_DIR}/session_speculative_b.parquet';
+----
+3000
+
+query I
+select count(*) > 1 from duckdb_external_file_cache() where path like '%session_speculative_a.parquet';
+----
+true
+
+query II
+select count(*), min(location) from duckdb_external_file_cache() where path like '%session_speculative_b.parquet';
+----
+1	0

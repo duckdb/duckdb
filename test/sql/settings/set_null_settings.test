@@ -83,6 +83,11 @@ SET external_file_cache_local_max_block_size=NULL;
 external_file_cache_local_max_block_size setting cannot be NULL
 
 statement error
+SET external_file_cache_local_speculative_read_size=NULL;
+----
+external_file_cache_local_speculative_read_size setting cannot be NULL
+
+statement error
 SET external_file_cache_remote_max_block_size=NULL;
 ----
 external_file_cache_remote_max_block_size setting cannot be NULL
@@ -91,6 +96,11 @@ statement error
 SET external_file_cache_remote_min_block_size=NULL;
 ----
 external_file_cache_remote_min_block_size setting cannot be NULL
+
+statement error
+SET external_file_cache_remote_speculative_read_size=NULL;
+----
+external_file_cache_remote_speculative_read_size setting cannot be NULL
 
 statement error
 SET index_scan_percentage=NULL;

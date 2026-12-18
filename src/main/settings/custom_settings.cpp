@@ -799,6 +799,22 @@ void ExternalFileCacheRemoteMinBlockSizeSetting::OnSet(SettingCallbackInfo &info
 	ValidateExternalFileCacheBlockSize(Name, input);
 }
 
+void ExternalFileCacheLocalSpeculativeReadSizeSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL",
+		                            ExternalFileCacheLocalSpeculativeReadSizeSetting::Name);
+	}
+	ValidateExternalFileCacheBlockSize(Name, input);
+}
+
+void ExternalFileCacheRemoteSpeculativeReadSizeSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL",
+		                            ExternalFileCacheRemoteSpeculativeReadSizeSetting::Name);
+	}
+	ValidateExternalFileCacheBlockSize(Name, input);
+}
+
 //===----------------------------------------------------------------------===//
 // Enable Logging
 //===----------------------------------------------------------------------===//

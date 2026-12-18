@@ -1835,6 +1835,23 @@ struct ExternalFileCacheLocalMaxBlockSizeSetting {
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
+struct ExternalFileCacheLocalSpeculativeReadSizeSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "external_file_cache_local_speculative_read_size";
+	static constexpr const char *Description =
+	    "How far reads of local files may be extended beyond the requested bytes on the chance the extra bytes are "
+	    "needed: files up to this size are fetched whole on their first read, and reads of readers that do not size "
+	    "their own requests are rounded out to aligned blocks of this size. Capped at "
+	    "external_file_cache_local_max_block_size.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "16384";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct ExternalFileCacheRemoteMaxBlockSizeSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "external_file_cache_remote_max_block_size";
@@ -1860,6 +1877,23 @@ struct ExternalFileCacheRemoteMinBlockSizeSetting {
 	static constexpr bool IsDeprecated = false;
 	static constexpr const char *DefaultValue = "4096";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
+struct ExternalFileCacheRemoteSpeculativeReadSizeSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "external_file_cache_remote_speculative_read_size";
+	static constexpr const char *Description =
+	    "How far reads of remote files may be extended beyond the requested bytes on the chance the extra bytes are "
+	    "needed: files up to this size are fetched whole on their first read, and reads of readers that do not size "
+	    "their own requests are rounded out to aligned blocks of this size. Capped at "
+	    "external_file_cache_remote_max_block_size.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "2097152";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };

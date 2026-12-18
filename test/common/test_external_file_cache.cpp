@@ -800,6 +800,113 @@ TEST_CASE("Reads of remote files are rounded out to the minimum blocks around th
 	REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{16 * MIN_BLOCK_SIZE, 100}});
 }
 
+TEST_CASE("Speculative reads of remote files are bounded by the speculative read size", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &db_instance = *db.instance;
+	auto remote_fs = make_uniq<EFCTrackingFileSystem>();
+
+	const idx_t MAX_BLOCK_SIZE = 16384;
+	const idx_t SPECULATIVE_READ_SIZE = 8192;
+	const idx_t MIN_BLOCK_SIZE = 4096;
+	Connection con(db);
+	REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_remote_max_block_size=%llu", MAX_BLOCK_SIZE))
+	             ->HasError());
+	REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_remote_speculative_read_size=%llu",
+	                                      SPECULATIVE_READ_SIZE))
+	             ->HasError());
+
+	BoundFileSystem cfs_bound(*remote_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
+
+	SECTION("a file larger than the speculative read size is not fetched whole") {
+		const idx_t FILE_SIZE = MAX_BLOCK_SIZE - 100;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_speculative_not_whole.bin", content);
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(),
+		                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()), ReaderSizedFlags());
+
+		REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{MIN_BLOCK_SIZE, MIN_BLOCK_SIZE}});
+	}
+
+	SECTION("a file no larger than the speculative read size is fetched whole") {
+		const idx_t FILE_SIZE = SPECULATIVE_READ_SIZE - 100;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_speculative_whole.bin", content);
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(),
+		                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()), ReaderSizedFlags());
+
+		REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{0, FILE_SIZE}});
+	}
+
+	SECTION("reads sized by the cache are rounded out to the speculative read size") {
+		const idx_t FILE_SIZE = 2 * MAX_BLOCK_SIZE + 100;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_speculative_grid.bin", content);
+		auto handle = cfs.OpenFile(db.instance->GetContext(),
+		                           MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
+
+		REQUIRE(ReadFull(*handle, 100, SPECULATIVE_READ_SIZE + 10) == content.substr(SPECULATIVE_READ_SIZE + 10, 100));
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{SPECULATIVE_READ_SIZE, SPECULATIVE_READ_SIZE}});
+	}
+
+	SECTION("large reads are still split at the max block size") {
+		const idx_t FILE_SIZE = 3 * MAX_BLOCK_SIZE;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_speculative_split.bin", content);
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(),
+		                 MakeTestOpenFileInfo(CACHING_TEST_REMOTE_PREFIX + test_file.GetPath()), ReaderSizedFlags());
+
+		REQUIRE(ReadFull(*handle, 2 * MAX_BLOCK_SIZE, 0) == content.substr(0, 2 * MAX_BLOCK_SIZE));
+		REQUIRE(remote_fs->TakeReads() == vector<FileRange> {{0, MAX_BLOCK_SIZE}, {MAX_BLOCK_SIZE, MAX_BLOCK_SIZE}});
+	}
+}
+
+TEST_CASE("Speculative reads of local files are bounded by the local speculative read size", "[external_file_cache]") {
+	DuckDB db = MakeCacheLocalFilesDB();
+	auto &db_instance = *db.instance;
+	auto recording_fs = make_uniq<EFCTrackingFileSystem>();
+
+	const idx_t MAX_BLOCK_SIZE = 65536;
+	const idx_t SPECULATIVE_READ_SIZE = 8192;
+	Connection con(db);
+	REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_local_max_block_size=%llu", MAX_BLOCK_SIZE))
+	             ->HasError());
+	REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_local_speculative_read_size=%llu",
+	                                      SPECULATIVE_READ_SIZE))
+	             ->HasError());
+
+	BoundFileSystem cfs_bound(*recording_fs, db.instance->GetContext());
+	CachingFileSystem cfs(cfs_bound, db_instance);
+
+	SECTION("a file larger than the speculative read size is not fetched whole") {
+		const idx_t FILE_SIZE = MAX_BLOCK_SIZE - 100;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_local_speculative_not_whole.bin", content);
+		auto handle =
+		    cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()), ReaderSizedFlags());
+
+		REQUIRE(ReadFull(*handle, 1, 5000) == content.substr(5000, 1));
+		REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{5000, 1}});
+	}
+
+	SECTION("reads sized by the cache are rounded out to the speculative read size") {
+		const idx_t FILE_SIZE = MAX_BLOCK_SIZE - 100;
+		auto content = MakeTestContent(FILE_SIZE);
+		EFCTestFileGuard test_file("test_efc_local_speculative_grid.bin", content);
+		auto handle = cfs.OpenFile(db.instance->GetContext(), MakeTestOpenFileInfo(test_file.GetPath()),
+		                           FileFlags::FILE_FLAGS_READ);
+
+		REQUIRE(ReadFull(*handle, 100, SPECULATIVE_READ_SIZE + 10) == content.substr(SPECULATIVE_READ_SIZE + 10, 100));
+		REQUIRE(recording_fs->TakeReads() == vector<FileRange> {{SPECULATIVE_READ_SIZE, SPECULATIVE_READ_SIZE}});
+	}
+}
+
 TEST_CASE("Short reads of local files are not widened", "[external_file_cache]") {
 	DuckDB db = MakeCacheLocalFilesDB();
 	auto &db_instance = *db.instance;
@@ -1606,6 +1713,9 @@ TEST_CASE("An evicted block held by an in-flight read is fetched once", "[extern
 	const idx_t SMALL_READ = 4096;
 	REQUIRE(
 	    !con.Query(StringUtil::Format("SET external_file_cache_local_max_block_size=%llu", BLOCK_SIZE))->HasError());
+	// handle_b's reads are rounded out to whole blocks, so that it reads the block reader A holds
+	REQUIRE(!con.Query(StringUtil::Format("SET external_file_cache_local_speculative_read_size=%llu", BLOCK_SIZE))
+	             ->HasError());
 
 	auto content = MakeTestContent(BLOCK_SIZE * 3);
 	EFCTestFileGuard test_file("test_efc_held_evicted_block.bin", content);

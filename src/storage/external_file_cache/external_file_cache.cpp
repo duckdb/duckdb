@@ -5,6 +5,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -103,6 +104,14 @@ idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
 	}
 	auto &db = buffer_manager.GetDatabase();
 	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(db);
+}
+
+idx_t ExternalFileCache::GetCacheSpeculativeReadSize(const Context &context, const string &path) const {
+	const idx_t max_block_size = GetCacheMaxBlockSize(path);
+	if (FileSystem::IsRemoteFile(path)) {
+		return MinValue(Settings::Get<ExternalFileCacheRemoteSpeculativeReadSizeSetting>(context), max_block_size);
+	}
+	return MinValue(Settings::Get<ExternalFileCacheLocalSpeculativeReadSizeSetting>(context), max_block_size);
 }
 
 bool ExternalFileCache::ShouldCacheFile(const string &path) const {
