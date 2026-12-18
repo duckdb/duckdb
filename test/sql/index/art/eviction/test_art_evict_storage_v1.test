@@ -1,0 +1,130 @@
+# name: test/sql/index/art/eviction/test_art_evict_storage_v1.test
+# description: An ART larger than the memory limit in a database with storage version v1.0.0
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_storage_v1.db' AS db (BLOCK_SIZE 16384, STORAGE_VERSION 'v1.0.0');
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY, i BIGINT);
+
+statement ok
+SET memory_limit = '4MB';
+
+loop round 0 3
+
+statement ok
+INSERT INTO t SELECT key(range), range FROM range({round} * 10000, ({round} + 1) * 10000);
+
+endloop
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+# The checkpoint writes the index in the old format while most of its buffers are evicted.
+# It gets a higher limit, as it needs more than 4MB for the table's strings alone.
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '4MB';
+
+loop round 3 5
+
+statement ok
+INSERT INTO t SELECT key(range), range FROM range({round} * 10000, ({round} + 1) * 10000);
+
+endloop
+
+statement ok
+DELETE FROM t WHERE i % 5 = 0;
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '4MB';
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_storage_v1.db' AS db;
+
+statement ok
+USE db;
+
+query II
+SELECT count(*), sum(i) FROM t;
+----
+40000	1000000000
+
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+40000
+
+query I
+SELECT i FROM t WHERE k = key(31337);
+----
+31337
+
+query I
+SELECT count(*) FROM t WHERE k = key(31335);
+----
+0
+
+statement error
+INSERT INTO t VALUES (key(49999), 0);
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO t VALUES (key(31335), 31335);
+
+statement ok
+SET memory_limit = '64MB';
+
+statement ok
+CHECKPOINT;

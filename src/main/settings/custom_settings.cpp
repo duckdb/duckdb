@@ -403,6 +403,42 @@ void CustomUserAgentSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 }
 
 //===----------------------------------------------------------------------===//
+// Debug Fail Index Buffer Pin
+//===----------------------------------------------------------------------===//
+static optional_ptr<IdlePinRegistry> GetIdlePinRegistry(SettingCallbackInfo &info) {
+	if (!info.db) {
+		return nullptr;
+	}
+	return BufferManager::GetBufferManager(*info.db).GetIdlePinRegistry();
+}
+
+void DebugFailIndexBufferPinSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", DebugFailIndexBufferPinSetting::Name);
+	}
+	auto registry = GetIdlePinRegistry(info);
+	if (registry) {
+		registry->SetFailPinCountdown(input.GetValue<uint64_t>());
+	}
+}
+
+//===----------------------------------------------------------------------===//
+// Debug Index Buffer Release
+//===----------------------------------------------------------------------===//
+void DebugIndexBufferReleaseSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", DebugIndexBufferReleaseSetting::Name);
+	}
+	auto release_mode = EnumUtil::FromString<IdlePinRelease>(StringValue::Get(input));
+	input = Value(EnumUtil::ToString(release_mode));
+	// index buffers read it on every access, so the registry caches it
+	auto registry = GetIdlePinRegistry(info);
+	if (registry) {
+		registry->SetReleaseMode(release_mode);
+	}
+}
+
+//===----------------------------------------------------------------------===//
 // Debug Verification Mode
 //===----------------------------------------------------------------------===//
 void DebugVerificationModeSetting::OnSet(SettingCallbackInfo &info, Value &input) {

@@ -131,6 +131,7 @@
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/index/fixed_size_buffer.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
@@ -247,6 +248,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer/buffer_pool_reservation.hpp"
+#include "duckdb/storage/buffer/idle_pin_registry.hpp"
 #include "duckdb/storage/caching_mode.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache_block_state.hpp"
@@ -3021,6 +3023,24 @@ template FilterPropagateResult EnumUtil::FromString<FilterPropagateResult>(const
 
 namespace {
 template <>
+struct EnumStringInfo<FixedSizeBufferPin> {
+	static constexpr const char *NAME = "FixedSizeBufferPin";
+	static constexpr uint32_t COUNT = 2;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(FixedSizeBufferPin::PERMANENT), "PERMANENT" },
+		{ static_cast<uint32_t>(FixedSizeBufferPin::RELEASABLE), "RELEASABLE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<FixedSizeBufferPin>(FixedSizeBufferPin value);
+template FixedSizeBufferPin EnumUtil::FromString<FixedSizeBufferPin>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<ForeignKeyType> {
 	static constexpr const char *NAME = "ForeignKeyType";
 	static constexpr uint32_t COUNT = 3;
@@ -3536,6 +3556,25 @@ struct EnumStringInfo<IdentifierCaseMode> {
 
 template const char *EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value);
 template IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<IdlePinRelease> {
+	static constexpr const char *NAME = "IdlePinRelease";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(IdlePinRelease::ON_MEMORY_PRESSURE), "ON_MEMORY_PRESSURE" },
+		{ static_cast<uint32_t>(IdlePinRelease::WHEN_IDLE), "WHEN_IDLE" },
+		{ static_cast<uint32_t>(IdlePinRelease::BEFORE_EVERY_RESERVATION), "BEFORE_EVERY_RESERVATION" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<IdlePinRelease>(IdlePinRelease value);
+template IdlePinRelease EnumUtil::FromString<IdlePinRelease>(const char *value);
 
 namespace {
 template <>

@@ -1,0 +1,70 @@
+# name: test/sql/index/art/eviction/test_art_evict_no_temp_directory.test
+# description: Without a temporary directory index buffers cannot be evicted, and they keep their pins
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_no_temp_directory.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET temp_directory = '';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE big AS SELECT range AS i, key(range) AS s FROM range(200000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO t SELECT key(range) FROM range(10000);
+
+statement ok
+SET memory_limit = '8MB';
+
+# The release pass leaves the pins: the table's blocks evict each other next to the index.
+statement ok
+SET debug_index_buffer_release = 'BEFORE_EVERY_RESERVATION';
+
+query I
+SELECT sum(i) FROM big WHERE s >= key(0);
+----
+19999900000
+
+query II
+SELECT memory_usage_bytes > 1024 * 1024, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	0
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
+
+statement ok
+SET memory_limit = '4MB';
+
+statement error
+INSERT INTO t SELECT key(range) FROM range(10000, 60000);
+----
+Out of Memory Error
+
+query I
+SELECT temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+0

@@ -33,6 +33,7 @@ enum class ExplainOutputType : uint8_t;
 enum class ExternalFileCacheRequestSizing : uint8_t;
 enum class FileSyncMode : uint8_t;
 enum class IdentifierCaseMode : uint8_t;
+enum class IdlePinRelease : uint8_t;
 enum class ImplicitLateralSubqueries : uint8_t;
 enum class LambdaSyntax : uint8_t;
 enum class OrderType : uint8_t;
@@ -881,6 +882,20 @@ struct DebugEvictionQueueSleepMicroSecondsSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct DebugFailIndexBufferPinSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_fail_index_buffer_pin";
+	static constexpr const char *Description =
+	    "Makes the n-th pin that an ART index buffer takes on its memory fail, once (0 = never).";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "0";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct DebugFileDescriptorLimitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "debug_file_descriptor_limit";
@@ -1059,6 +1074,21 @@ struct DebugForceWalFsyncFailureSetting {
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
+struct DebugIndexBufferReleaseSetting {
+	using RETURN_TYPE = IdlePinRelease;
+	static constexpr const char *Name = "debug_index_buffer_release";
+	static constexpr const char *Description =
+	    "When ART index buffers release the pins on their memory, so that it can be evicted (ON_MEMORY_PRESSURE, "
+	    "WHEN_IDLE or BEFORE_EVERY_RESERVATION).";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "ON_MEMORY_PRESSURE";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
 struct DebugInitializeSetting {

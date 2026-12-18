@@ -1,0 +1,72 @@
+# name: test/sql/index/art/eviction/test_art_evict_create_index.test
+# description: CREATE INDEX with several threads builds an ART larger than the memory limit
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_create_index.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 2;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TABLE t AS SELECT hash(range) AS k, range AS i FROM range(1000000);
+
+statement ok
+CHECKPOINT;
+
+# The sort of the build fits in the limit, the index does not.
+statement ok
+SET memory_limit = '32MB';
+
+statement ok
+CREATE UNIQUE INDEX idx ON t(k);
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+query I
+SELECT (SELECT count(*) FROM t WHERE k < 9223372036854775808) + (SELECT count(*) FROM t WHERE k >= 9223372036854775808);
+----
+1000000
+
+query I
+SELECT i FROM t WHERE k = hash(31337);
+----
+31337
+
+statement error
+INSERT INTO t VALUES (hash(999999), 0);
+----
+violates unique constraint
+
+# A second index on a column with duplicates fails, and leaves the first one intact.
+statement ok
+INSERT INTO t VALUES (hash(1000000), 0);
+
+statement error
+CREATE UNIQUE INDEX idx_i ON t(i);
+----
+Data contains duplicates on indexed column(s)
+
+query I
+SELECT (SELECT count(*) FROM t WHERE k < 9223372036854775808) + (SELECT count(*) FROM t WHERE k >= 9223372036854775808);
+----
+1000001

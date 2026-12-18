@@ -1,0 +1,109 @@
+# name: test/sql/index/art/eviction/test_art_evict_release_setting.test
+# description: The values of debug_index_buffer_release
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+load {TEST_DIR}/art_evict_release_setting.db
+
+query I
+SELECT current_setting('debug_index_buffer_release');
+----
+ON_MEMORY_PRESSURE
+
+statement error
+SET debug_index_buffer_release = 'sometimes';
+----
+<REGEX>:.*IdlePinRelease.*
+
+statement error
+SET debug_index_buffer_release = NULL;
+----
+cannot be NULL
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_release_setting_16kb.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+SET memory_limit = '4MB';
+
+# Every releasing mode builds and reads an index larger than the memory limit.
+foreach release ON_MEMORY_PRESSURE WHEN_IDLE BEFORE_EVERY_RESERVATION on_memory_pressure
+
+statement ok
+SET debug_index_buffer_release = '{release}';
+
+statement ok
+CREATE TABLE db.t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO db.t SELECT key(range) FROM range(40000);
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT count(*) FROM db.t WHERE k >= key(0);
+----
+40000
+
+statement ok
+DROP TABLE db.t;
+
+endloop
+
+# The new buffer pool gets the release mode and the failure countdown at a restart.
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+restart
+
+query II
+SELECT current_setting('debug_index_buffer_release'), current_setting('debug_fail_index_buffer_pin');
+----
+WHEN_IDLE	1
+
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+CREATE TABLE mem.t (k INTEGER PRIMARY KEY);
+
+# The insert's handles release their pin when they close, so the next access pins again: the first pin fails.
+statement error
+INSERT INTO mem.t VALUES (1), (2), (3);
+----
+Failed to pin an index buffer
+
+statement ok
+RESET debug_fail_index_buffer_pin;
+
+statement ok
+RESET debug_index_buffer_release;
+
+query I
+SELECT current_setting('debug_index_buffer_release');
+----
+ON_MEMORY_PRESSURE

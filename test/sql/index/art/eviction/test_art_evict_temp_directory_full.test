@@ -1,0 +1,71 @@
+# name: test/sql/index/art/eviction/test_art_evict_temp_directory_full.test
+# description: An ART that outgrows the memory limit and the temporary directory fails statements and stays consistent
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_temp_directory_full.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE db.t (k VARCHAR PRIMARY KEY, i BIGINT);
+
+statement ok
+SET memory_limit = '4MB';
+
+statement ok
+SET max_temp_directory_size = '8MB';
+
+loop round 0 10
+
+statement maybe
+INSERT INTO db.t SELECT key(range), range FROM range({round} * 10000, ({round} + 1) * 10000);
+----
+<REGEX>:.*(failed to offload data block|has been invalidated).*
+
+endloop
+
+statement ok
+SET max_temp_directory_size = '10GB';
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_temp_directory_full.db' AS db;
+
+# Some of the inserts failed, and each took effect entirely or not at all.
+query III
+SELECT count(*) > 0, count(*) < 100000, count(*) % 10000 FROM db.t;
+----
+true	true	0
+
+query I
+SELECT (SELECT count(*) FROM db.t) = (SELECT count(*) FROM db.t WHERE k >= key(0));
+----
+true
+
+statement error
+INSERT INTO db.t VALUES (key(0), 0);
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO db.t SELECT key(range), range FROM range(100000, 110000);

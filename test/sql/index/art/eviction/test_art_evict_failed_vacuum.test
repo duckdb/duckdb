@@ -1,0 +1,90 @@
+# name: test/sql/index/art/eviction/test_art_evict_failed_vacuum.test
+# description: A failed pin in the middle of VACUUM leaves the index usable, and the next VACUUM completes
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# Every handle that closes releases its pin, so the vacuum pins the buffers again as it walks the index.
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_vacuum.db' AS db (BLOCK_SIZE 16384);
+
+# The n-th pin fails before the vacuum moved a node (1), after it moved some (50, 500), or after it emptied buffers.
+foreach n 1 50 500 5000 20000
+
+statement ok
+CREATE TABLE db.t (k VARCHAR PRIMARY KEY, i BIGINT);
+
+statement ok
+INSERT INTO db.t SELECT lpad(i::VARCHAR, 10, '0') || repeat('x', 60), i FROM range(10000) r(i);
+
+# Deleting half of the keys leaves enough free space for a vacuum.
+statement ok
+DELETE FROM db.t WHERE i % 2 = 0;
+
+statement ok
+SET debug_fail_index_buffer_pin = {n};
+
+statement error
+VACUUM db.t;
+----
+Failed to pin an index buffer
+
+# Writes before the next vacuum: in debug builds, their commits verify the buffers of the allocators.
+statement ok
+INSERT INTO db.t VALUES (lpad('10000', 10, '0') || repeat('x', 60), 10000);
+
+statement ok
+DELETE FROM db.t WHERE i = 10000;
+
+statement ok
+VACUUM db.t;
+
+query I
+SELECT count(*) FROM db.t;
+----
+5000
+
+# Every remaining key is in the index.
+statement error
+INSERT INTO db.t SELECT k, i FROM db.t WHERE i % 1000 = 1;
+----
+violates primary key constraint
+
+# The deleted keys are not.
+statement ok
+INSERT INTO db.t SELECT lpad(i::VARCHAR, 10, '0') || repeat('x', 60), i FROM range(0, 10000, 2) r(i);
+
+query II
+SELECT count(*), count(DISTINCT k) FROM db.t;
+----
+10000	10000
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_vacuum.db' AS db;
+
+statement error
+INSERT INTO db.t VALUES (lpad('4242', 10, '0') || repeat('x', 60), 0);
+----
+violates primary key constraint
+
+statement ok
+DROP TABLE db.t;
+
+endloop

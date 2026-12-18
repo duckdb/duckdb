@@ -19,6 +19,7 @@ namespace duckdb {
 class BlockMemory;
 class AsyncTask;
 class BufferPool;
+class IdlePinRegistry;
 class TemporaryMemoryManager;
 class AttachedDatabase;
 class BlockManager;
@@ -128,6 +129,8 @@ public:
 	                                                      FileBufferType type = FileBufferType::MANAGED_BUFFER);
 	//! Get the buffer pool.
 	virtual BufferPool &GetBufferPool() const;
+	//! Get the idle pin registry, if the buffer manager has one.
+	virtual optional_ptr<IdlePinRegistry> GetIdlePinRegistry() const;
 	//! Get the const database.
 	virtual const DatabaseInstance &GetDatabase() const = 0;
 	//! Get the database.

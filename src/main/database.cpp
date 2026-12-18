@@ -612,6 +612,9 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    *config.block_allocator, config.options.maximum_memory,
 		    Settings::Get<BufferManagerTrackEvictionTimestampsSetting>(config),
 		    DBConfig::ParseMemoryLimitOrMaximum(Settings::Get<AllocatorBulkDeallocationFlushThresholdSetting>(config)));
+		auto &idle_pin_registry = config.buffer_pool->GetIdlePinRegistry();
+		idle_pin_registry.SetReleaseMode(Settings::Get<DebugIndexBufferReleaseSetting>(config));
+		idle_pin_registry.SetFailPinCountdown(Settings::Get<DebugFailIndexBufferPinSetting>(config));
 	}
 	config.block_allocator->SetBufferPool(config.buffer_pool);
 	config.db_cache_entry = std::move(new_config.db_cache_entry);

@@ -140,6 +140,7 @@ protected:
 	void PurgeQueue(const BlockHandle &handle) final;
 
 	BufferPool &GetBufferPool() const final;
+	optional_ptr<IdlePinRegistry> GetIdlePinRegistry() const final;
 	TemporaryMemoryManager &GetTemporaryMemoryManager() final;
 
 	//! Write a temporary buffer to disk

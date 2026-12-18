@@ -1,0 +1,172 @@
+# name: test/sql/index/art/eviction/test_art_evict_persistent.test
+# description: ARTs larger than the memory limit across checkpoints, restarts and WAL replay
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+load {TEST_DIR}/art_evict_persistent.db
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+# A restart replays the WAL.
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+CREATE MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY, i BIGINT);
+
+statement ok
+INSERT INTO t SELECT key(range), range FROM range(100000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET memory_limit = '8MB';
+
+# The index grows after the checkpoint, beyond the limit.
+loop round 10 15
+
+statement ok
+INSERT INTO t SELECT key(range), range FROM range({round} * 10000, ({round} + 1) * 10000);
+
+endloop
+
+query II
+SELECT memory_usage_bytes < 8000000, temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	true
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size();
+----
+true
+
+# The restart replays the inserts from the WAL into the index that the checkpoint wrote.
+restart
+
+query I
+SELECT current_setting('memory_limit');
+----
+7.6 MiB
+
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+150000
+
+query I
+SELECT i FROM t WHERE k = key(31337);
+----
+31337
+
+query I
+SELECT i FROM t WHERE k = key(131337);
+----
+131337
+
+statement error
+INSERT INTO t VALUES (key(149999), 0);
+----
+violates primary key constraint
+
+statement ok
+DELETE FROM t WHERE i % 3 = 0;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query II
+SELECT count(*), sum(i) FROM t;
+----
+100000	7500000000
+
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+100000
+
+query I
+SELECT count(*) FROM t WHERE k = key(30000);
+----
+0
+
+statement ok
+INSERT INTO t VALUES (key(30000), 30000);
+
+# A CREATE INDEX that is only in the WAL. Its replay reads the whole index into memory at once,
+# so the limit is lowered below the size of the index only after the restart.
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+CREATE TABLE u AS SELECT hash(range) AS k, range AS i FROM range(400000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CREATE UNIQUE INDEX idx_u ON u(k);
+
+query I
+SELECT memory_usage_bytes > 8000000 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size();
+----
+true
+
+statement ok
+SET memory_limit = '24MB';
+
+restart
+
+statement ok
+SET memory_limit = '8MB';
+
+query I
+SELECT i FROM u WHERE k = hash(271828);
+----
+271828
+
+statement error
+INSERT INTO u VALUES (hash(399999), 0);
+----
+violates unique constraint
+
+query I
+SELECT (SELECT count(*) FROM u WHERE k < 9223372036854775808) + (SELECT count(*) FROM u WHERE k >= 9223372036854775808);
+----
+400000
+
+statement ok
+INSERT INTO u VALUES (hash(400000), 400000);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT (SELECT count(*) FROM u WHERE k < 9223372036854775808) + (SELECT count(*) FROM u WHERE k >= 9223372036854775808);
+----
+400001

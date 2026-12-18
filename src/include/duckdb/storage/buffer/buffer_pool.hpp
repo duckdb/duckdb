@@ -16,6 +16,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
+#include "duckdb/storage/buffer/idle_pin_registry.hpp"
 #include "duckdb/storage/buffer/temporary_file_information.hpp"
 
 namespace duckdb {
@@ -81,6 +82,10 @@ public:
 		object_cache = object_cache_p;
 	}
 
+	IdlePinRegistry &GetIdlePinRegistry() {
+		return idle_pin_registry;
+	}
+
 protected:
 	//! Evict blocks until the currently used memory + extra_memory fit, returns false if this was not possible
 	//! (i.e. not enough blocks could be evicted)
@@ -97,6 +102,11 @@ protected:
 	virtual EvictionResult EvictBlocksInternal(Context &context, EvictionQueue &queue, MemoryTag tag,
 	                                           idx_t extra_memory, idx_t memory_limit,
 	                                           unique_ptr<FileBuffer> *buffer = nullptr);
+
+	//! EvictBlocks for a request that fails without the memory: when there is nothing left to evict, the holders
+	//! of idle pins release them, which makes their memory evictable.
+	EvictionResult EvictBlocksAndIdlePins(Context &context, MemoryTag tag, idx_t extra_memory, idx_t memory_limit,
+	                                      unique_ptr<FileBuffer> *buffer = nullptr);
 
 	//! Evict object cache entries if needed.
 	EvictionResult EvictObjectCacheEntries(MemoryTag tag, idx_t extra_memory, idx_t memory_limit);
@@ -117,6 +127,8 @@ protected:
 	//! Increments the dead nodes for the queue with specified type
 	void IncrementDeadNodes(const BlockMemory &memory);
 
+	//! How often a request releases the idle pins and evicts again: other threads can take the freed memory first
+	static constexpr idx_t IDLE_PIN_RELEASE_ROUNDS = 4;
 	//! How many eviction queue types we have (BLOCK and EXTERNAL_FILE go into same queue)
 	static constexpr idx_t EVICTION_QUEUE_TYPES = FILE_BUFFER_TYPE_COUNT - 1;
 	//! How many eviction queues we have for the different FileBufferTypes
@@ -197,6 +209,8 @@ protected:
 	BlockAllocator &block_allocator;
 	//! Per-database singleton object cache managed by buffer pool.
 	optional_ptr<ObjectCache> object_cache = nullptr;
+	//! The holders of pins that can be idle, e.g., ART index buffers
+	IdlePinRegistry idle_pin_registry;
 };
 
 } // namespace duckdb

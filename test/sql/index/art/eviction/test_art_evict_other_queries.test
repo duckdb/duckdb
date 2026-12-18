@@ -1,0 +1,83 @@
+# name: test/sql/index/art/eviction/test_art_evict_other_queries.test
+# description: A scan leaves an ART that fits in memory, an aggregate that needs its memory takes it
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_other_queries.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE big AS SELECT range AS i, key(range) AS s FROM range(400000);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY, i BIGINT);
+
+statement ok
+INSERT INTO t SELECT key(range), range FROM range(100000);
+
+statement ok
+SET memory_limit = '24MB';
+
+query II
+SELECT memory_usage_bytes > 12 * 1024 * 1024, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	0
+
+# The table is larger than the memory next to the index: its blocks evict each other.
+query I
+SELECT sum(i) FROM big WHERE s >= key(0);
+----
+79999800000
+
+query II
+SELECT memory_usage_bytes > 12 * 1024 * 1024, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	0
+
+# The aggregate does not fit next to the index and the table: the index releases its pins.
+query I
+SELECT count(*) FROM (SELECT DISTINCT i, s FROM big);
+----
+400000
+
+query I
+SELECT temporary_storage_bytes > 0 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+100000
+
+statement error
+INSERT INTO t VALUES (key(99999), 0);
+----
+violates primary key constraint

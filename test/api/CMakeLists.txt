@@ -54,6 +54,7 @@ set(TEST_API_OBJECTS
     test_extension_signature_check.cpp
     test_external_extension_provider.cpp
     test_extension_setting_autoload.cpp
+    test_index_buffer_pin_failure.cpp
     test_instance_cache.cpp
     test_block_registration.cpp
     test_metadata_chain_old_readers.cpp

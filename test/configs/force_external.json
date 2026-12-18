@@ -6,7 +6,9 @@
     {
       "reason": "Explicit memory limit is exceeded with force external",
       "paths": [
-        "test/sql/index/art/storage/test_art_mem_limit.test"
+        "test/sql/index/art/storage/test_art_mem_limit.test",
+        "test/sql/index/art/eviction/test_art_evict_create_index.test",
+        "test/sql/index/art/eviction/test_art_evict_other_queries.test"
       ]
     },
     {

@@ -104,6 +104,8 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"null_order", {"NULLS_FIRST"}},
 	    {"debug_verify_vector", {"dictionary_expression"}},
 	    {"debug_physical_table_scan_execution_strategy", {"default"}},
+	    {"debug_fail_index_buffer_pin", {1000000}},
+	    {"debug_index_buffer_release", {"when_idle"}},
 	    {"perfect_ht_threshold", {0}},
 	    {"pivot_filter_threshold", {999}},
 	    {"pivot_limit", {999}},

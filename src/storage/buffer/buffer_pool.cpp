@@ -454,6 +454,27 @@ BufferPool::EvictionResult BufferPool::EvictBlocks(Context &context, MemoryTag t
 	return EvictObjectCacheEntries(tag, extra_memory, memory_limit);
 }
 
+BufferPool::EvictionResult BufferPool::EvictBlocksAndIdlePins(Context &context, MemoryTag tag, idx_t extra_memory,
+                                                              idx_t memory_limit, unique_ptr<FileBuffer> *buffer) {
+	if (idle_pin_registry.GetReleaseMode() == IdlePinRelease::BEFORE_EVERY_RESERVATION) {
+		idle_pin_registry.ReleaseIdlePins();
+	}
+	auto released_pins = idle_pin_registry.GetReleasedPinCount();
+	for (idx_t round = 0;; round++) {
+		auto result = EvictBlocks(context, tag, extra_memory, memory_limit, buffer);
+		if (result.success || round == IDLE_PIN_RELEASE_ROUNDS) {
+			return result;
+		}
+		idle_pin_registry.ReleaseIdlePins();
+		// Evict again, if this thread or another one released pins since the last attempt.
+		auto released_pins_now = idle_pin_registry.GetReleasedPinCount();
+		if (released_pins_now == released_pins) {
+			return result;
+		}
+		released_pins = released_pins_now;
+	}
+}
+
 BufferPool::EvictionResult BufferPool::EvictBlocksInternal(Context &context, EvictionQueue &queue, MemoryTag tag,
                                                            idx_t extra_memory, idx_t memory_limit,
                                                            unique_ptr<FileBuffer> *buffer) {
@@ -614,7 +635,7 @@ void BufferPool::PurgeQueue(const BlockHandle &block) {
 void BufferPool::SetLimit(Context &context, idx_t limit, const char *exception_postscript) {
 	lock_guard<mutex> l_lock(limit_lock);
 	// try to evict until the limit is reached
-	if (!EvictBlocks(context, MemoryTag::EXTENSION, 0, limit).success) {
+	if (!EvictBlocksAndIdlePins(context, MemoryTag::EXTENSION, 0, limit).success) {
 		throw OutOfMemoryException(
 		    "Failed to change memory limit to %lld: could not free up enough memory for the new limit%s", limit,
 		    exception_postscript);
@@ -623,7 +644,7 @@ void BufferPool::SetLimit(Context &context, idx_t limit, const char *exception_p
 	// set the global maximum memory to the new limit if successful
 	maximum_memory = limit;
 	// evict again
-	if (!EvictBlocks(context, MemoryTag::EXTENSION, 0, limit).success) {
+	if (!EvictBlocksAndIdlePins(context, MemoryTag::EXTENSION, 0, limit).success) {
 		// failed: go back to old limit
 		maximum_memory = old_limit;
 		throw OutOfMemoryException(

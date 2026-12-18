@@ -101,6 +101,10 @@ BufferPool &BufferManager::GetBufferPool() const {
 	throw InternalException("This type of BufferManager does not have a buffer pool");
 }
 
+optional_ptr<IdlePinRegistry> BufferManager::GetIdlePinRegistry() const {
+	return nullptr;
+}
+
 TemporaryMemoryManager &BufferManager::GetTemporaryMemoryManager() {
 	throw NotImplementedException("This type of BufferManager does not have a TemporaryMemoryManager");
 }

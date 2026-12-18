@@ -8,12 +8,6 @@
   "inherit_skip_tests": "test/configs/force_storage_restart.json",
   "skip_tests": [
     {
-      "reason": "Loading from disk is necessary to trigger expected OOM.",
-      "paths": [
-        "test/sql/storage/constraints/foreignkey/foreign_key_persistent_memory_limit.test"
-      ]
-    },
-    {
       "reason": "Checkpointing is necessary to trigger expected checkpoint error.",
       "paths": [
         "test/sql/storage/checkpoint/test_checkpoint_failure_delayed_commit.test",

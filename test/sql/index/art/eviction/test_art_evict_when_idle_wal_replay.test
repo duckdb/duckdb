@@ -1,0 +1,74 @@
+# name: test/sql/index/art/eviction/test_art_evict_when_idle_wal_replay.test
+# description: A CREATE INDEX replayed from the WAL into transient blocks, with index buffers that release their pin when idle
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_wal_replay.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+CREATE TABLE db.w (k VARCHAR, i INTEGER);
+
+statement ok
+INSERT INTO db.w SELECT repeat('abcdefghij', 5) || lpad(range::VARCHAR, 5, '0'), range FROM range(5000);
+
+# A CREATE INDEX that is only in the WAL: its replay loads the index buffers into transient blocks.
+statement ok
+CREATE UNIQUE INDEX w_idx ON db.w (k);
+
+statement ok
+INSERT INTO db.w VALUES ('x', -1);
+
+statement ok
+DETACH db;
+
+# A read-only attach replays the WAL into transient blocks, which the index buffers release when idle.
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_wal_replay.db' AS db (READ_ONLY);
+
+query I
+SELECT count(*) FROM db.w WHERE k >= repeat('abcdefghij', 5) || lpad('1000', 5, '0') AND k < repeat('abcdefghij', 5) || lpad('3000', 5, '0');
+----
+2000
+
+query I
+SELECT i FROM db.w WHERE k = repeat('abcdefghij', 5) || lpad('4242', 5, '0');
+----
+4242
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_wal_replay.db' AS db (BLOCK_SIZE 16384);
+
+statement error
+INSERT INTO db.w VALUES (repeat('abcdefghij', 5) || lpad('4242', 5, '0'), 0);
+----
+violates unique constraint
+
+statement error
+INSERT INTO db.w VALUES ('x', 0);
+----
+violates unique constraint
+
+statement ok
+CHECKPOINT db;

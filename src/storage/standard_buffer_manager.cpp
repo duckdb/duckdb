@@ -97,6 +97,10 @@ BufferPool &StandardBufferManager::GetBufferPool() const {
 	return buffer_pool;
 }
 
+optional_ptr<IdlePinRegistry> StandardBufferManager::GetIdlePinRegistry() const {
+	return buffer_pool.GetIdlePinRegistry();
+}
+
 TemporaryMemoryManager &StandardBufferManager::GetTemporaryMemoryManager() {
 	return buffer_pool.GetTemporaryMemoryManager();
 }
@@ -135,7 +139,7 @@ idx_t StandardBufferManager::GetOperatorMemoryLimit() const {
 TempBufferPoolReservation StandardBufferManager::EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
                                                                     unique_ptr<FileBuffer> *buffer,
                                                                     const char *error_prefix) {
-	auto r = buffer_pool.EvictBlocks(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
+	auto r = buffer_pool.EvictBlocksAndIdlePins(context, tag, memory_delta, buffer_pool.maximum_memory, buffer);
 	if (!r.success) {
 		string extra_text = StringUtil::Format(" (%s/%s used)", StringUtil::BytesToHumanReadableString(GetUsedMemory()),
 		                                       StringUtil::BytesToHumanReadableString(GetMaxMemory()));

@@ -45,6 +45,12 @@ namespace duckdb {
 // ART
 //===--------------------------------------------------------------------===//
 
+//! ART nodes are only accessed through handles, so the buffers of the allocators can release their pins.
+static unsafe_unique_ptr<FixedSizeAllocator> NewAllocator(const idx_t segment_size, BlockManager &block_manager) {
+	return make_unsafe_uniq<FixedSizeAllocator>(segment_size, block_manager, MemoryTag::ART_INDEX,
+	                                            FixedSizeBufferPin::RELEASABLE);
+}
+
 //! The physical type the keys of a column are generated from: VARIANT keys are variant_comparator BLOBs.
 static PhysicalType GetKeyPhysicalType(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::VARIANT) {
@@ -112,15 +118,11 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		const auto leaf256_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
 
 		AllocatorArray allocator_array = {
-		    make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node4), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node16), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node48), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node256), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node7Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node15Leaf), block_manager),
-		    make_unsafe_uniq<FixedSizeAllocator>(leaf256_size, block_manager),
+		    NewAllocator(prefix_size, block_manager),       NewAllocator(sizeof(Leaf), block_manager),
+		    NewAllocator(sizeof(Node4), block_manager),     NewAllocator(sizeof(Node16), block_manager),
+		    NewAllocator(sizeof(Node48), block_manager),    NewAllocator(sizeof(Node256), block_manager),
+		    NewAllocator(sizeof(Node7Leaf), block_manager), NewAllocator(sizeof(Node15Leaf), block_manager),
+		    NewAllocator(leaf256_size, block_manager),
 		};
 		allocators = make_shared_ptr<AllocatorArray>(std::move(allocator_array));
 	}
@@ -1258,7 +1260,7 @@ void ART::TransformToDeprecated() {
 	if (prefix_count != PrefixHandle::DEPRECATED_COUNT) {
 		auto prefix_size =
 		    NumericCast<idx_t>(PrefixHandle::DEPRECATED_COUNT) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
-		deprecated_allocator = make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager);
+		deprecated_allocator = NewAllocator(prefix_size, block_manager);
 	}
 
 	unique_ptr<TransformToDeprecatedState> state =
@@ -1465,6 +1467,12 @@ void ART::FinalizeVacuum(const unordered_set<uint8_t> &indexes) {
 	}
 }
 
+void ART::AbortVacuum(const unordered_set<uint8_t> &indexes) {
+	for (const auto &idx : indexes) {
+		(*allocators)[idx]->AbortVacuum();
+	}
+}
+
 static void VacuumPointerIfNeeded(ART &art, const unordered_set<uint8_t> &indexes, NodePtr &node_ptr) {
 	const auto type = node_ptr.GetType();
 	if (type == NType::LEAF_INLINED) {
@@ -1526,7 +1534,13 @@ void ART::Vacuum(IndexLock &state) {
 		}
 		return ARTScanNodeResult::SCAN_CHILDREN;
 	};
-	ARTScanPreorder(art, root_ptr, child_handler, on_pop);
+	try {
+		ARTScanPreorder(art, root_ptr, child_handler, on_pop);
+	} catch (...) {
+		// A pointer is replaced only after its node is copied, so the tree is valid with part of it vacuumed.
+		AbortVacuum(indexes);
+		throw;
+	}
 
 	// Finalize the vacuum operation.
 	FinalizeVacuum(indexes);

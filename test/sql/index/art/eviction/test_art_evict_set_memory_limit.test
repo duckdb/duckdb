@@ -1,0 +1,61 @@
+# name: test/sql/index/art/eviction/test_art_evict_set_memory_limit.test
+# description: The memory limit can be set below the size of an ART that is in memory
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_set_memory_limit.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+USE db;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET debug_index_buffer_release = 'ON_MEMORY_PRESSURE';
+
+statement ok
+CREATE TEMP MACRO key(i) AS lpad(i::VARCHAR, 10, '0') || repeat('abcdefghij', 6);
+
+statement ok
+CREATE TABLE t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO t SELECT key(range) FROM range(50000);
+
+# The index fits into the default memory limit, so all of its buffers are in memory.
+query II
+SELECT memory_usage_bytes > 4 * 1024 * 1024, temporary_storage_bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true	0
+
+statement ok
+SET memory_limit = '4MB';
+
+query I
+SELECT memory_usage_bytes < 4 * 1024 * 1024 FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+----
+true
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+query I
+SELECT count(*) FROM t WHERE k >= key(0);
+----
+50000
+
+statement error
+INSERT INTO t VALUES (key(49999));
+----
+violates primary key constraint

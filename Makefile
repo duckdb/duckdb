@@ -596,7 +596,8 @@ TEST_CONFIGS_STORAGE_ENGINE := \
 	test/configs/latest_storage_block_size_16kB.json \
 	test/configs/compressed_in_memory.json \
 	test/configs/prefetch_all_storage.json \
-	test/configs/force_storage_mmap.json
+	test/configs/force_storage_mmap.json \
+	test/configs/index_buffer_release_reservation.json
 
 TEST_CONFIGS := $(TEST_CONFIGS_QUERY_VERIFICATION) $(TEST_CONFIGS_EXECUTION) $(TEST_CONFIGS_PERSISTENCE) \
 	$(TEST_CONFIGS_STORAGE_ENGINE)

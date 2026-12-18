@@ -1,0 +1,340 @@
+# name: test/sql/index/art/eviction/test_art_evict_when_idle_paths.test
+# description: ART operations with index buffers that release their pin whenever no handle uses them
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_paths.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+statement ok
+SET index_scan_percentage = 1.0;
+
+statement ok
+SET index_scan_max_count = 1000000;
+
+# The keys share a long prefix, so that inserts split prefix chains and deletes concatenate them.
+statement ok
+CREATE TEMP MACRO key(i) AS repeat('abcdefghij', 5) || lpad(i::VARCHAR, 5, '0');
+
+# Prefixes: split on insert, concatenated when a delete leaves a node with one child.
+statement ok
+CREATE TABLE db.p (k VARCHAR PRIMARY KEY, i INTEGER);
+
+statement ok
+INSERT INTO db.p SELECT key(range), range FROM range(3000);
+
+statement ok
+INSERT INTO db.p VALUES (repeat('a', 30), -1), (repeat('a', 30) || 'b', -2), (repeat('a', 300), -3);
+
+statement ok
+DELETE FROM db.p WHERE (i >= 0 AND i % 10 <> 0) OR i = -2;
+
+query II
+SELECT count(*), sum(i) FROM db.p;
+----
+302	448496
+
+query I
+SELECT count(*) FROM db.p WHERE k = repeat('a', 30);
+----
+1
+
+statement ok
+INSERT INTO db.p SELECT key(range), range FROM range(3000) WHERE range % 10 <> 0;
+
+statement ok
+INSERT INTO db.p VALUES (repeat('a', 30) || 'b', -2);
+
+query I
+SELECT count(*) FROM db.p WHERE k >= key(0) AND k < key(1500);
+----
+1500
+
+query I
+SELECT count(*) FROM db.p WHERE k >= key(1500);
+----
+1500
+
+statement error
+INSERT INTO db.p VALUES (key(2999), 0);
+----
+violates primary key constraint
+
+statement error
+INSERT INTO db.p VALUES (repeat('a', 30) || 'b', 0);
+----
+violates primary key constraint
+
+# Nested leaves: many row IDs per key in a non-unique index, shrunk by deletes.
+statement ok
+CREATE TABLE db.d (k INTEGER, v INTEGER);
+
+statement ok
+CREATE INDEX d_idx ON db.d (k);
+
+statement ok
+INSERT INTO db.d SELECT range % 50, range FROM range(20000);
+
+statement ok
+DELETE FROM db.d WHERE v % 4 <> 0;
+
+statement ok
+DELETE FROM db.d WHERE k = 4 AND v > 4;
+
+query I
+SELECT count(*) FROM db.d WHERE k = 7;
+----
+0
+
+query I
+SELECT count(*) FROM db.d WHERE k = 8;
+----
+200
+
+query I
+SELECT count(*) FROM db.d WHERE k = 4;
+----
+1
+
+query II
+SELECT count(*), count(DISTINCT k) FROM db.d;
+----
+4801	25
+
+statement ok
+INSERT INTO db.d SELECT 3, range FROM range(500);
+
+query I
+SELECT count(*) FROM db.d WHERE k >= 3 AND k <= 4;
+----
+501
+
+# Parallel CREATE INDEX over two row groups: each thread builds an ART, and the ARTs are merged.
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE db.c AS SELECT range AS i, range % 1000 AS j FROM range(150000);
+
+statement ok
+CREATE UNIQUE INDEX c_i_idx ON db.c (i);
+
+statement ok
+CREATE INDEX c_j_idx ON db.c (j);
+
+statement ok
+SET threads = 1;
+
+query I
+SELECT count(*) FROM db.c WHERE i = 149999;
+----
+1
+
+query I
+SELECT count(*) FROM db.c WHERE j = 999;
+----
+150
+
+query I
+SELECT count(*) FROM db.c WHERE i >= 50000 AND i < 100000;
+----
+50000
+
+statement error
+INSERT INTO db.c VALUES (123456, 0);
+----
+violates unique constraint
+
+# Upserts look up conflicts in the index.
+statement ok
+CREATE TABLE db.u (k INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO db.u SELECT range, 1 FROM range(5000);
+
+statement ok
+INSERT INTO db.u SELECT range, 1 FROM range(2500, 7500) ON CONFLICT DO UPDATE SET v = v + excluded.v;
+
+statement ok
+INSERT INTO db.u SELECT range, 10 FROM range(7000, 8000) ON CONFLICT DO NOTHING;
+
+query III
+SELECT count(*), sum(v), count(*) FILTER (WHERE v = 2) FROM db.u;
+----
+8000	15000	2500
+
+# Foreign keys check the parent's index on inserts into the child and on deletes from the parent.
+statement ok
+CREATE TABLE db.parent (k VARCHAR PRIMARY KEY);
+
+statement ok
+CREATE TABLE db.child (k VARCHAR REFERENCES parent (k));
+
+statement ok
+INSERT INTO db.parent SELECT key(range) FROM range(3000);
+
+statement ok
+INSERT INTO db.child SELECT key(range * 2) FROM range(1500);
+
+statement error
+INSERT INTO db.child VALUES (key(3000));
+----
+Violates foreign key constraint
+
+statement error
+DELETE FROM db.parent WHERE k = key(10);
+----
+Violates foreign key constraint
+
+statement ok
+DELETE FROM db.parent WHERE k = key(11);
+
+# Deletes and re-inserts of the same keys, without a vacuum, also in one transaction.
+statement ok
+DELETE FROM db.p WHERE k >= key(0) AND k < key(1000);
+
+statement ok
+INSERT INTO db.p SELECT key(range), range FROM range(1000);
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM db.p WHERE k >= key(1000) AND k < key(2000);
+
+statement ok
+INSERT INTO db.p SELECT key(range), range FROM range(1000, 2000);
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), sum(i) FROM db.p;
+----
+3003	4498494
+
+# A checkpoint writes the index buffers, a reattach loads the indexes from storage.
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_paths.db' AS db (BLOCK_SIZE 16384);
+
+query I
+SELECT count(*) FROM db.p WHERE k >= key(0) AND k < key(1500);
+----
+1500
+
+statement error
+INSERT INTO db.p VALUES (key(1234), 0);
+----
+violates primary key constraint
+
+query I
+SELECT count(*) FROM db.d WHERE k = 3;
+----
+500
+
+statement error
+INSERT INTO db.c VALUES (42, 0);
+----
+violates unique constraint
+
+statement error
+INSERT INTO db.u VALUES (7999, 0);
+----
+violates primary key constraint
+
+statement error
+INSERT INTO db.child VALUES (key(11));
+----
+Violates foreign key constraint
+
+statement ok
+INSERT INTO db.child VALUES (key(12));
+
+statement ok
+DELETE FROM db.d WHERE k = 4;
+
+statement ok
+INSERT INTO db.p SELECT key(range), range FROM range(3000, 4000);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k = 4) FROM db.d;
+----
+5300	0
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+DETACH db;
+
+# Deprecated storage: a checkpoint transforms the nodes to the v1.0.0 format.
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_paths_v1.db' AS v1 (BLOCK_SIZE 16384, STORAGE_VERSION 'v1.0.0');
+
+statement ok
+CREATE TABLE v1.t (k VARCHAR PRIMARY KEY, j INTEGER);
+
+statement ok
+CREATE INDEX t_j_idx ON v1.t (j);
+
+statement ok
+INSERT INTO v1.t SELECT key(range), range % 20 FROM range(5000);
+
+statement ok
+DELETE FROM v1.t WHERE j = 5;
+
+statement ok
+CHECKPOINT v1;
+
+statement ok
+DETACH v1;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_when_idle_paths_v1.db' AS v1 (BLOCK_SIZE 16384);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE j = 6) FROM v1.t;
+----
+4750	250
+
+query I
+SELECT count(*) FROM v1.t WHERE j = 6;
+----
+250
+
+statement error
+INSERT INTO v1.t VALUES (key(4999), 0);
+----
+violates primary key constraint
+
+# Another row for a value with many rows: the v1.0.0 checkpoint transforms its nested leaf.
+statement ok
+INSERT INTO v1.t VALUES (key(5), 6);
+
+query I
+SELECT count(*) FROM v1.t WHERE j = 6;
+----
+251
+
+statement ok
+CHECKPOINT v1;
+
+query I
+SELECT count(*) FROM v1.t WHERE k >= key(0) AND k < key(2500);
+----
+2376

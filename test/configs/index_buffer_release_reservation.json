@@ -1,0 +1,13 @@
+{
+  "description": "Run with debug_index_buffer_release='BEFORE_EVERY_RESERVATION': ART index buffers release their idle pins before every reservation of buffer memory, from whichever thread reserves.",
+  "on_init": "SET debug_index_buffer_release='BEFORE_EVERY_RESERVATION';",
+  "skip_compiled": "true",
+  "skip_tests": [
+    {
+      "reason": "Checks the default value of the setting that this config sets",
+      "paths": [
+        "test/sql/index/art/eviction/test_art_evict_release_setting.test"
+      ]
+    }
+  ]
+}

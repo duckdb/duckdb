@@ -10,9 +10,10 @@ void FixedSizeAllocator::ThrowInvalidPointer(const IndexPointer ptr) const {
 	                              ptr.GetBufferId(), ptr.GetOffset());
 }
 
-FixedSizeAllocator::FixedSizeAllocator(const idx_t segment_size, BlockManager &block_manager, MemoryTag memory_tag)
+FixedSizeAllocator::FixedSizeAllocator(const idx_t segment_size, BlockManager &block_manager, MemoryTag memory_tag,
+                                       FixedSizeBufferPin buffer_pin)
     : block_manager(block_manager), buffer_manager(block_manager.buffer_manager), memory_tag(memory_tag),
-      segment_size(segment_size), total_segment_count(0) {
+      buffer_pin(buffer_pin), segment_size(segment_size), total_segment_count(0) {
 	if (segment_size > block_manager.GetBlockSize() - sizeof(validity_t)) {
 		throw InternalException("The maximum segment size of fixed-size allocators is " +
 		                        to_string(block_manager.GetBlockSize() - sizeof(validity_t)));
@@ -56,21 +57,20 @@ FixedSizeAllocator::FixedSizeAllocator(const idx_t segment_size, BlockManager &b
 IndexPointer FixedSizeAllocator::New() {
 	// No more free segments available.
 	if (!buffer_with_free_space.IsValid()) {
-		// Add a new buffer.
+		auto buffer = make_shared_ptr<FixedSizeBuffer>(block_manager, memory_tag, buffer_pin);
+		{
+			// Initialize the bitmask before adding the buffer: the handle can fail to pin a released buffer.
+			SegmentHandle handle(*buffer, 0);
+			const auto bitmask_ptr = handle.GetPtr<validity_t>();
+			ValidityMask mask(bitmask_ptr, available_segments_per_buffer);
+			mask.SetAllValid(available_segments_per_buffer);
+		}
+
+		// Add the new buffer.
 		auto buffer_id = GetAvailableBufferId();
-		buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, memory_tag);
+		buffers[buffer_id] = std::move(buffer);
 		buffers_with_free_space.insert(buffer_id);
 		buffer_with_free_space = buffer_id;
-
-		// Set and initialize the bitmask of the new buffer.
-		D_ASSERT(buffers.find(buffer_id) != buffers.end());
-		auto &buffer = buffers.find(buffer_id)->second;
-
-		// Get a handle to the buffer's validity mask (offset 0).
-		SegmentHandle handle(*buffer, 0);
-		const auto bitmask_ptr = handle.GetPtr<validity_t>();
-		ValidityMask mask(bitmask_ptr, available_segments_per_buffer);
-		mask.SetAllValid(available_segments_per_buffer);
 	}
 
 	// Extract an index pointer to a free segment.
@@ -154,7 +154,7 @@ void FixedSizeAllocator::DisownBuffers() {
 idx_t FixedSizeAllocator::GetInMemorySize() const {
 	idx_t in_memory_segments = 0;
 	for (const auto &buffer : buffers) {
-		if (buffer.second->InMemory()) {
+		if (buffer.second->IsLoaded()) {
 			in_memory_segments += buffer.second->segment_count;
 		}
 	}
@@ -193,7 +193,7 @@ void FixedSizeAllocator::Merge(FixedSizeAllocator &other) {
 }
 
 bool FixedSizeAllocator::InitializeVacuum() {
-	// NOTE: we do not vacuum buffers that are not in memory. We might consider changing this
+	// NOTE: we do not vacuum buffers that are not loaded. We might consider changing this
 	// in the future, although buffers on disk should almost never be eligible for a vacuum
 
 	if (total_segment_count == 0) {
@@ -209,14 +209,14 @@ bool FixedSizeAllocator::InitializeVacuum() {
 
 	for (auto &buffer : buffers) {
 		buffer.second->vacuum = false;
-		if (buffer.second->InMemory()) {
+		if (buffer.second->IsLoaded()) {
 			auto available_segments_in_buffer = available_segments_per_buffer - buffer.second->segment_count;
 			available_segments_in_memory += available_segments_in_buffer;
 			temporary_vacuum_buffers.emplace(available_segments_in_buffer, buffer.first);
 		}
 	}
 
-	// no buffers in memory
+	// no loaded buffers
 	if (temporary_vacuum_buffers.empty()) {
 		return false;
 	}
@@ -258,25 +258,48 @@ bool FixedSizeAllocator::InitializeVacuum() {
 void FixedSizeAllocator::FinalizeVacuum() {
 	for (auto &buffer_id : vacuum_buffers) {
 		D_ASSERT(buffers.find(buffer_id) != buffers.end());
-		D_ASSERT(buffers.find(buffer_id)->second->InMemory());
+		D_ASSERT(buffers.find(buffer_id)->second->IsLoaded());
 		buffers.erase(buffer_id);
 	}
 	vacuum_buffers.clear();
 }
 
+void FixedSizeAllocator::AbortVacuum() {
+	for (auto &buffer_id : vacuum_buffers) {
+		auto buffer_it = buffers.find(buffer_id);
+		D_ASSERT(buffer_it != buffers.end());
+		auto &buffer = buffer_it->second;
+		if (buffer->segment_count == 0) {
+			// All of its segments moved: free it, as FinalizeVacuum would.
+			buffers.erase(buffer_it);
+			continue;
+		}
+		buffer->vacuum = false;
+		if (buffer->segment_count < available_segments_per_buffer) {
+			buffers_with_free_space.insert(buffer_id);
+		}
+	}
+	vacuum_buffers.clear();
+	NextBufferWithFreeSpace();
+}
+
 IndexPointer FixedSizeAllocator::VacuumPointer(const IndexPointer old_ptr) {
-	// we do not need to adjust the bitmask of the old buffer, because we will free the entire
-	// buffer after the vacuum operation
-
-	auto new_ptr = New();
-	// new increases the allocation count, we need to counter that here
-	total_segment_count--;
-
+	// Pin the old segment before allocating, so that a failed pin changes nothing.
 	auto old_handle = GetHandle(old_ptr);
-	auto new_handle = GetHandle(new_ptr);
-	new_handle.MarkModified();
+	auto new_ptr = New();
+	try {
+		auto new_handle = GetHandle(new_ptr);
+		new_handle.MarkModified();
+		memcpy(new_handle.GetPtr(), old_handle.GetPtr(), segment_size);
+	} catch (...) {
+		Free(new_ptr);
+		throw;
+	}
 
-	memcpy(new_handle.GetPtr(), old_handle.GetPtr(), segment_size);
+	// Free the old segment to keep exact counts for an aborted vacuum; vacuum buffers get no new segments.
+	auto &old_buffer = buffers.find(old_ptr.GetBufferId())->second;
+	old_buffer->FreeSegment(old_ptr.GetOffset(), available_segments_per_buffer);
+	total_segment_count--;
 	return new_ptr;
 }
 
@@ -309,7 +332,7 @@ FixedSizeAllocatorInfo FixedSizeAllocator::GetInfo() const {
 }
 
 unsafe_unique_ptr<FixedSizeAllocator> FixedSizeAllocator::Persist(PartialBlockManager &partial_block_manager) {
-	auto result = make_unsafe_uniq<FixedSizeAllocator>(segment_size, block_manager, memory_tag);
+	auto result = make_unsafe_uniq<FixedSizeAllocator>(segment_size, block_manager, memory_tag, buffer_pin);
 
 	D_ASSERT(result->available_segments_per_buffer == available_segments_per_buffer);
 	D_ASSERT(result->bitmask_count == bitmask_count);
@@ -379,10 +402,10 @@ void FixedSizeAllocator::Init(const FixedSizeAllocatorInfo &info) {
 			D_ASSERT(info.transient_block_handles->size() == info.buffer_ids.size());
 			// The storage information keeps its handle, so that a bind that fails after this point can be retried.
 			buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
-			                                                      (*info.transient_block_handles)[i]);
+			                                                      (*info.transient_block_handles)[i], buffer_pin);
 		} else {
-			buffers[buffer_id] =
-			    make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size, buffer_block_pointer);
+			buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
+			                                                      buffer_block_pointer, buffer_pin);
 		}
 		total_segment_count += segment_count;
 	}
@@ -406,8 +429,8 @@ void FixedSizeAllocator::Deserialize(MetadataManager &metadata_manager, const Bl
 		auto buffer_block_pointer = reader.Read<BlockPointer>();
 		auto segment_count = reader.Read<idx_t>();
 		auto allocation_size = reader.Read<idx_t>();
-		buffers[buffer_id] =
-		    make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size, buffer_block_pointer);
+		buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
+		                                                      buffer_block_pointer, buffer_pin);
 		total_segment_count += segment_count;
 	}
 	for (idx_t i = 0; i < buffers_with_free_space_count; i++) {

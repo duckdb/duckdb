@@ -162,6 +162,10 @@ void ClientContext::RollbackActiveTransaction() {
 		// building the error message allocates
 		try {
 			ErrorData data(ex);
+			if (Exception::InvalidatesDatabase(data.Type())) {
+				// the rollback cleans up committed changes of other transactions, which can be left half-applied
+				ValidChecker::Invalidate(DatabaseInstance::GetDatabase(*this), data);
+			}
 			DUCKDB_LOG_ERROR(*this, "ClientContext::RollbackActiveTransaction()\t\t" + data.Message());
 		} catch (...) { // NOLINT
 		}

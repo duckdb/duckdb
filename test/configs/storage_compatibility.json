@@ -287,6 +287,14 @@
       ]
     },
     {
+      "reason": "A v1.0.0 checkpoint of these tables needs more memory than the test's limit, also without an index.",
+      "paths": [
+        "test/sql/index/art/eviction/test_art_evict_memory_pressure.test",
+        "test/sql/index/art/eviction/test_art_evict_persistent.test",
+        "test/sql/index/art/eviction/test_art_evict_temp_directory_full.test"
+      ]
+    },
+    {
       "reason": "Triggers are a new catalog type not present in old storage files.",
       "paths": [
         "test/sql/catalog/dependencies/builtin_type_qualified_with_catalog.test",

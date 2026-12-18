@@ -1,0 +1,264 @@
+# name: test/sql/index/art/eviction/test_art_evict_failed_pin.test
+# description: A failed pin of a released index buffer fails a statement, or invalidates the database inside a commit
+# group: [eviction]
+
+require skip_reload
+
+require vector_size 2048
+
+statement ok
+SET debug_index_buffer_release = 'WHEN_IDLE';
+
+# Small blocks: with WHEN_IDLE, builds that copy a block on every unpin (DESTROY_UNPINNED_BLOCKS) copy one per lookup.
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db (BLOCK_SIZE 16384);
+
+statement ok
+CREATE TABLE db.t (k BIGINT PRIMARY KEY, i BIGINT);
+
+# Inserting every key of the table into this table looks every key up in the index of the table.
+statement ok
+CREATE TABLE db.refs (k BIGINT REFERENCES db.t(k));
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(1000);
+
+# At statement time, in the constraint check, only the statement fails, and only once.
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement error
+INSERT INTO db.t VALUES (424, 0);
+----
+Failed to pin an index buffer
+
+statement error
+INSERT INTO db.t VALUES (424, 0);
+----
+violates primary key constraint
+
+statement ok
+INSERT INTO db.t VALUES (1000, 1000);
+
+# RESET disarms it.
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement ok
+RESET debug_fail_index_buffer_pin;
+
+statement error
+INSERT INTO db.t VALUES (1000, 0);
+----
+violates primary key constraint
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+# Inside a commit that appends to the index, the first pin fails: the database is invalidated.
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(9000, 9002);
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement error
+COMMIT;
+----
+Failed to pin an index buffer
+
+statement error
+SELECT count(*) FROM db.t;
+----
+has been invalidated
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+query I
+SELECT count(*) FROM db.t WHERE k >= 9000;
+----
+0
+
+# Without a failure the same commit succeeds.
+
+statement ok
+SET debug_fail_index_buffer_pin = 100000;
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(9000, 9002);
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+# The n-th pin fails: the commit succeeds or invalidates the database. After a reattach, the table and its
+# index agree.
+
+loop n 1 25
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(10000 + {n} * 10, 10000 + {n} * 10 + 2);
+
+statement ok
+SET debug_fail_index_buffer_pin = {n};
+
+statement maybe
+COMMIT;
+----
+Failed to pin an index buffer
+
+statement maybe
+ROLLBACK;
+----
+<REGEX>:.*(no transaction is active|has been invalidated).*
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+# The insert took effect entirely or not at all.
+query I
+SELECT count(*) IN (0, 2) FROM db.t WHERE k >= 10000 + {n} * 10 AND k < 10000 + {n} * 10 + 10;
+----
+true
+
+# Every row is in the index.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.refs SELECT k FROM db.t;
+
+statement ok
+ROLLBACK;
+
+# The index has no key without a row: the keys can be inserted once their rows are gone.
+statement ok
+DELETE FROM db.t WHERE k >= 10000 + {n} * 10 AND k < 10000 + {n} * 10 + 10;
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(10000 + {n} * 10, 10000 + {n} * 10 + 2);
+
+statement ok
+DETACH db;
+
+endloop
+
+# The same for a commit that removes keys from the index.
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM db.t WHERE k >= 9000 AND k < 9002;
+
+statement ok
+SET debug_fail_index_buffer_pin = 1;
+
+statement error
+COMMIT;
+----
+Failed to pin an index buffer
+
+statement error
+SELECT count(*) FROM db.t;
+----
+has been invalidated
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+loop n 1 25
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM db.t WHERE k >= {n} * 10 AND k < {n} * 10 + 2;
+
+statement ok
+SET debug_fail_index_buffer_pin = {n};
+
+statement maybe
+COMMIT;
+----
+Failed to pin an index buffer
+
+statement maybe
+ROLLBACK;
+----
+<REGEX>:.*(no transaction is active|has been invalidated).*
+
+statement ok
+SET debug_fail_index_buffer_pin = 0;
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/art_evict_failed_pin.db' AS db;
+
+# The delete took effect entirely or not at all.
+query I
+SELECT count(*) IN (0, 2) FROM db.t WHERE k >= {n} * 10 AND k < {n} * 10 + 2;
+----
+true
+
+# Every row is in the index.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO db.refs SELECT k FROM db.t;
+
+statement ok
+ROLLBACK;
+
+# The index has no key without a row: the missing rows can be inserted.
+statement ok
+INSERT INTO db.t SELECT range, range FROM range({n} * 10, {n} * 10 + 2) WHERE range NOT IN (SELECT k FROM db.t);
+
+query I
+SELECT count(*) FROM db.t WHERE k >= {n} * 10 AND k < {n} * 10 + 2;
+----
+2
+
+statement ok
+DETACH db;
+
+endloop
