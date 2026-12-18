@@ -55,6 +55,9 @@ class ClientContextLock;
 struct CreateScalarFunctionInfo;
 class ScalarFunctionCatalogEntry;
 struct ActiveQueryContext;
+enum class QueryEnd : uint8_t;
+class CopyOutputLifecycle;
+class PhysicalOperator;
 struct ParserOptions;
 class SimpleBufferedData;
 class BufferedData;
@@ -283,6 +286,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Retain the files of a COPY sink until the statement's outcome is known.
+	shared_ptr<CopyOutputLifecycle> RegisterCopyOutput(const PhysicalOperator &writer);
 	//! Counts a write of the statement that is running, which stays in the transaction when the statement fails
 	DUCKDB_API void CountWrite();
 
@@ -435,7 +440,7 @@ private:
 	//! when one of them fails. Returns the first failure
 	ErrorData EndStatementInternal(ClientContextLock &lock, optional_ptr<ErrorData> error);
 	void NotifyStatementBeginInternal(ClientContextLock &lock);
-	ErrorData EndQueryInternal(ClientContextLock &lock, bool success, bool invalidate_transaction,
+	ErrorData EndQueryInternal(ClientContextLock &lock, QueryEnd outcome, bool invalidate_transaction,
 	                           optional_ptr<ErrorData> previous_error);
 	//! End the query in the profiler; a failure to emit the profile becomes the error unless there is one already
 	void EndQueryProfiling(ErrorData &error);
