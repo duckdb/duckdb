@@ -72,7 +72,7 @@ statement ok
 CREATE TABLE histogram_input AS SELECT i FROM range(10) t(i);
 
 query I
-SELECT sum(count) FROM histogram_values(histogram_input, i);
+SELECT sum(count) FROM histogram_values('histogram_input', i);
 ----
 10
 
