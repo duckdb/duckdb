@@ -104,6 +104,12 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	auto catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
 	if (active_transactions.empty()) {
 		lowest_visibility_bound = view.visibility_bound;
+	} else {
+		// new unsynced commits get commit_id > prior start_times and durable_bound only advances,
+		// so visibility_bound is non-decreasing across active_transactions
+		D_ASSERT(active_transactions.back()->start_time < start_time);
+		D_ASSERT(VisibilityBound::Min(active_transactions.back()->view.visibility_bound, view.visibility_bound) ==
+		         active_transactions.back()->view.visibility_bound);
 	}
 
 	// create the actual transaction
@@ -160,15 +166,15 @@ void DuckTransactionManager::GetStartTimes(transaction_t &next_start, transactio
 }
 
 transaction_t DuckTransactionManager::LowestActiveStart() {
-	transaction_t lowest_start = current_start_timestamp;
+	// active_transactions is ordered by start_time, so the first non-checkpoint entry has the minimum
 	for (auto &transaction : active_transactions) {
 		if (transaction->IsCheckpointTransaction()) {
 			// reads nothing that its own header frees
 			continue;
 		}
-		lowest_start = MinValue<transaction_t>(lowest_start, transaction->start_time);
+		return transaction->start_time;
 	}
-	return lowest_start;
+	return current_start_timestamp;
 }
 
 void DuckTransactionManager::ReuseFreedBlocks(transaction_t lowest_start) noexcept {
@@ -241,14 +247,24 @@ DuckTransactionManager::GetCheckpointType(DuckTransaction &transaction, const Un
 		if (undo_properties.has_updates || undo_properties.has_dropped_entries) {
 			// if we have made updates/catalog changes in this transaction we cannot checkpoint
 			// in the presence of other transactions
+			static constexpr idx_t MAX_REPORTED_TRANSACTIONS = 8;
 			string other_transactions;
+			idx_t reported = 0;
 			for (auto &active_transaction : active_transactions) {
-				if (!RefersToSameObject(*active_transaction, transaction)) {
-					if (!other_transactions.empty()) {
-						other_transactions += ", ";
-					}
-					other_transactions += "[" + to_string(active_transaction->GetTransactionId()) + "]";
+				if (RefersToSameObject(*active_transaction, transaction)) {
+					continue;
 				}
+				if (reported == MAX_REPORTED_TRANSACTIONS) {
+					D_ASSERT(active_transactions.size() > reported + 1);
+					idx_t remaining = active_transactions.size() - 1 - reported;
+					other_transactions += ", ... (" + to_string(remaining) + " more)";
+					break;
+				}
+				if (!other_transactions.empty()) {
+					other_transactions += ", ";
+				}
+				other_transactions += "[" + to_string(active_transaction->GetTransactionId()) + "]";
+				reported++;
 			}
 			if (!other_transactions.empty()) {
 				// there are other transactions!
@@ -352,31 +368,54 @@ transaction_t DuckTransactionManager::GetCommitTimestamp() {
 }
 
 bool DuckTransactionManager::HasUnsyncedCommits() {
-	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset != 0) {
-			return true;
-		}
+	D_ASSERT(bool(unsynced_head) == bool(unsynced_tail));
+	return bool(unsynced_head);
+}
+
+void DuckTransactionManager::AddUnsyncedCommit(DuckTransaction &transaction) noexcept {
+	D_ASSERT(transaction.wal_sync_offset != 0 && !transaction.prev_unsynced && !transaction.next_unsynced);
+	D_ASSERT(!unsynced_tail || (unsynced_tail->commit_id < transaction.commit_id &&
+	                            unsynced_tail->wal_sync_offset < transaction.wal_sync_offset));
+	transaction.prev_unsynced = unsynced_tail;
+	if (unsynced_tail) {
+		unsynced_tail->next_unsynced = &transaction;
+	} else {
+		unsynced_head = &transaction;
 	}
-	return false;
+	unsynced_tail = &transaction;
+}
+
+void DuckTransactionManager::RemoveUnsyncedCommit(DuckTransaction &transaction) noexcept {
+	D_ASSERT(transaction.wal_sync_offset != 0);
+	if (transaction.prev_unsynced) {
+		transaction.prev_unsynced->next_unsynced = transaction.next_unsynced;
+	} else {
+		D_ASSERT(unsynced_head.get() == &transaction);
+		unsynced_head = transaction.next_unsynced;
+	}
+	if (transaction.next_unsynced) {
+		transaction.next_unsynced->prev_unsynced = transaction.prev_unsynced;
+	} else {
+		D_ASSERT(unsynced_tail.get() == &transaction);
+		unsynced_tail = transaction.prev_unsynced;
+	}
+	transaction.prev_unsynced = nullptr;
+	transaction.next_unsynced = nullptr;
+	transaction.wal_sync_offset = 0;
 }
 
 DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapshot() {
 	DurableSnapshot durable;
-	optional_ptr<DuckTransaction> first_unsynced;
-	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset == 0 || active_transaction->commit_id < durable_bound) {
-			// not committed, or durable already - its own thread has not removed it yet
-			continue;
-		}
-		if (!first_unsynced || active_transaction->commit_id < first_unsynced->commit_id) {
-			first_unsynced = active_transaction.get();
-		}
+	if (!unsynced_tail || unsynced_tail->commit_id < durable_bound) {
+		return durable;
 	}
-	if (first_unsynced) {
-		// a snapshot stops below the first commit that is not durable and sees the catalog version
-		// recorded just before that commit
-		durable.visibility_bound = VisibilityBound::Before(first_unsynced->commit_id);
-		durable.catalog_version = first_unsynced->catalog_version_before_commit;
+	// Linked in commit_id order, so the first entry >= durable_bound is the earliest not yet durable
+	for (auto tx = unsynced_head; tx; tx = tx->next_unsynced) {
+		if (tx->commit_id >= durable_bound) {
+			durable.visibility_bound = VisibilityBound::Before(tx->commit_id);
+			durable.catalog_version = tx->catalog_version_before_commit;
+			break;
+		}
 	}
 	return durable;
 }
@@ -551,6 +590,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 				D_ASSERT(info.commit_id >= durable_bound);
 				transaction.wal_sync_offset = info.wal_sync_offset;
 				transaction.catalog_version_before_commit = last_committed_version;
+				AddUnsyncedCommit(transaction);
 			}
 		}
 
@@ -605,15 +645,10 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		}
 		// durable, or durability has failed: now leave the list of active transactions
 		t_lock.lock();
-		if (synced) {
-			// advance the durable bound over every commit the sync covered
-			for (auto &active_transaction : active_transactions) {
-				if (active_transaction->wal_sync_offset != 0 &&
-				    active_transaction->wal_sync_offset <= info.wal_sync_offset &&
-				    active_transaction->commit_id >= durable_bound) {
-					durable_bound = VisibilityBound::Through(active_transaction->commit_id);
-				}
-			}
+		if (synced && transaction.commit_id >= durable_bound) {
+			// WAL commits serialize under commit_lock, so commit_id and wal_sync_offset increase together;
+			// every commit covered by this sync has commit_id <= transaction.commit_id
+			durable_bound = VisibilityBound::Through(transaction.commit_id);
 		}
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 		bool notify_others = !HasUnsyncedCommits();
@@ -710,17 +745,17 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
                                                                       bool store_transaction) {
 	// Compute the new lowest visibility bound and exact cleanup size before allocating or mutating anything,
 	// so that an allocation failure leaves the transaction lists untouched.
-	idx_t t_index = active_transactions.size();
+	auto it = std::lower_bound(active_transactions.begin(), active_transactions.end(), transaction.start_time,
+	                           [](const unique_ptr<DuckTransaction> &entry, transaction_t start_time) {
+		                           return entry->start_time < start_time;
+	                           });
+	D_ASSERT(it != active_transactions.end() && it->get() == &transaction);
+	idx_t t_index = static_cast<idx_t>(it - active_transactions.begin());
+
 	auto new_lowest_visibility_bound = VisibilityBound::AllCommitted();
-	for (idx_t i = 0; i < active_transactions.size(); i++) {
-		if (active_transactions[i].get() == &transaction) {
-			t_index = i;
-			continue;
-		}
-		new_lowest_visibility_bound =
-		    VisibilityBound::Min(new_lowest_visibility_bound, active_transactions[i]->view.visibility_bound);
+	if (active_transactions.size() > 1) {
+		new_lowest_visibility_bound = active_transactions[t_index == 0 ? 1 : 0]->view.visibility_bound;
 	}
-	D_ASSERT(t_index != active_transactions.size());
 
 	bool store_committed = store_transaction && transaction.commit_id != 0;
 	idx_t cleanup_count = CountSweepableTransactions(recently_committed_transactions, new_lowest_visibility_bound);
@@ -745,6 +780,9 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 
 	// Nothing below this point may allocate: all required capacity has been reserved above.
 	lowest_visibility_bound = new_lowest_visibility_bound;
+	if (transaction.wal_sync_offset != 0) {
+		RemoveUnsyncedCommit(transaction);
+	}
 
 	// Decide if we need to store the transaction, or if we can schedule it for cleanup.
 	auto current_transaction = std::move(active_transactions[t_index]);
