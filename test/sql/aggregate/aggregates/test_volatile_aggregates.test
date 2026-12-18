@@ -1,0 +1,105 @@
+# name: test/sql/aggregate/aggregates/test_volatile_aggregates.test
+# description: Identical volatile aggregates must not be deduplicated during binding
+# group: [aggregates]
+
+# repeated volatile aggregate in SELECT must evaluate independently
+statement ok
+CREATE SEQUENCE s_select
+
+query II
+SELECT a + b, a <> b FROM (
+	SELECT sum(nextval('s_select')) AS a, sum(nextval('s_select')) AS b FROM range(3)
+)
+----
+21	true
+
+query I
+SELECT currval('s_select')
+----
+6
+
+# repeated volatile aggregate with GROUP BY
+statement ok
+CREATE SEQUENCE s_group
+
+query II
+SELECT sum(a + b), bool_and(a <> b) FROM (
+	SELECT i % 2 AS g, sum(nextval('s_group')) AS a, sum(nextval('s_group')) AS b
+	FROM range(4) t(i)
+	GROUP BY g
+)
+----
+36	true
+
+query I
+SELECT currval('s_group')
+----
+8
+
+# repeated aggregate with volatile FILTER predicate
+statement ok
+CREATE SEQUENCE s_filter
+
+query I
+SELECT count(*) FILTER (WHERE nextval('s_filter') <= 5) + count(*) FILTER (WHERE nextval('s_filter') <= 5)
+FROM range(5)
+----
+5
+
+query I
+SELECT currval('s_filter')
+----
+10
+
+# repeated aggregate with volatile ORDER BY expression
+statement ok
+CREATE SEQUENCE s_order
+
+query II
+SELECT len(list(i ORDER BY nextval('s_order'))), len(list(i ORDER BY nextval('s_order')))
+FROM range(3) t(i)
+----
+3	3
+
+query I
+SELECT currval('s_order')
+----
+6
+
+# repeated aggregate over uuid() produces distinct values per group
+query I
+SELECT count(*) FROM (
+	SELECT g, any_value(uuid()) AS a, any_value(uuid()) AS b
+	FROM (VALUES (1), (1), (2), (2)) t(g)
+	GROUP BY g
+) WHERE a = b
+----
+0
+
+# referencing a volatile aggregate by alias in ORDER BY still evaluates it once
+statement ok
+CREATE SEQUENCE s_alias
+
+query I
+SELECT sum(nextval('s_alias')) AS a FROM range(3) ORDER BY a
+----
+6
+
+query I
+SELECT currval('s_alias')
+----
+3
+
+# repeated volatile aggregate in HAVING evaluates independently from SELECT
+statement ok
+CREATE SEQUENCE s_having
+
+query I
+SELECT sum(nextval('s_having')) > 0 FROM range(3) HAVING sum(nextval('s_having')) > 0
+----
+true
+
+query I
+SELECT currval('s_having')
+----
+6
