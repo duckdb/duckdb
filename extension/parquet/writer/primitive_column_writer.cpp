@@ -133,7 +133,7 @@ void PrimitiveColumnWriter::Prepare(ColumnWriterState &state_p, ColumnWriterStat
 	const bool check_parent_empty = parent && !parent->is_empty.empty();
 	// page cuts apply to top-level columns only: nested columns are cut at record boundaries in Arrow, which
 	// this per-value loop does not track
-	const bool cut_by_content = parent == nullptr && page_cuts != nullptr && page_cuts->Active();
+	const bool cut_by_content = parent == nullptr && page_cuts != nullptr;
 	idx_t row_offset = 0;
 	if (cut_by_content) {
 		row_offset = page_cuts->RowsSeen();

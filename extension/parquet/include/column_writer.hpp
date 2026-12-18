@@ -54,15 +54,12 @@ struct ValidityMask;
 //! Page cut positions of one column of one row group: the row-relative value indices that open a new page,
 //! such as the boundaries a content-defined chunker found. Page preparation consumes them through a cursor
 //! that is scoped to that preparation: the caller owns it, hands it to every Prepare call of the column, and
-//! checks that it was fully consumed when the column is done. It is default-constructed - inactive - for
-//! columns whose pages are cut by size alone.
+//! checks that it was fully consumed when the column is done. Columns whose pages are cut by size alone get
+//! no cursor at all.
 class PageCutCursor {
 public:
-	PageCutCursor() = default;
 	explicit PageCutCursor(const vector<idx_t> &cut_positions_p) : cuts(&cut_positions_p) {
 	}
-
-	bool Active() const;
 
 	idx_t RowsSeen() const;
 

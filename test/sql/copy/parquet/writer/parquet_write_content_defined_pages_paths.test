@@ -165,6 +165,35 @@ select min(p) from (select sum((s).count) p
 ----
 249
 
+# An ordered rotating copy runs through the batch writer: planning is disabled (a batch planned against one
+# file's chunkers cannot move to the next file), and flush prepares each row group against the file it lands
+# in, resetting the chunkers. Every column carries NULLs so its repetition type is statistics-stable. The
+# second file's pages must match a fresh write of exactly that file's rows, in order.
+statement ok
+set threads = 2;
+
+statement ok
+copy (select case when i % 997 = 0 then null else i end v,
+             case when i % 991 = 0 then null else repeat(md5(i::varchar), 4) end s
+      from range(200_000) tbl(i) order by i)
+      to '{TEST_DIR}/batch_rotating' (format parquet, compression uncompressed, write_page_index true,
+                                      row_group_size 24_576, file_size_bytes '1MB', overwrite true,
+                                      content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select v, s from read_parquet('{TEST_DIR}/batch_rotating/data_1.parquet') order by file_row_number)
+     to '{TEST_DIR}/batch_rotating_1.parquet' (format parquet, compression uncompressed, write_page_index true,
+                                               row_group_size 24_576,
+                                               content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+query I
+select (select list(first_row_index order by path_in_schema, row_group_id, page_id)
+        from parquet_page_index('{TEST_DIR}/batch_rotating/data_1.parquet'))
+     = (select list(first_row_index order by path_in_schema, row_group_id, page_id)
+        from parquet_page_index('{TEST_DIR}/batch_rotating_1.parquet'));
+----
+true
+
 # RETURN_STATS reports the same rows and row groups when the page cuts come from content
 statement ok
 copy (select i from range(200_000) tbl(i)) to '{TEST_DIR}/stats.parquet' (format parquet, compression uncompressed, row_group_size 25_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072}, return_stats true);

@@ -613,10 +613,6 @@ hash_t Hash(double_na_equal val) {
 	return Hash<double>(val.val);
 }
 
-bool PageCutCursor::Active() const {
-	return cuts != nullptr;
-}
-
 idx_t PageCutCursor::RowsSeen() const {
 	return rows_seen;
 }
