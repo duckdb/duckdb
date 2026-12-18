@@ -37,13 +37,9 @@ syncing the WAL after a commit failed
 
 restart
 
-# the acknowledged prefix is intact; the failed commit's bytes remained in the WAL and may be replayed
+# the acknowledged prefix is intact; the un-synced commit's bytes remained in the WAL and replay on reopen
 query I
-SELECT count(*) FILTER (WHERE i = 1) FROM t
+SELECT i FROM t ORDER BY i
 ----
 1
-
-query I
-SELECT count(*) >= 1 FROM t
-----
-true
+2
