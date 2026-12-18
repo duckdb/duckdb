@@ -74,16 +74,26 @@ public:
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
+	//! The targets a join filter reaches, through secure views, along equalities, and into the seed of a recursive
+	//! CTE on its invariant columns. The map caches the invariant columns of each CTE between calls on one plan
+	static void GetPushdownFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownBinding> &columns,
+	                                     vector<PushdownFilterTarget> &targets,
+	                                     reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns);
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
+	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
+	//! The scan that receives an OR of composite Bloom filters from the two LEFT joins below the filter
+	//! (GenerateLeftJoinAlternatives), or nullptr when the filter does not generate the alternatives
+	static optional_ptr<LogicalOperator>
+	GetLeftJoinAlternativeTarget(Optimizer &optimizer, LogicalFilter &filter,
+	                             reference_map_t<LogicalRecursiveCTE, vector<bool>> &invariant_columns);
 
 private:
 	class CTEFilterCollector;
 	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
 	void GenerateLeftJoinAlternatives(LogicalFilter &filter);
-	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
 	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownBinding> &columns,
 	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
 
