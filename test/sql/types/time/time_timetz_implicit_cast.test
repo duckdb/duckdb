@@ -1,0 +1,116 @@
+# name: test/sql/types/time/time_timetz_implicit_cast.test
+# description: TIME casts implicitly to TIMETZ (not the reverse), like TIMESTAMP to TIMESTAMPTZ
+# group: [time]
+
+require icu
+
+statement ok
+SET Calendar='gregorian';
+
+# America/Phoenix has no daylight saving time, so TIME -> TIMETZ always adds -07
+statement ok
+SET TimeZone='America/Phoenix';
+
+# the implicit cast exists from TIME to TIMETZ only
+query II
+SELECT
+	can_cast_implicitly(TIME '10:00:00', NULL::TIMETZ),
+	can_cast_implicitly(TIMETZ '10:00:00+05', NULL::TIME);
+----
+true	false
+
+# = gives the same result in both operand orders
+query IIII
+SELECT
+	TIME '10:00:00' = TIMETZ '10:00:00+05',
+	TIMETZ '10:00:00+05' = TIME '10:00:00',
+	TIME '10:00:00' = TIMETZ '10:00:00-07',
+	TIMETZ '10:00:00-07' = TIME '10:00:00';
+----
+false	false	true	true
+
+# < binds and compares as TIMETZ
+query II
+SELECT
+	TIME '10:00:00' < TIMETZ '10:00:00+05',
+	TIMETZ '10:00:00+05' < TIME '10:00:00';
+----
+false	true
+
+# CASE resolves to TIMETZ
+query TT
+SELECT
+	CASE WHEN true THEN TIME '10:00:00' ELSE TIMETZ '10:00:00+05' END,
+	typeof(CASE WHEN true THEN TIME '10:00:00' ELSE TIMETZ '10:00:00+05' END);
+----
+10:00:00-07	TIME WITH TIME ZONE
+
+# coalesce resolves to TIMETZ
+query TT
+SELECT
+	coalesce(TIME '10:00:00', TIMETZ '10:00:00+05'),
+	typeof(coalesce(TIME '10:00:00', TIMETZ '10:00:00+05'));
+----
+10:00:00-07	TIME WITH TIME ZONE
+
+# a list literal resolves to TIMETZ[]
+query TTT
+SELECT
+	[TIME '10:00:00', TIMETZ '10:00:00+05'][1],
+	[TIME '10:00:00', TIMETZ '10:00:00+05'][2],
+	typeof([TIME '10:00:00', TIMETZ '10:00:00+05']);
+----
+10:00:00-07	10:00:00+05	TIME WITH TIME ZONE[]
+
+# UNION ALL resolves to TIMETZ, whichever leg comes first
+query TT
+SELECT c, typeof(c) FROM (SELECT TIME '10:00:00' AS c UNION ALL SELECT TIMETZ '10:00:00+05');
+----
+10:00:00-07	TIME WITH TIME ZONE
+10:00:00+05	TIME WITH TIME ZONE
+
+query TT
+SELECT c, typeof(c) FROM (SELECT TIMETZ '10:00:00+05' AS c UNION ALL SELECT TIME '10:00:00');
+----
+10:00:00+05	TIME WITH TIME ZONE
+10:00:00-07	TIME WITH TIME ZONE
+
+# a function with only a TIMETZ parameter accepts a TIME argument
+query I
+SELECT timetz_byte_comparable(TIME '10:00:00') = timetz_byte_comparable(TIMETZ '10:00:00-07');
+----
+true
+
+# IN compares as TIMETZ, also with several list elements
+query III
+SELECT
+	TIME '10:00:00' IN (TIMETZ '10:00:00+05'),
+	TIME '10:00:00' IN (TIMETZ '10:00:00-07'),
+	TIMETZ '10:00:00-07' IN (TIME '10:00:00', TIME '11:00:00');
+----
+false	true	true
+
+# IS DISTINCT FROM gives the same result in both operand orders
+query II
+SELECT
+	TIME '10:00:00' IS DISTINCT FROM TIMETZ '10:00:00+05',
+	TIMETZ '10:00:00+05' IS DISTINCT FROM TIME '10:00:00';
+----
+true	true
+
+# NULL operands in both directions
+query III
+SELECT
+	NULL::TIME = TIMETZ '10:00:00-07',
+	TIMETZ '10:00:00-07' = NULL::TIME,
+	TIME '10:00:00' = NULL::TIMETZ;
+----
+NULL	NULL	NULL
+
+# TRY_CAST from TIME to TIMETZ adds the session offset, and keeps NULL
+query TT
+SELECT
+	TRY_CAST(TIME '10:00:00' AS TIMETZ),
+	TRY_CAST(NULL::TIME AS TIMETZ);
+----
+10:00:00-07	NULL
