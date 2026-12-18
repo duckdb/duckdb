@@ -8,8 +8,8 @@ namespace duckdb {
 MetadataReader::MetadataReader(MetadataManager &manager, MetaBlockPointer pointer,
                                optional_ptr<vector<MetaBlockPointer>> read_pointers_p, BlockReaderType type)
     : manager(manager), type(type), next_pointer(pointer), has_next_block(true), read_pointers(read_pointers_p),
-      index(0), offset(0), next_offset(pointer.offset), capacity(0), cycle_check_pointer(DConstants::INVALID_INDEX),
-      cycle_check_at(1), blocks_read(0) {
+      index(0), next_offset(pointer.offset), cycle_check_pointer(DConstants::INVALID_INDEX), cycle_check_at(1),
+      blocks_read(0) {
 }
 
 MetadataReader::MetadataReader(MetadataManager &manager, BlockPointer pointer)
@@ -32,29 +32,32 @@ void MetadataReader::ReadData(data_ptr_t buffer, idx_t read_size) {
 }
 
 void MetadataReader::ReadData(Context &context, data_ptr_t buffer, idx_t read_size) {
-	while (offset + read_size > capacity) {
+	if (read_size == 0) {
+		return;
+	}
+	while (read_size > Available()) {
 		// cannot read entire entry from block
 		// first read what we can from this block
-		idx_t to_read = capacity - offset;
+		idx_t to_read = Available();
 		if (to_read > 0) {
-			memcpy(buffer, Ptr(), to_read);
+			memcpy(buffer, buffer_ptr, to_read);
 			read_size -= to_read;
 			buffer += to_read;
-			offset += to_read;
+			buffer_ptr += to_read;
 		}
 		// then move to the next block
 		ReadNextBlock(context);
 	}
 	// we have enough left in this block to read from the buffer
-	memcpy(buffer, Ptr(), read_size);
-	offset += read_size;
+	memcpy(buffer, buffer_ptr, read_size);
+	buffer_ptr += read_size;
 }
 
 MetaBlockPointer MetadataReader::GetMetaBlockPointer() {
-	if (capacity == 0) {
+	if (!buffer_ptr) {
 		throw InternalException("GetMetaBlockPointer called but there is no active pointer");
 	}
-	return manager.GetDiskPointer(block.pointer, UnsafeNumericCast<uint32_t>(offset));
+	return manager.GetDiskPointer(block.pointer, UnsafeNumericCast<uint32_t>(buffer_ptr - BasePtr()));
 }
 
 void MetadataReader::ReadNextBlock() {
@@ -70,10 +73,12 @@ void MetadataReader::ReadNextBlock(Context &context) {
 		read_pointers->push_back(next_pointer);
 	}
 	auto next_disk_pointer = FromDiskPointer(next_pointer);
+	SetBuffer(nullptr, nullptr);
 	block = manager.Pin(context, next_disk_pointer);
 	index = next_disk_pointer.index;
 
-	idx_t next_block = Load<idx_t>(BasePtr());
+	auto base = BasePtr();
+	idx_t next_block = Load<idx_t>(base);
 	if (next_block == idx_t(-1)) {
 		has_next_block = false;
 	} else {
@@ -82,12 +87,12 @@ void MetadataReader::ReadNextBlock(Context &context) {
 	if (next_offset < sizeof(block_id_t)) {
 		next_offset = sizeof(block_id_t);
 	}
-	if (next_offset > GetMetadataManager().GetMetadataBlockSize()) {
+	auto block_size = GetMetadataManager().GetMetadataBlockSize();
+	if (next_offset > block_size) {
 		throw InternalException("next_offset cannot be bigger than block size");
 	}
-	offset = next_offset;
+	SetBuffer(base + next_offset, base + block_size);
 	next_offset = sizeof(block_id_t);
-	capacity = GetMetadataManager().GetMetadataBlockSize();
 }
 
 void MetadataReader::CheckForCycle() {
@@ -107,10 +112,6 @@ void MetadataReader::CheckForCycle() {
 
 data_ptr_t MetadataReader::BasePtr() {
 	return block.handle.GetDataMutable() + index * GetMetadataManager().GetMetadataBlockSize();
-}
-
-data_ptr_t MetadataReader::Ptr() {
-	return BasePtr() + offset;
 }
 
 } // namespace duckdb

@@ -9,38 +9,40 @@
 namespace duckdb {
 
 BufferedFileReader::BufferedFileReader(FileSystem &fs, const char *path, FileLockType lock_type)
-    : fs(fs), data(make_unsafe_uniq_array_uninitialized<data_t>(FILE_BUFFER_SIZE)), offset(0), read_data(0),
-      total_read(0) {
+    : fs(fs), data(make_unsafe_uniq_array_uninitialized<data_t>(FILE_BUFFER_SIZE)), total_read(0) {
 	handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ | lock_type);
 	file_size = NumericCast<idx_t>(fs.GetFileSize(*handle));
+	SetBuffer(data.get(), data.get());
 }
 
 BufferedFileReader::BufferedFileReader(FileSystem &fs, unique_ptr<FileHandle> handle_p)
-    : fs(fs), data(make_unsafe_uniq_array_uninitialized<data_t>(FILE_BUFFER_SIZE)), offset(0), read_data(0),
-      handle(std::move(handle_p)), total_read(0) {
+    : fs(fs), data(make_unsafe_uniq_array_uninitialized<data_t>(FILE_BUFFER_SIZE)), handle(std::move(handle_p)),
+      total_read(0) {
 	file_size = NumericCast<idx_t>(fs.GetFileSize(*handle));
+	SetBuffer(data.get(), data.get());
 }
 
 void BufferedFileReader::ReadData(data_ptr_t target_buffer, uint64_t read_size) {
 	// first copy anything we can from the buffer
 	data_ptr_t end_ptr = target_buffer + read_size;
 	while (true) {
-		idx_t to_read = MinValue<idx_t>(UnsafeNumericCast<idx_t>(end_ptr - target_buffer), read_data - offset);
+		idx_t to_read = MinValue<idx_t>(UnsafeNumericCast<idx_t>(end_ptr - target_buffer), Available());
 		if (to_read > 0) {
-			memcpy(target_buffer, data.get() + offset, to_read);
-			offset += to_read;
+			memcpy(target_buffer, buffer_ptr, to_read);
+			buffer_ptr += to_read;
 			target_buffer += to_read;
 		}
 		if (target_buffer < end_ptr) {
-			D_ASSERT(offset == read_data);
-			total_read += read_data;
+			D_ASSERT(buffer_ptr == buffer_end);
+			total_read += UnsafeNumericCast<idx_t>(buffer_end - data.get());
+			SetBuffer(data.get(), data.get());
 			// did not finish reading yet but exhausted buffer
 			// read data into buffer
-			offset = 0;
-			read_data = UnsafeNumericCast<idx_t>(fs.Read(*handle, data.get(), FILE_BUFFER_SIZE));
+			auto read_data = UnsafeNumericCast<idx_t>(fs.Read(*handle, data.get(), FILE_BUFFER_SIZE));
 			if (read_data == 0) {
 				throw SerializationException("not enough data in file to deserialize result");
 			}
+			SetBuffer(data.get(), data.get() + read_data);
 		} else {
 			return;
 		}
@@ -48,24 +50,24 @@ void BufferedFileReader::ReadData(data_ptr_t target_buffer, uint64_t read_size) 
 }
 
 bool BufferedFileReader::Finished() {
-	return total_read + offset == file_size;
+	return CurrentOffset() == file_size;
 }
 
 void BufferedFileReader::Seek(uint64_t location) {
 	D_ASSERT(location <= file_size);
 	handle->Seek(location);
 	total_read = location;
-	read_data = offset = 0;
+	SetBuffer(data.get(), data.get());
 }
 
 void BufferedFileReader::Reset() {
 	handle->Reset();
 	total_read = 0;
-	read_data = offset = 0;
+	SetBuffer(data.get(), data.get());
 }
 
 uint64_t BufferedFileReader::CurrentOffset() {
-	return total_read + offset;
+	return total_read + UnsafeNumericCast<idx_t>(buffer_ptr - data.get());
 }
 
 } // namespace duckdb

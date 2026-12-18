@@ -37,7 +37,6 @@ public:
 
 private:
 	data_ptr_t BasePtr();
-	data_ptr_t Ptr();
 
 	void ReadNextBlock();
 
@@ -56,9 +55,7 @@ private:
 	bool has_next_block;
 	optional_ptr<vector<MetaBlockPointer>> read_pointers;
 	idx_t index;
-	idx_t offset;
 	idx_t next_offset;
-	idx_t capacity;
 	//! Cycle detection: the pointer of the block that was read when blocks_read reached the previous power of two
 	idx_t cycle_check_pointer;
 	idx_t cycle_check_at;
