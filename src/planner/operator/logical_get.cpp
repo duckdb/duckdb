@@ -623,6 +623,12 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		}
 		bind_data = function.bind(context, input, bind_return_types, bind_names);
 		if (result->ordinality_idx.IsValid()) {
+			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {
+				throw SerializationException("Table function deserialization failure in function %s - ordinality "
+				                             "column at position %llu, but the function returns %llu columns",
+				                             function.GetName(), result->ordinality_idx.GetIndex(),
+				                             bind_return_types.size());
+			}
 			auto ordinality_pos = bind_return_types.begin() + NumericCast<int64_t>(result->ordinality_idx.GetIndex());
 			bind_return_types.emplace(ordinality_pos, LogicalType::BIGINT);
 		}
