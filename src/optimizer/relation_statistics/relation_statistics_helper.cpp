@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/type_visitor.hpp"

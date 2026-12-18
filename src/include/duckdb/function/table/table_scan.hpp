@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/built_in_functions.hpp"

@@ -1,0 +1,25 @@
+diff --git a/src/spatial/modules/main/spatial_functions_cast.cpp b/src/spatial/modules/main/spatial_functions_cast.cpp
+--- a/src/spatial/modules/main/spatial_functions_cast.cpp
++++ b/src/spatial/modules/main/spatial_functions_cast.cpp
+@@ -4,6 +4,7 @@
+ #include "spatial/spatial_types.hpp"
+ #include "spatial/util/math.hpp"
+
++#include "duckdb/common/vector_operations/unary_executor.hpp"
+ #include "duckdb/common/error_data.hpp"
+ #include "duckdb/common/operator/cast_operators.hpp"
+ #include "duckdb/common/vector_operations/generic_executor.hpp"
+diff --git a/src/spatial/spatial_types.cpp b/src/spatial/spatial_types.cpp
+--- a/src/spatial/spatial_types.cpp
++++ b/src/spatial/spatial_types.cpp
+@@ -1,5 +1,10 @@
+ #include "spatial/spatial_types.hpp"
+
++#include "duckdb/common/exception/binder_exception.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
++#include "duckdb/function/aggregate_function_input.hpp"
++#include "duckdb/function/scalar_function_input.hpp"
++#include "duckdb/planner/expression.hpp"
+ #include "duckdb/common/type_visitor.hpp"
+ #include "duckdb/common/types/geometry_crs.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"

@@ -1,9 +1,11 @@
 #include "duckdb/function/copy_function.hpp"
 
 #include "duckdb/common/bind_helpers.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/open_file_info.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 

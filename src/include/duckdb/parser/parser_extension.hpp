@@ -12,7 +12,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/statement_type.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/parser/peg/token_type.hpp"
 

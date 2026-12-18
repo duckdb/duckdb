@@ -10,7 +10,7 @@
 
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
 
 namespace duckdb {

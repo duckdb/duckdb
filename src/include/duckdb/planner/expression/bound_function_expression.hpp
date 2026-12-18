@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {

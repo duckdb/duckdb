@@ -1,5 +1,6 @@
 
 #include "duckdb/parallel/scan_read_ahead.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/execution/executor.hpp"

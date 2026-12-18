@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include <stdint.h>
 #include <string>
 #include <utility>
@@ -27,8 +28,8 @@
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_set.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 
 namespace duckdb {

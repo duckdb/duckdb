@@ -13,7 +13,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
 

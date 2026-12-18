@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #pragma once
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/projection_index.hpp"
 #include "duckdb/common/unique_ptr.hpp"

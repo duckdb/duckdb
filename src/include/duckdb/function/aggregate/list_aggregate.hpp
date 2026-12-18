@@ -10,7 +10,7 @@
 
 #include "duckdb/common/types/list_segment.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 namespace duckdb {
 

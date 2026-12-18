@@ -9,7 +9,7 @@
 #pragma once
 
 #include "duckdb/function/built_in_functions.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
