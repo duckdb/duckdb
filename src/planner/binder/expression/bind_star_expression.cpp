@@ -7,12 +7,16 @@
 #include "duckdb/planner/expression_binder/table_function_binder.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/regexp.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/conjunction_expression.hpp"
@@ -22,12 +26,11 @@
 namespace duckdb {
 
 string GetColumnsStringValue(ParsedExpression &expr) {
-	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
-		auto &colref = expr.Cast<ColumnRefExpression>();
-		return colref.GetColumnName().GetIdentifierName();
-	} else {
-		return expr.ToString();
+	auto column_ref = Binder::GetResolvedColumnExpression(expr);
+	if (column_ref) {
+		return column_ref->Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
 	}
+	return expr.ToString();
 }
 
 static const vector<FunctionArgument> &GetFunctionArguments(const ParsedExpression &expr) {
@@ -50,8 +53,9 @@ static void FindColumnsRelation(const ParsedExpression &expr, optional<Identifie
 		if (star.IsColumns()) {
 			throw BinderException("COLUMNS expression is not allowed inside another COLUMNS expression");
 		}
-		if (relation_name && *relation_name != star.RelationName()) {
-			if (relation_name->empty() || star.RelationName().empty()) {
+		if (relation_name &&
+		    (relation_name->IsSet() != star.RelationName().IsSet() || *relation_name != star.RelationName())) {
+			if (!relation_name->IsSet() || !star.RelationName().IsSet()) {
 				throw BinderException(expr, "COLUMNS cannot mix qualified and unqualified stars");
 			}
 			throw BinderException(expr, "COLUMNS cannot combine stars from different relations");
@@ -123,7 +127,7 @@ StarExpressionType Binder::FindStarExpression(unique_ptr<ParsedExpression> &expr
 		if (current_star.Expression()) {
 			// Preserve the selection scope before inner stars become lists of unqualified names.
 			optional<Identifier> relation_name;
-			if (!current_star.RelationName().empty()) {
+			if (current_star.RelationName().IsSet()) {
 				relation_name = current_star.RelationName();
 			}
 			FindColumnsRelation(*current_star.Expression(), relation_name);
@@ -166,7 +170,7 @@ void Binder::ReplaceStarExpression(unique_ptr<ParsedExpression> &expr, unique_pt
 		D_ASSERT(replacement);
 		auto alias = expr->GetAlias();
 		expr = replacement->Copy();
-		if (!alias.empty()) {
+		if (alias.IsSet()) {
 			expr->SetAlias(std::move(alias));
 		}
 		return;
@@ -273,10 +277,10 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		if (pattern.GetLiteral().kind == LiteralKind::STRING) {
 			child_expr = ConstantExpression::String("^(?:" + pattern.GetLiteral().text + ")$");
 		} else {
-			vector<unique_ptr<ParsedExpression>> prefix_children;
+			auto prefix_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			prefix_children.push_back(ConstantExpression::String("^(?:"));
 			prefix_children.push_back(std::move(right.GetExpressionMutable()));
-			vector<unique_ptr<ParsedExpression>> anchored_children;
+			auto anchored_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 			anchored_children.push_back(make_uniq<FunctionExpression>("||", std::move(prefix_children)));
 			anchored_children.push_back(ConstantExpression::String(")$"));
 			child_expr = make_uniq<FunctionExpression>("||", std::move(anchored_children));
@@ -298,7 +302,7 @@ void TryTransformStarLike(unique_ptr<ParsedExpression> &root) {
 		}
 		auto lambda = make_uniq<LambdaExpression>(std::move(named_parameters), std::move(lambda_body));
 
-		vector<unique_ptr<ParsedExpression>> filter_children;
+		auto filter_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 		filter_children.push_back(std::move(star_expr.GetExpressionMutable()));
 		filter_children.push_back(std::move(lambda));
 		child_expr = make_uniq<FunctionExpression>("list_filter", std::move(filter_children));
@@ -332,7 +336,7 @@ static bool IsQualifiedStar(const ParsedExpression &expr) {
 		return false;
 	}
 	auto &star = expr.Cast<StarExpression>();
-	if (star.RelationName().empty()) {
+	if (!star.RelationName().IsSet()) {
 		return false;
 	}
 	if (!star.ExcludeList().empty()) {
@@ -405,7 +409,8 @@ static unique_ptr<ParsedExpression> GetRowIdColumn(Binding &binding) {
 
 //! Resolve an existing COUNT argument, or identify the join input that needs a row-presence column.
 static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &star, BindContext &bind_context,
-                                                         optional_ptr<LogicalOperator> &presence_input) {
+                                                         optional_ptr<LogicalOperator> &presence_input,
+                                                         optional_ptr<Binding> &struct_relation) {
 	if (bind_context.GetBindingsList().empty()) {
 		// nothing to resolve the relation against (e.g. when verifying a macro definition)
 		return nullptr;
@@ -432,7 +437,14 @@ static unique_ptr<ParsedExpression> GetCountStarArgument(const StarExpression &s
 	if (!struct_binding->GetNullExtendedInput()) {
 		return nullptr;
 	}
-	return make_uniq<ColumnRefExpression>(star.RelationName(), struct_binding->GetBindingAlias());
+	struct_relation = struct_binding;
+	// a NULL struct is still a row of the relation that holds the column, so count by that relation's marker
+	auto row_id = GetRowIdColumn(*struct_binding);
+	if (row_id) {
+		return row_id;
+	}
+	presence_input = struct_binding->GetNullExtendedInput();
+	return nullptr;
 }
 
 static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &context, const StarExpression &star) {
@@ -451,6 +463,42 @@ static unique_ptr<ParsedExpression> GetGroupedCountStarArgument(BindContext &con
 	return std::move(result);
 }
 
+//! A window over a grouped node reads the groups, and a group counts when it holds a row of the relation
+static unique_ptr<ParsedExpression> GetGroupedStructCountStarArgument(unique_ptr<ParsedExpression> row_id) {
+	vector<unique_ptr<ParsedExpression>> children;
+	children.push_back(std::move(row_id));
+	// the built-in aggregate, not a function of the search path with the same name
+	QualifiedName max_name(Identifier::SystemCatalog(), Identifier::DefaultSchema(), Identifier(MaxFun::Name));
+	return make_uniq<FunctionExpression>(max_name, std::move(children));
+}
+
+ColumnBinding BaseSelectBinder::BindRowPresenceColumn(LogicalOperator &input) {
+	auto entry = node.row_presence.find(input);
+	if (entry == node.row_presence.end()) {
+		entry = node.row_presence.emplace(input, BindRowPresence(binder, input)).first;
+	}
+	return entry->second;
+}
+
+//! The row-presence marker aggregated over a group, for a window over a grouped node
+unique_ptr<Expression> BaseSelectBinder::BindGroupedRowPresence(LogicalOperator &input) {
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, BindRowPresenceColumn(input)));
+	FunctionBinder function_binder(binder);
+	auto aggregate = function_binder.BindAggregateFunction(MaxFunction::GetFunction(), std::move(children));
+	auto entry = node.aggregate_map.find(*aggregate);
+	ProjectionIndex aggregate_index;
+	if (entry == node.aggregate_map.end()) {
+		auto &aggregate_ref = *aggregate;
+		aggregate_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+		node.aggregate_map[aggregate_ref] = aggregate_index;
+	} else {
+		aggregate_index = entry->second;
+	}
+	return make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN,
+	                                           ColumnBinding(node.aggregate_index, aggregate_index));
+}
+
 //! COUNT(tbl.*) counts every row of tbl, except for the rows that an outer join NULL-extended
 unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(const ParsedExpression &expr,
                                                                             unique_ptr<Expression> &presence) {
@@ -459,24 +507,29 @@ unique_ptr<ParsedExpression> BaseSelectBinder::TryRewriteQualifiedCountStar(cons
 	}
 	auto &star = GetFunctionArguments(expr)[0].GetExpression().Cast<StarExpression>();
 	optional_ptr<LogicalOperator> input;
-	auto count_argument = GetCountStarArgument(star, binder.bind_context, input);
-	if (input && expr.GetExpressionClass() == ExpressionClass::WINDOW &&
-	    (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty())) {
+	optional_ptr<Binding> struct_relation;
+	auto count_argument = GetCountStarArgument(star, binder.bind_context, input, struct_relation);
+	const bool grouped_window = expr.GetExpressionClass() == ExpressionClass::WINDOW &&
+	                            (!node.groups.group_expressions.empty() || !node.groups.grouping_sets.empty());
+	if (grouped_window && struct_relation) {
+		if (!count_argument) {
+			// without a row id, the marker of the relation's rows tells the groups that hold one
+			presence = BindGroupedRowPresence(*input);
+			return nullptr;
+		}
+		count_argument = GetGroupedStructCountStarArgument(std::move(count_argument));
+		input = nullptr;
+	} else if (input && grouped_window) {
 		// Use the grouping-set output as the window's argument.
 		count_argument = GetGroupedCountStarArgument(binder.bind_context, star);
 		input = nullptr;
 	}
 	if (input) {
-		auto entry = node.row_presence.find(*input);
-		if (entry == node.row_presence.end()) {
-			auto column = BindRowPresence(binder, *input);
-			entry = node.row_presence.emplace(*input, column).first;
-		}
-		presence = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, entry->second);
+		presence = make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, BindRowPresenceColumn(*input));
 		return nullptr;
 	}
 	auto result = expr.Copy();
-	if (result->GetAlias().empty()) {
+	if (!result->HasAlias()) {
 		// the rewrite is an implementation detail - keep the original expression as the name
 		result->SetAlias(Identifier(expr.ToString()));
 	}
@@ -516,8 +569,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 		// VARCHAR parameter <- this is a regular expression
 		// LIST of VARCHAR parameters <- this is a set of columns
 		TableFunctionBinder binder(*this, context);
-		auto child = star->Expression()->Copy();
-		auto result = binder.Bind(child);
+		auto result = binder.Bind(*star->Expression());
 		if (!result->IsFoldable()) {
 			// cannot resolve parameters here
 			if (result->HasParameter()) {
@@ -631,7 +683,7 @@ void Binder::ExpandStarExpression(unique_ptr<ParsedExpression> expr,
 			auto expr = GetResolvedColumnExpression(*star_list[i]);
 			if (expr) {
 				auto &colref = expr->Cast<ColumnRefExpression>();
-				if (new_expr->GetAlias().empty()) {
+				if (!new_expr->HasAlias()) {
 					new_expr->SetAlias(colref.GetColumnName());
 				} else {
 					new_expr->SetAlias(

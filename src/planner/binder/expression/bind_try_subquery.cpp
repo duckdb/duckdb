@@ -200,6 +200,9 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 		switch (current_op.type) {
 		case LogicalOperatorType::LOGICAL_ORDER_BY:
 		case LogicalOperatorType::LOGICAL_TOP_N:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			// a filter over a window above the select list is a LIMIT BY
 			if (expose_error_flag) {
 				// these modifiers reference or deduplicate the select list column; a struct transport
 				// would leave their references scalar or change DISTINCT semantics (an error-masked
@@ -372,7 +375,7 @@ optional<LogicalType> ExpressionBinder::LowerTrySubquery(const ParsedExpression 
 	// pack the masked value and the error flag into a single struct column for the use site
 	expr->SetAlias("value");
 	error_flag->SetAlias("error");
-	vector<pair<Identifier, unique_ptr<Expression>>> pack_children;
+	auto pack_children = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(2);
 	pack_children.emplace_back(Identifier(), std::move(expr));
 	pack_children.emplace_back(Identifier(), std::move(error_flag));
 	auto &system_catalog = Catalog::GetSystemCatalog(context);
@@ -398,26 +401,30 @@ void ExpressionBinder::CheckTrySubqueryNode(const SubqueryExpression &subquery_e
 
 //! A select item that is itself a scalar subquery takes the direct TRY lowering recursively: unlike the
 //! exposed-flag transport, the direct form also covers result modifiers inside the nested subquery
-static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
-	auto &node = *subquery_expr.SubqueryMutable()->node;
+//! Returns the rewritten subquery, or nullptr when the select item is not a scalar subquery
+static unique_ptr<ParsedExpression> PushTryIntoBareSubqueryItem(const SubqueryExpression &subquery_expr) {
+	auto &node = *subquery_expr.Subquery()->node;
 	D_ASSERT(node.type == QueryNodeType::SELECT_NODE);
-	auto &select_node = node.Cast<SelectNode>();
-	if (select_node.select_list.size() != 1) {
-		return;
+	auto &original_select = node.Cast<SelectNode>();
+	if (original_select.select_list.size() != 1) {
+		return nullptr;
 	}
-	auto &select_item = select_node.select_list[0];
-	if (select_item->GetExpressionClass() != ExpressionClass::SUBQUERY ||
-	    select_item->Cast<SubqueryExpression>().GetSubqueryType() != SubqueryType::SCALAR) {
-		return;
+	auto &original_item = original_select.select_list[0];
+	if (original_item->GetExpressionClass() != ExpressionClass::SUBQUERY ||
+	    original_item->Cast<SubqueryExpression>().GetSubqueryType() != SubqueryType::SCALAR) {
+		return nullptr;
 	}
+	auto result = subquery_expr.Copy();
+	auto &select_item = result->Cast<SubqueryExpression>().SubqueryMutable()->node->Cast<SelectNode>().select_list[0];
 	auto alias = select_item->GetAlias();
 	auto try_item = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_TRY);
 	try_item->SetQueryLocation(select_item->GetQueryLocation());
 	try_item->GetChildrenMutable().push_back(std::move(select_item));
-	if (!alias.empty()) {
-		try_item->SetAlias(alias);
+	if (alias.IsSet()) {
+		try_item->SetAlias(std::move(alias));
 	}
 	select_item = std::move(try_item);
+	return result;
 }
 
 //! TRY over a scalar subquery binds the subquery as an ordinary subquery and lowers the TRY onto the bound
@@ -434,12 +441,13 @@ static void PushTryIntoBareSubqueryItem(SubqueryExpression &subquery_expr) {
 //! maskable position is rejected. A volatile value computed by a nested subquery is evaluated once in its
 //! flattened subplan and referenced as a column, so the TRY input and its HAS_ERROR probe observe one
 //! consistent value.
-BindResult ExpressionBinder::BindTrySubquery(OperatorExpression &op, idx_t depth) {
+BindResult ExpressionBinder::BindTrySubquery(const OperatorExpression &op, idx_t depth) {
 	D_ASSERT(op.GetChildren().size() == 1);
-	auto &subquery_expr = op.GetChildrenMutable()[0]->Cast<SubqueryExpression>();
-	D_ASSERT(subquery_expr.GetSubqueryType() == SubqueryType::SCALAR);
-	CheckTrySubqueryNode(subquery_expr, op);
-	PushTryIntoBareSubqueryItem(subquery_expr);
+	auto &original_subquery = op.GetChildren()[0]->Cast<SubqueryExpression>();
+	D_ASSERT(original_subquery.GetSubqueryType() == SubqueryType::SCALAR);
+	CheckTrySubqueryNode(original_subquery, op);
+	auto rewritten = PushTryIntoBareSubqueryItem(original_subquery);
+	auto &subquery_expr = rewritten ? rewritten->Cast<SubqueryExpression>() : original_subquery;
 
 	// bind as an ordinary scalar subquery, so inner scopes, overload resolution and aggregate
 	// ownership resolve exactly as without TRY

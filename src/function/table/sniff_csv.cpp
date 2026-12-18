@@ -329,8 +329,11 @@ void CSVSnifferFunction::RegisterFunction(BuiltinFunctions &set) {
 	// Accept same options as the actual csv reader
 	ReadCSVTableFunction::ReadCSVAddNamedParameters(csv_sniffer);
 	MultiFileReader::AddParameters(csv_sniffer);
-	csv_sniffer.GetSignature().ExtendTypedKwargs(
-	    [](TypedKwargs &options) { options.Add("force_match", LogicalType::BOOLEAN); });
+	csv_sniffer.GetSignature().ExtendTypedKwargs([](TypedKwargs &options) {
+		options.Add("force_match", LogicalType::BOOLEAN)
+		    .Add("maximum_sample_files", LogicalType::BIGINT)
+		    .Add("files_to_sniff", LogicalType::BIGINT);
+	});
 	set.AddFunction(csv_sniffer);
 }
 } // namespace duckdb

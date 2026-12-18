@@ -8,6 +8,7 @@
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -116,6 +117,10 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 		file_input.expected_bind_data = options.schema_bind_data.get();
 	}
 	bind_input.multi_file_input = file_input;
+	if (!options.expected_names.empty()) {
+		bind_input.expected_names = &options.expected_names;
+		bind_input.expected_types = &options.expected_types;
+	}
 	names.clear();
 	types.clear();
 	bind_data = function.bind(context, bind_input, types, names);
@@ -399,12 +404,30 @@ optional_idx TableFunctionFileReader::GetScanAffinity(LocalTableFunctionState &l
 
 AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFunctionState &gstate,
                                           LocalTableFunctionState &lstate_p, DataChunk &chunk) {
+	TableFunctionInput caller(nullptr, nullptr, nullptr);
+	return ScanOrPark(context, gstate, lstate_p, chunk, caller);
+}
+
+AsyncResult TableFunctionFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &gstate,
+                                                LocalTableFunctionState &lstate_p, DataChunk &chunk,
+                                                const TableFunctionInput &caller) {
 	auto &lstate = lstate_p.Cast<TableFunctionMultiFileLocalState>();
 	TableFunctionInput input(bind_data.get(), lstate.local_state.get(), global_state.get());
-	// the wrapped function is always run synchronously - the multi file reader drives the async results itself
+	// the multi file reader drives the async results itself - the wrapped function can only park the calling task
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
+	if (caller.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && caller.interrupt_state &&
+	    caller.interrupt_state->CanCallback()) {
+		input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+		input.interrupt_state = caller.interrupt_state;
+	}
 	function.function(context, input, chunk);
+	if (input.async_result.GetResultType() == AsyncResultType::BLOCKED) {
+		if (input.async_result.HasTasks() || chunk.size() > 0) {
+			throw InternalException("TableFunctionFileReader: a wrapped table function can only park the calling task");
+		}
+		return std::move(input.async_result);
+	}
 	if (!lstate.batch_metrics_collected || chunk.size() == 0) {
 		// the file may already have been finished while this batch was scanned, so what the scan counted is collected
 		// here - once the first scan of the batch has run (Parquet counts a row group then), and again when the batch
@@ -470,21 +493,7 @@ unique_ptr<BaseFileReaderOptions> TableFunctionMultiFileWrapper::InitializeOptio
 }
 
 optional<pair<Identifier, LogicalType>> TableFunctionMultiFileWrapper::GetDeclaredOption(const Identifier &key) const {
-	auto &signature = function.GetSignature();
-	auto index = signature.GetParameterIndexByName(key);
-	if (index.IsValid()) {
-		auto &param = signature.GetParameter(index.GetIndex());
-		if (param.GetKind() != FunctionParameterKind::KEYWORD_ONLY) {
-			return {};
-		}
-		return make_pair(param.GetName(), param.GetType());
-	}
-	auto option_schema = signature.GetTypedKwargs();
-	auto option = option_schema ? option_schema->Find(key) : nullptr;
-	if (!option) {
-		return {};
-	}
-	return make_pair(option->name, option->type);
+	return GetCopyNamedParameter(function.GetSignature(), key);
 }
 
 bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, const Value &val,
@@ -500,15 +509,7 @@ bool TableFunctionMultiFileWrapper::ParseNamedParameter(const Identifier &key, c
 
 bool TableFunctionMultiFileWrapper::ParseOption(ClientContext &context, const Identifier &key, const Value &val,
                                                 MultiFileOptions &file_options, BaseFileReaderOptions &options_p) {
-	if (!ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>())) {
-		return false;
-	}
-	if (!settings.sample_files_parameter.empty() && key == settings.sample_files_parameter) {
-		// this parameter of the wrapped function also sets how many files are sampled to determine the schema - a
-		// value we cannot use is left to the function to report, in its own words, when it binds
-		file_options.TrySetMaximumSampleFiles(context.GetContext(), val);
-	}
-	return true;
+	return ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>());
 }
 
 bool TableFunctionMultiFileWrapper::ParseCopyOption(ClientContext &context, const Identifier &key,
@@ -520,25 +521,7 @@ bool TableFunctionMultiFileWrapper::ParseCopyOption(ClientContext &context, cons
 	if (!declared_option) {
 		return false;
 	}
-	auto &type = declared_option->second;
-	Value val;
-	if (type.id() == LogicalTypeId::LIST || (type.id() == LogicalTypeId::ANY && values.size() != 1)) {
-		// COPY passes the elements of a list-valued option as separate values - an option that takes any value is
-		// given the list as-is, so that it can report what it expected itself
-		val = ConvertVectorToValue(values);
-	} else if (values.size() > 1) {
-		throw BinderException("COPY parameter %s expects a single argument", key);
-	} else if (values.empty()) {
-		// a bare option is a shorthand for setting a flag - only boolean parameters can be given like that
-		if (type.id() != LogicalTypeId::BOOLEAN) {
-			throw BinderException("COPY parameter %s expects a single argument", key);
-		}
-		val = Value::BOOLEAN(true);
-	} else if (type.id() == LogicalTypeId::ANY || values[0].type() == type) {
-		val = values[0];
-	} else {
-		val = values[0].CastAs(context, type);
-	}
+	auto val = CopyOptionToParameterValue(context, key, values, declared_option->second);
 	return ParseNamedParameter(key, val, options_p.Cast<TableFunctionFileReaderOptions>());
 }
 
@@ -701,20 +684,35 @@ unique_ptr<LocalTableFunctionState> TableFunctionMultiFileWrapper::InitializeLoc
 	return make_uniq<TableFunctionMultiFileLocalState>(context);
 }
 
-MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
-	if (!settings.supports_read_ahead || !settings.schedule_io) {
-		return MultiFileReadAhead::NONE;
-	}
+//! The bind data of a file the scan reads, which describes how its files are read - if a file was bound
+static shared_ptr<FunctionData> GetFileBindData(const MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	auto file_bind_data = data.options.schema_bind_data;
 	if (!file_bind_data && !bind_data.union_readers.empty()) {
 		// the schema was combined from the files rather than taken from one of them - ask the first of them
 		file_bind_data = bind_data.union_readers[0]->Cast<TableFunctionUnionData>().bind_data;
 	}
+	return file_bind_data;
+}
+
+MultiFileReadAhead TableFunctionMultiFileWrapper::GetReadAheadType(const MultiFileBindData &bind_data) const {
+	if (!settings.supports_read_ahead || !settings.schedule_io) {
+		return MultiFileReadAhead::NONE;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
 	if (!settings.supports_read_ahead(file_bind_data.get())) {
 		return MultiFileReadAhead::NONE;
 	}
 	return settings.get_scan_affinity ? MultiFileReadAhead::AFFINITY : MultiFileReadAhead::ORDERED;
+}
+
+idx_t TableFunctionMultiFileWrapper::GetOpenFileMemory(ClientContext &context, const MultiFileBindData &bind_data,
+                                                       const OpenFileInfo &file) const {
+	if (!settings.open_file_memory) {
+		return 0;
+	}
+	auto file_bind_data = GetFileBindData(bind_data);
+	return file_bind_data ? settings.open_file_memory(context, *file_bind_data, file) : 0;
 }
 
 void TableFunctionMultiFileWrapper::FinishReading(ClientContext &context, GlobalTableFunctionState &,
@@ -861,6 +859,11 @@ static unique_ptr<FunctionData> TableFunctionMultiFileBind(ClientContext &contex
 	                                                        info.settings);
 }
 
+bool TableFunctionMultiFileWrapper::IsMultiFileFunction(const TableFunction &function) {
+	// the info is only set by CreateFunction, together with this bind
+	return function.bind == TableFunctionMultiFileBind && function.function_info;
+}
+
 unique_ptr<FunctionData> TableFunctionMultiFileWrapper::MultiFileBindCopy(ClientContext &context,
                                                                           CopyFromFunctionBindInput &input,
                                                                           vector<Identifier> &expected_names,
@@ -897,14 +900,14 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 			if (!reader_data || reader_data->file_state != MultiFileFileState::OPEN || !reader_data->reader) {
 				continue;
 			}
-			reader_data->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			reader_data->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	if (input.local_state) {
 		// a batch this thread stopped short, e.g. at a LIMIT, can have counted more for a file that is already finished
 		auto &local = input.local_state->Cast<MultiFileLocalState>();
 		if (local.job && local.job->reader) {
-			local.job->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+			local.job->reader->CollectMetrics(input.context, scan_state);
 		}
 	}
 	lock_guard<mutex> metrics_guard(scan_state.metrics_lock);
@@ -986,6 +989,8 @@ TableFunction TableFunctionMultiFileWrapper::CreateFunction(TableFunction single
 	if (has_keyword_parameters) {
 		signature.ExtendTypedKwargs([&](TypedKwargs &options) { options = options.Merge(keyword_parameters); });
 	}
+	// the number of files sampled to determine the schema is an option of the multi-file function
+	signature.ExtendTypedKwargs([](TypedKwargs &options) { options.Add("maximum_sample_files", LogicalType::BIGINT); });
 	result.projection_pushdown = single_file_function.projection_pushdown;
 	result.filter_pushdown = single_file_function.filter_pushdown;
 	result.filter_prune = single_file_function.filter_prune;

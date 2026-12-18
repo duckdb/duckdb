@@ -16,8 +16,10 @@
 namespace duckdb {
 class BaseStatistics;
 class Expression;
+class ExpressionFilter;
 class PhysicalOperator;
 class PhysicalTableScan;
+class TableFilterSet;
 
 enum class TableFilterType : uint8_t {
 	LEGACY_CONSTANT_COMPARISON = 0,  // constant comparison (e.g. =C, >C, >=C, <C, <=C)
@@ -41,10 +43,15 @@ public:
 	}
 	virtual ~TableFilter() {
 	}
+	TableFilter &operator=(const TableFilter &) = delete;
 
 	TableFilterType filter_type;
 
 public:
+	//! Scan column indexes in expression input order; empty for unbound filters.
+	const vector<ProjectionIndex> &GetColumnIndexes() const {
+		return column_indexes;
+	}
 	virtual unique_ptr<Expression> ToExpression(const Expression &column) const = 0;
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<TableFilter> Deserialize(Deserializer &deserializer);
@@ -65,6 +72,11 @@ public:
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}
+
+private:
+	friend class ExpressionFilter;
+	friend class TableFilterSet;
+	vector<ProjectionIndex> column_indexes;
 };
 
 } // namespace duckdb

@@ -97,7 +97,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateConstantInputs(ClientC
 	if (func.Function().GetStability() == FunctionStability::VOLATILE || func.GetChildren().empty()) {
 		return nullptr;
 	}
-	// Lambda arguments are placeholders, not SQL values that can be evaluated independently.
+	// Lambda arguments are not SQL values that can be evaluated independently.
 	if (func.Function().HasBindLambdaCallback()) {
 		return nullptr;
 	}

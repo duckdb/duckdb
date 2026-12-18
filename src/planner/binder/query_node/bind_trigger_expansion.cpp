@@ -145,7 +145,7 @@ static vector<Identifier> OldCaptureColumnNames(const TableCatalogEntry &table) 
 			}
 		}
 	}
-	vector<Identifier> names;
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t physical_index = 0;
 	for (auto &column : table.GetColumns().Physical()) {
 		(void)column;
@@ -393,6 +393,8 @@ static unique_ptr<SelectNode> BuildTriggerChain(const QueryNode &node, const Tab
 	// Base CTE: the DML with RETURNING * (full rows for transition tables), plus referenced
 	// virtual columns appended so they are materialised for the RETURNING projection.
 	auto base_node = node.Copy();
+	// the statement's binder already holds its WITH clause macros
+	base_node->cte_map.macros.clear();
 	auto &base_returning = GetDMLReturningList(*base_node);
 	base_returning.push_back(make_uniq<StarExpression>());
 	identifier_set_t injected_names;
@@ -445,6 +447,14 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	optional_ptr<QueryNode> capture_base;
 	auto outer = BuildTriggerChain(node, table, before_triggers, after_triggers, uuid_suffix, base_cte_name,
 	                               has_returning, injected_virtuals, old_capture_names, capture_base);
+	// the trigger bodies are owned by the catalog, so they do not see the macros of the triggering statement
+	vector<reference<QueryNode>> trigger_bodies;
+	for (auto &cte : outer->cte_map.map) {
+		if (cte.first != base_cte_name) {
+			trigger_bodies.push_back(*cte.second->query_node);
+			global_binder_state->scoped_macro_barriers.insert(*cte.second->query_node);
+		}
+	}
 	// Request OLD capture on the generated base UPDATE in scoped binder state, active only while binding this
 	// chain. BindNode(UpdateQueryNode) reads the request by node identity, so it never touches the parsed AST.
 	// The reserved CTE presentation names are separate, optional state for the statement-trigger CTE consumer.
@@ -453,6 +463,9 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		global_binder_state->trigger_old_capture_cte_names[*capture_base] = old_capture_names;
 	}
 	auto chain = Bind(*outer);
+	for (auto &body : trigger_bodies) {
+		global_binder_state->scoped_macro_barriers.erase(body);
+	}
 	if (capture_base) {
 		global_binder_state->trigger_old_capture.erase(*capture_base);
 		global_binder_state->trigger_old_capture_cte_names.erase(*capture_base);
@@ -475,9 +488,10 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 	// vs real rowid).  bound_columns is the identity over all logical columns (generated included)
 	// because our RETURNING * child materialises every logical column in order.
 	auto returning_binder_owner = Binder::CreateBinder(context);
-	vector<Identifier> col_names;
-	vector<LogicalType> col_types;
-	vector<ColumnIndex> bound_columns;
+	returning_binder_owner->InheritScopedMacros(*this);
+	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().LogicalColumnCount());
 	idx_t logical_count = 0;
 	for (auto &col : table.GetColumns().Logical()) {
 		col_names.push_back(col.Name());
@@ -495,13 +509,15 @@ BoundStatement Binder::ExpandTriggers(QueryNode &node, TableCatalogEntry &table,
 		throw BinderException("RETURNING list is empty!");
 	}
 	BoundStatement result;
-	vector<unique_ptr<Expression>> proj_exprs;
+	result.names.reserve(expanded_returning.size());
+	result.types.reserve(expanded_returning.size());
+	auto proj_exprs = vector<unique_ptr<Expression>>::WithCapacity(expanded_returning.size());
 	for (auto &returning_expr : expanded_returning) {
 		VerifyNotExcluded(*returning_expr);
 		LogicalType result_type;
-		auto bound_expr = returning_binder.Bind(returning_expr, &result_type);
+		auto bound_expr = returning_binder.Bind(*returning_expr, &result_type);
 		result.names.push_back(bound_expr->GetName());
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 		proj_exprs.push_back(std::move(bound_expr));
 	}
 
@@ -629,6 +645,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 
 	auto base_cte = make_uniq<CommonTableExpressionInfo>();
 	base_cte->query_node = node.Copy();
+	// the statement's binder already holds its WITH clause macros
+	base_cte->query_node->cte_map.macros.clear();
 	base_cte->materialized = CTEMaterialize::CTE_MATERIALIZE_ALWAYS;
 	base_cte->is_trigger_generated = true;
 
@@ -644,8 +662,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	auto cte_table_idx = base_mat_cte.table_index;
 
 	// proj_idx is the binding source for NEW.col (INSERT) / OLD.col (DELETE) refs in trigger bodies.
-	vector<Identifier> col_names;
-	vector<LogicalType> col_types;
+	auto col_names = vector<Identifier>::WithCapacity(table.GetColumns().PhysicalColumnCount());
+	auto col_types = vector<LogicalType>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	for (auto &col : table.GetColumns().Physical()) {
 		col_names.push_back(col.GetName());
 		col_types.push_back(col.GetType());
@@ -656,7 +674,7 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 	cte_ref->ResolveOperatorTypes();
 
 	auto proj_idx = GenerateTableIndex(); // the table_index for NEW/OLD bindings
-	vector<unique_ptr<Expression>> proj_exprs;
+	auto proj_exprs = vector<unique_ptr<Expression>>::WithCapacity(col_types.size());
 	for (idx_t i = 0; i < col_types.size(); i++) {
 		proj_exprs.push_back(make_uniq<BoundColumnRefExpression>(col_names[i], col_types[i],
 		                                                         ColumnBinding(cte_ref_idx, ProjectionIndex(i))));
@@ -673,6 +691,8 @@ BoundStatement Binder::ExpandRowTriggers(QueryNode &node, vector<unique_ptr<Pars
 		auto &trigger = triggers[i].get();
 
 		auto child_binder = Binder::CreateBinder(context, this);
+		// the trigger body is owned by the catalog, so it does not see the macros of the triggering statement
+		child_binder->HideEnclosingScopedMacros();
 		auto body_copy = trigger.trigger_action->Copy();
 		auto bound_body = child_binder->Bind(*body_copy);
 

@@ -480,7 +480,7 @@ CommonTableExpressionMap &GetCTEMap(SQLStatement &statement) {
 }
 
 unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, unique_ptr<TableRef> table_ref,
-                                                      const string &query, const string &table_name) {
+                                                      const string &query, const Identifier &table_name) {
 	// Parse the query.
 	Parser parser(context);
 	parser.ParseQuery(query);
@@ -505,9 +505,9 @@ unique_ptr<SQLStatement> BaseAppender::ParseStatement(ClientContext &context, un
 	cte_info->materialized = CTEMaterialize::CTE_MATERIALIZE_NEVER;
 
 	// Add the appender data as a CTE to the CTE map of the statement.
-	string alias = table_name.empty() ? "appended_data" : table_name;
+	auto alias = table_name.IsSet() && !table_name.empty() ? table_name : Identifier("appended_data");
 	auto &cte_map = GetCTEMap(*parser.statements[0]);
-	cte_map.map.insert(Identifier(alias), std::move(cte_info));
+	cte_map.map.insert(alias, std::move(cte_info));
 
 	return std::move(parser.statements[0]);
 }
@@ -537,6 +537,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			continue;
 		}
 		types.push_back(column.Type());
+		physical_to_logical.push_back(column.Logical());
 		defaults.push_back(column.HasDefaultValue() ? &column.DefaultValue() : nullptr);
 	}
 	auto &context_ref = *con.context;
@@ -545,19 +546,19 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 		for (idx_t i = 0; i < types.size(); i++) {
 			auto &type = types[i];
 			auto &expr = defaults[i];
+			auto logical_idx = physical_to_logical[i];
 
 			if (!expr) {
 				// The default value is NULL.
-				default_values[i] = Value(type);
+				default_values[logical_idx] = Value(type);
 				continue;
 			}
 
-			auto default_copy = expr->Copy();
-			D_ASSERT(!default_copy->HasParameter());
+			D_ASSERT(!expr->HasParameter());
 
 			ConstantBinder default_binder(*binder, context_ref, "DEFAULT value");
 			default_binder.target_type = type;
-			auto bound_default = default_binder.Bind(default_copy);
+			auto bound_default = default_binder.Bind(*expr);
 
 			if (!bound_default->IsFoldable()) {
 				// Not supported yet.
@@ -568,7 +569,7 @@ Appender::Appender(Connection &con, const Identifier &database_name, const Ident
 			auto eval_success = ExpressionExecutor::TryEvaluateScalar(context_ref, *bound_default, result_value);
 			// Insert the default Value.
 			if (eval_success) {
-				default_values[i] = result_value;
+				default_values[logical_idx] = result_value;
 			}
 		}
 	});
@@ -635,7 +636,7 @@ void Appender::FlushInternal(ColumnDataCollection &collection) {
 	auto query = ConstructQuery(*description, table_name, expected_names);
 
 	auto table_ref = GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = ParseStatement(*context_ref, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = ParseStatement(*context_ref, std::move(table_ref), query, table_name);
 	context_ref->Append(std::move(stmt));
 }
 
@@ -650,18 +651,15 @@ void duckdb::Appender::AppendDefault(DataChunk &chunk, idx_t col, idx_t row) {
 }
 
 Value Appender::GetDefaultValue(idx_t column) {
-	auto index = column;
-
-	if (!column_ids.empty()) {
-		if (column >= column_ids.size()) {
-			throw InvalidInputException("Column index out of bounds");
-		}
-		index = column_ids[column].index;
+	auto &active_column_ids = column_ids.empty() ? physical_to_logical : column_ids;
+	if (column >= active_column_ids.size()) {
+		throw InvalidInputException("Column index out of bounds");
 	}
 
-	auto it = default_values.find(index);
+	auto logical_idx = active_column_ids[column];
+	auto it = default_values.find(logical_idx);
 	if (it == default_values.end()) {
-		auto &name = description->columns[index].Name();
+		auto &name = description->columns[logical_idx.index].Name();
 		throw NotImplementedException(
 		    "AppendDefault is not supported for column %s: not a foldable default expressions.", name);
 	}
@@ -728,6 +726,7 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
 }
 
 QueryAppender::~QueryAppender() {
+	Destructor();
 }
 
 void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
@@ -736,7 +735,7 @@ void QueryAppender::FlushInternal(ColumnDataCollection &collection) {
 		throw InvalidInputException("Attempting to flush query appender data on a closed connection");
 	}
 	auto table_ref = GetColumnDataTableRef(collection, table_name, names);
-	auto parsed_statement = ParseStatement(*context_ref, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto parsed_statement = ParseStatement(*context_ref, std::move(table_ref), query, table_name);
 	context_ref->Append(std::move(parsed_statement));
 }
 

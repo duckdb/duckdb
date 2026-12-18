@@ -50,6 +50,8 @@ static bool TrySplitArguments(vector<pair<Identifier, unique_ptr<Expression>>> &
 			return false;
 		}
 	}
+	positional.reserve(positional.size() + positional_count);
+	named.reserve(named.size() + arguments.size() - positional_count);
 	for (idx_t i = 0; i < arguments.size(); i++) {
 		if (i < positional_count) {
 			positional.push_back(std::move(arguments[i].second));
@@ -72,6 +74,7 @@ void FunctionCallArguments::AddArgument(FunctionCallArgument argument) {
 }
 
 FunctionCallArguments::FunctionCallArguments(std::initializer_list<FunctionCallArgument> arguments_p) {
+	arguments.reserve(arguments_p.size());
 	for (auto &argument : arguments_p) {
 		AddArgument(argument);
 	}
@@ -79,6 +82,7 @@ FunctionCallArguments::FunctionCallArguments(std::initializer_list<FunctionCallA
 
 FunctionCallArguments::FunctionCallArguments(vector<LogicalType> positional,
                                              vector<pair<Identifier, LogicalType>> named) {
+	arguments.reserve(positional.size() + named.size());
 	for (auto &type : positional) {
 		AddArgument(FunctionCallArgument(std::move(type)));
 	}
@@ -89,6 +93,7 @@ FunctionCallArguments::FunctionCallArguments(vector<LogicalType> positional,
 
 FunctionCallArguments::FunctionCallArguments(const vector<unique_ptr<Expression>> &positional,
                                              const vector<pair<Identifier, unique_ptr<Expression>>> &named) {
+	arguments.reserve(positional.size() + named.size());
 	for (auto &arg : positional) {
 		AddArgument(FunctionCallArgument(ExpressionBinder::GetExpressionReturnType(*arg), Identifier(),
 		                                 arg->GetQueryLocation()));
@@ -100,7 +105,7 @@ FunctionCallArguments::FunctionCallArguments(const vector<unique_ptr<Expression>
 }
 
 vector<LogicalType> FunctionCallArguments::GetPositionalTypes() const {
-	vector<LogicalType> result;
+	auto result = vector<LogicalType>::WithCapacity(positional_count);
 	for (idx_t i = 0; i < positional_count; i++) {
 		result.push_back(arguments[i].type);
 	}
@@ -108,7 +113,7 @@ vector<LogicalType> FunctionCallArguments::GetPositionalTypes() const {
 }
 
 vector<pair<Identifier, LogicalType>> FunctionCallArguments::GetNamedTypes() const {
-	vector<pair<Identifier, LogicalType>> result;
+	auto result = vector<pair<Identifier, LogicalType>>::WithCapacity(arguments.size() - positional_count);
 	for (idx_t i = positional_count; i < arguments.size(); i++) {
 		result.emplace_back(arguments[i].name, arguments[i].type);
 	}
@@ -726,6 +731,11 @@ static LogicalTypeComparisonResult RequiresCast(const LogicalType &source_type, 
 	if (source_type == target_type) {
 		return LogicalTypeComparisonResult::IDENTICAL_TYPE;
 	}
+	// the children decide only for plain nested types and targets with ANY, not for types with extension info
+	if ((source_type.HasExtensionInfo() || target_type.HasExtensionInfo()) &&
+	    !TypeVisitor::Contains(target_type, LogicalTypeId::ANY)) {
+		return LogicalTypeComparisonResult::DIFFERENT_TYPES;
+	}
 	if (source_type.id() == LogicalTypeId::LIST && target_type.id() == LogicalTypeId::LIST) {
 		return RequiresCast(ListType::GetChildType(source_type), ListType::GetChildType(target_type));
 	}
@@ -743,6 +753,9 @@ static LogicalTypeComparisonResult RequiresCast(const LogicalType &source_type, 
 //! type that still contains ANY - ANY has no physical representation, so building such a vector throws. This happens
 //! e.g. when an ARRAY argument fills a LIST(ANY) parameter (the file list of the multi-file readers).
 static LogicalType ResolveAnyInParameterType(const LogicalType &target, const LogicalType &source) {
+	if (!TypeVisitor::Contains(target, LogicalTypeId::ANY)) {
+		return target;
+	}
 	if (target.id() == LogicalTypeId::ANY) {
 		return source;
 	}
@@ -848,6 +861,7 @@ static void FoldArguments(ClientContext &context, const SimpleFunction &function
                           vector<Value> &parameters, named_argument_map_t &named_parameters) {
 	auto &signature = function.GetSignature();
 	auto option_schema = signature.GetTypedKwargs();
+	parameters.reserve(parameters.size() + resolved.positional_count);
 	for (idx_t i = 0; i < resolved.arguments.size(); i++) {
 		auto &argument = *resolved.arguments[i];
 		if (i < resolved.positional_count) {
@@ -916,7 +930,7 @@ FunctionBinder::BindTableInOutFunction(const TableFunctionSet &functions, const 
                                        vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments,
                                        ErrorData &error) {
 	VerifyNamedArgumentsAccepted(functions, named_arguments);
-	vector<unique_ptr<Expression>> input_arguments;
+	auto input_arguments = vector<unique_ptr<Expression>>::WithCapacity(input_types.size());
 	for (idx_t i = 0; i < input_types.size(); i++) {
 		input_arguments.push_back(make_uniq<BoundReferenceExpression>(input_types[i], storage_t(i)));
 	}
@@ -1031,7 +1045,7 @@ void FunctionBinder::CastToFunctionArguments(const Identifier &function_name, ve
 			throw ParameterNotResolvedException();
 		}
 		target_type.Verify();
-		// don't cast lambda children, their slot only ever holds a placeholder
+		// don't cast lambda children, their slot holds the captures of the lambda
 		if (children[i]->GetReturnType().id() == LogicalTypeId::LAMBDA) {
 			continue;
 		}
@@ -1609,7 +1623,7 @@ unique_ptr<Expression> FunctionBinder::BindScalarFunction(const FunctionBinding 
 		auto result = result_func->Function().GetBindExpressionCallback()(input);
 		if (result) {
 			// the callback constructs the expression itself
-			if (!alias.empty()) {
+			if (alias.IsSet()) {
 				result->SetAlias(std::move(alias));
 			}
 			if (query_location.IsValid()) {

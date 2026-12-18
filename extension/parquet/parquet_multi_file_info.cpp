@@ -1,4 +1,7 @@
 #include "parquet_multi_file_info.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -114,8 +117,33 @@ static bool GetBooleanArgument(Context &context, const Identifier &key, const ve
 	return BooleanValue::Get(*boolean_value);
 }
 
-static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expr) {
-	return true;
+static bool IsParquetComparisonColumn(const LogicalGet &get, const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	const auto &column = get.GetColumnIds()[expr.Cast<BoundColumnRefExpression>().Binding().column_index];
+	const auto &type = get.GetColumnType(column);
+	return !column.HasChildren() && !column.IsPushdownExtract() &&
+	       (type.IsIntegral() || type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE ||
+	        type.id() == LogicalTypeId::BOOLEAN || type.id() == LogicalTypeId::BLOB);
+}
+
+static bool ParquetScanPushdownExpression(ClientContext &context, const LogicalGet &get, Expression &expression) {
+	if (get.GetExpressionColumn(expression).IsValid()) {
+		return true;
+	}
+	if (get.function.get_multi_file_reader || !BoundComparisonExpression::IsComparison(expression) ||
+	    expression.CanThrow()) {
+		return false;
+	}
+	// Partition statistics use physical column positions. An explicit schema can map the same
+	// names and types to different file columns by name or field ID.
+	if (!get.bind_data || !get.bind_data->Cast<MultiFileBindData>().reader_bind.schema.empty()) {
+		return false;
+	}
+	auto &comparison = expression.Cast<BoundFunctionExpression>();
+	return IsParquetComparisonColumn(get, BoundComparisonExpression::Left(comparison)) &&
+	       IsParquetComparisonColumn(get, BoundComparisonExpression::Right(comparison));
 }
 
 static bool ParquetScanSupportPushdownExtract(const FunctionData &bind_data_p, const LogicalIndex &col_idx) {
@@ -618,7 +646,11 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
 		// scanned all row groups in this file
 		return false;
 	}
-	// The current reader has rowgroups left to be scanned
+	// Claims are serialized. Keep the plan with the job before another worker can advance to the next file.
+	if (gstate.row_group_index == 0) {
+		gstate.filter_plan = BindFilterPlan();
+	}
+	lstate.scan_state.SetFilterPlan(gstate.filter_plan);
 	lstate.group_index = gstate.row_group_index;
 	gstate.row_group_index++;
 	return true;
@@ -629,7 +661,7 @@ void ParquetReader::PrepareScan(ClientContext &context, GlobalTableFunctionState
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	auto &lstate = lstate_p.Cast<ParquetReadLocalState>();
 	lstate.scan_state.op = gstate.op;
-	InitializeScan(context, lstate.scan_state, lstate.group_index);
+	InitializeRowGroup(context, lstate.scan_state, lstate.group_index);
 }
 
 AsyncResult ParquetReader::ScheduleIO(ClientContext &context, GlobalTableFunctionState &gstate_p,

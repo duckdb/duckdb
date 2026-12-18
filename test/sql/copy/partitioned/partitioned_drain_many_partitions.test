@@ -4,6 +4,9 @@
 
 require parquet
 
+# buffering 5000 partitions until the drain can exhaust a 32-bit address space
+require 64bit
+
 statement ok
 SET threads=4;
 

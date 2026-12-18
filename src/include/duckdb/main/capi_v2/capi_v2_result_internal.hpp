@@ -106,6 +106,8 @@ struct ResultWrapperV2 {
 	void RequireMetadata();
 
 private:
+	template <class FORMAT>
+	DUCKDB_V2_RESULT_STEP_STATUS StepInternal(unique_ptr<typename FORMAT::T> &out_unit, bool continue_after_transition);
 	//! Copies the metadata off the live handle or stream once the engine knows it, since both go when the result ends
 	void CaptureMetadata();
 	//! Shared error sink: interrupts become the sticky CANCELLED state

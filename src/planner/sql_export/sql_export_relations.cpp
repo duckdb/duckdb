@@ -388,7 +388,8 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 			return LogicalPlanSQLExportResult::Failure(expression);
 		}
 		if (i < aggregate.groups.size()) {
-			modifier->distinct_on_targets.push_back(expression.GetValue()->Copy());
+			modifier->distinct_on_targets.push_back(
+			    SQLExportHelpers::KeyExpression(expressions[i].get(), expression.GetValue()->Copy()));
 		}
 		expression.GetValue()->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
 		select->select_list.push_back(std::move(expression.GetValue()));
@@ -477,7 +478,14 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 				result = std::move(expression.GetValue());
 			}
 			if (expression_index < aggregate.groups.size()) {
+				auto &group = *aggregate.groups[expression_index];
+				result = SQLExportHelpers::KeyExpression(group, std::move(result));
 				select->groups.group_expressions.push_back(result->Copy());
+				if (SQLExportHelpers::IsPushedCollationKey(group)) {
+					// The group column keeps the type the plan holds for it
+					result = make_uniq<CollateExpression>(StringType::GetCollation(group.GetReturnType()),
+					                                      std::move(result));
+				}
 			}
 			result->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(expression_index));
 			select->select_list.push_back(std::move(result));

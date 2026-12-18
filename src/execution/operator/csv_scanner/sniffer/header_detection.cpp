@@ -183,9 +183,11 @@ bool CSVSniffer::DetectHeaderWithSetColumn(ClientContext &context, vector<Header
 			const auto &sql_type = (*set_columns.types)[col];
 			if (sql_type != LogicalType::VARCHAR) {
 				all_varchar = false;
+				// The types were set by the user, so the first row is data if the scan would accept it, and the scan
+				// casts BOOLEAN non-strictly.
 				if (!CSVSniffer::CanYouCastIt(context, best_header_row[col].value, sql_type, options.dialect_options,
 				                              best_header_row[col].IsNull(), options.decimal_separator[0],
-				                              options.thousands_separator)) {
+				                              options.thousands_separator, false)) {
 					first_row_consistent = false;
 				}
 			}

@@ -245,6 +245,10 @@ static auto CV2CastExec(Vector &input, Vector &output, idx_t count, CastParamete
 		return true;
 	}
 	if (!is_try_cast) {
+		if (err.code == DUCKDB_V2_ERROR_TYPE_CONVERSION) {
+			// thrown like the engine's own casts: with the source column and the location of the cast
+			HandleCastError::AssignError(err.raw_message ? err.raw_message.value() : err.message, parameters);
+		}
 		err.ThrowAsException();
 	}
 	// The engine discards the message and keeps the rows the function wrote; the others hold zero values.
@@ -444,6 +448,23 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_cast_function(duckdb_v2_extension_h
 		auto &loader = GetExtensionLoader(extension);
 		duckdb::shared_ptr<duckdb::BindCastInfo> info = self.Build(loader.GetDatabaseInstance());
 		loader.RegisterCastFunction(self.source_type, self.target_type, CV2CastBind, info, self.implicit_cast_cost);
+	});
+}
+
+DUCKDB_V2_ERROR duckdb_v2_cast_get_implicit_cast_cost(duckdb_v2_factory_handle factory,
+                                                      duckdb_v2_logical_type_handle source_type,
+                                                      duckdb_v2_logical_type_handle target_type, int64_t *cost,
+                                                      duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(factory);
+	DUCKDB_CHECK_ARG(source_type);
+	DUCKDB_CHECK_ARG(target_type);
+	DUCKDB_CHECK_ARG(cost);
+	return WithErrorHandler(err, [&]() {
+		auto &self = *Convert(factory);
+		auto source = Convert(source_type);
+		auto target = Convert(target_type);
+		*cost = duckdb::CastFunctionSet::Get(self.GetDatabase())
+		            .ImplicitCastCost(self.TryGetClientContext(), *source, *target);
 	});
 }
 

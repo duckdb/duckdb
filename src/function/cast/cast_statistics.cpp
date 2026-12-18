@@ -305,14 +305,14 @@ unique_ptr<BaseStatistics> CastStatistics::TryPropagate(const BaseStatistics &st
 		// the cast shreds every value into a single bucket - mirror the (possibly nested) source as typed stats
 		return VariantStats::StatisticsPropagateToVariant(source, stats);
 	}
-	if (source.id() == LogicalTypeId::GEOMETRY && target.id() == LogicalTypeId::GEOMETRY) {
-		// A geometry -> geometry cast only changes CRS metadata, not coordinates, so the bounding box,
-		// type set and null-ness are unchanged: propagate the statistics as-is.
-		return stats.Copy().ToUnique();
-	}
-	if (source.id() == LogicalTypeId::GEOGRAPHY && target.id() == LogicalTypeId::GEOGRAPHY) {
-		// Same as geometry -> geometry: only the CRS changes, so the (geodetic) statistics carry over as-is.
-		return stats.Copy().ToUnique();
+	if (source.id() == target.id() &&
+	    (source.id() == LogicalTypeId::GEOMETRY || source.id() == LogicalTypeId::GEOGRAPHY)) {
+		// Changing the CRS annotation preserves the coordinates. Nested casts
+		// need the statistics to carry the destination field's logical type.
+		auto result = GeometryStats::CreateEmpty(target);
+		result.CopyBase(stats);
+		GeometryStats::GetDataUnsafe(result) = GeometryStats::GetDataUnsafe(stats);
+		return result.ToUnique();
 	}
 	if (source.id() == LogicalTypeId::ARRAY && target.id() == LogicalTypeId::LIST) {
 		return StatisticsPropagateArrayToList(stats, source, target);

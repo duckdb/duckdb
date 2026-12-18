@@ -97,7 +97,7 @@ SELECT count(*), min(id), max(id) FROM big
 ----
 100999	1	100999
 
-# count(*) inside a transaction must reflect uncommitted deletes, but cannot be folded.
+# count(*) inside a transaction reflects the transaction's own uncommitted deletes and is still folded.
 statement ok
 BEGIN
 
@@ -107,7 +107,7 @@ DELETE FROM big WHERE id BETWEEN 1 AND 10
 query II
 EXPLAIN SELECT count(*) FROM big
 ----
-physical_plan	<REGEX>:.*Sequential Scan.*
+physical_plan	<!REGEX>:.*Sequential Scan.*
 
 query I
 SELECT count(*) FROM big
@@ -142,3 +142,48 @@ query I
 SELECT id FROM rg_order ORDER BY id LIMIT 1 OFFSET 1_000
 ----
 1000120
+
+# Another transaction's uncommitted changes are invisible to this snapshot and do not affect folded counts.
+statement ok
+CREATE TABLE multi_tx AS SELECT i AS id FROM range(0, 10_000) t(i);
+
+statement ok con1
+BEGIN
+
+statement ok con2
+BEGIN
+
+statement ok con1
+DELETE FROM multi_tx WHERE id = 1
+
+statement ok con1
+INSERT INTO multi_tx VALUES (20000), (20001)
+
+statement ok con2
+DELETE FROM multi_tx WHERE id = 2
+
+query II
+SELECT count(*), count(id) FROM multi_tx
+----
+10000	10000
+
+query II con1
+SELECT count(*), count(id) FROM multi_tx
+----
+10001	10001
+
+query II con2
+SELECT count(*), count(id) FROM multi_tx
+----
+9999	9999
+
+statement ok con1
+COMMIT
+
+statement ok con2
+ROLLBACK
+
+query II
+SELECT count(*), count(id) FROM multi_tx
+----
+10001	10001

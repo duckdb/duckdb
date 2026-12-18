@@ -8,6 +8,7 @@
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/query_node.hpp"
+#include "duckdb/function/macro_function.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
@@ -27,8 +28,8 @@
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
-#include "duckdb/planner/table_filter.hpp"
-#include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
@@ -326,13 +327,27 @@ unique_ptr<CommonTableExpressionInfo> CommonTableExpressionInfo::Deserialize(Des
 	return result;
 }
 
+void CommonTableExpressionMacro::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", functions);
+}
+
+CommonTableExpressionMacro CommonTableExpressionMacro::Deserialize(Deserializer &deserializer) {
+	CommonTableExpressionMacro result;
+	deserializer.ReadPropertyWithDefault<Identifier>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<MacroFunction>>>(101, "functions", result.functions);
+	return result;
+}
+
 void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", map);
+	serializer.WritePropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", GetMacrosForSerialization(serializer));
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	deserializer.ReadPropertyWithDefault<vector<CommonTableExpressionMacro>>(101, "macros", result.macros);
 	return result;
 }
 
@@ -401,12 +416,12 @@ ExtraOperatorInfo ExtraOperatorInfo::Deserialize(Deserializer &deserializer) {
 }
 
 void FunctionArgument::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<string>(100, "name", GetSerializedName());
+	serializer.WritePropertyWithDefault<Identifier>(100, "name", name);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
 }
 
 FunctionArgument FunctionArgument::Deserialize(Deserializer &deserializer) {
-	auto name = deserializer.ReadPropertyWithDefault<string>(100, "name");
+	auto name = deserializer.ReadPropertyWithDefault<Identifier>(100, "name");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression");
 	FunctionArgument result(std::move(name), std::move(expression));
 	return result;
@@ -857,6 +872,26 @@ SerializedReadCSVData SerializedReadCSVData::Deserialize(Deserializer &deseriali
 	return result;
 }
 
+void SerializedTableFilters::Serialize(Serializer &serializer) const {
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", legacy_column_filters);
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", legacy_mapped_filters);
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
+}
+
+SerializedTableFilters SerializedTableFilters::Deserialize(Deserializer &deserializer) {
+	SerializedTableFilters result;
+	deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", result.legacy_column_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.legacy_mapped_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", result.filters);
+	return result;
+}
+
 void SimpleCaseCheck::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<ComparisonExpressionTail>>(100, "when", when);
 	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", then_expr);
@@ -912,15 +947,23 @@ TableColumn TableColumn::Deserialize(Deserializer &deserializer) {
 }
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetTableFiltersForSerialization(serializer));
-	serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetLegacyColumnFiltersForSerialization());
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<optional_ptr<const TableFilter>>>(101, "multi_column_filters", GetLegacyMappedFiltersForSerialization());
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
-	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
-	auto multi_column_filters = deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", vector<unique_ptr<TableFilter>>());
-	result.LoadSerializedPruningFilters(std::move(multi_column_filters));
+	auto filters = deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters");
+	auto multi_column_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters");
+	auto all_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters");
+	result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters), std::move(all_filters)}.TakeFilters();
 	return result;
 }
 

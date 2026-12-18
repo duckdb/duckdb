@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "bound_file_system.hpp"
-#include "duckdb/common/compressed_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/base_file_system.hpp"
@@ -9,6 +9,7 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -23,6 +24,7 @@
 #include "duckdb/common/windows.hpp"
 #endif
 
+#include <atomic>
 #include <thread>
 
 using namespace duckdb;
@@ -95,50 +97,6 @@ void CreateDummyFile(string fname) {
 	outfile << "I_AM_A_DUMMY" << endl;
 	outfile.close();
 }
-
-// Fake compress file handle and filesystem implementation, which doesn't contain any (de)compression functionality but
-// just the interface compatibility.
-class FakeCompressFileHandle : public FileHandle {
-public:
-	FakeCompressFileHandle(BaseFileSystem &internal_file_system, duckdb::unique_ptr<FileHandle> internal_file_handle_p)
-	    : FileHandle(internal_file_system, internal_file_handle_p->GetPath(), internal_file_handle_p->GetFlags()),
-	      internal_file_handle(std::move(internal_file_handle_p)) {
-	}
-
-	void Close() override {
-		internal_file_handle->Close();
-	}
-
-	duckdb::unique_ptr<FileHandle> internal_file_handle;
-};
-class FakeCompressFileSystem : public CompressedFileSystem {
-public:
-	duckdb::unique_ptr<FileHandle> OpenCompressedFile(Context &context, duckdb::unique_ptr<FileHandle> handle,
-	                                                  bool write) override {
-		(void)context; // Suppress compilation warning.
-		(void)write;
-		return make_uniq<FakeCompressFileHandle>(*this, std::move(handle));
-	}
-
-	FileCompressionType GetCompressionType() override {
-		return FileCompressionType("fake_compress");
-	}
-	bool CanHandleFile(const string &fpath) override {
-		return StringUtil::EndsWith(fpath, ".compress");
-	}
-	duckdb::unique_ptr<StreamWrapper> CreateStream() override {
-		return nullptr;
-	}
-	idx_t InBufferSize() override {
-		return 0;
-	}
-	idx_t OutBufferSize() override {
-		return 0;
-	}
-	string GetName() const override {
-		return "FakeCompress";
-	}
-};
 
 } // namespace
 
@@ -713,6 +671,96 @@ TEST_CASE("re-register subsystem", "[file_system]") {
 	// Re-register an already registered subfilesystem should throw.
 	duckdb::unique_ptr<BaseFileSystem> second_local_filesystem = make_uniq<LocalFileSystem>();
 	REQUIRE_THROWS(vfs.RegisterSubSystem(std::move(second_local_filesystem)));
+}
+
+namespace {
+
+//! A file system that only carries a name, for registry metadata tests
+class NamedTestFileSystem : public BaseFileSystem {
+public:
+	explicit NamedTestFileSystem(string name_p) : fs_name(std::move(name_p)) {
+	}
+	string GetName() const override {
+		return fs_name;
+	}
+	bool CanHandleFile(const string &fpath) override {
+		return false;
+	}
+
+private:
+	string fs_name;
+};
+
+optional_ptr<RegisteredFileSystem> FindListed(duckdb::vector<RegisteredFileSystem> &listed, const string &name) {
+	for (auto &fs : listed) {
+		if (fs.name == name) {
+			return &fs;
+		}
+	}
+	return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("file system listings expose registration metadata across extraction", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS"), "ext_one");
+
+	auto listed = vfs.ListRegisteredSubSystems();
+	auto entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_one");
+	REQUIRE(!entry->internal);
+
+	// duplicate registration is refused by the file system registry itself
+	REQUIRE_THROWS_WITH(vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("MetaFS")),
+	                    Catch::Contains("has already been registered"));
+
+	// extraction removes the entry from both listings
+	auto extracted = vfs.ExtractSubSystem("MetaFS");
+	REQUIRE(extracted);
+	listed = vfs.ListRegisteredSubSystems();
+	REQUIRE(!FindListed(listed, "MetaFS"));
+	for (auto &name : vfs.ListSubSystems()) {
+		REQUIRE(name != "MetaFS");
+	}
+
+	// re-registration exposes the metadata of the new registration
+	vfs.RegisterSubSystem(std::move(extracted), "ext_two");
+	listed = vfs.ListRegisteredSubSystems();
+	entry = FindListed(listed, "MetaFS");
+	REQUIRE(entry);
+	REQUIRE(entry->extension_name == "ext_two");
+}
+
+TEST_CASE("file system listing concurrent with extraction reads only stored metadata", "[file_system]") {
+	duckdb::VirtualFileSystem vfs;
+	vfs.RegisterSubSystem(make_uniq<NamedTestFileSystem>("ChurnFS"), "churn_ext");
+
+	std::atomic<bool> done {false};
+	std::atomic<idx_t> bad_entries {0};
+	std::thread lister([&]() {
+		while (!done.load()) {
+			for (auto &fs : vfs.ListRegisteredSubSystems()) {
+				if (fs.name.empty() || (fs.name == "ChurnFS" && fs.extension_name != "churn_ext")) {
+					bad_entries++;
+				}
+			}
+			for (auto &name : vfs.ListSubSystems()) {
+				if (name.empty()) {
+					bad_entries++;
+				}
+			}
+		}
+	});
+	for (idx_t i = 0; i < 1000; i++) {
+		auto extracted = vfs.ExtractSubSystem("ChurnFS");
+		REQUIRE(extracted);
+		vfs.RegisterSubSystem(std::move(extracted), "churn_ext");
+	}
+	done = true;
+	lister.join();
+	REQUIRE(bad_entries.load() == 0);
 }
 
 struct CanonicalizationTest {
@@ -1684,44 +1732,65 @@ TEST_CASE("Test long paths on Windows", "[file_system]") {
 }
 #endif // _WIN32
 
-TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
-	// Create a local file which pretends to be fake-compressed.
-	auto filepath = TestCreatePath("fake_compression_file.compress");
-	auto &fs = TestLocalFileSystem();
+TEST_CASE("files opened with a compression are (de)compressed by the codec functions", "[file_system]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto &vfs = VirtualFileSystem::Get(context);
+	auto filepath = TestCreatePath("compressed_vfs_file.txt.gz");
+	string payload;
+	for (idx_t i = 0; i < 100000; i++) {
+		payload += to_string(i) + "\n";
+	}
+	auto read_all = [](FileHandle &handle) {
+		string result;
+		char buffer[10000];
+		int64_t read_count;
+		while ((read_count = handle.Read(buffer, sizeof(buffer))) > 0) {
+			result.append(buffer, NumericCast<idx_t>(read_count));
+		}
+		return result;
+	};
+
+	// writing auto-detects the compression from the file name
 	{
-		const string payload = "CREATE_COMPRESSED_FILE";
-		auto write_handle = fs.OpenFile(filepath, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE);
-		write_handle->Write(FsTestContext(), static_cast<void *>(const_cast<char *>(payload.c_str())), payload.size(),
-		                    0);
-		write_handle->Sync();
+		FileOpenFlags flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
+		flags.SetCompression(FileCompressionType::AUTO_DETECT);
+		auto handle = vfs.OpenFile(context, OpenFileInfo(filepath), flags);
+		REQUIRE(handle->GetFileCompressionType() == FileCompressionType::GZIP);
+		handle->Write(context, &payload[0], payload.size());
+		handle->Close();
+	}
+	{
+		auto handle = vfs.OpenFile(context, OpenFileInfo(filepath), FileFlags::FILE_FLAGS_READ);
+		char magic[2];
+		REQUIRE(handle->Read(magic, 2) == 2);
+		REQUIRE(static_cast<uint8_t>(magic[0]) == 0x1F);
+		REQUIRE(static_cast<uint8_t>(magic[1]) == 0x8B);
+	}
+	for (auto &compression : {FileCompressionType::AUTO_DETECT, FileCompressionType::GZIP}) {
+		FileOpenFlags flags = FileFlags::FILE_FLAGS_READ;
+		flags.SetCompression(compression);
+		auto handle = vfs.OpenFile(context, OpenFileInfo(filepath), flags);
+		REQUIRE(!handle->CanSeek());
+		REQUIRE(handle->Cast<CompressedStreamFileHandle>().child_handle != nullptr);
+		REQUIRE(read_all(*handle) == payload);
+		// a reset reads the file again from the start
+		handle->Reset();
+		REQUIRE(read_all(*handle) == payload);
 	}
 
-	VirtualFileSystem vfs;
-	vfs.RegisterCompressionFilesystem(make_uniq<FakeCompressFileSystem>());
-
-	// Auto-detection matches the fake compression filesystem based on the file name.
-	FileOpenFlags flags = FileOpenFlags::FILE_FLAGS_READ;
-	flags.SetCompression(FileCompressionType::AUTO_DETECT);
-	auto file_handle = vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags);
-
-	// Downcast to make sure compressed file handle is created.
-	REQUIRE(file_handle != nullptr);
-	auto &compressed_file_handle = file_handle->Cast<FakeCompressFileHandle>();
-	REQUIRE(compressed_file_handle.internal_file_handle != nullptr);
-	file_handle.reset();
-
-	// Explicitly requesting the registered compression type works as well.
-	flags.SetCompression(FileCompressionType("fake_compress"));
-	file_handle = vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags);
-	REQUIRE(file_handle != nullptr);
-	REQUIRE(file_handle->Cast<FakeCompressFileHandle>().internal_file_handle != nullptr);
-	file_handle.reset();
-
-	// Explicitly requesting a compression type that has not been registered throws.
+	// a compression without functions throws
+	FileOpenFlags flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetCompression(FileCompressionType("nonexistent_compress"));
-	REQUIRE_THROWS(vfs.OpenFile(FsTestContext(), OpenFileInfo(filepath), flags));
+	REQUIRE_THROWS(vfs.OpenFile(context, OpenFileInfo(filepath), flags));
+	// a file opened without a client context runs the functions in a client context of its own
+	flags.SetCompression(FileCompressionType::GZIP);
+	auto handle = vfs.OpenFile(db.instance->GetContext(), OpenFileInfo(filepath), flags);
+	REQUIRE(read_all(*handle) == payload);
+	handle.reset();
 
-	fs.RemoveFile(filepath);
+	TestLocalFileSystem().RemoveFile(filepath);
 }
 
 TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "[file_system]") {

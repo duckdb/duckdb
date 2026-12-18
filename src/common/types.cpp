@@ -128,7 +128,7 @@ static bool TryGetBuiltinPhysicalType(LogicalTypeId id, PhysicalType &result) no
 		result = PhysicalType::BIT;
 		return true;
 	case LogicalTypeId::LAMBDA:
-		// a lambda has no value of its own - it occupies an argument slot that holds a constant placeholder
+		// a lambda has no value of its own - its argument slot holds a TUPLE of the captures instead
 		result = PhysicalType::UINT8;
 		return true;
 	case LogicalTypeId::DECIMAL:
@@ -208,6 +208,7 @@ const LogicalTypeInfo *LogicalType::TryGetBuiltinTypeInfo(LogicalTypeId id) noex
 			if (TryGetBuiltinPhysicalType(builtin_id, info.physical_type)) {
 				info.id = builtin_id;
 				info.immortal = true;
+				info.hash = info.ComputeHash();
 				result.infos[i] = &info;
 			}
 		}
@@ -270,6 +271,7 @@ const LogicalTypeInfo &LogicalType::AdoptNewTypeInfo(LogicalTypeId id, unique_pt
 		throw InternalException("Invalid LogicalType %d", static_cast<uint8_t>(id));
 	}
 	type_info->id = id;
+	type_info->hash = type_info->ComputeHash();
 	type_info->ref_count = 1;
 	return *type_info.release();
 }
@@ -301,7 +303,7 @@ LogicalType LogicalType::CreateImmortal(LogicalTypeId id, unique_ptr<LogicalType
 }
 
 hash_t LogicalType::Hash() const {
-	return duckdb::Hash<uint8_t>((uint8_t)id());
+	return type_info_.get().Hash();
 }
 
 bool LogicalType::HasParameters() const {
@@ -2201,8 +2203,8 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	// we can cast to integral types if the constant value fits within that type
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
-	auto &literal_info = info.Cast<IntegerLiteralTypeInfo>();
-	return literal_info.constant_value.DefaultTryCastAs(target).has_value();
+	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
+	return value.FitsInIntegralType(target);
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
@@ -2337,16 +2339,16 @@ static LogicalType TryDefaultBindTypeExpression(const ParsedExpression &expr) {
 	auto &name = type_expr.GetTypeName();
 	auto &args = type_expr.GetChildren();
 
-	vector<pair<string, Value>> bound_args;
+	vector<TypeArgument> bound_args;
 	for (auto &arg : args) {
 		switch (arg->GetExpressionType()) {
 		case ExpressionType::TYPE: {
 			auto type = TryDefaultBindTypeExpression(*arg);
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), Value::TYPE(type));
+			bound_args.emplace_back(arg->GetAlias(), Value::TYPE(type));
 		} break;
 		case ExpressionType::VALUE_CONSTANT: {
 			auto &const_expr = arg->Cast<ConstantExpression>();
-			bound_args.emplace_back(arg->GetAlias().GetIdentifierName(), const_expr.GetLiteral().ToValue());
+			bound_args.emplace_back(arg->GetAlias(), const_expr.GetLiteral().ToValue());
 		} break;
 		default:
 			throw InvalidInputException("Cannot default bind unbound type with non-type, non-expression parameter");
@@ -2390,6 +2392,9 @@ bool LogicalType::EqualTypeInfo(const LogicalType &rhs) const {
 }
 
 bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
+	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+		return true;
+	}
 	if (*this != rhs) {
 		return false;
 	}
@@ -2420,6 +2425,11 @@ bool LogicalType::operator==(const LogicalType &rhs) const {
 		return true;
 	}
 	if (id() != rhs.id()) {
+		return false;
+	}
+	// equal types hash the same
+	D_ASSERT(Hash() == rhs.Hash() || !EqualTypeInfo(rhs));
+	if (Hash() != rhs.Hash()) {
 		return false;
 	}
 	return EqualTypeInfo(rhs);

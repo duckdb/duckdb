@@ -140,5 +140,8 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void;
 //! Claims the next batch for the scanning thread, for a multi-file scan that claims the batches itself
 auto CV2DataSourceClaimBatch(ClientContext &context, TableFunctionInput &input) -> bool;
+//! The progress the data source's progress callback reports for a scan with the given global state, as a percentage
+auto CV2DataSourceReportProgress(ClientContext &context, const CV2DataSourceBindData &data, void *global_state)
+    -> double;
 
 } // namespace duckdb::capiv2

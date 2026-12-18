@@ -1126,6 +1126,20 @@ struct DebugSkipCheckpointOnCommitSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct DebugVariantKeyEncodingVersionSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "debug_variant_key_encoding_version";
+	static constexpr const char *Description =
+	    "Record this variant_comparator encoding version for the VARIANT keys of checkpointed indexes, as if another "
+	    "engine had computed them (0: the version this engine computes).";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = true;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "0";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct DebugVerificationModeSetting {
 	using RETURN_TYPE = DebugVerificationMode;
 	static constexpr const char *Name = "debug_verification_mode";
@@ -2110,8 +2124,9 @@ struct IndexScanMaxCountSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "index_scan_max_count";
 	static constexpr const char *Description =
-	    "The maximum index scan count sets a threshold for index scans. If fewer than MAX(index_scan_max_count, "
-	    "index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.";
+	    "The maximum index scan count sets a threshold for scans of ART indexes. If fewer than "
+	    "MAX(index_scan_max_count, index_scan_percentage * total_row_count) rows match, we perform an ART index scan "
+	    "instead of a table scan. Other index types may set their own limits.";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2124,8 +2139,9 @@ struct IndexScanPercentageSetting {
 	using RETURN_TYPE = double;
 	static constexpr const char *Name = "index_scan_percentage";
 	static constexpr const char *Description =
-	    "The index scan percentage sets a threshold for index scans. If fewer than MAX(index_scan_max_count, "
-	    "index_scan_percentage * total_row_count) rows match, we perform an index scan instead of a table scan.";
+	    "The index scan percentage sets a threshold for scans of ART indexes. If fewer than MAX(index_scan_max_count, "
+	    "index_scan_percentage * total_row_count) rows match, we perform an ART index scan instead of a table scan. "
+	    "Other index types may set their own limits.";
 	static constexpr const char *InputType = "DOUBLE";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

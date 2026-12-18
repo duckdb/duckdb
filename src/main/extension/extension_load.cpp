@@ -406,9 +406,6 @@ ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(const char *meta
 }
 
 ParsedExtensionMetaData ExtensionHelper::ParseExtensionMetaData(FileHandle &handle) {
-	const string engine_version = string(ExtensionHelper::GetVersionDirectoryName());
-	const string engine_platform = string(DuckDB::Platform());
-
 	string metadata_segment;
 	metadata_segment.resize(ParsedExtensionMetaData::FOOTER_SIZE);
 
@@ -509,6 +506,44 @@ static vector<string> FindUserRepositoryInstalls(DatabaseInstance &db, FileSyste
 }
 #endif
 
+//! Resolves the repository named in a FROM clause, with its name normalized; returns false if there is none
+static bool TryResolveLoadRepository(DatabaseInstance &db, FileSystem &fs, const string &repository_name,
+                                     ExtensionRepository &repository) {
+	string name;
+	if (!ExtensionRepositoryManager::TryNormalizeRepositoryName(repository_name, name)) {
+		name = repository_name;
+	}
+	if (!ExtensionRepositoryManager::TryGetRepository(db, fs, name, repository) &&
+	    !ExtensionRepository::TryGetKnownRepository(name, repository)) {
+		return false;
+	}
+	repository.name = name;
+	return true;
+}
+
+//! Whether an extension with this install info was installed from exactly this repository.
+static bool InstalledFromRepository(const ExtensionInstallInfo &install_info, const ExtensionRepository &repository) {
+	if (install_info.mode != ExtensionInstallMode::REPOSITORY) {
+		return false;
+	}
+
+	bool installed_from_user_repository = install_info.repository_type == ExtensionRepositoryType::USER_PROVIDED;
+	bool is_user_repository = repository.type == ExtensionRepositoryType::USER_PROVIDED;
+	if (installed_from_user_repository != is_user_repository) {
+		return false;
+	}
+	if (!install_info.repository_name.empty()) {
+		return StringUtil::Lower(install_info.repository_name) == repository.name;
+	}
+	auto &url = install_info.repository_url;
+	if (url == repository.path) {
+		return true;
+	}
+	// the built-in repositories are also served over https
+	auto http_url = StringUtil::StartsWith(url, "https://") ? "http://" + url.substr(8) : url;
+	return ExtensionRepository::TryConvertUrlToKnownRepository(http_url) == repository.name;
+}
+
 bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const string &extension,
                                      const string &repository_name, bool core_only, ExtensionInitResult &result,
                                      string &error) {
@@ -528,22 +563,14 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// the flat top-level layout and only resolves core and community extensions; user-provided repositories live in a
 	// per-repository subfolder, so their extensions require an explicit FROM to be found
 	bool expect_user_repo = false;
-	ExtensionRepositoryType expected_repository_type = ExtensionRepositoryType::CORE;
+	ExtensionRepository expected_repository;
 	if (!repository_name.empty()) {
-		if (ExtensionHelper::IsFullPath(extension)) {
-			error = "Cannot combine a FROM repository with a file path";
-			return false;
-		}
-		ExtensionRepository repository;
-		if (ExtensionRepositoryManager::TryGetRepository(db, fs, repository_name, repository)) {
-			expected_repository_type = repository.type;
-			expect_user_repo = repository.type == ExtensionRepositoryType::USER_PROVIDED;
-		} else if (ExtensionRepository::TryGetKnownRepository(repository_name, repository)) {
-			expected_repository_type = repository.type;
-		} else {
+		D_ASSERT(!ExtensionHelper::IsFullPath(extension));
+		if (!TryResolveLoadRepository(db, fs, repository_name, expected_repository)) {
 			error = StringUtil::Format("'%s' is not a known extension repository", repository_name);
 			return false;
 		}
+		expect_user_repo = expected_repository.type == ExtensionRepositoryType::USER_PROVIDED;
 	}
 
 	// the user-provided repositories that have the extension installed, when a bare load cannot find it
@@ -614,7 +641,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 		}
 
 		// Try each directory in sequence until extension is found
-		const string user_repository = expect_user_repo ? repository_name : string();
+		const string user_repository = expect_user_repo ? expected_repository.name : string();
 		bool found = false;
 		for (const auto &directory : search_directories) {
 			filename = ComputeLocalExtensionPath(directory, extension_name, user_repository);
@@ -689,11 +716,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// that repository. This prevents loading an extension under a repository whose signing keys the user did not
 	// intend to trust
 	if (!repository_name.empty() && install_info) {
-		bool origin_matches = expect_user_repo
-		                          ? (install_info->repository_type == ExtensionRepositoryType::USER_PROVIDED &&
-		                             install_info->repository_name == repository_name)
-		                          : (install_info->repository_type == expected_repository_type);
-		if (!origin_matches) {
+		if (!InstalledFromRepository(*install_info, expected_repository)) {
 			error =
 			    StringUtil::Format("Extension '%s' was not installed from repository '%s'", extension, repository_name);
 			return false;
@@ -789,9 +812,7 @@ ExtensionInitResult ExtensionHelper::InitialLoad(DatabaseInstance &db, FileSyste
 		// the extension load failed - try installing the extension, from the requested repository if one was given
 		ExtensionInstallOptions options;
 		ExtensionRepository repository;
-		if (repository_name.empty() ||
-		    !(ExtensionRepositoryManager::TryGetRepository(db, fs, repository_name, repository) ||
-		      ExtensionRepository::TryGetKnownRepository(repository_name, repository))) {
+		if (repository_name.empty() || !TryResolveLoadRepository(db, fs, repository_name, repository)) {
 			repository = GetAutoinstallRepository(db);
 		}
 		options.repository = repository;
@@ -826,8 +847,125 @@ string ExtensionHelper::GetExtensionName(const string &original_name) {
 	return ExtensionHelper::ApplyExtensionAlias(splits.front());
 }
 
-void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
-                                            optional_ptr<ClientContext> context) {
+//! Former extensions whose functions are now part of the core library
+static constexpr const char *BUILT_IN_EXTENSIONS[] = {"autocomplete"};
+
+bool ExtensionHelper::IsBuiltInExtension(const string &extension, const string &repository) {
+	if (IsFullPath(extension)) {
+		return false;
+	}
+	if (!repository.empty()) {
+		// only the core repositories ship the former extension; others are handled as usual
+		auto repository_name = ExtensionRepository::TryConvertUrlToKnownRepository(repository);
+		ExtensionRepository known_repository;
+		if (!ExtensionRepository::TryGetKnownRepository(repository_name.empty() ? repository : repository_name,
+		                                                known_repository) ||
+		    known_repository.type != ExtensionRepositoryType::CORE) {
+			return false;
+		}
+	}
+	auto name = GetExtensionName(extension);
+	for (auto built_in : BUILT_IN_EXTENSIONS) {
+		if (name == built_in) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Describes where a loaded extension came from, for error messages
+static string DescribeLoadedOrigin(const ExtensionInfo &loaded) {
+	auto &install_info = *loaded.install_info;
+	switch (install_info.mode) {
+	case ExtensionInstallMode::STATICALLY_LINKED:
+		return "DuckDB itself (statically linked)";
+	case ExtensionInstallMode::NOT_INSTALLED:
+		return StringUtil::Format("file '%s'", loaded.file_path);
+	case ExtensionInstallMode::REPOSITORY: {
+		auto repository = install_info.repository_name.empty()
+		                      ? ExtensionRepository::GetRepository(install_info.repository_url)
+		                      : install_info.repository_name;
+		return StringUtil::Format("repository '%s' (%s)", repository, loaded.file_path);
+	}
+	default:
+		return StringUtil::Format("'%s'", loaded.file_path);
+	}
+}
+
+//! A LOAD of an extension that is already loaded only succeeds if it names the origin the loaded copy came from
+static void CheckLoadedOrigin(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options) {
+	auto &extension = options.extension_name;
+	bool direct_load = ExtensionHelper::IsFullPath(extension);
+	if (!options.alias.empty() || (!direct_load && options.repository.empty())) {
+		// a bare LOAD names no origin, so the loaded copy satisfies it
+		return;
+	}
+	auto loaded = ExtensionManager::Get(db).GetExtensionInfo(extension);
+	if (!loaded || !loaded->install_info) {
+		return;
+	}
+	auto &install_info = *loaded->install_info;
+	bool same_origin;
+	string requested_origin;
+	if (direct_load && install_info.mode == ExtensionInstallMode::STATICALLY_LINKED) {
+		// the built-in copy always takes the place of a file of the same extension
+		return;
+	}
+	if (direct_load) {
+		auto path = fs.CanonicalizePath(fs.ExpandPath(fs.ConvertSeparators(extension)));
+		same_origin = path == loaded->file_path;
+		requested_origin = StringUtil::Format("file '%s'", path);
+	} else {
+		ExtensionRepository repository;
+		if (!TryResolveLoadRepository(db, fs, options.repository, repository)) {
+			throw IOException("'%s' is not a known extension repository", options.repository);
+		}
+		switch (install_info.mode) {
+		case ExtensionInstallMode::STATICALLY_LINKED:
+			// the linked copy is the one core and core_nightly serve
+			same_origin = repository.name == "core" || repository.name == "core_nightly";
+			break;
+		case ExtensionInstallMode::REPOSITORY:
+			same_origin = InstalledFromRepository(install_info, repository);
+			break;
+		case ExtensionInstallMode::NOT_INSTALLED: {
+			same_origin = false;
+			auto extension_name = ExtensionHelper::ApplyExtensionAlias(extension);
+			for (auto &directory : ExtensionHelper::GetExtensionDirectoryPath(db, fs)) {
+				auto install_directory = directory;
+				if (repository.type == ExtensionRepositoryType::USER_PROVIDED) {
+					install_directory = fs.JoinPath(fs.JoinPath(install_directory, "repositories"), repository.name);
+				}
+				auto path = fs.JoinPath(install_directory, extension_name + ".duckdb_extension");
+				if (!fs.FileExists(path)) {
+					continue;
+				}
+
+				if (fs.CanonicalizePath(path) == loaded->file_path) {
+					auto path_info = ExtensionInstallInfo::TryReadInfoFile(db.GetContext(), fs, path + ".info",
+					                                                       StringUtil::Lower(extension_name));
+					same_origin = path_info && InstalledFromRepository(*path_info, repository);
+				}
+				break;
+			}
+			break;
+		}
+		default:
+			// a custom path or a missing .info records no repository
+			same_origin = false;
+			break;
+		}
+		requested_origin = StringUtil::Format("repository '%s'", options.repository);
+	}
+	if (!same_origin) {
+		throw InvalidInputException("Extension '%s' is already loaded from %s, so it cannot also be loaded from %s",
+		                            ExtensionHelper::GetExtensionName(extension), DescribeLoadedOrigin(*loaded),
+		                            requested_origin);
+	}
+}
+
+bool ExtensionHelper::LoadCheckedCopy(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+                                      optional_ptr<ClientContext> context) {
 	// Loading a second copy of an extension that is already linked into this binary is an ODR
 	// violation, so ask the registry of extensions linked into this binary first.
 	// Statically linked extensions are inherently core-trusted, so only take this shortcut for a bare
@@ -837,14 +975,17 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 		auto logical_name = ExtensionHelper::GetExtensionName(options.extension_name);
 		DuckDB db_wrapper(db);
 		if (ExtensionHelper::LoadExtension(db_wrapper, logical_name) == ExtensionLoadResult::LOADED_EXTENSION) {
-			return;
+			return false;
 		}
 	}
 
+	if (!options.repository.empty() && ExtensionHelper::IsFullPath(options.extension_name)) {
+		throw IOException("Cannot combine a FROM repository with a file path");
+	}
 	auto &manager = ExtensionManager::Get(db);
 	auto info = manager.BeginLoad(options);
 	if (!info) {
-		return;
+		return false;
 	}
 	try {
 		LoadExternalExtensionInternal(db, fs, options.extension_name, options.repository, options.core_only, *info,
@@ -853,6 +994,17 @@ void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs
 		ErrorData error(ex);
 		info->LoadFail(error);
 		throw;
+	}
+	return true;
+}
+
+void ExtensionHelper::LoadExternalExtension(DatabaseInstance &db, FileSystem &fs, const ExtensionLoadOptions &options,
+                                            optional_ptr<ClientContext> context) {
+	if (IsBuiltInExtension(options.extension_name, options.repository)) {
+		return;
+	}
+	if (!LoadCheckedCopy(db, fs, options, context)) {
+		CheckLoadedOrigin(db, fs, options);
 	}
 }
 
@@ -903,8 +1055,12 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
 			    extension_init_result.filebase);
 		}
 
-		db.InvokeExtensionEntrypointV2(extension_init_result, extension, init_fun_capi_v2, context,
-		                               /* statically_linked */ false);
+		// The V2 loader state attributes what the extension registers (duckdb_log_sink_types(), duckdb_log_types(),
+		// ...) to the name it is handed. That has to be the resolved identity duckdb_extensions() reports, not the raw
+		// argument: a load by path carries the path, and `LOAD ... AS alias` registers under the alias.
+		const auto &registered_name = info.alias.empty() ? info.extension_name : info.alias;
+		db.InvokeExtensionEntrypointV2(extension_init_result, registered_name.GetIdentifierName(), init_fun_capi_v2,
+		                               context, /* statically_linked */ false);
 
 		D_ASSERT(extension_init_result.install_info);
 

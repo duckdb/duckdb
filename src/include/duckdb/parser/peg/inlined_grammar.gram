@@ -1247,9 +1247,10 @@ OrderByCopyOption <- 'ORDER' 'BY' GenericCopyOptionValue?
 PartitionedByCopyOption <- ('PARTITION' / 'PARTITIONED') 'BY' GenericCopyOptionValue?
 GenericCopyOptionList <- Parens(List(GenericCopyOption))
 GenericCopyOption <- CopyOptionName GenericCopyOptionValue?
-GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression
+GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression / GenericCopyOptionKeyword
 GenericCopyOptionOrderList <- GenericCopyOptionParenthesizedExpressionList
 GenericCopyOptionExpression <- Expression
+GenericCopyOptionKeyword <- ColLabel
 GenericCopyOptionParenthesizedExpressionList <- Parens(OrderByExpressionList)
 
 CopyFromDatabase <- CopyFromDatabaseWithFlag / CopyFromDatabaseWithoutFlag
@@ -2278,7 +2279,7 @@ SetopExcept <- 'EXCEPT'
 ByName <- 'BY' 'NAME'
 
 SelectStatementType <- OptionalParensSimpleSelect / ValuesClause / DescribeStatement / TableStatement / PivotStatement / UnpivotStatement
-ResultModifiers <- OrderByClause? LimitOffset?
+ResultModifiers <- OrderByClause? LimitByClause? LimitOffset?
 LimitOffset <- LimitOffsetClause / OffsetFetchClause / OffsetLimitClause / FetchOffsetClause / FetchOnlyClause
 LimitOffsetClause <- LimitClause OffsetClause?
 OffsetLimitClause <- OffsetClause LimitClause?
@@ -2293,7 +2294,10 @@ SimpleSelect <- SelectFrom WhereClause? GroupByClause? HavingClause? WindowClaus
 SelectFrom <- SelectFromClause / FromSelectClause
 SelectFromClause <- SelectClause FromClause?
 FromSelectClause <- FromClause SelectClause?
-WithStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
+WithStatement <- WithMacroStatement / WithCTEStatement
+WithMacroStatement <- MacroOrFunction ColIdOrString MacroDefinition WithMacroOverload*
+WithMacroOverload <- ',' MacroDefinition
+WithCTEStatement <- ColIdOrString ColumnAliases? UsingKey? 'AS' Materialized? CTEBody
 CTEBody <- CTESelectBody / CTEDMLBody
 CTESelectBody <- Parens(SelectStatementInternal)
 CTEDMLBody <- Parens(Statement)
@@ -2372,18 +2376,17 @@ VersionAtUnit <- 'VERSION'
 TimestampAtUnit <- 'TIMESTAMP'
 
 JoinClause <- JoinByClause / RegularJoinClause / JoinWithoutOnClause / NearestJoinClause
-# NEAREST BY has two alternatives so PEG can backtrack: the bare form uses alias-less target mirrors (tried
-# first, so an unaliased target does not greedily consume NEAREST/APPROX/EXACT as an alias), and the aliased
-# form falls back to a full TableRef when a real alias identifier follows the target.
+# Try targets without a suffix alias first so NEAREST/APPROX/EXACT remain join keywords.
+# Fall back to a full TableRef for suffix aliases and other table-reference forms.
 NearestJoinClause <- NearestJoinBare / NearestJoinAliased
 NearestJoinAliased <- JoinType? 'JOIN' TableRef ApproxOrExact? 'NEAREST' NumberLiteral? 'BY' DistanceOrSimilarity Expression
 NearestJoinBare <- JoinType? 'JOIN' NearestBareTableRef ApproxOrExact? 'NEAREST' NumberLiteral? 'BY' DistanceOrSimilarity Expression
 NearestBareTableRef <- NearestValuesRef / NearestTableFunction / NearestTableSubquery / NearestBaseTableRef / NearestParensTableRef
-NearestValuesRef <- ValuesClause
+NearestValuesRef <- TableAliasColon? ValuesClause
 NearestTableFunction <- Lateral? QualifiedTableFunction TableFunctionArguments WithOrdinality?
-NearestTableSubquery <- Lateral? SubqueryReference
-NearestBaseTableRef <- BaseTableName AtClause? SampleClause?
-NearestParensTableRef <- Parens(JoinedTableRef) SampleClause?
+NearestTableSubquery <- TableAliasColon? Lateral? SubqueryReference
+NearestBaseTableRef <- TableAliasColon? BaseTableName AtClause? SampleClause?
+NearestParensTableRef <- TableAliasColon? Parens(JoinedTableRef) SampleClause?
 ApproxOrExact <- NearestApprox / NearestExact
 NearestApprox <- 'APPROX'
 NearestExact <- 'EXACT'
@@ -2465,6 +2468,8 @@ OrderByExpressionList <- List(OrderByExpression)
 OrderByAll <- 'ALL' DescOrAsc? NullsFirstOrLast?
 
 LimitClause <- 'LIMIT' LimitValue
+LimitByClause <- 'LIMIT' Expression OffsetClause? 'BY' LimitByTargets
+LimitByTargets <- List(Expression)
 OffsetClause <- 'OFFSET' OffsetValue
 OffsetValue <- Expression RowOrRows?
 RowOrRows <- 'ROW' / 'ROWS'
@@ -2520,7 +2525,9 @@ GlobalScope <- 'GLOBAL'
 SetAssignment <- VariableAssign VariableList
 
 VariableAssign <- '=' / 'TO'
-VariableList <- List(Expression)
+VariableList <- List(VariableValue)
+VariableValue <- Expression / VariableOn
+VariableOn <- 'ON'
 
 TransactionStatement <- BeginTransaction / RollbackTransaction / CommitTransaction / JoinTransaction
 

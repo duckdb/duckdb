@@ -16,11 +16,26 @@ loadable_extensions_sources = [
 ]
 
 
+def unity_sources_from_cmake(text):
+    """Read literal sources and local set() lists used by add_library_unity()."""
+    text = re.sub(r'#[^\n]*', '', text)
+    variables = {}
+    sources = set()
+    for command, arguments in re.findall(r'\b(set|add_library_unity)\s*\(([^)]*)\)', text, re.IGNORECASE):
+        arguments = re.sub(r'\$\{([^}]+)\}', lambda match: variables.get(match.group(1), ''), arguments)
+        if command.lower() == 'set':
+            parts = arguments.split(None, 1)
+            if parts:
+                variables[parts[0]] = parts[1] if len(parts) > 1 else ''
+        else:
+            sources.update(re.findall(r'\b[a-zA-Z0-9_]+\.(?:cpp|cxx|cc|c)\b', arguments))
+    return sources
+
+
 def third_party_includes():
     includes = []
     includes += [os.path.join('third_party', 'concurrentqueue')]
     includes += [os.path.join('third_party', 'fast_float')]
-    includes += [os.path.join('third_party', 'fastpforlib')]
     includes += [os.path.join('third_party', 'fmt', 'include')]
     includes += [os.path.join('third_party', 'fsst')]
     includes += [os.path.join('third_party', 'httplib')]
@@ -56,7 +71,6 @@ def third_party_sources():
     sources += [os.path.join('third_party', 're2')]
     sources += [os.path.join('third_party', 'hyperloglog')]
     sources += [os.path.join('third_party', 'skiplist')]
-    sources += [os.path.join('third_party', 'fastpforlib')]
     sources += [os.path.join('third_party', 'utf8proc')]
     sources += [os.path.join('third_party', 'mbedtls')]
     sources += [os.path.join('third_party', 'yyjson')]
@@ -224,7 +238,8 @@ def include_package(pkg_name, pkg_dir, include_files, include_list, source_list)
 
     include_files += amalgamation.list_includes_files(ext_include_dirs)
     include_list += ext_include_dirs
-    source_list += ext_source_files
+    # extensions on the stable C++ API share its sources: compile them once
+    source_list += [x for x in ext_source_files if x not in source_list]
 
     sys.path = original_path
 
@@ -498,21 +513,9 @@ def build_package(
             if os.path.isfile(cmake_file) and len(current_files) > 1:
                 with open(cmake_file, 'r') as f:
                     text = f.read()
-                    # Find the unity files in groups
-                    pos = 0
-                    end = len(text)
-                    while pos < end:
-                        lib = text.find('add_library_unity', pos)
-                        if lib == -1:
-                            break
-                        pos = text.find(')', lib)
-                        if pos == -1:
-                            break
-                        filenames = [x[0] for x in re.findall('([a-zA-Z0-9_]+[.](cpp|cc|c|cxx))', text[lib:pos])]
-                        # Remove the unity files from the CMake list
-                        unity_set = set(filenames)
-                        unity_files += [x for x in current_files if os.path.basename(x) in unity_set]
-                        current_files = [x for x in current_files if os.path.basename(x) not in unity_set]
+                    unity_set = unity_sources_from_cmake(text)
+                    unity_files += [x for x in current_files if os.path.basename(x) in unity_set]
+                    current_files = [x for x in current_files if os.path.basename(x) not in unity_set]
             if current_files:
                 if short_paths:
                     # replace source files with "__"

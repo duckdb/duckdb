@@ -30,9 +30,14 @@ class LogicalProjection;
 struct JoinCondition;
 
 //! One merge in a dependency-ordered sequence, with indices into the original requested columns.
+//! Each merge absorbs a live representative; an absorbed index never appears in a later merge.
 //! A representative can itself be merged later: {1, 2}, {0, 1} is valid. Consumers that combine
 //! numerical evidence must replay this order, rather than sort the merges or flatten representatives.
 struct ColumnAlias {
+	//! Merge aliases shared by both streams into the first column of each class, in requested column order.
+	static vector<ColumnAlias> CommonInColumnOrder(idx_t column_count, const vector<ColumnAlias> &left,
+	                                               const vector<ColumnAlias> &right);
+
 	idx_t representative;
 	idx_t alias;
 };
@@ -47,11 +52,11 @@ enum class DistinctnessPropagation : uint8_t {
 	UNARY_OPERATORS_AND_JOINS
 };
 
-//! Structural keys and direct aliases within an operator's output row stream. Statistics never establish a proof.
+//! Structural keys and aliases within an operator's output row stream. Statistics never establish a proof.
 //! Unique sets have at most one row per value of a set of columns, where NULLs
 //! count as one value (like for DISTINCT and GROUP BY). This is the one place where unique sets are inferred.
-//! The sources are the groups of an aggregate with a single grouping set and the PRIMARY KEY / UNIQUE NOT NULL
-//! constraints of a scanned table. They are forwarded through operators that never duplicate rows (see
+//! Sources include groups of a single grouping set, PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table,
+//! and declared keys of childless table functions. Keys pass through operators that never duplicate rows (see
 //! DistinctnessPropagation). Statistics (distinct counts) are estimates and are never used.
 //! The unique sets of an operator are computed once and cached by the identity of the operator, so that a
 //! bottom-up pass over a plan stays linear. After changing scanned columns, groups, projections or joins, discard
@@ -78,8 +83,11 @@ public:
 	//! The sets of columns the output of the operator is distinct on (cached)
 	const vector<column_binding_set_t> &GetUniqueSets(LogicalOperator &op);
 	//! Proven alias merges in dependency order (see ColumnAlias).
+	//! Includes direct, value-identical columns equated by INNER joins and aliases shared by all UNION ALL arms.
 	//! Work is batched and independent of key inference; separate CTE references remain separate row streams.
 	vector<ColumnAlias> GetColumnAliases(LogicalOperator &op, const vector<idx_t> &columns);
+	//! Indices refer to the requested expressions. Only direct column references can participate in a merge.
+	vector<ColumnAlias> GetDirectColumnAliases(LogicalOperator &op, const vector<unique_ptr<Expression>> &expressions);
 	//! Discard a changed node before refreshing it; callers must also discard all affected cached ancestors.
 	void Invalidate(LogicalOperator &op);
 	//! Each comparison operand belongs to its corresponding input, as in a normalized comparison join.
