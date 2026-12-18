@@ -252,7 +252,7 @@ private:
 	bool removed_expressions = false;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
-	//! Identities of logical filters rewritten during early propagation. Their ancestors may later discard them.
+	//! Logical filters needing another pushdown after early propagation. Their ancestors may later discard them.
 	unordered_set<uintptr_t> rewritten_filters;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;

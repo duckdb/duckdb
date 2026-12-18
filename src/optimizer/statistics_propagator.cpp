@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -112,9 +113,21 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_JOIN:
-	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		const bool was_volatile =
+		    mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && JoinToSemiJoin::HasVolatileExpression(node);
 		result = PropagateStatistics(node.Cast<LogicalJoin>(), node_ptr);
+		if (was_volatile && original_node == node_ptr && !JoinToSemiJoin::HasVolatileExpression(*node_ptr)) {
+			// The volatile join condition previously blocked pushdown of filters above this join.
+			for (auto &entry : propagation_path) {
+				auto &op = entry.get();
+				if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
+					rewritten_filters.insert(CastPointerToValue(op.get()));
+				}
+			}
+		}
 		break;
+	}
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		result = PropagateStatistics(node.Cast<LogicalLimit>(), node_ptr);
 		break;
