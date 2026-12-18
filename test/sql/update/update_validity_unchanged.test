@@ -2,6 +2,12 @@
 # description: Non-NULL and no-op updates do not set update bits; per-vector bitmask preserves scan correctness
 # group: [update]
 
+require skip_reload
+
+# Avoid automatic checkpoints clearing in-memory update segments before pragma_storage_info checks
+statement ok
+SET checkpoint_threshold = '1TB';
+
 # 1. No-op, non-NULL, and NULL<->non-NULL updates across multiple vectors (incl. nullable & STRUCT)
 statement ok
 CREATE TABLE t (id BIGINT, v BIGINT, v_null BIGINT, s STRUCT(a INT, b VARCHAR));
