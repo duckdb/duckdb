@@ -114,6 +114,10 @@ bool CatalogSet::StartChain(CatalogTransaction transaction, const Identifier &na
 	if (entry) {
 		return false;
 	}
+	if (map.GetEntry(name)) {
+		// another thread created the entry while the default lookup released the lock
+		return false;
+	}
 
 	// first create a dummy deleted entry
 	// so other transactions will see that instead of the entry that is to be added.
