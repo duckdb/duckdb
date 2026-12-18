@@ -16,6 +16,7 @@
 #include "duckdb/logging/log_type.hpp"
 
 #include <algorithm>
+#include <deque>
 
 namespace duckdb {
 
@@ -61,7 +62,10 @@ struct FixedRawBatchData {
 	}
 
 	idx_t memory_usage;
+	idx_t batch_index = 0;
 	unique_ptr<ColumnDataCollection> collection;
+	//! The owned result of the optional ordered planning, consumed by the batch's preparation
+	unique_ptr<CopyBatchPlan> plan;
 };
 
 struct FixedPreparedBatchData {
@@ -114,6 +118,13 @@ public:
 	atomic<idx_t> scheduled_batch_index;
 	//! The index of the latest batch index that has been flushed
 	atomic<idx_t> flushed_batch_index;
+	//! Whether the copy function wants ordered planning for this query, decided once when the state is
+	//! initialized: never for a rotating copy, since a batch planned against one file's chunkers cannot move
+	bool planning_enabled = false;
+	//! Batches waiting for their order-dependent planning, and whether a plan task is in flight. Planning runs
+	//! one batch at a time, so the file's chunkers see the values in file order
+	std::deque<unique_ptr<FixedRawBatchData>> plan_queue DUCKDB_GUARDED_BY(lock);
+	bool plan_in_flight DUCKDB_GUARDED_BY(lock) = false;
 	//! Whether or not any thread is flushing
 	atomic<bool> any_flushing;
 	//! Minimum memory per thread
@@ -131,6 +142,7 @@ public:
 		}
 		OpenFile(context, op);
 		prepare_state.store(*global_state, std::memory_order_release);
+		planning_enabled = op.function.plan_batch && global_state->NeedsBatchPlanning() && !op.Rotate();
 		initialized.store(true, std::memory_order_release);
 	}
 
@@ -322,9 +334,9 @@ public:
 	void ExecuteTask() override {
 		auto memory_usage = batch_data->memory_usage;
 		const CopyFunctionBatchAnalyzer batch_analyzer(*batch_data->collection, op.batch_size, op.batch_size_bytes);
-		auto prepared_batch =
-		    op.function.prepare_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
-		                              std::move(batch_data->collection));
+		CopyBatch batch(std::move(batch_data->collection), std::move(batch_data->plan));
+		auto prepared_batch = op.function.prepare_batch(
+		    context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire), std::move(batch));
 		gstate.AddBatchData(batch_index, std::move(prepared_batch), memory_usage, batch_analyzer);
 		op.FlushBatchData(context, gstate);
 	}
@@ -338,6 +350,54 @@ private:
 	ClientContext &context;
 	FixedBatchCopyGlobalState &gstate;
 	idx_t batch_index;
+	unique_ptr<FixedRawBatchData> batch_data;
+};
+
+//! Runs the optional ordered planning phase for one batch, outside COPY's locks. One plan task at a time, in
+//! batch order: the task publishes its batch's preparation and schedules the plan of the next queued batch, so
+//! a plan sees the file's values in file order and a published preparation can run while the next scan does.
+class PlanBatchTask : public BaseExecutorTask {
+public:
+	PlanBatchTask(TaskExecutor &executor, const PhysicalBatchCopyToFile &op, ClientContext &context,
+	              FixedBatchCopyGlobalState &gstate, unique_ptr<FixedRawBatchData> batch_data)
+	    : BaseExecutorTask(executor), executor(executor), op(op), context(context), gstate(gstate),
+	      batch_data(std::move(batch_data)) {
+	}
+
+	void ExecuteTask() override {
+		D_ASSERT(batch_data->plan == nullptr);
+		auto plan =
+		    op.function.plan_batch(context, *op.bind_data, *gstate.prepare_state.load(std::memory_order_acquire),
+		                           *batch_data->collection, batch_data->batch_index);
+		unique_ptr<PrepareBatchTask> prepare;
+		unique_ptr<FixedRawBatchData> next;
+		{
+			annotated_lock_guard<annotated_mutex> guard(gstate.lock);
+			batch_data->plan = std::move(plan);
+			prepare = make_uniq<PrepareBatchTask>(executor, op, context, gstate, batch_data->batch_index,
+			                                      std::move(batch_data));
+			if (gstate.plan_queue.empty()) {
+				gstate.plan_in_flight = false;
+			} else {
+				next = std::move(gstate.plan_queue.front());
+				gstate.plan_queue.pop_front();
+			}
+		}
+		executor.ScheduleTask(std::move(prepare));
+		if (next) {
+			executor.ScheduleTask(make_uniq<PlanBatchTask>(executor, op, context, gstate, std::move(next)));
+		}
+	}
+
+	string TaskType() const override {
+		return "PlanBatchTask";
+	}
+
+private:
+	TaskExecutor &executor;
+	const PhysicalBatchCopyToFile &op;
+	ClientContext &context;
+	FixedBatchCopyGlobalState &gstate;
 	unique_ptr<FixedRawBatchData> batch_data;
 };
 
@@ -371,8 +431,32 @@ void PhysicalBatchCopyToFile::RepartitionBatches(ClientContext &context, GlobalS
 	                    gstate.memory_manager.AvailableMemory() / gstate.minimum_memory_per_thread + 1);
 	idx_t pending_tasks = 0;
 	auto schedule_batch = [&](unique_ptr<FixedRawBatchData> batch) {
-		executor.ScheduleTask(make_uniq<PrepareBatchTask>(executor, *this, context, gstate,
-		                                                  gstate.scheduled_batch_index++, std::move(batch)));
+		const auto batch_index = gstate.scheduled_batch_index++;
+		if (gstate.planning_enabled) {
+			// ordered planning runs one batch at a time, in batch order, outside COPY's locks; batches queue
+			// here and the chain publishes each batch's preparation after its scan. Scheduling happens after
+			// the lock is released: ScheduleTask takes the executor mutex, and acquiring it under the state
+			// lock inverts the lock order with the executor running this operator's state initialization
+			bool schedule_plan_task = false;
+			unique_ptr<FixedRawBatchData> planned;
+			{
+				annotated_lock_guard<annotated_mutex> guard(gstate.lock);
+				batch->batch_index = batch_index;
+				gstate.plan_queue.push_back(std::move(batch));
+				if (!gstate.plan_in_flight) {
+					gstate.plan_in_flight = true;
+					planned = std::move(gstate.plan_queue.front());
+					gstate.plan_queue.pop_front();
+					schedule_plan_task = true;
+				}
+			}
+			if (schedule_plan_task) {
+				executor.ScheduleTask(make_uniq<PlanBatchTask>(executor, *this, context, gstate, std::move(planned)));
+			}
+		} else {
+			executor.ScheduleTask(
+			    make_uniq<PrepareBatchTask>(executor, *this, context, gstate, batch_index, std::move(batch)));
+		}
 		if (++pending_tasks >= max_tasks) {
 			executor.WorkOnTasks();
 			FlushBatchData(context, gstate);

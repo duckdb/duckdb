@@ -60,6 +60,12 @@ struct LocalFunctionData {
 struct GlobalFunctionData {
 	virtual ~GlobalFunctionData() = default;
 
+	//! Whether this copy wants ordered batch planning for the current query. Only consulted when plan_batch is
+	//! defined; when it returns false, COPY never schedules the planning stage. Defaults to false.
+	virtual bool NeedsBatchPlanning() const {
+		return false;
+	}
+
 	template <class TARGET>
 	TARGET &Cast() {
 		DynamicCastCheck<TARGET>(this);
@@ -85,6 +91,38 @@ struct PreparedBatchData {
 		DynamicCastCheck<TARGET>(this);
 		return reinterpret_cast<const TARGET &>(*this);
 	}
+};
+
+//! Opaque, owned result of ordered batch planning. COPY stores it with the batch and hands it to prepare_batch;
+//! only the copy function interprets it.
+struct CopyBatchPlan {
+	virtual ~CopyBatchPlan() = default;
+
+	template <class TARGET>
+	TARGET &Cast() {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<TARGET &>(*this);
+	}
+	template <class TARGET>
+	const TARGET &Cast() const {
+		DynamicCastCheck<TARGET>(this);
+		return reinterpret_cast<const TARGET &>(*this);
+	}
+};
+
+//! One batch handed to prepare_batch.
+struct CopyBatch {
+	CopyBatch();
+	explicit CopyBatch(unique_ptr<ColumnDataCollection> collection_p);
+	CopyBatch(unique_ptr<ColumnDataCollection> collection_p, unique_ptr<CopyBatchPlan> plan_p);
+	~CopyBatch();
+
+	CopyBatch(CopyBatch &&other) noexcept;
+	CopyBatch &operator=(CopyBatch &&other) noexcept;
+
+	unique_ptr<ColumnDataCollection> collection;
+	//! Null when plan_batch is not defined or planning is skipped
+	unique_ptr<CopyBatchPlan> plan;
 };
 
 struct CopyFunctionBindInput {
@@ -187,9 +225,16 @@ typedef unique_ptr<FunctionData> (*copy_from_bind_t)(ClientContext &context, Cop
                                                      vector<LogicalType> &expected_types);
 typedef CopyFunctionExecutionMode (*copy_to_execution_mode_t)(bool preserve_insertion_order, bool supports_batch_index);
 
+//! Optional ordered planning. COPY calls this in batch order, outside its bookkeeping lock, and owns the result
+//! until that batch is prepared. The result must not point into writer state. Only called when the global state
+//! opts in through NeedsBatchPlanning, and only for a fixed single destination.
+typedef unique_ptr<CopyBatchPlan> (*copy_plan_batch_t)(ClientContext &context, const FunctionData &bind_data,
+                                                       GlobalFunctionData &gstate, ColumnDataCollection &collection,
+                                                       idx_t batch_index);
+//! Prepares one batch for flushing. 'plan' is null when the copy function does not define plan_batch or planning
+//! is skipped.
 typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, const FunctionData &bind_data,
-                                                              GlobalFunctionData &gstate,
-                                                              unique_ptr<ColumnDataCollection> collection);
+                                                              GlobalFunctionData &gstate, CopyBatch batch);
 typedef void (*copy_flush_batch_t)(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                    PreparedBatchData &batch);
 
@@ -292,6 +337,7 @@ public:
 	copy_to_initialize_operator_t initialize_operator;
 	copy_to_propagate_statistics_t copy_to_propagate_statistics = nullptr;
 
+	copy_plan_batch_t plan_batch;
 	copy_prepare_batch_t prepare_batch;
 	copy_flush_batch_t flush_batch;
 	copy_file_size_bytes_t file_size_bytes;
