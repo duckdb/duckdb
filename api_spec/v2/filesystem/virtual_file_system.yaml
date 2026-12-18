@@ -478,7 +478,8 @@ callbacks:
       engine cache the file's contents across queries and know when to invalidate them. A file whose size is unknown,
       such as a forward-only stream, leaves the size unset. The engine then finds the end by reading, and readers that
       need the size up front reject the file. Setting the type to `FILE_TYPE_PIPE` tells the engine to read the file as
-      a pipe, and any other type means a regular file. The engine calls this whenever it needs the size, so it should be
+      a pipe, and any other type means a regular file; a file system that set `VFS_PROPERTY_HAS_PIPES` to false must not
+      report a pipe, and the engine rejects one. The engine calls this whenever it needs the size, so it should be
       cheap.
 
       This callback is optional. Without it the engine reports what the "open" callback reported, or the metadata it was

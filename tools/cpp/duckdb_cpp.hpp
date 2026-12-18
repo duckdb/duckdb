@@ -7714,7 +7714,8 @@ public:
 
 	/// Adds an entry: a name relative to the listed directory for a listing, which the caller joins onto it, and
 	/// a full path for a glob, which the engine opens as given. Every entry of a glob is a file to open, so its
-	/// type is `REGULAR`, or `PIPE` for a stream.
+	/// type is `REGULAR`, or `PIPE` for a stream. A file system registered with `SetHasPipes(false)` must not list a
+	/// `PIPE`; the engine rejects the listing.
 	auto AddEntry(std::string_view path, FileType type) -> FileListing &;
 	/// Adds an entry along with what is already known about it, such as its size, which the engine hands back to
 	/// the open callback when it opens the entry. The metadata is copied, and the entry's type is `type` whatever
@@ -8003,9 +8004,9 @@ public:
 
 	/// Whether a path can be a pipe; true by default, and then the engine asks the stat callback on every open. A
 	/// file system without pipes, such as an object store where every stat is a request, sets false: no path is then
-	/// a pipe, and the engine does not ask. False is a promise for every path it claims: its callbacks (stat, file
-	/// stat, open metadata) then must not report `FileType::PIPE`, and the engine rejects one that does. An overlay
-	/// sets false only if no file system it wraps has pipes.
+	/// a pipe, and the engine does not ask. False is a promise for every path it claims: its callbacks then must not
+	/// report `FileType::PIPE`, and the engine rejects one that does. An overlay sets false only if no file system it
+	/// wraps has pipes.
 	auto SetHasPipes(bool has_pipes) & -> VirtualFileSystem &;
 
 	auto SetClaimCallback(ClaimCallback callback) & -> VirtualFileSystem &;

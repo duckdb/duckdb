@@ -334,14 +334,28 @@ protected:
 			                            config.name, file.path);
 		}
 
-		if (reported) {
-			RequireNoPipe(reported->data, file.path, "The open callback");
-		} else if (!cb.stat) {
-			// Then what the open was given is what the engine knows about the file.
-			RequireNoPipe(metadata.data, file.path, "The metadata given to the open");
-		}
 		auto handle = make_uniq<CV2VirtualFile>(*this, file.path, flags, std::move(info.data));
 		handle->op_info = SystemInfo(nullptr);
+		try {
+			if (reported) {
+				RequireNoPipe(reported->data, file.path, "The open callback");
+			} else if (!cb.stat) {
+				// Then what the open was given is what the engine knows about the file.
+				RequireNoPipe(metadata.data, file.path, "The metadata given to the open");
+			}
+		} catch (...) {
+			// The file is open, so it is closed, or for a write abandoned, as any other failed open is.
+			auto error = std::current_exception();
+			try {
+				if (flags.OpenForWriting()) {
+					AbortFileWrite(*handle);
+				} else {
+					handle->Close();
+				}
+			} catch (...) { // NOLINT: the rejection is the error to report
+			}
+			std::rethrow_exception(error);
+		}
 		handle->is_seekable = info.is_seekable;
 		handle->is_on_disk = info.is_on_disk;
 		if (!cb.stat) {

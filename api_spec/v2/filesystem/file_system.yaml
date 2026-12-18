@@ -1287,7 +1287,8 @@ functions:
 
       From either "stat" callback of a virtual file system, a path or file whose type is never set is a regular file.
       From the file-level "stat" callback, `FILE_TYPE_PIPE` makes the engine treat the open file as a pipe, and anything
-      else as a regular file. A listing entry takes its type from `[[file_listing_add_entry]]` instead.
+      else as a regular file. A listing entry takes its type from `[[file_listing_add_entry]]` instead. A virtual file
+      system that set `VFS_PROPERTY_HAS_PIPES` to false must not report `FILE_TYPE_PIPE`; the engine rejects it.
       `FILE_TYPE_INVALID` is rejected, as is any value that is not a `[[FILE_TYPE]]`.
     parameters:
       metadata:
@@ -1449,7 +1450,8 @@ functions:
       type:
         type: FILE_TYPE
         description: What the entry is. From the "list" callback, whatever the entry is. From the "glob" callback every
-          entry is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream.
+          entry is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream. A file system
+          that set `VFS_PROPERTY_HAS_PIPES` to false must not list a pipe; the engine rejects the listing.
       metadata:
         type: file_metadata_view
         description: Optional. What is known about the entry. Borrowed and copied.

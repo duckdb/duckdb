@@ -4492,8 +4492,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_metadata_copy(duckdb_v2_file_metadat
  *
  * From either "stat" callback of a virtual file system, a path or file whose type is never set is a regular file. From
  * the file-level "stat" callback, `FILE_TYPE_PIPE` makes the engine treat the open file as a pipe, and anything else as
- * a regular file. A listing entry takes its type from `duckdb_v2_file_listing_add_entry()` instead. `FILE_TYPE_INVALID`
- * is rejected, as is any value that is not a `DUCKDB_V2_FILE_TYPE`.
+ * a regular file. A listing entry takes its type from `duckdb_v2_file_listing_add_entry()` instead. A virtual file
+ * system that set `VFS_PROPERTY_HAS_PIPES` to false must not report `FILE_TYPE_PIPE`; the engine rejects it.
+ * `FILE_TYPE_INVALID` is rejected, as is any value that is not a `DUCKDB_V2_FILE_TYPE`.
  *
  * history:
  * - unstable: v2.1.0
@@ -4632,7 +4633,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_listing_create(duckdb_v2_file_listin
  * @param path_length The length of `path` in bytes. `path` need not be null-terminated and may be NULL only when this
  * is 0.
  * @param type What the entry is. From the "list" callback, whatever the entry is. From the "glob" callback every entry
- * is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream.
+ * is a file the engine will open, so `FILE_TYPE_REGULAR`, or `FILE_TYPE_PIPE` for a stream. A file system that set
+ * `VFS_PROPERTY_HAS_PIPES` to false must not list a pipe; the engine rejects the listing.
  * @param metadata Optional. What is known about the entry. Borrowed and copied.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
@@ -18695,7 +18697,8 @@ typedef void (*duckdb_v2_vfs_file_write_at_callback_fn)(duckdb_v2_vfs_info_handl
  * engine cache the file's contents across queries and know when to invalidate them. A file whose size is unknown, such
  * as a forward-only stream, leaves the size unset. The engine then finds the end by reading, and readers that need the
  * size up front reject the file. Setting the type to `FILE_TYPE_PIPE` tells the engine to read the file as a pipe, and
- * any other type means a regular file. The engine calls this whenever it needs the size, so it should be cheap.
+ * any other type means a regular file; a file system that set `VFS_PROPERTY_HAS_PIPES` to false must not report a pipe,
+ * and the engine rejects one. The engine calls this whenever it needs the size, so it should be cheap.
  *
  * This callback is optional. Without it the engine reports what the "open" callback reported, or the metadata it was
  * given when it reported none, which for a file that a listing described takes no code at all. Once such a file is
