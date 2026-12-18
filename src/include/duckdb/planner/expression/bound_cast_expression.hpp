@@ -47,6 +47,11 @@ struct BoundCastExpression {
 	DUCKDB_API static unique_ptr<Expression> AddCastToType(ClientContext &context, unique_ptr<Expression> expr,
 	                                                       const LogicalType &target_type, bool try_cast = false);
 
+	//! Returns true if AddCastToType adds no cast from source_type to target_type, so the expression keeps its own
+	//! type: the types are equal, or both are lists of one child type without extension info, whatever the name of
+	//! the target.
+	DUCKDB_API static bool CastIsElided(const LogicalType &source_type, const LogicalType &target_type);
+
 	//! If the expression returns an array, cast it to return a list with the same child type. Otherwise do nothing.
 	DUCKDB_API static unique_ptr<Expression> AddArrayCastToList(ClientContext &context, unique_ptr<Expression> expr);
 

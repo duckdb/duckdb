@@ -311,6 +311,11 @@ BoundExpressionSQLExportState::ExportColumnRef(const BoundColumnRefExpression &e
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 			    path, "column_collation_reset", "Clearing an input collation requires a SQL representation")});
 		}
+		if (expression.GetReturnType().HasAlias()) {
+			// COLLATE does not bind over a VARCHAR registered under a name. The typed NULL of the name states its
+			// collation, and the binder elides a plain cast between two types that differ in their collations alone.
+			return CastToConstructedType(expression.GetReturnType(), std::move(result.GetValue()), path);
+		}
 		return BoundExpressionSQLExportState::PreserveCollation(expression.GetReturnType(), std::move(result), path);
 	}
 	return result;
@@ -396,12 +401,18 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const B
 		return BoundExpressionSQLExportResult::Success(std::move(result));
 	}
 	if (BoundExpressionSQLExportState::HasNestedCollation(expression.GetReturnType())) {
-		if (BoundCastExpression::IsTryCast(expression) ||
-		    expression.GetReturnType() == expression.GetChildren()[0]->GetReturnType()) {
+		// The binder elides a cast between two types that differ in their collations alone, and between two lists of
+		// one child type, whatever the name of the target: the text would bind to the type of the operand.
+		// cast_to_type has no TRY form: a TRY_CAST is written to the text of its type, which states nested collations
+		// but no aggregate state.
+		auto &operand = *expression.GetChildren()[0];
+		const bool has_type_text = !TypeVisitor::Contains(
+		    expression.GetReturnType(), [](const LogicalType &type) { return type.IsAggregateState(); });
+		if (BoundCastExpression::CastIsElided(operand.GetReturnType(), expression.GetReturnType()) ||
+		    (BoundCastExpression::IsTryCast(expression) && !has_type_text)) {
 			return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 			    path, "nested_result_collation", "This cast cannot preserve nested collations through SQL")});
 		}
-		return CastToConstructedType(expression.GetReturnType(), std::move(child.GetValue()), path);
 	}
 	if (RequiresConstantConstructor(expression.GetReturnType()) && !BoundCastExpression::IsTryCast(expression)) {
 		return CastToConstructedType(expression.GetReturnType(), std::move(child.GetValue()), path);

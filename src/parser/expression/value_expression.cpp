@@ -76,6 +76,13 @@ static unique_ptr<ParsedExpression> ListValueExpression(vector<unique_ptr<Parsed
 	return make_uniq<FunctionExpression>(QualifiedName("system", "main", "list_value"), std::move(children));
 }
 
+//! Whether a value of the list, not NULL and not empty, is written as an array cast to the type. The binder adds no
+//! cast between two lists of one child type, so a list constructor cast to a name binds to the list without the name.
+//! It keeps the cast of an array, whose values and order the list takes over.
+static bool WrittenAsArray(const LogicalType &type, const vector<Value> &children) {
+	return type.HasAlias() && children.size() <= ArrayType::MAX_ARRAY_SIZE;
+}
+
 static vector<unique_ptr<ParsedExpression>> ChildExpressions(const vector<Value> &values) {
 	vector<unique_ptr<ParsedExpression>> result;
 	result.reserve(values.size());
@@ -228,6 +235,11 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 		result->ElseMutable() = empty_list ? ListValueExpression({}) : ConstantExpression::Null();
 		return std::move(result);
 	}
+	if (!value && type.HasAlias()) {
+		// The name states the whole type. A constructor cast to it would lose the name of a list: the binder adds no
+		// cast between two lists of one child type.
+		return CastTo(type, ConstantExpression::Null());
+	}
 	if (type.id() == LogicalTypeId::MAP) {
 		vector<Value> keys, values;
 		if (value) {
@@ -269,6 +281,9 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 		function = "list_value";
 		if (value) {
 			children = ListValue::GetChildren(*value);
+			if (WrittenAsArray(type, *children)) {
+				function = "array_value";
+			}
 		}
 		child_types.resize(children ? children->size() : 1, {Identifier(), ListType::GetChildType(type)});
 		break;
@@ -309,7 +324,8 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	if (type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(type).empty()) {
 		auto result = FromValue(value.WithType(LogicalType::VARCHAR));
 		if (type.HasAlias()) {
-			result = CastTo(type, std::move(result));
+			// the name states the collation, and COLLATE does not bind over a VARCHAR registered under a name
+			return CastTo(type, std::move(result));
 		}
 		return make_uniq<CollateExpression>(StringType::GetCollation(type), std::move(result));
 	}
@@ -407,6 +423,10 @@ unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 		auto &children = ListValue::GetChildren(value);
 		if (children.empty()) {
 			return CastTo(type, ListValueExpression({}));
+		}
+		if (WrittenAsArray(type, children)) {
+			return CastTo(type, make_uniq<FunctionExpression>(QualifiedName("system", "main", "array_value"),
+			                                                  ChildExpressions(children)));
 		}
 		return ListValueExpression(ChildExpressions(children));
 	}
