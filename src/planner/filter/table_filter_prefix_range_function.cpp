@@ -19,6 +19,7 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/autovec.hpp"
 #include "duckdb/common/bit_utils.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/enums/vector_type.hpp"
 #include "duckdb/common/helper.hpp"
@@ -188,68 +189,87 @@ public:
 	template <typename T, typename CONVERTER>
 	idx_t LookupKeys(Vector &keys, SelectionVector &result_sel, idx_t count) const {
 		D_ASSERT(count <= keys.size());
-		if (dense) {
-			if constexpr (AutoVec::SupportsBatchRangeChecks<T>()) {
-				if (count >= DENSE_BATCH_SIZE && keys.GetVectorType() == VectorType::FLAT_VECTOR &&
-				    FlatVector::Validity(keys).CannotHaveNull() && result_sel.Capacity() >= count) {
-					return LookupDenseFlat<T, CONVERTER>(FlatVector::GetData<T>(keys), result_sel, count);
-				}
-			}
-			return LookupDense<T, CONVERTER>(keys.Values<T>(), SelectionVector(), result_sel, count);
-		}
-		auto key_entries = keys.Values<T>();
-		if (count >= PREFETCH_MIN_COUNT && ShouldPrefetch<T, CONVERTER>(key_entries, SelectionVector(), count)) {
-			return LookupPrefetched<T, CONVERTER>(key_entries, SelectionVector(), result_sel, count);
-		}
-		idx_t found_count = 0;
-		for (idx_t i = 0; i < count; i++) {
-			const auto key_entry = key_entries[i];
-			if (!key_entry.IsValid()) {
-				continue;
-			}
-			const U comparable = CONVERTER::Convert(key_entry.GetValue());
-			const U y = comparable - min;
-			const U bit_idx = y >> shift;
-			const uint8_t in_range = y <= span;
-			const uint32_t word_idx = (bit_idx >> WORD_SHIFT) & (0U - in_range);
-			const uint8_t bit = (bitmap[word_idx] >> (bit_idx & WORD_MASK)) & 1ULL;
-
-			result_sel.set_index(found_count, i);
-			found_count += bit & in_range;
-		}
-		return found_count;
+		return LookupKeys<T, CONVERTER>(keys, SelectionVector(), result_sel, count);
 	}
 
 	template <typename T, typename CONVERTER>
 	idx_t LookupKeys(Vector &keys, const SelectionVector &sel, SelectionVector &result_sel, idx_t count) const {
-		auto key_entries = keys.Values<T>();
+		if (ForVector::IsFor(keys) && !FlatVector::Validity(keys).CanHaveNull()) {
+			const auto data = FlatVector::GetDataUnsafe(keys);
+			return ForVector::DispatchStored(ForVector::StoredType(keys), [&](auto s) {
+				using S = decltype(s);
+				return Lookup<T, CONVERTER>(NarrowKeys<S, T> {reinterpret_cast<const S *>(data)}, sel, result_sel,
+				                            count);
+			});
+		}
+		return Lookup<T, CONVERTER>(keys.Values<T>(), sel, result_sel, count);
+	}
+
+	//! FOR keys read at their stored width: the lookups see entries that are never NULL
+	template <class S, class T>
+	struct NarrowKeys {
+		struct Entry {
+			S value;
+			bool IsValid() const {
+				return true;
+			}
+			T GetValue() const {
+				return static_cast<T>(value);
+			}
+			T GetValueUnsafe() const {
+				return GetValue();
+			}
+		};
+		const S *data;
+		Entry operator[](idx_t index) const {
+			return {data[index]};
+		}
+		bool CanHaveNull() const {
+			return false;
+		}
+	};
+
+	template <typename T, typename CONVERTER, class KEYS>
+	idx_t Lookup(const KEYS &key_entries, const SelectionVector &sel, SelectionVector &result_sel, idx_t count) const {
 		if (dense) {
 			return LookupDense<T, CONVERTER>(key_entries, sel, result_sel, count);
 		}
 		if (count >= PREFETCH_MIN_COUNT && ShouldPrefetch<T, CONVERTER>(key_entries, sel, count)) {
 			return LookupPrefetched<T, CONVERTER>(key_entries, sel, result_sel, count);
 		}
-		idx_t found_count = 0;
-		for (idx_t i = 0; i < count; i++) {
-			const auto key_entry = key_entries[sel.get_index_unsafe(i)];
-			if (!key_entry.IsValid()) {
-				continue;
-			}
-			const U comparable = CONVERTER::Convert(key_entry.GetValue());
-			const U y = comparable - min;
-			const U bit_idx = y >> shift;
-			const uint8_t in_range = y <= span;
-			const uint32_t word_idx = (bit_idx >> WORD_SHIFT) & (0U - in_range);
-			const uint8_t bit = (bitmap[word_idx] >> (bit_idx & WORD_MASK)) & 1ULL;
+		// the members in locals: the selection stores would otherwise reload them per key
+		const auto bitmap = this->bitmap;
+		const U min = this->min;
+		const U span = this->span;
+		const auto shift = this->shift;
+		// one loop body, instantiated for the identity and for an index selection: no per-key selection test
+		auto lookup = [&](auto key_index) {
+			idx_t found_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key_entry = key_entries[key_index(i)];
+				if (!key_entry.IsValid()) {
+					continue;
+				}
+				const U comparable = CONVERTER::Convert(key_entry.GetValue());
+				const U y = comparable - min;
+				const U bit_idx = y >> shift;
+				const uint8_t in_range = y <= span;
+				const uint32_t word_idx = (bit_idx >> WORD_SHIFT) & (0U - in_range);
+				const uint8_t bit = (bitmap[word_idx] >> (bit_idx & WORD_MASK)) & 1ULL;
 
-			result_sel.set_index(found_count, i);
-			found_count += bit & in_range;
+				result_sel.set_index(found_count, i);
+				found_count += bit & in_range;
+			}
+			return found_count;
+		};
+		if (!sel.IsSet()) {
+			return lookup([](idx_t i) { return i; });
 		}
-		return found_count;
+		return lookup([&](idx_t i) { return sel.get_index_unsafe(i); });
 	}
 
-	template <typename T, typename CONVERTER>
-	bool ShouldPrefetch(const VectorIterator<T> &keys, const SelectionVector &sel, idx_t count) const {
+	template <typename T, typename CONVERTER, class KEYS>
+	bool ShouldPrefetch(const KEYS &keys, const SelectionVector &sel, idx_t count) const {
 #if defined(__GNUC__) || defined(__clang__)
 		if (word_count * sizeof(uint64_t) < PREFETCH_MIN_BYTES) {
 			return false;
@@ -277,11 +297,14 @@ public:
 		return false;
 	}
 
-	template <bool HAS_NULL, typename T, typename CONVERTER>
-	void PreparePositions(const VectorIterator<T> &keys, const SelectionVector &sel, idx_t offset, idx_t count,
+	template <bool HAS_NULL, typename T, typename CONVERTER, class KEYS>
+	void PreparePositions(const KEYS &keys, const SelectionVector &sel, idx_t offset, idx_t count,
 	                      array<uint8_t, STANDARD_VECTOR_SIZE> &bit_offsets,
 	                      array<uint32_t, STANDARD_VECTOR_SIZE> &word_indices,
 	                      array<uint8_t, STANDARD_VECTOR_SIZE> &in_range) const {
+		const U min = this->min;
+		const U span = this->span;
+		const auto shift = this->shift;
 		for (idx_t i = 0; i < count; i++) {
 			const auto entry = keys[sel.get_index(offset + i)];
 			if (HAS_NULL && !entry.IsValid()) {
@@ -299,12 +322,13 @@ public:
 		}
 	}
 
-	template <typename T, typename CONVERTER>
-	idx_t LookupPrefetched(const VectorIterator<T> &key_entries, const SelectionVector &sel,
-	                       SelectionVector &result_sel, idx_t count) const {
+	template <typename T, typename CONVERTER, class KEYS>
+	idx_t LookupPrefetched(const KEYS &key_entries, const SelectionVector &sel, SelectionVector &result_sel,
+	                       idx_t count) const {
 		array<uint8_t, STANDARD_VECTOR_SIZE> bit_offsets;
 		array<uint32_t, STANDARD_VECTOR_SIZE> word_indices;
 		array<uint8_t, STANDARD_VECTOR_SIZE> in_range;
+		const auto bitmap = this->bitmap;
 		idx_t found_count = 0;
 		for (idx_t offset = 0; offset < count;) {
 			const auto batch_count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - offset);
@@ -326,30 +350,8 @@ public:
 		return found_count;
 	}
 
-	template <typename T, typename CONVERTER>
-	idx_t LookupDenseFlat(const T *keys, SelectionVector &result_sel, idx_t count) const {
-		idx_t found_count = 0;
-		idx_t offset = 0;
-		for (; offset + DENSE_BATCH_SIZE <= count; offset += DENSE_BATCH_SIZE) {
-			bool matches[DENSE_BATCH_SIZE];
-			for (idx_t i = 0; i < DENSE_BATCH_SIZE; i++) {
-				const U y = CONVERTER::Convert(keys[offset + i]) - min;
-				matches[i] = y <= span;
-			}
-			found_count += SelectionVector::SelectFromBoolean(
-			    matches, nullptr, DENSE_BATCH_SIZE, array_ptr<sel_t>(result_sel.data() + found_count, DENSE_BATCH_SIZE),
-			    {}, offset);
-		}
-		for (; offset < count; offset++) {
-			const U y = CONVERTER::Convert(keys[offset]) - min;
-			result_sel.AppendIf(found_count, offset, y <= span);
-		}
-		return found_count;
-	}
-
-	template <typename T, typename CONVERTER>
-	idx_t LookupDense(const VectorIterator<T> &keys, const SelectionVector &sel, SelectionVector &result_sel,
-	                  idx_t count) const {
+	template <typename T, typename CONVERTER, class KEYS>
+	idx_t LookupDense(const KEYS &keys, const SelectionVector &sel, SelectionVector &result_sel, idx_t count) const {
 		// A bitmap with every bucket set is equivalent to its bounds.
 		idx_t found_count = 0;
 		for (idx_t i = 0; i < count; i++) {

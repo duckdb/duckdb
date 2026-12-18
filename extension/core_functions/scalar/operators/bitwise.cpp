@@ -90,6 +90,8 @@ static scalar_function_t GetScalarIntegerBinaryFunction(const LogicalType &type)
 namespace {
 
 struct BitwiseANDOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left & right;
@@ -118,8 +120,8 @@ ScalarFunctionSet BitwiseAndFun::GetFunctions() {
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseANDOperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -129,6 +131,8 @@ ScalarFunctionSet BitwiseAndFun::GetFunctions() {
 namespace {
 
 struct BitwiseOROperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left | right;
@@ -157,8 +161,8 @@ ScalarFunctionSet BitwiseOrFun::GetFunctions() {
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseOROperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -168,6 +172,8 @@ ScalarFunctionSet BitwiseOrFun::GetFunctions() {
 namespace {
 
 struct BitwiseXOROperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA left, TB right) {
 		return left ^ right;
@@ -196,8 +202,8 @@ ScalarFunctionSet BitwiseXorFun::GetFunctions() {
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseXOROperation);
 	bit_fun.GetSignature().AddParameter("left", LogicalType::BIT).AddParameter("right", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -207,6 +213,8 @@ ScalarFunctionSet BitwiseXorFun::GetFunctions() {
 namespace {
 
 struct BitwiseNotOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
 		return ~input;
@@ -234,8 +242,8 @@ ScalarFunctionSet BitwiseNotFun::GetFunctions() {
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseNOTOperation);
 	bit_fun.GetSignature().AddParameter("input", LogicalType::BIT);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 
@@ -322,6 +330,8 @@ bool RightShiftInRange(T shift) {
 }
 
 struct BitwiseShiftRightOperator {
+	static constexpr bool SUPPORTS_DENSE_DICTIONARY = true;
+
 	template <class TA, class TB, class TR>
 	static inline TR Operation(TA input, TB shift) {
 		return RightShiftInRange(shift) ? input >> shift : 0;
@@ -356,8 +366,8 @@ ScalarFunctionSet RightShiftFun::GetFunctions() {
 	}
 	ScalarFunction bit_fun({}, LogicalType::BIT, BitwiseShiftRightOperation);
 	bit_fun.GetSignature().AddParameter("input", LogicalType::BIT).AddParameter("shift", LogicalType::INTEGER);
+	bit_fun.SetFallible();
 	functions.AddFunction(bit_fun);
-	functions.SetFallible();
 	return functions;
 }
 

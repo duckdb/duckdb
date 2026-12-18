@@ -216,6 +216,13 @@ public:
 	void SetStatisticsCallback(cast_statistics_t new_statistics) {
 		statistics = new_statistics;
 	}
+	//! Whether this is a default integer cast, whose result over a narrow payload that fits the target is the payload
+	bool CopiesNarrowPayload() const {
+		return copies_narrow_payload;
+	}
+	void SetCopiesNarrowPayload() {
+		copies_narrow_payload = true;
+	}
 	void SetInitLocalState(init_cast_local_state_t new_init_local_state) {
 		init_local_state = new_init_local_state;
 	}
@@ -252,6 +259,7 @@ private:
 	cast_statistics_t statistics = nullptr;
 	FunctionStability stability = FunctionStability::CONSISTENT;
 	bool fallible = false;
+	bool copies_narrow_payload = false;
 };
 
 struct BindCastInput {

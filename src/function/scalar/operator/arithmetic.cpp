@@ -12,6 +12,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/vector/for_vector.hpp"
 #include "duckdb/common/operator/negate.hpp"
 #include "duckdb/common/operator/numeric_binary_operators.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -283,6 +284,150 @@ struct DecimalArithmeticBindData : public FunctionData {
 	bool check_overflow;
 };
 
+//! Lanes of at most 8 bytes auto-vectorize; the hugeint and bignum kernels stay scalar
+static bool IsAutoVectorizedWidth(PhysicalType type) {
+	return GetTypeIdSize(type) <= sizeof(int64_t);
+}
+
+//===--------------------------------------------------------------------===//
+// FOR arithmetic: + - * read narrow payloads through the executor, and the result stays narrow when its bound allows
+//===--------------------------------------------------------------------===//
+//! Both sides widen to the result type before the operation, so the executor's kernels run on mixed widths
+template <class OP>
+struct ForArithOperator {
+	template <class L, class R, class RES>
+	static inline RES Operation(L left, R right) {
+		return OP::template Operation<RES, RES, RES>(static_cast<RES>(left), static_cast<RES>(right));
+	}
+};
+
+//! Upper bound of an operand: a FOR payload's maximum or a non-negative constant; false for plain data
+static bool ForArithMax(const Vector &vector, uint64_t &max) {
+	if (ForVector::IsFor(vector)) {
+		max = ForVector::MaxStored(vector);
+		return true;
+	}
+	if (vector.GetVectorType() != VectorType::CONSTANT_VECTOR || ConstantVector::IsNull(vector)) {
+		return false;
+	}
+	const auto value = *ConstantVector::GetData<int64_t>(vector);
+	max = static_cast<uint64_t>(value);
+	return value >= 0;
+}
+
+//! Upper bound of the result; true when the result is also provably non-negative
+template <class OP>
+static bool ForArithBound(const Vector &left, const Vector &right, uint64_t &bound) {
+	uint64_t l, r;
+	if (!ForArithMax(left, l) || !ForArithMax(right, r)) {
+		return false;
+	}
+	if constexpr (std::is_same<OP, SubtractOperator>::value) {
+		bound = l; // only a constant minuend keeps every difference non-negative
+		return left.GetVectorType() == VectorType::CONSTANT_VECTOR && l >= r;
+	} else if constexpr (std::is_same<OP, MultiplyOperator>::value) {
+		return TryMultiplyOperator::Operation(l, r, bound);
+	} else {
+		return TryAddOperator::Operation(l, r, bound);
+	}
+}
+
+//! The type an operand is read at: a FOR payload's stored width (8 bytes hold values below 2^63 and read as int64)
+static LogicalType ForArithType(const Vector &vector) {
+	if (!ForVector::IsFor(vector)) {
+		return vector.GetType();
+	}
+	switch (ForVector::StoredWidth(vector)) {
+	case 1:
+		return LogicalType::UTINYINT;
+	case 2:
+		return LogicalType::USMALLINT;
+	case 4:
+		return LogicalType::UINTEGER;
+	default:
+		return LogicalType::BIGINT;
+	}
+}
+
+//! Run + - * with a FOR operand through the executor, on views of the operands at their stored types. The FOR flag is
+//! lowered on the buffers while the executor reads them, so neither of its paths widens a payload.
+template <class OP>
+static bool TryForArithmetic(Vector &left, Vector &right, Vector &result, idx_t count) {
+	const bool l_for = ForVector::IsFor(left);
+	const bool r_for = ForVector::IsFor(right);
+	if (count == 0 || !(l_for || r_for) ||
+	    !(l_for || FlatVector::IsFlatOrFor(left) || left.GetVectorType() == VectorType::CONSTANT_VECTOR) ||
+	    !(r_for || FlatVector::IsFlatOrFor(right) || right.GetVectorType() == VectorType::CONSTANT_VECTOR)) {
+		return false;
+	}
+	uint64_t bound;
+	const bool bounded = ForArithBound<OP>(left, right, bound);
+	ForVector::Discard(result); // the payload is rewritten wholesale
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	const bool narrow = bounded && bound <= NumericLimits<uint32_t>::Maximum() && ForVector::CanProduce(result, count);
+	Vector lview(ForArithType(left), left.GetBufferRef());
+	Vector rview(ForArithType(right), right.GetBufferRef());
+	Vector resview(narrow ? LogicalType::UINTEGER : LogicalType::BIGINT, result.GetBufferRef());
+	if (l_for) {
+		left.BufferMutable().SetVectorTypeOnly(VectorType::FLAT_VECTOR);
+	}
+	if (r_for) {
+		right.BufferMutable().SetVectorTypeOnly(VectorType::FLAT_VECTOR);
+	}
+	ForVector::DispatchStored<int64_t>(lview.GetType().InternalType(), [&](auto lt) {
+		ForVector::DispatchStored<int64_t>(rview.GetType().InternalType(), [&](auto rt) {
+			ForVector::DispatchStored<int64_t>(resview.GetType().InternalType(), [&](auto st) {
+				// a constant is the only 8-byte operand of a 4-byte result; it is below the bound, so it casts exactly
+				BinaryExecutor::Execute<decltype(lt), decltype(rt), decltype(st), ForArithOperator<OP>,
+				                        BinaryStandardOperatorWrapper>(lview, rview, resview, count);
+			});
+		});
+	});
+	if (l_for) {
+		left.BufferMutable().SetVectorTypeOnly(VectorType::FOR_VECTOR);
+	}
+	if (r_for) {
+		right.BufferMutable().SetVectorTypeOnly(VectorType::FOR_VECTOR);
+	}
+	if (narrow) {
+		ForVector::Create(result, PhysicalType::UINT32, bound, count);
+	} else if (bounded) { // full width, but with a known maximum
+		ForVector::Create(result, PhysicalType::UINT64, bound, count);
+	}
+	return true;
+}
+
+template <class OP>
+static void ForDenseKernel(Vector &left, optional_ptr<Vector> right, Vector &result, idx_t count) {
+	if (!TryForArithmetic<OP>(left, *right, result, count)) {
+		BinaryExecutor::ExecuteStandard<int64_t, int64_t, int64_t, OP>(left, *right, result, count);
+	}
+}
+
+template <class OP>
+static void ForAwareFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	if ((input.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR ||
+	     input.data[1].GetVectorType() == VectorType::DICTIONARY_VECTOR) &&
+	    ExecuteFunctionState::TryExecuteDenseFunction(input, state, result, ForDenseKernel<OP>)) {
+		return;
+	}
+	if (!TryForArithmetic<OP>(input.data[0], input.data[1], result, input.size())) {
+		ScalarFunction::BinaryFunction<int64_t, int64_t, int64_t, ForArithOperator<OP>>(input, state, result);
+	}
+}
+
+//! The kernel of an operation whose result cannot overflow: an int64 + - * reads FOR payloads narrow
+template <class OP>
+static void SetNoOverflowKernel(BoundScalarFunction &function, PhysicalType type) {
+	constexpr bool divide = std::is_same<OP, DivideOperator>::value; // a discarded row may divide by zero
+	if (type == PhysicalType::INT64 && !divide) {
+		function.SetFunctionCallback(ForAwareFunction<OP>);
+	} else {
+		function.SetFunctionCallback(GetScalarDecimalFunction<OP>(type));
+	}
+	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+}
+
 template <class OP, class PROPAGATE, class BASEOP>
 unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
@@ -357,14 +502,7 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 		if (input.bind_data) {
 			input.bind_data.write().Cast<DecimalArithmeticBindData>().check_overflow = false;
 		}
-		if constexpr (HasBignumOperation<BASEOP>::value) {
-			expr.FunctionMutable().SetFunctionCallback(
-			    GetScalarDecimalFunction<BASEOP>(expr.GetReturnType().InternalType()));
-		} else {
-			expr.FunctionMutable().SetFunctionCallback(
-			    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
-		}
-		expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		SetNoOverflowKernel<BASEOP>(expr.FunctionMutable(), expr.GetReturnType().InternalType());
 	}
 	auto result = BaseStatistics::CreateEmpty(expr.GetReturnType());
 	if (bignum_tier) {
@@ -509,8 +647,7 @@ void DecimalAddSubtractResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(result_type.InternalType()));
 	} else {
 		// the result type holds every result of the operation, so it cannot overflow
-		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(result_type.InternalType()));
-		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		SetNoOverflowKernel<OP>(bound_function, result_type.InternalType());
 	}
 	if (IS_SUBTRACT) {
 		bound_function.SetStatisticsCallback(
@@ -538,8 +675,7 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
-		bound_function.SetFunctionCallback(GetScalarDecimalFunction<OP>(return_type.InternalType()));
-		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		SetNoOverflowKernel<OP>(bound_function, return_type.InternalType());
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);
@@ -942,15 +1078,16 @@ static void DecimalNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	if (decimal_type.InternalType() == PhysicalType::VARCHAR) {
 		// the bignum_t tier negates the BIGNUM blob
 		bound_function.SetFunctionCallback(BignumNegate);
-	} else if (width <= Decimal::MAX_WIDTH_INT16) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::SMALLINT));
-	} else if (width <= Decimal::MAX_WIDTH_INT32) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::INTEGER));
 	} else if (width <= Decimal::MAX_WIDTH_INT64) {
-		bound_function.SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<NegateOperator>(LogicalTypeId::BIGINT));
+		// the stored range of the decimal excludes the integer minimum, so the negation cannot overflow
+		auto id = LogicalTypeId::BIGINT;
+		if (width <= Decimal::MAX_WIDTH_INT16) {
+			id = LogicalTypeId::SMALLINT;
+		} else if (width <= Decimal::MAX_WIDTH_INT32) {
+			id = LogicalTypeId::INTEGER;
+		}
+		bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(id));
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	} else {
 		D_ASSERT(width <= Decimal::MAX_WIDTH_INT128);
 		bound_function.SetFunctionCallback(
@@ -996,6 +1133,25 @@ static void IntegerNegateResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateOperator>(promoted_type));
 }
 
+//! A negation the statistics prove in range runs the unchecked kernel
+static unique_ptr<BaseStatistics> PropagateNegateStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &lstats = input.child_stats[0];
+	auto &expr = input.expr;
+	const auto &type = expr.GetReturnType();
+	if (!NumericStats::HasMinMax(lstats) || !IsAutoVectorizedWidth(type.InternalType()) ||
+	    NumericStats::Min(lstats) == Value::MinimumValue(type)) {
+		return nullptr;
+	}
+	auto &function = expr.FunctionMutable();
+	function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(type));
+	function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	auto stats = NumericStats::CreateEmpty(type);
+	NumericStats::SetMin(stats, Value::Numeric(type, -NumericStats::Max(lstats).GetValue<int64_t>()));
+	NumericStats::SetMax(stats, Value::Numeric(type, -NumericStats::Min(lstats).GetValue<int64_t>()));
+	stats.CopyValidity(lstats);
+	return stats.ToUnique();
+}
+
 ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::INTERVAL) {
 		ScalarFunction func("-", {type}, type, ScalarFunction::UnaryFunction<interval_t, interval_t, NegateOperator>);
@@ -1015,7 +1171,12 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 		D_ASSERT(type.IsNumeric());
 		ScalarFunction func("-", {type}, type, ScalarFunction::GetScalarUnaryFunction<NegateOperator>(type));
 		func.SetResolveTypesCallback(IntegerNegateResolveTypes);
-		func.SetFallible();
+		if (type.IsFloating()) {
+			func.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<NegateNoCheckOperator>(type));
+		} else {
+			func.SetFallible();
+			func.SetStatisticsCallback(type.IsSigned() ? PropagateNegateStats : nullptr);
+		}
 		func.SetUnaryArgProperties(ArgProperties().StrictlyDecreasing());
 		return func;
 	}
@@ -1333,8 +1494,7 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		    GetScalarDecimalFunction<DecimalMultiplyOverflowCheck>(result_type.InternalType()));
 	} else {
 		// the result type holds every product of the input types, so the operation cannot overflow
-		bound_function.SetFunctionCallback(GetScalarDecimalFunction<MultiplyOperator>(result_type.InternalType()));
-		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		SetNoOverflowKernel<MultiplyOperator>(bound_function, result_type.InternalType());
 	}
 	bound_function.SetStatisticsCallback(
 	    PropagateNumericStats<TryDecimalMultiply, MultiplyPropagateStatistics, MultiplyOperator>);
@@ -1365,9 +1525,9 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 			    {type, type}, type, GetScalarIntegerFunction<MultiplyOperatorOverflowCheck>(type.InternalType()),
 			    nullptr, PropagateNumericStats<TryMultiplyOperator, MultiplyPropagateStatistics, MultiplyOperator>));
 		} else if (type.IsFloating()) {
-			multiply.AddFunction(ScalarFunction({type, type}, type,
-			                                    GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()), nullptr,
-			                                    PropagateFloatingStats<MultiplyPropagateStatistics, MultiplyOperator>));
+			ScalarFunction function({type, type}, type, GetScalarBinaryFunction<MultiplyOperator>(type.InternalType()),
+			                        nullptr, PropagateFloatingStats<MultiplyPropagateStatistics, MultiplyOperator>);
+			multiply.AddFunction(function);
 		} else {
 			multiply.AddFunction(
 			    ScalarFunction({type, type}, type, GetScalarBinaryFunction<MultiplyOperator>(type.InternalType())));

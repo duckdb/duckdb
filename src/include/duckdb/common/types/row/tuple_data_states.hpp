@@ -137,6 +137,9 @@ struct TupleDataChunkState {
 	unsafe_vector<reference<TupleDataChunkPart>> chunk_parts;
 	unsafe_vector<pair<idx_t, idx_t>> chunk_part_indices;
 
+	//! Whether a unified format reads a FOR vector narrow, which holds only while nothing widens the vector
+	bool narrow_formats = false;
+
 	void ResetForScan() {
 		column_ids.clear();
 		chunk_lock = nullptr;
