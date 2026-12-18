@@ -1,0 +1,593 @@
+# name: test/sql/prepared/prepared_search_path_bind_once.test
+# description: How often an EXECUTE after a search path change binds the statement, counted by a table function argument
+# group: [prepared]
+
+statement ok
+CREATE SCHEMA other;
+
+statement ok
+CREATE SCHEMA other2;
+
+statement ok
+CREATE SEQUENCE other.seq;
+
+statement ok
+BEGIN;
+
+# a reused plan is prepared again once, and the EXECUTE runs on it
+statement ok
+PREPARE q_seq AS SELECT count(*) + $1::INTEGER FROM range(nextval('other.seq'));
+
+statement ok
+SET schema = 'other';
+
+query I
+EXECUTE q_seq(0);
+----
+2
+
+query I
+EXECUTE q_seq(0);
+----
+2
+
+# a value of another type binds the statement once with its value
+statement ok
+SET schema = 'other2';
+
+query I
+EXECUTE q_seq(0::BIGINT);
+----
+3
+
+# a statement whose parameter type is unresolved binds once at every EXECUTE
+statement ok
+PREPARE q_arg AS SELECT count(*) + $1 FROM range(nextval('other.seq'));
+
+statement ok
+SET schema = 'other';
+
+query I
+EXECUTE q_arg(0);
+----
+5
+
+statement ok
+SET schema = 'other2';
+
+statement ok
+PREPARE q_glob AS SELECT count(*) + $1::INTEGER FROM glob('no_such_file_' || nextval('other.seq'));
+
+statement ok
+SET schema = 'other';
+
+statement ok
+EXECUTE q_glob(1);
+
+query I
+SELECT currval('other.seq');
+----
+7
+
+statement ok
+COMMIT;
+
+# the first EXECUTE after a change binds once, also when the new binding reads a table or is planned without a plan
+statement ok
+CREATE SCHEMA d1_tabl;
+
+statement ok
+CREATE SCHEMA d1_cons;
+
+statement ok
+CREATE SEQUENCE d1_cons.seq;
+
+statement ok
+CREATE TABLE d1_cons.one_row AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO d1_tabl.abs(x) AS x + (SELECT count(*) FROM d1_cons.one_row);
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_cons';
+
+statement ok
+PREPARE q_tabl AS SELECT count(*) + abs($1::INTEGER) FROM range(nextval('d1_cons.seq'));
+
+statement ok
+SET schema = 'd1_tabl';
+
+query I
+EXECUTE q_tabl(0);
+----
+3
+
+# going back from the binding without a plan prepares the statement once and keeps that plan
+statement ok
+SET schema = 'd1_cons';
+
+query I
+EXECUTE q_tabl(0);
+----
+3
+
+query I
+EXECUTE q_tabl(0);
+----
+3
+
+statement ok
+PREPARE q_tabl_noarg AS SELECT count(*) + abs(0) FROM range(nextval('d1_cons.seq'));
+
+statement ok
+SET schema = 'd1_tabl';
+
+query I
+EXECUTE q_tabl_noarg;
+----
+6
+
+query I
+EXECUTE q_tabl_noarg;
+----
+7
+
+statement ok
+COMMIT;
+
+# a macro the new path adds binds once, as the direct query does
+statement ok
+CREATE SCHEMA d1_abs;
+
+statement ok
+CREATE SEQUENCE d1_abs.seq;
+
+statement ok
+CREATE MACRO d1_abs.abs(x) AS 42;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'main';
+
+statement ok
+PREPARE q_abs AS SELECT abs(-1) + count(*) FROM range(nextval('d1_abs.seq'));
+
+statement ok
+SET schema = 'd1_abs';
+
+query I
+EXECUTE q_abs;
+----
+44
+
+query I
+EXECUTE q_abs;
+----
+45
+
+statement ok
+COMMIT;
+
+# a parameter whose type changes on the new path keeps its type and binds once
+statement ok
+CREATE SCHEMA d1_a;
+
+statement ok
+CREATE SCHEMA d1_b;
+
+statement ok
+CREATE TYPE d1_a.v AS INTEGER;
+
+statement ok
+CREATE TYPE d1_b.v AS BIGINT;
+
+statement ok
+CREATE SEQUENCE d1_a.seq;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_a';
+
+statement ok
+PREPARE q_type AS SELECT count(*) + $1::v AS c FROM range(nextval('d1_a.seq'));
+
+statement ok
+SET schema = 'd1_b';
+
+query I
+EXECUTE q_type(0);
+----
+2
+
+statement ok
+COMMIT;
+
+# a bounded sequence advances once when the new path resolves a macro created after the PREPARE
+statement ok
+CREATE SCHEMA d1_max;
+
+statement ok
+CREATE SEQUENCE d1_max.seq MAXVALUE 2;
+
+statement ok
+CREATE SEQUENCE d1_max.seq_args MAXVALUE 2;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'main';
+
+statement ok
+PREPARE q_max AS SELECT abs(-1) + count(*) FROM range(nextval('d1_max.seq'));
+
+statement ok
+PREPARE q_max_args AS SELECT abs(-1) + count(*) + $1::INTEGER FROM range(nextval('d1_max.seq_args'));
+
+statement ok
+CREATE MACRO d1_max.abs(x) AS 8;
+
+statement ok
+SET schema = 'd1_max';
+
+query I
+EXECUTE q_max;
+----
+10
+
+query I
+EXECUTE q_max_args(5);
+----
+15
+
+statement ok
+COMMIT;
+
+# a new binding that binds again at every execution runs this execution once
+statement ok
+CREATE SCHEMA d1_fixed;
+
+statement ok
+CREATE SCHEMA d1_rebind;
+
+statement ok
+CREATE SEQUENCE d1_fixed.seq;
+
+statement ok
+CREATE MACRO d1_fixed.f() AS 0;
+
+statement ok
+CREATE MACRO d1_rebind.f() AS (current_schema() = 'd1_rebind')::INTEGER;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_fixed';
+
+statement ok
+PREPARE q_rebind AS SELECT i + f() AS v FROM query('SELECT ' || nextval('d1_fixed.seq') || ' AS i');
+
+statement ok
+SET schema = 'd1_rebind';
+
+query I
+EXECUTE q_rebind;
+----
+3
+
+statement ok
+COMMIT;
+
+# a parameter that the old binding dropped has no type to keep, so the execution binds once with its value
+statement ok
+CREATE SCHEMA d1_drop_a;
+
+statement ok
+CREATE SCHEMA d1_drop_b;
+
+statement ok
+CREATE SEQUENCE d1_drop_a.seq MAXVALUE 2;
+
+statement ok
+CREATE MACRO d1_drop_a.f(x) AS 0;
+
+statement ok
+CREATE MACRO d1_drop_b.f(x) AS x + 1;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_drop_a';
+
+statement ok
+PREPARE q_drop AS SELECT i + f($1) AS r FROM query('SELECT ' || nextval('d1_drop_a.seq') || ' AS i');
+
+statement ok
+SET schema = 'd1_drop_b';
+
+query T
+EXECUTE q_drop(1.5);
+----
+4.5
+
+statement ok
+COMMIT;
+
+# a slot binding that fails after a bind-time nextval binds again with the values, so the sequence advances twice
+statement ok
+CREATE SCHEMA d1_mt;
+
+statement ok
+CREATE SEQUENCE d1_mt.seq;
+
+statement ok
+CREATE MACRO d1_mt.make_type(x) AS 'd1_mt-' || x;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_mt';
+
+statement ok
+PREPARE q_mt AS SELECT make_type($1::VARCHAR) AS t, i FROM query('SELECT ' || nextval('d1_mt.seq') || ' AS i');
+
+statement ok
+SET schema = 'main';
+
+query TI
+EXECUTE q_mt('INTEGER');
+----
+INTEGER	3
+
+statement ok
+COMMIT;
+
+# without arguments a planning error of the statement prepared again ends the EXECUTE, as it ends the direct query
+statement ok
+CREATE SCHEMA d1_plan;
+
+statement ok
+CREATE SEQUENCE d1_plan.seq;
+
+statement ok
+BEGIN;
+
+statement ok
+PREPARE q_plan AS SELECT i FROM query(list_extract(
+    ['SELECT 1 AS i', 'SELECT 2 AS i USING SAMPLE bernoulli(1 ROWS)', 'SELECT 3 AS i'], nextval('d1_plan.seq')));
+
+statement ok
+SET schema = 'd1_plan';
+
+statement error
+EXECUTE q_plan;
+----
+cannot be used with a discrete sample count
+
+statement ok
+ROLLBACK;
+
+# a statement that reads a table binds once with its values on the new path, also with a filter on a parameter
+statement ok
+CREATE SCHEMA d1_scan_a;
+
+statement ok
+CREATE SCHEMA d1_scan_b;
+
+statement ok
+CREATE SEQUENCE d1_scan_a.seq MAXVALUE 2;
+
+statement ok
+CREATE TABLE d1_scan_a.t AS SELECT 1 AS i;
+
+statement ok
+CREATE TABLE d1_scan_b.t AS SELECT 1 AS i;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_scan_a';
+
+statement ok
+PREPARE q_scan AS SELECT count(*) FROM t, range(nextval('d1_scan_a.seq')) WHERE i = $1::INTEGER;
+
+statement ok
+SET schema = 'd1_scan_b';
+
+query I
+EXECUTE q_scan(1);
+----
+2
+
+statement ok
+COMMIT;
+
+# a binding with a scan that takes pushed-down filters is not prepared again, so the next EXECUTE binds once too
+statement ok
+CREATE SCHEMA d1_system;
+
+statement ok
+CREATE SEQUENCE d1_system.seq;
+
+statement ok
+CREATE MACRO d1_system.duckdb_tables() AS TABLE SELECT 'x' AS table_name;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_system';
+
+statement ok
+PREPARE q_system AS SELECT count(*) FROM duckdb_tables(), range(nextval('d1_system.seq')) WHERE table_name = $1::VARCHAR;
+
+statement ok
+SET schema = 'main';
+
+statement ok
+EXECUTE q_system('x');
+
+query I
+SELECT currval('d1_system.seq');
+----
+2
+
+statement ok
+COMMIT;
+
+# a statement without parameters that main binds with its values binds with them on the new path too
+statement ok
+CREATE SCHEMA d1_noparam;
+
+statement ok
+CREATE TABLE d1_noparam.t (i INTEGER);
+
+statement ok
+CREATE MACRO d1_noparam.duckdb_tables() AS TABLE SELECT 'x' AS table_name FROM d1_noparam.t;
+
+statement ok
+CREATE SEQUENCE d1_noparam.seq;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_noparam';
+
+statement ok
+PREPARE q_noparam AS SELECT count(*) AS c FROM duckdb_tables(), range(nextval('d1_noparam.seq')) WHERE table_name = 'no_such_table';
+
+statement ok
+SET schema = 'main';
+
+statement ok
+EXECUTE q_noparam;
+
+statement ok
+EXECUTE q_noparam;
+
+statement ok
+EXECUTE q_noparam;
+
+query I
+SELECT currval('d1_noparam.seq');
+----
+4
+
+statement ok
+COMMIT;
+
+# the following cases need the parameter invalidation of filter pushdown
+statement ok
+SET debug_disable_optimizer = false;
+
+# going back to the path of the PREPARE after a binding whose parameter optimization invalidated restores a kept plan
+statement ok
+CREATE SCHEMA d1_back;
+
+statement ok
+CREATE SEQUENCE d1_back.seq;
+
+statement ok
+CREATE MACRO d1_back.duckdb_tables() AS TABLE SELECT i AS database_oid, 'foo' AS table_name FROM query('SELECT ' || nextval('d1_back.seq') || ' AS i');
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_back';
+
+statement ok
+PREPARE q_back AS SELECT max(database_oid) FROM duckdb_tables() WHERE table_name = $1::VARCHAR;
+
+statement ok
+SET schema = 'main';
+
+query I
+EXECUTE q_back('foo');
+----
+NULL
+
+statement ok
+SET schema = 'd1_back';
+
+query I
+EXECUTE q_back('foo');
+----
+3
+
+query I
+EXECUTE q_back('foo');
+----
+3
+
+statement ok
+COMMIT;
+
+# a new binding that pushes a filter on a parameter into a scan runs the EXECUTE, so it binds once
+statement ok
+CREATE SCHEMA d1_ps1;
+
+statement ok
+CREATE SCHEMA d1_ps2;
+
+statement ok
+CREATE SEQUENCE d1_ps1.seq;
+
+statement ok
+CREATE TABLE d1_ps2.t AS SELECT 'x' AS table_name;
+
+statement ok
+CREATE MACRO d1_ps1.duckdb_tables() AS TABLE SELECT 'x' AS table_name;
+
+statement ok
+CREATE MACRO d1_ps2.duckdb_tables() AS TABLE SELECT table_name FROM d1_ps2.t;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 'd1_ps1';
+
+statement ok
+PREPARE q_ps AS SELECT count(*) + max(i) FROM duckdb_tables(), query('SELECT ' || nextval('d1_ps1.seq') || ' AS i') WHERE table_name = $1::VARCHAR;
+
+statement ok
+SET schema = 'd1_ps2';
+
+query I
+EXECUTE q_ps('x');
+----
+3
+
+# back on the path of the PREPARE it is prepared again, and on main the system function takes the filter
+statement ok
+SET schema = 'd1_ps1';
+
+statement ok
+EXECUTE q_ps('x');
+
+statement ok
+SET schema = 'main';
+
+statement ok
+EXECUTE q_ps('x');
+
+query I
+SELECT currval('d1_ps1.seq');
+----
+4
+
+statement ok
+COMMIT;
