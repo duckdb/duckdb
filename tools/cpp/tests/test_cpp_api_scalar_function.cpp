@@ -1154,6 +1154,47 @@ TEST_CASE("Stable C++API: scalar function runs in an index key and a generated c
 	REQUIRE(CollectInts(conn.Execute("SELECT a FROM t WHERE cpp_key_plus_one(a) = 3")) == std::vector<int32_t> {2});
 }
 
+// Returns DECIMAL(40,0), parsed through the factory of the call's context
+void WideDecimalResolveTypes(ScalarFunction::ResolveTypesInput &input) {
+	input.SetReturnType(input.GetContext().GetFactory().ParseType("DECIMAL(40,0)"));
+}
+
+void AllNullExec(ScalarFunction::ExecInput &input) {
+	auto result = input.GetResult();
+	for (idx_t i = 0; i < input.GetRowCount(); i++) {
+		result.SetNull(i);
+	}
+}
+
+TEST_CASE("Stable C++API: scalar function types follow the decimal width limit of the bind", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	const auto integer = conn.GetFactory().ParseType("INTEGER");
+
+	auto function = ScalarFunction::Create(conn.GetFactory());
+	function.SetName("cpp_wide_null").SetResolveTypesCallback(WideDecimalResolveTypes).SetExecCallback(AllNullExec);
+	function.GetSignature().AddParameter("a", integer).SetReturnType(integer);
+	conn.Register(function);
+
+	// the session allows 40 digits
+	REQUIRE(conn.Execute("SELECT cpp_wide_null(1)").GetSchema().GetFieldType(0).ToText() == "DECIMAL(40,0)");
+
+	// keys of a storage version before wide decimals are bound within 38 digits, whatever the session allows
+	const auto path = duckdb::TestCreatePath("cpp_wide_decimal_keys.db");
+	conn.Execute("ATTACH '" + path + "' AS ks (STORAGE_VERSION 'v1.0.0')").Drain();
+	conn.Execute("CREATE TABLE ks.t(a INTEGER)").Drain();
+	REQUIRE_THROWS_WITH(conn.Execute("CREATE INDEX kx ON ks.t((cpp_wide_null(a)))").Drain(),
+	                    Catch::Contains("maximum DECIMAL width of 38"));
+
+	// keys of a newer storage version are bound to 40 digits, also when the session allows fewer
+	conn.Execute("SET max_decimal_width = 38").Drain();
+	REQUIRE_THROWS_WITH(conn.Execute("SELECT cpp_wide_null(1)").Drain(),
+	                    Catch::Contains("maximum DECIMAL width of 38"));
+	conn.Execute("CREATE TABLE t(a INTEGER)").Drain();
+	conn.Execute("CREATE INDEX tx ON t((cpp_wide_null(a)))").Drain();
+	conn.Execute("INSERT INTO t VALUES (1)").Drain();
+}
+
 TEST_CASE("Stable C++API: scalar function in a system schema", "[cpp_api]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();

@@ -10,6 +10,8 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
 #include "duckdb/catalog/default/default_functions.hpp"
 #include "duckdb/catalog/default/default_table_functions.hpp"
@@ -292,43 +294,39 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	auto &schema = system_catalog.GetSchema(data, info.GetQualifiedName().Schema());
 	auto &name = info.GetQualifiedName().Name();
-	auto existing = schema.GetEntry(data, info.type, name);
-	unique_ptr<CreateInfo> merged_info;
-	vector<FunctionDescription> descriptions;
-	if (existing && existing->type == info.type) {
-		auto &existing_macro = existing->Cast<MacroCatalogEntry>();
-		merged_info = existing_macro.GetInfo();
-		descriptions = existing_macro.descriptions;
-	} else if (!existing) {
-		merged_info = GetBuiltInMacroInfo(info.type, schema.name, name);
-	}
-	if (merged_info) {
-		// a macro of this name exists already. The macros of this one become its overloads
-		auto &merged = merged_info->Cast<CreateMacroInfo>();
-		for (auto &macro : info.macros) {
-			// the signature of the overload: its parameters without defaults, an untyped one as ANY
-			vector<LogicalType> signature;
-			for (idx_t i = 0; i < macro->parameters.size(); i++) {
-				const auto untyped = i >= macro->types.size() || macro->types[i].id() == LogicalTypeId::UNKNOWN;
-				signature.push_back(untyped ? LogicalType(LogicalTypeId::ANY) : macro->types[i]);
-			}
-			for (auto &registered : merged.macros) {
-				if (registered->MatchesSignature(signature)) {
-					throw CatalogException("Macro \"%s\" already has an overload with the same parameter types",
-					                       name.GetIdentifierName());
-				}
-			}
-			merged.macros.push_back(std::move(macro));
+	while (true) {
+		auto existing = schema.GetEntry(data, info.type, name);
+		if (existing && existing->type != info.type) {
+			// another kind of function holds the name, so the create reports the conflict
+			system_catalog.CreateFunction(data, schema, info);
+			return;
 		}
-		merged.descriptions = std::move(descriptions);
-		merged.descriptions.insert(merged.descriptions.end(), info.descriptions.begin(), info.descriptions.end());
-		merged.extension_name = info.extension_name;
-		merged.internal = true;
-		merged.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
-		system_catalog.CreateFunction(data, merged);
-		return;
+		if (!existing) {
+			// create the built-in first, so the overloads are added to it. The create consumes the macros of its info
+			auto built_in = GetBuiltInMacroInfo(info.type, schema.name, name);
+			const bool create_built_in = built_in != nullptr;
+			auto create_info = create_built_in ? std::move(built_in) : info.Copy();
+			create_info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+			auto created = system_catalog.CreateFunction(data, schema, create_info->Cast<CreateMacroInfo>());
+			if (created && !create_built_in) {
+				return;
+			}
+			// the macro exists now, created here or by a concurrent load or query
+			continue;
+		}
+		// the alter swaps in the entry with the added overloads in one step
+		auto overloads = unique_ptr_cast<CreateInfo, CreateMacroInfo>(info.Copy());
+		overloads->internal = true;
+		AddMacroOverloadsInfo alter_info(AlterEntryData(info.GetQualifiedName(), OnEntryNotFound::THROW_EXCEPTION),
+		                                 std::move(overloads));
+		try {
+			schema.Alter(data, alter_info);
+			return;
+		} catch (TransactionException &) {
+			// a concurrent load altered the macro first, so retry on the new entry
+			continue;
+		}
 	}
-	system_catalog.CreateFunction(data, info);
 }
 
 void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info) {

@@ -5256,6 +5256,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_count(duckdb_v2_fun
 /*!
  * Retrieves the type of the argument at the given index.
  *
+ * An `ANY` parameter reports the type the caller passed. For an argument that a table function's operator receives as
+ * input rows, this is the type of that input column, as `duckdb_v2_table_function_bind_get_input_column_type()`
+ * reports.
+ *
  * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
  * `duckdb_v2_logical_type_destroy()`.
  *
@@ -22339,13 +22343,13 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_multi_file_function(
  *
  * A multi-file function registered with `duckdb_v2_connection_register_multi_file_function()` or
  * `duckdb_v2_extension_register_multi_file_function()` samples several files of a scan only with the `union_by_name`
- * option, which binds the function it wraps for every file, or when the `maximum_sample_files` option is above 1 and
- * the scan reads more than one file, which binds it for that many of the first files. It then combines the columns the
- * sampled files bound to by name, taking the highest type of every column, and invokes the callback with the bind data
- * of those files. The callback can declare the combined columns and the bind data every file of the scan is bound with
- * from then on, e.g. to determine the schema of the scan as if all sampled files had been one. Without a callback, or
- * when it sets no bind data, every file is bound on its own and its columns are reconciled with the combined columns by
- * name.
+ * option, which binds the function it wraps for every file, also for a single one, or when the `maximum_sample_files`
+ * option is above 1, or -1, and the scan reads more than one file, which binds it for that many of the first files. It
+ * then combines the columns the sampled files bound to by name, taking the highest type of every column, and invokes
+ * the callback with the bind data of those files. The callback can declare the combined columns and the bind data every
+ * file of the scan is bound with from then on, e.g. to determine the schema of the scan as if all sampled files had
+ * been one. Without a callback, or when it sets no bind data, every file is bound on its own and its columns are
+ * reconciled with the combined columns by name.
  *
  * Otherwise, as by default, the callback is not invoked. Only the first file is bound, and every other file of the scan
  * is read with the columns and the bind data of the first file, with or without a callback.

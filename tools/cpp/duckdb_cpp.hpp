@@ -4126,7 +4126,8 @@ public:
 	/// The sizes of the four parts of the argument list.
 	auto GetArgumentCounts() const -> ArgumentCounts;
 
-	/// The resolved type of one argument. An ANY parameter reports the type the caller passed.
+	/// The resolved type of one argument. An ANY parameter reports the type the caller passed. For an argument that a
+	/// table function's operator receives as input rows, the type of that input column (see `GetInputColumnType`).
 	/// @param index Argument index in [0, GetArgCount()).
 	/// @throws InvalidInputException When the index is out of range.
 	auto GetArgType(idx_t index) const -> LogicalType;
@@ -5545,7 +5546,7 @@ public:
 		}
 
 		/// How many columns the input of the function's operator has (see `TableFunction::SetOperator`): the vectors of
-		/// the input chunks the operator receives. Unlike `GetArgType`, this also describes arguments that are not
+		/// the input chunks the operator receives. Unlike `GetArgValue`, this also describes arguments that are not
 		/// constant. 0 for a function without an operator. Unstable API.
 		auto GetInputColumnCount() const -> idx_t;
 
@@ -6628,14 +6629,15 @@ public:
 	class CombineSchemaInput;
 
 	/// Called with the schemas of the files a scan sampled, to combine them into one. A scan samples several files only
-	/// with `union_by_name`, which binds every file, or when `maximum_sample_files` is above 1 and the scan reads more
-	/// than one file, which binds that many of the first files. The callback reads the bind data of each sampled file
-	/// and can declare the combined columns and the bind data every file of the scan is then bound with. The bind
-	/// callback of each file finds them as its expected schema (`TableFunction::BindInput::GetExpectedColumnCount`,
-	/// `TableFunction::BindInput::TryGetExpectedBindData`) and reads its file accordingly instead of determining a
-	/// schema of its own. Without a callback, or when it sets no bind data, the columns of the sampled files are
-	/// combined by name and every file is bound on its own. A scan that samples a single file, as by default, does not
-	/// call it. The other files are read with the columns and the bind data of the first file. Optional. Unstable API.
+	/// with `union_by_name`, which binds every file, also a single one, or when `maximum_sample_files` is above 1, or
+	/// -1, and the scan reads more than one file, which binds that many of the first files. The callback reads the bind
+	/// data of each sampled file and can declare the combined columns and the bind data every file of the scan is then
+	/// bound with. The bind callback of each file finds them as its expected schema
+	/// (`TableFunction::BindInput::GetExpectedColumnCount`, `TableFunction::BindInput::TryGetExpectedBindData`) and
+	/// reads its file accordingly instead of determining a schema of its own. Without a callback, or when it sets no
+	/// bind data, the columns of the sampled files are combined by name and every file is bound on its own. A scan
+	/// without `union_by_name` that samples a single file, as by default, does not call it. The other files are read
+	/// with the columns and the bind data of the first file. Optional. Unstable API.
 	using CombineSchemaCallback = void (*)(CombineSchemaInput &input);
 
 	MultiFileFunction(MultiFileFunction &&) noexcept = default;

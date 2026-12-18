@@ -320,7 +320,7 @@ static auto CV2TableBind(ClientContext &context, TableFunctionBindInput &input, 
 	// the binder places every argument in its signature slot, defaults included, so the call reads them as-is
 	CV2ConstantBindInfo bind_info(input.table_function, input.table_function.GetSignature(),
 	                              info.user_data ? info.user_data->GetData() : nullptr, input.inputs,
-	                              input.named_parameters);
+	                              input.named_parameters, &input.input_table_types);
 	CV2TableBindInfo args = {};
 	args.in_input_types = &input.input_table_types;
 	args.in_input_names = &input.input_table_names;

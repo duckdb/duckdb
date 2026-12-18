@@ -12,8 +12,9 @@
 #include "duckdb/common/types.hpp"
 
 namespace duckdb {
+struct CreateMacroInfo;
 
-enum class AlterMacroType : uint8_t { INVALID = 0, REMOVE_OVERLOAD = 1 };
+enum class AlterMacroType : uint8_t { INVALID = 0, REMOVE_OVERLOAD = 1, ADD_OVERLOADS = 2 };
 
 //===--------------------------------------------------------------------===//
 // Alter Macro
@@ -60,6 +61,21 @@ public:
 
 private:
 	RemoveMacroOverloadInfo();
+};
+
+//===--------------------------------------------------------------------===//
+// AddMacroOverloadsInfo
+//===--------------------------------------------------------------------===//
+struct AddMacroOverloadsInfo : public AlterMacroInfo {
+	AddMacroOverloadsInfo(const AlterEntryData &data, unique_ptr<CreateMacroInfo> new_overloads);
+	~AddMacroOverloadsInfo() override;
+
+	//! The macro whose overloads are appended to the existing entry
+	unique_ptr<CreateMacroInfo> new_overloads;
+
+public:
+	unique_ptr<AlterInfo> Copy() const override;
+	string ToString() const override;
 };
 
 } // namespace duckdb

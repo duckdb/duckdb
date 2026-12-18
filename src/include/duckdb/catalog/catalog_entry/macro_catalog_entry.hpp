@@ -15,6 +15,7 @@
 #include "duckdb/function/function_set.hpp"
 
 namespace duckdb {
+struct AddMacroOverloadsInfo;
 
 //! A macro function in the catalog
 class MacroCatalogEntry : public FunctionEntry {
@@ -37,6 +38,10 @@ public:
 	//! The index of the member a parameter type list names, invalid when none matches
 	optional_idx FindMember(const vector<LogicalType> &signature) const;
 	string ToSQL() const override;
+
+private:
+	//! The entry with the overloads of the alter appended
+	unique_ptr<CatalogEntry> AddOverloads(AddMacroOverloadsInfo &info);
 };
 
 } // namespace duckdb
