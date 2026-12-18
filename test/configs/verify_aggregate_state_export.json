@@ -92,6 +92,7 @@
         "test/sql/sql_export/aggregate_topn_rewrites.test",
         "test/sql/sql_export/rewrite_qualification.test",
         "test/sql/json/test_json_deserialize_plan.test",
+        "test/sql/json/test_json_deserialize_plan_file_scans.test",
         "test/sql/join/hash_join/hash_join_dict_surviving_right_delim_join.test"
       ]
     },
