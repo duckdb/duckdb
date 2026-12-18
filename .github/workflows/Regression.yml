@@ -59,7 +59,13 @@ jobs:
           fetch_depth: 0
           ref: ${{ env.GIT_REF }}
 
-      - uses: ./.github/actions/ccache-action
+      # Keep the action definition stable across the base checkout for post-job cleanup.
+      - name: Copy ccache action
+        run: |
+          mkdir -p .cache/actions
+          cp -R .github/actions/ccache-action .cache/actions/
+
+      - uses: ./.cache/actions/ccache-action
 
       - name: Build current release
         if: ${{ inputs.build_current_release }}
@@ -149,7 +155,8 @@ jobs:
           - name: Parser
             benchmark: .github/regression/pr_parser.csv
             threads: 2
-            arguments: ''
+            # parser runs start in milliseconds: alternate binaries every run to cancel runner drift
+            arguments: --batch-size 1
             additional_benchmark: .github/regression/pr_local_io.csv
 
     steps:
