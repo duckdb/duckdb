@@ -122,7 +122,49 @@ GROUP BY r.fallback, coalesce(r.i, 0) ORDER BY r.fallback NULLS LAST;
 0	0	1
 NULL	0	1
 
-# Grouping sets supply a whole key. Reconstructing from omitted parts can manufacture values.
+# The common key determines the generated columns at both detail and subtotal levels.
+query IIIII
+SELECT g, h, fallback, grouping(j), count(*) FROM r GROUP BY i, ROLLUP(j)
+ORDER BY i NULLS LAST, grouping(j);
+----
+3	6	2	0	2
+3	6	2	1	2
+NULL	NULL	0	0	1
+NULL	NULL	0	1	1
+
+# The common key can itself be an expression.
+query II rowsort
+SELECT h, count(*) FROM r GROUP BY GROUPING SETS ((i+1, j), (i+1));
+----
+6	2
+6	2
+NULL	1
+NULL	1
+
+statement error
+SELECT product FROM r GROUP BY i, ROLLUP(j);
+----
+must appear in the GROUP BY clause
+
+# A whole key gets the grouping set's NULL even if all its inputs are available.
+query II
+SELECT g, grouping(i+1) FROM r WHERE i IS NOT NULL GROUP BY i, ROLLUP(i+1) ORDER BY 2;
+----
+3	0
+NULL	1
+
+# A partial key omitted at a subtotal cannot be replaced with a different value from its inputs.
+statement error
+SELECT product FROM r GROUP BY i, j, ROLLUP(i+1);
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT h FROM r GROUP BY i, ROLLUP(g);
+----
+must appear in the GROUP BY clause
+
+# Reconstructing from omitted parts can manufacture values.
 query II rowsort
 SELECT g, count(*) FROM r GROUP BY ROLLUP(i + 1);
 ----
@@ -132,6 +174,20 @@ NULL	3
 
 statement error
 SELECT fallback FROM r GROUP BY ROLLUP(i);
+----
+must appear in the GROUP BY clause
+
+# A grand total over no rows cannot use first() to reconstruct a chain.
+statement ok
+CREATE TABLE constants(i INT, a AS (42), b AS (a + 1));
+
+query II
+SELECT a, count(*) FROM constants GROUP BY ROLLUP(i);
+----
+42	0
+
+statement error
+SELECT b, count(*) FROM constants GROUP BY ROLLUP(i);
 ----
 must appear in the GROUP BY clause
 

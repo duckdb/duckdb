@@ -17,6 +17,8 @@
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 BaseSelectBinder::BaseSelectBinder(Binder &binder, ClientContext &context, BoundSelectNode &node)
@@ -69,18 +71,17 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	}
 }
 
-unique_ptr<Expression> BaseSelectBinder::TryBindGroupKey(const Expression &part, const ColumnRefExpression &colref,
-                                                         idx_t depth) {
+ProjectionIndex BaseSelectBinder::FindGroupKey(const Expression &part) const {
 	auto &groups = node.groups.group_expressions;
 	for (idx_t i = 0; i < groups.size(); i++) {
 		auto index = ProjectionIndex(i);
 		// A collated group returns a representative value distinct from its internal comparison key.
 		if (!node.bind_state.collated_groups.count(index) &&
 		    part.GetReturnType().EqualsIncludingCollation(groups[i]->GetReturnType()) && part.Equals(*groups[i])) {
-			return BindGroup(colref, depth, index).expression;
+			return index;
 		}
 	}
-	return nullptr;
+	return ProjectionIndex();
 }
 
 unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth) {
@@ -104,29 +105,40 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 	GeneratedColumnPlan plan(context, table, {id}, binder);
 	auto bindings = plan.GetSourceBindings(source);
 	bool nullable = source.GetNullExtendedInput() != nullptr;
+	auto &sets = node.groups.grouping_sets;
+	auto present_in_every_set = [&](ProjectionIndex index) {
+		return std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) { return set.count(index) != 0; });
+	};
+	const bool has_grand_total =
+	    std::any_of(sets.begin(), sets.end(), [](const GroupingSet &set) { return set.empty(); });
 	column_binding_map_t<column_t> determined;
 	for (auto column : plan.order) {
+		// An empty grand total has no source row from which first() could carry an intermediate value.
+		if (column != id && has_grand_total) {
+			continue;
+		}
 		auto expr = plan.TakeDefinition(column, [&](column_t input) { return bindings[input]; });
 		if (expr->IsVolatile() ||
 		    (nullable && !ExpressionBecomesNull(*expr, [](const BoundColumnRefExpression &) { return true; }))) {
 			continue;
 		}
-		// A subtotal can omit keys, so only a complete match is valid across grouping sets.
-		if (node.groups.grouping_sets.size() > 1) {
-			if (column == id) {
-				return TryBindGroupKey(*expr, colref, depth);
-			}
-			continue;
-		}
 		// Consume complete keys before their children. Unmatched inputs must be determined by earlier definitions.
 		bool covered = true;
-		expr = ExpressionIterator::PreorderReplace(std::move(expr), [&](const Expression &part) {
-			auto replacement = TryBindGroupKey(part, colref, depth);
-			if (!replacement && part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &definition = *expr;
+		auto match_key = [&](const Expression &part) -> unique_ptr<Expression> {
+			auto index = FindGroupKey(part);
+			if (index.IsValid()) {
+				// Only the entire definition may take a subtotal's NULL directly.
+				const bool whole_definition = column == id && RefersToSameObject(part, definition);
+				covered &= whole_definition || present_in_every_set(index);
+				return BindGroup(colref, depth, index).expression;
+			}
+			if (part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				covered &= determined.count(part.Cast<BoundColumnRefExpression>().Binding()) != 0;
 			}
-			return replacement;
-		});
+			return nullptr;
+		};
+		expr = ExpressionIterator::PreorderReplace(std::move(expr), match_key);
 		if (!covered) {
 			continue;
 		}
