@@ -30,8 +30,16 @@ FROM in_nulls WHERE id < 2 ORDER BY id;
 NULL	true	NULL
 true	NULL	NULL
 
+# Keep the throwing probe in a CASE arm so the IN expression survives a SQL round trip.
 statement error
-SELECT CAST(city AS INTEGER) IN (NULL, NULL) FROM in_nulls LIMIT 1;
+SELECT CASE WHEN id % 2 = 0 THEN CAST(city AS INTEGER) IN (NULL, NULL) ELSE false END
+FROM in_nulls;
+----
+Could not convert string
+
+statement error
+SELECT CASE WHEN id % 2 = 0 THEN CAST(city AS INTEGER) NOT IN (NULL, NULL) ELSE false END
+FROM in_nulls;
 ----
 Could not convert string
 
