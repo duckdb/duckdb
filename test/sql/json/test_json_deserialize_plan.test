@@ -1,0 +1,95 @@
+# name: test/sql/json/test_json_deserialize_plan.test
+# description: A serialized logical plan that keeps its column bindings is turned back into SQL
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g, (i * 3)::DOUBLE AS v FROM range(1000) r(i);
+
+statement ok
+CREATE TABLE u AS SELECT i AS g, 'n' || i AS name FROM range(7) r(i);
+
+# optimized plan, bindings kept
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t WHERE a > 10 GROUP BY g', optimize := true, resolve_bindings := false)).sql;
+----
+SELECT r0.column1 AS c0, "system".main.count_star() AS c1 FROM memory.main.t AS r0(column0, column1, column2) WHERE (r0.column0 > CAST(10 AS BIGINT)) GROUP BY r0.column1
+
+# unoptimized plan
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t GROUP BY g', resolve_bindings := false)).sql;
+----
+SELECT r0.column1 AS c0, "system".main.count_star() AS c1 FROM memory.main.t AS r0(column0, column1, column2) GROUP BY r0.column1
+
+# join, Top-N
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT u.name, sum(v) s FROM t JOIN u USING (g) WHERE a > 10 GROUP BY ALL ORDER BY s DESC LIMIT 3', optimize := true, resolve_bindings := false)).sql LIKE '%INNER JOIN memory.main.u%ORDER BY%LIMIT%';
+----
+true
+
+# data modification
+query I
+SELECT json_deserialize_plan(json_serialize_plan('INSERT INTO u SELECT g, ''x'' FROM t WHERE a < 3', optimize := true, resolve_bindings := false)).sql;
+----
+INSERT INTO memory.main.u (g, "name") SELECT r0.column1 AS c0, CAST('x' AS VARCHAR) AS c1 FROM memory.main.t AS r0(column0, column1, column2) WHERE (r0.column0 < CAST(3 AS BIGINT))
+
+# an edit of the document shows in the SQL
+query I
+SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT g FROM t WHERE a > 10', optimize := true, resolve_bindings := false)::VARCHAR, '"value":10', '"value":20')::JSON).sql LIKE '%CAST(20 AS BIGINT)%';
+----
+true
+
+# the fields give the source binding and type of every output column
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t WHERE a > 10 GROUP BY g', optimize := true, resolve_bindings := false)).fields;
+----
+[{'table_index': 1, 'column_index': 0, 'type': BIGINT, 'optimizer_type': NULL}, {'table_index': 1, 'column_index': 1, 'type': BIGINT, 'optimizer_type': NULL}]
+
+query I
+SELECT json_deserialize_plan(NULL::JSON) IS NULL;
+----
+true
+
+# the fields describe one query
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT 1; SELECT 2', resolve_bindings := false));
+----
+expected one plan, found 2
+
+# resolved bindings are positions in the child's output and have no SQL form
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM t GROUP BY g', optimize := true));
+----
+does not have a SQL AST representation
+
+# the default keeps the resolved form
+query I
+SELECT json_serialize_plan('SELECT g FROM t', optimize := true) = json_serialize_plan('SELECT g FROM t', optimize := true, resolve_bindings := true);
+----
+true
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist'));
+----
+Error parsing json
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[]}');
+----
+expected one plan, found 0
+
+statement error
+SELECT json_deserialize_plan('{"error":false}');
+----
+no plans array
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"LOGICAL_GET"}]}');
+----
+table_index
+
+statement error
+SELECT json_serialize_plan('SELECT 1', resolve_bindings := 1);
+----
+cannot be implicitly cast to BOOLEAN
