@@ -53,7 +53,7 @@ public:
 	//! Write a specified entry to the undo buffer
 	UndoBufferReference CreateEntry(UndoFlags type, idx_t len, idx_t extra_estimated_size = 0);
 	//! Write a catalog entry to the undo buffer and record its properties
-	UndoBufferReference CreateCatalogEntry(const CatalogEntry &entry, idx_t len);
+	void CreateCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data = nullptr, idx_t extra_data_size = 0);
 
 	bool ChangesMade();
 	UndoBufferProperties GetProperties();
@@ -78,12 +78,13 @@ private:
 	//! Number of entries already cleaned up, so that a cleanup that threw part-way can be resumed
 	idx_t cleaned_up_entries = 0;
 	//! Properties maintained incrementally under allocator.lock as entries are created
-	UndoBufferProperties properties;
-	//! Index entries whose initial_index_size may be set after CreateCatalogEntry (guarded by allocator.lock)
-	vector<const_reference<DuckIndexEntry>> index_entries;
+	UndoBufferProperties properties DUCKDB_GUARDED_BY(allocator.lock);
+	//! Index entries whose initial_index_size may be set after CreateCatalogEntry
+	vector<const_reference<DuckIndexEntry>> index_entries DUCKDB_GUARDED_BY(allocator.lock);
 
 private:
-	UndoBufferReference CreateEntryLocked(UndoFlags type, idx_t len, BufferHandle &previous_head_pin);
+	UndoBufferReference CreateEntryLocked(UndoFlags type, idx_t len, BufferHandle &previous_head_pin)
+	    DUCKDB_REQUIRES(allocator.lock);
 	template <class T>
 	void IterateEntries(UndoBuffer::IteratorState &state, T &&callback);
 	template <class T>

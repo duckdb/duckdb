@@ -73,24 +73,7 @@ LocalStorage &DuckTransaction::GetLocalStorage() {
 }
 
 void DuckTransaction::PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size) {
-	idx_t alloc_size = sizeof(CatalogEntry *);
-	if (extra_data_size > 0) {
-		alloc_size += extra_data_size + sizeof(idx_t);
-	}
-
-	auto undo_entry = undo_buffer.CreateCatalogEntry(entry, alloc_size);
-	auto ptr = undo_entry.GetDataMutable();
-	// store the pointer to the catalog entry
-	Store<CatalogEntry *>(&entry, ptr);
-	if (extra_data_size > 0) {
-		// copy the extra data behind the catalog entry pointer (if any)
-		ptr += sizeof(CatalogEntry *);
-		// first store the extra data size
-		Store<idx_t>(extra_data_size, ptr);
-		ptr += sizeof(idx_t);
-		// then copy over the actual data
-		memcpy(ptr, extra_data, extra_data_size);
-	}
+	undo_buffer.CreateCatalogEntry(entry, extra_data, extra_data_size);
 }
 
 void DuckTransaction::PushAttach(AttachedDatabase &db) {
