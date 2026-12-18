@@ -113,6 +113,8 @@ public:
 	optional_ptr<CV2VirtualFileSystem> owner;
 	//! Whether the operation came through a connection's file system, decided when it reached this file system.
 	bool from_connection = false;
+	//! Whether it opens a file shared between clients, whose delegated files must then outlive the client.
+	bool shared_open = false;
 	//! The client context as a handle, built the first time a callback asks for it.
 	unique_ptr<CV2Context> context_handle;
 
@@ -128,6 +130,7 @@ public:
 			} else {
 				context_handle = make_uniq<CV2EngineOperationContext>(*client);
 			}
+			context_handle->file_system.shared = shared_open;
 		}
 		return Convert(context_handle.get());
 	}
@@ -305,6 +308,7 @@ protected:
 
 		CV2VirtualFileOpenInfo info;
 		auto system_info = SystemInfo(&context);
+		system_info.shared_open = flags.MultiClientAccess();
 		auto flag_list = FlagList(flags);
 		// What a listing knew about the file and the caller's hints, for the callback to read.
 		auto metadata = CV2FileMetadata::FromOptions(file);

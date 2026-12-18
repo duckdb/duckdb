@@ -3714,6 +3714,10 @@ typedef void (*duckdb_v2_file_system_path_glob_callback_fn)(const char *path, id
  * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
  * client.
  *
+ * For the context that the open of a file shared between clients receives, such as an attached database (see
+ * `duckdb_v2_vfs_info_try_get_context()`), a file opened through it holds the context of the database rather than that
+ * of the client, so it can outlive the client. Its secrets and settings are still those of the client.
+ *
  * history:
  * - unstable: v2.0.0
  *
@@ -19447,7 +19451,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vfs_info_get_file_system(duckdb_v2_vfs_in
  * file system is for use outside the connection's queries: a callback of a query on the connection uses the file system
  * of the context it receives instead. The open of a file the engine shares between clients, such as an attached
  * database, receives the context of the client that opens it. The file outlives that client, so the context, and
- * anything borrowed from it, must not be kept past the open.
+ * anything borrowed from it, must not be kept past the open. A file opened through the file system of that context
+ * (`duckdb_v2_context_get_file_system()`) is shared as well: it holds the context of the database, not that of the
+ * client, so the callback may keep it for as long as the shared file stays open.
  *
  * An operation that no client performs receives the context of the database, of scope `CONTEXT_SCOPE_INSTANCE` (see
  * `duckdb_v2_context_get_scope()`): one through `duckdb_v2_vfs_info_get_file_system()`, a claim, the open of a WAL, and

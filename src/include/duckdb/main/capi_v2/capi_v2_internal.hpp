@@ -359,6 +359,8 @@ public:
 	Context &query;
 	//! Whether it is the file system of a connection's context, which is used outside the connection's queries.
 	bool of_connection = false;
+	//! Whether its files are shared between clients, so they hold the database's context instead of `query`.
+	bool shared = false;
 };
 
 //! While alive, marks the file system operations of the calling thread as made through `slot`. A registered file

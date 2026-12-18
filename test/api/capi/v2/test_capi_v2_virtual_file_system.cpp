@@ -1,4 +1,5 @@
 #include "test_capi_v2.hpp"
+#include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -2468,6 +2469,10 @@ struct Overlay {
 	std::atomic<int> lists {0};
 	std::atomic<int> globs {0};
 	std::atomic<int> stats {0};
+	//! Opens whose file underneath holds the context of a client.
+	std::atomic<int> opens_holding_client {0};
+	//! Of those, the files still open.
+	std::atomic<int> open_files_holding_client {0};
 };
 
 constexpr const char *OVERLAY_SCHEME = "cached+";
@@ -2480,6 +2485,7 @@ std::string Underneath(const char *path, idx_t path_length) {
 struct OverlayFileData {
 	Overlay *overlay;
 	duckdb_v2_file_handle file;
+	bool holds_client = false;
 };
 
 Overlay &OverlayOf(void *file) {
@@ -2506,6 +2512,9 @@ duckdb_v2_file_system_handle DelegateFs(duckdb_v2_vfs_info_handle info, duckdb_v
 
 void OverlayDestroyFile(void *data) {
 	auto file_data = static_cast<OverlayFileData *>(data);
+	if (file_data->holds_client) {
+		file_data->overlay->open_files_holding_client--;
+	}
 	duckdb_v2_file_destroy(&file_data->file);
 	delete file_data;
 }
@@ -2523,7 +2532,12 @@ void OverlayOpen(duckdb_v2_vfs_info_handle info, duckdb_v2_vfs_file_open_info_ha
 	                               flag_count, metadata, &file, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
-	duckdb_v2_opaque data {new OverlayFileData {&overlay, file}, OverlayDestroyFile, nullptr};
+	auto holds_client = duckdb::capiv2::Convert(file)->query.IsClient();
+	if (holds_client) {
+		overlay.opens_holding_client++;
+		overlay.open_files_holding_client++;
+	}
+	duckdb_v2_opaque data {new OverlayFileData {&overlay, file, holds_client}, OverlayDestroyFile, nullptr};
 	duckdb_v2_vfs_file_open_set_data(open_info, &data, err);
 	overlay.opens++;
 }
@@ -2864,6 +2878,39 @@ TEST_CASE("V2 virtual file system: an overlay delegates to the file system under
 	// Every file the overlay opened underneath was closed with it.
 	REQUIRE(mem.opens == mem.closes);
 	REQUIRE(mem.opens == mem.file_data_destroyed);
+}
+
+TEST_CASE("V2 virtual file system: an overlay's file of an attached database outlives the connection attaching it",
+          "[capi_v2][vfs]") {
+	Overlay overlay;
+	EnvFixture fx;
+	RegisterOverlay(fx.conn, overlay);
+	auto path = duckdb::TestCreatePath("v2_vfs_overlay_shared.duckdb");
+	ExecSQL(fx.conn, "ATTACH '" + path + "' AS seed");
+	ExecSQL(fx.conn, "CREATE TABLE seed.t AS SELECT range AS id, hash(range) AS payload FROM range(100000)");
+	ExecSQL(fx.conn, "DETACH seed");
+
+	// The overlay delegates the open through the context of the connection attaching the database.
+	duckdb_v2_connection_handle attaching = nullptr;
+	REQUIRE(duckdb_v2_connection_create(fx.instance, &attaching, nullptr) == DUCKDB_V2_ERROR_NONE);
+	ExecSQL(attaching, "ATTACH '" + std::string(OVERLAY_SCHEME) + path + "' AS shared (READ_ONLY)");
+	duckdb_v2_connection_destroy(&attaching);
+	REQUIRE(overlay.opens > 0);
+	// The file it keeps open underneath holds the database's context, not that of the connection.
+	REQUIRE(overlay.open_files_holding_client == 0);
+
+	ExecSQL(fx.conn, "PRAGMA enable_profiling = 'no_output'");
+	auto rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM shared.t WHERE payload = hash(id)");
+	REQUIRE(rows == std::vector<std::string> {"100000"});
+	REQUIRE(overlay.reads > 0);
+	ExecSQL(fx.conn, "DETACH shared");
+
+	// A file a query opens through the overlay holds the query's context.
+	auto csv = duckdb::TestCreatePath("v2_vfs_overlay_query.csv");
+	ExecSQL(fx.conn, "COPY (SELECT 1 AS i) TO '" + csv + "'");
+	rows = VfsQueryStrings(fx.conn, "SELECT count(*) FROM read_csv('" + std::string(OVERLAY_SCHEME) + csv + "')");
+	REQUIRE(rows == std::vector<std::string> {"1"});
+	REQUIRE(overlay.opens_holding_client > 0);
 }
 
 TEST_CASE("V2 virtual file system: an overlay forwards a local listing with its version tags", "[capi_v2][vfs]") {

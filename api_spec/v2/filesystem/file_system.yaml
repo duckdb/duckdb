@@ -200,6 +200,10 @@ functions:
 
       For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
       client.
+
+      For the context that the open of a file shared between clients receives, such as an attached database (see
+      `[[vfs_info_try_get_context]]`), a file opened through it holds the context of the database rather than that of
+      the client, so it can outlive the client. Its secrets and settings are still those of the client.
     parameters:
       context:
         type: context
