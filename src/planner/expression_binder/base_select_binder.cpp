@@ -71,17 +71,36 @@ BindResult BaseSelectBinder::BindExpression(const ParsedExpression &expr, idx_t 
 	}
 }
 
-ProjectionIndex BaseSelectBinder::FindGroupKey(const Expression &part) const {
+struct GroupKeyMatch {
+	ProjectionIndex index;
+	bool can_bind;
+};
+
+static GroupKeyMatch FindGroupKey(const BoundSelectNode &node, const Expression &part, bool whole_definition) {
 	auto &groups = node.groups.group_expressions;
+	auto &sets = node.groups.grouping_sets;
+	GroupKeyMatch match {ProjectionIndex(), false};
 	for (idx_t i = 0; i < groups.size(); i++) {
 		auto index = ProjectionIndex(i);
 		// A collated group returns a representative value distinct from its internal comparison key.
-		if (!node.bind_state.collated_groups.count(index) &&
-		    part.GetReturnType().EqualsIncludingCollation(groups[i]->GetReturnType()) && part.Equals(*groups[i])) {
-			return index;
+		if (node.bind_state.collated_groups.count(index) ||
+		    !part.GetReturnType().EqualsIncludingCollation(groups[i]->GetReturnType()) || !part.Equals(*groups[i])) {
+			continue;
+		}
+		// Different parsed keys can bind to the same expression but occur in different grouping sets.
+		if (std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) { return set.count(index) != 0; })) {
+			return {index, true};
+		}
+		// Only a whole definition can inherit subtotal NULLs, and they must be unambiguous.
+		if (!match.index.IsValid()) {
+			match = {index, whole_definition};
+		} else if (match.can_bind) {
+			match.can_bind = std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) {
+				return set.count(index) == set.count(match.index);
+			});
 		}
 	}
-	return ProjectionIndex();
+	return match;
 }
 
 unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth) {
@@ -106,9 +125,6 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 	auto bindings = plan.GetSourceBindings(source);
 	bool nullable = source.GetNullExtendedInput() != nullptr;
 	auto &sets = node.groups.grouping_sets;
-	auto present_in_every_set = [&](ProjectionIndex index) {
-		return std::all_of(sets.begin(), sets.end(), [&](const GroupingSet &set) { return set.count(index) != 0; });
-	};
 	const bool has_grand_total =
 	    std::any_of(sets.begin(), sets.end(), [](const GroupingSet &set) { return set.empty(); });
 	column_binding_map_t<column_t> determined;
@@ -126,14 +142,15 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 		bool covered = true;
 		auto &definition = *expr;
 		auto match_key = [&](const Expression &part) -> unique_ptr<Expression> {
-			auto index = FindGroupKey(part);
-			if (index.IsValid()) {
-				// Only the entire definition may take a subtotal's NULL directly.
-				const bool whole_definition = column == id && RefersToSameObject(part, definition);
-				covered &= whole_definition || present_in_every_set(index);
-				return BindGroup(colref, depth, index).expression;
+			const bool whole_definition = column == id && RefersToSameObject(part, definition);
+			auto match = FindGroupKey(node, part, whole_definition);
+			if (match.can_bind) {
+				return BindGroup(colref, depth, match.index).expression;
 			}
-			if (part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			if (match.index.IsValid()) {
+				// Rebuilding an omitted key from its inputs could undo the subtotal's NULL.
+				covered = false;
+			} else if (part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				covered &= determined.count(part.Cast<BoundColumnRefExpression>().Binding()) != 0;
 			}
 			return nullptr;

@@ -141,6 +141,52 @@ SELECT h, count(*) FROM r GROUP BY GROUPING SETS ((i+1, j), (i+1));
 NULL	1
 NULL	1
 
+# A redundant cast gives two equivalent keys. The common one wins in either order.
+query III
+SELECT g, h, count(*) FROM r WHERE i IS NOT NULL GROUP BY ROLLUP(CAST(i AS INTEGER)), i;
+----
+3	6	2
+3	6	2
+
+query III
+SELECT g, h, count(*) FROM r WHERE i IS NOT NULL GROUP BY i, ROLLUP(CAST(i AS INTEGER));
+----
+3	6	2
+3	6	2
+
+# The same rule applies to a whole definition, an intermediate and a partial expression.
+query IIII
+SELECT g, h, product, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY ROLLUP(CAST(i AS INTEGER)+1), i+1, j;
+----
+3	6	9	2
+3	6	9	2
+
+query IIII
+SELECT g, h, product, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY i+1, j, ROLLUP(CAST(i AS INTEGER)+1);
+----
+3	6	9	2
+3	6	9	2
+
+# Equivalent optional keys can supply the whole definition only if they agree on the subtotals.
+query II rowsort
+SELECT g, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY GROUPING SETS ((i+1, CAST(i AS INTEGER)+1), ());
+----
+3	2
+NULL	2
+
+statement error
+SELECT g FROM r GROUP BY GROUPING SETS ((i+1), (CAST(i AS INTEGER)+1, j));
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT g FROM r GROUP BY GROUPING SETS ((CAST(i AS INTEGER)+1, j), (i+1));
+----
+must appear in the GROUP BY clause
+
 statement error
 SELECT product FROM r GROUP BY i, ROLLUP(j);
 ----
