@@ -249,7 +249,7 @@ void ConstantFileSize(CopyFunction::CopyToFileSizeInput &input) {
 std::map<std::string, std::string> probe_args;
 
 struct ProbeState {
-	bool done = false;
+	idx_t position = 0;
 };
 
 void ProbeBind(TableFunction::BindInput &input) {
@@ -267,14 +267,16 @@ void ProbeInitGlobal(TableFunction::InitGlobalInput &input) {
 
 void ProbeExec(TableFunction::ExecInput &input) {
 	auto &state = input.GetGlobalState<ProbeState>();
-	auto vector = input.GetOutputChunk().GetVector(0);
-	const idx_t count = state.done ? 0 : 3;
+	auto chunk = input.GetOutputChunk();
+	const idx_t total = 3;
+	const auto count = std::min<idx_t>(chunk.GetCapacity(), total - state.position);
+	auto vector = chunk.GetVector(0);
 	vector.SetSize(count);
 	auto *data = vector.GetDataMutable<int64_t>();
 	for (idx_t row = 0; row < count; row++) {
-		data[row] = static_cast<int64_t>(row);
+		data[row] = static_cast<int64_t>(state.position + row);
 	}
-	state.done = true;
+	state.position += count;
 }
 
 TableFunction MakeProbeReader(Factory &factory, const std::string &name, LogicalTypeId path_type) {
