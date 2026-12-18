@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include "icu_common.hpp"
+
 #include <cstdint>
 
 namespace duckdb_icu {
