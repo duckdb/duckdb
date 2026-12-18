@@ -364,18 +364,6 @@ void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, V
 	updates->FetchUpdates(transaction, vector_index, result);
 }
 
-void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx) {
-	const idx_t offset = NumericCast<idx_t>(row_id);
-	if (!MayHaveUpdates(offset / STANDARD_VECTOR_SIZE)) {
-		return;
-	}
-	lock_guard<mutex> update_guard(update_lock);
-	if (!updates) {
-		return;
-	}
-	updates->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
-}
-
 bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                 Vector &update_vector, row_t *row_ids, idx_t update_count,
                                 optional_ptr<const Vector> base_vector, idx_t row_group_start) {
