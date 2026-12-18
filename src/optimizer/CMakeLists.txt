@@ -89,7 +89,8 @@ set(OPTIMIZER_EXPRESSIONS
     expression_rewriter.cpp
     type_pushdown.cpp
     scalar_fn_pushdown.cpp
-    unnest_rewriter.cpp)
+    unnest_rewriter.cpp
+    variant_comparison_rewriter.cpp)
 set_source_files_properties(${OPTIMIZER_EXPRESSIONS} PROPERTIES UNITY_GROUP
                                                                 expressions)
 

@@ -20,6 +20,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/variant_comparison_rewriter.hpp"
 #include "duckdb/planner/filter/bloom_filter.hpp"
 #include "duckdb/planner/filter/dynamic_filter.hpp"
 #include "duckdb/planner/filter/optional_filter.hpp"
@@ -677,19 +678,15 @@ unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientCo
 	return result ? result->ToUnique() : nullptr;
 }
 
-static bool TryGetVariantComparisonStatsType(const LogicalType &typed_type, const LogicalType &constant_type,
-                                             LogicalType &comparison_type) {
+//! Determines the type to compare a fully shredded VARIANT against a constant with. Any equal types are accepted
+//! (e.g. VARCHAR or DATE), other combinations only unify when both sides are integral
+static bool TryGetVariantComparisonType(const LogicalType &typed_type, const LogicalType &constant_type,
+                                        LogicalType &comparison_type) {
 	if (typed_type == constant_type) {
 		comparison_type = typed_type;
 		return true;
 	}
-	if (!typed_type.IsIntegral() || !constant_type.IsIntegral()) {
-		return false;
-	}
-	if (!LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(typed_type, constant_type, comparison_type)) {
-		return false;
-	}
-	return comparison_type.IsIntegral();
+	return TryGetVariantIntegralComparisonType(typed_type, constant_type, comparison_type);
 }
 
 static optional_ptr<const BaseStatistics>
@@ -719,7 +716,7 @@ TryPrepareVariantComparisonStats(const BaseStatistics &stats, Value &constant,
 	}
 
 	LogicalType comparison_type;
-	if (!TryGetVariantComparisonStatsType(typed_type, constant.type(), comparison_type)) {
+	if (!TryGetVariantComparisonType(typed_type, constant.type(), comparison_type)) {
 		return nullptr;
 	}
 	auto cast_constant = constant.DefaultTryCastAs(comparison_type);
