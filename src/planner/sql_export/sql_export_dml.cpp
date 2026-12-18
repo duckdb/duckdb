@@ -114,8 +114,17 @@ static LogicalPlanSQLExportResult ExportInsertNode(LogicalInsert &op, LogicalPla
 	return LogicalPlanSQLExportResult::Success({std::move(node), std::move(fields.GetValue())});
 }
 
+// Rejoining by row ID would evaluate generated columns again on the target scan.
+static LogicalPlanSQLExportResult UnsupportedGeneratedDeleteReturning(const LogicalPlanVerificationPath &path) {
+	return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
+	    path, "dml_delete_generated", "SQL export cannot preserve generated columns returned from deleted rows")});
+}
+
 static LogicalPlanSQLExportResult ExportDeleteNode(LogicalDelete &op, LogicalPlanSQLExportContext &context,
                                                    const LogicalPlanVerificationPath &path) {
+	if (!op.returning.generated.empty()) {
+		return UnsupportedGeneratedDeleteReturning(path);
+	}
 	if (op.children.size() != 1) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "dml_source", "DELETE without a source relation cannot be exported")});
@@ -270,6 +279,9 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 	vector<reference<const Expression>> action_inputs;
 	for (auto &entry : op.actions) {
 		for (auto &action : entry.second) {
+			if (action->action_type == MergeActionType::MERGE_DELETE && !op.returning.generated.empty()) {
+				return UnsupportedGeneratedDeleteReturning(path);
+			}
 			if (action->condition) {
 				action_inputs.push_back(*action->condition);
 			}
