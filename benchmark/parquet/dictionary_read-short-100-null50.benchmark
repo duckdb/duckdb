@@ -1,0 +1,9 @@
+# name: benchmark/parquet/dictionary_read-short-100-null50.benchmark
+# description: Read dictionary-encoded data from Parquet, 100 unique short strings, 50% NULLs
+# group: [parquet]
+
+template benchmark/parquet/dictionary_read.benchmark.in
+UNIQUE_COUNT=100
+PREFIX=''
+NULL_ROWS_FACTOR=0.5
+EXPECTED_COUNT=50000000
