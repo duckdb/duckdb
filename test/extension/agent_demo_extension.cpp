@@ -31,7 +31,6 @@ public:
 	bool TokenizeInput(TokenizerBehavior &behavior) const override {
 		auto &sql = behavior.sql;
 		auto &tokens = behavior.tokens;
-		auto first_token = tokens.size();
 		idx_t i = 0;
 		while (i < sql.size()) {
 			if (StringUtil::CharacterIsSpace(sql[i])) {
@@ -48,13 +47,9 @@ public:
 		}
 		auto terminator = behavior.GetTerminator();
 		tokens.emplace_back("", sql.size(), terminator);
+		// PushWordToken caches literal info on every word; only the sentinel still needs it
 		auto &table = keyword_helper.GetLiteralTable();
-		for (idx_t token_idx = first_token; token_idx < tokens.size(); token_idx++) {
-			auto &token = tokens[token_idx];
-			if (!token.HasLiteralInfo(table)) {
-				token.SetLiteralInfo(table, table.Lookup(token.text));
-			}
-		}
+		tokens.back().SetLiteralInfo(table, table.Lookup(tokens.back().text));
 		return terminator == TokenType::END_OF_INPUT_AUTOCOMPLETE;
 	}
 };
