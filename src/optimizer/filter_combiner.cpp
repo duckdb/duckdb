@@ -128,6 +128,15 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 	return false;
 }
 
+// such a filter gives one answer per group, so it cannot separate rows the grouping put together
+bool FilterCombiner::OnlyReferencesIdenticalValues(const Expression &filter) {
+	bool identical = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &column) {
+		identical = identical && column.GetReturnType().EqualValuesAreIdentical();
+	});
+	return identical;
+}
+
 void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters) {
 	expression_set_t seen;
 	vector<unique_ptr<Expression>> unique_filters;

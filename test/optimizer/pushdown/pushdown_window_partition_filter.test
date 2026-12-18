@@ -339,3 +339,130 @@ select d, n from (select d, count(*) over (partition by date_part('year', d)) as
 where d >= DATE '2020-01-01';
 ----
 logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*year.*IS NULL.*
+
+# Equal partition values that are not identical can share a partition,
+# so a filter that tells them apart cannot be pushed down
+statement ok
+create table signed_zeros(id integer, v double);
+
+statement ok
+insert into signed_zeros values (1, '-0'), (2, '0');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_zeros
+) where not signbit(v) order by id;
+----
+2	2
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros
+) where not signbit(v) order by id;
+----
+2	2
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_zeros
+) where cast(v as varchar) = '0.0' order by id;
+----
+2	2
+
+query II
+explain select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros
+) where not signbit(v);
+----
+logical_opt	<REGEX>:.*FILTER.*WINDOW.*
+
+# Equality comparisons on the partition value keep the whole partition
+statement ok
+create table signed_zeros2(id integer, v double);
+
+statement ok
+insert into signed_zeros2 values (1, '-0'), (2, '0'), (3, '1.5');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros2
+) where v = 0 order by id;
+----
+1	1
+2	2
+
+# and still push down into the scan
+query II
+explain select id, n from (
+	select id, v, count(*) over (partition by v order by id) as n from signed_zeros2
+) where v = 0;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters: v = 0.0.*
+
+# NaNs also share a partition, despite having different signs
+statement ok
+create table signed_nans(id integer, v double);
+
+statement ok
+insert into signed_nans values (1, 'NaN'), (2, '-NaN');
+
+query II
+select id, n from (
+	select id, v, count(*) over (partition by v) as n from signed_nans
+) where signbit(v) order by id;
+----
+2	2
+
+# the same applies to a grouped aggregate:
+# the filter stays above it and keeps the group whole
+query II
+explain select v, c from (
+	select v, count(*) as c from signed_zeros group by v
+) where not signbit(v);
+----
+logical_opt	<REGEX>:.*FILTER.*AGGREGATE.*
+
+# a comparison on the group value still pushes down into the scan
+query II
+select v, c from (
+	select v, count(*) as c from signed_zeros group by v
+) where v = 0;
+----
+-0.0	2
+
+# each window's partitioning has to be constrained on its own
+query II
+select id, n1 from (
+	select id, v, count(*) over (partition by v) as n1, count(*) over (partition by v, cast(v as varchar)) as n2
+	from signed_zeros
+) where cast(v as varchar) = '0.0' order by id;
+----
+2	2
+
+# every grouping set has to be constrained on its own
+query II
+select gs, c from (
+	select v, grouping(cast(v as varchar)) as gs, count(*) as c
+	from signed_zeros group by grouping sets ((v), (v, cast(v as varchar)))
+) where cast(v as varchar) = '0.0' order by gs;
+----
+0	1
+
+# a partition function holding a double constant cannot match the filter's
+query II
+select id, rn from (
+	select id, v, row_number() over (partition by atan2(v, '0'::double) order by id) as rn from signed_zeros
+) where atan2(v, '-0'::double) > 0 order by id;
+----
+2	2
+
+# a filter on a varchar partition column still reaches the scan
+statement ok
+create table customers as select 'customer' || (i % 50) as s, i::bigint as x from range(1000) t(i);
+
+query II
+explain select s, x, rn from (
+	select s, x, row_number() over (partition by s order by x desc) as rn from customers
+) where s like 'customer1%' and rn = 1;
+----
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters:.*customer1.*
