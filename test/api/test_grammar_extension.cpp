@@ -4472,13 +4472,13 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 		return tokens[0].token_class;
 	};
 	const uint8_t generic_operator = MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR;
-	const uint8_t string_literal = MatcherTokenClass::STRING | MatcherTokenClass::WORD;
+	const uint8_t string_literal = MatcherTokenClass::STRING;
 
 	const uint8_t identifier = MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	REQUIRE(token_class("select") == MatcherTokenClass::WORD);
 	REQUIRE(token_class("some_column") == identifier);
 	REQUIRE(token_class("\"quoted name\"") == identifier);
-	// string literals are accepted in identifier positions
+	// string literals are not words
 	REQUIRE(token_class("'str'") == string_literal);
 	REQUIRE(token_class("E'str'") == string_literal);
 	REQUIRE(token_class("$$str$$") == string_literal);
