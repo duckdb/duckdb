@@ -49,6 +49,22 @@ struct SharedColumnLoad {
 	shared_ptr<ColumnData> column;
 };
 
+//! Takes the columns that a row group sharing their load has loaded, called under the row group's lock
+static void AdoptSharedColumns(const vector<shared_ptr<SharedColumnLoad>> &shared_loads, atomic<bool> is_loaded[],
+                               vector<shared_ptr<ColumnData>> &columns) {
+	for (idx_t c = 0; c < shared_loads.size(); c++) {
+		auto &shared_load = shared_loads[c];
+		if (!shared_load || is_loaded[c]) {
+			continue;
+		}
+		lock_guard<mutex> load_guard(shared_load->lock);
+		if (shared_load->column) {
+			columns[c] = shared_load->column;
+			is_loaded[c] = true;
+		}
+	}
+}
+
 RowGroup::RowGroup(RowGroupCollection &collection_p, idx_t count)
     : SegmentBase<RowGroup>(count), collection(collection_p), version_info(make_shared_ptr<RowGroupVersionInfo>()),
       allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
@@ -478,6 +494,8 @@ bool RowGroup::InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> 
 }
 
 unique_ptr<RowGroup> RowGroup::CreateNewRowGroupCopy(RowGroupCollection &new_collection, idx_t new_column_count) {
+	// an update through an older row group leaves its changes in the shared column only
+	AdoptSharedColumns(shared_loads, is_loaded.get(), columns);
 	auto row_group = make_uniq<RowGroup>(new_collection, this->count);
 	row_group->version_info = version_info;
 	row_group->columns.resize(new_column_count);
@@ -1971,6 +1989,11 @@ bool RowGroup::HasUnchangedColumns() const {
 }
 
 RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
+	{
+		// an update through an older row group leaves its changes in the shared column only
+		lock_guard<mutex> l(row_group_lock);
+		AdoptSharedColumns(shared_loads, is_loaded.get(), columns);
+	}
 	bool can_reuse_metadata = CanReuseMetadata(writer);
 	if (can_reuse_metadata && !HasChanges(writer.GetCheckpointOptions().visibility_bound)) {
 		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
@@ -2273,15 +2296,12 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 		metadata_manager->ClearModifiedBlocks(reused_column_blocks);
 	}
 
-	{
-		// cache metadata pointers for future checkpoint reuse, under the lock of loads through an older row group
-		lock_guard<mutex> l(row_group_lock);
-		column_pointers = row_group_pointer.data_pointers;
-		has_metadata_blocks = row_group_pointer.has_metadata_blocks;
-		extra_metadata_blocks = row_group_pointer.extra_metadata_blocks;
-		has_per_column_metadata_blocks = row_group_pointer.has_per_column_metadata_blocks;
-		per_column_metadata_blocks = row_group_pointer.per_column_metadata_blocks;
-	}
+	// cache metadata pointers for future checkpoint reuse
+	column_pointers = row_group_pointer.data_pointers;
+	has_metadata_blocks = row_group_pointer.has_metadata_blocks;
+	extra_metadata_blocks = row_group_pointer.extra_metadata_blocks;
+	has_per_column_metadata_blocks = row_group_pointer.has_per_column_metadata_blocks;
+	per_column_metadata_blocks = row_group_pointer.per_column_metadata_blocks;
 
 	Verify();
 	return row_group_pointer;

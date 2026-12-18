@@ -50,7 +50,7 @@ struct ColumnUpdates {
 	//! The bound as of which the newest column's base data was written
 	VisibilityBound newest_base_bound;
 
-	//! Called by a column that goes away: clears the segment once the newest column holds it alone
+	//! Called by a column that goes away. Clears the segment once the newest column holds it alone
 	void Release(ColumnData &column) {
 		lock_guard<mutex> guard(lock);
 		D_ASSERT(holders > 0);
