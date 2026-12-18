@@ -42,16 +42,19 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -530,6 +533,160 @@ TEST_CASE("A positional filter retains its column when a LEFT input is reordered
 		}
 	}
 	REQUIRE(found == 1);
+}
+
+enum class UnaryProjectionMapBoundary { WINDOW, UNNEST, SECURE_VIEW, DELIM_JOIN };
+
+static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary_kind) {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(*connection.Query("CREATE TABLE t(c0 INTEGER)"));
+	REQUIRE_NO_FAIL(*connection.Query("INSERT INTO t VALUES (1), (2)"));
+	connection.BeginTransaction();
+
+	// Reuse the #30520 binding-changing subtree and vary the relation boundary above it.
+	Parser parser(*connection.context);
+	parser.ParseQuery(R"SQL(
+		WITH cte AS (SELECT c0 FROM t)
+		SELECT a.c0
+		FROM cte AS a
+		RIGHT JOIN cte AS b ON EXISTS (SELECT 1)
+		INNER JOIN t AS t0
+			ON t0.c0 <= b.c0 AND a.c0 IS NOT DISTINCT FROM b.c0
+	)SQL");
+	Planner planner(*connection.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+
+	const auto window_index = TableIndex(1000000);
+	const auto unnest_index = TableIndex(1000001);
+	const auto delim_index = TableIndex(1000002);
+	vector<ColumnBinding> original_bindings;
+	auto wrap_any_join = [&](auto &&self, unique_ptr<LogicalOperator> &op) -> bool {
+		if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			unique_ptr<LogicalOperator> boundary;
+			switch (boundary_kind) {
+			case UnaryProjectionMapBoundary::WINDOW:
+				boundary = LogicalWindow::CreateRowNumberWindow(*planner.binder, std::move(op), window_index);
+				break;
+			case UnaryProjectionMapBoundary::UNNEST: {
+				auto unnest = make_uniq<LogicalUnnest>(unnest_index);
+				auto expression = make_uniq<BoundUnnestExpression>(LogicalType::INTEGER);
+				expression->ChildMutable() = make_uniq<BoundConstantExpression>(
+				    Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)}));
+				unnest->expressions.push_back(std::move(expression));
+				unnest->children.push_back(std::move(op));
+				boundary = std::move(unnest);
+				break;
+			}
+			case UnaryProjectionMapBoundary::SECURE_VIEW:
+				boundary = make_uniq<LogicalSecureView>("join_order_map_test", std::move(op));
+				break;
+			case UnaryProjectionMapBoundary::DELIM_JOIN: {
+				auto bindings = op->GetColumnBindings();
+				auto delim_join =
+				    make_uniq<LogicalComparisonJoin>(JoinType::SEMI, LogicalOperatorType::LOGICAL_DELIM_JOIN);
+				delim_join->duplicate_eliminated_columns.push_back(
+				    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]));
+				delim_join->conditions.emplace_back(
+				    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, bindings[0]),
+				    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+				                                        ColumnBinding(delim_index, ProjectionIndex(0))),
+				    ExpressionType::COMPARE_EQUAL);
+				delim_join->children.push_back(std::move(op));
+				delim_join->children.push_back(
+				    make_uniq<LogicalDelimGet>(delim_index, vector<LogicalType> {LogicalType::INTEGER}));
+				boundary = std::move(delim_join);
+				break;
+			}
+			}
+			original_bindings = boundary->GetColumnBindings();
+			auto filter = make_uniq<LogicalFilter>();
+			for (idx_t i = 0; i < original_bindings.size(); i++) {
+				filter->projection_map.emplace_back(i);
+			}
+			filter->children.push_back(std::move(boundary));
+			op = std::move(filter);
+			return true;
+		}
+		for (auto &child : op->children) {
+			if (self(self, child)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE(wrap_any_join(wrap_any_join, planner.plan));
+	planner.plan->ResolveOperatorTypes();
+
+	JoinOrderOptimizer optimizer(*connection.context);
+	auto plan = optimizer.Optimize(std::move(planner.plan));
+	auto is_boundary = [&](const LogicalOperator &op) {
+		switch (boundary_kind) {
+		case UnaryProjectionMapBoundary::WINDOW:
+			return op.type == LogicalOperatorType::LOGICAL_WINDOW &&
+			       op.Cast<LogicalWindow>().window_index == window_index;
+		case UnaryProjectionMapBoundary::UNNEST:
+			return op.type == LogicalOperatorType::LOGICAL_UNNEST &&
+			       op.Cast<LogicalUnnest>().unnest_index == unnest_index;
+		case UnaryProjectionMapBoundary::SECURE_VIEW:
+			return op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW;
+		case UnaryProjectionMapBoundary::DELIM_JOIN:
+			return op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
+		}
+		return false;
+	};
+	optional_ptr<LogicalFilter> projection_filter;
+	optional_ptr<LogicalOperator> boundary;
+	vector<reference<LogicalOperator>> pending {*plan};
+	while (!pending.empty()) {
+		auto &op = pending.back().get();
+		pending.pop_back();
+		if (is_boundary(op)) {
+			boundary = &op;
+		} else if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1 &&
+		           is_boundary(*op.children[0])) {
+			projection_filter = &op.Cast<LogicalFilter>();
+		}
+		for (auto &child : op.children) {
+			pending.push_back(*child);
+		}
+	}
+	REQUIRE(projection_filter);
+	REQUIRE(boundary);
+	auto optimized_bindings = boundary->GetColumnBindings();
+	REQUIRE(optimized_bindings != original_bindings);
+
+	vector<ProjectionIndex> expected_projection_map;
+	for (auto &binding : original_bindings) {
+		idx_t new_index = 0;
+		while (new_index < optimized_bindings.size() && optimized_bindings[new_index] != binding) {
+			new_index++;
+		}
+		REQUIRE(new_index < optimized_bindings.size());
+		expected_projection_map.emplace_back(new_index);
+	}
+	REQUIRE(projection_filter->projection_map == expected_projection_map);
+	connection.Rollback();
+}
+
+TEST_CASE("Unary projection maps above a window follow reordered child bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::WINDOW);
+}
+
+TEST_CASE("Unary projection maps above an unnest follow reordered child bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::UNNEST);
+}
+
+TEST_CASE("Unary projection maps above a secure view follow reordered child bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::SECURE_VIEW);
+}
+
+TEST_CASE("Unary projection maps above a delim join follow reordered child bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::DELIM_JOIN);
 }
 
 TEST_CASE("Join region filters have one statistics owner", "[optimizer][relation_statistics][retained_region]") {

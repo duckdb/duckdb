@@ -22,6 +22,18 @@ ORDER BY ALL;
 2
 2
 
+# FULL JOIN variant of the same filter projection-map regression.
+query II
+SELECT a.c0, b.c0
+FROM table_30520 AS a
+FULL JOIN table_30520 AS b ON EXISTS (SELECT 1)
+INNER JOIN table_30520 AS t1
+    ON t1.c0 = a.c0 AND a.c0 IS NOT DISTINCT FROM b.c0
+ORDER BY ALL;
+----
+1	1
+2	2
+
 statement ok
 DROP TABLE table_30520;
 
