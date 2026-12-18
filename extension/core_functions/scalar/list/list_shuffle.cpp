@@ -38,12 +38,7 @@ void ListShuffleFunction(DataChunk &args, ExpressionState &state, Vector &result
 	const auto count = args.size();
 	auto lists = list.Values<list_entry_t>();
 
-	idx_t child_count = 0;
-	for (auto entry : lists) {
-		if (entry.IsValid()) {
-			child_count += entry.GetValue().length;
-		}
-	}
+	const auto child_count = ListVector::GetTotalEntryCount(list);
 
 	// shuffle a selection vector over the child instead of the values themselves
 	SelectionVector sel(child_count);
