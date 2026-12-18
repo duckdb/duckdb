@@ -1,0 +1,25 @@
+# name: test/sql/json/test_json_deserialize_plan_copy.test
+# description: A serialized COPY TO plan is read back, the overwrite mode is written and read under one name
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(1000) r(i);
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('COPY (SELECT g FROM t WHERE a > 990) TO ''{TEST_DIR}/plan_copy.csv''', resolve_bindings := false)).sql LIKE 'COPY (SELECT %) TO %plan_copy.csv%';
+----
+true
+
+# the overwrite mode of the statement shows in the SQL
+query I
+SELECT json_deserialize_plan(json_serialize_plan('COPY (SELECT g FROM t WHERE a > 990) TO ''{TEST_DIR}/plan_copy.csv'' (OVERWRITE_OR_IGNORE)', resolve_bindings := false)).sql LIKE 'COPY (SELECT %) TO %plan_copy.csv%"overwrite_or_ignore" true%';
+----
+true
+
+# reading the plan does not write the file
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/plan_copy.csv');
+----
+0
