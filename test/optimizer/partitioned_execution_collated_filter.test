@@ -1,0 +1,43 @@
+# name: test/optimizer/partitioned_execution_collated_filter.test
+# description: PartitionedExecution copies a scan filter that was bound under another collation than its column declares
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The optimizer's split size depends on the number of active threads.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE words(k INTEGER, c VARCHAR COLLATE nocase);
+
+# Large enough for the filtered scan to stay above the optimizer gate: the filter is estimated to keep 0.8 of the
+# table, 4.8 million rows against a gate of 4,194,304.
+statement ok
+INSERT INTO words
+SELECT i, CASE i % 4 WHEN 0 THEN 'ab' WHEN 1 THEN 'Ab' WHEN 2 THEN 'aB' ELSE 'AB' END
+FROM range(6_000_000) t(i);
+
+# The window is split into a UNION of ranges, and each range is a copy of the filtered scan.
+query II
+EXPLAIN SELECT row_number() OVER (PARTITION BY k) FROM words WHERE c COLLATE "C" NOT LIKE 'A_';
+----
+logical_opt	<REGEX>:.*UNION.*
+
+# The copies keep the collation the filter was bound under.
+query II
+SELECT count(*), sum(rn)
+FROM (SELECT row_number() OVER (PARTITION BY k) AS rn FROM words WHERE c COLLATE "C" NOT LIKE 'A_');
+----
+3000000	3000000
+
+# Under the collation of the column every row matches the pattern.
+query II
+SELECT count(*), sum(rn)
+FROM (SELECT row_number() OVER (PARTITION BY k) AS rn FROM words WHERE c NOT LIKE 'A_');
+----
+0	NULL

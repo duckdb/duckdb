@@ -90,7 +90,7 @@ private:
 	bool IsTarget(const LogicalCTERef &ref) const;
 	//! Collect candidates bottom-up and report whether the subtree contains an eligible target.
 	bool VisitOperator(LogicalOperator &op);
-	void CollectJoinFilters(LogicalComparisonJoin &join);
+	void CollectJoinFilters(LogicalComparisonJoin &join, bool left_has_target, bool right_has_target);
 	void PushFilter(LogicalOperator &op, const CTEJoinSource &source, const vector<CTEJoinKey> &source_keys,
 	                vector<CTEJoinKey> target_keys, const vector<ExpressionType> &comparisons);
 	void AddFilter(const CTEJoinSource &source, const LogicalCTERef &target, const vector<CTEJoinKey> &source_keys,

@@ -265,6 +265,16 @@ bool CTEJoinFilterCollector::IsTarget(const LogicalCTERef &ref) const {
 }
 
 bool CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		D_ASSERT(op.children.size() == 2);
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		auto left_has_target = VisitOperator(*op.children[0]);
+		auto right_has_target = VisitOperator(*op.children[1]);
+		if ((left_has_target || right_has_target) && join.join_type == JoinType::INNER && CanPassCTEJoinFilter(op)) {
+			CollectJoinFilters(join, left_has_target, right_has_target);
+		}
+		return left_has_target || right_has_target;
+	}
 	bool has_target = false;
 	for (auto &child : op.children) {
 		has_target |= VisitOperator(*child);
@@ -272,14 +282,11 @@ bool CTEJoinFilterCollector::VisitOperator(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		return IsTarget(op.Cast<LogicalCTERef>());
 	}
-	if (has_target && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-	    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && CanPassCTEJoinFilter(op)) {
-		CollectJoinFilters(op.Cast<LogicalComparisonJoin>());
-	}
 	return has_target;
 }
 
-void CTEJoinFilterCollector::CollectJoinFilters(LogicalComparisonJoin &join) {
+void CTEJoinFilterCollector::CollectJoinFilters(LogicalComparisonJoin &join, bool left_has_target,
+                                                bool right_has_target) {
 	vector<CTEJoinKey> left_keys, right_keys;
 	vector<ExpressionType> comparisons;
 	for (auto &condition : join.conditions) {
@@ -299,6 +306,9 @@ void CTEJoinFilterCollector::CollectJoinFilters(LogicalComparisonJoin &join) {
 		return;
 	}
 	for (idx_t side = 0; side < 2; side++) {
+		if (!(side == 0 ? right_has_target : left_has_target)) {
+			continue;
+		}
 		auto source_keys = CopyCTEJoinKeys(side == 0 ? left_keys : right_keys);
 		auto source_ref = FindCTEJoinSource(*join.children[side], source_keys);
 		if (source_ref) {

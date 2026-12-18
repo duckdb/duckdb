@@ -21,11 +21,9 @@ namespace duckdb {
 namespace {
 
 struct HashOp {
-	static const hash_t NULL_HASH = 0xbf58476d1ce4e5b9;
-
 	template <class T>
 	static hash_t Operation(T input, bool is_null) {
-		return is_null ? NULL_HASH : duckdb::Hash<T>(input);
+		return is_null ? VectorOperations::NULL_HASH : duckdb::Hash<T>(input);
 	}
 };
 
@@ -39,12 +37,6 @@ struct CachedHashOp {
 template <>
 hash_t CachedHashOp::Operation(hash_t input) {
 	return input;
-}
-
-hash_t CombineHashScalar(hash_t a, hash_t b) {
-	a ^= a >> 32;
-	a *= 0xd6e8feb86659fd93U;
-	return a ^ b;
 }
 
 template <bool HAS_RSEL, bool HAS_SEL_VECTOR, class T, bool INPUT_IS_ALREADY_HASH>
@@ -160,21 +152,14 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 	input.ToUnifiedFormat(idata);
 	const auto ldata = UnifiedVectorFormat::GetData<list_entry_t>(idata);
 
-	// Hash the children into a temporary
 	const auto &child = ListVector::GetChild(input);
 	const auto child_count = ListVector::GetListSize(input);
-
-	Vector child_hashes(LogicalType::HASH, child_count);
-	if (child_count > 0) {
-		VectorOperations::Hash(child, child_hashes, child_count);
-		child_hashes.Flatten();
-	}
-	auto chdata = FlatVector::GetDataMutable<hash_t>(child_hashes);
 
 	// Reduce the number of entries to check to the non-empty ones
 	SelectionVector unprocessed(count);
 	SelectionVector cursor(HAS_RSEL ? STANDARD_VECTOR_SIZE : count);
 	idx_t remaining = 0;
+	idx_t referenced = 0;
 	for (idx_t i = 0; i < count; ++i) {
 		const idx_t ridx = HAS_RSEL ? rsel->get_index(i) : i;
 		const auto lidx = idata.sel->get_index(ridx);
@@ -182,8 +167,9 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 		if (idata.validity.RowIsValid(lidx) && entry.length > 0) {
 			unprocessed.set_index(remaining++, ridx);
 			cursor.set_index(ridx, entry.offset);
+			referenced += entry.length;
 		} else if (FIRST_HASH) {
-			hdata[ridx] = HashOp::NULL_HASH;
+			hdata[ridx] = VectorOperations::NULL_HASH;
 		}
 		// Empty or NULL non-first elements have no effect.
 	}
@@ -192,6 +178,28 @@ void ListLoopHash(const Vector &input, Vector &hashes, const SelectionVector *rs
 	if (count == 0) {
 		return;
 	}
+
+	// Hash only the referenced child entries when they are under half of the child
+	const bool compact = child_count >= STANDARD_VECTOR_SIZE && referenced < child_count / 2;
+	Vector child_hashes(LogicalType::HASH, compact ? referenced : child_count);
+	if (compact) {
+		SelectionVector child_sel(referenced);
+		idx_t next = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			const auto ridx = unprocessed.get_index(i);
+			const auto &entry = ldata[idata.sel->get_index(ridx)];
+			cursor.set_index(ridx, next);
+			for (idx_t j = 0; j < entry.length; ++j) {
+				child_sel.set_index(next++, entry.offset + j);
+			}
+		}
+		const Vector referenced_child(child, child_sel, referenced);
+		VectorOperations::Hash(referenced_child, child_hashes, referenced);
+	} else {
+		VectorOperations::Hash(child, child_hashes, child_count);
+	}
+	child_hashes.Flatten();
+	auto chdata = FlatVector::GetDataMutable<hash_t>(child_hashes);
 
 	// Merge the first position hash into the main hash
 	idx_t position = 1;
@@ -275,7 +283,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					hdata[i] = CombineHashScalar(hdata[i], chdata[offset]);
 				}
 			} else if (FIRST_HASH) {
-				hdata[i] = HashOp::NULL_HASH;
+				hdata[i] = VectorOperations::NULL_HASH;
 			}
 		}
 	} else {
@@ -307,7 +315,7 @@ void ArrayLoopHash(const Vector &input, Vector &hashes, const SelectionVector *r
 					ahdata[j] = 0;
 				}
 			} else if (FIRST_HASH) {
-				hdata[ridx] = HashOp::NULL_HASH;
+				hdata[ridx] = VectorOperations::NULL_HASH;
 			}
 		}
 	}

@@ -74,6 +74,18 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 
 	if (!output_dictionary || current_input_dictionary_id != input_dictionary_id) {
 		// We haven't seen this dictionary before
+		for (idx_t col_idx = 0; col_idx < args.ColumnCount(); col_idx++) {
+			if (col_idx == input_col_idx.GetIndex()) {
+				continue;
+			}
+			if (args.data[col_idx].GetVectorType() != VectorType::CONSTANT_VECTOR) {
+				// these arguments are foldable, so ExpressionExecutor::Execute normalized them to constant vectors -
+				// replaying a vector sized to args.size() over the dictionary entries would read it out of bounds
+				throw InternalException(
+				    "Dictionary expression execution of %s: foldable argument %llu is not a constant vector",
+				    expr.Function().GetName(), col_idx);
+			}
+		}
 		const auto chunk_fill_ratio = static_cast<double>(args.size()) / STANDARD_VECTOR_SIZE;
 		if (input_dictionary_size > STANDARD_VECTOR_SIZE && chunk_fill_ratio <= CHUNK_FILL_RATIO_THRESHOLD) {
 			// If the dictionary size is <= STANDARD_VECTOR_SIZE, we always do the optimization
@@ -242,7 +254,8 @@ void ExpressionExecutor::Execute(const BoundFunctionExpression &expr, Expression
 	auto default_null_handling = expr.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING;
 	if (!state->types.empty()) {
 		for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
-			D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType());
+			D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType() ||
+			         expr.GetChildren()[i]->GetReturnType().id() == LogicalTypeId::LAMBDA);
 			Execute(*expr.GetChildren()[i], state->child_states[i].get(), sel, count, arguments.data[i]);
 			if (arguments.data[i].GetVectorType() != VectorType::CONSTANT_VECTOR) {
 				all_constant = false;
@@ -301,7 +314,8 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 	}
 	auto default_null_handling = expr.Function().GetNullHandling() == FunctionNullHandling::DEFAULT_NULL_HANDLING;
 	for (idx_t i = 0; i < expr.GetChildren().size(); i++) {
-		D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType());
+		D_ASSERT(state->types[i] == expr.GetChildren()[i]->GetReturnType() ||
+		         expr.GetChildren()[i]->GetReturnType().id() == LogicalTypeId::LAMBDA);
 		Execute(*expr.GetChildren()[i], state->child_states[i].get(), sel, count, arguments.data[i]);
 		if (arguments.data[i].GetVectorType() != VectorType::CONSTANT_VECTOR) {
 			all_constant = false;
@@ -334,7 +348,7 @@ idx_t ExpressionExecutor::Select(const BoundFunctionExpression &expr, Expression
 		return SelectBooleanResult(result, sel, count, true_sel, false_sel);
 	}
 	if (expr.Function().HasFunctionCallback()) {
-		Vector result(LogicalType::BOOLEAN);
+		Vector result(LogicalType::BOOLEAN, nullptr);
 		auto dictionary_executed =
 		    execute_function_state.TryExecuteDictionaryExpression(expr, arguments, *state, result);
 		if (dictionary_executed) {

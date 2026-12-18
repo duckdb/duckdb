@@ -1,0 +1,108 @@
+# name: test/sql/join/left_outer/left_join_issue_29545.test
+# description: Issue #29545 - unsatisfiable LEFT JOIN condition with a pushed-down filter on the right side
+# group: [left_outer]
+
+statement ok
+CREATE TABLE a(x INTEGER, y INTEGER);
+
+statement ok
+INSERT INTO a VALUES (200, 2), (201, -1);
+
+statement ok
+CREATE TABLE b(v INTEGER, s INTEGER);
+
+statement ok
+INSERT INTO b VALUES (7, 5);
+
+statement ok
+CREATE TABLE c(w INTEGER);
+
+statement ok
+INSERT INTO c VALUES (0);
+
+# statistics prove a.x < 1 is false, b.s = 9 is pushed into the scan of b and projected away
+query I
+SELECT b.v FROM a LEFT JOIN b ON a.x < 1 AND b.s = 9 JOIN c ON a.y = c.w;
+----
+
+# both columns selected
+query II
+SELECT b.v, b.s FROM a LEFT JOIN b ON a.x < 1 AND b.s = 9 JOIN c ON a.y = c.w;
+----
+
+# filter on the first column, select the second
+query I
+SELECT b.s FROM a LEFT JOIN b ON a.x < 1 AND b.v = 9 JOIN c ON a.y = c.w;
+----
+
+# join above on the other side
+query I
+SELECT b.v FROM c JOIN (a LEFT JOIN b ON a.x < 1 AND b.s = 9) ON a.y = c.w;
+----
+
+# comma join with a WHERE clause
+query I
+SELECT b.v FROM a LEFT JOIN b ON a.x < 1 AND b.s = 9, c WHERE a.y = c.w;
+----
+
+# VARCHAR filter column
+statement ok
+CREATE TABLE b2(v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO b2 VALUES (7, 'abc');
+
+query I
+SELECT b2.v FROM a LEFT JOIN b2 ON a.x < 1 AND b2.s = '' JOIN c ON a.y = c.w;
+----
+
+# matching join key: the LEFT JOIN produces NULL-padded rows
+statement ok
+CREATE TABLE c2(w INTEGER);
+
+statement ok
+INSERT INTO c2 VALUES (2);
+
+query II
+SELECT a.x, b.v FROM a LEFT JOIN b ON a.x < 1 AND b.s = 9 JOIN c2 ON a.y = c2.w;
+----
+200	NULL
+
+query III
+SELECT a.x, b.v, b.s FROM a LEFT JOIN b ON a.x < 1 AND b.s = 9 JOIN c2 ON a.y = c2.w;
+----
+200	NULL	NULL
+
+# multi-table RHS: the filter columns are projected away in both scans
+statement ok
+CREATE TABLE d(u INTEGER, t INTEGER);
+
+statement ok
+INSERT INTO d VALUES (7, 3);
+
+query II
+SELECT b.v, d.t FROM a LEFT JOIN (b JOIN d ON b.v = d.u) ON a.x < 1 AND b.s = 9 JOIN c ON a.y = c.w;
+----
+
+query II
+SELECT b.v, d.t FROM a LEFT JOIN (b JOIN d ON b.v = d.u) ON a.x < 1 AND b.s = 9 JOIN c2 ON a.y = c2.w;
+----
+NULL	NULL
+
+# wide gap: filter on the first column, select only the last
+statement ok
+CREATE TABLE wide(c1 INTEGER, c2 INTEGER, c3 INTEGER, c4 INTEGER, c5 INTEGER, c6 INTEGER, c7 INTEGER, c8 INTEGER);
+
+statement ok
+INSERT INTO wide VALUES (1, 2, 3, 4, 5, 6, 7, 8);
+
+query I
+SELECT wide.c8 FROM a LEFT JOIN wide ON a.x < 1 AND wide.c1 = 9 JOIN c2 ON a.y = c2.w;
+----
+NULL
+
+# issue #27719: unsatisfiable LEFT JOIN condition with an IN subquery on the right side
+query II
+SELECT count(*), count(DISTINCT r.a) FROM range(1) t LEFT JOIN range(1) r(a) ON false AND r.a IN (SELECT 3) WHERE true;
+----
+1	0

@@ -1,0 +1,219 @@
+# name: test/optimizer/joins/join_on_nested_equal_keys.test
+# description: An inner join on a nested key keeps each side's own value where the keys are equal and stored differently
+# group: [joins]
+
+statement ok
+CREATE TABLE x (id INTEGER, s STRUCT(d DOUBLE), l DOUBLE[], a DOUBLE[1], m MAP(INTEGER, DOUBLE), mk MAP(FLOAT, INTEGER), u UNION(d DOUBLE), n STRUCT(l DOUBLE[])[], d DOUBLE);
+
+statement ok
+CREATE TABLE y (id INTEGER, s STRUCT(d DOUBLE), l DOUBLE[], a DOUBLE[1], m MAP(INTEGER, DOUBLE), mk MAP(FLOAT, INTEGER), u UNION(d DOUBLE), n STRUCT(l DOUBLE[])[], d DOUBLE);
+
+statement ok
+INSERT INTO x VALUES (1, {'d': '0.0'::DOUBLE}, ['0.0'::DOUBLE], ['0.0'::DOUBLE], MAP {1: '0.0'::DOUBLE}, MAP {'0.0'::FLOAT: 1}, union_value(d := '0.0'::DOUBLE), [{'l': ['0.0'::DOUBLE]}], '0.0'), (2, {'d': 'nan'::DOUBLE}, ['nan'::DOUBLE], ['nan'::DOUBLE], MAP {1: 'nan'::DOUBLE}, MAP {'nan'::FLOAT: 1}, union_value(d := 'nan'::DOUBLE), [{'l': ['nan'::DOUBLE]}], 'nan');
+
+statement ok
+INSERT INTO y VALUES (1, {'d': '-0.0'::DOUBLE}, ['-0.0'::DOUBLE], ['-0.0'::DOUBLE], MAP {1: '-0.0'::DOUBLE}, MAP {'-0.0'::FLOAT: 1}, union_value(d := '-0.0'::DOUBLE), [{'l': ['-0.0'::DOUBLE]}], '-0.0'), (2, {'d': -('nan'::DOUBLE)}, [-('nan'::DOUBLE)], [-('nan'::DOUBLE)], MAP {1: -('nan'::DOUBLE)}, MAP {-('nan'::FLOAT): 1}, union_value(d := -('nan'::DOUBLE)), [{'l': [-('nan'::DOUBLE)]}], '-nan');
+
+# the keys of the two tables are equal and print differently
+query IIIIIII
+SELECT x.s = y.s, x.l = y.l, x.a = y.a, x.m = y.m, x.mk = y.mk, x.u = y.u, x.n = y.n FROM x JOIN y ON x.id = y.id ORDER BY x.id
+----
+true	true	true	true	true	true	true
+true	true	true	true	true	true	true
+
+# the top-level key
+query TT
+SELECT x.d::VARCHAR, y.d::VARCHAR FROM x JOIN y ON x.d = y.d ORDER BY x.id
+----
+0.0	-0.0
+nan	-nan
+
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x JOIN y ON x.s = y.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM y JOIN x ON x.s = y.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x, y WHERE y.s = x.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.l::VARCHAR, y.l::VARCHAR FROM x JOIN y ON x.l = y.l ORDER BY x.id
+----
+[0.0]	[-0.0]
+[nan]	[-nan]
+
+query TT
+SELECT x.a::VARCHAR, y.a::VARCHAR FROM x JOIN y USING (a) ORDER BY x.id
+----
+[0.0]	[-0.0]
+[nan]	[-nan]
+
+query TT
+SELECT x.m::VARCHAR, y.m::VARCHAR FROM x JOIN y ON x.m = y.m ORDER BY x.id
+----
+{1=0.0}	{1=-0.0}
+{1=nan}	{1=-nan}
+
+query TT
+SELECT x.mk::VARCHAR, y.mk::VARCHAR FROM x JOIN y ON x.mk = y.mk ORDER BY x.id
+----
+{0.0=1}	{-0.0=1}
+{nan=1}	{-nan=1}
+
+query TT
+SELECT x.u::VARCHAR, y.u::VARCHAR FROM x JOIN y ON x.u = y.u ORDER BY x.id
+----
+0.0	-0.0
+nan	-nan
+
+query TT
+SELECT x.n::VARCHAR, y.n::VARCHAR FROM x JOIN y ON x.id = y.id AND x.n = y.n ORDER BY x.id
+----
+[{'l': [0.0]}]	[{'l': [-0.0]}]
+[{'l': [nan]}]	[{'l': [-nan]}]
+
+# the right key read by an expression, an aggregate, a window and a sort above the join
+query II
+SELECT signbit(x.s.d), signbit(y.s.d) FROM x JOIN y ON x.s = y.s ORDER BY x.id
+----
+false	true
+false	true
+
+# a filter over both sides becomes a condition of the join
+query I
+SELECT count(*) FROM x JOIN y ON x.l = y.l WHERE y.l::VARCHAR <> x.l::VARCHAR
+----
+2
+
+query T
+SELECT min(y.s::VARCHAR) FROM x JOIN y ON x.s = y.s GROUP BY y.s ORDER BY 1
+----
+{'d': -0.0}
+{'d': -nan}
+
+query T
+SELECT first_value(y.s::VARCHAR) OVER (ORDER BY x.id) FROM x JOIN y ON x.s = y.s ORDER BY x.id
+----
+{'d': -0.0}
+{'d': -0.0}
+
+query T
+SELECT y.m::VARCHAR FROM x JOIN y ON x.m = y.m ORDER BY y.m::VARCHAR
+----
+{1=-0.0}
+{1=-nan}
+
+# a join the optimizer turns into an inner join
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x LEFT JOIN y ON x.s = y.s WHERE y.id > 0 ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+# three tables: every column prints its own table's value
+query TTT
+SELECT x.s::VARCHAR, y.s::VARCHAR, z.s::VARCHAR FROM x JOIN y ON x.s = y.s JOIN y z ON y.s = z.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}	{'d': -nan}
+
+# the result of the join stored in a table
+statement ok
+CREATE TABLE joined AS SELECT y.s, y.l FROM x JOIN y ON x.s = y.s AND x.l = y.l;
+
+query TT
+SELECT s::VARCHAR, l::VARCHAR FROM joined ORDER BY ALL
+----
+{'d': -0.0}	[-0.0]
+{'d': -nan}	[-nan]
+
+# outer joins and IS NOT DISTINCT FROM
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x LEFT JOIN y ON x.s = y.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x RIGHT JOIN y ON x.s = y.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.s::VARCHAR, y.s::VARCHAR FROM x FULL JOIN y ON x.s = y.s ORDER BY x.id
+----
+{'d': 0.0}	{'d': -0.0}
+{'d': nan}	{'d': -nan}
+
+query TT
+SELECT x.l::VARCHAR, y.l::VARCHAR FROM x JOIN y ON x.l IS NOT DISTINCT FROM y.l ORDER BY x.id
+----
+[0.0]	[-0.0]
+[nan]	[-nan]
+
+# INTERVAL: 1 month and 30 days are equal
+statement ok
+CREATE TABLE xi (id INTEGER, i INTERVAL, s STRUCT(i INTERVAL), l INTERVAL[], m MAP(INTEGER, INTERVAL), mk MAP(INTERVAL, INTEGER), u UNION(i INTERVAL));
+
+statement ok
+CREATE TABLE yi (id INTEGER, i INTERVAL, s STRUCT(i INTERVAL), l INTERVAL[], m MAP(INTEGER, INTERVAL), mk MAP(INTERVAL, INTEGER), u UNION(i INTERVAL));
+
+statement ok
+INSERT INTO xi VALUES (1, INTERVAL '1 month', {'i': INTERVAL '1 month'}, [INTERVAL '1 month'], MAP {1: INTERVAL '1 month'}, MAP {INTERVAL '1 month': 1}, union_value(i := INTERVAL '1 month'));
+
+statement ok
+INSERT INTO yi VALUES (1, INTERVAL '30 days', {'i': INTERVAL '30 days'}, [INTERVAL '30 days'], MAP {1: INTERVAL '30 days'}, MAP {INTERVAL '30 days': 1}, union_value(i := INTERVAL '30 days'));
+
+query IIIIII
+SELECT xi.i = yi.i, xi.s = yi.s, xi.l = yi.l, xi.m = yi.m, xi.mk = yi.mk, xi.u = yi.u FROM xi, yi
+----
+true	true	true	true	true	true
+
+query TTTTTT
+SELECT xi.i::VARCHAR, yi.i::VARCHAR, xi.s::VARCHAR, yi.s::VARCHAR, xi.l::VARCHAR, yi.l::VARCHAR FROM xi JOIN yi ON xi.i = yi.i AND xi.s = yi.s AND xi.l = yi.l
+----
+1 month	30 days	{'i': 1 month}	{'i': 30 days}	[1 month]	[30 days]
+
+query TT
+SELECT xi.m::VARCHAR, yi.m::VARCHAR FROM xi JOIN yi ON xi.m = yi.m
+----
+{1=1 month}	{1=30 days}
+
+query TT
+SELECT xi.mk::VARCHAR, yi.mk::VARCHAR FROM xi JOIN yi ON xi.mk = yi.mk
+----
+{1 month=1}	{30 days=1}
+
+query TT
+SELECT xi.u::VARCHAR, yi.u::VARCHAR FROM xi JOIN yi ON xi.u = yi.u
+----
+1 month	30 days
+
+# keys whose equal values are the same value: the right key is still read from the left side
+statement ok
+CREATE TABLE p (i INTEGER, v VARCHAR, s STRUCT(i INTEGER, v VARCHAR), l INTEGER[]);
+
+statement ok
+CREATE TABLE q (i INTEGER, v VARCHAR, s STRUCT(i INTEGER, v VARCHAR), l INTEGER[]);
+
+statement ok
+INSERT INTO p VALUES (1, 'a', {'i': 1, 'v': 'a'}, [1]), (2, 'b', {'i': 2, 'v': 'b'}, [2]);
+
+statement ok
+INSERT INTO q VALUES (1, 'a', {'i': 1, 'v': 'a'}, [1]), (3, 'c', {'i': 3, 'v': 'c'}, [3]);
+
+query IIIITTTT
+SELECT p.i, q.i, p.v, q.v, p.s::VARCHAR, q.s::VARCHAR, p.l::VARCHAR, q.l::VARCHAR FROM p JOIN q ON p.i = q.i AND p.v = q.v AND p.s = q.s AND p.l = q.l
+----
+1	1	a	a	{'i': 1, 'v': a}	{'i': 1, 'v': a}	[1]	[1]

@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/join_order/query_graph_manager.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
-#include "duckdb/optimizer/join_order/cardinality_estimator.hpp"
+#include "duckdb/optimizer/join_order/cardinality_estimation.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 
 #include "duckdb/common/assert.hpp"
@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/logical_operator.hpp"
@@ -20,23 +21,13 @@
 
 namespace duckdb {
 
-GenerateJoinRelation::GenerateJoinRelation(optional_ptr<JoinRelationSet> set, unique_ptr<LogicalOperator> op_p,
-                                           RelationStats stats_p)
-    : set(set), op(std::move(op_p)), stats(std::move(stats_p)) {
-}
-
 QueryGraphManager::QueryGraphManager(ClientContext &context) : context(context), relation_manager(context) {
 }
 
 void QueryGraphManager::BuildPredicateModel() {
 	predicate_model.Clear();
 
-	JoinEqualityGroups equality_groups;
-
-	// First union all normalized equality predicates. Do not assign edge ids in this pass,
-	// because a later predicate can merge two previously separate components.
 	for (auto &filter : filters_and_bindings) {
-		filter->edge_equivalence_index = optional_idx();
 		auto predicate_class = JoinOrderUtil::ClassifyJoinPredicate(*filter);
 		ColumnBinding left_equality_binding;
 		ColumnBinding right_equality_binding;
@@ -45,67 +36,9 @@ void QueryGraphManager::BuildPredicateModel() {
 			GetEquivalenceBinding(BoundComparisonExpression::Left(comparison), left_equality_binding);
 			GetEquivalenceBinding(BoundComparisonExpression::Right(comparison), right_equality_binding);
 		}
-		auto &predicate =
-		    predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
-		if (!predicate.CanBuildEqualityClosure()) {
-			continue;
-		}
-
-		equality_groups.AddEquality(predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false));
+		predicate_model.RegisterPredicate(*filter, predicate_class, left_equality_binding, right_equality_binding);
 	}
-
-	// Then assign stable final ids to every equality edge using the final roots.
-	unordered_map<idx_t, idx_t> root_to_equivalence_id;
-	vector<vector<reference<JoinPredicate>>> equality_class_predicates;
-	for (auto predicate_ref : predicate_model.GetPredicates()) {
-		auto &predicate = predicate_ref.get();
-		if (!predicate.CanBuildEqualityClosure()) {
-			continue;
-		}
-		auto root = equality_groups.GetGroup(predicate.GetEqualityBinding(true));
-		auto entry = root_to_equivalence_id.find(root);
-		if (entry == root_to_equivalence_id.end()) {
-			entry = root_to_equivalence_id.insert(make_pair(root, root_to_equivalence_id.size())).first;
-			equality_class_predicates.emplace_back();
-		}
-		predicate.SetEqualityClassIndex(optional_idx(entry->second));
-		equality_class_predicates[entry->second].push_back(predicate);
-	}
-
-	for (idx_t equality_class_index = 0; equality_class_index < equality_class_predicates.size();
-	     equality_class_index++) {
-		JoinEqualityClass equality_class;
-		equality_class.index = equality_class_index;
-		for (auto predicate_ref : equality_class_predicates[equality_class_index]) {
-			auto &predicate = predicate_ref.get();
-			auto &left_binding = predicate.GetEqualityBinding(true);
-			auto &right_binding = predicate.GetEqualityBinding(false);
-			auto left_relation = JoinOrderUtil::GetBindingRelation(left_binding);
-			auto right_relation = JoinOrderUtil::GetBindingRelation(right_binding);
-			equality_class.columns.insert(left_binding);
-			equality_class.columns.insert(right_binding);
-			equality_class.relations.insert(left_relation);
-			equality_class.relations.insert(right_relation);
-			equality_class.edges.emplace_back(predicate, left_relation, right_relation, left_binding, right_binding);
-		}
-		predicate_model.AddEqualityClass(std::move(equality_class));
-	}
-
-	for (auto &equality_class : predicate_model.GetEqualityClasses()) {
-		for (auto &edge : equality_class.edges) {
-			auto &left = set_manager.GetJoinRelation(edge.left_relation);
-			auto &right = set_manager.GetJoinRelation(edge.right_relation);
-			auto &pair = set_manager.Union(left, right);
-			auto first_binding = edge.left_binding;
-			auto second_binding = edge.right_binding;
-			if (pair.relations[0] != edge.left_relation) {
-				D_ASSERT(pair.relations[0] == edge.right_relation);
-				first_binding = edge.right_binding;
-				second_binding = edge.left_binding;
-			}
-			predicate_model.AddDirectEqualityPairClass(pair, equality_class.index, first_binding, second_binding);
-		}
-	}
+	predicate_model.BuildEqualityClosure();
 	BuildLeftJoinPredicates();
 }
 
@@ -235,10 +168,17 @@ void QueryGraphManager::BuildInnerCompanionSets() {
 			}
 		}
 	};
+	bool unconstrained_product = candidate_constraints.empty() && predicate_model.GetPredicates().empty();
 	for (auto &op : join_operators) {
+		unconstrained_product &= op->type == JoinOrderOperatorType::CROSS_PRODUCT;
 		if (op->type == JoinOrderOperatorType::INNER) {
 			merge_set(op->syntactic_set);
 		}
+	}
+	if (unconstrained_product) {
+		// Explicit products already permit every partition inside this unrestricted region.
+		std::fill(inner_companion_roots.begin(), inner_companion_roots.end(), 0);
+		return;
 	}
 	for (auto &filter : filters_and_bindings) {
 		if (!filter->source_operator_index.IsValid() && filter->join_type == JoinType::INNER) {
@@ -260,6 +200,7 @@ bool QueryGraphManager::Build(JoinOrderOptimizer &optimizer, LogicalOperator &op
 		return false;
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, nullptr);
 	if (!can_reorder) {
 		// Keep the complete model available for statistics without enumerating a different join order.
 		return false;
@@ -302,6 +243,7 @@ bool QueryGraphManager::BuildForEstimation(RelationStatsExtractor &extractor, Lo
 		}
 	}
 	PreparePredicateModel(op);
+	relation_manager.PrepareSharedGroupDomains(predicate_model, extractor);
 	return true;
 }
 
@@ -311,11 +253,16 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	filters_and_bindings = std::move(extraction.filters);
 	join_operators = std::move(extraction.join_operators);
 	extracted_filter_expressions = std::move(extraction.extracted_filter_expressions);
+	inner_predicate_occurrences = std::move(extraction.inner_predicate_occurrences);
 	JoinOrderConflictDetector::Build(join_operators, set_manager, relation_manager.relation_mapping);
 	candidate_constraints.clear();
 	for (auto &join_operator : join_operators) {
-		if (join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT ||
-		    JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
+		// An unconstrained cross product is always applicable when first completed.
+		auto constrained_product =
+		    join_operator->type == JoinOrderOperatorType::CROSS_PRODUCT &&
+		    (!join_operator->left_total_set.get().Empty() || !join_operator->right_total_set.get().Empty() ||
+		     !join_operator->conflict_rules.empty());
+		if (constrained_product || JoinOrderConflictDetector::MustApplyAsOperator(*join_operator)) {
 			candidate_constraints.push_back(*join_operator);
 		}
 		for (auto predicate_index : join_operator->costing_predicate_indices) {
@@ -341,24 +288,50 @@ void QueryGraphManager::PreparePredicateModel(LogicalOperator &op) {
 	BuildPredicateModel();
 }
 
-optional<RelationStats> QueryGraphManager::ProjectStats(CardinalityEstimator &estimator, JoinRelationSet &set,
-                                                        const vector<ColumnBinding> &bindings) const {
-	vector<ColumnBinding> normalized;
+bool QueryGraphManager::NormalizeStatsBindings(const vector<ColumnBinding> &bindings,
+                                               vector<ColumnBinding> &normalized) const {
 	normalized.reserve(bindings.size());
 	for (auto &binding : bindings) {
 		ColumnBinding result;
 		if (!relation_manager.TryNormalizeBinding(binding, result)) {
-			return {};
+			return false;
 		}
 		normalized.push_back(result);
 	}
-	auto stats = estimator.ProjectStats(set, normalized);
+	return true;
+}
+
+void QueryGraphManager::RestoreStatsBindings(optional<RelationStats> &stats, const vector<ColumnBinding> &bindings) {
 	if (stats) {
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			stats->columns[i].binding = bindings[i];
 		}
 		stats->Verify(bindings);
 	}
+}
+
+optional<RelationStats> QueryGraphManager::ProjectStats(CardinalityEstimator &estimator, JoinRelationSet &set,
+                                                        const vector<ColumnBinding> &bindings) const {
+	vector<ColumnBinding> normalized;
+	if (!NormalizeStatsBindings(bindings, normalized)) {
+		return {};
+	}
+	auto stats = estimator.ProjectStats(set, normalized);
+	RestoreStatsBindings(stats, bindings);
+	return stats;
+}
+
+optional<RelationStats> QueryGraphManager::ProjectStageStats(CardinalityEstimator &estimator, JoinRelationSet &set,
+                                                             const vector<ColumnBinding> &bindings,
+                                                             const CardinalityStage &stage,
+                                                             const vector<RelationStats> &original_inputs) {
+	vector<ColumnBinding> normalized;
+	if (!NormalizeStatsBindings(bindings, normalized)) {
+		return {};
+	}
+	auto stats = estimator.ProjectStageStats(set, normalized, stage, original_inputs, join_operators,
+	                                         relation_manager.GetColumnSources());
+	RestoreStatsBindings(stats, bindings);
 	return stats;
 }
 
@@ -393,24 +366,192 @@ void QueryGraphManager::GetEquivalenceBinding(const Expression &expression, Colu
 	}
 }
 
-static unique_ptr<LogicalOperator> PushFilter(unique_ptr<LogicalOperator> node, unique_ptr<Expression> expr) {
-	// push an expression into a filter
-	// first check if we have any filter to push it into
-	if (node->type != LogicalOperatorType::LOGICAL_FILTER) {
-		// we don't, we need to create one
-		auto filter = make_uniq<LogicalFilter>();
-		filter->children.push_back(std::move(node));
-		node = std::move(filter);
-	}
-	// push the filter into the LogicalFilter
-	D_ASSERT(node->type == LogicalOperatorType::LOGICAL_FILTER);
-	auto &filter = node->Cast<LogicalFilter>();
-	filter.expressions.push_back(std::move(expr));
-	return node;
-}
-
 static bool RelationSetsEqual(const JoinRelationSet &left, const JoinRelationSet &right) {
 	return JoinRelationSet::IsSubset(left, right) && JoinRelationSet::IsSubset(right, left);
+}
+
+static bool IsStrictIntegralFunction(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.GetReturnType().IsIntegral()) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	auto &args = function.GetChildren();
+	return args.size() == 2 && args[0]->GetReturnType().IsIntegral() && args[1]->GetReturnType().IsIntegral() &&
+	       IsStrict(function.Function().GetArgProperties(0).monotonicity) &&
+	       IsStrict(function.Function().GetArgProperties(1).monotonicity) && !function.IsVolatile();
+}
+
+static ColumnBinding GetSequenceInput(const Expression &expr) {
+	if (IsStrictIntegralFunction(expr)) {
+		auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+		for (idx_t i = 0; i < 2; i++) {
+			if (args[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+			    !args[i]->Cast<BoundConstantExpression>().GetValue().IsNull()) {
+				return GetSequenceInput(*args[1 - i]);
+			}
+		}
+	}
+	if (BoundCastExpression::IsCast(expr)) {
+		// Even a narrowing integer cast preserves distinctness on success. TRY_CAST can introduce NULLs.
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
+		    BoundCastExpression::SourceType(cast).IsIntegral()) {
+			return GetSequenceInput(BoundCastExpression::Child(cast));
+		}
+	}
+	return JoinOrderUtil::GetEquivalenceBinding(expr);
+}
+
+// Row removal and strictly monotone projections preserve distinctness of a sequence.
+static bool IsSequenceColumn(const LogicalOperator &root, ColumnBinding source) {
+	reference<const LogicalOperator> current = root;
+	while (true) {
+		auto &op = current.get();
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_GET: {
+			auto &get = op.Cast<LogicalGet>();
+			auto key = get.function.unique_column;
+			if (!key.IsValid() || !get.children.empty() || get.table_index != source.table_index ||
+			    source.column_index.GetIndex() >= get.GetColumnIds().size()) {
+				return false;
+			}
+			auto &column = get.GetColumnIndex(source);
+			return column.HasPrimaryIndex() && !column.HasChildren() && !column.IsVirtualColumn() &&
+			       column.GetPrimaryIndex() == key.GetIndex();
+		}
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+			break;
+		case LogicalOperatorType::LOGICAL_PROJECTION: {
+			auto &projection = op.Cast<LogicalProjection>();
+			if (projection.table_index != source.table_index) {
+				return false;
+			}
+			source = GetSequenceInput(*projection.expressions[source.column_index.GetIndex()]);
+			if (!source.table_index.IsValid()) {
+				return false;
+			}
+			break;
+		}
+		default:
+			return false;
+		}
+		current = *op.children[0];
+	}
+}
+
+enum class AddendEvidence : uint8_t { NONE, UNIQUE, MIN_MAX, OBSERVED };
+
+static AddendEvidence GetAddendEvidence(const RelationManager &manager, ColumnBinding binding) {
+	auto &relation = manager.GetRelation(JoinOrderUtil::GetBindingRelation(binding));
+	auto index = binding.column_index.GetIndex();
+	auto &column = relation.stats.columns[index];
+	if (column.total_domain.CanEstimateCoverage()) {
+		return column.total_domain.IsObserved() ? AddendEvidence::OBSERVED : AddendEvidence::MIN_MAX;
+	}
+	// A composite key does not establish uniqueness of an individual addend.
+	for (auto &key : relation.stats.unique_keys) {
+		if (key.size() == 1 && key[0] == index) {
+			return AddendEvidence::UNIQUE;
+		}
+	}
+	return IsSequenceColumn(relation.op, column.binding) ? AddendEvidence::UNIQUE : AddendEvidence::NONE;
+}
+
+static idx_t CountObservedSources(const JoinColumnSources &sources) {
+	idx_t count = sources.direct.domain.IsObserved() ? 1 : 0;
+	for (auto &source : sources.equivalents) {
+		if (source.domain.IsObserved()) {
+			count++;
+		}
+	}
+	return count;
+}
+
+static bool PreferLeftAddendSource(const RelationManager &manager, ColumnBinding comparison, ColumnBinding left,
+                                   ColumnBinding right, AddendEvidence evidence, CardinalityValue domain) {
+	auto &sources = manager.GetColumnSources();
+	auto lhs = sources.find(left);
+	auto rhs = sources.find(right);
+	const bool stable_order = left.table_index != right.table_index ? left.table_index < right.table_index
+	                                                                : left.column_index < right.column_index;
+	if (lhs == sources.end() || rhs == sources.end()) {
+		return lhs == rhs ? stable_order : lhs != sources.end();
+	}
+	auto &left_source = lhs->second.direct;
+	auto &right_source = rhs->second.direct;
+	if (evidence == AddendEvidence::MIN_MAX) {
+		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(comparison)).stats;
+		auto index = comparison.column_index.GetIndex();
+		auto other = sources.find(comparison);
+		if (other != sources.end() && index < stats.columns.size() && stats.columns[index].total_domain.IsObserved()) {
+			auto &observed = stats.columns[index].total_domain;
+			auto left_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, lhs->second, observed, other->second);
+			auto right_domain = CardinalityEstimation::EstimateMinMaxJoin(domain, rhs->second, observed, other->second);
+			if (left_domain != right_domain) {
+				return left_domain > right_domain;
+			}
+		}
+	}
+	// Only a single observed source can support a wider min/max domain.
+	auto left_count = CountObservedSources(lhs->second);
+	auto right_count = CountObservedSources(rhs->second);
+	if (left_count != right_count) {
+		return left_count < right_count;
+	}
+	if (left_source.source_cardinality != right_source.source_cardinality) {
+		return left_source.source_cardinality > right_source.source_cardinality;
+	}
+	return stable_order;
+}
+
+static void BindAdditiveDomain(const RelationManager &manager, const Expression &expr, ColumnBinding comparison,
+                               ColumnBinding &binding) {
+	if (BoundCastExpression::IsCast(expr)) {
+		auto &cast = expr.Cast<BoundFunctionExpression>();
+		if (!BoundCastExpression::IsTryCast(cast) && expr.GetReturnType().IsIntegral() &&
+		    BoundCastExpression::CastIsInvertible(BoundCastExpression::SourceType(cast), expr.GetReturnType())) {
+			BindAdditiveDomain(manager, BoundCastExpression::Child(cast), comparison, binding);
+		}
+		return;
+	}
+	if (!IsStrictIntegralFunction(expr)) {
+		return;
+	}
+	auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+	ColumnBinding inputs[2];
+	CardinalityValue domains[2] = {0, 0};
+	for (idx_t i = 0; i < 2; i++) {
+		auto source = JoinOrderUtil::GetEquivalenceBinding(*args[i]);
+		if (!source.table_index.IsValid() || !manager.TryNormalizeBinding(source, inputs[i])) {
+			return;
+		}
+		auto &stats = manager.GetRelation(JoinOrderUtil::GetBindingRelation(inputs[i])).stats;
+		auto index = inputs[i].column_index.GetIndex();
+		if (index >= stats.columns.size()) {
+			return;
+		}
+		domains[i] = stats.columns[index].total_domain.distinct_count;
+	}
+	// Holding one addend fixed preserves every distinct value of the other.
+	// Pick a stable costing endpoint without introducing an equality between the keys.
+	if (domains[0] == domains[1]) {
+		// Prefer a supported domain, then the scan-backed estimate over a local fallback.
+		auto left = GetAddendEvidence(manager, inputs[0]);
+		auto right = GetAddendEvidence(manager, inputs[1]);
+		if (left != right) {
+			binding = left > right ? inputs[0] : inputs[1];
+		} else {
+			auto prefer_left = PreferLeftAddendSource(manager, comparison, inputs[0], inputs[1], left, domains[0]);
+			binding = prefer_left ? inputs[0] : inputs[1];
+		}
+		return;
+	}
+	if (domains[0] < domains[1]) {
+		std::swap(inputs[0], inputs[1]);
+	}
+	binding = GetAddendEvidence(manager, inputs[0]) != AddendEvidence::NONE ? inputs[0] : inputs[1];
 }
 
 void QueryGraphManager::BindFilterEndpoints() {
@@ -447,6 +588,18 @@ void QueryGraphManager::BindFilterEndpoints() {
 				if (!RelationSetsEqual(filter_info->set.get(), condition_set)) {
 					filter_info->SetLeftSet(nullptr);
 					filter_info->SetRightSet(nullptr);
+				} else if (filter_info->join_type == JoinType::INNER && condition_set.count == 3 &&
+				           (filter->GetExpressionType() == ExpressionType::COMPARE_EQUAL ||
+				            filter->GetExpressionType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM)) {
+					if (left_bindings.size() == 2 &&
+					    JoinOrderUtil::GetEquivalenceBinding(right).table_index.IsValid()) {
+						BindAdditiveDomain(relation_manager, left, filter_info->right_binding,
+						                   filter_info->left_binding);
+					} else if (right_bindings.size() == 2 &&
+					           JoinOrderUtil::GetEquivalenceBinding(left).table_index.IsValid()) {
+						BindAdditiveDomain(relation_manager, right, filter_info->left_binding,
+						                   filter_info->right_binding);
+					}
 				}
 			}
 		} else if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
@@ -551,573 +704,6 @@ void QueryGraphManager::CreateHyperGraphEdges() {
 			ConnectGraphComponents(op.left_total_set, op.right_total_set);
 		}
 	}
-}
-
-static unique_ptr<LogicalOperator> ExtractJoinRelation(unique_ptr<SingleJoinRelation> &rel) {
-	auto &children = rel->parent->children;
-	for (idx_t i = 0; i < children.size(); i++) {
-		if (children[i].get() == &rel->op) {
-			// found it! take ownership o/**/f it from the parent
-			auto result = std::move(children[i]);
-			children.erase_at(i);
-			return result;
-		}
-	}
-	throw InternalException("Could not find relation in parent node (?)");
-}
-
-void QueryGraphManager::ClearExtractedExpressions() {
-	vector<unique_ptr<Expression>> retired_expressions;
-	for (auto &operator_ref : filter_operators) {
-		auto &op = operator_ref.get();
-		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-		    op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
-			op.Cast<LogicalComparisonJoin>().conditions.clear();
-			continue;
-		}
-		vector<unique_ptr<Expression>> remaining_expressions;
-		for (auto &expression : op.expressions) {
-			if (!extracted_filter_expressions.count(*expression)) {
-				remaining_expressions.push_back(std::move(expression));
-			} else {
-				// Set entries borrow the originals until every operator has been inspected.
-				retired_expressions.push_back(std::move(expression));
-			}
-		}
-		op.expressions = std::move(remaining_expressions);
-	}
-	// Clear borrowed references before destroying the retired originals. Reconstruction owns their normalized copies.
-	extracted_filter_expressions.clear();
-}
-
-vector<reference<FilterInfo>> QueryGraphManager::GetPendingFilters(JoinRelationSet &root) const {
-	vector<bool> assigned(filters_and_bindings.size(), false);
-	vector<reference<JoinRelationSet>> pending {root};
-	while (!pending.empty()) {
-		auto &set = pending.back().get();
-		pending.pop_back();
-		auto entry = plans->find(set);
-		if (entry == plans->end()) {
-			throw InternalException("Join Order Optimizer Error: No full plan was created");
-		}
-		auto &node = *entry->second;
-		for (auto &predicate : node.predicates) {
-			assigned[predicate.get().GetIndex()] = true;
-		}
-		if (!node.is_leaf) {
-			pending.push_back(node.left_set);
-			pending.push_back(node.right_set);
-		}
-	}
-	vector<reference<FilterInfo>> result;
-	for (auto &filter : filters_and_bindings) {
-		// Selected join conditions are consumed by their assigned node, not by filter pushdown.
-		if (!assigned[filter->filter_index] && !operator_costing_predicates.count(filter->filter_index)) {
-			result.push_back(*filter);
-		}
-	}
-	return result;
-}
-
-static LogicalOperator &FindJoinRoot(LogicalOperator &plan, vector<reference<LogicalOperator>> &ancestors) {
-	optional_ptr<LogicalOperator> root = plan;
-	while (root->children.size() == 1) {
-		ancestors.push_back(*root);
-		root = *root->children[0];
-	}
-	D_ASSERT(root->children.size() == 2);
-	return *root;
-}
-
-RelationStats QueryGraphManager::ApplyAncestorStats(const vector<reference<LogicalOperator>> &ancestors,
-                                                    RelationStats stats, PlanEstimateUpdate update_estimates) {
-	for (auto ancestor = ancestors.rbegin(); ancestor != ancestors.rend(); ++ancestor) {
-		auto &op = ancestor->get();
-		optional<RelationStats> output_stats;
-		if (!extracted_filter_expressions.empty() && op.type == LogicalOperatorType::LOGICAL_FILTER) {
-			// Only expressions outside this extracted region remain owned by the ancestor FILTER.
-			vector<unique_ptr<Expression>> remaining;
-			for (auto &expression : op.expressions) {
-				if (!extracted_filter_expressions.count(*expression)) {
-					remaining.push_back(expression->Copy());
-				}
-			}
-			output_stats = RelationStatisticsHelper::ExtractFilterStats(op.Cast<LogicalFilter>(), stats, remaining);
-		} else {
-			vector<reference<const RelationStats>> input {stats};
-			output_stats = RelationStatisticsHelper::ExtractOperatorStats(op, context, input);
-		}
-		if (!output_stats) {
-			return RelationStats();
-		}
-		stats = std::move(*output_stats);
-		if (update_estimates == PlanEstimateUpdate::UPDATE) {
-			op.SetEstimatedCardinality(stats.GetCardinalityForPlan());
-		}
-	}
-	return stats;
-}
-
-optional<RelationStats> QueryGraphManager::ProjectRetainedStats(CardinalityEstimator &estimator, JoinRelationSet &set,
-                                                                LogicalOperator &plan,
-                                                                PlanEstimateUpdate update_estimates) {
-	vector<reference<LogicalOperator>> ancestors;
-	auto &join = FindJoinRoot(plan, ancestors);
-	auto stats = ProjectStats(estimator, set, join.GetColumnBindings());
-	if (!stats) {
-		return {};
-	}
-	auto result = ApplyAncestorStats(ancestors, std::move(*stats), update_estimates);
-	return result.stats_initialized ? optional<RelationStats>(std::move(result)) : optional<RelationStats>();
-}
-
-GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> plan, CardinalityEstimator &estimator) {
-	vector<reference<LogicalOperator>> ancestors;
-	FindJoinRoot(*plan, ancestors);
-	optional_ptr<unique_ptr<LogicalOperator>> parent;
-	if (!ancestors.empty()) {
-		parent = &plan;
-		for (idx_t i = 1; i < ancestors.size(); i++) {
-			parent = &(*parent)->children[0];
-		}
-	}
-	vector<ColumnBinding> old_child_bindings;
-	if (parent) {
-		old_child_bindings = (*parent)->children[0]->GetColumnBindings();
-	}
-	ClearExtractedExpressions();
-
-	unordered_set<RelationIndex> bindings;
-	for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
-		bindings.emplace(i);
-	}
-	auto &total_relation = set_manager.GetJoinRelation(bindings);
-
-	// first we will extract all relations from the main plan
-	vector<unique_ptr<LogicalOperator>> extracted_relations;
-	extracted_relations.reserve(relation_manager.NumRelations());
-	for (auto &relation : relation_manager.GetRelations()) {
-		extracted_relations.push_back(ExtractJoinRelation(relation));
-	}
-
-	// now we generate the actual joins
-	auto pending_filters = GetPendingFilters(total_relation);
-	auto join_tree = GenerateJoins(extracted_relations, total_relation, estimator, pending_filters);
-	for (auto &join_operator : join_operators) {
-		if (JoinOrderConflictDetector::MustApplyAsOperator(*join_operator) &&
-		    !reconstructed_operators.count(join_operator->index)) {
-			throw InternalException("Join-order optimizer did not reconstruct operator occurrence %llu",
-			                        join_operator->index);
-		}
-	}
-
-	// perform the final pushdown of remaining filters
-	for (auto &filter : filters_and_bindings) {
-		if (operator_costing_predicates.count(filter->filter_index)) {
-			if (filter->filter) {
-				throw InternalException("Cost predicate %llu escaped operator reconstruction", filter->filter_index);
-			}
-			continue;
-		}
-		// check if the filter has already been extracted
-		if (filter->filter) {
-			// if not we need to push it
-			join_tree.op = PushFilter(std::move(join_tree.op), std::move(filter->filter));
-		}
-	}
-	join_tree.op->SetEstimatedCardinality(join_tree.stats.GetCardinalityForPlan());
-
-	// find the first join in the relation to know where to place this node
-	if (!parent) {
-		// first node is the join, return it immediately
-		return join_tree;
-	}
-	// have to replace at this node
-	(*parent)->children[0] = std::move(join_tree.op);
-	// the new join tree can emit its columns in a different order: preserve the parent's output layout
-	ColumnBindingRewrite::ApplyToChild(*parent, 0, std::move(old_child_bindings), BindingReplacementGraph());
-	join_tree.stats = ApplyAncestorStats(ancestors, std::move(join_tree.stats), PlanEstimateUpdate::UPDATE);
-	join_tree.op = std::move(plan);
-	return join_tree;
-}
-
-static JoinCondition MaybeInvertConditions(unique_ptr<Expression> condition, bool invert) {
-	auto &comparison = condition->Cast<BoundFunctionExpression>();
-	auto &left_ref = BoundComparisonExpression::LeftMutable(comparison);
-	auto &right_ref = BoundComparisonExpression::RightMutable(comparison);
-	unique_ptr<Expression> left, right;
-	if (!invert) {
-		left = std::move(left_ref);
-		right = std::move(right_ref);
-	} else {
-		left = std::move(right_ref);
-		right = std::move(left_ref);
-	}
-	auto comp_type = condition->GetExpressionType();
-	if (invert) {
-		// reverse comparison expression if we reverse the order of the children
-		comp_type = FlipComparisonExpression(comp_type);
-	}
-	return JoinCondition(std::move(left), std::move(right), comp_type);
-}
-
-static bool ShouldInvertJoinCondition(JoinRelationSetManager &set_manager, GenerateJoinRelation &left,
-                                      GenerateJoinRelation &right, FilterInfo &filter, bool fallback_invert) {
-	if (!filter.left_binding.table_index.IsValid()) {
-		return fallback_invert;
-	}
-	auto &condition_left_set = set_manager.GetJoinRelation(RelationIndex(filter.left_binding.table_index.index));
-	if (JoinRelationSet::IsSubset(*right.set, condition_left_set)) {
-		return true;
-	}
-	if (JoinRelationSet::IsSubset(*left.set, condition_left_set)) {
-		return false;
-	}
-	return fallback_invert;
-}
-
-static JoinType GetJoinType(JoinOrderOperatorType type) {
-	switch (type) {
-	case JoinOrderOperatorType::INNER:
-		return JoinType::INNER;
-	case JoinOrderOperatorType::LEFT:
-		return JoinType::LEFT;
-	case JoinOrderOperatorType::SEMI:
-		return JoinType::SEMI;
-	case JoinOrderOperatorType::ANTI:
-		return JoinType::ANTI;
-	case JoinOrderOperatorType::MARK:
-		return JoinType::MARK;
-	default:
-		throw InternalException("Operator occurrence type %d has no comparison join type", static_cast<int>(type));
-	}
-}
-
-static void OrientInnerConditions(RelationManager &relation_manager, JoinRelationSetManager &set_manager,
-                                  vector<JoinCondition> &conditions, const JoinRelationSet &left,
-                                  const JoinRelationSet &right) {
-	for (auto &condition : conditions) {
-		if (!condition.IsComparison()) {
-			continue;
-		}
-		unordered_set<RelationIndex> left_bindings;
-		unordered_set<RelationIndex> right_bindings;
-		relation_manager.ExtractBindings(condition.GetLHS(), left_bindings);
-		relation_manager.ExtractBindings(condition.GetRHS(), right_bindings);
-		if (left_bindings.empty() || right_bindings.empty()) {
-			continue;
-		}
-		auto &condition_left = set_manager.GetJoinRelation(left_bindings);
-		auto &condition_right = set_manager.GetJoinRelation(right_bindings);
-		if (JoinRelationSet::IsSubset(right, condition_left) && JoinRelationSet::IsSubset(left, condition_right)) {
-			condition.Swap();
-		}
-	}
-}
-
-GenerateJoinRelation QueryGraphManager::GenerateJoins(vector<unique_ptr<LogicalOperator>> &extracted_relations,
-                                                      JoinRelationSet &set, CardinalityEstimator &estimator,
-                                                      const vector<reference<FilterInfo>> &pending_filters) {
-	enum class TraversalStage { CHILDREN, NODE };
-	struct JoinTraversal {
-		reference<DPJoinNode> node;
-		TraversalStage stage;
-	};
-	auto find_plan = [&](JoinRelationSet &relation) -> DPJoinNode & {
-		auto entry = plans->find(relation);
-		if (entry == plans->end()) {
-			throw InternalException("Join Order Optimizer Error: No full plan was created");
-		}
-		return *entry->second;
-	};
-	vector<JoinTraversal> pending {{find_plan(set), TraversalStage::CHILDREN}};
-	vector<GenerateJoinRelation> children;
-	while (!pending.empty()) {
-		auto &frame = pending.back();
-		auto &node = frame.node.get();
-		if (!node.is_leaf && frame.stage == TraversalStage::CHILDREN) {
-			frame.stage = TraversalStage::NODE;
-			// Complete the left subtree before the right subtree: both consume pending filters.
-			pending.push_back({find_plan(node.right_set), TraversalStage::CHILDREN});
-			pending.push_back({find_plan(node.left_set), TraversalStage::CHILDREN});
-			continue;
-		}
-		pending.pop_back();
-		auto result = ReconstructJoinNode(node, extracted_relations, children, estimator, pending_filters);
-		children.push_back(std::move(result));
-	}
-	D_ASSERT(children.size() == 1);
-	return std::move(children.back());
-}
-
-GenerateJoinRelation QueryGraphManager::ReconstructJoinNode(DPJoinNode &node,
-                                                            vector<unique_ptr<LogicalOperator>> &extracted_relations,
-                                                            vector<GenerateJoinRelation> &children,
-                                                            CardinalityEstimator &estimator,
-                                                            const vector<reference<FilterInfo>> &pending_filters) {
-	optional_ptr<JoinRelationSet> left_node;
-	optional_ptr<JoinRelationSet> right_node;
-	optional_ptr<JoinRelationSet> result_relation;
-	unique_ptr<LogicalOperator> result_operator;
-	optional<RelationStats> result_stats;
-
-	if (!node.is_leaf) {
-		D_ASSERT(children.size() >= 2);
-		auto right = std::move(children.back());
-		children.pop_back();
-		auto left = std::move(children.back());
-		children.pop_back();
-		auto descriptor = node.join_operator;
-		if (descriptor) {
-			D_ASSERT(descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT ||
-			         JoinOrderConflictDetector::MustApplyAsOperator(*descriptor));
-			bool direct;
-			bool inverted;
-			if (descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT) {
-				direct = JoinRelationSet::Intersects(*left.set, descriptor->left_relations) &&
-				         JoinRelationSet::Intersects(*right.set, descriptor->right_relations);
-				inverted = JoinRelationSet::Intersects(*left.set, descriptor->right_relations) &&
-				           JoinRelationSet::Intersects(*right.set, descriptor->left_relations);
-			} else {
-				direct = JoinRelationSet::IsSubset(*left.set, descriptor->left_total_set) &&
-				         JoinRelationSet::IsSubset(*right.set, descriptor->right_total_set);
-				inverted = JoinOrderConflictDetector::IsCommutative(descriptor->type) &&
-				           JoinRelationSet::IsSubset(*left.set, descriptor->right_total_set) &&
-				           JoinRelationSet::IsSubset(*right.set, descriptor->left_total_set);
-			}
-			if (!direct && !inverted) {
-				throw InternalException("Could not orient operator occurrence %llu in reconstructed join tree",
-				                        descriptor->index);
-			}
-			if (descriptor->type != JoinOrderOperatorType::CROSS_PRODUCT &&
-			    !reconstructed_operators.insert(descriptor->index).second) {
-				throw InternalException("Operator occurrence %llu was reconstructed more than once", descriptor->index);
-			}
-			for (auto predicate_index : descriptor->costing_predicate_indices) {
-				auto &filter = filters_and_bindings.at(predicate_index);
-				if (!filter->filter) {
-					throw InternalException("Cost predicate %llu was consumed before operator occurrence %llu",
-					                        predicate_index, descriptor->index);
-				}
-				filter->filter.reset();
-			}
-			if (descriptor->type == JoinOrderOperatorType::CROSS_PRODUCT) {
-				result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
-			} else {
-				auto join = make_uniq<LogicalComparisonJoin>(GetJoinType(descriptor->type));
-				join->mark_index = descriptor->mark_index;
-				join->mark_types = std::move(descriptor->mark_types);
-				join->children.push_back(std::move(left.op));
-				join->children.push_back(std::move(right.op));
-				join->conditions = std::move(descriptor->conditions);
-				if (descriptor->type == JoinOrderOperatorType::INNER) {
-					OrientInnerConditions(relation_manager, set_manager, join->conditions, *left.set, *right.set);
-				}
-				if (join->conditions.empty()) {
-					throw InternalException("Operator occurrence %llu has no conditions", descriptor->index);
-				}
-				result_operator = std::move(join);
-			}
-		} else if (node.predicates.empty()) {
-			// no filters, create a cross product
-			result_operator = LogicalCrossProduct::Create(std::move(left.op), std::move(right.op));
-		} else {
-			// we have filters, create a join node
-			auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-			// Here we optimize build side probe side. Our build side is the right side
-			// So the right plans should have lower cardinalities.
-			join->children.push_back(std::move(left.op));
-			join->children.push_back(std::move(right.op));
-
-			// set the join conditions from the join node
-			for (auto predicate_ref : node.predicates) {
-				auto f = &predicate_ref.get().GetFilter();
-				// extract the filter from the operator it originally belonged to
-				auto &filter_and_binding = filters_and_bindings.at(f->filter_index);
-				D_ASSERT(filter_and_binding->filter);
-				// now create the actual join condition
-				D_ASSERT((JoinRelationSet::IsSubset(*left.set, *f->left_set) &&
-				          JoinRelationSet::IsSubset(*right.set, *f->right_set)) ||
-				         (JoinRelationSet::IsSubset(*left.set, *f->right_set) &&
-				          JoinRelationSet::IsSubset(*right.set, *f->left_set)));
-
-				bool invert_children = !JoinRelationSet::IsSubset(*left.set, *f->left_set);
-
-				// If the left and right set are inverted for LEFT/SEMI/ANTI joins then swap them back
-				// and set invert = false. This is to preserve left/rightedness of relations
-				if (invert_children && (f->join_type == JoinType::LEFT || f->join_type == JoinType::SEMI ||
-				                        f->join_type == JoinType::ANTI)) {
-					std::swap(join->children[0], join->children[1]);
-					std::swap(left, right);
-					invert_children = false;
-				}
-				auto condition = std::move(filter_and_binding->filter);
-				if (BoundComparisonExpression::IsComparison(*condition)) {
-					auto invert = ShouldInvertJoinCondition(set_manager, left, right, *f, invert_children);
-					auto cond = MaybeInvertConditions(std::move(condition), invert);
-					join->conditions.push_back(std::move(cond));
-				} else if (condition->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
-					auto &conjunction = condition->Cast<BoundConjunctionExpression>();
-					for (auto &child : conjunction.GetChildrenMutable()) {
-						D_ASSERT(BoundComparisonExpression::IsComparison(*child));
-						auto cond = MaybeInvertConditions(std::move(child), invert_children);
-						join->conditions.push_back(std::move(cond));
-					}
-				}
-			}
-			D_ASSERT(!join->conditions.empty());
-			result_operator = std::move(join);
-		}
-		left_node = left.set;
-		right_node = right.set;
-		result_relation = &set_manager.Union(*left.set, *right.set);
-	} else {
-		// base node, get the entry from the list of extracted relations
-		D_ASSERT(node.set.count == 1);
-		D_ASSERT(extracted_relations[node.set.relations[0].index]);
-		result_relation = &node.set;
-		result_operator = std::move(extracted_relations[result_relation->relations[0].index]);
-	}
-
-	// Collect unused residual predicates that belong to this join. Semantic non-inner joins own their complete
-	// condition directly, so only ordinary (notably INNER) residual predicates reach this path. Predicates that
-	// belong to a must-apply operator occurrence are consumed by that occurrence during reconstruction, instead
-	// of being added to unused_residual_predicates.
-	vector<unique_ptr<Expression>> unused_residual_predicates;
-	for (auto &filter_ref : pending_filters) {
-		auto &filter = filter_ref.get();
-		if (filter.from_residual_predicate && filter.filter && filter.set.get().count > 0 &&
-		    JoinRelationSet::IsSubset(*result_relation, filter.set)) {
-			unused_residual_predicates.push_back(std::move(filter.filter));
-		}
-	}
-	if (!unused_residual_predicates.empty()) {
-		unique_ptr<Expression> combined = std::move(unused_residual_predicates[0]);
-		for (idx_t i = 1; i < unused_residual_predicates.size(); i++) {
-			combined = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND, std::move(combined),
-			                                                 std::move(unused_residual_predicates[i]));
-		}
-		if (result_operator->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		    result_operator->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
-			result_operator->Cast<LogicalComparisonJoin>().conditions.emplace_back(std::move(combined));
-		} else {
-			result_operator = PushFilter(std::move(result_operator), std::move(combined));
-		}
-	}
-
-	// check if we should do a pushdown on this node
-	// basically, any remaining filter that is a subset of the current relation will no longer be used in joins
-	// hence we should push it here
-	for (auto &filter_ref : pending_filters) {
-		// check if the filter has already been extracted
-		auto &info = filter_ref.get();
-		if (filters_and_bindings[info.filter_index]->filter) {
-			if (info.from_residual_predicate) {
-				continue;
-			}
-			if (info.must_remain_at_root) {
-				// the filter carries a barrier - it is only placed once the full join tree is built
-				continue;
-			}
-			// now check if the filter is a subset of the current relation
-			// note that infos with an empty relation set are a special case and we do not push them down
-			if (info.join_type == JoinType::LEFT) {
-				// any left join is most definitely a filter that joins two relations,
-				// so do not push the filter preemptively here
-				continue;
-			}
-			if (info.set.get().count > 0 && JoinRelationSet::IsSubset(*result_relation, info.set)) {
-				auto &filter_and_binding = filters_and_bindings[info.filter_index];
-				auto filter = std::move(filter_and_binding->filter);
-				// if it is, we can push the filter
-				// we can push it either into a join or as a filter
-				// check if we are in a join or in a base table
-				if (!left_node || !info.left_set) {
-					// base table or non-comparison expression, push it as a filter
-					result_operator = PushFilter(std::move(result_operator), std::move(filter));
-					continue;
-				}
-				// the node below us is a join or cross product and the expression is a comparison
-				// check if the nodes can be split up into left/right
-				bool found_subset = false;
-				bool invert = false;
-				if (JoinRelationSet::IsSubset(*left_node, *info.left_set) &&
-				    JoinRelationSet::IsSubset(*right_node, *info.right_set)) {
-					found_subset = true;
-				} else if (JoinRelationSet::IsSubset(*right_node, *info.left_set) &&
-				           JoinRelationSet::IsSubset(*left_node, *info.right_set)) {
-					invert = true;
-					found_subset = true;
-				}
-				if (!found_subset) {
-					// could not be split up into left/right
-					result_operator = PushFilter(std::move(result_operator), std::move(filter));
-					continue;
-				}
-				// Ordinary predicates have INNER semantics. They can become join conditions only when the current
-				// operator is an INNER join (or a cross product that can be converted into one).
-				auto join_node = result_operator.get();
-				if (join_node->type == LogicalOperatorType::LOGICAL_FILTER) {
-					join_node = join_node->children[0].get();
-				}
-				if (join_node->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
-				    (join_node->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-				     join_node->Cast<LogicalComparisonJoin>().join_type != JoinType::INNER)) {
-					result_operator = PushFilter(std::move(result_operator), std::move(filter));
-					continue;
-				}
-				// create the join condition
-				D_ASSERT(BoundComparisonExpression::IsComparison(*filter));
-				auto &comparison = filter->Cast<BoundFunctionExpression>();
-				auto &left_ref = BoundComparisonExpression::LeftMutable(comparison);
-				auto &right_ref = BoundComparisonExpression::RightMutable(comparison);
-				// we need to figure out which side is which by looking at the relations available to us
-				unique_ptr<Expression> left, right;
-				if (!invert) {
-					left = std::move(left_ref);
-					right = std::move(right_ref);
-				} else {
-					left = std::move(right_ref);
-					right = std::move(left_ref);
-				}
-				auto comp_type = comparison.GetExpressionType();
-				if (invert) {
-					// reverse comparison expression if we reverse the order of the children
-					comp_type = FlipComparisonExpression(comp_type);
-				}
-				JoinCondition cond(std::move(left), std::move(right), comp_type);
-				// now find the join to push it into
-				if (join_node->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
-					// turn into comparison join
-					auto comp_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-					comp_join->children.push_back(std::move(join_node->children[0]));
-					comp_join->children.push_back(std::move(join_node->children[1]));
-					comp_join->conditions.push_back(std::move(cond));
-					if (join_node == result_operator.get()) {
-						result_operator = std::move(comp_join);
-					} else {
-						D_ASSERT(result_operator->type == LogicalOperatorType::LOGICAL_FILTER);
-						result_operator->children[0] = std::move(comp_join);
-					}
-				} else {
-					D_ASSERT(join_node->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
-					auto &comp_join = join_node->Cast<LogicalComparisonJoin>();
-					comp_join.conditions.push_back(std::move(cond));
-				}
-			}
-		}
-	}
-	result_stats = ProjectStats(estimator, node.set, result_operator->GetColumnBindings());
-	RelationStats output_stats;
-	if (result_stats) {
-		output_stats = std::move(*result_stats);
-		output_stats.Verify(result_operator->GetColumnBindings());
-	} else {
-		output_stats.cardinality = node.cardinality;
-	}
-	D_ASSERT(output_stats.GetCardinality() == node.cardinality);
-	result_operator->SetEstimatedCardinality(output_stats.GetCardinalityForPlan());
-	return GenerateJoinRelation(result_relation, std::move(result_operator), std::move(output_stats));
 }
 
 const QueryGraphEdges &QueryGraphManager::GetQueryGraphEdges() const {

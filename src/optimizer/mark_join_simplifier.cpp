@@ -359,6 +359,7 @@ bool MarkJoinSimplifier::TrySimplify(unique_ptr<LogicalOperator> &op, NotNullExp
 		                        nullability, replacements, [&](unique_ptr<LogicalOperator> &child) {
 			                        auto &converted_join = child->Cast<LogicalComparisonJoin>();
 			                        converted_join.join_type = target_type;
+			                        converted_join.mark_index = TableIndex();
 			                        converted_join.mark_types.clear();
 		                        });
 		return true;
@@ -418,6 +419,7 @@ static bool MarkersAreUnused(const LogicalFilter &filter, idx_t predicate_index,
 			return false;
 		}
 	}
+	const LogicalOperator *child = &filter;
 	for (idx_t i = ancestors.size(); i > 0; i--) {
 		auto &ancestor = ancestors[i - 1].get();
 		if (!CanDiscardMarkers(ancestor, markers)) {
@@ -434,6 +436,13 @@ static bool MarkersAreUnused(const LogicalFilter &filter, idx_t predicate_index,
 		case LogicalOperatorType::LOGICAL_LIMIT:
 		case LogicalOperatorType::LOGICAL_WINDOW:
 			break;
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+			// The continuation supplies the CTE's output. The producer has a separate binding scope.
+			if (ancestor.children[1].get() != child) {
+				return false;
+			}
+			child = &ancestor;
+			continue;
 		default:
 			// Do not infer liveness across positional consumers or dependent sibling subtrees.
 			return false;
@@ -441,6 +450,7 @@ static bool MarkersAreUnused(const LogicalFilter &filter, idx_t predicate_index,
 		if (ancestor.children.size() != 1) {
 			return false;
 		}
+		child = &ancestor;
 	}
 	return false;
 }

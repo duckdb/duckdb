@@ -1,7 +1,9 @@
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/common/types/variant_comparison.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/settings.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -18,12 +20,12 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 #include "duckdb/execution/index/art/prefix_handle.hpp"
-#include "duckdb/optimizer/matcher/expression_matcher.hpp"
-#include "duckdb/planner/expression/bound_between_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/function/scalar/comparison_functions.hpp"
+#include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/common/types/value_map.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -39,36 +41,17 @@
 
 namespace duckdb {
 
-enum class ARTScanType : uint8_t {
-	//! Equality lookup for one key.
-	EQUALITY,
-	//! Range lookup with one or two bounds.
-	RANGE,
-	//! Equality lookups for multiple keys.
-	BATCH_EQUALITY
-};
-
-struct ARTIndexScanState : public IndexScanState {
-	explicit ARTIndexScanState(ARTScanType scan_type) : scan_type(scan_type) {
-	}
-	ARTIndexScanState(ARTScanType scan_type, unique_ptr<DataChunk> key_columns)
-	    : scan_type(scan_type), batch_equality_keys(std::move(key_columns)) {
-		D_ASSERT(scan_type == ARTScanType::BATCH_EQUALITY);
-		D_ASSERT(batch_equality_keys);
-	}
-
-	ARTScanType scan_type;
-	unique_ptr<DataChunk> batch_equality_keys;
-	//! The predicates to scan.
-	//! A single predicate for point lookups, and two predicates for range scans.
-	Value values[2];
-	//! The expressions over the scan predicates.
-	ExpressionType expressions[2] = {ExpressionType::INVALID, ExpressionType::INVALID};
-};
-
 //===--------------------------------------------------------------------===//
 // ART
 //===--------------------------------------------------------------------===//
+
+//! The physical type the keys of a column are generated from: VARIANT keys are variant_comparator BLOBs.
+static PhysicalType GetKeyPhysicalType(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARIANT) {
+		return PhysicalType::VARCHAR;
+	}
+	return type.InternalType();
+}
 
 static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVersion storage_version) {
 	// Preserve the oversized mask and padding of the persisted legacy layout.
@@ -99,7 +82,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
       allocators(allocators_ptr), owns_data(false) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
-		switch (types[i]) {
+		switch (GetKeyPhysicalType(logical_types[i])) {
 		case PhysicalType::BOOL:
 		case PhysicalType::INT8:
 		case PhysicalType::INT16:
@@ -147,6 +130,11 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		storage_version = db.GetStorageManager().GetStorageVersion();
 		return;
 	}
+	// The keys of a bound ART are the keys this engine computes: it checkpoints them with its encoding version.
+	auto encoding_difference = DescribeVariantKeyEncodingDifference(logical_types, info);
+	if (!encoding_difference.empty()) {
+		throw InternalException("Cannot load index %s as an ART: %s", name, encoding_difference);
+	}
 
 	if (info.root_block_ptr.IsValid()) {
 		// Backwards compatibility.
@@ -191,73 +179,70 @@ uint8_t ART::GetAllocatorCount(const ARTSerializationFormat format) {
 // Initialize Scans
 //===--------------------------------------------------------------------===//
 
-static unique_ptr<IndexScanState> InitializeScanSinglePredicate(const Value &value,
-                                                                const ExpressionType expression_type) {
-	auto scan_type = expression_type == ExpressionType::COMPARE_EQUAL ? ARTScanType::EQUALITY : ARTScanType::RANGE;
-	auto result = make_uniq<ARTIndexScanState>(scan_type);
-	result->values[0] = value;
-	result->expressions[0] = expression_type;
-	return std::move(result);
+//! The filter strategies of an ART: the comparison of the key with the argument of the scan key.
+enum class ARTStrategy : idx_t { EQUAL, NOT_EQUAL, LESS, LESS_EQUAL, GREATER, GREATER_EQUAL, IN_LIST };
+
+void ART::AddFilterStrategies(IndexType &index_type) {
+	auto add = [&](const char *function_name, idx_t key_argument, ARTStrategy strategy) {
+		index_type.AddFilterStrategy(function_name, key_argument, static_cast<idx_t>(strategy));
+	};
+	// "constant < key" is "key > constant"
+	add(OperatorEqualFun::Name, 0, ARTStrategy::EQUAL);
+	add(OperatorEqualFun::Name, 1, ARTStrategy::EQUAL);
+	// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a non-NULL constant is an equality.
+	add(IsNotDistinctFromFun::Name, 0, ARTStrategy::EQUAL);
+	add(IsNotDistinctFromFun::Name, 1, ARTStrategy::EQUAL);
+	add(OperatorNotEqualFun::Name, 0, ARTStrategy::NOT_EQUAL);
+	add(OperatorNotEqualFun::Name, 1, ARTStrategy::NOT_EQUAL);
+	add(OperatorLessThanFun::Name, 0, ARTStrategy::LESS);
+	add(OperatorLessThanFun::Name, 1, ARTStrategy::GREATER);
+	add(OperatorLessThanEqualsFun::Name, 0, ARTStrategy::LESS_EQUAL);
+	add(OperatorLessThanEqualsFun::Name, 1, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanFun::Name, 0, ARTStrategy::GREATER);
+	add(OperatorGreaterThanFun::Name, 1, ARTStrategy::LESS);
+	add(OperatorGreaterThanEqualsFun::Name, 0, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanEqualsFun::Name, 1, ARTStrategy::LESS_EQUAL);
+	add(ListContainsFun::Name, 1, ARTStrategy::IN_LIST);
 }
 
-static unique_ptr<IndexScanState> InitializeScanTwoPredicates(const Value &low_value,
-                                                              const ExpressionType low_expression_type,
-                                                              const Value &high_value,
-                                                              const ExpressionType high_expression_type) {
-	auto result = make_uniq<ARTIndexScanState>(ARTScanType::RANGE);
+static ExpressionType GetComparisonType(const ARTStrategy strategy) {
+	switch (strategy) {
+	case ARTStrategy::EQUAL:
+		return ExpressionType::COMPARE_EQUAL;
+	case ARTStrategy::NOT_EQUAL:
+		return ExpressionType::COMPARE_NOTEQUAL;
+	case ARTStrategy::LESS:
+		return ExpressionType::COMPARE_LESSTHAN;
+	case ARTStrategy::LESS_EQUAL:
+		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	case ARTStrategy::GREATER:
+		return ExpressionType::COMPARE_GREATERTHAN;
+	case ARTStrategy::GREATER_EQUAL:
+		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	default:
+		throw InternalException("ART filter strategy is not a comparison");
+	}
+}
+
+static unique_ptr<ARTScanData> InitializeScanSinglePredicate(const Value &value, const ExpressionType expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = expression_type == ExpressionType::COMPARE_EQUAL ? ARTScanType::EQUALITY : ARTScanType::RANGE;
+	result->values[0] = value;
+	result->expressions[0] = expression_type;
+	return result;
+}
+
+static unique_ptr<ARTScanData> InitializeScanTwoPredicates(const Value &low_value,
+                                                           const ExpressionType low_expression_type,
+                                                           const Value &high_value,
+                                                           const ExpressionType high_expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = ARTScanType::RANGE;
 	result->values[0] = low_value;
 	result->expressions[0] = low_expression_type;
 	result->values[1] = high_value;
 	result->expressions[1] = high_expression_type;
-	return std::move(result);
-}
-
-//! Matches a comparison between the index expression and a non-NULL constant.
-static bool TryMatchComparison(const Expression &expr, const Expression &filter_expr, ExpressionType &comparison_type,
-                               Value &constant_value) {
-	ComparisonExpressionMatcher matcher;
-
-	// Match on a comparison type.
-	matcher.expr_type = make_uniq<ComparisonExpressionTypeMatcher>();
-
-	// Match on a constant comparison with the indexed expression.
-	matcher.matchers.push_back(make_uniq<ExpressionEqualityMatcher>(expr));
-	matcher.matchers.push_back(make_uniq<ConstantExpressionMatcher>());
-	matcher.policy = SetMatcher::Policy::UNORDERED;
-
-	vector<reference<Expression>> bindings;
-	if (!matcher.Match(const_cast<Expression &>(filter_expr), bindings)) { // NOLINT: Match does not alter the expr.
-		return false;
-	}
-	// 		bindings[0] = the expression
-	// 		bindings[1] = the index expression
-	// 		bindings[2] = the constant
-	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
-	constant_value = bindings[2].get().Cast<BoundConstantExpression>().GetValue();
-	comparison_type = comparison.GetExpressionType();
-
-	auto &left = BoundComparisonExpression::Left(comparison);
-	if (left.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-		// The expression is on the right side, we flip the comparison expression.
-		comparison_type = FlipComparisonExpression(comparison_type);
-	}
-	if (comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-		// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a
-		// non-NULL constant selects the same rows as equality.
-		comparison_type = ExpressionType::COMPARE_EQUAL;
-	}
-	// NULL is not indexed.
-	return !constant_value.IsNull();
-}
-
-static void CollectConjunctionChildren(const Expression &expr, vector<reference<const Expression>> &result) {
-	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
-		result.push_back(expr);
-		return;
-	}
-	for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-		CollectConjunctionChildren(*child, result);
-	}
+	return result;
 }
 
 static bool IsLowerBound(const ExpressionType comparison_type) {
@@ -265,7 +250,137 @@ static bool IsLowerBound(const ExpressionType comparison_type) {
 	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 }
 
-unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
+struct ComparisonCondition {
+	ExpressionType type;
+	Value constant;
+};
+
+//! Collects the values of IN lists and equalities, and the comparisons with a constant.
+//! Returns false for any other scan key.
+static bool CollectValuesAndComparisons(const IndexScanKey &scan_key, const LogicalType &key_type,
+                                        value_set_t &in_values, vector<ComparisonCondition> &comparisons) {
+	const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+	if (scan_key.arguments.size() != 1) {
+		return false;
+	}
+	auto &value = scan_key.arguments[0];
+	if (value.IsNull()) {
+		return false;
+	}
+	if (strategy == ARTStrategy::IN_LIST) {
+		if (value.type() != LogicalType::LIST(key_type)) {
+			return false;
+		}
+		for (auto &element : ListValue::GetChildren(value)) {
+			if (!element.IsNull()) {
+				in_values.insert(element);
+			}
+		}
+		return true;
+	}
+	if (strategy == ARTStrategy::EQUAL) {
+		in_values.insert(value);
+	}
+	comparisons.push_back({GetComparisonType(strategy), value});
+	return true;
+}
+
+//! Check if a value qualifies against all extracted comparison conditions.
+static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
+	for (auto &comp : comparisons) {
+		bool passes;
+		switch (comp.type) {
+		case ExpressionType::COMPARE_EQUAL:
+			passes = ValueOperations::Equals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_NOTEQUAL:
+			passes = ValueOperations::NotEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			passes = ValueOperations::GreaterThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+			passes = ValueOperations::LessThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			passes = ValueOperations::LessThanEquals(value, comp.constant);
+			break;
+		default:
+			return true;
+		}
+		if (!passes) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Extracts the keys to look up, if every scan key is an IN list or a comparison with a constant.
+static unique_ptr<DataChunk> ExtractLookupKeys(const vector<IndexScanKey> &scan_keys, const LogicalType &key_type) {
+	value_set_t in_values;
+	vector<ComparisonCondition> comparisons;
+	for (auto &scan_key : scan_keys) {
+		if (!CollectValuesAndComparisons(scan_key, key_type, in_values, comparisons)) {
+			return nullptr;
+		}
+	}
+	if (in_values.empty()) {
+		return nullptr;
+	}
+	auto key_columns = make_uniq<DataChunk>();
+	key_columns->Initialize(Allocator::DefaultAllocator(), {key_type}, in_values.size());
+	for (const auto &value : in_values) {
+		if (!ValueQualifies(value, comparisons)) {
+			continue;
+		}
+		if (value.type() != key_type) {
+			return nullptr;
+		}
+		key_columns->data[0].Append(value);
+	}
+	if (key_columns->size() == 0) {
+		return nullptr;
+	}
+	return key_columns;
+}
+
+static bool HasVariantKey(const vector<LogicalType> &logical_types) {
+	// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_keys) const {
+	// FIXME: No support for index scans on compound ARTs.
+	if (logical_types.size() != 1 || column_ids.size() != 1) {
+		return nullptr;
+	}
+
+	auto key_columns = ExtractLookupKeys(scan_keys, logical_types[0]);
+	if (key_columns) {
+		if (key_columns->size() > 1) {
+			auto result = make_uniq<ARTScanData>();
+			result->scan_type = ARTScanType::BATCH_EQUALITY;
+			result->batch_equality_keys = std::move(key_columns);
+			return result;
+		}
+		if (HasVariantKey(logical_types)) {
+			return nullptr;
+		}
+		return InitializeScanSinglePredicate(key_columns->GetValue(0, 0), ExpressionType::COMPARE_EQUAL);
+	}
+
+	if (HasVariantKey(logical_types)) {
+		return nullptr;
+	}
+
 	Value low_value, high_value;
 	ExpressionType low_comparison_type = ExpressionType::INVALID;
 	ExpressionType high_comparison_type = ExpressionType::INVALID;
@@ -280,39 +395,31 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 		}
 	};
 
-	// Use the conjuncts that form a key range, the caller applies the remaining ones to the fetched rows.
-	vector<reference<const Expression>> comparisons;
-	CollectConjunctionChildren(filter_expr, comparisons);
-	for (auto &comparison_ref : comparisons) {
-		auto &comparison = comparison_ref.get();
-		if (comparison.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-			auto &between = comparison.Cast<BoundFunctionExpression>();
-			auto &lower_bound = BoundBetweenExpression::LowerBound(between);
-			auto &upper_bound = BoundBetweenExpression::UpperBound(between);
-			if (!BoundBetweenExpression::Input(between).Equals(expr) ||
-			    lower_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
-			    upper_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+	// Use the required scan keys that form a key range, the caller applies all filters to the fetched rows.
+	for (auto &scan_key : scan_keys) {
+		if (scan_key.optional) {
+			continue;
+		}
+		const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+		if (strategy == ARTStrategy::IN_LIST || strategy == ARTStrategy::NOT_EQUAL || scan_key.arguments.size() != 1) {
+			continue;
+		}
+		auto &constant_value = scan_key.arguments[0];
+		if (constant_value.IsNull()) {
+			if (strategy == ARTStrategy::EQUAL) {
+				// NULL is not indexed.
 				continue;
 			}
-			auto &lower_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
-			auto &upper_value = upper_bound.Cast<BoundConstantExpression>().GetValue();
 			// A NULL bound matches no rows.
-			if (lower_value.IsNull() || upper_value.IsNull()) {
-				return nullptr;
-			}
-			add_bound(lower_value, BoundBetweenExpression::LowerComparisonType(between));
-			add_bound(upper_value, BoundBetweenExpression::UpperComparisonType(between));
+			return nullptr;
+		}
+		if (constant_value.type() != logical_types[0]) {
 			continue;
 		}
-		ExpressionType comparison_type;
-		Value constant_value;
-		if (!TryMatchComparison(expr, comparison, comparison_type, constant_value)) {
-			continue;
-		}
-		if (comparison_type == ExpressionType::COMPARE_EQUAL) {
+		if (strategy == ARTStrategy::EQUAL) {
 			return InitializeScanSinglePredicate(constant_value, ExpressionType::COMPARE_EQUAL);
 		}
-		add_bound(constant_value, comparison_type);
+		add_bound(constant_value, GetComparisonType(strategy));
 	}
 
 	// We cannot use an index scan.
@@ -331,13 +438,6 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 	}
 	// Greater-than predicate.
 	return InitializeScanSinglePredicate(high_value, high_comparison_type);
-}
-
-unique_ptr<IndexScanState> ART::InitializeBatchScan(unique_ptr<DataChunk> key_columns) const {
-	if (!key_columns || key_columns->GetTypes() != logical_types) {
-		throw InternalException("ART batch scan keys must have the index's logical types");
-	}
-	return make_uniq<ARTIndexScanState>(ARTScanType::BATCH_EQUALITY, std::move(key_columns));
 }
 
 //===--------------------------------------------------------------------===//
@@ -400,6 +500,9 @@ static void ConcatenateKeys(ArenaAllocator &allocator, const Vector &input, unsa
 
 template <bool IS_NOT_NULL>
 void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) {
+	if (input.size() == 0) {
+		return;
+	}
 	switch (input.data[0].GetType().InternalType()) {
 	case PhysicalType::BOOL:
 		TemplatedGenerateKeys<bool, IS_NOT_NULL>(allocator, input.data[0], keys);
@@ -498,73 +601,82 @@ void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_ve
 	}
 }
 
+//! Whether the GEOMETRY keys of an index of the storage version are in the legacy (pre-v1.5.0) encoding.
+static bool HasLegacyGeometryEncoding(StorageVersion storage_version) {
+	// We only started tracking the storage version of the index in v1.5.0.
+	return storage_version == StorageVersion::INVALID || storage_version < StorageVersion::V1_5_0;
+}
+
+static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
+	if (!HasLegacyGeometryEncoding(storage_version)) {
+		return false;
+	}
+	for (auto &type : types) {
+		// ART does not support nested types, so we only need to check the top-level type.
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether the keys of a column are generated from a converted column rather than from the column itself.
+static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
+	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
+                                  StorageVersion storage_version) {
+	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
+	bool needs_conversion = false;
+	for (auto &type : input.GetTypes()) {
+		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+	}
+	if (!needs_conversion) {
+		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
+		return;
+	}
+
+	vector<LogicalType> new_types;
+	for (auto &type : input.GetTypes()) {
+		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
+	}
+	DataChunk converted;
+	converted.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto &type = input.data[i].GetType();
+		if (!KeyColumnNeedsConversion(type, legacy_geometry)) {
+			converted.data[i].Reference(input.data[i]);
+		} else if (type.id() == LogicalTypeId::VARIANT) {
+			CreateVariantComparatorKeys(input.data[i], input.size(), converted.data[i]);
+		} else {
+			Geometry::ToSpatialGeometry(input.data[i], converted.data[i], input.size());
+		}
+	}
+	// The keys are copied into the allocator, so they outlive the converted chunk.
+	GenerateKeysInternal<IS_NOT_NULL>(allocator, converted, keys);
+}
+
 template <>
 void ART::GenerateKeys<>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<false>(allocator, input, keys);
+	GenerateConvertedKeys<false>(allocator, input, keys, storage_version);
 }
 
 template <>
 void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<true>(allocator, input, keys);
-}
-
-static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
-	// We only started tracking the storage version of the index in v1.5.0.
-	// Old GEOMETRY columns (pre v1.5.0) had a different internal representation.
-	if (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0)) {
-		for (auto &type : types) {
-			// ART does not support nested types, so we only need to check the top-level type.
-			if (type.id() == LogicalTypeId::GEOMETRY) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
-	vector<LogicalType> new_types;
-
-	for (auto &type : input.GetTypes()) {
-		if (type.id() == LogicalTypeId::GEOMETRY) {
-			new_types.push_back(LogicalType::BLOB);
-		} else {
-			new_types.push_back(type);
-		}
-	}
-
-	// Initialize the result chunk with the new types
-	result.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
-
-	// Reference or convert the input data into the result chunk
-	for (idx_t i = 0; i < input.ColumnCount(); i++) {
-		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
-			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
-		} else {
-			result.data[i].Reference(input.data[i]);
-		}
-	}
+	GenerateConvertedKeys<true>(allocator, input, keys, storage_version);
 }
 
 void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
                              unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys) {
-	auto key_input = &input;
-
-	DataChunk converted_chunk;
-	// Do we need to convert the input first before generating keys?
-	if (KeyInputNeedConversion(input.GetTypes(), storage_version)) {
-		ConvertKeyInput(input, converted_chunk);
-		key_input = &converted_chunk;
+	if (input.size() == 0) {
+		return;
 	}
+	GenerateKeys<>(allocator, input, keys);
 
-	GenerateKeys<>(allocator, *key_input, keys);
-
-	DataChunk row_id_chunk;
-	row_id_chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::ROW_TYPE},
-	                        key_input->size());
-	row_id_chunk.data[0].Reference(row_ids);
-	GenerateKeys<>(allocator, row_id_chunk, row_id_keys);
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
 }
 
 //===--------------------------------------------------------------------===//
@@ -684,7 +796,7 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	l.AssertHeld(*this);
 	// Execute all column expressions before inserting the data chunk.
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	try {
 		ExecuteExpressions(chunk, expr_chunk);
 	} catch (std::exception &ex) {
@@ -734,7 +846,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	auto row_count = entries.size();
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, row_count);
 	ExecuteExpressions(entries, expr_chunk);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
@@ -785,9 +897,30 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 	return delete_count;
 }
 
+string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types, const IndexStorageInfo &info) {
+	bool has_variant_key = false;
+	for (auto &type : key_types) {
+		has_variant_key = has_variant_key || type.id() == LogicalTypeId::VARIANT;
+	}
+	if (!has_variant_key) {
+		return string();
+	}
+	auto entry = info.options.find(VARIANT_KEY_ENCODING_OPTION);
+	if (entry == info.options.end()) {
+		return "the index does not record the encoding version of its stored VARIANT keys";
+	}
+	auto version = entry->second.GetValue<uint64_t>();
+	if (version != VARIANT_COMPARATOR_ENCODING_VERSION) {
+		return StringUtil::Format(
+		    "the stored VARIANT keys have encoding version %llu, this engine computes version %llu", version,
+		    VARIANT_COMPARATOR_ENCODING_VERSION);
+	}
+	return string();
+}
+
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
-	return KeyInputNeedConversion(logical_types, storage_version);
+	return HasLegacyGeometryKey(logical_types, storage_version);
 }
 
 //===--------------------------------------------------------------------===//
@@ -871,13 +1004,7 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	}
 	ArenaAllocator arena(Allocator::Get(db));
 	unsafe_vector<ARTKey> keys(input.size());
-	if (HasLegacyGeometryKeys()) {
-		DataChunk converted;
-		ConvertKeyInput(input, converted);
-		GenerateKeys<>(arena, converted, keys);
-	} else {
-		GenerateKeys<>(arena, input, keys);
-	}
+	GenerateKeys<>(arena, input, keys);
 	IndexLock guard(*this);
 	for (const auto &key : keys) {
 		D_ASSERT(!key.Empty());
@@ -888,16 +1015,11 @@ ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) con
 	return ARTSearchResult::COMPLETED;
 }
 
-bool ART::Scan(IndexScanState &state, RowIdVectorOutput &row_ids) const {
-	if (ScanInternal(state, row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
-		row_ids.Reset();
-		return false;
-	}
-	return true;
+bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
+	return ScanInternal(scan_data, row_ids) != ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_ids) const {
-	auto &scan_state = state.Cast<ARTIndexScanState>();
+ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	switch (scan_state.scan_type) {
 	case ARTScanType::EQUALITY: {
 		D_ASSERT(!scan_state.batch_equality_keys);
@@ -905,41 +1027,42 @@ ARTSearchResult ART::ScanInternal(IndexScanState &state, RowIdVectorOutput &row_
 		D_ASSERT(scan_state.values[1].IsNull());
 		D_ASSERT(scan_state.expressions[0] == ExpressionType::COMPARE_EQUAL);
 		D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
-		ArenaAllocator arena_allocator(Allocator::Get(db));
-		auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
+		OwnedARTKey key(Allocator::Get(db), scan_state.values[0], storage_version);
 		IndexLock l(*this);
-		return SearchEqual(key, row_ids);
+		return SearchEqual(key.GetKey(), row_ids);
 	}
 	case ARTScanType::RANGE:
 		D_ASSERT(!scan_state.batch_equality_keys);
 		D_ASSERT(!scan_state.values[0].IsNull());
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
 		return ScanRange(scan_state, row_ids);
 	case ARTScanType::BATCH_EQUALITY:
 		D_ASSERT(scan_state.batch_equality_keys);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/false);
 		return ScanBatch(*scan_state.batch_equality_keys, row_ids);
 	default:
 		throw InternalException("Invalid ART scan type");
 	}
 }
 
-ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput &row_ids) const {
+ARTSearchResult ART::ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
-	ArenaAllocator arena_allocator(Allocator::Get(db));
+	auto &allocator = Allocator::Get(db);
+	OwnedARTKey key(allocator, scan_state.values[0], storage_version);
 
-	auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
-
-	IndexLock l(*this);
 	if (scan_state.values[1].IsNull()) {
 		// Single predicate.
+		IndexLock l(*this);
 		switch (scan_state.expressions[0]) {
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return SearchGreater(key, true, row_ids);
+			return SearchGreater(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_GREATERTHAN:
-			return SearchGreater(key, false, row_ids);
+			return SearchGreater(key.GetKey(), false, row_ids);
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			return SearchLess(key, true, row_ids);
+			return SearchLess(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_LESSTHAN:
-			return SearchLess(key, false, row_ids);
+			return SearchLess(key.GetKey(), false, row_ids);
 		default:
 			throw InternalException("Index scan type not implemented");
 		}
@@ -948,11 +1071,12 @@ ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput 
 	// Two predicates.
 	D_ASSERT(scan_state.values[1].type().InternalType() == types[0]);
 
-	auto upper_bound = ARTKey::CreateKey(arena_allocator, scan_state.values[1], storage_version);
+	OwnedARTKey upper_bound(allocator, scan_state.values[1], storage_version);
 
 	bool left_equal = scan_state.expressions[0] == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
 	bool right_equal = scan_state.expressions[1] == ExpressionType::COMPARE_LESSTHANOREQUALTO;
-	return SearchCloseRange(key, upper_bound, left_equal, right_equal, row_ids);
+	IndexLock l(*this);
+	return SearchCloseRange(key.GetKey(), upper_bound.GetKey(), left_equal, right_equal, row_ids);
 }
 
 //===--------------------------------------------------------------------===//
@@ -961,7 +1085,7 @@ ARTSearchResult ART::ScanRange(ARTIndexScanState &scan_state, RowIdVectorOutput 
 
 string ART::GenerateErrorKeyName(DataChunk &input, idx_t row_idx) const {
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, input.size());
 	ExecuteExpressions(input, expr_chunk);
 
 	string key_name;
@@ -1083,7 +1207,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	IndexLock l(*this);
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	ExecuteExpressions(chunk, expr_chunk);
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
@@ -1178,6 +1302,17 @@ IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_forma
 			key_types.push_back(Value::TYPE(type));
 		}
 		info.options["key_types"] = Value::LIST(LogicalType::TYPE(), std::move(key_types));
+	}
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// a test can record another version, as if another engine had computed the keys
+			auto version = Settings::Get<DebugVariantKeyEncodingVersionSetting>(db.GetDatabase());
+			if (version == 0) {
+				version = VARIANT_COMPARATOR_ENCODING_VERSION;
+			}
+			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(version);
+			break;
+		}
 	}
 
 #ifdef DEBUG
@@ -1275,8 +1410,8 @@ void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	}
 
 	idx_t compound_size = 0;
-	for (const auto &type : types) {
-		compound_size += GetTypeIdSize(type);
+	for (const auto &type : logical_types) {
+		compound_size += GetTypeIdSize(GetKeyPhysicalType(type));
 	}
 
 	// Get the maximum possible prefix size.
