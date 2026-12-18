@@ -24,6 +24,16 @@ CREATE UNLOGGED SEQUENCE s
 ----
 UNLOGGED is not supported: CREATE SEQUENCE stores it in the database, and CREATE TEMPORARY SEQUENCE keeps it for as long as the connection lasts
 
+statement error
+CREATE UNLOGGED TYPE ty AS INTEGER
+----
+UNLOGGED is not supported: CREATE TYPE stores it in the database, and CREATE TEMPORARY TYPE keeps it for as long as the connection lasts
+
+statement error
+CREATE UNLOGGED RECURSIVE VIEW v (n) AS SELECT 1
+----
+UNLOGGED is not supported: CREATE RECURSIVE VIEW stores it in the database, and CREATE TEMPORARY RECURSIVE VIEW keeps it for as long as the connection lasts
+
 # only for what v1.5 took UNLOGGED for
 
 statement error
