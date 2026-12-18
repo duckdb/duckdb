@@ -1,0 +1,18 @@
+diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
+index c3f4b93..6752a2a 100644
+--- a/src/postgres_sql_writer.cpp
++++ b/src/postgres_sql_writer.cpp
+@@ -2240,6 +2240,13 @@ string PostgresSQLWriter::WriteOperator(const OperatorExpression &op) {
+ }
+ 
+ string PostgresSQLWriter::WriteCase(const CaseExpression &case_expr) {
++	if (case_expr.CaseOperand()) {
++		// a simple CASE is written as the searched CASE it stands for
++		auto searched = case_expr.Copy();
++		auto &searched_case = searched->Cast<CaseExpression>();
++		searched_case.ConvertToSearched();
++		return WriteCase(searched_case);
++	}
+ 	string result = "CASE";
+ 	for (auto &check : case_expr.CaseChecks()) {
+ 		result += " WHEN " + WriteExpression(*check.when_expr);
