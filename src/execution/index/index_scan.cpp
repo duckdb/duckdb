@@ -600,8 +600,8 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	// writers are excluded while the handle is held; other scans are not
 	auto handle = entry.GetReadHandle<BoundIndex>();
 	auto &index = *handle;
-	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
-		// a commit this transaction does not see removed rows from the index
+	if (!entry.RemovalsVisibleTo(input.visibility_bound)) {
+		// a commit this transaction does not see removed rows without keeping them in deleted_rows_in_use
 		return false;
 	}
 

@@ -311,11 +311,9 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 			throw InvalidInputException("Forced commit failure (debug_force_commit_failure)");
 		}
 		if (commit_state) {
-			// flush any WAL writes and commit optimistically written blocks. With no other transaction there
-			// is nothing to share the sync with, so sync now under the transaction lock; otherwise only write
-			// the marker and sync once the locks are released
-			bool sync_now = commit_info.active_transactions == ActiveTransactionState::NO_OTHER_TRANSACTIONS;
-			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
+			// write the WAL flush marker and commit optimistically written blocks; the sync happens once
+			// the commit and transaction locks are released
+			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id);
 		}
 		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
 		return ErrorData();
