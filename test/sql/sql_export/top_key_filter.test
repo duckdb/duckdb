@@ -15,7 +15,7 @@ EXPLAIN SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k LIMIT 3
 ----
 physical_plan	<REGEX>:.*Top Key Filter.*
 
-# SQL has no spelling for the filter: the exported query is the aggregate under its Top-N
+# SQL has no spelling for the filter, so the exported query is the aggregate under its Top-N
 query II
 EXPLAIN (SQL) SELECT k, count(*) c, sum(v) s FROM t GROUP BY k ORDER BY k LIMIT 3
 ----
