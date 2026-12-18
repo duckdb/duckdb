@@ -1,5 +1,5 @@
 # name: test/sql/settings/allowed_remote_paths.test
-# description: Reject parent traversal in restricted remote paths without decoding filenames as UTF-8
+# description: Compare restricted remote paths on their canonical form: dot segments resolve, encoded separators stay data
 # group: [settings]
 
 require skip_reload
@@ -11,19 +11,20 @@ statement ok
 SET autoinstall_known_extensions=false;
 
 statement ok
-SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'az://cont-public/allowed/', 's3://bucket.name/allowed/', 'custom://bucket.name/allowed/'];
+SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'az://cont-public/allowed/', 's3://bucket.name/allowed/', 's3://bucket-root/', 'gs://bucket.name/allowed/', 'r2://bucket.name/allowed/', 'custom://bucket.name/allowed/'];
 
 # a remote path is absolute, it is kept as it is written instead of becoming a path in the working directory
 query I
 SELECT list_sort(list_filter(current_setting('allowed_directories'), lambda x: x LIKE '%://%'))
 ----
-['az://cont-public/allowed/', 'custom://bucket.name/allowed/', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 's3://bucket.name/allowed/']
+['az://cont-public/allowed/', 'custom://bucket.name/allowed/', 'gs://bucket.name/allowed/', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'r2://bucket.name/allowed/', 's3://bucket-root/', 's3://bucket.name/allowed/']
 
 statement ok
 COPY (SELECT 42 AS i) TO '{TEST_DIR}/%2e%2e' (FORMAT CSV);
 
+# an allowed_paths entry means its canonical form, the same form the checked path is compared in
 statement ok
-SET allowed_paths=['http://127.0.0.1:1/explicit/%2e%2e/private'];
+SET allowed_paths=['http://127.0.0.1:1/explicit/%2e%2e/entry.csv'];
 
 # Keep the test offline even when remote extensions are linked into the runner.
 statement ok
@@ -55,6 +56,27 @@ SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
 
 endloop
 
+# A dot segment that resolves back inside the allowed directory is allowed.
+foreach path sub/../file.csv sub/sub2/../../file.csv %FF/%2e%2e/private ./sub/./file.csv
+
+statement error
+SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+endloop
+
+# A percent-encoded separator is data, not a separator (RFC 3986 2.2): the client sends these bytes
+# as-is, so for a conformant server "sub%2f..%2f.." is a name, not a parent traversal.
+foreach path sub%2f..%2f..%2fprivate sub%2F..%2F..%2Fprivate sub%5c..%5c..%5cprivate sub%5C..%5C..%5Cprivate
+
+statement error
+SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+endloop
+
 # Traversal-like text inside an HTTP query or fragment is not part of the path.
 foreach path file.csv?next=/../other file.csv#/../other
 
@@ -65,7 +87,9 @@ SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
 
 endloop
 
-foreach path .. ../private .%2e/private %2e./private %2e%2e/private %2E%2E/private %2E%2e/private sub%2f..%2f..%2fprivate sub%2F..%2F..%2Fprivate sub%5c..%5c..%5cprivate sub%5C..%5C..%5Cprivate sub\..\..\private %FF/%2e%2e/private
+# A dot segment that resolves outside the allowed directory is refused, also when its dots are
+# percent-encoded or a literal backslash is used as the separator.
+foreach path .. ../private .%2e/private %2e./private %2e%2e/private %2E%2E/private %2E%2e/private sub\..\..\private sub/../../private
 
 statement error
 SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
@@ -75,18 +99,78 @@ Permission Error: Cannot access file
 endloop
 
 # The same guard applies to HTTPS, object stores, and unrecognized remote schemes.
-foreach prefix https://127.0.0.1:1 az://cont-public s3://bucket.name custom://bucket.name
+foreach prefix https://127.0.0.1:1 az://cont-public s3://bucket.name gs://bucket.name r2://bucket.name custom://bucket.name
 
 statement error
 SELECT * FROM glob('{prefix}/allowed/.%2e/private');
 ----
 Permission Error: Cannot access file
 
+statement error
+SELECT * FROM glob('{prefix}/allowed/../private');
+----
+Permission Error: Cannot access file
+
+statement error
+SELECT * FROM glob('{prefix}/allowed/%2e%2e/private');
+----
+Permission Error: Cannot access file
+
 endloop
 
-# Exact allowlist entries must not bypass traversal validation.
+# A Hive partition directory encodes a separator in the value: that is one path segment, inside the prefix.
+foreach prefix s3://bucket.name gs://bucket.name r2://bucket.name
+
 statement error
-SELECT * FROM glob('http://127.0.0.1:1/explicit/%2e%2e/private');
+SELECT * FROM glob('{prefix}/allowed/p=a%2F..%2Fb/file.parquet');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+endloop
+
+# An unknown scheme gets the same conservative default: the Hive directory passes the check
+# (and falls through to an empty local glob) ...
+query I
+SELECT count(*) FROM glob('custom://bucket.name/allowed/p=a%2F..%2Fb/file.parquet');
+----
+0
+
+# ... and a resolved escape does not (also covered per scheme above).
+statement error
+SELECT * FROM glob('custom://bucket.name/allowed/sub/../../private');
+----
+Permission Error: Cannot access file
+
+# Dot segments can never change the authority: ".." at the root of an allowed bucket stays in the bucket.
+foreach path ../file.csv a/b/../c.csv ../../..
+
+statement error
+SELECT * FROM glob('s3://bucket-root/{path}');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+endloop
+
+# ... but a bucket-root ".." never reaches a different authority.
+statement error
+SELECT * FROM glob('s3://bucket.name/../bucket-root/file.csv');
+----
+Permission Error: Cannot access file
+
+# An allowlist entry with dot segments means its resolved form (like a local entry with "..").
+statement error
+SELECT * FROM glob('http://127.0.0.1:1/explicit/%2e%2e/entry.csv');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+statement error
+SELECT * FROM glob('http://127.0.0.1:1/entry.csv');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+# The resolved entry does not allow its unresolved spelling's directory.
+statement error
+SELECT * FROM glob('http://127.0.0.1:1/explicit/other');
 ----
 Permission Error: Cannot access file
 
