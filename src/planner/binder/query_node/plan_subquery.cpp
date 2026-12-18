@@ -1079,8 +1079,9 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanOperator(unique_ptr<L
 		operator_replacements.Merge(NormalizeJoinConditionOperands(op_ptr));
 	}
 	operator_replacements.Merge(PlanLateralUnnest(binder, op_ptr));
-	ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
-	return operator_replacements;
+	auto new_output = op_ptr->GetColumnBindings();
+	ColumnBindingRewrite::ValidateOutput(old_output, new_output, operator_replacements);
+	return operator_replacements.ScopedToBoundary(new_output);
 }
 
 BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(unique_ptr<LogicalOperator> &op_ptr) {
@@ -1100,8 +1101,9 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(uniq
 		operator_replacements.Merge(pair_replacements);
 		auto recursive_replacements = PlanOperator(op_ptr);
 		operator_replacements.Merge(recursive_replacements);
-		ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
-		return operator_replacements;
+		auto new_output = op_ptr->GetColumnBindings();
+		ColumnBindingRewrite::ValidateOutput(old_output, new_output, operator_replacements);
+		return operator_replacements.ScopedToBoundary(new_output);
 	}
 
 	auto &join = op_ptr->Cast<LogicalAnyJoin>();
@@ -1114,8 +1116,9 @@ BindingReplacementGraph RecursiveDependentJoinPlanner::PlanAnyJoinCondition(uniq
 			    operator_replacements.Merge(child_replacements);
 		    });
 	}
-	ColumnBindingRewrite::ValidateOutput(old_output, op_ptr->GetColumnBindings(), operator_replacements);
-	return operator_replacements;
+	auto new_output = op_ptr->GetColumnBindings();
+	ColumnBindingRewrite::ValidateOutput(old_output, new_output, operator_replacements);
+	return operator_replacements.ScopedToBoundary(new_output);
 }
 
 void RecursiveDependentJoinPlanner::Plan(Binder &binder, unique_ptr<LogicalOperator> &op) {
