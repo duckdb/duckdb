@@ -588,7 +588,7 @@ public:
 // Partitioned Copy Type Declarations
 //===--------------------------------------------------------------------===//
 enum class PartitionedCopyStage : uint8_t { PREPARE_INPUT, PLAN, BATCH, PREPARE, FLUSH, DONE };
-enum class FileCreationReason : uint8_t { NORMAL, SORTED_RUN_BOUNDARY, ROTATION };
+enum class FileCreationReason : uint8_t { SORTED_RUN_BOUNDARY, ROTATION };
 
 struct PartitionedCopyTask {
 	PartitionedCopyStage stage = PartitionedCopyStage::DONE;
@@ -692,8 +692,9 @@ public:
 public:
 	PartitionWriteLease Acquire(const vector<Value> &values) DUCKDB_EXCLUDES(lock);
 	ReservationLock LockForReservation() DUCKDB_EXCLUDES(lock);
-	PartitionFileStateReservation ReserveFileState(ReservationLock &reservation_lock, const vector<Value> &values,
-	                                               FileCreationReason reason) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
+	//! Reserves the next file of a directory
+	PartitionFileStateReservation ReserveFileState(ReservationLock &reservation_lock,
+	                                               const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
 	//! Claims the directory of a partition, throws if another partition already owns it
 	void ClaimDirectory(ReservationLock &reservation_lock, const vector<Value> &values,
 	                    const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
@@ -709,8 +710,8 @@ private:
 	ClientContext &context;
 	mutable annotated_mutex lock;
 	ActiveWrites active_writes DUCKDB_GUARDED_BY(lock);
-	vector_of_value_map_t<idx_t> previous_partitions DUCKDB_GUARDED_BY(lock);
-	idx_t global_offset DUCKDB_GUARDED_BY(lock) = 0;
+	//! The number of files reserved in each directory, relative to the COPY target: partitions can share a directory
+	unordered_map<string, idx_t> directory_offsets DUCKDB_GUARDED_BY(lock);
 	//! The claimed directory of each partition, and the partition owning each directory
 	vector_of_value_map_t<string> partition_directories DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, vector<Value>> directory_partitions DUCKDB_GUARDED_BY(lock);
@@ -1564,8 +1565,7 @@ public:
 	                                 unique_ptr<PartitionedCopyBatch> batch);
 	void FlushPartitionCollection(ExecutionContext &execution_context, InterruptState &interrupt_state,
 	                              DelayedPartitionFlush flush);
-	void RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values,
-	                               FileCreationReason reason = FileCreationReason::NORMAL)
+	void RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values)
 	    DUCKDB_EXCLUDES(copy_gstate.lock);
 	void TryFinalizePartitionWrite(const vector<Value> &values) DUCKDB_EXCLUDES(copy_gstate.lock);
 	void FinalizeActiveWrites() DUCKDB_EXCLUDES(copy_gstate.lock);
@@ -1640,8 +1640,8 @@ public:
 class PartitionFileRequestBuilder {
 public:
 	PartitionFileRequestBuilder(PartitionedCopy &partitioned_copy_p, FileStateHandle &file_state_p,
-	                            const vector<Value> &values_p, FileCreationReason reason_p)
-	    : partitioned_copy(partitioned_copy_p), file_state(file_state_p), values(values_p), reason(reason_p) {
+	                            const vector<Value> &values_p)
+	    : partitioned_copy(partitioned_copy_p), file_state(file_state_p), values(values_p) {
 	}
 
 public:
@@ -1655,7 +1655,6 @@ private:
 	PartitionedCopy &partitioned_copy;
 	FileStateHandle &file_state;
 	const vector<Value> &values;
-	FileCreationReason reason;
 	PartitionFileStateReservation reservation;
 };
 
@@ -1694,11 +1693,6 @@ private:
 //===--------------------------------------------------------------------===//
 // Utility Helpers
 //===--------------------------------------------------------------------===//
-static bool UsePerPartitionFileOffsets(const PhysicalCopyToFile &op) {
-	// every partition has a directory of its own, unless all files are written to the COPY target
-	return op.hive_file_pattern || op.partition_path_expression;
-}
-
 //! The hive layout, e.g. year=2024/month=1, as an expression over the partition values
 static unique_ptr<Expression> CreateHivePartitionPath(ClientContext &context, const PhysicalCopyToFile &op) {
 	if (op.partition_columns.empty()) {
@@ -2108,8 +2102,8 @@ void PartitionWriteManager::ClaimDirectory(ReservationLock &reservation_lock, co
 }
 
 PartitionFileStateReservation
-PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock, const vector<Value> &values,
-                                        FileCreationReason reason) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock,
+                                        const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 	D_ASSERT(reservation_lock.guard.owns_lock());
 	PartitionFileStateReservation reservation;
 	if (active_writes.size() >= Settings::Get<PartitionedWriteMaxOpenFilesSetting>(context)) {
@@ -2121,18 +2115,7 @@ PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock, const
 		}
 	}
 
-	if (UsePerPartitionFileOffsets(op)) {
-		if (reason == FileCreationReason::SORTED_RUN_BOUNDARY || reason == FileCreationReason::ROTATION) {
-			++previous_partitions[values];
-		}
-		auto prev_offset = previous_partitions.find(values);
-		if (prev_offset != previous_partitions.end()) {
-			reservation.offset = prev_offset->second;
-		}
-	} else {
-		reservation.offset = global_offset++;
-	}
-
+	reservation.offset = directory_offsets[directory]++;
 	return reservation;
 }
 
@@ -2154,9 +2137,6 @@ FileStateHandle PartitionWriteManager::TakeInactiveFileStateLocked(ActiveWriteIt
 	D_ASSERT(entry->second->active_writes == 0);
 
 	auto file_state = std::move(entry->second->file_state);
-	if (UsePerPartitionFileOffsets(op)) {
-		++previous_partitions[entry->first];
-	}
 	active_writes.erase(entry);
 	return file_state;
 }
@@ -4248,7 +4228,7 @@ optional<PartitionFileRequest> PartitionFileRequestBuilder::Build() {
 		partitioned_copy.partition_writes.ClaimDirectory(reservation_lock, values, directory.relative_path);
 	}
 
-	reservation = partitioned_copy.partition_writes.ReserveFileState(reservation_lock, values, reason);
+	reservation = partitioned_copy.partition_writes.ReserveFileState(reservation_lock, directory.relative_path);
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto full_path = op.filename_pattern.CreateFilename(fs, directory.path, op.file_extension, reservation.offset);
@@ -4416,9 +4396,8 @@ void PartitionedCopy::FlushPartitionCollection(ExecutionContext &execution_conte
 	}
 }
 
-void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values,
-                                                FileCreationReason reason) {
-	PartitionFileRequestBuilder builder(*this, file_state, values, reason);
+void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values) {
+	PartitionFileRequestBuilder builder(*this, file_state, values);
 	optional<PartitionFileRequest> request;
 	try {
 		request = builder.Build();
@@ -4488,7 +4467,7 @@ void PartitionedCopy::EnsureFreshPartitionFile(PartitionWriteInfo &write_info, c
 	}
 
 	FileStateHandle new_file_state;
-	RequestPartitionFileState(new_file_state, values, reason);
+	RequestPartitionFileState(new_file_state, values);
 
 	FileStateHandle old_file_state;
 	{
