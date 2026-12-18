@@ -241,6 +241,7 @@ static const char *const PEG_RULE_NAMES[] = {
     "GenericCopyOptionValue",
     "GenericCopyOptionOrderList",
     "GenericCopyOptionExpression",
+    "GenericCopyOptionKeyword",
     "GenericCopyOptionParenthesizedExpressionList",
     "CopyFromDatabase",
     "CopyFromDatabaseWithFlag",

@@ -21,6 +21,7 @@ public:
 public:
 	DistinctCount GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const;
 	bool HasReliableDistinctCount() const;
+	CardinalityValue ApplyMinMaxCandidates(CardinalityValue result) const;
 	void Update(ColumnBinding binding, const DistinctCount &distinct_count,
 	            optional_ptr<const JoinColumnSources> sources);
 	void AddSource(const JoinColumnSource &source);
@@ -74,8 +75,12 @@ DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predic
 		                                  estimate->distinct_count * RelationStatisticsHelper::DEFAULT_SELECTIVITY)),
 		        domain->source};
 	}
+	return {ApplyMinMaxCandidates(result), domain->source};
+}
+
+CardinalityValue DomainEstimate::ApplyMinMaxCandidates(CardinalityValue result) const {
 	if (!HasReliableDistinctCount() || reliable_source_count != 1) {
-		return *domain;
+		return result;
 	}
 	optional<CardinalityValue> key_domain;
 	for (auto candidate : min_max_candidates) {
@@ -83,7 +88,17 @@ DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predic
 			key_domain = key_domain ? MinValue(*key_domain, candidate) : candidate;
 		}
 	}
-	return {key_domain ? *key_domain : result, domain->source};
+	return key_domain ? *key_domain : result;
+}
+
+CardinalityValue CardinalityEstimation::EstimateMinMaxJoin(CardinalityValue domain, const JoinColumnSources &candidate,
+                                                           const DistinctCount &observed,
+                                                           const JoinColumnSources &other) {
+	D_ASSERT(observed.IsObserved());
+	DomainEstimate estimate;
+	estimate.Update(candidate.direct.binding, DistinctCount(domain, DistinctCountSource::MIN_MAX), &candidate);
+	estimate.Update(other.direct.binding, observed, &other);
+	return estimate.ApplyMinMaxCandidates(observed.distinct_count);
 }
 
 bool DomainEstimate::HasReliableDistinctCount() const {

@@ -21,6 +21,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -100,12 +101,13 @@ void BloomFilter::Fold(idx_t new_num_sectors) {
 	D_ASSERT(!sealed);
 	D_ASSERT(IsPowerOfTwo(new_num_sectors));
 	D_ASSERT(new_num_sectors <= num_sectors);
-	const uint64_t new_bitmask = new_num_sectors - 1;
-	for (idx_t i = new_num_sectors; i < num_sectors; i++) {
-		bf[i & new_bitmask] |= bf[i];
+	for (idx_t block = new_num_sectors; block < num_sectors; block += new_num_sectors) {
+		for (idx_t sector = 0; sector < new_num_sectors; ++sector) {
+			bf[sector] |= bf[block + sector];
+		}
 	}
 	num_sectors = new_num_sectors;
-	bitmask = new_bitmask;
+	bitmask = new_num_sectors - 1;
 }
 
 double BloomFilter::Density() const {
@@ -258,13 +260,17 @@ void BloomFilter::InsertHashes(const Vector &hashes_v) {
 	}
 }
 
+bool BloomFilter::ReadView::ShouldPrefetch(idx_t count) const {
+	return count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+}
+
 idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, SelectionVector &result_sel,
                                           const idx_t count) const {
 	D_ASSERT(hashes_v.GetVectorType() == VectorType::FLAT_VECTOR);
 	D_ASSERT(hashes_v.GetType() == LogicalType::HASH);
 
 	const auto hashes = FlatVector::GetData<uint64_t>(hashes_v);
-	const bool prefetch = count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+	const bool prefetch = ShouldPrefetch(count);
 	idx_t found_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		result_sel.set_index(found_count, i);
@@ -283,7 +289,7 @@ idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, const Selectio
 	D_ASSERT(hashes_v.GetType() == LogicalType::HASH);
 
 	const auto hashes = FlatVector::GetData<uint64_t>(hashes_v);
-	const bool prefetch = count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+	const bool prefetch = ShouldPrefetch(count);
 	idx_t found_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		result_sel.set_index(found_count, i);
@@ -295,6 +301,33 @@ idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, const Selectio
 		}
 	}
 	return found_count;
+}
+
+idx_t BloomFilter::ReadView::LookupDisjunction(const ReadView &other, const Vector &hashes, SelectionVector &matches,
+                                               idx_t count, idx_t &first_hits) const {
+	D_ASSERT(hashes.GetVectorType() == VectorType::FLAT_VECTOR && hashes.GetType() == LogicalType::HASH);
+	const auto values = FlatVector::GetData<hash_t>(hashes);
+	const bool prefetch_first = ShouldPrefetch(count);
+	const bool prefetch_second = other.ShouldPrefetch(count);
+	first_hits = 0;
+	idx_t hits = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto hash = values[i];
+		auto left = LookupOne(hash);
+		auto right = other.LookupOne(hash);
+		matches.set_index(hits, i);
+		first_hits += left;
+		hits += left | right;
+		if (prefetch_first) {
+			PrefetchHashTableEntry(i, count,
+			                       [&](idx_t next) { return &buffer[GetBloomSectorIndex(values[next], bitmask)]; });
+		}
+		if (prefetch_second) {
+			PrefetchHashTableEntry(
+			    i, count, [&](idx_t next) { return &other.buffer[GetBloomSectorIndex(values[next], other.bitmask)]; });
+		}
+	}
+	return hits;
 }
 
 inline void BloomFilter::InsertOne(const hash_t hash) {
@@ -470,6 +503,69 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 		local_state.Update(approved_count, count);
 	}
 	return approved_count;
+}
+
+bool BloomFilterScalarFun::CanShareProbeHashes(const BoundConjunctionExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		return false;
+	}
+	const auto &arms = expr.GetChildren();
+	if (arms.size() != 2) {
+		return false;
+	}
+	for (const auto &arm : arms) {
+		if (arm->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		const auto &function = arm->Cast<BoundFunctionExpression>();
+		if (function.Function().GetSelectCallback() != BloomFilterSelect || !function.BindInfo() ||
+		    !function.BindInfo()->Cast<BloomFilterFunctionData>().filter || function.GetChildren().size() < 2) {
+			return false;
+		}
+		for (const auto &key : function.GetChildren()) {
+			if (key->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+				return false;
+			}
+		}
+	}
+	return Expression::ListEquals(arms[0]->Cast<BoundFunctionExpression>().GetChildren(),
+	                              arms[1]->Cast<BoundFunctionExpression>().GetChildren());
+}
+
+optional_idx BloomFilterScalarFun::TrySelectDisjunction(const DataChunk &keys, ExecuteFunctionState &first,
+                                                        ExecuteFunctionState &second,
+                                                        optional_ptr<const SelectionVector> sel,
+                                                        SelectionVector &true_sel,
+                                                        optional_ptr<SelectionVector> false_sel) {
+	if (!first.local_state || !second.local_state || keys.AllConstant()) {
+		return optional_idx();
+	}
+	auto &first_state = first.local_state->Cast<BloomFilterLocalState>();
+	auto &second_state = second.local_state->Cast<BloomFilterLocalState>();
+	if (!first_state.IsActive() || !second_state.IsActive()) {
+		return optional_idx();
+	}
+	const auto count = keys.size();
+	const auto &first_data = first.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<BloomFilterFunctionData>();
+	const auto &second_data = second.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<BloomFilterFunctionData>();
+	first_state.Prepare(count);
+	ChunkHasher::HashColumns(keys, first_state.hashes);
+	if (first_state.hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		return optional_idx();
+	}
+	auto &matches = GetFilterResultSelection(count, sel, true_sel, first_state.result_sel);
+	const auto left = GetBloomFilterReadView(*first_data.filter, first_data.locality);
+	const auto right = GetBloomFilterReadView(*second_data.filter, second_data.locality);
+	idx_t first_hits;
+	auto hits = left.LookupDisjunction(right, first_state.hashes, matches, count, first_hits);
+	if (first_data.n_vectors_to_check) {
+		first_state.Update(first_hits, count);
+	}
+	// Ordinary OR evaluates the second arm only on the first arm's misses.
+	if (second_data.n_vectors_to_check && first_hits < count) {
+		second_state.Update(hits - first_hits, count - first_hits);
+	}
+	return TranslateSelection(count, sel, matches, hits, true_sel, false_sel);
 }
 
 // Zero means the inclusive range is inverted or exceeds the budget.

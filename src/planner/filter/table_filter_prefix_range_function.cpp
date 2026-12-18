@@ -17,6 +17,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/enums/vector_type.hpp"
@@ -187,10 +188,16 @@ public:
 	template <typename T, typename CONVERTER>
 	idx_t LookupKeys(Vector &keys, SelectionVector &result_sel, idx_t count) const {
 		D_ASSERT(count <= keys.size());
-		auto key_entries = keys.Values<T>();
 		if (dense) {
-			return LookupDense<T, CONVERTER>(key_entries, SelectionVector(), result_sel, count);
+			if constexpr (AutoVec::SupportsBatchRangeChecks<T>()) {
+				if (count >= DENSE_BATCH_SIZE && keys.GetVectorType() == VectorType::FLAT_VECTOR &&
+				    FlatVector::Validity(keys).CannotHaveNull() && result_sel.Capacity() >= count) {
+					return LookupDenseFlat<T, CONVERTER>(FlatVector::GetData<T>(keys), result_sel, count);
+				}
+			}
+			return LookupDense<T, CONVERTER>(keys.Values<T>(), SelectionVector(), result_sel, count);
 		}
+		auto key_entries = keys.Values<T>();
 		if (count >= PREFETCH_MIN_COUNT && ShouldPrefetch<T, CONVERTER>(key_entries, SelectionVector(), count)) {
 			return LookupPrefetched<T, CONVERTER>(key_entries, SelectionVector(), result_sel, count);
 		}
@@ -320,6 +327,27 @@ public:
 	}
 
 	template <typename T, typename CONVERTER>
+	idx_t LookupDenseFlat(const T *keys, SelectionVector &result_sel, idx_t count) const {
+		idx_t found_count = 0;
+		idx_t offset = 0;
+		for (; offset + DENSE_BATCH_SIZE <= count; offset += DENSE_BATCH_SIZE) {
+			bool matches[DENSE_BATCH_SIZE];
+			for (idx_t i = 0; i < DENSE_BATCH_SIZE; i++) {
+				const U y = CONVERTER::Convert(keys[offset + i]) - min;
+				matches[i] = y <= span;
+			}
+			found_count += SelectionVector::SelectFromBoolean(
+			    matches, nullptr, DENSE_BATCH_SIZE, array_ptr<sel_t>(result_sel.data() + found_count, DENSE_BATCH_SIZE),
+			    {}, offset);
+		}
+		for (; offset < count; offset++) {
+			const U y = CONVERTER::Convert(keys[offset]) - min;
+			result_sel.AppendIf(found_count, offset, y <= span);
+		}
+		return found_count;
+	}
+
+	template <typename T, typename CONVERTER>
 	idx_t LookupDense(const VectorIterator<T> &keys, const SelectionVector &sel, SelectionVector &result_sel,
 	                  idx_t count) const {
 		// A bitmap with every bucket set is equivalent to its bounds.
@@ -405,6 +433,7 @@ private:
 	// Staging only pays off once bitmap loads are expensive enough.
 	static constexpr idx_t PREFETCH_MIN_BYTES = 1024ULL * 1024ULL;
 	static constexpr idx_t PREFETCH_MIN_COUNT = 128;
+	static constexpr idx_t DENSE_BATCH_SIZE = 64;
 	static constexpr idx_t WORD_SHIFT = 6;
 	static constexpr idx_t WORD_MASK = 63;
 

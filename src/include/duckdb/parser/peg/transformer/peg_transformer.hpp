@@ -1186,6 +1186,8 @@ public:
 	static arena_ptr<TransformResultValue>
 	FinalizeGenericCopyOptionExpressionTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
+	FinalizeGenericCopyOptionKeywordTrampoline(PEGTransformer &transformer, GeneratedTransformProcess &process);
+	static arena_ptr<TransformResultValue>
 	FinalizeGenericCopyOptionParenthesizedExpressionListTrampoline(PEGTransformer &transformer,
 	                                                               GeneratedTransformProcess &process);
 	static arena_ptr<TransformResultValue>
@@ -3088,6 +3090,8 @@ public:
 	                                    vector<OrderByNode> generic_copy_option_parenthesized_expression_list);
 	static GenericCopyOptionValue TransformGenericCopyOptionExpression(PEGTransformer &transformer,
 	                                                                   unique_ptr<ParsedExpression> expression);
+	static GenericCopyOptionValue TransformGenericCopyOptionKeyword(PEGTransformer &transformer,
+	                                                                const string &col_label);
 	static vector<OrderByNode>
 	TransformGenericCopyOptionParenthesizedExpressionList(PEGTransformer &transformer,
 	                                                      vector<OrderByNode> order_by_expression_list);

@@ -1103,6 +1103,14 @@ static const TransformChildPlan FRAME_CHILDREN_GenericCopyOptionOrderList[] = {
      {0, TRANSFORM_PATH_END, 0}}};
 static const TransformFramePlan FRAME_PLAN_GenericCopyOptionOrderList = {
     FRAME_CHILDREN_GenericCopyOptionOrderList, 1, 1, false, 0, {}};
+static const TransformChildPlan FRAME_CHILDREN_ColLabelIdentifier[] = {{PEGRuleId::ColLabel,
+                                                                        TransformChildKind::REQUIRED,
+                                                                        0,
+                                                                        0,
+                                                                        false,
+                                                                        {0, TRANSFORM_PATH_END, 0},
+                                                                        {0, TRANSFORM_PATH_END, 0}}};
+static const TransformFramePlan FRAME_PLAN_ColLabelIdentifier = {FRAME_CHILDREN_ColLabelIdentifier, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_GenericCopyOptionParenthesizedExpressionList[] = {
     {PEGRuleId::OrderByExpressionList,
      TransformChildKind::REQUIRED,
@@ -2006,14 +2014,6 @@ static const TransformFramePlan FRAME_PLAN_ColLabel = {
     {ParseResultTypeBit(ParseResultType::IDENTIFIER) | ParseResultTypeBit(ParseResultType::KEYWORD) |
          ParseResultTypeBit(ParseResultType::STRING) | ParseResultTypeBit(ParseResultType::OPERATOR),
      0, false, true, 5, FRAME_NAMES_ColLabel}};
-static const TransformChildPlan FRAME_CHILDREN_ColLabelIdentifier[] = {{PEGRuleId::ColLabel,
-                                                                        TransformChildKind::REQUIRED,
-                                                                        0,
-                                                                        0,
-                                                                        false,
-                                                                        {0, TRANSFORM_PATH_END, 0},
-                                                                        {0, TRANSFORM_PATH_END, 0}}};
-static const TransformFramePlan FRAME_PLAN_ColLabelIdentifier = {FRAME_CHILDREN_ColLabelIdentifier, 1, 1, false, 0, {}};
 static const TransformChildPlan FRAME_CHILDREN_GeneratedColumn[] = {{PEGRuleId::GeneratedColumnType,
                                                                      TransformChildKind::OPTIONAL,
                                                                      3,
@@ -7872,6 +7872,8 @@ static const TransformFrameOps GENERATED_FRAME_OPS[] = {
      &PEGTransformerFactory::FinalizeGenericCopyOptionOrderListTrampoline, &FRAME_PLAN_GenericCopyOptionOrderList},
     {"GenericCopyOptionExpression", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeGenericCopyOptionExpressionTrampoline, &FRAME_PLAN_DatabasePath},
+    {"GenericCopyOptionKeyword", &PEGTransformerFactory::InitializePlannedTrampoline,
+     &PEGTransformerFactory::FinalizeGenericCopyOptionKeywordTrampoline, &FRAME_PLAN_ColLabelIdentifier},
     {"GenericCopyOptionParenthesizedExpressionList", &PEGTransformerFactory::InitializePlannedTrampoline,
      &PEGTransformerFactory::FinalizeGenericCopyOptionParenthesizedExpressionListTrampoline,
      &FRAME_PLAN_GenericCopyOptionParenthesizedExpressionList},
@@ -11684,6 +11686,14 @@ PEGTransformerFactory::FinalizeGenericCopyOptionExpressionTrampoline(PEGTransfor
                                                                      GeneratedTransformProcess &process) {
 	auto expression = process.TakeResult<unique_ptr<ParsedExpression>>(0);
 	auto result = TransformGenericCopyOptionExpression(transformer, std::move(expression));
+	return transformer.MakeResult<GenericCopyOptionValue>(std::move(result));
+}
+
+arena_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeGenericCopyOptionKeywordTrampoline(PEGTransformer &transformer,
+                                                                  GeneratedTransformProcess &process) {
+	auto col_label = process.TakeResult<string>(0);
+	auto result = TransformGenericCopyOptionKeyword(transformer, col_label);
 	return transformer.MakeResult<GenericCopyOptionValue>(std::move(result));
 }
 
