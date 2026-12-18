@@ -107,7 +107,7 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 	column_binding_map_t<column_t> determined;
 	for (auto column : plan.order) {
 		auto expr = plan.TakeDefinition(column, [&](column_t input) { return bindings[input]; });
-		if (expr->IsVolatile() || expr->HasSubquery() ||
+		if (expr->IsVolatile() ||
 		    (nullable && !ExpressionBecomesNull(*expr, [](const BoundColumnRefExpression &) { return true; }))) {
 			continue;
 		}

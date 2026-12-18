@@ -13,6 +13,8 @@
 
 namespace duckdb {
 class Binder;
+class ColumnDefinition;
+class ExpressionBinder;
 struct TableBinding;
 class TableCatalogEntry;
 
@@ -21,6 +23,9 @@ class GeneratedColumnPlan {
 public:
 	GeneratedColumnPlan(ClientContext &context, const TableCatalogEntry &table, const vector<column_t> &requested,
 	                    optional_ptr<Binder> parent = nullptr);
+
+	//! Bind and validate a definition both at CREATE TABLE and when resolving its dependencies later.
+	static unique_ptr<Expression> BindDefinition(ExpressionBinder &binder, const ColumnDefinition &column);
 
 	//! Return existing scan bindings. Other columns retain their private binding.
 	vector<ColumnBinding> GetSourceBindings(TableBinding &source) const;
