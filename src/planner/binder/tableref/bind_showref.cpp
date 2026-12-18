@@ -222,8 +222,7 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 			auto schema = Catalog::GetSchema(context, catalog, entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
 			if (schema) {
 				schemas.push_back(StringUtil::Format("(database_name = %s AND schema_oid = %llu)",
-				                                     SQLString(schema->ParentCatalog().GetName().GetIdentifierName()),
-				                                     schema->oid));
+				                                     SQLString(schema->ParentCatalog().GetName()), schema->oid));
 			}
 		}
 		sql = PragmaShowTables(schemas.empty() ? "false" : StringUtil::Join(schemas, " OR "));
@@ -258,8 +257,7 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		}
 		vector<string> filters;
 		if (!catalog_name.empty()) {
-			filters.push_back(
-			    StringUtil::Format("lower(database_name) = lower(%s)", SQLString(catalog_name.GetIdentifierName())));
+			filters.push_back(StringUtil::Format("lower(database_name) = lower(%s)", SQLString(catalog_name)));
 		}
 		if (schema_oid.IsValid()) {
 			filters.push_back(StringUtil::Format("schema_oid = %llu", schema_oid.GetIndex()));

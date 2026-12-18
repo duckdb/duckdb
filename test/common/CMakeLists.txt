@@ -42,6 +42,7 @@ add_library_unity(
   test_httplib_sigpipe.cpp
   test_list_stats.cpp
   test_literal.cpp
+  test_sql_string_identifier.cpp
   test_lru_cache.cpp
   test_map_value.cpp
   test_map_value_entries.cpp

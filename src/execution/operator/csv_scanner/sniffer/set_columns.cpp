@@ -56,7 +56,7 @@ string SetColumns::ToString() const {
 	stringstream ss;
 	ss << "columns = { ";
 	for (idx_t i = 0; i < Size(); ++i) {
-		ss << SQLString::ToString(names->at(i).GetIdentifierName()) << " : ";
+		ss << SQLString::ToString(names->at(i)) << " : ";
 		ss << SQLString::ToString(types->at(i).ToString());
 		if (i != Size() - 1) {
 			ss << ", ";

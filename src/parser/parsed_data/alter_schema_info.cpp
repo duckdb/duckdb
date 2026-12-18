@@ -119,7 +119,7 @@ string ResetSchemaOptionsInfo::ToString() const {
 		if (i > 0) {
 			result += ", ";
 		}
-		result += SQLString(entry.GetIdentifierName());
+		result += SQLString(entry);
 		i++;
 	}
 	result += ")";

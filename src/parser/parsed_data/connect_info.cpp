@@ -34,7 +34,7 @@ string ConnectInfo::ToString() const {
 	}
 	string result = "CONNECT ";
 	if (name_is_string_literal) {
-		result += SQLString(name.GetIdentifierName());
+		result += SQLString(name);
 	} else {
 		result += SQLIdentifier(name);
 	}
