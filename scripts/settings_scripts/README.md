@@ -36,6 +36,9 @@ individually, so changing them does not rebuild unrelated unity siblings.
 
 Generated C++ files are formatted in a temporary directory and written only
 when their final contents change, preserving timestamps during regeneration.
+Obsolete headers are deleted after formatting and writing succeed, so a formatter
+failure leaves the existing generated C++ files intact. Interpreter paths in
+`FORMAT_PYTHON` are relative to the repository root; bare names use `PATH` lookup.
 The section-header directory is reserved for generated outputs. Cleanup only
 removes obsolete headers carrying the generator notice; handwritten files are
 left untouched.

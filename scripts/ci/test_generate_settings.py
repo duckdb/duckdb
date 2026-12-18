@@ -1,5 +1,6 @@
 import copy
 import os
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -148,6 +149,60 @@ class TestSettingGeneration(unittest.TestCase):
                     config.make_format()
             self.assertEqual(header.read_text(), 'formatted\n')
             self.assertEqual(header.stat().st_mtime_ns, 1000000000)
+
+    def test_formatter_failure_preserves_existing_headers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / '.clang-format').write_text('BasedOnStyle: LLVM\n')
+            umbrella = root / 'src/settings.hpp'
+            umbrella.parent.mkdir()
+            tag_dir = root / 'src/settings'
+            write_generated_headers(umbrella, tag_dir, [make_setting('old', 0, 'http')])
+            before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in root.rglob('*.hpp')}
+            with (
+                patch.object(config, 'DUCKDB_DIR', root),
+                patch.object(config, 'GeneratedFiles', {}),
+                patch.object(config, 'GeneratedFileDeletions', set()),
+            ):
+                write_generated_headers(
+                    umbrella,
+                    tag_dir,
+                    [make_setting('new', 1, 'storage')],
+                    config.write_content_to_file,
+                    config.queue_file_deletion,
+                )
+                with patch.object(config.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'formatter')):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        config.make_format()
+                self.assertEqual(
+                    before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in root.rglob('*.hpp')}
+                )
+                with patch.object(config.subprocess, 'run'):
+                    config.make_format()
+            self.assertFalse((tag_dir / 'http.hpp').exists())
+            self.assertTrue((tag_dir / 'storage.hpp').exists())
+            self.assertIn('settings/storage.hpp', umbrella.read_text())
+            self.assertNotIn('settings/http.hpp', umbrella.read_text())
+
+    def test_formatter_interpreter_paths(self):
+        for interpreter in ['python3', '.cache/prepare-venv/bin/python', './python', sys.executable]:
+            with self.subTest(interpreter=interpreter), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / '.clang-format').write_text('BasedOnStyle: LLVM\n')
+                header = root / 'src/test.hpp'
+                header.parent.mkdir()
+                with (
+                    patch.object(config, 'DUCKDB_DIR', root),
+                    patch.object(config, 'GeneratedFiles', {}),
+                    patch.object(config, 'GeneratedFileDeletions', set()),
+                    patch.dict(os.environ, FORMAT_PYTHON=interpreter),
+                ):
+                    config.write_content_to_file('formatted\n', header)
+                    with patch.object(config.subprocess, 'run') as formatter:
+                        config.make_format()
+                    expected = str(root / interpreter) if os.path.dirname(interpreter) else interpreter
+                    self.assertEqual(formatter.call_args.args[0][0], expected)
+                self.assertEqual(header.read_text(), 'formatted\n')
 
 
 if __name__ == '__main__':
