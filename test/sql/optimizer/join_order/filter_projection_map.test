@@ -43,3 +43,30 @@ ORDER BY ALL;
 1	NULL	1	NULL
 1	NULL	NULL	1
 1	NULL	NULL	NULL
+
+statement ok
+CREATE TABLE qa AS SELECT range::INTEGER AS id, (range % 100)::INTEGER AS tag FROM range(1000);
+
+statement ok
+CREATE TABLE qb AS SELECT range::INTEGER AS id, (range % 100)::INTEGER AS tag FROM range(1000);
+
+statement ok
+CREATE TABLE qc (id INTEGER);
+
+statement ok
+INSERT INTO qc VALUES (0), (999);
+
+query I
+SELECT count(*)
+FROM (qa CROSS JOIN qb) INNER JOIN qc ON qa.id + 1 = qc.id + 1
+WHERE qa.tag IN (1, 3, 5, 7, 9, 11) OR qb.tag = 0;
+----
+20
+
+query II
+EXPLAIN
+SELECT count(*)
+FROM (qa CROSS JOIN qb) INNER JOIN qc ON qa.id + 1 = qc.id + 1
+WHERE qa.tag IN (1, 3, 5, 7, 9, 11) OR qb.tag = 0;
+----
+physical_plan	<REGEX>:.*Cross Product.*MARK.*INNER.*

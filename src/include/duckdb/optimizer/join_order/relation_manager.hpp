@@ -85,6 +85,7 @@ public:
 	idx_t NumRelations();
 	bool HasCompleteStats() const;
 	bool HasRecursiveRelations() const;
+	void RemapDeferredProjectionMaps();
 	const SingleJoinRelation &GetRelation(RelationIndex index) const;
 	vector<unique_ptr<SingleJoinRelation>> GetRelations();
 
@@ -102,13 +103,19 @@ private:
 		bool optimize_as_leaf;
 		bool has_throwing_predicate;
 	};
+	struct PassedProjectionMap {
+		reference<LogicalOperator> op;
+		vector<ColumnBinding> old_child_bindings;
+	};
 
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
 	                         vector<PendingRelation> &pending_relations);
+	static void RemapPassedProjectionMaps(vector<PassedProjectionMap> &passed_projection_maps);
 	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
-	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
+	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats,
+	                             vector<PassedProjectionMap> &passed_projection_maps);
 	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, RelationStats stats);
 
@@ -148,6 +155,7 @@ private:
 	shared_ptr<const JoinOrderSourceStats> source_stats;
 	join_column_sources_t column_sources;
 	shared_group_domains_t shared_group_domains;
+	vector<PassedProjectionMap> deferred_projection_maps;
 };
 
 } // namespace duckdb
