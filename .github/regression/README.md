@@ -15,7 +15,7 @@ runner.
 
 The runner alternates the base and PR binaries in batches of five timed runs.
 `pr_parser.csv` uses `--batch-size 1`: runner speed on CI drifts by 2–3x over
-a few seconds, and parser benchmarks start fast enough to alternate every run.
+a few seconds, and parser benchmarks start fast enough for one timed run per invocation.
 
 Select workloads with baseline medians around 50–300 ms on the CI runner,
 preferably 100–200 ms. The current selection contains 17 benchmarks, based on CI
