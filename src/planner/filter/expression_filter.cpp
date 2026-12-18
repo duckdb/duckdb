@@ -677,6 +677,14 @@ unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientCo
 	return result ? result->ToUnique() : nullptr;
 }
 
+unique_ptr<BaseStatistics>
+ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
+                                             const vector<optional_ptr<const BaseStatistics>> &input_stats) {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	return result ? result->ToUnique() : nullptr;
+}
+
 static bool TryGetVariantComparisonStatsType(const LogicalType &typed_type, const LogicalType &constant_type,
                                              LogicalType &comparison_type) {
 	if (typed_type == constant_type) {

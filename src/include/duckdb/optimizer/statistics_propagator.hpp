@@ -97,9 +97,10 @@ public:
 	//! Update filter statistics from a TableFilter
 	static void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
 
-	//! Propagate statistics into a lambda body, given the statistics of each body reference index
-	void PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
-	                               const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats);
+	//! Propagate statistics into a lambda body, given the statistics of each body reference index. Returns the
+	//! statistics of the body
+	unique_ptr<BaseStatistics> PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
+	                                                     const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats);
 
 private:
 	//! Update filter statistics from a filter with a constant
@@ -210,6 +211,8 @@ private:
 	unique_ptr<BaseStatistics> PropagateExpression(BoundColumnRefExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundOperatorExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundReferenceExpression &expr, unique_ptr<Expression> &expr_ptr);
+	//! The statistics of a lambda are those of its captures, as a TUPLE
+	unique_ptr<BaseStatistics> PropagateExpression(BoundLambdaExpression &expr, unique_ptr<Expression> &expr_ptr);
 
 	unique_ptr<BaseStatistics> PropagateComparison(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
 	enum class ComparisonContext { SCALAR, JOIN };

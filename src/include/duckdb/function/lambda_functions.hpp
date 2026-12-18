@@ -17,6 +17,8 @@
 
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/struct_stats.hpp"
 
 namespace duckdb {
 
@@ -91,6 +93,35 @@ public:
 			lambda_slot.Flatten();
 		}
 		return StructVector::GetEntries(lambda_slot);
+	}
+
+	//! Returns the statistics of the argument slot of a lambda: a TUPLE of the statistics of its captures, of which
+	//! missing entries are unknown. Returns nullptr for a lambda without captures
+	static unique_ptr<BaseStatistics> CreateCaptureStats(const BoundLambdaExpression &lambda,
+	                                                     vector<unique_ptr<BaseStatistics>> capture_stats) {
+		D_ASSERT(capture_stats.size() == lambda.Captures().size());
+		if (capture_stats.empty()) {
+			return nullptr;
+		}
+		auto result = StructStats::CreateUnknown(lambda.GetCaptureType());
+		for (idx_t i = 0; i < capture_stats.size(); i++) {
+			StructStats::SetChildStats(result, i, std::move(capture_stats[i]));
+		}
+		return result.ToUnique();
+	}
+
+	//! Returns the statistics of the captures of a lambda: the entries of the TUPLE statistics of its argument slot.
+	//! Empty if the slot holds no such statistics, which leaves the statistics of the captures unknown
+	static vector<unique_ptr<BaseStatistics>> GetCaptureStats(const BaseStatistics &lambda_slot_stats) {
+		vector<unique_ptr<BaseStatistics>> capture_stats;
+		if (lambda_slot_stats.GetType().id() != LogicalTypeId::TUPLE) {
+			return capture_stats;
+		}
+		const auto capture_count = StructType::GetChildCount(lambda_slot_stats.GetType());
+		for (idx_t i = 0; i < capture_count; i++) {
+			capture_stats.push_back(StructStats::GetChildStats(lambda_slot_stats, i).ToUnique());
+		}
+		return capture_stats;
 	}
 
 	//! Returns the list child type

@@ -217,6 +217,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(Expression 
 		return PropagateExpression(expr.Cast<BoundOperatorExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_REF:
 		return PropagateExpression(expr.Cast<BoundReferenceExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_LAMBDA:
+		return PropagateExpression(expr.Cast<BoundLambdaExpression>(), expr_ptr);
 	default:
 		break;
 	}

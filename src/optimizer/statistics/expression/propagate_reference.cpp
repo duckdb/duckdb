@@ -17,13 +17,15 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundRefere
 	return ref_stats[index]->ToUnique();
 }
 
-void StatisticsPropagator::PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
-                                                     const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats_p) {
+unique_ptr<BaseStatistics>
+StatisticsPropagator::PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
+                                                const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats_p) {
 	// save and restore the reference statistics, so that nested lambdas are handled
 	auto saved_ref_stats = lambda_ref_stats;
 	lambda_ref_stats = &lambda_ref_stats_p;
-	PropagateExpression(lambda_body);
+	auto result = PropagateExpression(lambda_body);
 	lambda_ref_stats = saved_ref_stats;
+	return result;
 }
 
 } // namespace duckdb

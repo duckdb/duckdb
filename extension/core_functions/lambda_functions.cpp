@@ -12,7 +12,7 @@
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 namespace duckdb {
 
@@ -413,56 +413,42 @@ unique_ptr<FunctionData> LambdaFunctions::ListLambdaBind(ClientContext &context,
 	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), std::move(lambda_expr), has_index);
 }
 
-//! The lambda body's input chunk is [index?, element, accumulator?, remaining children...], see LambdaExecuteInfo
-static unique_ptr<BaseStatistics> PropagateLambdaStats(FunctionStatisticsInput &input, const idx_t accumulator_count) {
-	if (!input.propagator || !input.bind_data) {
+//! The parameters of the lambda body are [index?, element, accumulator?], see LambdaExecuteInfo
+static unique_ptr<BaseStatistics> PropagateLambdaStats(ClientContext &context, FunctionStatisticsInput &input,
+                                                       const idx_t accumulator_count) {
+	auto &children = input.expr.GetChildren();
+	// only the rewrite of the body is of use here, which needs the statistics propagator
+	if (!input.propagator || !input.bind_data || children.size() <= LambdaFunctions::LIST_LAMBDA_INDEX ||
+	    children[LambdaFunctions::LIST_LAMBDA_INDEX]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
 		return nullptr;
 	}
-	// the propagation can rewrite the lambda body, so the bind data is taken for writing
-	auto &bind_data = input.bind_data.write().Cast<ListLambdaBindData>();
+	auto &lambda = children[LambdaFunctions::LIST_LAMBDA_INDEX]->Cast<BoundLambdaExpression>();
+	auto &bind_data = input.bind_data->Cast<ListLambdaBindData>();
 	if (!bind_data.lambda_expr) {
 		return nullptr;
 	}
-	auto &children = input.expr.GetChildren();
-	auto &child_stats = input.child_stats;
-	D_ASSERT(children.size() == child_stats.size());
+	D_ASSERT(Expression::Equals(*lambda.LambdaExpr(), *bind_data.lambda_expr));
+	auto &list_stats = input.child_stats[0];
 
 	const idx_t element_index = bind_data.has_index ? 1 : 0;
-	vector<unique_ptr<BaseStatistics>> ref_stats(element_index + 1 + accumulator_count);
-	if (child_stats[0].GetStatsType() == StatisticsType::LIST_STATS) {
-		ref_stats[element_index] = ListStats::GetChildStats(child_stats[0]).ToUnique();
+	vector<unique_ptr<BaseStatistics>> parameter_stats(element_index + 1 + accumulator_count);
+	if (list_stats.GetStatsType() == StatisticsType::LIST_STATS) {
+		parameter_stats[element_index] = ListStats::GetChildStats(list_stats).ToUnique();
 	}
-	// the remaining children follow in order, without the lambda placeholder and the initial value
-	bool skip_initial = bind_data.has_initial;
-	for (idx_t i = 1; i < children.size(); i++) {
-		if (children[i]->GetReturnType().id() == LogicalTypeId::LAMBDA) {
-			continue;
-		}
-		if (skip_initial) {
-			skip_initial = false;
-			continue;
-		}
-		ref_stats.push_back(child_stats[i].ToUnique());
-	}
-	// captures repeat once per list element, so cardinality-dependent statistics no longer hold
-	for (auto &stats : ref_stats) {
-		if (stats) {
-			stats->ResetAdditiveStatistics();
-		}
-	}
-	// copies of the bind data share the body, so a private copy is rewritten and replaces it in this bind data
-	auto lambda_body = bind_data.lambda_expr->Copy();
-	input.propagator->PropagateLambdaStatistics(lambda_body, ref_stats);
-	bind_data.lambda_expr = std::move(lambda_body);
+	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[LambdaFunctions::LIST_LAMBDA_INDEX]);
+	input.TryPropagateLambdaStats(context, LambdaFunctions::LIST_LAMBDA_INDEX, std::move(parameter_stats),
+	                              std::move(capture_stats));
+	// the body that is executed is a copy of the body of the lambda, which the propagation can rewrite
+	input.bind_data.write().Cast<ListLambdaBindData>().lambda_expr = lambda.LambdaExpr()->Copy();
 	return nullptr;
 }
 
 unique_ptr<BaseStatistics> LambdaFunctions::ListLambdaStats(ClientContext &context, FunctionStatisticsInput &input) {
-	return PropagateLambdaStats(input, 0);
+	return PropagateLambdaStats(context, input, 0);
 }
 
 unique_ptr<BaseStatistics> LambdaFunctions::ListReduceStats(ClientContext &context, FunctionStatisticsInput &input) {
-	return PropagateLambdaStats(input, 1);
+	return PropagateLambdaStats(context, input, 1);
 }
 
 void LambdaFunctions::ListTransformFunction(DataChunk &args, ExpressionState &state, Vector &result) {
