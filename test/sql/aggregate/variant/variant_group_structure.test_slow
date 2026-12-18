@@ -39,6 +39,35 @@ SELECT count(*), count(DISTINCT s) FROM (
 ----
 200000	1
 
+# each row group has its own structure, so the threads combine partial states of different structures
+statement ok
+CREATE TABLE row_groups AS SELECT i, CASE i // 122880
+	WHEN 0 THEN {'a': (i % 100)::TINYINT}::VARIANT
+	WHEN 1 THEN {'a': i::UBIGINT, 'b': [i]}::VARIANT
+	WHEN 2 THEN {'b': ['x'], 'c': 1.5}::VARIANT
+	WHEN 3 THEN {'c': i::INTEGER, 'd': {'e': true}}::VARIANT
+	ELSE NULL
+END AS v FROM range(614400) t(i);
+
+statement ok
+SET threads = 4
+
+query I
+SELECT variant_group_structure(v)::JSON FROM row_groups;
+----
+{"a":"HUGEINT","b":["VARIANT"],"c":"DECIMAL(11,1)","d":{"e":"BOOLEAN"}}
+
+query II
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l) FROM (
+	SELECT variant_group_structure(v)::JSON::VARCHAR AS s, variant_structure(list(v)::VARIANT)::JSON::VARCHAR AS l
+	FROM row_groups GROUP BY i % 10
+);
+----
+10	10
+
+statement ok
+RESET threads
+
 # deep nesting is not bounded by the thread stack
 statement ok
 CREATE TABLE deep_json AS SELECT * FROM (VALUES

@@ -214,6 +214,101 @@ SELECT s, count(*) FROM (
 "TINYINT"	412
 "UTINYINT"	412
 
+# partial states keep the numeric domains they merged, not only the type they emit
+query II
+SELECT s, count(*) FROM (
+	SELECT (variant_group_structure(CASE WHEN i >= 512 THEN (i % 100)::DECIMAL(5,2)::VARIANT WHEN i % 2 = 0 THEN i::BIGINT::VARIANT ELSE i::UBIGINT::VARIANT END)
+		OVER (ORDER BY i ROWS BETWEEN 100 PRECEDING AND 100 FOLLOWING))::JSON::VARCHAR s
+	FROM range(1024) t(i)
+) GROUP BY s ORDER BY s;
+----
+"DECIMAL(22,2)"	200
+"DECIMAL(5,2)"	412
+"HUGEINT"	412
+
+# partial states of every kind are combined, compared with the structure of a list of the same rows
+statement ok
+CREATE TABLE mixed AS
+SELECT i, CASE (i // 600) % 3 * 6 + (k * k + k // 7) % 6
+	-- numbers
+	WHEN 0 THEN i::INTEGER::VARIANT
+	WHEN 1 THEN (-i)::BIGINT::VARIANT
+	WHEN 2 THEN (i / 4)::DECIMAL(9,2)::VARIANT
+	WHEN 3 THEN i::UBIGINT::VARIANT
+	WHEN 4 THEN i::SMALLINT::VARIANT
+	WHEN 5 THEN NULL
+	-- objects
+	WHEN 6 THEN {'a': i::INTEGER}::VARIANT
+	WHEN 7 THEN {'a': i::UBIGINT, 'b': [i]}::VARIANT
+	WHEN 8 THEN {'a': 'x', 'c': {'d': 1.5}}::VARIANT
+	WHEN 9 THEN {'c': {'d': 2, 'e': [true]}, 'b': []}::VARIANT
+	WHEN 10 THEN {'b': ['x'], 'c': [1]}::VARIANT
+	WHEN 11 THEN NULL
+	-- arrays
+	WHEN 12 THEN [i::SMALLINT, i::SMALLINT]::VARIANT
+	WHEN 13 THEN []::VARIANT
+	WHEN 14 THEN [i::BIGINT]::VARIANT
+	WHEN 15 THEN [{'k': (i % 100)::TINYINT, 'c': [true]}]::VARIANT
+	WHEN 16 THEN [{'k': 1.5, 'z': NULL}]::VARIANT
+	ELSE [[1]]::VARIANT
+END AS v
+FROM (SELECT i, i // 20 AS k FROM range(7200) t(i));
+
+query III
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l), count(DISTINCT s) FROM (
+	SELECT (variant_group_structure(v) OVER w)::JSON::VARCHAR AS s,
+	       variant_structure((list(v) OVER w)::VARIANT)::JSON::VARCHAR AS l
+	FROM mixed
+	WINDOW w AS (ORDER BY i ROWS BETWEEN 20 PRECEDING AND 20 FOLLOWING)
+);
+----
+7200	7200	26
+
+# blocks of 16 rows (the fanout of the window segment tree) with one kind each, every pair of kinds in both orders
+statement ok
+CREATE TABLE kinds AS
+SELECT i, CASE (CASE (i // 16) % 2 WHEN 0 THEN (i // 32) // 6 ELSE (i // 32) % 6 END)
+	WHEN 0 THEN NULL
+	WHEN 1 THEN 'x'::VARIANT
+	WHEN 2 THEN CASE WHEN i % 2 = 0 THEN (i % 100)::TINYINT::VARIANT ELSE (i % 100)::UTINYINT::VARIANT END
+	WHEN 3 THEN {'a': i % 2}::VARIANT
+	WHEN 4 THEN [i % 2]::VARIANT
+	ELSE CASE WHEN i % 2 = 0 THEN 'x'::VARIANT ELSE [i]::VARIANT END
+END AS v
+FROM range(1152) t(i);
+
+query III
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l), count(DISTINCT s) FROM (
+	SELECT (variant_group_structure(v) OVER w)::JSON::VARCHAR AS s,
+	       variant_structure((list(v) OVER w)::VARIANT)::JSON::VARCHAR AS l
+	FROM kinds
+	WINDOW w AS (ORDER BY i ROWS BETWEEN CURRENT ROW AND 31 FOLLOWING)
+);
+----
+1152	1152	6
+
+# a running window keeps one state, which is finalized after every row
+query II
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l) FROM (
+	SELECT (variant_group_structure(v) OVER w)::JSON::VARCHAR AS s,
+	       variant_structure((list(v) OVER w)::VARIANT)::JSON::VARCHAR AS l
+	FROM mixed WHERE i < 1200
+	WINDOW w AS (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+);
+----
+1200	1200
+
+# a window over the whole partition
+query III
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l), count(DISTINCT s) FROM (
+	SELECT (variant_group_structure(v) OVER w)::JSON::VARCHAR AS s,
+	       variant_structure((list(v) OVER w)::VARIANT)::JSON::VARCHAR AS l
+	FROM mixed
+	WINDOW w AS (PARTITION BY (i // 600) % 3)
+);
+----
+7200	7200	3
+
 # many rows, groups and long keys (the full-scale version is in variant_group_structure.test_slow)
 statement ok
 CREATE TABLE wide AS SELECT i, ('{"key_number_' || (i % 50) || '_with_a_long_name": '

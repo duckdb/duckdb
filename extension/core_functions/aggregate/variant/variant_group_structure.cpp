@@ -11,30 +11,14 @@ namespace duckdb {
 namespace {
 
 struct VariantGroupStructureState {
-	//! The combined structure of the aggregated rows, null if there are none
-	VariantStructure *structure;
-
-	VariantStructure &GetOrCreateStructure() {
-		if (!structure) {
-			structure = new VariantStructure();
-		}
-		return *structure;
-	}
+	//! The combined structure of the aggregated rows, in the aggregate's arena (empty if there are none)
+	VariantStructure structure;
 };
 
 struct VariantGroupStructureOperation {
-	template <class STATE, class OP>
-	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input_data) {
-		if (!source.structure) {
-			return;
-		}
-		target.GetOrCreateStructure().Combine(*source.structure, aggr_input_data.allocator);
-	}
-
 	template <class STATE>
-	static void Destroy(STATE &state, AggregateInputData &) {
-		delete state.structure;
-		state.structure = nullptr;
+	static void Initialize(STATE &state) {
+		state.structure = VariantStructure();
 	}
 };
 
@@ -43,9 +27,47 @@ void VariantGroupStructureUpdate(Vector inputs[], AggregateInputData &aggr_input
 	D_ASSERT(input_count == 1);
 	const VectorIterator<VectorVariantType> variants(inputs[0]);
 	const auto states = state_vector.Values<VariantGroupStructureState *>();
+	VariantStructureScratch scratch;
 	for (idx_t i = 0; i < count; i++) {
 		// a SQL NULL is merged as a "NULL" structure, so the result is only NULL without rows
-		states[i].GetValue()->GetOrCreateStructure().Merge(variants[i], aggr_input_data.allocator);
+		states[i].GetValue()->structure.Merge(variants[i], aggr_input_data.allocator, scratch);
+	}
+}
+
+void VariantGroupStructureCombine(Vector &source, Vector &target, AggregateInputData &aggr_input_data, idx_t count) {
+	const auto sources = source.Values<const VariantGroupStructureState *>();
+	const auto targets = target.Values<VariantGroupStructureState *>();
+	const auto destructive = aggr_input_data.combine_type == AggregateCombineType::ALLOW_DESTRUCTIVE;
+	VariantStructureScratch scratch;
+	auto combine = [&](idx_t i) {
+		const auto &source_structure = sources[i].GetValue()->structure;
+		auto &target_structure = targets[i].GetValue()->structure;
+		if (destructive && target_structure.IsEmpty()) {
+			// the target may keep referencing the memory of the source
+			target_structure = source_structure;
+			return;
+		}
+		target_structure.Combine(source_structure, aggr_input_data.allocator, scratch);
+	};
+	if (!aggr_input_data.combine_multiplicities) {
+		for (idx_t i = 0; i < count; i++) {
+			combine(i);
+		}
+		return;
+	}
+	// combining a structure more than once does not change it
+	const auto multiplicities = aggr_input_data.combine_multiplicities->Values<int64_t>();
+	for (idx_t i = 0; i < count; i++) {
+		const auto multiplicity = multiplicities[i];
+		if (!multiplicity.IsValid()) {
+			continue;
+		}
+		if (multiplicity.GetValue() < 0) {
+			InvalidInputException::Throw("combine_aggr multiplicity must be non-negative");
+		}
+		if (multiplicity.GetValue() > 0) {
+			combine(i);
+		}
 	}
 }
 
@@ -56,16 +78,17 @@ public:
 
 	//! Returns whether the row is a SQL NULL
 	bool Emit(idx_t row, VariantBuilder &builder) {
-		auto &state = *states[row].GetValue();
-		if (!state.structure) {
+		const auto &structure = states[row].GetValue()->structure;
+		if (structure.IsEmpty()) {
 			return true;
 		}
-		state.structure->Emit(builder);
+		structure.Emit(builder, scratch);
 		return false;
 	}
 
 private:
 	const VectorIterator<VariantGroupStructureState *> &states;
+	VariantStructureScratch scratch;
 };
 
 void VariantGroupStructureFinalize(Vector &state_vector, AggregateFinalizeInputData &, Vector &result, idx_t count,
@@ -87,9 +110,8 @@ AggregateFunction VariantGroupStructureFun::GetFunction() {
 	using OP = VariantGroupStructureOperation;
 	AggregateFunction function({LogicalType::VARIANT()}, LogicalType::VARIANT(), AggregateFunction::StateSize<STATE>,
 	                           AggregateFunction::StateInitialize<STATE, OP>, VariantGroupStructureUpdate,
-	                           AggregateFunction::StateCombine<STATE, OP>, VariantGroupStructureFinalize,
-	                           FunctionNullHandling::SPECIAL_HANDLING, nullptr, nullptr,
-	                           AggregateFunction::StateDestroy<STATE, OP>);
+	                           VariantGroupStructureCombine, VariantGroupStructureFinalize,
+	                           FunctionNullHandling::SPECIAL_HANDLING);
 	function.GetSignature().GetParameter(0).SetName("value");
 	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	function.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
