@@ -1,0 +1,22 @@
+# name: test/optimizer/pushdown/statistics_cross_product_empty_input.test
+# description: Keep a throwing comparison above a cross product with an empty input after statistics
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 'bad'), (2, '1');
+
+statement ok
+CREATE TABLE b(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO b VALUES (1, 'bad');
+
+# The surviving comparison references both inputs. A hash join would cast the build side eagerly.
+query I
+SELECT count(*) FROM (FROM a USING SAMPLE 100%) l CROSS JOIN b
+WHERE hash(l.k) = 0 AND ((b.k > 999 AND random() > 0) OR l.k = CAST(b.payload AS INTEGER));
+----
+0
