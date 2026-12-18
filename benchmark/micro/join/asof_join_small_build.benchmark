@@ -1,0 +1,28 @@
+# name: benchmark/micro/join/asof_join_small_build.benchmark
+# description: AsOf Join with build much smaller than probe
+# group: [join]
+
+name AsOf Join with |build| << |probe|
+group join
+
+load
+CREATE TABLE probe AS
+	SELECT r % 10 AS id,
+		'2021-01-01T00:00:00'::TIMESTAMP + INTERVAL ((r * 7919) % (60 * 60 * 24 * 365)) SECOND AS probe_ts,
+	FROM range(0, 10000000) tbl(r);
+CREATE TABLE build AS
+	SELECT r % 10 AS id,
+		'2021-01-01T00:00:00'::TIMESTAMP + INTERVAL (r * 60 * 60 * 24 * 7) SECOND AS build_ts,
+		r AS build_int
+	FROM range(0, 50) tbl(r);
+
+run
+SELECT SUM(build_int)
+FROM probe
+ASOF JOIN build
+	ON probe.id = build.id
+	AND probe.probe_ts >= build.build_ts
+;
+
+result I
+213224849

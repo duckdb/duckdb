@@ -1,0 +1,72 @@
+# name: test/sql/join/asof/test_asof_probe_parallel.test
+# description: An ASOF join probes a right side that several threads sink, around the threshold
+# group: [asof]
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET asof_loop_join_threshold = 0;
+
+statement ok
+CREATE TABLE l AS SELECT i % 97 AS k, (i * 7919) % 100000 AS t, i AS id FROM range(300000) t(i);
+
+foreach part 0 1 2 3
+
+statement ok
+CREATE TABLE r{part} AS SELECT i % 89 AS k, ((i * 4 + {part}) * 7907) % 100003 AS t, i * 4 + {part} AS price FROM range(2000) t(i);
+
+endloop
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE TABLE expected AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM r0 UNION ALL FROM r1 UNION ALL FROM r2 UNION ALL FROM r3) r
+ON l.k = r.k AND l.t >= r.t;
+
+foreach probe_threshold 5000 7999 8000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
+statement ok
+CREATE OR REPLACE TABLE actual AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM r0 UNION ALL FROM r1 UNION ALL FROM r2 UNION ALL FROM r3) r
+ON l.k = r.k AND l.t >= r.t;
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected));
+----
+0
+
+endloop
+
+# A right side filtered into small chunks, which each thread gathers before the probe takes them
+
+statement ok
+CREATE TABLE big AS SELECT i % 89 AS k, (i * 7907) % 100003 AS t, i AS price FROM range(2000000) t(i);
+
+statement ok
+SET asof_probe_threshold = 0;
+
+statement ok
+CREATE OR REPLACE TABLE expected AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM big WHERE price % 997 = 0) r ON l.k = r.k AND l.t >= r.t;
+
+foreach probe_threshold 1000 2006 2007
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
+statement ok
+CREATE OR REPLACE TABLE actual AS
+SELECT l.id, r.price FROM l ASOF FULL JOIN (FROM big WHERE price % 997 = 0) r ON l.k = r.k AND l.t >= r.t;
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected));
+----
+0
+
+endloop

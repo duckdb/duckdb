@@ -29,6 +29,11 @@ foreach threshold 0 32
 statement ok
 SET asof_loop_join_threshold = {threshold};
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 # INNER ON inequality only
 query II
 SELECT p.begin, e.value
@@ -134,5 +139,7 @@ ORDER BY ALL
 9	3
 NULL	-1
 NULL	9
+
+endloop
 
 endloop

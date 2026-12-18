@@ -47,6 +47,11 @@ foreach threshold 0 32
 statement ok
 SET asof_loop_join_threshold = {threshold};
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 # INNER ON inequality only
 query II nosort
 SELECT p.begin, e.value
@@ -228,5 +233,7 @@ FROM (VALUES ('2025-07-15 02:00:00'::TIMESTAMP)) as time_series(time)
 ASOF LEFT JOIN asof_nulls ON asof_nulls.time <= time_series.time;
 ----
 2025-07-15 02:00:00	NULL
+
+endloop
 
 endloop

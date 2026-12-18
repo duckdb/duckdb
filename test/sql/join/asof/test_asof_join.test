@@ -27,7 +27,12 @@ create table trades("when" timestamp, symbol int);
 statement ok
 insert into trades values ('2020-01-01 00:00:03', 1);
 
-# Compare NLJ optimisation to operator
+# Compare NLJ and probe optimisations to operator
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 foreach threshold 0 32
 
 statement ok
@@ -85,6 +90,8 @@ ORDER BY ALL
 ----
 10	5
 21 	14
+
+endloop
 
 endloop
 
