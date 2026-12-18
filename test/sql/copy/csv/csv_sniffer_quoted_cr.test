@@ -1,0 +1,125 @@
+# name: test/sql/copy/csv/csv_sniffer_quoted_cr.test
+# description: CSV sniffer should ignore CR/LF inside quoted fields when detecting new_line
+# group: [csv]
+
+statement ok
+COPY (SELECT '"a' || chr(13) || 'b",c' || chr(10) || 'd,e') TO '{TEST_DIR}/quoted_cr_lf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\n');
+
+query II
+FROM read_csv('{TEST_DIR}/quoted_cr_lf.csv');
+----
+d	e
+
+query II
+SELECT replace(column0, chr(13), '<CR>'), column1 FROM read_csv('{TEST_DIR}/quoted_cr_lf.csv', header = false);
+----
+a<CR>b	c
+d	e
+
+statement ok
+COPY (SELECT '"a' || chr(10) || 'b",c' || chr(13) || chr(10) || 'd,e') TO '{TEST_DIR}/quoted_lf_crlf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/quoted_lf_crlf.csv', header = false);
+----
+a<LF>b	c
+d	e
+
+statement ok
+COPY (SELECT '"a' || chr(10) || 'b",c' || chr(13) || 'd,e') TO '{TEST_DIR}/quoted_lf_cr.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/quoted_lf_cr.csv', header = false);
+----
+a<LF>b	c
+d	e
+
+statement ok
+COPY (SELECT '"a' || chr(13) || 'b",c' || chr(13) || chr(10) || 'd,e') TO '{TEST_DIR}/quoted_cr_crlf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT replace(column0, chr(13), '<CR>'), column1 FROM read_csv('{TEST_DIR}/quoted_cr_crlf.csv', header = false);
+----
+a<CR>b	c
+d	e
+
+statement ok
+COPY (SELECT '''a' || chr(13) || 'b'',c' || chr(10) || 'd,e') TO '{TEST_DIR}/single_quoted_cr.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\n');
+
+query II
+SELECT replace(column0, chr(13), '<CR>'), column1 FROM read_csv('{TEST_DIR}/single_quoted_cr.csv', header = false);
+----
+a<CR>b	c
+d	e
+
+statement ok
+COPY (SELECT '27" monitor,199.99' || chr(13) || chr(10) || '"line one' || chr(10) || 'line two",5.00') TO '{TEST_DIR}/monitor.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/monitor.csv', header = false);
+----
+27" monitor	199.99
+line one<LF>line two	5.0
+
+query II
+SELECT replace(item, chr(10), '<LF>'), price FROM read_csv('{TEST_DIR}/monitor.csv', auto_detect = false, header = false, columns = {'item': 'VARCHAR', 'price': 'VARCHAR'});
+----
+27" monitor	199.99
+line one<LF>line two	5.00
+
+statement ok
+COPY (SELECT '#"' || chr(13) || '"a' || chr(10) || 'b",c' || chr(13) || 'd,e') TO '{TEST_DIR}/comment.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/comment.csv', header = false, comment = '#');
+----
+a<LF>b	c
+d	e
+
+statement ok
+COPY (SELECT '"C:\dir\",1' || chr(13) || chr(10) || '"two' || chr(10) || 'lines",2') TO '{TEST_DIR}/paths.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT replace(column0, chr(10), '<LF>'), column1 FROM read_csv('{TEST_DIR}/paths.csv', header = false);
+----
+C:\dir\	1
+two<LF>lines	2
+
+statement ok
+COPY (SELECT '"a\"b' || chr(13) || 'c",d' || chr(10) || 'e,f') TO '{TEST_DIR}/escaped.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\n');
+
+query II
+SELECT NewLineDelimiter, Escape FROM sniff_csv('{TEST_DIR}/escaped.csv');
+----
+\n	\
+
+query II
+SELECT replace(a, chr(13), '<CR>'), b FROM read_csv('{TEST_DIR}/quoted_cr_lf.csv', auto_detect = false, header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+a<CR>b	c
+d	e
+
+statement ok
+COPY (SELECT 'a\' || chr(13) || chr(10) || 'b' || chr(13) || chr(10) || 'c') TO '{TEST_DIR}/escaped_crlf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/escaped_crlf.csv', header = false, quote = '', escape = '\', strict_mode = false);
+----
+2
+
+statement ok
+COPY (SELECT 'a\' || chr(13) || chr(10) || 'b' || chr(10) || 'c') TO '{TEST_DIR}/escaped_crlf_lf.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\n');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/escaped_crlf_lf.csv', header = false, quote = '', escape = '\', strict_mode = false);
+----
+2
+
+statement ok
+COPY (SELECT '"a' || chr(13) || chr(10) || repeat('b', 40) || '"' || chr(13) || chr(10) || 'x,y' || chr(13) || chr(10) || 'z,w') TO '{TEST_DIR}/long_quoted.csv' (HEADER false, QUOTE '', ESCAPE '', DELIM '|', NEW_LINE '\r\n');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/long_quoted.csv', header = false, delim = ',', quote = '"', escape = '"', skip = 1, buffer_size = 32);
+----
+x	y
+z	w
