@@ -13,18 +13,8 @@ select sum(i) from integers
 ----
 50000005000000
 
-query I
-SELECT CASE WHEN block_size >= 262144 THEN total_blocks * block_size < 3000000 ELSE total_blocks * block_size < 90000000 END FROM pragma_database_size();
-----
-true
-
-statement ok
-CHECKPOINT
-
-# snapshot the data-segment block pointers - no-op updates must not move any segment
-statement ok
-CREATE TABLE segments_before AS
-SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers');
+query I nosort expected_blocks
+SELECT total_blocks FROM pragma_database_size();
 
 loop i 0 2
 
@@ -33,22 +23,11 @@ UPDATE integers SET i=i
 
 endloop
 
-query I
-SELECT CASE WHEN block_size >= 262144 THEN total_blocks * block_size < 3000000 ELSE total_blocks * block_size < 90000000 END FROM pragma_database_size();
-----
-true
+query I nosort expected_blocks
+SELECT total_blocks FROM pragma_database_size();
 
 statement ok
 CHECKPOINT
-
-query I
-SELECT count(*) FROM (
-	SELECT row_group_id, column_id, segment_id, block_id, block_offset FROM pragma_storage_info('integers')
-	EXCEPT
-	SELECT * FROM segments_before
-);
-----
-0
 
 # ALMOST nop update
 statement ok

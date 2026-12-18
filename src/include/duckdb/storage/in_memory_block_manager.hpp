@@ -31,6 +31,9 @@ public:
 	block_id_t GetFreeBlockIdForCheckpoint() override {
 		throw InternalException("Cannot perform IO in in-memory database - GetFreeBlockIdForCheckpoint!");
 	}
+	block_id_t PeekFreeBlockId() override {
+		throw InternalException("Cannot perform IO in in-memory database - PeekFreeBlockId!");
+	}
 	bool IsRootBlock(MetaBlockPointer root) override {
 		throw InternalException("Cannot perform IO in in-memory database - IsRootBlock!");
 	}
