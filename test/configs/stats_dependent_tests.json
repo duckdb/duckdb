@@ -53,6 +53,7 @@
         "test/sql/function/date/test_date_trunc.test",
         "test/sql/function/time/test_extract_stats.test",
         "test/sql/function/generic/test_stats.test",
+        "test/sql/storage/distinct_statistics_append.test",
         "test/sql/storage/distinct_statistics_sample.test",
         "test/sql/storage/nan_min_statistics.test",
         "test/sql/storage/infinity_min_max_statistics.test",
