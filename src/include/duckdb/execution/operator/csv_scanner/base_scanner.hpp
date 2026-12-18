@@ -235,9 +235,7 @@ protected:
 	//! Skips the content bytes of the current buffer, mutable because the line finder is const
 	mutable CSVByteSkipper skipper;
 
-	//! The first byte of the current record in the current buffer, the buffer it lies in, and whether the record's
-	//! bytes in earlier buffers held more than spaces. Process classifies a comment when it starts. A comment-only
-	//! line has nothing but spaces before the comment, a comment behind a value or a delimiter ends a row
+	//! Where the current record starts in the current buffer, and whether its earlier bytes were more than spaces
 	idx_t record_start = 0;
 	idx_t record_start_buffer_idx = DConstants::INVALID_INDEX;
 	bool record_has_data = false;
@@ -831,9 +829,7 @@ protected:
 				break;
 			case CSVState::COMMENT:
 				if (!T::IsCommentSet(result)) {
-					// the first comment byte of the record. The line is a comment-only line when only spaces
-					// precede it, in this buffer and in the buffers before. Later comment bytes of the same comment,
-					// also those of a comment that continues in the next buffer, keep that classification
+					// a comment-only line has nothing but spaces before its first comment byte
 					result.cur_line_starts_as_comment =
 					    !record_has_data && !HasDataBytes(record_start, iterator.pos.buffer_pos);
 				}

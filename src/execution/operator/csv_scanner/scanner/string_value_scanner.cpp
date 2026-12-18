@@ -206,8 +206,7 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
 	bool done = false;
 	if (result.over_buffer_value_decided) {
-		// the value before the comment spanned two buffers and ProcessOverBufferValue added it when the row has one:
-		// finish the row the same way as a row that ends in a buffer, a comment line has no row
+		// ProcessOverBufferValue already added the value before the comment, so only the row is left to finish
 		if (result.cur_col_id != 0) {
 			done = result.AddRowInternal();
 		}
@@ -223,7 +222,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 		if (!all_empty) {
 			done = AddRow(result, result.position_before_comment);
 		} else if (result.cur_col_id != 0) {
-			// values were already parsed for this row: the spaces are an empty last value
+			// the spaces are an empty last value of a row that already has values
 			done = AddRow(result, result.last_position.buffer_pos);
 		}
 	} else {
@@ -1482,9 +1481,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		result.last_position.buffer_pos--;
 	}
 	idx_t j = 0;
-	// if the comment started in the previous buffer, UnsetComment adds the pending value itself, reading it from that
-	// buffer. The quoted and escaped state the scan recorded there, with the quote position of that buffer, stays as
-	// it is. Otherwise the value is assembled here and the state is set anew with offsets into the assembled value
+	// a comment that started in the previous buffer leaves the value and its quoted state to UnsetComment
 	const bool comment_set_before = result.comment;
 	if (!comment_set_before) {
 		result.quoted = false;
@@ -1534,7 +1531,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						if (result.IsCommentSet(result)) {
-							// the comment started in the previous buffer: UnsetComment adds the value before it
+							// UnsetComment adds the value before a comment that started in the previous buffer
 							result.UnsetComment(result, iterator.pos.buffer_pos);
 						} else {
 							// we add the value
@@ -1606,9 +1603,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 	// end an open row or comment
 	const bool single_column_empty_line = states.EmptyLine() && state_machine->dialect_options.num_cols == 1;
 	const bool empty_line = single_column_empty_line && result.cur_col_id == 0 && !result.comment;
-	// Decide the pending value once, for the projected and the materialized path. A comment that started in the
-	// previous buffer leaves the value to UnsetComment, which reads it from that buffer. Before a comment that starts
-	// here, spaces are an empty last value when the row has values and no value when the line is a comment.
+	// decide the pending value once for both paths, spaces before a comment are no value on a comment-only line
 	bool add_value = !states.IsNotSet() && !comment_set_before;
 	bool empty_before_comment = false;
 	if (add_value && result.comment) {
@@ -1635,8 +1630,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 	}
 	if (!skip_value && !comment_set_before) {
-		// the value is decoded here also when a comment starts in this buffer. The assembled value stops before the
-		// comment, and a quoted value keeps its quotes, escapes and comment characters as within one buffer
+		// the assembled value stops before a comment that starts in this buffer, quotes are decoded as usual
 		string_t value;
 		const auto &delimiter = result.state_machine.dialect_options.state_machine_options.delimiter.GetValue();
 		const idx_t extra_delimiter_bytes = states.IsDelimiter() && !delimiter.empty() ? delimiter.size() - 1 : 0;
@@ -1746,7 +1740,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		lines_read++;
 	} else if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer &&
 	           result.IsCommentSet(result)) {
-		// the file ends inside a comment: finish the row as a newline would, while the previous buffer is current
+		// the file ends inside a comment, so finish the row as a newline would while the previous buffer is current
 		result.UnsetComment(result, iterator.pos.buffer_pos);
 		lines_read++;
 	}

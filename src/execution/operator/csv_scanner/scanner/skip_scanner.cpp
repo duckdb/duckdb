@@ -20,8 +20,7 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 }
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
-	// Process sets cur_line_starts_as_comment when only spaces precede the comment, the rule of the value scanner.
-	// A comment behind a value or a delimiter ends a line that counts
+	// Process sets cur_line_starts_as_comment, a comment behind a value or a delimiter ends a line that counts
 	result.comment = true;
 }
 
