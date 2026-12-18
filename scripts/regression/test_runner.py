@@ -120,6 +120,7 @@ def parse_arguments():
     parser.add_argument(
         "--batch-size",
         type=positive_integer,
+        choices=(1, SAMPLE_BATCH_SIZE),
         default=SAMPLE_BATCH_SIZE,
         help="Timed runs per runner invocation before switching binaries; smaller batches resist runner drift.",
     )
