@@ -88,6 +88,8 @@ private:
 	mutable StorageLock lock;
 	//! The root node (if any)
 	unique_ptr<UpdateNode> root;
+	//! Whether the root exists, changed under the exclusive lock, so that HasUpdates() needs no lock
+	atomic<bool> root_exists {false};
 	//! Update statistics
 	SegmentStatistics stats;
 	//! Stats lock

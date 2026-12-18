@@ -1653,6 +1653,7 @@ void UpdateSegment::InitializeUpdateInfo(idx_t vector_idx) {
 	// create the versions for this segment, if there are none yet
 	if (!root) {
 		root = make_uniq<UpdateNode>(buffer_manager);
+		root_exists.store(true, std::memory_order_release);
 	}
 	if (vector_idx < root->info.size()) {
 		return;
@@ -1950,8 +1951,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 }
 
 bool UpdateSegment::HasUpdates() const {
-	auto read_lock = lock.GetSharedLock();
-	return root.get() != nullptr;
+	return root_exists.load(std::memory_order_acquire);
 }
 
 bool UpdateSegment::HasUpdates(idx_t vector_index) const {
@@ -2219,6 +2219,7 @@ void UpdateSegment::ClearIfUnused(VisibilityBound base_bound) {
 	}
 	// results that scans filled from the string heaps keep them alive for as long as they need them
 	root.reset();
+	root_exists.store(false, std::memory_order_release);
 	lock_guard<mutex> stats_guard(stats_lock);
 	stats.statistics = BaseStatistics::CreateEmpty(type);
 }

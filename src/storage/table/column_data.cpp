@@ -41,7 +41,7 @@ namespace duckdb {
 struct ColumnUpdates {
 	mutex lock;
 	unique_ptr<UpdateSegment> segment;
-	//! Set before the segment is created and never cleared, so readers that see false skip the lock
+	//! Set once the segment exists, which is never replaced, so that readers need no lock
 	atomic<bool> may_exist {false};
 	//! The columns that share the segment
 	idx_t holders = 1;
@@ -134,7 +134,6 @@ optional_ptr<UpdateSegment> ColumnData::GetUpdates() const {
 	if (!updates->may_exist.load(std::memory_order_acquire)) {
 		return nullptr;
 	}
-	lock_guard<mutex> guard(updates->lock);
 	return updates->segment.get();
 }
 
@@ -520,9 +519,8 @@ bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 			if (!base_vector) {
 				return false;
 			}
-			// publish before construction so readers synchronize through the lock
-			updates->may_exist.store(true, std::memory_order_release);
 			updates->segment = make_uniq<UpdateSegment>(*this, column_path);
+			updates->may_exist.store(true, std::memory_order_release);
 		}
 		segment = updates->segment.get();
 		if (updates->newest_column && updates->newest_column.get() != this) {
