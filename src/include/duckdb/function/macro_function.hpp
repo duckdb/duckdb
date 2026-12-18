@@ -11,11 +11,12 @@
 #include "duckdb/function/function.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node.hpp"
-#include "duckdb/planner/expression_binder.hpp"
 
 namespace duckdb {
 class Binder;
+class ExpressionBinder;
 class FunctionExpression;
+struct DummyBinding;
 
 class ScalarMacroFunction;
 
