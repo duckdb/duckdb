@@ -1095,6 +1095,8 @@ struct DelayedPartitionState {
 
 	PartitionedCopyCollection buffer;
 	idx_t in_flight = 0;
+	//! The position of the partition among the partitions that were buffered
+	idx_t sequence = 0;
 };
 
 class DelayedPartitionBuffers {
@@ -1120,15 +1122,22 @@ public:
 		bool has_result = false;
 		{
 			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto &state = partitions[values];
+			auto entry = partitions.find(values);
+			if (entry == partitions.end()) {
+				entry = partitions.emplace(values, DelayedPartitionState()).first;
+				entry->second.sequence = partition_count++;
+			}
+			auto &state = entry->second;
 			const bool was_drainable = state.Drainable();
 			state.Buffer(std::move(data));
 			if (state.Ready(flush_threshold, force)) {
 				result = state.Take(values);
 				has_result = true;
 			}
-			UpdateDrainable(values, state, was_drainable);
-			EraseIfInactive(values, state);
+			UpdateDrainable(*entry, was_drainable);
+			if (!state.Active()) {
+				partitions.erase(entry);
+			}
 		}
 
 		if (!has_result) {
@@ -1143,10 +1152,9 @@ public:
 			return nullopt;
 		}
 		// The smallest key, so partitions are drained in a fixed order
-		auto next = partitions.find(*drainable.begin());
-		D_ASSERT(next != partitions.end());
+		auto &next = drainable.begin()->get();
 		drainable.erase(drainable.begin());
-		return next->second.Take(next->first);
+		return next.second.Take(next.first);
 	}
 
 	optional<DelayedPartitionFlush> Complete(const vector<Value> &values, const idx_t flush_threshold,
@@ -1167,7 +1175,7 @@ public:
 			result = entry->second.Take(values);
 			has_result = true;
 		}
-		UpdateDrainable(values, entry->second, was_drainable);
+		UpdateDrainable(*entry, was_drainable);
 		if (!entry->second.Active()) {
 			partitions.erase(entry);
 		}
@@ -1178,31 +1186,44 @@ public:
 	}
 
 private:
+	using Partition = vector_of_value_map_t<DelayedPartitionState>::value_type;
+
+	//! Orders partitions by key. Keys that compare equal can be two partitions (a VARIANT number that is stored with
+	//! two widths), so these are ordered by when they were first buffered: every partition has a place of its own.
+	struct DrainOrder {
+		bool operator()(const reference<Partition> &lhs, const reference<Partition> &rhs) const {
+			VectorOfValuesLess less;
+			if (less(lhs.get().first, rhs.get().first)) {
+				return true;
+			}
+			if (less(rhs.get().first, lhs.get().first)) {
+				return false;
+			}
+			return lhs.get().second.sequence < rhs.get().second.sequence;
+		}
+	};
+
 	//! Keeps 'drainable' in step with the state of a partition. Comparing keys costs, so a partition whose
 	//! drainability did not change is left alone.
-	void UpdateDrainable(const vector<Value> &values, const DelayedPartitionState &state, bool was_drainable)
-	    DUCKDB_REQUIRES(lock) {
-		const bool is_drainable = state.Drainable();
+	void UpdateDrainable(Partition &partition, bool was_drainable) DUCKDB_REQUIRES(lock) {
+		const bool is_drainable = partition.second.Drainable();
 		if (is_drainable == was_drainable) {
 			return;
 		}
 		if (is_drainable) {
-			drainable.insert(values);
+			drainable.insert(partition);
 		} else {
-			drainable.erase(values);
-		}
-	}
-
-	void EraseIfInactive(const vector<Value> &values, const DelayedPartitionState &state) DUCKDB_REQUIRES(lock) {
-		if (!state.Active()) {
-			partitions.erase(values);
+			drainable.erase(partition);
 		}
 	}
 
 	mutable annotated_mutex lock;
 	vector_of_value_map_t<DelayedPartitionState> partitions DUCKDB_GUARDED_BY(lock);
-	//! The partitions with buffered data that is not in flight, so TakeNext does not scan all partitions
-	set<vector<Value>, VectorOfValuesLess> drainable DUCKDB_GUARDED_BY(lock);
+	//! The number of partitions that were buffered
+	idx_t partition_count DUCKDB_GUARDED_BY(lock) = 0;
+	//! The partitions with buffered data that is not in flight, so TakeNext does not scan all partitions. They refer
+	//! to the entries of 'partitions', which stay in place.
+	set<reference<Partition>, DrainOrder> drainable DUCKDB_GUARDED_BY(lock);
 };
 
 //===--------------------------------------------------------------------===//
