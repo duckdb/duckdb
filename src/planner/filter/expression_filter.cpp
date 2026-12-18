@@ -1,4 +1,5 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -463,8 +464,17 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 			child_stats.reserve(func.GetChildren().size());
 			for (auto &child_expr : func.GetChildren()) {
 				if (child_expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
-					// a lambda has no value, the callback of its function derives what it produces
-					child_stats.push_back(BaseStatistics::CreateUnknown(child_expr->GetReturnType()));
+					// a lambda has no value, the callback of its function derives what it produces from the
+					// statistics of its captures
+					auto &lambda = child_expr->Cast<BoundLambdaExpression>();
+					vector<unique_ptr<BaseStatistics>> capture_stats;
+					for (auto &capture : lambda.Captures()) {
+						auto capture_stat = TryGetExpressionStats(context_p, *capture, input_stats, owned_stats);
+						capture_stats.push_back(capture_stat ? capture_stat->ToUnique() : nullptr);
+					}
+					auto lambda_stats = LambdaFunctions::CreateCaptureStats(lambda, std::move(capture_stats));
+					child_stats.push_back(lambda_stats ? lambda_stats->Copy()
+					                                   : BaseStatistics::CreateUnknown(child_expr->GetReturnType()));
 					continue;
 				}
 				auto child_stat = TryGetExpressionStats(context_p, *child_expr, input_stats, owned_stats);
@@ -672,6 +682,14 @@ static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientC
 
 unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
                                                                         array_ptr<const BaseStatistics> input_stats) {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	return result ? result->ToUnique() : nullptr;
+}
+
+unique_ptr<BaseStatistics>
+ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
+                                             const vector<optional_ptr<const BaseStatistics>> &input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
 	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
 	return result ? result->ToUnique() : nullptr;

@@ -53,8 +53,10 @@ struct FunctionStatisticsPruneInput {
 
 struct FunctionStatisticsInput {
 	FunctionStatisticsInput(BoundFunctionExpression &expr_p, cow_ptr<FunctionData> &bind_data_p,
-	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p)
-	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p) {
+	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p,
+	                        optional_ptr<StatisticsPropagator> propagator_p = nullptr)
+	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p),
+	      propagator(propagator_p) {
 	}
 
 	BoundFunctionExpression &expr;
@@ -64,6 +66,17 @@ struct FunctionStatisticsInput {
 	//! Owning slot of the expression for statistics-based rewrites. Null when the callback is
 	//! invoked outside the statistics propagator (e.g. join-order cardinality estimation).
 	unique_ptr<Expression> *expr_ptr;
+	//! The StatisticsPropagator optimizer pass that invokes this callback. Null when another caller invokes it,
+	//! e.g. during filter pruning or cardinality estimation.
+	optional_ptr<StatisticsPropagator> propagator;
+
+	//! Returns the statistics of the body of the lambda that is the argument at the given index, or nullptr if
+	//! they cannot be derived or the argument is not a lambda. Takes the statistics of the arguments of the lambda
+	//! and of its captures, in the order of the captures. Empty capture statistics leave them unknown. The body is
+	//! only rewritten based on the statistics if the StatisticsPropagator invokes this callback.
+	DUCKDB_API unique_ptr<BaseStatistics> TryPropagateLambdaStats(ClientContext &context, idx_t lambda_arg_idx,
+	                                                              vector<unique_ptr<BaseStatistics>> arg_stats,
+	                                                              vector<unique_ptr<BaseStatistics>> capture_stats);
 };
 
 struct FunctionModifiedDatabasesInput {
