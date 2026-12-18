@@ -46,6 +46,7 @@ public:
 public:
 	//! Discard pending blocks without writing or finalizing; already flushed blocks are unaffected.
 	//! May run concurrently with Write, but not with FlushPartialBlocks or Merge.
+	//! In-flight packed flushes skip finalization if ClearBlocks runs before they finalize.
 	void ClearBlocks();
 
 	//! Absorb other's pending blocks, leaving it empty on success; may flush and finalize packables.
@@ -81,20 +82,21 @@ private:
 	unique_ptr<PartialBlock> TakePartialBlock(uint32_t byte_size);
 	//! Create an empty block; reserve its persistent ID eagerly only in FULL_CHECKPOINT mode.
 	unique_ptr<PartialBlock> CreatePartialBlock();
-	//! Take a reusable block or create one; the result is not registered until retained or flushed.
-	unique_ptr<PartialBlock> AcquirePartialBlock(uint32_t byte_size);
 	//! Remove the block with least free space if the map limit is exceeded; otherwise return nullptr.
 	unique_ptr<PartialBlock> PruneFreeList();
-	//! Consume the block, retaining it if reusable or flushing it otherwise; also flush any pruned map entry.
-	void RetainOrFlush(Context &context, unique_ptr<PartialBlock> partial_block);
-	//! Store a copy of the source in a block and retain or flush it.
-	optional<BlockPointer> WriteCopy(Context &context, BlockPackable &packable, const BufferHandle &source,
-	                                 uint32_t byte_size);
+	//! Retain the block if reusable, returning either it or a pruned map entry to flush, or nullptr.
+	unique_ptr<PartialBlock> RetainPartialBlock(unique_ptr<PartialBlock> partial_block);
+	//! Store source bytes in a block, flushing outside partial_block_lock when the block is ready.
+	template <class SOURCE>
+	optional<BlockPointer> WriteInternal(Context &context, BlockPackable &packable, SOURCE &&source,
+	                                     uint32_t byte_size);
 
 private:
 	BlockManager &block_manager;
 	PartialBlockType partial_block_type;
 	mutex partial_block_lock;
+	//! Monotonic generation incremented under partial_block_lock by ClearBlocks().
+	uint64_t clear_generation = 0;
 	//! Owns nonempty, unflushed blocks keyed by AvailableSpace(); equal keys are allowed.
 	//! Remove a block before changing its used size so the key stays consistent.
 	multimap<idx_t, unique_ptr<PartialBlock>> partially_filled_blocks;
