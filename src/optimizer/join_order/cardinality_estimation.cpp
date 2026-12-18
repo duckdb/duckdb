@@ -21,6 +21,8 @@ public:
 public:
 	DistinctCount GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const;
 	bool HasReliableDistinctCount() const;
+	//! RestrictFilterDomains skips classes with combined domains before recording per-binding bounds.
+	bool HasCombinedDistinctCount() const;
 	void Update(ColumnBinding binding, const DistinctCount &distinct_count,
 	            optional_ptr<const JoinColumnSources> sources);
 	void AddSource(const JoinColumnSource &source);
@@ -90,6 +92,10 @@ bool DomainEstimate::HasReliableDistinctCount() const {
 	return estimate && estimate->IsObserved();
 }
 
+bool DomainEstimate::HasCombinedDistinctCount() const {
+	return static_cast<bool>(combined_distinct_count);
+}
+
 void DomainEstimate::Restrict(idx_t bound) {
 	// RestrictFilterDomains excludes classes containing combined domains.
 	D_ASSERT(!combined_distinct_count);
@@ -151,16 +157,19 @@ public:
 	column_binding_set_t equivalent_relations;
 	DomainEstimate domain_estimate;
 	vector<reference<JoinPredicate>> predicates;
+	//! Per-binding filter bounds for mixed equivalence classes where only some bindings are restricted.
+	column_binding_map_t<idx_t> filter_bounds;
 };
 
 struct FilterInfoWithTotalDomains {
 public:
-	FilterInfoWithTotalDomains(JoinPredicate &predicate, RelationsSetToStats &relation_set_to_stats)
+	FilterInfoWithTotalDomains(JoinPredicate &predicate, RelationsSetToStats &relation_set_to_stats,
+	                           optional_idx filter_domain_class = optional_idx())
 	    : predicate(predicate), left_domain(relation_set_to_stats.domain_estimate.GetDistinctCount(
 	                                predicate, predicate.GetStatsBinding(true))),
 	      right_domain(
 	          relation_set_to_stats.domain_estimate.GetDistinctCount(predicate, predicate.GetStatsBinding(false))),
-	      residual(predicate.IsResidualFilter()) {
+	      filter_domain_class(filter_domain_class), residual(predicate.IsResidualFilter()) {
 	}
 
 public:
@@ -173,6 +182,7 @@ public:
 	reference<JoinPredicate> predicate;
 	DistinctCount left_domain;
 	DistinctCount right_domain;
+	optional_idx filter_domain_class;
 	bool residual;
 };
 
@@ -815,7 +825,12 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetFallbackCorrection
 }
 
 CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
+	struct PartialFilterTerm {
+		idx_t term_index;
+		idx_t class_index;
+	};
 	vector<EqualitySelectivityInput> equality_terms;
+	vector<PartialFilterTerm> partial_filter_terms;
 	vector<reference<JoinRelationSet>> pairs;
 	reference_set_t<JoinRelationSet> seen_pairs;
 	CardinalityValue selectivity(1);
@@ -830,6 +845,9 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 			selectivity = CalculateInnerJoinSelectivity(selectivity, edge);
 			return;
 		}
+		if (edge.filter_domain_class.IsValid()) {
+			partial_filter_terms.push_back({equality_terms.size(), edge.filter_domain_class.GetIndex()});
+		}
 		equality_terms.push_back({*pair, edge.GetPredicate(), edge.left_domain, edge.right_domain});
 		if (seen_pairs.insert(*pair).second) {
 			pairs.push_back(*pair);
@@ -843,6 +861,41 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 	} else {
 		for (auto &edge : edges) {
 			process_edge(edge);
+		}
+	}
+	if (!partial_filter_terms.empty()) {
+		// Restrict mixed equivalence classes only when every active binding in this subset has a supported bound.
+		unordered_map<idx_t, vector<idx_t>> class_terms;
+		for (auto &entry : partial_filter_terms) {
+			class_terms[entry.class_index].push_back(entry.term_index);
+		}
+		for (auto &entry : class_terms) {
+			auto &filter_bounds = relation_set_stats[entry.first].filter_bounds;
+			bool all_active_bounded = true;
+			idx_t retained_bound = 0;
+			for (auto term_index : entry.second) {
+				auto &predicate = equality_terms[term_index].predicate.get();
+				for (bool left : {true, false}) {
+					auto bound_entry = filter_bounds.find(predicate.GetEqualityBinding(left));
+					if (bound_entry == filter_bounds.end()) {
+						all_active_bounded = false;
+						break;
+					}
+					retained_bound = MaxValue(retained_bound, bound_entry->second);
+				}
+				if (!all_active_bounded) {
+					break;
+				}
+			}
+			if (!all_active_bounded) {
+				continue;
+			}
+			CardinalityValue bound_value(retained_bound);
+			for (auto term_index : entry.second) {
+				auto &term = equality_terms[term_index];
+				term.left_domain.distinct_count = MinValue(term.left_domain.distinct_count, bound_value);
+				term.right_domain.distinct_count = MinValue(term.right_domain.distinct_count, bound_value);
+			}
 		}
 	}
 	EqualitySelectivity equalities(equality_terms);
@@ -1463,9 +1516,11 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
 		}
 	}
 	RestrictFilterDomains(leaves);
-	for (auto &domain : relation_set_stats) {
+	for (idx_t class_idx = 0; class_idx < relation_set_stats.size(); class_idx++) {
+		auto &domain = relation_set_stats[class_idx];
+		auto filter_domain_class = domain.filter_bounds.empty() ? optional_idx() : optional_idx(class_idx);
 		for (auto &predicate : domain.predicates) {
-			edges.emplace_back(predicate, domain);
+			edges.emplace_back(predicate, domain, filter_domain_class);
 		}
 	}
 	std::stable_sort(edges.begin(), edges.end(), SortEdges);
@@ -1550,28 +1605,37 @@ void CardinalityEstimation::UpdateTotalDomains(RelationIndex relation_id, const 
 
 void CardinalityEstimation::RestrictFilterDomains(const vector<RelationStats> &relation_stats) {
 	for (auto &equivalence : relation_set_stats) {
-		bool all_filtered = !equivalence.predicates.empty();
+		bool all_equivalence_predicates = !equivalence.predicates.empty();
 		for (auto &predicate : equivalence.predicates) {
-			all_filtered &= predicate.get().IsEquivalencePredicate();
+			all_equivalence_predicates &= predicate.get().IsEquivalencePredicate();
 		}
+		if (!all_equivalence_predicates || equivalence.domain_estimate.HasCombinedDistinctCount()) {
+			continue;
+		}
+		bool all_filtered = !equivalence.equivalent_relations.empty();
 		idx_t retained_domain = 0;
+		column_binding_map_t<idx_t> supported_bounds;
 		for (auto &binding : equivalence.equivalent_relations) {
-			if (!all_filtered || binding.table_index.index >= relation_stats.size() ||
+			if (binding.table_index.index >= relation_stats.size() ||
 			    binding.column_index.GetIndex() >= relation_stats[binding.table_index.index].columns.size()) {
 				all_filtered = false;
-				break;
+				continue;
 			}
 			auto &column = relation_stats[binding.table_index.index].columns[binding.column_index.GetIndex()];
 			auto bound = column.semi_anti_join_domain_evidence.GetDomainBound();
 			// Unknown-NDV filters need their scan selectivities refined before shrinking the join domain.
 			if (!bound.IsValid() || !column.total_domain.CanEstimateCoverage()) {
 				all_filtered = false;
-				break;
+				continue;
 			}
 			retained_domain = MaxValue(retained_domain, bound.GetIndex());
+			supported_bounds.emplace(binding, bound.GetIndex());
 		}
 		if (all_filtered) {
 			equivalence.domain_estimate.Restrict(retained_domain);
+		} else if (supported_bounds.size() >= 2) {
+			// Retain per-binding bounds so subsets restricted on every active binding still shrink their join domain.
+			equivalence.filter_bounds = std::move(supported_bounds);
 		}
 	}
 }
