@@ -376,17 +376,23 @@ void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vecto
 	updates->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
 }
 
-void ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,
-                                idx_t row_group_start) {
+bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+                                Vector &update_vector, row_t *row_ids, idx_t update_count,
+                                optional_ptr<const Vector> base_vector, idx_t row_group_start) {
+	if (!base_vector && !updates_may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
 	lock_guard<mutex> update_guard(update_lock);
 	if (!updates) {
+		if (!base_vector) {
+			return false;
+		}
 		// Publish before construction so readers synchronize through update_lock.
 		updates_may_exist.store(true, std::memory_order_release);
 		updates = make_uniq<UpdateSegment>(*this);
 	}
-	updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
-	                row_group_start);
+	return updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	                       row_group_start);
 }
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -436,9 +442,20 @@ idx_t ColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t scan_c
 	if (scan_count == 0) {
 		return 0;
 	}
-	// ScanCount can only be used if there are no updates
-	D_ASSERT(!HasUpdates());
-	return ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
+	const idx_t start_row = state.offset_in_column;
+	auto scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
+	if (state.scan_options && state.scan_options->scan_transaction) {
+		if (scanned > 0 && updates_may_exist.load(std::memory_order_acquire)) {
+			lock_guard<mutex> update_guard(update_lock);
+			if (updates) {
+				updates->FetchRange(*state.scan_options->scan_transaction, start_row, scanned, result, result_offset);
+			}
+		}
+	} else {
+		// ScanCount can only be used if there are no updates
+		D_ASSERT(!HasUpdates());
+	}
+	return scanned;
 }
 
 void ColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -902,10 +919,14 @@ void ColumnData::FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result
 
 void ColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                         Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		return;
+	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
 }
 

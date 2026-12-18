@@ -3,6 +3,8 @@
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -50,6 +52,44 @@ optional_ptr<const Expression> CMUtils::GetWrappedInput(const Expression &expres
 		return nullptr;
 	}
 	return function.GetChildren()[0].get();
+}
+
+void CMUtils::FoldCompressionRoundTrips(unique_ptr<Expression> &expr) {
+	ExpressionIterator::EnumerateChildren(*expr,
+	                                      [](unique_ptr<Expression> &child) { FoldCompressionRoundTrips(child); });
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &decompress = expr->Cast<BoundFunctionExpression>();
+	auto &decoded = decompress.GetChildren();
+	if (decompress.Function().GetBindCallback() != Bind || decoded.empty() ||
+	    decoded[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &compress = decoded[0]->Cast<BoundFunctionExpression>();
+	auto &encoded = compress.GetChildrenMutable();
+	if (compress.Function().GetBindCallback() != Bind || encoded.empty()) {
+		return;
+	}
+	if (GetIntegralType(decompress.Function()) == CMExpressionType::DECOMPRESS &&
+	    GetIntegralType(compress.Function()) == CMExpressionType::COMPRESS) {
+		if (decoded.size() != 2 || encoded.size() != 2 ||
+		    decoded[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    decoded[1]->Cast<BoundConstantExpression>().GetValue().IsNull() || !decoded[1]->Equals(*encoded[1])) {
+			return;
+		}
+	} else if (GetStringType(decompress.Function()) != CMExpressionType::DECOMPRESS ||
+	           GetStringType(compress.Function()) != CMExpressionType::COMPRESS || decoded.size() != 1 ||
+	           encoded.size() != 1) {
+		return;
+	}
+	if (decompress.GetReturnType() != encoded[0]->GetReturnType() ||
+	    compress.Function().GetArguments()[0] != encoded[0]->GetReturnType() ||
+	    decompress.Function().GetArguments()[0] != compress.GetReturnType()) {
+		return;
+	}
+	auto input = std::move(encoded[0]);
+	expr = std::move(input);
 }
 
 bool CMUtils::CompressesInput(const Expression &expression) {

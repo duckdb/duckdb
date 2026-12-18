@@ -1313,9 +1313,9 @@ static bool TryFromShreddedCast(Vector &variant_vec, Vector &result) {
 	return false;
 }
 
-//! Whether the row is a SQL NULL or a VARIANT null
-static bool IsNullVariant(const VectorIterator<VectorVariantType> &variants, idx_t row) {
-	return variants[row].GetTypeId() == LogicalTypeId::SQLNULL;
+//! Whether the root is a SQL NULL or a VARIANT null
+static bool IsNullVariant(const VariantNode &root) {
+	return root.GetTypeId() == LogicalTypeId::SQLNULL;
 }
 
 //! Writes the element, a VARIANT null as a SQL NULL
@@ -1330,11 +1330,12 @@ static void WriteVariantElement(VectorWriter<VectorVariantType> &writer, const V
 static void CopyToVariantList(const VectorIterator<VectorVariantType> &variants, Vector &result, idx_t count) {
 	auto writer = FlatVector::Writer<VectorListType<VectorVariantType>>(result, count);
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const auto root = variants[row];
+		if (IsNullVariant(root)) {
 			writer.WriteNull();
 			continue;
 		}
-		auto elements = variants[row].GetArrayChildren();
+		auto elements = root.GetArrayChildren();
 		idx_t element_idx = 0;
 		for (auto &element_writer : writer.WriteList(elements.size())) {
 			WriteVariantElement(element_writer, elements[element_idx++]);
@@ -1347,14 +1348,15 @@ static void CopyToVariantArray(const VectorIterator<VectorVariantType> &variants
 	auto writer = FlatVector::Writer<VectorVariantType>(ArrayVector::GetChildMutable(result), count * array_size);
 	auto &validity = FlatVector::ValidityMutable(result);
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const auto root = variants[row];
+		if (IsNullVariant(root)) {
 			validity.SetInvalid(row);
 			for (idx_t i = 0; i < array_size; i++) {
 				writer.WriteNull();
 			}
 			continue;
 		}
-		for (auto element : variants[row].GetArrayChildren()) {
+		for (auto element : root.GetArrayChildren()) {
 			WriteVariantElement(writer, element);
 		}
 	}
@@ -1396,10 +1398,10 @@ static bool TryCopyVariantElements(Vector &variant_vec, Vector &result, idx_t co
 	}
 	VectorIterator<VectorVariantType> variants(variant_vec);
 	for (idx_t row = 0; row < count; row++) {
-		if (IsNullVariant(variants, row)) {
+		const auto root = variants[row];
+		if (IsNullVariant(root)) {
 			continue;
 		}
-		auto root = variants[row];
 		if (root.GetTypeId() != LogicalTypeId::LIST ||
 		    (array_size.IsValid() && root.GetArrayChildren().size() != array_size.GetIndex())) {
 			return false;

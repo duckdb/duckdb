@@ -2,6 +2,7 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -23,14 +24,12 @@ static bool IsOptimizerFunctionQualification(const FUNCTION &function) {
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportLambda(const BoundLambdaExpression &lambda,
-                                                                           const BoundFunctionExpression &function,
-                                                                           idx_t logical_argument_count,
                                                                            const LogicalPlanVerificationPath &path) {
 	const bool has_lambda_body = lambda.GetExpressionType() == ExpressionType::LAMBDA &&
 	                             lambda.GetReturnType() == LogicalType::LAMBDA && lambda.LambdaExpr();
 	const bool has_parameter_names =
 	    lambda.ParameterCount() > 0 && lambda.ParameterNames().size() == lambda.ParameterCount();
-	if (!has_lambda_body || !lambda.Captures().empty() || !has_parameter_names) {
+	if (!has_lambda_body || !has_parameter_names) {
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 		    path, "lambda_binding", "The bound lambda does not retain its SQL parameter binding")});
 	}
@@ -40,8 +39,9 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportLambda(const
 		auto &parameter = lambda.ParameterNames()[lambda.ParameterCount() - index - 1];
 		references.push_back(make_uniq<ColumnRefExpression>(parameter));
 	}
-	for (idx_t index = logical_argument_count; index < function.GetChildren().size(); index++) {
-		auto reference = Export(*function.GetChildren()[index], SQLExportHelpers::ChildPath(path, index));
+	// the captures follow the parameters in the input chunk of the lambda expression
+	for (idx_t index = 0; index < lambda.Captures().size(); index++) {
+		auto reference = Export(*lambda.Captures()[index], SQLExportHelpers::ChildPath(path, index + 1));
 		if (reference.HasError()) {
 			return reference;
 		}
@@ -206,8 +206,8 @@ BoundExpressionSQLExportState::ExportScalarFunction(const BoundFunctionExpressio
 	for (idx_t child_index = 0; child_index < sql_argument_count; child_index++) {
 		auto child =
 		    lambda_index == child_index
-		        ? ExportLambda(expression.GetChildren()[child_index]->Cast<BoundLambdaExpression>(), expression,
-		                       sql_argument_count, SQLExportHelpers::ChildPath(path, child_index))
+		        ? ExportLambda(expression.GetChildren()[child_index]->Cast<BoundLambdaExpression>(),
+		                       SQLExportHelpers::ChildPath(path, child_index))
 		        : Export(*expression.GetChildren()[child_index], SQLExportHelpers::ChildPath(path, child_index));
 		if (child.HasError()) {
 			return child;
@@ -243,6 +243,51 @@ BoundExpressionSQLExportState::ExportScalarFunction(const BoundFunctionExpressio
 	return BoundExpressionSQLExportResult::Success(std::move(result));
 }
 
+namespace {
+
+//! How an input of an aggregate is written as SQL. A collated key is written as the expression its collation was
+//! pushed onto, with COLLATE around it.
+struct KeySQL {
+	//! The expression to write, nullptr if the input is a collated key that cannot be written
+	optional_ptr<const Expression> source;
+	//! The collation to write around it, empty for an input without one
+	string collation;
+
+	void WrapCollation(unique_ptr<ParsedExpression> &written) const {
+		// a source of a collated type writes its own COLLATE
+		if (!collation.empty() && StringType::GetCollation(source->GetReturnType()).empty()) {
+			written = make_uniq<CollateExpression>(collation, std::move(written));
+		}
+	}
+};
+
+//! An exported state records its key collations, so a key that cannot be written with them cannot be written at all
+KeySQL GetKeySQL(optional_ptr<ClientContext> context, const BoundAggregateExpression &aggregate, idx_t input_idx,
+                 const Expression &input) {
+	auto &function = aggregate.Function();
+	auto key_collation = function.GetKeyCollation(input_idx);
+	if (!key_collation || !CollationBinding::HasCollation(*key_collation)) {
+		return KeySQL {&input, string()};
+	}
+	if (context && key_collation->id() == LogicalTypeId::VARCHAR) {
+		auto source = CollationBinding::Get(*context).GetCollationSource(*context, input, *key_collation);
+		if (source) {
+			return KeySQL {source, StringType::GetCollation(*key_collation)};
+		}
+	}
+	if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT) {
+		return KeySQL {&input, string()};
+	}
+	// a key whose own type has its collation records it again when it is bound again
+	if (CollationBinding::NormalizeCollations(input.GetReturnType())
+	        .EqualsIncludingCollation(CollationBinding::NormalizeCollations(*key_collation))) {
+		return KeySQL {&input, StringType::GetCollation(input.GetReturnType())};
+	}
+	return KeySQL {nullptr, string()};
+}
+
+} // namespace
+
 BoundAggregateSQLExportResult
 BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression &expression,
                                                   const LogicalPlanVerificationPath &path) {
@@ -274,9 +319,13 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 		return BoundAggregateSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
 		    path, std::move(identity), "The bound aggregate requires argument aliases that are not retained")});
 	}
+	// the inputs that are collated keys are written as the key before the push with COLLATE around it
+	vector<KeySQL> keys;
 	vector<ChildExpression> source_children;
 	for (idx_t child_index = 0; child_index < expression.GetChildren().size(); child_index++) {
-		source_children.emplace_back(expression.GetChildren()[child_index].get());
+		keys.push_back(
+		    GetKeySQL(context.client_context, expression, child_index, *expression.GetChildren()[child_index]));
+		source_children.emplace_back(keys.back().source);
 	}
 	if (expression.GetFilter()) {
 		source_children.emplace_back(expression.GetFilter().get(), LogicalType::BOOLEAN);
@@ -286,7 +335,14 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 			D_ASSERT(order.type == OrderType::ASCENDING || order.type == OrderType::DESCENDING);
 			D_ASSERT(order.null_order == OrderByNullType::NULLS_FIRST ||
 			         order.null_order == OrderByNullType::NULLS_LAST);
-			source_children.emplace_back(order.expression.get());
+			keys.push_back(GetKeySQL(context.client_context, expression, keys.size(), *order.expression));
+			source_children.emplace_back(keys.back().source);
+		}
+	}
+	for (auto &key : keys) {
+		if (!key.source) {
+			return BoundAggregateSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFunction(
+			    path, std::move(identity), "A collated key of the aggregate is not representable as SQL")});
 		}
 	}
 
@@ -295,6 +351,9 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 	ExportChildren(source_children, path, children, issues);
 	if (!issues.empty()) {
 		return BoundAggregateSQLExportResult::Failure(std::move(issues));
+	}
+	for (idx_t i = 0; i < expression.GetChildren().size(); i++) {
+		keys[i].WrapCollation(children[i]);
 	}
 	unique_ptr<FunctionExpression> result;
 	if (definition->HasUnbindCallback()) {
@@ -331,14 +390,19 @@ BoundExpressionSQLExportState::BuildAggregateCall(const BoundAggregateExpression
 	}
 	auto order_bys = make_uniq<OrderModifier>();
 	if (expression.GetOrderBys()) {
-		for (auto &order : expression.GetOrderBys()->orders) {
+		for (idx_t order_idx = 0; order_idx < expression.GetOrderBys()->orders.size(); order_idx++) {
+			auto &order = expression.GetOrderBys()->orders[order_idx];
 			auto &child = children[child_index++];
 			if (SQLExportHelpers::IsConstantOrderKey(*order.expression, *child)) {
 				continue;
 			}
-			order_bys->orders.emplace_back(
-			    order.type, order.null_order,
-			    SQLExportHelpers::OrderExpression(order.expression->GetReturnType(), std::move(child)));
+			auto &key = keys[expression.GetChildren().size() + order_idx];
+			if (key.collation.empty()) {
+				child = SQLExportHelpers::OrderExpression(order.expression->GetReturnType(), std::move(child));
+			} else {
+				key.WrapCollation(child);
+			}
+			order_bys->orders.emplace_back(order.type, order.null_order, std::move(child));
 		}
 	}
 	result->FilterMutable() = std::move(filter);

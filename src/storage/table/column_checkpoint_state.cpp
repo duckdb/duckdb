@@ -1,4 +1,5 @@
 #include "duckdb/storage/block.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
@@ -14,6 +15,10 @@ ColumnCheckpointState::ColumnCheckpointState(const RowGroup &row_group, ColumnDa
 }
 
 ColumnCheckpointState::~ColumnCheckpointState() {
+	if (Exception::UncaughtException()) {
+		// a failed checkpoint or optimistic write discards all output, so this drops every pending block
+		partial_block_manager.ClearBlocks();
+	}
 }
 
 unique_ptr<BaseStatistics> ColumnCheckpointState::GetStatistics() {
@@ -58,34 +63,38 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		return;
 	} // LCOV_EXCL_STOP
 	auto byte_size = NumericCast<uint32_t>(segment_size);
-	segment->SetByteSize(byte_size);
+
+	// the result column owns the segment before a pending partial block can refer to it
+	auto &result_segment = *segment;
+	GetResultColumn().GetSegmentTree().AppendSegment(std::move(segment));
+	result_segment.SetByteSize(byte_size);
 
 	// Merge the segment statistics into the global statistics.
-	global_stats->Merge(segment->GetStats());
+	global_stats->Merge(result_segment.GetStats());
 
 	BlockPointer block_ptr;
 
-	if (segment->GetStats().IsConstant()) {
+	if (result_segment.GetStats().IsConstant()) {
 		// Constant block.
-		segment->ConvertToPersistentConstant();
+		result_segment.ConvertToPersistentConstant();
 	} else if (segment_size != 0) {
 		// Non-constant block with data that has to go to disk.
 		auto &db = original_column.GetDatabase();
 		auto &buffer_manager = BufferManager::GetBufferManager(db);
-		auto source = buffer_manager.Pin(segment->GetBlockHandle());
+		auto source = buffer_manager.Pin(result_segment.GetBlockHandle());
 
-		if (auto new_block_ptr = partial_block_manager.Write(context, *segment, std::move(source), byte_size)) {
+		if (auto new_block_ptr = partial_block_manager.Write(context, result_segment, std::move(source), byte_size)) {
 			block_ptr = *new_block_ptr;
 		};
 	} else {
 		// Empty segment, which does not have to go to disk.
 		// We still need to change its type to persistent, because we need to write its metadata.
-		segment->SetSegmentType(ColumnSegmentType::PERSISTENT);
-		segment->GetBlockHandle().reset();
+		result_segment.SetSegmentType(ColumnSegmentType::PERSISTENT);
+		result_segment.GetBlockHandle().reset();
 	}
 
 	// construct the data pointer
-	DataPointer data_pointer(segment->GetStats().Copy());
+	DataPointer data_pointer(result_segment.GetStats().Copy());
 	data_pointer.block_pointer = block_ptr;
 	data_pointer.row_start = 0;
 	if (!data_pointers.empty()) {
@@ -93,15 +102,13 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		data_pointer.row_start = last_pointer.row_start + last_pointer.tuple_count;
 	}
 	data_pointer.tuple_count = tuple_count;
-	auto &compression_function = segment->GetCompressionFunction();
+	auto &compression_function = result_segment.GetCompressionFunction();
 	data_pointer.compression_type = compression_function.type;
 	data_pointer.byte_size = byte_size;
 	if (compression_function.serialize_state) {
-		data_pointer.segment_state = compression_function.serialize_state(*segment);
+		data_pointer.segment_state = compression_function.serialize_state(result_segment);
 	}
 
-	// append the segment to the new segment tree
-	GetResultColumn().GetSegmentTree().AppendSegment(std::move(segment));
 	data_pointers.push_back(std::move(data_pointer));
 }
 
