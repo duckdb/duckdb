@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/serializer/deserialization_policy.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "json_common.hpp"
@@ -97,6 +98,12 @@ public:
 	static void RegisterSimpleCastFunctions(ExtensionLoader &loader);
 	static void RegisterJSONCreateCastFunctions(ExtensionLoader &loader);
 	static void RegisterJSONTransformCastFunctions(ExtensionLoader &loader);
+
+	//! The array with the given name of a document written by json_serialize_sql or json_serialize_plan.
+	//! Throws the error that a failed serialization stored in the document.
+	static yyjson_val *GetSerializedArray(yyjson_doc &doc, const char *name);
+	//! What a document supplied through SQL is allowed to hold
+	static DeserializationPolicy GetSerializedDocumentPolicy();
 
 private:
 	// Scalar functions

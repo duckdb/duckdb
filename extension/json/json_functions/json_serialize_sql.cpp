@@ -199,35 +199,44 @@ ScalarFunctionSet JSONFunctions::GetSerializeSqlFunction() {
 //----------------------------------------------------------------------
 // JSON DESERIALIZE
 //----------------------------------------------------------------------
+yyjson_val *JSONFunctions::GetSerializedArray(yyjson_doc &doc, const char *name) {
+	auto root = doc.root;
+	auto err = yyjson_obj_get(root, "error");
+	if (err && yyjson_is_true(err)) {
+		auto err_type = yyjson_get_str(yyjson_obj_get(root, "error_type"));
+		auto err_msg = yyjson_get_str(yyjson_obj_get(root, "error_message"));
+		if (err_type && err_msg) {
+			throw ParserException("Error parsing json: %s: %s", err_type, err_msg);
+		}
+		throw ParserException(
+		    "Error parsing json, expected error property to contain 'error_type' and 'error_message'");
+	}
+	auto array = yyjson_obj_get(root, name);
+	if (!array || !yyjson_is_arr(array)) {
+		throw ParserException("Error parsing json: no %s array", name);
+	}
+	return array;
+}
+
+DeserializationPolicy JSONFunctions::GetSerializedDocumentPolicy() {
+	DeserializationPolicy policy;
+	policy.Disallow(LogicalTypeId::POINTER);
+	policy.Disallow(LiteralKind::POINTER);
+	return policy;
+}
+
 static vector<unique_ptr<SelectStatement>> DeserializeSelectStatement(string_t input, yyjson_alc *alc) {
 	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
 	if (!doc) {
 		throw ParserException("Could not parse json");
 	}
-	auto root = doc->root;
-	auto err = yyjson_obj_get(root, "error");
-	if (err && yyjson_is_true(err)) {
-		auto err_type = yyjson_obj_get(root, "error_type");
-		auto err_msg = yyjson_obj_get(root, "error_message");
-		if (err_type && err_msg) {
-			throw ParserException("Error parsing json: %s: %s", yyjson_get_str(err_type), yyjson_get_str(err_msg));
-		}
-		throw ParserException(
-		    "Error parsing json, expected error property to contain 'error_type' and 'error_message'");
-	}
-
-	auto statements = yyjson_obj_get(root, "statements");
-	if (!statements || !yyjson_is_arr(statements)) {
-		throw ParserException("Error parsing json: no statements array");
-	}
+	auto statements = JSONFunctions::GetSerializedArray(*doc, "statements");
 	auto size = yyjson_arr_size(statements);
 	if (size == 0) {
 		throw ParserException("Error parsing json: no statements");
 	}
 
-	DeserializationPolicy policy;
-	policy.Disallow(LogicalTypeId::POINTER);
-	policy.Disallow(LiteralKind::POINTER);
+	auto policy = JSONFunctions::GetSerializedDocumentPolicy();
 
 	vector<unique_ptr<SelectStatement>> result;
 
