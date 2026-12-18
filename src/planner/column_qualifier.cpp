@@ -372,7 +372,7 @@ FunctionResolution ColumnQualifier::ResolveFunction(const FunctionExpression &fu
 	unique_ptr<ColumnRefExpression> colref;
 	if (name.Catalog().empty()) {
 		colref = make_uniq<ColumnRefExpression>(name.Schema());
-		// A nested macro parameter shadows the outer binding only when this is a dot call.
+		// A lambda or nested macro parameter shadows the outer binding only for a dot call.
 		if (shadowed && LambdaExpression::IsLambdaParameter(*shadowed, name.Schema())) {
 			return {func, QualifiedName(name.Name()), std::move(colref)};
 		}

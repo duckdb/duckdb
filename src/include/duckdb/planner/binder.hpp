@@ -213,11 +213,15 @@ private:
 };
 
 using StoredArrowBinding = shared_ptr<optional<bool>>;
-using StoredArrowMatches = vector<pair<StoredArrowBinding, StoredArrowBinding>>;
+struct StoredArrowMatch {
+	StoredArrowBinding reference;
+	StoredArrowBinding source;
+};
+using StoredArrowMatches = vector<StoredArrowMatch>;
 
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
-	//! Repeated expressions skipped while binding a stored view for SQL rendering.
+	//! Repeated expressions skipped when binding a view for storage or SQL rendering.
 	optional_ptr<StoredArrowMatches> stored_arrow_matches;
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
@@ -340,7 +344,7 @@ public:
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
 	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr,
-	                     optional_ptr<StoredArrowMatches> matches = nullptr);
+	                     bool track_stored_arrows = false);
 	void MatchStoredArrows(const ParsedExpression &reference, const ParsedExpression &source);
 
 	void SearchSchema(CreateInfo &info);

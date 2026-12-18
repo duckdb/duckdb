@@ -361,9 +361,12 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
                       vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
-                      optional_ptr<StoredArrowMatches> matches) {
+                      bool track_stored_arrows) {
+	StoredArrowMatches matches;
 	auto view_binder = Binder::CreateBinder(context);
-	view_binder->global_binder_state->stored_arrow_matches = matches;
+	if (track_stored_arrows) {
+		view_binder->global_binder_state->stored_arrow_matches = matches;
+	}
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
@@ -388,6 +391,17 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	if (stored_in) {
 		stored_in->CheckBoundEmptyMemberNamesAreSupported(*view_binder);
 	}
+	// Projection, group and order references can be discovered in either order across set operations.
+	bool changed;
+	do {
+		changed = false;
+		for (auto &match : matches) {
+			if (!match.reference->has_value() && match.source->has_value()) {
+				*match.reference = *match.source;
+				changed = true;
+			}
+		}
+	} while (changed);
 	result_types = query_node.types;
 	result_names = query_node.names;
 }
@@ -467,7 +481,7 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	}
 
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names, stored_in);
+	         dependencies, base.aliases, base.types, base.names, stored_in, !lambda_candidates.empty());
 
 	for (auto &candidate : lambda_candidates) {
 		auto &arg = candidate.get();

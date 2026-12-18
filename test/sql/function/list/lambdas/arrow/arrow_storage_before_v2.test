@@ -203,9 +203,22 @@ CREATE VIEW mixed.v AS
     FROM mixed.docs;
 
 statement ok
+CREATE VIEW mixed.repeated AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs
+    GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))
+    HAVING invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) = 'b'
+    ORDER BY invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'));
+
+statement ok
 CREATE VIEW mixed.nested AS
     SELECT (SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))) AS result
     FROM mixed.docs;
+
+query T
+SELECT * FROM mixed.repeated;
+----
+b
 
 query T
 SELECT * FROM mixed.v;
@@ -220,6 +233,11 @@ ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed;
 
 query T
 SELECT * FROM mixed.v;
+----
+b
+
+query T
+SELECT * FROM mixed.repeated;
 ----
 b
 

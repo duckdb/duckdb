@@ -210,6 +210,19 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		                          source + "', columns={'xs':'INTEGER[]','x':'JSON'})"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.items(j INTEGER, x JSON)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO saved.items VALUES (1, '{}')"));
+		REQUIRE_NO_FAIL(con.Query("SET VARIABLE n = 1"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.bad_range AS
+		    SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r
+		    FROM (SELECT [4] AS xs, '{}'::JSON AS x), range(CAST(getvariable('n') AS BIGINT)))"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.folded AS
+		    SELECT 1 AS r FROM saved.items t
+		    GROUP BY json_or_lambda(j, x -> 'a'), json_or_lambda(t.j, x -> 'a'))"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.repeated_subquery AS
+		    SELECT (SELECT json_or_lambda(j, x -> 'a') FROM saved.items) AS r
+		    ORDER BY (SELECT json_or_lambda(j, x -> 'a') FROM saved.items))"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.union_order AS
+		    SELECT json_or_lambda(j, x -> 'a') AS r FROM saved.items GROUP BY json_or_lambda(j, x -> 'a')
+		    UNION ALL SELECT 2 ORDER BY json_or_lambda(j, x -> 'a'))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.qualified AS SELECT json_or_lambda(items.j, x -> 'a') AS r "
 		                          "FROM saved.items GROUP BY json_or_lambda(j, x -> 'a')"));
 		REQUIRE_NO_FAIL(
@@ -266,6 +279,14 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		    con.Query("SELECT contains(dflt_value, '->')::INT FROM pragma_table_info('saved.defaults')");
 		REQUIRE_NO_FAIL(*pragma_default);
 		CHECK(CHECK_COLUMN(pragma_default, 0, {0}));
+		REQUIRE_NO_FAIL(con.Query("SET VARIABLE n = 'x'"));
+		con.BeginTransaction();
+		auto fallback = con.Query("SELECT contains(sql, '->')::INT FROM sqlite_master WHERE name = 'bad_range'");
+		REQUIRE_NO_FAIL(*fallback);
+		CHECK(CHECK_COLUMN(fallback, 0, {1}));
+		REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+		con.Commit();
+		REQUIRE_NO_FAIL(con.Query("DROP VIEW saved.bad_range"));
 		TestDeleteFile(source);
 		con.BeginTransaction();
 		auto listing =
@@ -324,6 +345,12 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+		auto folded = con.Query("SELECT r FROM folded UNION ALL SELECT r FROM repeated_subquery");
+		REQUIRE_NO_FAIL(*folded);
+		CHECK(CHECK_COLUMN(folded, 0, {1, 1}));
+		auto ordered = con.Query("SELECT r FROM union_order");
+		REQUIRE_NO_FAIL(*ordered);
+		CHECK(CHECK_COLUMN(ordered, 0, {1, 2}));
 		check_sorted("sorted");
 		check_shadowed("shadowed");
 		auto qualified = con.Query("SELECT r FROM qualified UNION ALL SELECT r FROM joined");

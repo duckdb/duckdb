@@ -656,6 +656,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// this term is an earlier term again, as it refers to the same select list entry (GROUP BY 1, k), or it is
 			// the same expression now that select list references are replaced (GROUP BY 1, a % 2).
 			// the parser keeps one group for a term that is written twice (GROUP BY k, k), and so does the binder
+			MatchStoredArrows(*grp, *statement.groups.group_expressions[earlier.GetIndex()]);
 			GroupBinder::FoldDuplicateGroup(statement.groups, bind_state, ProjectionIndex(i), earlier);
 			continue;
 		}

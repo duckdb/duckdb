@@ -462,15 +462,8 @@ private:
 			VisitArrows(*view.query->node, track);
 			vector<LogicalType> types;
 			vector<Identifier> names;
-			StoredArrowMatches matches;
 			Binder::BindView(context, *view.query, catalog.GetName(), schema_path, nullptr, view.aliases, types, names,
-			                 nullptr, matches);
-			// ORDER BY can reference a projection that in turn references a group. Resolve sources first.
-			for (auto it = matches.rbegin(); it != matches.rend(); ++it) {
-				if (!it->first->has_value()) {
-					*it->first = *it->second;
-				}
-			}
+			                 nullptr, true);
 			ParsedExpressionIterator::EnumerateQueryNodes(*view.query->node,
 			                                              [&](QueryNode &node) { PreserveUnusedCTEs(node); });
 		} else if (current_check) {
@@ -516,8 +509,9 @@ private:
 				BindArrows();
 			} catch (const std::exception &ex) {
 				const auto type = ErrorData(ex).Type();
-				if (for_export || (Exception::InvalidatesTransaction(type) && type != ExceptionType::IO &&
-				                   type != ExceptionType::INVALID_INPUT)) {
+				if (for_export || type == ExceptionType::INTERRUPT || type == ExceptionType::INTERNAL ||
+				    Exception::InvalidatesDatabase(type) || type == ExceptionType::OUT_OF_MEMORY ||
+				    type == ExceptionType::DATA_CORRUPTION || type == ExceptionType::TRANSACTION) {
 					throw;
 				}
 				// Discard partial binding results for invalidated views.
@@ -653,6 +647,11 @@ void Binder::MatchStoredArrows(const ParsedExpression &reference, const ParsedEx
 				}
 			}
 		}
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+			    *expr.Cast<SubqueryExpression>().Subquery()->node,
+			    [&](unique_ptr<ParsedExpression> &child) { self(*child, result, self); });
+		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { self(child, result, self); });
 	};
@@ -661,7 +660,7 @@ void Binder::MatchStoredArrows(const ParsedExpression &reference, const ParsedEx
 	collect(source, sources, collect);
 	if (references.size() == sources.size()) {
 		for (idx_t i = 0; i < references.size(); i++) {
-			matches->emplace_back(references[i], sources[i]);
+			matches->push_back({references[i], sources[i]});
 		}
 	}
 }
