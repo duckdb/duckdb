@@ -1678,7 +1678,7 @@ static unique_ptr<BaseStatistics> PropagateIsNanStats(ClientContext &, FunctionS
 	NumericStats::SetMin(result, false);
 	NumericStats::SetMax(result, false);
 	result.CopyValidity(child_stats);
-	if (!child_stats.CanHaveNull()) {
+	if (!child_stats.CanHaveNull() && !input.expr.IsVolatile()) {
 		*input.expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	}
 	return result.ToUnique();

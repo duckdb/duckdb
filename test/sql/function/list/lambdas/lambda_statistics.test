@@ -248,3 +248,55 @@ query I
 SELECT nextval('seq');
 ----
 32
+
+# functions that replace themselves with a constant keep an argument with side effects
+statement ok
+CREATE TABLE doubles AS SELECT [1.0::DOUBLE, 2.0] AS l, 1.0::DOUBLE AS d, 'POINT(1 2)'::GEOMETRY AS g FROM range(3);
+
+query I
+SELECT list_transform(l, lambda x: isnan(CASE WHEN nextval('seq') > 0 THEN x ELSE x END)) FROM doubles;
+----
+[false, false]
+[false, false]
+[false, false]
+
+query I
+SELECT nextval('seq');
+----
+39
+
+query I
+SELECT isnan(CASE WHEN nextval('seq') > 0 THEN d ELSE d END) FROM doubles;
+----
+false
+false
+false
+
+query I
+SELECT nextval('seq');
+----
+43
+
+query I
+SELECT list_transform([1, 2], lambda x: vertex_extract(CASE WHEN nextval('seq') > 0 THEN g ELSE g END, 'z')) FROM doubles;
+----
+[NULL, NULL]
+[NULL, NULL]
+[NULL, NULL]
+
+query I
+SELECT nextval('seq');
+----
+50
+
+query I
+SELECT vertex_extract(CASE WHEN nextval('seq') > 0 THEN g ELSE g END, 'z') FROM doubles;
+----
+NULL
+NULL
+NULL
+
+query I
+SELECT nextval('seq');
+----
+54
