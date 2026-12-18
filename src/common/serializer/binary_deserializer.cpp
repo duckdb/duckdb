@@ -118,9 +118,21 @@ string BinaryDeserializer::ReadString() {
 	if (len == 0) {
 		return string();
 	}
-	auto buffer = make_unsafe_uniq_array_uninitialized<data_t>(len);
-	ReadData(buffer.get(), len);
-	return string(const_char_ptr_cast(buffer.get()), len);
+	if (auto ptr = stream.TryReadContiguous(len)) {
+		return string(const_char_ptr_cast(ptr), len);
+	}
+	// Read in growing chunks to avoid allocating huge buffers on corrupt lengths
+	string result;
+	idx_t offset = 0;
+	idx_t max_chunk = 4096;
+	while (offset < len) {
+		idx_t to_read = MinValue<idx_t>(len - offset, max_chunk);
+		result.resize(offset + to_read);
+		ReadData(data_ptr_cast(result.data() + offset), to_read);
+		offset += to_read;
+		max_chunk *= 2;
+	}
+	return result;
 }
 
 hugeint_t BinaryDeserializer::ReadHugeInt() {

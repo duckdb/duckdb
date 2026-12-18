@@ -1,8 +1,11 @@
 #include "catch.hpp"
+#include "test_helpers.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/buffered_file_reader.hpp"
+#include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret.hpp"
@@ -419,6 +422,269 @@ TEST_CASE("Test refresh metadata redaction with legacy redaction lists", "[seria
 	auto restored = SecretManager::Get(*db.instance).DeserializeSecret(deserializer);
 	deserializer.End();
 	check_redaction(restored->Cast<KeyValueSecret>());
+}
+
+namespace {
+
+class UnbufferedReadStream : public ReadStream {
+public:
+	UnbufferedReadStream(const_data_ptr_t data_p, idx_t size_p) : data(data_p), size(size_p), pos(0) {
+	}
+
+	void ReadData(data_ptr_t buffer, idx_t read_size) override {
+		if (read_size > size - pos) {
+			throw SerializationException("Failed to deserialize: not enough data in buffer to fulfill read request");
+		}
+		memcpy(buffer, data + pos, read_size);
+		pos += read_size;
+	}
+
+private:
+	const_data_ptr_t data;
+	idx_t size;
+	idx_t pos;
+};
+
+class ChunkedReadStream : public ReadStream {
+public:
+	ChunkedReadStream(const_data_ptr_t data_p, idx_t size_p, idx_t chunk_size_p)
+	    : data(data_p), size(size_p), next_pos(0), chunk_size(chunk_size_p) {
+	}
+
+	void ReadData(data_ptr_t buffer, idx_t read_size) override {
+		while (read_size > Available()) {
+			idx_t to_read = Available();
+			if (to_read > 0) {
+				memcpy(buffer, buffer_ptr, to_read);
+				buffer += to_read;
+				read_size -= to_read;
+				buffer_ptr += to_read;
+			}
+			if (next_pos >= size) {
+				throw SerializationException(
+				    "Failed to deserialize: not enough data in buffer to fulfill read request");
+			}
+			idx_t next_chunk = MinValue<idx_t>(chunk_size, size - next_pos);
+			SetBuffer(data + next_pos, data + next_pos + next_chunk);
+			next_pos += next_chunk;
+		}
+		if (read_size > 0) {
+			memcpy(buffer, buffer_ptr, read_size);
+			buffer_ptr += read_size;
+		}
+	}
+
+private:
+	const_data_ptr_t data;
+	idx_t size;
+	idx_t next_pos;
+	idx_t chunk_size;
+};
+
+struct VarIntAndStringPayload {
+	vector<int8_t> i8;
+	vector<uint8_t> u8;
+	vector<int16_t> i16;
+	vector<uint16_t> u16;
+	vector<int32_t> i32;
+	vector<uint32_t> u32;
+	vector<int64_t> i64;
+	vector<uint64_t> u64;
+	vector<string> strings;
+
+	void Serialize(Serializer &serializer) const {
+		serializer.WriteProperty(1, "i8", i8);
+		serializer.WriteProperty(2, "u8", u8);
+		serializer.WriteProperty(3, "i16", i16);
+		serializer.WriteProperty(4, "u16", u16);
+		serializer.WriteProperty(5, "i32", i32);
+		serializer.WriteProperty(6, "u32", u32);
+		serializer.WriteProperty(7, "i64", i64);
+		serializer.WriteProperty(8, "u64", u64);
+		serializer.WriteProperty(9, "strings", strings);
+	}
+
+	static unique_ptr<VarIntAndStringPayload> Deserialize(Deserializer &deserializer) {
+		auto result = make_uniq<VarIntAndStringPayload>();
+		deserializer.ReadProperty(1, "i8", result->i8);
+		deserializer.ReadProperty(2, "u8", result->u8);
+		deserializer.ReadProperty(3, "i16", result->i16);
+		deserializer.ReadProperty(4, "u16", result->u16);
+		deserializer.ReadProperty(5, "i32", result->i32);
+		deserializer.ReadProperty(6, "u32", result->u32);
+		deserializer.ReadProperty(7, "i64", result->i64);
+		deserializer.ReadProperty(8, "u64", result->u64);
+		deserializer.ReadProperty(9, "strings", result->strings);
+		return result;
+	}
+};
+
+} // namespace
+
+TEST_CASE("Test BinaryDeserializer VarInt and ReadString across buffered, chunked, and unbuffered streams",
+          "[serialization]") {
+	VarIntAndStringPayload payload;
+	payload.i8 = {0, 1, -1, 63, 64, -64, -65, NumericLimits<int8_t>::Minimum(), NumericLimits<int8_t>::Maximum()};
+	payload.u8 = {0, 1, 127, 128, NumericLimits<uint8_t>::Maximum()};
+	payload.i16 = {
+	    0, 1, -1, 63, 64, -64, -65, 8191, -8192, NumericLimits<int16_t>::Minimum(), NumericLimits<int16_t>::Maximum()};
+	payload.u16 = {0, 1, 127, 128, 16383, 16384, NumericLimits<uint16_t>::Maximum()};
+	payload.i32 = {
+	    0, 1, -1, 63, -64, -65, 16384, -16385, NumericLimits<int32_t>::Minimum(), NumericLimits<int32_t>::Maximum()};
+	payload.u32 = {0, 1, 127, 128, 16383, 16384, NumericLimits<uint32_t>::Maximum()};
+	payload.i64 = {0,
+	               1,
+	               -1,
+	               63,
+	               64,
+	               -64,
+	               -65,
+	               (int64_t(1) << 48) - 1,
+	               -(int64_t(1) << 48),
+	               NumericLimits<int64_t>::Minimum(),
+	               NumericLimits<int64_t>::Maximum()};
+	payload.u64 = {0, 1, 127, 128, 16383, 16384, uint64_t(1) << 62, uint64_t(1) << 63, DConstants::INVALID_INDEX};
+	payload.strings = {
+	    "",
+	    "a",
+	    string("a\0b\0c", 5),
+	    string(15, 'x'),
+	    string(22, 'y'),
+	    string(23, 'z'),
+	    string(128, 'm'),
+	    string(FILE_BUFFER_SIZE + 500, 'L'),
+	    string(FILE_BUFFER_SIZE * 4 + 13, 'M'),
+	};
+
+	Allocator allocator;
+	MemoryStream mem_stream(allocator);
+	BinarySerializer::Serialize(payload, mem_stream);
+	const auto serialized_size = mem_stream.GetPosition();
+
+	auto verify_payload = [&](const VarIntAndStringPayload &restored) {
+		REQUIRE(restored.i8 == payload.i8);
+		REQUIRE(restored.u8 == payload.u8);
+		REQUIRE(restored.i16 == payload.i16);
+		REQUIRE(restored.u16 == payload.u16);
+		REQUIRE(restored.i32 == payload.i32);
+		REQUIRE(restored.u32 == payload.u32);
+		REQUIRE(restored.i64 == payload.i64);
+		REQUIRE(restored.u64 == payload.u64);
+		REQUIRE(restored.strings == payload.strings);
+	};
+
+	// 1. Contiguous MemoryStream fast path
+	mem_stream.Rewind();
+	verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(mem_stream));
+	REQUIRE(mem_stream.GetPosition() == serialized_size);
+
+	// 2. Chunked buffered stream crossing 3-byte buffer boundaries
+	ChunkedReadStream chunked_stream(mem_stream.GetData(), serialized_size, 3);
+	verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(chunked_stream));
+
+	// 3. Unbuffered ReadStream fallback path
+	UnbufferedReadStream unbuffered_stream(mem_stream.GetData(), serialized_size);
+	verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(unbuffered_stream));
+
+	// 4. BufferedFileReader crossing FILE_BUFFER_SIZE boundaries
+	DuckDB db(nullptr);
+	auto &fs = db.instance->GetFileSystem();
+	auto path = TestCreatePath("binary_deserializer_fast_path.bin");
+	{
+		BufferedFileWriter writer(fs, db.instance->GetContext(), path);
+		writer.WriteData(mem_stream.GetData(), serialized_size);
+		writer.Sync();
+	}
+	{
+		BufferedFileReader reader(fs, path.c_str());
+		verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(reader));
+		REQUIRE(reader.CurrentOffset() == serialized_size);
+		REQUIRE(reader.Finished());
+
+		reader.Reset();
+		REQUIRE(reader.CurrentOffset() == 0);
+		verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(reader));
+		REQUIRE(reader.CurrentOffset() == serialized_size);
+
+		reader.Seek(0);
+		REQUIRE(reader.CurrentOffset() == 0);
+		verify_payload(*BinaryDeserializer::Deserialize<VarIntAndStringPayload>(reader));
+		REQUIRE(reader.CurrentOffset() == serialized_size);
+	}
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Test BinaryDeserializer rejects corrupt and truncated VarInts", "[serialization]") {
+	auto make_field_stream = [](const vector<uint8_t> &payload_bytes) {
+		MemoryStream stream;
+		stream.Write<field_id_t>(1);
+		stream.WriteData(payload_bytes.data(), payload_bytes.size());
+		auto len = stream.GetPosition();
+		stream.Rewind();
+		return pair<MemoryStream, idx_t>(std::move(stream), len);
+	};
+
+	// 11 continuation bytes exceed the 64-bit LEB128 limit
+	{
+		auto [stream, len] = make_field_stream({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
+		MemoryStream bounded(stream.GetData(), len);
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"),
+		                    Catch::Contains("Failed to decode LEB128 integer"));
+	}
+	{
+		auto [stream, len] = make_field_stream({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
+		UnbufferedReadStream unbuffered(stream.GetData(), len);
+		BinaryDeserializer deserializer(unbuffered);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"),
+		                    Catch::Contains("Failed to decode LEB128 integer"));
+	}
+
+	// 3 bytes exceed the 8-bit LEB128 limit
+	{
+		auto [stream, len] = make_field_stream({0x80, 0x80, 0x00});
+		MemoryStream bounded(stream.GetData(), len);
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint8_t>(1, "val"),
+		                    Catch::Contains("Failed to decode LEB128 integer"));
+	}
+
+	// Truncated stream mid-varint
+	{
+		auto [stream, len] = make_field_stream({0x80, 0x80});
+		MemoryStream bounded(stream.GetData(), len);
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"), Catch::Contains("not enough data"));
+	}
+
+	// Truncated stream mid-string (length = 10, only 3 bytes follow)
+	{
+		auto [stream, len] = make_field_stream({10, 'a', 'b', 'c'});
+		MemoryStream bounded(stream.GetData(), len);
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
+	}
+
+	// Corrupt huge string length (length = 0x7FFFFFFF, only 3 bytes follow) must fail without allocating gigabytes
+	{
+		auto [stream, len] = make_field_stream({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
+		MemoryStream bounded(stream.GetData(), len);
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
+	}
+	{
+		auto [stream, len] = make_field_stream({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
+		UnbufferedReadStream unbuffered(stream.GetData(), len);
+		BinaryDeserializer deserializer(unbuffered);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
+	}
 }
 
 } // namespace duckdb
