@@ -995,6 +995,9 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		} else if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 			// for a materialized CTE, we just take the cardinality of the right children
 			cte_cardinality = child_2_card;
+			if (!rhs_stats.stats_initialized) {
+				cte_cardinality = op->children[1]->EstimateCardinality(context);
+			}
 		} else {
 			throw InternalException("Unexpected CTE type in join order optimizer");
 		}
@@ -1017,6 +1020,10 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto cte_stats = optimizer.GetMaterializedCTEStats(cte_ref.cte_index);
 		auto rebound_stats = RelationStatisticsHelper::RebindOutputStats(cte_stats, cte_ref);
 		if (!rebound_stats) {
+			auto definition = optimizer.GetMaterializedCTEDefinition(cte_ref.cte_index);
+			if (definition) {
+				cte_ref.SetEstimatedCardinality(definition->EstimateCardinality(context));
+			}
 			stats_complete = false;
 			return false;
 		}
