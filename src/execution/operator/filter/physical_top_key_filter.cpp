@@ -157,8 +157,7 @@ public:
 		}
 		auto &boundary = selector.BoundaryKey();
 		if (id != dictionary_id || boundary != dictionary_boundary) {
-			// the entries are only compared after as many rows were: a dictionary or bound that changes with every
-			// chunk then never costs more than comparing the rows
+			// the entries are only compared after as many rows have come, which at most doubles the comparisons
 			stale_dictionary_rows += count;
 			if (stale_dictionary_rows < entry_count) {
 				return false;
