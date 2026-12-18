@@ -211,6 +211,12 @@ CREATE VIEW mixed.repeated AS
     ORDER BY invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'));
 
 statement ok
+CREATE VIEW mixed.spelling AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs
+    GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+
+statement ok
 CREATE VIEW mixed.nested AS
     SELECT (SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))) AS result
     FROM mixed.docs;
@@ -238,6 +244,11 @@ b
 
 query T
 SELECT * FROM mixed.repeated;
+----
+b
+
+query T
+SELECT * FROM mixed.spelling;
 ----
 b
 

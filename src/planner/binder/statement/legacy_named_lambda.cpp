@@ -644,13 +644,19 @@ void Binder::MatchStoredArrows(const ParsedExpression &reference, const ParsedEx
 			for (auto &arg : expr.Cast<FunctionExpression>().GetArguments()) {
 				if (arg.stored_lambda) {
 					result.push_back(arg.stored_lambda);
+				} else if (arg.GetExpression().GetExpressionClass() == ExpressionClass::LAMBDA &&
+				           arg.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() ==
+				               LambdaSyntaxType::LAMBDA_KEYWORD) {
+					// Expression equality ignores spelling. A keyword lambda already has a known reading.
+					result.push_back(make_shared_ptr<optional<bool>>(true));
 				}
 			}
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 			ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
 			    *expr.Cast<SubqueryExpression>().Subquery()->node,
-			    [&](unique_ptr<ParsedExpression> &child) { self(*child, result, self); });
+			    [&](unique_ptr<ParsedExpression> &child) { self(*child, result, self); },
+			    /*include_table_function_calls=*/true, {}, /*order_ctes_by_name=*/true);
 		}
 		ParsedExpressionIterator::EnumerateChildren(expr,
 		                                            [&](const ParsedExpression &child) { self(child, result, self); });

@@ -460,16 +460,18 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 		const bool stores_keyword_lambda = stored_in->GetStorageVersion() >= StorageVersion::V1_3_0;
 		auto visit_function = [&](FunctionExpression &function) {
 			auto &args = function.GetArgumentsMutable();
-			if (function.IsLegacyFunctionCall() ||
-			    std::none_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); })) {
+			if (function.IsLegacyFunctionCall()) {
 				return;
 			}
+			const bool named =
+			    std::any_of(args.begin(), args.end(), [](const FunctionArgument &arg) { return arg.HasName(); });
 			for (auto &arg : args) {
 				if (arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
 					continue;
 				}
 				auto &lambda = arg.GetExpression().Cast<LambdaExpression>();
-				if (!stores_keyword_lambda || lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW) {
+				if ((!stores_keyword_lambda && named) ||
+				    lambda.GetLambdaSyntaxType() == LambdaSyntaxType::SINGLE_ARROW) {
 					arg.TrackStoredLambda();
 					lambda_candidates.emplace_back(arg);
 				}
@@ -486,10 +488,21 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	for (auto &candidate : lambda_candidates) {
 		auto &arg = candidate.get();
 		auto selected = std::move(arg.stored_lambda);
-		if (!selected->value_or(false)) {
+		if (!selected->has_value()) {
 			continue;
 		}
 		auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();
+		if (!**selected) {
+			// Make an ambiguous JSON operand explicit before legacy storage loses the syntax setting.
+			vector<unique_ptr<ParsedExpression>> children;
+			children.push_back(std::move(lambda.LeftMutable()));
+			children.push_back(std::move(lambda.RightMutable()));
+			auto extract = make_uniq<FunctionExpression>(Identifier("json_extract"), std::move(children));
+			extract->SetAlias(lambda.GetAlias());
+			extract->SetQueryLocation(lambda.GetQueryLocation());
+			arg.GetExpressionMutable() = std::move(extract);
+			continue;
+		}
 		if (stored_in->GetStorageVersion() < StorageVersion::V1_3_0) {
 			throw BinderException(lambda, "This named lambda call requires storage version v1.3.0 or higher");
 		}

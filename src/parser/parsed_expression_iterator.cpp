@@ -93,6 +93,7 @@ struct QueryExpressionIterator {
 	const std::function<void(QueryNode &)> &node_callback;
 	bool include_table_function_calls = true;
 	const std::function<void(unique_ptr<ParsedExpression> &)> &select_callback = expr_callback;
+	bool order_ctes_by_name = false;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -374,17 +375,30 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 		ParsedExpressionIterator::EnumerateQueryNodeModifiers(node, expr_callback);
 	}
 
-	for (auto &kv : node.cte_map.map) {
+	auto visit_cte = [&](CommonTableExpressionInfo &cte) {
 		if (all_expressions) {
-			for (auto &expr : kv.second->key_targets) {
+			for (auto &expr : cte.key_targets) {
 				expr_callback(expr);
 			}
-			for (auto &expr : kv.second->payload_aggregates) {
+			for (auto &expr : cte.payload_aggregates) {
 				expr_callback(expr);
 			}
 		}
-		if (kv.second->query_node) {
-			Visit(*kv.second->query_node);
+		if (cte.query_node) {
+			Visit(*cte.query_node);
+		}
+	};
+	auto &ctes = node.cte_map.map;
+	if (order_ctes_by_name && ctes.size() > 1) {
+		// QueryNode::Equals matches CTEs by name, independently of declaration order.
+		auto names = ctes.Keys();
+		std::sort(names.begin(), names.end());
+		for (auto &name : names) {
+			visit_cte(*ctes.at(name));
+		}
+	} else {
+		for (auto &entry : ctes) {
+			visit_cte(*entry.second);
 		}
 	}
 	node_callback(node);
@@ -412,11 +426,12 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
     QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
-    bool include_table_function_calls,
-    const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback) {
+    bool include_table_function_calls, const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback,
+    bool order_ctes_by_name) {
 	QueryExpressionIterator {
 	    expr_callback,       DefaultRefCallback,           true,
-	    DefaultNodeCallback, include_table_function_calls, select_callback ? select_callback : expr_callback}
+	    DefaultNodeCallback, include_table_function_calls, select_callback ? select_callback : expr_callback,
+	    order_ctes_by_name}
 	    .Visit(node);
 }
 

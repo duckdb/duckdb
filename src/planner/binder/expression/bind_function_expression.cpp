@@ -265,8 +265,26 @@ BindResult ExpressionBinder::TryBindLambdaOrJson(const FunctionExpression &funct
 	auto json_bind_result = BindFunction(function, func.Cast<ScalarFunctionCatalogEntry>(), depth);
 	if (!json_bind_result.HasError()) {
 		for (auto &arg : function.GetArguments()) {
-			if (arg.stored_lambda) {
+			if (!arg.stored_lambda) {
+				continue;
+			}
+			if (arg.GetExpression().Cast<LambdaExpression>().GetLambdaSyntaxType() ==
+			    LambdaSyntaxType::SINGLE_ARROW_STORAGE) {
 				*arg.stored_lambda = false;
+			} else if (invalid_syntax) {
+				// A legacy reader permits arrow lambdas even when this writer requires JSON.
+				ColumnQualifier qualifier(binder, lambda_bindings);
+				bool use_names;
+				optional_idx unresolved;
+				GetLambdaArgumentIndex(func.Cast<ScalarFunctionCatalogEntry>().functions, function, use_names,
+				                       &qualifier, nullopt, &unresolved);
+				if (unresolved.IsValid()) {
+					auto &arrow = function.GetArguments()[unresolved.GetIndex()];
+					if (arrow.stored_lambda) {
+						*arrow.stored_lambda = false;
+					}
+				}
+				break;
 			}
 		}
 		return json_bind_result;
@@ -510,7 +528,6 @@ struct LambdaCallbackArgument {
 
 struct LambdaCallBinding {
 	idx_t call_index;
-	idx_t child_index;
 	bind_lambda_function_t callback;
 	bool use_argument_names;
 	//! In signature order. An invalid call index represents an omitted argument with a default.
@@ -568,8 +585,15 @@ optional<LogicalType> ArrowArgumentType(const ParsedExpression &expr, optional_p
 	    resolved.entry->ParentCatalog().IsSystemCatalog()) {
 		return LogicalType::LIST(LogicalType::ANY);
 	}
+	// A lambda has no standalone type. Avoid recursively probing its siblings.
+	if (function.IsLambdaFunction()) {
+		return nullopt;
+	}
 	vector<FunctionCallArgument> arguments;
 	for (auto &arg : function.GetArguments()) {
+		if (!arg.HasName() && !arguments.empty() && arguments.back().name.IsSet()) {
+			return nullopt;
+		}
 		auto type = ArrowArgumentType(arg.GetExpression(), qualifier);
 		if (!type) {
 			return nullopt;
@@ -681,8 +705,7 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 		for (idx_t arg_idx = 0; arg_idx < mapping->size(); arg_idx++) {
 			parameter_arguments[(*mapping)[arg_idx]].push_back(arg_idx);
 		}
-		LambdaCallBinding candidate {
-		    DConstants::INVALID_INDEX, DConstants::INVALID_INDEX, callback, use_argument_names, {}, {}};
+		LambdaCallBinding candidate {DConstants::INVALID_INDEX, callback, use_argument_names, {}, {}};
 		for (idx_t param_idx = 0; param_idx < signature.GetParameterCount(); param_idx++) {
 			auto &parameter = signature.GetParameter(param_idx);
 			auto &supplied = parameter_arguments[param_idx];
@@ -695,7 +718,6 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 				}
 				D_ASSERT(supplied.size() == 1);
 				candidate.call_index = supplied[0];
-				candidate.child_index = candidate.callback_arguments.size();
 			}
 			for (auto arg_idx : supplied) {
 				candidate.callback_arguments.push_back({arg_idx, LogicalType::INVALID});
@@ -708,9 +730,8 @@ optional<LambdaCallBinding> MatchLambdaCall(const ScalarFunctionSet &functions, 
 			error = BinderException(function, "A scalar lambda function must have one required lambda parameter");
 			return nullopt;
 		}
-		if (result &&
-		    (result->call_index != candidate.call_index || result->child_index != candidate.child_index ||
-		     result->callback != candidate.callback || result->callback_arguments != candidate.callback_arguments)) {
+		if (result && (result->call_index != candidate.call_index || result->callback != candidate.callback ||
+		               result->callback_arguments != candidate.callback_arguments)) {
 			error = BinderException(function, "Matching scalar overloads disagree on the lambda binding");
 			return nullopt;
 		}

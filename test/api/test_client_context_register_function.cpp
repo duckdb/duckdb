@@ -159,6 +159,21 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		    ScalarFunction("json_or_lambda", {LogicalType::ANY, LogicalType::ANY}, LogicalType::INTEGER, ReturnInteger),
 		    json_or_lambda);
 		register_function(copy_function(Identifier("list_transform")), json_or_lambda);
+		for (const auto &operand : {"pow(x := 1, 2)", "abs(pow(x := 1, 2))"}) {
+			auto invalid = con.Query(
+			    StringUtil::Format("SELECT json_or_lambda(%s, j -> 'a') FROM (VALUES ('{}'::JSON)) t(j)", operand));
+			REQUIRE_FAIL(invalid);
+			INFO(invalid->GetError());
+			CHECK(StringUtil::Contains(invalid->GetError(), "cannot follow named arguments"));
+		}
+		string nested = "[4]";
+		for (idx_t i = 0; i < 32; i++) {
+			nested = "json_or_lambda(" + nested + ", x -> 'a')";
+		}
+		auto nested_result = con.Query("SELECT " + nested + "::VARCHAR");
+		REQUIRE_NO_FAIL(*nested_result);
+		CHECK(CHECK_COLUMN(nested_result, 0, {"[a]"}));
+
 		auto shadowed =
 		    con.Query("SELECT json_or_lambda([4], x -> 'a')::VARCHAR FROM (VALUES ('{\"a\":9}'::JSON)) t(x)");
 		REQUIRE_NO_FAIL(*shadowed);
@@ -192,6 +207,26 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		auto path = TestCreatePath("mixed_lambda.db");
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved (STORAGE_VERSION 'v1.5.0')"));
+		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.ownership AS
+		    SELECT (SELECT max(json_or_lambda(CASE WHEN true THEN 1 END, x -> 'a'))) AS r
+		    FROM (VALUES ('{"a":9}'::JSON), ('{"a":8}'::JSON)) t(x))"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.derived AS
+		    SELECT COLUMNS('->') AS r FROM (
+		        SELECT json_or_lambda(CASE WHEN true THEN 1 END, x -> 'a')
+		        FROM (VALUES ('{"a":9}'::JSON)) t(x)))"));
+		auto check_ownership = [&](const string &view) {
+			auto rows = con.Query("SELECT r FROM " + view);
+			REQUIRE_NO_FAIL(*rows);
+			CHECK(rows->RowCount() == 1);
+			CHECK(CHECK_COLUMN(rows, 0, {1}));
+		};
+		check_ownership("saved.ownership");
+		REQUIRE_NO_FAIL(con.Query("SET lambda_syntax = 'ENABLE_SINGLE_ARROW'"));
+		REQUIRE_NO_FAIL(con.Query("SET VARIABLE dim = 1"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.dimension AS
+		    SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r
+		    FROM (SELECT [4] AS xs, '{}'::JSON AS x), range(array_length([1], getvariable('dim')::BIGINT)))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.v AS SELECT json_or_lambda([i], x -> 'a') AS r "
 		                          "FROM (VALUES (4, '{\"a\":9}'::JSON)) t(i, x)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE VIEW saved.list_view AS SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r "
@@ -210,6 +245,14 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		                          source + "', columns={'xs':'INTEGER[]','x':'JSON'})"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.items(j INTEGER, x JSON)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO saved.items VALUES (1, '{}')"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE saved.cte_items AS SELECT [j] AS xs, j, x FROM saved.items"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.reordered_ctes AS
+		    SELECT (WITH a AS (SELECT json_or_lambda(xs, x -> 'a') AS r FROM saved.cte_items),
+		                 b AS (SELECT json_or_lambda(j, x -> 'a') AS r FROM saved.cte_items)
+		            SELECT a.r::VARCHAR || b.r::VARCHAR FROM a, b) AS r
+		    ORDER BY (WITH b AS (SELECT json_or_lambda(j, x -> 'a') AS r FROM saved.cte_items),
+		                   a AS (SELECT json_or_lambda(xs, x -> 'a') AS r FROM saved.cte_items)
+		              SELECT a.r::VARCHAR || b.r::VARCHAR FROM a, b))"));
 		REQUIRE_NO_FAIL(con.Query("SET VARIABLE n = 1"));
 		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.bad_range AS
 		    SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r
@@ -267,6 +310,13 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
+		check_ownership("saved.ownership");
+		check_ownership("saved.derived");
+		auto ctes = con.Query(R"(SELECT (length(regexp_extract_all(sql, 'lambda x:')) = 2
+		                         AND NOT contains(sql, 'json_or_lambda(j, (lambda'))::INT
+		                         FROM duckdb_views() WHERE view_name = 'reordered_ctes' )");
+		REQUIRE_NO_FAIL(*ctes);
+		CHECK(CHECK_COLUMN(ctes, 0, {1}));
 		auto rendered_check = con.Query("SELECT contains(expression, '->')::INT "
 		                                "FROM duckdb_constraints() WHERE table_name = 'checked_list'");
 		REQUIRE_NO_FAIL(*rendered_check);
@@ -340,11 +390,22 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		CHECK(StringUtil::Contains(rejected->GetError(), "stored arrow binding is unknown"));
 		TestDeleteDirectory(export_path);
 		REQUIRE_NO_FAIL(con.Query("DROP MACRO unknown_arrow"));
+		REQUIRE_NO_FAIL(con.Query("SET VARIABLE dim = 2"));
+		auto failed_export = con.Query("EXPORT DATABASE '" + export_path + "'");
+		REQUIRE_FAIL(failed_export);
+		CHECK(StringUtil::Contains(failed_export->GetError(), "array_length for lists with dimensions other than 1"));
+		TestDeleteDirectory(export_path);
+		REQUIRE_NO_FAIL(con.Query("SET VARIABLE dim = 1"));
 		REQUIRE_NO_FAIL(con.Query("EXPORT DATABASE '" + export_path + "'"));
 		REQUIRE_NO_FAIL(con.Query("USE memory"));
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
+		check_ownership("ownership");
+		check_ownership("derived");
+		auto imported_views = con.Query("SELECT r FROM reordered_ctes UNION ALL SELECT r FROM dimension");
+		REQUIRE_NO_FAIL(*imported_views);
+		CHECK(CHECK_COLUMN(imported_views, 0, {"[a]1", "[a]"}));
 		auto folded = con.Query("SELECT r FROM folded UNION ALL SELECT r FROM repeated_subquery");
 		REQUIRE_NO_FAIL(*folded);
 		CHECK(CHECK_COLUMN(folded, 0, {1, 1}));
@@ -479,6 +540,20 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	auto result = con.Query("SELECT saved.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
 	CHECK(CHECK_COLUMN(result, 0, {"[1, 2, 10, 20]"}));
+	auto direct = con.Query(R"(SELECT list_reduce(initial_value := init, "lambda" := f, list := l)
+	                           FROM (VALUES (11, 22, 33)) t(l, f, init)
+	                           GROUP BY list_reduce(initial_value := init, "lambda" := f, list := l))");
+	REQUIRE_NO_FAIL(*direct);
+	CHECK(CHECK_COLUMN(direct, 0, {11}));
+	auto grouped = con.Query(R"(SELECT saved.fwd(l, f, init) FROM (VALUES (11, 22, 33)) t(l, f, init)
+	                            GROUP BY list_reduce(initial_value := init, "lambda" := f, list := l))");
+	REQUIRE_NO_FAIL(*grouped);
+	CHECK(CHECK_COLUMN(grouped, 0, {11}));
+	auto positional = con.Query(R"(SELECT saved.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR
+	                               GROUP BY list_reduce(initial_value := [10, 20],
+	                                                    "lambda" := lambda a, b: list_append(a, b), list := [1, 2]))");
+	REQUIRE_NO_FAIL(*positional);
+	CHECK(CHECK_COLUMN(positional, 0, {"[1, 2, 10, 20]"}));
 	auto require_mapping_error = [&](const string &sql) {
 		auto write = con.Query(sql);
 		REQUIRE_FAIL(write);

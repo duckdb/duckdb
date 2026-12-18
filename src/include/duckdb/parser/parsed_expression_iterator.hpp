@@ -44,7 +44,8 @@ public:
 	EnumerateAllQueryNodeChildren(QueryNode &node,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
 	                              bool include_table_function_calls = true,
-	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback = {});
+	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback = {},
+	                              bool order_ctes_by_name = false);
 
 	//! The same, also calling back for every table reference and query node
 	static void
