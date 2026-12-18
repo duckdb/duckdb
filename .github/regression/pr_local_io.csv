@@ -1,3 +1,4 @@
 benchmark/tpch/sf1-parquet/q01.benchmark
 benchmark/tpch/sf1-parquet/q09.benchmark
 benchmark/csv/16_byte_values.benchmark
+benchmark/csv/multiple_gzip_files_small.benchmark

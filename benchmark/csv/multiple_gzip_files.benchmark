@@ -1,0 +1,27 @@
+# name: benchmark/csv/multiple_gzip_files.benchmark
+# description: Unordered scan with 8 threads that reads a gzip CSV file of several buffers 16 times. The file is one gzip member, as gzip writes it
+# group: [csv]
+
+name CSV Read Benchmark over multiple gzip files
+group csv
+
+load
+COPY (SELECT i, md5(i::VARCHAR) AS h, i % 977 AS k FROM range(1500000) t(i)) TO '${BENCHMARK_DIR}/multiple_gzip_files.csv' (FORMAT csv, HEADER);
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('${BENCHMARK_DIR}/multiple_gzip_files.csv')) TO '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+init
+SET threads=8;
+
+run
+SELECT count(*), sum(i)
+FROM read_csv(['${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz',
+          '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz', '${BENCHMARK_DIR}/multiple_gzip_files.csv.gz'])
+
+result II
+24000000	17999988000000

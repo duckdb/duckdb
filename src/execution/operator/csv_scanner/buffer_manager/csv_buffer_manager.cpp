@@ -1,6 +1,9 @@
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_sequential_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_random_access_buffer_manager.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_compressed_buffer_manager.hpp"
 #include "duckdb/function/table/read_csv.hpp"
@@ -11,7 +14,8 @@ CSVBufferManager::CSVBufferManager(ClientContext &context_p, const CSVReaderOpti
                                    const OpenFileInfo &file_p, bool per_file_single_threaded_p,
                                    unique_ptr<CSVFileHandle> file_handle_p)
     : file_handle(std::move(file_handle_p)), context(context_p), per_file_single_threaded(per_file_single_threaded_p),
-      file(file_p), buffer_size(options.buffer_size_option.GetValue()) {
+      file(file_p), buffer_size(options.buffer_size_option.GetValue()),
+      bytes_per_thread(CSVIterator::BytesPerThread(options)) {
 	D_ASSERT(file_handle);
 }
 
@@ -32,6 +36,56 @@ shared_ptr<CSVBufferManager> CSVBufferManager::Open(ClientContext &context, cons
 	}
 	return make_shared_ptr<CSVSequentialBufferManager>(context, options, file, per_file_single_threaded,
 	                                                   std::move(file_handle));
+}
+
+void CSVBufferManager::StartScan(bool per_file_single_threaded_p) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	StartScanLocked(per_file_single_threaded_p);
+}
+
+void CSVBufferManager::StartScanLocked(bool per_file_single_threaded_p) {
+	per_file_single_threaded = per_file_single_threaded_p;
+	scan_generation++;
+	// the earlier scan is not told about what this one reads
+	read_listener.reset();
+	windowed_scan = false;
+	first_scan_buffer = 0;
+	window_start = 0;
+}
+
+void CSVBufferManager::SetScanWindow(const weak_ptr<InputListener> &listener, const idx_t first_scan_buffer_p,
+                                     const bool release_skipped) {
+	read_listener = listener;
+	windowed_scan = true;
+	scan_window_buffers = ScanWindowBuffersForThreads();
+	first_scan_buffer = first_scan_buffer_p;
+	window_start = 0;
+	if (!release_skipped) {
+		return;
+	}
+	for (idx_t buffer_idx = 0; buffer_idx < first_scan_buffer && buffer_idx < cached_buffers.size(); buffer_idx++) {
+		cached_buffers[buffer_idx].reset();
+	}
+}
+
+void CSVBufferManager::ScanWindowMoved() {
+	if (!windowed_scan) {
+		return;
+	}
+	const auto listener = read_listener.lock();
+	if (listener) {
+		listener->InputReleased();
+	}
+}
+
+idx_t CSVBufferManager::ScanWindowBuffers() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return windowed_scan ? scan_window_buffers : ScanWindowBuffersForThreads();
+}
+
+idx_t CSVBufferManager::ScanGeneration() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return scan_generation;
 }
 
 bool CSVBufferManager::HasKnownBufferRanges() const {
@@ -84,6 +138,26 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 
 idx_t CSVBufferManager::GetBufferSize() const {
 	return buffer_size;
+}
+
+idx_t CSVBufferManager::GetBufferAllocationSize() const {
+	// as CSVBuffer::AllocateBuffer allocates it
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	return BufferManager::GetAllocSize(MaxValue<idx_t>(buffer_manager.GetBlockSize(), buffer_size) +
+	                                   Storage::DEFAULT_BLOCK_HEADER_SIZE);
+}
+
+idx_t CSVBufferManager::ReadAheadCharge() const {
+	return RetainedBufferLimit() * GetBufferAllocationSize();
+}
+
+idx_t CSVBufferManager::ScanWindowBuffersForThreads() const {
+	const idx_t threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	// a part is no larger than a buffer
+	const idx_t part_size = MinValue<idx_t>(bytes_per_thread, buffer_size);
+	const idx_t buffers_for_threads = (threads * part_size + buffer_size - 1) / MaxValue<idx_t>(buffer_size, 1);
+	const idx_t buffers_in_bytes = SCAN_WINDOW_BYTES / GetBufferAllocationSize();
+	return MaxValue<idx_t>(MIN_SCAN_WINDOW_BUFFERS, MinValue<idx_t>(buffers_for_threads, buffers_in_bytes));
 }
 
 idx_t CSVBufferManager::BufferCount() const {

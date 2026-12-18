@@ -13,3 +13,4 @@ benchmark/csv/lineitem_q6.benchmark
 benchmark/csv/lineitem_load.benchmark
 benchmark/csv/lineitem_quoted_count.benchmark
 benchmark/csv/lineitem_crlf_count.benchmark
+benchmark/csv/multiple_gzip_files.benchmark

@@ -102,6 +102,7 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_states.hpp"
+#include "duckdb/common/multi_file/pending_input.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -134,6 +135,7 @@
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
+#include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
@@ -1156,6 +1158,25 @@ struct EnumStringInfo<CAPIResultSetType> {
 
 template const char *EnumUtil::ToChars<CAPIResultSetType>(CAPIResultSetType value);
 template CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<CSVNextBoundary> {
+	static constexpr const char *NAME = "CSVNextBoundary";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVNextBoundary::NONE), "NONE" },
+		{ static_cast<uint32_t>(CSVNextBoundary::SAME_BUFFER), "SAME_BUFFER" },
+		{ static_cast<uint32_t>(CSVNextBoundary::NEXT_BUFFER), "NEXT_BUFFER" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<CSVNextBoundary>(CSVNextBoundary value);
+template CSVNextBoundary EnumUtil::FromString<CSVNextBoundary>(const char *value);
 
 namespace {
 template <>
@@ -4631,12 +4652,13 @@ namespace {
 template <>
 struct EnumStringInfo<MultiFileClaimResult> {
 	static constexpr const char *NAME = "MultiFileClaimResult";
-	static constexpr uint32_t COUNT = 3;
+	static constexpr uint32_t COUNT = 4;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(MultiFileClaimResult::CLAIMED), "CLAIMED" },
 		{ static_cast<uint32_t>(MultiFileClaimResult::EXHAUSTED), "EXHAUSTED" },
-		{ static_cast<uint32_t>(MultiFileClaimResult::WAIT_OPEN), "WAIT_OPEN" }
+		{ static_cast<uint32_t>(MultiFileClaimResult::WAIT_OPEN), "WAIT_OPEN" },
+		{ static_cast<uint32_t>(MultiFileClaimResult::PARKED), "PARKED" }
 	};
 	return values;
 	}
@@ -6298,6 +6320,26 @@ struct EnumStringInfo<SamplingState> {
 
 template const char *EnumUtil::ToChars<SamplingState>(SamplingState value);
 template SamplingState EnumUtil::FromString<SamplingState>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<ScanClaimResult> {
+	static constexpr const char *NAME = "ScanClaimResult";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ScanClaimResult::CLAIMED), "CLAIMED" },
+		{ static_cast<uint32_t>(ScanClaimResult::PENDING), "PENDING" },
+		{ static_cast<uint32_t>(ScanClaimResult::WAITING), "WAITING" },
+		{ static_cast<uint32_t>(ScanClaimResult::EXHAUSTED), "EXHAUSTED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<ScanClaimResult>(ScanClaimResult value);
+template ScanClaimResult EnumUtil::FromString<ScanClaimResult>(const char *value);
 
 namespace {
 template <>
