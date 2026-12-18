@@ -4,6 +4,7 @@ add_library_unity(
   add.cpp
   arithmetic.cpp
   cast.cpp
+  avg_divide.cpp
   decimal_division.cpp
   multiply.cpp
   subtract.cpp)
