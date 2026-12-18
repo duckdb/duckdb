@@ -40,7 +40,19 @@ FunctionStatisticsInput::TryPropagateLambdaStats(ClientContext &context, idx_t l
 		}
 	}
 	if (propagator) {
-		return propagator->PropagateLambdaStatistics(lambda.LambdaExprMutable(), body_input_stats);
+		optional_ptr<const Expression> executed_body;
+		if (bind_data && expr.Function().HasBindLambdaCallback()) {
+			executed_body = bind_data->Cast<LambdaFunctionData>().GetLambdaExpression();
+		}
+		D_ASSERT(!executed_body || Expression::Equals(*lambda.LambdaExpr(), *executed_body));
+		auto result = propagator->PropagateLambdaStatistics(lambda.LambdaExprMutable(), body_input_stats);
+		if (executed_body) {
+			// the function executes its own copy of the body, which the propagation can have rewritten
+			auto rewritten_body = lambda.LambdaExpr()->Copy();
+			ExpressionFilter::CopyVerificationStats(*lambda.LambdaExpr(), *rewritten_body);
+			bind_data.write().Cast<LambdaFunctionData>().SetLambdaExpression(std::move(rewritten_body));
+		}
+		return result;
 	}
 	// another caller, whose statistics need not hold for every row: derive those of the body without rewriting it
 	vector<optional_ptr<const BaseStatistics>> borrowed_stats;

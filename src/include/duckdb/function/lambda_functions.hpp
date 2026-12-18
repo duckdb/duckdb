@@ -28,6 +28,8 @@ struct LambdaFunctionData : public FunctionData {
 	//! kept in the children do not contain it, so it has to be recovered when they are deserialized.
 	//! Returns nullptr if this bind data carries no lambda (e.g. a NULL list argument).
 	DUCKDB_API virtual unique_ptr<Expression> RecoverLambdaChild() const = 0;
+	//! Replaces the lambda expression that the function executes, e.g. by one that statistics rewrote
+	DUCKDB_API virtual void SetLambdaExpression(unique_ptr<Expression> lambda_expr) = 0;
 };
 
 struct ListLambdaBindData final : public LambdaFunctionData {
@@ -65,6 +67,10 @@ public:
 
 	optional_ptr<const Expression> GetLambdaExpression() const override {
 		return lambda_expr.get();
+	}
+
+	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
+		lambda_expr = std::move(lambda_expr_p);
 	}
 
 	//! Defined inline so that this class keeps emitting its vtable in every translation unit that uses it -

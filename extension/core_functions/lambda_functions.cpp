@@ -422,12 +422,10 @@ static unique_ptr<BaseStatistics> PropagateLambdaStats(ClientContext &context, F
 	    children[LambdaFunctions::LIST_LAMBDA_INDEX]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
 		return nullptr;
 	}
-	auto &lambda = children[LambdaFunctions::LIST_LAMBDA_INDEX]->Cast<BoundLambdaExpression>();
 	auto &bind_data = input.bind_data->Cast<ListLambdaBindData>();
 	if (!bind_data.lambda_expr) {
 		return nullptr;
 	}
-	D_ASSERT(Expression::Equals(*lambda.LambdaExpr(), *bind_data.lambda_expr));
 	auto &list_stats = input.child_stats[0];
 
 	const idx_t element_index = bind_data.has_index ? 1 : 0;
@@ -438,8 +436,6 @@ static unique_ptr<BaseStatistics> PropagateLambdaStats(ClientContext &context, F
 	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[LambdaFunctions::LIST_LAMBDA_INDEX]);
 	input.TryPropagateLambdaStats(context, LambdaFunctions::LIST_LAMBDA_INDEX, std::move(parameter_stats),
 	                              std::move(capture_stats));
-	// the body that is executed is a copy of the body of the lambda, which the propagation can rewrite
-	input.bind_data.write().Cast<ListLambdaBindData>().lambda_expr = lambda.LambdaExpr()->Copy();
 	return nullptr;
 }
 

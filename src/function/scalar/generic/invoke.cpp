@@ -71,6 +71,10 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 		auto &bound_lambda_expr = lambda_expr->Cast<BoundLambdaExpression>();
 		return bound_lambda_expr.LambdaExpr().get();
 	}
+
+	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
+		lambda_expr.write().Cast<BoundLambdaExpression>().LambdaExprMutable() = std::move(lambda_expr_p);
+	}
 };
 
 struct LambdaInvokeState final : public FunctionLocalState {
@@ -155,15 +159,7 @@ unique_ptr<BaseStatistics> LambdaInvokeStats(ClientContext &context, FunctionSta
 		arg_stats.push_back(input.child_stats[i].ToUnique());
 	}
 	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[0]);
-	auto result = input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
-	if (!input.propagator || !input.bind_data || children[0]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
-		return result;
-	}
-	// the lambda that is executed is a copy of the lambda argument, whose body the propagation can rewrite
-	auto lambda_copy = children[0]->Copy();
-	lambda_copy->Cast<BoundLambdaExpression>().CapturesMutable().clear();
-	input.bind_data.write().Cast<LambdaInvokeData>().lambda_expr = std::move(lambda_copy);
-	return result;
+	return input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
 }
 
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
