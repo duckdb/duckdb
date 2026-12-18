@@ -91,8 +91,8 @@ static bool IsJoinFilterPushdownIntegralType(const LogicalType &type) {
 	return type.IsIntegral() && GetTypeIdSize(type.InternalType()) <= GetTypeIdSize(PhysicalType::INT64);
 }
 
-static bool IsJoinFilterPushdownIntegralCast(const LogicalType &src, const LogicalType &tgt) {
-	return IsJoinFilterPushdownIntegralType(src) && IsJoinFilterPushdownIntegralType(tgt);
+bool JoinFilterPushdownOptimizer::IsIntegralCast(const LogicalType &source, const LogicalType &target) {
+	return IsJoinFilterPushdownIntegralType(source) && IsJoinFilterPushdownIntegralType(target);
 }
 
 static bool IsJoinFilterPushdownVariantIntegralCast(const LogicalType &src, const LogicalType &tgt) {
@@ -148,7 +148,7 @@ static optional_ptr<const Expression> TraceJoinFilterInput(const Expression &exp
 	}
 	auto &input = *children[0];
 	if (BoundCastExpression::IsCast(expr)) {
-		if (!IsJoinFilterPushdownIntegralCast(input.GetReturnType(), type) &&
+		if (!JoinFilterPushdownOptimizer::IsIntegralCast(input.GetReturnType(), type) &&
 		    !IsJoinFilterPushdownVariantIntegralCast(input.GetReturnType(), type)) {
 			return nullptr;
 		}

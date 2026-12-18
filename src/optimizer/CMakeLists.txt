@@ -29,7 +29,8 @@ set(OPTIMIZER_AGGREGATE_PLACEMENT
     partial_aggregate_pushdown.cpp
     scalar_aggregate_merger.cpp
     self_join_aggregate.cpp
-    set_operation_aggregate.cpp)
+    set_operation_aggregate.cpp
+    union_aggregate_merge.cpp)
 set_source_files_properties(${OPTIMIZER_AGGREGATE_PLACEMENT}
                             PROPERTIES UNITY_GROUP aggregate_placement)
 
@@ -49,6 +50,7 @@ set_source_files_properties(${OPTIMIZER_JOIN_REWRITES} PROPERTIES UNITY_GROUP
 
 set(OPTIMIZER_CTE
     common_subplan_optimizer.cpp
+    plan_signature.cpp
     cte_filter_helpers.cpp
     cte_definition_scope.cpp
     cte_join_filter_collector.cpp

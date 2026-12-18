@@ -12,11 +12,15 @@
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/execution/index/index_type.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+
+#include <functional>
 
 namespace duckdb {
 
+class BoundIndex;
 class ColumnList;
-class IndexEntry;
+struct DataTableInfo;
 class TableFilterSet;
 
 //! The table scan an index scan answers
@@ -32,16 +36,34 @@ struct IndexScanTableInput {
 	VisibilityBound visibility_bound;
 };
 
+//! An index of the table that a scan with the filters of the table scan can use, with the scan of the index itself
+//! initialized. The handle excludes writers while the candidate lives.
+struct IndexScanCandidate {
+	IndexScanCandidate(const IndexType &index_type, IndexReadHandle<BoundIndex> handle);
+	~IndexScanCandidate();
+
+	const IndexType &index_type;
+	IndexReadHandle<BoundIndex> handle;
+	//! The filters the index type has a filter strategy for
+	vector<IndexScanKey> scan_keys;
+	unique_ptr<IndexScanState> state;
+	//! The row limit the scan init of the index sets, which covers its deltas as well. Unset means no limit.
+	optional_idx row_limit;
+};
+
 //! Scans an index of any type through the scan callbacks of its index type
 class IndexScan {
 public:
 	//! Whether the index type can be scanned
 	static bool HasScanCallbacks(const IndexType &index_type);
-	//! Matches the filters against the filter strategies of the index type and collects the sorted, distinct row ids
-	//! of the scan for the matching ones. The rows are a superset of the visible rows satisfying the filters.
-	//! Returns false if the index is not used: it declines, or produces more row ids than the limit it sets.
-	static bool TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-	                    unsafe_vector<row_t> &row_ids);
+	//! Offers the callback the indexes of the table that a scan with the filters can use, in the order the table scan
+	//! probes them, until the callback accepts one by returning true. Binds the unbound indexes of the scannable
+	//! types first. Returns whether an index was accepted.
+	static bool TryCandidates(const IndexScanTableInput &input, DataTableInfo &info,
+	                          const std::function<bool(IndexScanCandidate &)> &callback);
+	//! Collects the sorted, distinct row ids of the scan of the candidate and its deltas. The rows are a superset of
+	//! the visible rows satisfying the filters. Returns false if the index produces more row ids than its limit.
+	static bool Scan(const IndexScanTableInput &input, IndexScanCandidate &candidate, unsafe_vector<row_t> &row_ids);
 };
 
 } // namespace duckdb
