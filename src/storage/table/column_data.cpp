@@ -90,16 +90,15 @@ StorageManager &ColumnData::GetStorageManager() const {
 }
 
 bool ColumnData::HasUpdates() const {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
-		return false;
-	}
-	// Also synchronizes callers with the writer; the guard does not publish a constructed segment.
-	lock_guard<mutex> update_guard(update_lock);
-	return updates.get();
+	return updated_vectors.load(std::memory_order_acquire) != 0;
+}
+
+bool ColumnData::MayHaveUpdates(idx_t vector_index) const {
+	return (updated_vectors.load(std::memory_order_acquire) & VectorUpdateBit(vector_index)) != 0;
 }
 
 bool ColumnData::HasChanges(idx_t start_row, idx_t end_row) const {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
+	if (!updated_vectors.load(std::memory_order_acquire)) {
 		return false;
 	}
 	lock_guard<mutex> update_guard(update_lock);
@@ -164,11 +163,12 @@ void ColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx)
 	state.last_offset = 0;
 }
 
-ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
+ScanVectorType ColumnData::GetVectorScanType(ColumnScanState &state, idx_t vector_index, idx_t scan_count,
+                                             Vector &result) {
 	if (result.GetVectorType() != VectorType::FLAT_VECTOR) {
 		return ScanVectorType::SCAN_ENTIRE_VECTOR;
 	}
-	if (HasUpdates()) {
+	if (MayHaveUpdates(vector_index)) {
 		// if we have updates we need to merge in the updates
 		// always need to scan flat vectors
 		return ScanVectorType::SCAN_FLAT_VECTOR;
@@ -341,7 +341,7 @@ void ColumnData::FilterVector(ColumnScanState &state, Vector &result, idx_t targ
 }
 
 unique_ptr<BaseStatistics> ColumnData::GetUpdateStatistics() {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
+	if (!updated_vectors.load(std::memory_order_acquire)) {
 		return nullptr;
 	}
 	lock_guard<mutex> update_guard(update_lock);
@@ -350,7 +350,7 @@ unique_ptr<BaseStatistics> ColumnData::GetUpdateStatistics() {
 
 void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
                               UpdateScanType update_type) {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
+	if (!MayHaveUpdates(vector_index)) {
 		return;
 	}
 	lock_guard<mutex> update_guard(update_lock);
@@ -364,22 +364,15 @@ void ColumnData::FetchUpdates(TransactionData transaction, idx_t vector_index, V
 	updates->FetchUpdates(transaction, vector_index, result);
 }
 
-void ColumnData::FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx) {
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
-		return;
-	}
-	lock_guard<mutex> update_guard(update_lock);
-	if (!updates) {
-		return;
-	}
-	const idx_t offset = NumericCast<idx_t>(row_id);
-	updates->FetchRows(transaction, &offset, *FlatVector::IncrementalSelectionVector(), 1, result, result_idx);
-}
-
 bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                 Vector &update_vector, row_t *row_ids, idx_t update_count,
                                 optional_ptr<const Vector> base_vector, idx_t row_group_start) {
-	if (!base_vector && !updates_may_exist.load(std::memory_order_acquire)) {
+	D_ASSERT(update_count > 0);
+	if (row_ids[0] < UnsafeNumericCast<row_t>(row_group_start)) {
+		throw InternalException("ColumnData::UpdateInternal - row id out of range");
+	}
+	const idx_t vector_index = (UnsafeNumericCast<idx_t>(row_ids[0]) - row_group_start) / STANDARD_VECTOR_SIZE;
+	if (!base_vector && !MayHaveUpdates(vector_index)) {
 		return false;
 	}
 	lock_guard<mutex> update_guard(update_lock);
@@ -387,12 +380,17 @@ bool ColumnData::UpdateInternal(TransactionData transaction, DuckTableEntry &tab
 		if (!base_vector) {
 			return false;
 		}
-		// Publish before construction so readers synchronize through update_lock.
-		updates_may_exist.store(true, std::memory_order_release);
 		updates = make_uniq<UpdateSegment>(*this);
 	}
-	return updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
-	                       row_group_start);
+	const bool updated = updates->Update(transaction, table_entry, column_index, update_vector, row_ids, update_count,
+	                                     base_vector, row_group_start);
+	const uint64_t vector_bit = VectorUpdateBit(vector_index);
+	const auto current_mask = updated_vectors.load(std::memory_order_relaxed);
+	if (!(current_mask & vector_bit) && updates->HasUpdates(vector_index)) {
+		// All writes to updated_vectors happen under update_lock, so a release store suffices.
+		updated_vectors.store(current_mask | vector_bit, std::memory_order_release);
+	}
+	return updated;
 }
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -407,7 +405,7 @@ idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, Co
 
 idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                              idx_t target_scan, UpdateScanType update_type) {
-	auto scan_type = GetVectorScanType(state, target_scan, result);
+	auto scan_type = GetVectorScanType(state, vector_index, target_scan, result);
 	return ScanVector(transaction, vector_index, state, result, target_scan, scan_type, update_type);
 }
 
@@ -445,7 +443,7 @@ idx_t ColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t scan_c
 	const idx_t start_row = state.offset_in_column;
 	auto scanned = ScanVector(state, result, scan_count, ScanVectorType::SCAN_FLAT_VECTOR, result_offset);
 	if (state.scan_options && state.scan_options->scan_transaction) {
-		if (scanned > 0 && updates_may_exist.load(std::memory_order_acquire)) {
+		if (scanned > 0 && HasUpdates()) {
 			lock_guard<mutex> update_guard(update_lock);
 			if (updates) {
 				updates->FetchRange(*state.scan_options->scan_transaction, start_row, scanned, result, result_offset);
@@ -817,7 +815,18 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 		return;
 	}
 	FetchBaseRows(state.context, offsets, sel, fetch_count, result, result_offset);
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
+	const auto mask = updated_vectors.load(std::memory_order_acquire);
+	if (!mask) {
+		return;
+	}
+	bool may_have_updates = false;
+	for (idx_t i = 0; i < fetch_count; i++) {
+		if (mask & VectorUpdateBit(offsets[sel.get_index(i)] / STANDARD_VECTOR_SIZE)) {
+			may_have_updates = true;
+			break;
+		}
+	}
+	if (!may_have_updates) {
 		return;
 	}
 	const lock_guard<mutex> update_guard(update_lock);
@@ -1021,7 +1030,7 @@ void ColumnData::CheckpointScan(ColumnSegment &segment, ColumnScanState &state, 
                                 Vector &scan_vector) const {
 	segment.Scan(state, count, scan_vector, 0, ScanVectorType::SCAN_FLAT_VECTOR);
 
-	if (updates) {
+	if (HasUpdates()) {
 		D_ASSERT(scan_vector.GetVectorType() == VectorType::FLAT_VECTOR);
 		updates->FetchCommittedRange(state.offset_in_column, count, scan_vector);
 	}

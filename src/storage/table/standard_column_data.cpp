@@ -24,16 +24,17 @@ void StandardColumnData::SetDataType(ColumnDataType data_type) {
 	validity->SetDataType(data_type);
 }
 
-ScanVectorType StandardColumnData::GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result) {
+ScanVectorType StandardColumnData::GetVectorScanType(ColumnScanState &state, idx_t vector_index, idx_t scan_count,
+                                                     Vector &result) {
 	// if either the current column data, or the validity column data requires flat vectors, we scan flat vectors
-	auto scan_type = ColumnData::GetVectorScanType(state, scan_count, result);
+	auto scan_type = ColumnData::GetVectorScanType(state, vector_index, scan_count, result);
 	if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR) {
 		return ScanVectorType::SCAN_FLAT_VECTOR;
 	}
 	if (state.child_states.empty()) {
 		return scan_type;
 	}
-	return validity->GetVectorScanType(state.child_states[0], scan_count, result);
+	return validity->GetVectorScanType(state.child_states[0], vector_index, scan_count, result);
 }
 
 void StandardColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanState &scan_state, idx_t start_row,
@@ -61,7 +62,7 @@ void StandardColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t 
 idx_t StandardColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                                idx_t target_count) {
 	D_ASSERT(state.offset_in_column == state.child_states[0].offset_in_column);
-	auto scan_type = GetVectorScanType(state, target_count, result);
+	auto scan_type = GetVectorScanType(state, vector_index, target_count, result);
 	auto scan_count =
 	    ScanVector(transaction, vector_index, state, result, target_count, scan_type, state.update_scan_type);
 	validity->ScanVector(transaction, vector_index, state.child_states[0], result, target_count, scan_type,
@@ -86,7 +87,7 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_filter = filter_includes_validity || (validity_compression && validity_compression->filter);
 	auto target_count = GetVectorCount(vector_index);
-	auto scan_type = GetVectorScanType(state, target_count, result);
+	auto scan_type = GetVectorScanType(state, vector_index, target_count, result);
 	bool scan_entire_vector = scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR;
 	bool verify_fetch_row = state.scan_options && state.scan_options->force_fetch_row;
 	bool use_specialized_filter =
@@ -129,8 +130,7 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_select = validity_compression && validity_compression->select;
 	auto target_count = GetVectorCount(vector_index);
-	auto scan_type = GetVectorScanType(state, target_count, result);
-	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates()) {
+	if (!has_select || !validity_has_select || MayHaveUpdates(vector_index) || validity->MayHaveUpdates(vector_index)) {
 		// the updates need to be merged into the entire vector, so we cannot select
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
@@ -142,6 +142,7 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
+	auto scan_type = GetVectorScanType(state, vector_index, target_count, result);
 	SelectVector(state, result, target_count, sel, sel_count, scan_type);
 	validity->SelectVector(state.child_states[0], result, target_count, sel, sel_count, scan_type);
 }
@@ -192,8 +193,15 @@ void StandardColumnData::UpdateColumn(TransactionData transaction, DuckTableEntr
                                       idx_t update_count, idx_t depth, idx_t row_group_start) {
 	if (depth >= column_path.size()) {
 		// update this column
-		ColumnData::Update(transaction, table_entry, column_path[0], update_vector, row_ids, update_count,
-		                   row_group_start);
+		if (UpdateInternal(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, nullptr,
+		                   row_group_start)) {
+			return;
+		}
+		Vector base_vector(type, update_count);
+		FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
+		validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
+		UpdateInternal(transaction, table_entry, column_path[0], update_vector, row_ids, update_count, &base_vector,
+		               row_group_start);
 	} else {
 		// update the child column (i.e. the validity column)
 		validity->UpdateColumn(transaction, table_entry, column_path, update_vector, row_ids, update_count, depth + 1,
