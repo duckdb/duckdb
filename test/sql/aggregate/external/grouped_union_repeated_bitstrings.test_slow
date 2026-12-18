@@ -1,0 +1,41 @@
+# name: test/sql/aggregate/external/grouped_union_repeated_bitstrings.test_slow
+# description: Overlapping group tables preserve lookups for repeated arena-backed bitstrings
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET threads=1;
+SET scheduler_process_partial=false;
+SET read_ahead_depth=0;
+SET async_threads=0;
+SET debug_force_external=false;
+
+# Padding makes each file scan park while its hash table still holds the repeated groups.
+statement ok
+COPY (SELECT i, repeat(md5(i::VARCHAR), 12) AS pad FROM range(24576) t(i))
+TO '{TEST_DIR}/grouped_union_repeated_bitstrings.csv' (HEADER);
+
+statement ok
+CREATE VIEW file_rows AS
+SELECT i FROM read_csv('{TEST_DIR}/grouped_union_repeated_bitstrings.csv', header=true, auto_detect=false,
+                       columns={'i':'BIGINT','pad':'VARCHAR'}, buffer_size=524288, max_line_size=1024);
+
+statement ok
+SET memory_limit='80MB';
+
+# Abandoning these lookups repeatedly creates another 4 KiB bitstring for the same group.
+query IIII
+SELECT count(*), sum(bit_count(s)), sum(bit_length(s)), count(*) FILTER (WHERE get_bit(s, k::INTEGER) = 1)
+FROM (
+    SELECT k, bitstring_agg(k::INTEGER, 0, 32767) AS s FROM (
+        SELECT i % 512 AS k FROM (
+            SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows UNION ALL
+            SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows UNION ALL
+            SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows UNION ALL
+            SELECT * FROM file_rows UNION ALL SELECT * FROM file_rows
+        ) input
+    ) keys GROUP BY k
+) groups;
+----
+512	512	16777216	512

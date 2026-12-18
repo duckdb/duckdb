@@ -1,0 +1,26 @@
+# name: benchmark/micro/groupby-parallel/skewed_union.benchmark
+# description: A large grouped scan can use workers released by short UNION ALL branches
+# group: [groupby-parallel]
+
+name Grouped Aggregate (skewed UNION ALL)
+group aggregate
+subgroup parallel
+
+load
+SET threads=8;
+CREATE TEMP TABLE big AS SELECT i % 50000 AS k, md5((i % 50000)::VARCHAR) AS s FROM range(40000000) t(i);
+CREATE TEMP TABLE tiny AS SELECT * FROM big LIMIT 1000;
+
+run
+SELECT count(*), sum(length(fs)), sum(bit_count(b)) FROM (
+    SELECT k, first(s) AS fs, bitstring_agg((k % 4096)::INTEGER, 0, 4095) AS b
+    FROM (
+        SELECT * FROM big UNION ALL SELECT * FROM tiny UNION ALL
+        SELECT * FROM tiny UNION ALL SELECT * FROM tiny UNION ALL
+        SELECT * FROM tiny UNION ALL SELECT * FROM tiny UNION ALL
+        SELECT * FROM tiny UNION ALL SELECT * FROM tiny
+    ) t GROUP BY k
+) groups;
+
+result III
+50000	1600000	50000

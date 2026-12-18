@@ -117,12 +117,37 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 			ScheduleRuntimeFilters(*schedule);
 		}
 	}
+	// Count only scans that can start together when their shared sink is initialized.
+	auto independent_scan = [&](const PipelineScheduleStage &stage) {
+		return event_data.initial_schedule && stage.type == PipelineScheduleStageType::EXECUTE &&
+		       stage.dependencies.size() == 1 && stage.analysis_dependencies.empty() &&
+		       schedule->stages[stage.dependencies[0]].type == PipelineScheduleStageType::INITIALIZE &&
+		       stage.pipeline->GetSink() && stage.pipeline->GetSink()->type == PhysicalOperatorType::HASH_GROUP_BY &&
+		       !stage.pipeline->IsExternalInput() && stage.pipeline->GetSource() &&
+		       stage.pipeline->GetSource()->type == PhysicalOperatorType::TABLE_SCAN &&
+		       stage.pipeline->GetExecutionOrder() == PipelineExecutionOrder::UNORDERED;
+	};
+	vector<idx_t> scan_counts(schedule->stages.size(), 0);
 	events.reserve(schedule->stages.size());
 	for (auto &stage : schedule->stages) {
 		events.push_back(CreatePipelineScheduleEvent(stage, event_data.initial_schedule));
+		if (independent_scan(stage)) {
+			scan_counts[stage.dependencies[0]]++;
+		}
 	}
+	const auto workers = TaskScheduler::GetScheduler(context).NumberOfThreads();
+	vector<shared_ptr<ScanGroup>> scan_groups(schedule->stages.size());
 	for (idx_t stage_idx = 0; stage_idx < schedule->stages.size(); stage_idx++) {
-		for (auto dependency : schedule->stages[stage_idx].dependencies) {
+		auto &stage = schedule->stages[stage_idx];
+		if (independent_scan(stage) && scan_counts[stage.dependencies[0]] > 1) {
+			const auto init = stage.dependencies[0];
+			auto &group = scan_groups[init];
+			if (!group) {
+				group = make_shared_ptr<ScanGroup>(workers, scan_counts[init]);
+			}
+			events[stage_idx]->Cast<PipelineEvent>().scan_group = group;
+		}
+		for (auto dependency : stage.dependencies) {
 			events[stage_idx]->AddDependency(*events[dependency]);
 		}
 	}

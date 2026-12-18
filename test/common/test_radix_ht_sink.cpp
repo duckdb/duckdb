@@ -18,6 +18,8 @@
 #include "duckdb/execution/aggregate/radix_ht_adaptivity.hpp"
 #include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "test_exception_matcher.hpp"
@@ -42,21 +44,33 @@ public:
 		groups.push_back(make_uniq<BoundReferenceExpression>(group_type, 0));
 		vector<unique_ptr<Expression>> aggregates;
 		if (aggregate) {
-			auto plan = TestExtractPlan(con, "SELECT i::VARCHAR k, " + aggregate_expression +
-			                                     " FROM range(10) t(i) GROUP BY k");
-			optional_ptr<LogicalOperator> aggr = plan.get();
-			while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-				aggr = aggr->children[0].get();
-			}
-			aggregates.push_back(aggr->expressions[0]->Copy());
+			// Bind before optimization so aggregate rewrites cannot split the layout across operators.
+			con.context->RunFunctionInTransaction([&]() {
+				Parser parser(*con.context);
+				parser.ParseQuery("SELECT i::VARCHAR k, " + aggregate_expression + " FROM range(10) t(i) GROUP BY k");
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				optional_ptr<LogicalOperator> aggr = planner.plan.get();
+				while (aggr->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					aggr = aggr->children[0].get();
+				}
+				for (auto &expr : aggr->expressions) {
+					filter.push_back(aggregates.size());
+					aggregates.push_back(expr->Copy());
+				}
+			});
 			if (configure_aggregate) {
-				configure_aggregate(aggregates.back()->Cast<BoundAggregateExpression>());
+				configure_aggregate(aggregates.front()->Cast<BoundAggregateExpression>());
 			}
-			filter.push_back(0);
-			payload.Initialize(Allocator::Get(*con.context), {LogicalType::VARCHAR});
-			SetPayload(Value(LogicalType::VARCHAR));
 		}
 		op.InitializeGroupby(std::move(groups), std::move(aggregates), {});
+		if (!op.payload_types.empty()) {
+			payload.Initialize(Allocator::Get(*con.context), op.payload_types);
+			for (auto &column : payload.data) {
+				column.Reference(Value(column.GetType()), count_t(STANDARD_VECTOR_SIZE));
+			}
+			payload.CheckCardinality(STANDARD_VECTOR_SIZE);
+		}
 		grouping_set.insert(ProjectionIndex(0));
 		radix = make_uniq<RadixPartitionedHashTable>(grouping_set, op, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 		global = radix->GetGlobalSinkState(*con.context);
@@ -104,7 +118,8 @@ public:
 		radix->Combine(context, *global, *locals[index]);
 	}
 
-	idx_t ScanGroupCount(optional_ptr<const Value> expected_aggregate = nullptr) {
+	idx_t ScanGroupCount(optional_ptr<const Value> expected_aggregate = nullptr,
+	                     optional_ptr<const Value> expected_second = nullptr) {
 		radix->Finalize(*con.context, *global);
 		radix->MaxThreads(*global);
 		auto source = radix->GetGlobalSourceState(*con.context);
@@ -122,6 +137,9 @@ public:
 			if (expected_aggregate) {
 				for (idx_t row = 0; row < output.size(); row++) {
 					REQUIRE(output.GetValue(1, row) == *expected_aggregate);
+					if (expected_second) {
+						REQUIRE(output.GetValue(2, row) == *expected_second);
+					}
 				}
 			}
 			count += output.size();
@@ -306,14 +324,14 @@ TEST_CASE("Late aggregate state spilling grows past an earlier native combine", 
 	sink_round(0);
 	fixture.Combine(0);
 	REQUIRE(PublishedNativeCount(global) == group_count);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.retained_arena_size.load() > 0);
 	fixture.locals[0].reset();
 	const auto native_bits = global.contributions.front()->MaximumRadixBits();
 	for (idx_t repeat = 0; repeat < late_rounds; repeat++) {
 		sink_round(1);
 	}
-	REQUIRE(global.external);
+	REQUIRE(global.IsExternal());
 	REQUIRE(fixture.Local(1).contribution->exported_bytes > 0);
 	REQUIRE(global.contributions.front()->MaximumRadixBits() == native_bits);
 	fixture.Combine(1);
@@ -840,7 +858,7 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		}
 	}
 	auto &global = fixture.Global();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	for (idx_t worker = 0; worker < 4; worker++) {
 		REQUIRE(fixture.Local(worker).ht->Capacity() > global.config.sink_capacity);
 	}
@@ -858,7 +876,7 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 			}
 		}
 	}
-	REQUIRE(global.external);
+	REQUIRE(global.IsExternal());
 	REQUIRE(spilled_below_threshold);
 	for (idx_t worker = 0; worker < 4; worker++) {
 		auto &local = fixture.Local(worker);
@@ -878,11 +896,11 @@ TEST_CASE("A sink can spill after an early combine before doubling its table pas
 	fixture.Sink(1);
 	fixture.Combine(1);
 	auto &global = fixture.Global();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	auto &local = fixture.Local(0);
 	constexpr idx_t max_group_count = 1500000;
 	idx_t group_count = 0;
-	while (!global.external && group_count < max_group_count) {
+	while (!global.IsExternal() && group_count < max_group_count) {
 		fixture.Keys(group_count, NumericLimits<idx_t>::Maximum());
 		group_count += STANDARD_VECTOR_SIZE;
 		const auto capacity = local.ht ? local.ht->Capacity() : 0;
@@ -893,7 +911,7 @@ TEST_CASE("A sink can spill after an early combine before doubling its table pas
 			REQUIRE(doubled_size <= global.GetThreadLimit());
 		}
 	}
-	REQUIRE(global.external);
+	REQUIRE(global.IsExternal());
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == group_count);
 }
@@ -949,7 +967,7 @@ TEST_CASE("Arena pressure requests enough reservation to keep aggregate states r
 		fixture.Sink();
 		REQUIRE(global.GetThreadLimit() > old_limit);
 		REQUIRE_FALSE(global.StatePressureExceeded(local));
-		REQUIRE_FALSE(global.external);
+		REQUIRE_FALSE(global.IsExternal());
 		REQUIRE_FALSE(local.spilling);
 		REQUIRE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.Count() == STANDARD_VECTOR_SIZE);
@@ -983,7 +1001,7 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 		fixture.SetPayload(Value(LogicalType::VARCHAR));
 		fixture.Sink();
 		REQUIRE(global.temporary_memory_state->GetReservation() < global.temporary_memory_state->GetRemainingSize());
-		REQUIRE(global.external);
+		REQUIRE(global.IsExternal());
 		REQUIRE(local.spilling);
 		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
 		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == 0);
@@ -1024,11 +1042,11 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	fixture.SetPayload(Value(LogicalType::VARCHAR));
 	fixture.Sink();
 	REQUIRE(global.GetThreadLimit() == thread_limit);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE((local.contribution->exported_bytes == 0));
 	// Once this thread spills, the arena gets half of the thread limit
 	local.PrepareForSpill(global);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.StatePressureExceeded(local));
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
@@ -1043,9 +1061,9 @@ TEST_CASE("A reduced reservation does not prevent external aggregation", "[radix
 	global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), 1);
 	global.config.SetRadixBits(1);
 	REQUIRE(global.config.GetRadixBits() == radix_bits);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	global.config.SetRadixBitsToExternal();
-	REQUIRE(global.external);
+	REQUIRE(global.IsExternal());
 	REQUIRE(global.config.GetRadixBits() == radix_bits);
 	REQUIRE(global.minimum_reservation == minimum_reservation);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
@@ -1064,7 +1082,7 @@ TEST_CASE("Aggregate reservations without temporary storage cover the current us
 	}
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE_FALSE(local.spilling);
 	REQUIRE(local.ht->Count() == group_count);
 	fixture.Combine(0);
@@ -1134,7 +1152,7 @@ TEST_CASE("State export retires aggregate telemetry even after another worker co
 			fixture.Sink();
 		}
 		REQUIRE_FALSE((local.contribution->exported_bytes == 0));
-		REQUIRE(fixture.Global().external);
+		REQUIRE(fixture.Global().IsExternal());
 		REQUIRE_FALSE(local.ht->GetAdaptivityState().HLLEnabled());
 		REQUIRE(local.spilling);
 		REQUIRE(local.ht->Capacity() == fixture.Global().config.sink_capacity);
@@ -1201,7 +1219,7 @@ TEST_CASE("Aggregate lookup history tolerates short unique runs and decays", "[r
 	}
 	REQUIRE(state.LookupsSkipped());
 	REQUIRE_FALSE(state.HLLEnabled());
-	REQUIRE_FALSE(fixture.Global().external);
+	REQUIRE_FALSE(fixture.Global().IsExternal());
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }
@@ -1224,7 +1242,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 	}
 	SECTION("External aggregation") {
 		fixture.Global().config.SetRadixBitsToExternal();
-		REQUIRE(fixture.Global().external);
+		REQUIRE(fixture.Global().IsExternal());
 		hll_enabled = false;
 		external = true;
 	}
@@ -1242,7 +1260,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 		}
 	}
 	CAPTURE(ht.GetAdaptivityState().GetSinkCount(), ht.GetSizeInBytes(), fixture.Global().GetThreadLimit(),
-	        fixture.Global().external.load());
+	        fixture.Global().IsExternal());
 	REQUIRE(ht.GetAdaptivityState().LookupsSkipped());
 	REQUIRE(ht.GetAdaptivityState().HLLEnabled() == hll_enabled);
 	REQUIRE(ht.Count() == 0);
@@ -1274,7 +1292,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 		sink();
 	}
 	REQUIRE_FALSE(ht.GetAdaptivityState().LookupsSkipped());
-	REQUIRE(fixture.Global().external == external);
+	REQUIRE(fixture.Global().IsExternal() == external);
 	REQUIRE(ht.GetAdaptivityState().HLLEnabled() == hll_enabled);
 	if (hll_enabled) {
 		REQUIRE(ht.GetAdaptivityState().GetHLLUpperBound() == estimate);
@@ -1309,7 +1327,7 @@ TEST_CASE("Aggregate growth converges when cardinality is just above an occupanc
 		fixture.Sink();
 		const auto capacity = fixture.Local().ht->Capacity();
 		if (capacity != previous_capacity) {
-			REQUIRE_FALSE(fixture.Global().external);
+			REQUIRE_FALSE(fixture.Global().IsExternal());
 			REQUIRE(capacity > previous_capacity);
 			previous_capacity = capacity;
 			growth_count++;
@@ -1454,6 +1472,51 @@ TEST_CASE("Spilling tolerates memory pressure while shrinking retained pointer a
 	}
 }
 
+TEST_CASE("Compact aggregate sinks defer partition growth until producers finish", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &global = fixture.Global();
+	auto &config = global.config;
+	const auto bits = config.GetRadixBits();
+	REQUIRE_FALSE(fixture.Local().ht->GetAdaptivityState().HLLEnabled());
+	config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
+	config.SetRadixBitsToExternal();
+	REQUIRE(config.GetRadixBits() == bits);
+	fixture.Sink();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+	REQUIRE(global.partitions.size() == RadixPartitioning::NumberOfPartitions(bits));
+}
+
+TEST_CASE("A compact aggregate sink retries a failed pointer table shrink", "[radix_ht_sink]") {
+	DBConfig config;
+	auto &failure = AggregateAllocationFailure::Install(config);
+	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 4, "", nullptr, config);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	const auto old_capacity = local.ht->Capacity();
+	global.config.SetRadixBitsToExternal(RadixHTSinkMode::COMPACT_EXTERNAL);
+	const auto target = global.GetSinkCapacity();
+	REQUIRE(old_capacity > target);
+
+	// Forced eviction may allocate during unpinning. Only inject failures into the resize.
+	local.ht->Abandon();
+	failure.FailAfter(*fixture.con.context, target * sizeof(ht_entry_t), 0);
+	local.PrepareForSpill(global);
+	failure.Disable();
+	REQUIRE(failure.matches.load() > 0);
+	REQUIRE(local.ht->Capacity() == old_capacity);
+	REQUIRE(local.spilling);
+
+	fixture.Sink();
+	REQUIRE(local.ht->Capacity() == target);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
 TEST_CASE("Destructor-free repartition releases input blocks as it copies", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB", false, LogicalType::VARCHAR, 1);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET temp_directory = ''"));
@@ -1517,6 +1580,371 @@ TEST_CASE("Failed aggregate repartition leaves partially copied states owned by 
 	}
 	REQUIRE(counts->destructor_visits.load() == counts->initialized.load());
 	REQUIRE(counts->destroyed.load() == counts->initialized.load());
+}
+
+TEST_CASE("Parked aggregate arenas can refuse an otherwise profitable local resize", "[radix_ht_sink]") {
+	for (const bool contested : {false, true}) {
+		CAPTURE(contested);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "bitstring_agg(i::INTEGER, 0, 32767)");
+		auto &global = fixture.Global();
+		auto &context = fixture.con.context->GetContext();
+		REQUIRE_FALSE(global.spill_plan);
+		fixture.payload.Destroy();
+		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+		fixture.SetPayload(Value::INTEGER(1));
+		fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+		const idx_t groups = 512;
+		for (idx_t i = 0; i < fixture.locals.size(); i++) {
+			fixture.Keys(0, groups);
+			fixture.Sink(i);
+			auto &local = fixture.Local(i);
+			// Accumulate duplicate states on the growing owner while the other owners are parked.
+			const idx_t cycles = i == 0 ? 3 : 1;
+			for (idx_t cycle = 0; cycle < cycles; cycle++) {
+				local.ht->Abandon();
+				for (idx_t offset = 0; offset < groups; offset += STANDARD_VECTOR_SIZE) {
+					fixture.Keys(offset, groups);
+					local.ht->AddChunk(fixture.chunk, fixture.payload, fixture.filter);
+				}
+			}
+			local.PublishLiveMemory(global);
+		}
+		REQUIRE(global.live_memory->tables.load() == global.number_of_threads + 1);
+		auto &local = fixture.Local();
+		const auto capacity = local.ht->Capacity();
+		const auto replacement = 2 * capacity * sizeof(ht_entry_t);
+		auto &live = *global.live_memory;
+		const auto demand = live.GetDemand();
+		const auto usable = MaxValue(live.spillable_bytes.load() + replacement,
+		                             global.number_of_threads * (global.SpillableSize(local) + replacement));
+		const auto reservation = 2 * usable;
+		// A competing operator holds the spare reservation, leaving only the aggregate's minimum grant.
+		unique_ptr<TemporaryMemoryState> competitor;
+		if (contested) {
+			competitor = TemporaryMemoryManager::Get(context).Register(context);
+			competitor->SetMinimumReservation(global.memory_limit);
+			competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+		}
+		global.temporary_memory_state->SetMinimumReservation(reservation);
+		global.temporary_memory_state->SetRemainingSizeAndUpdateReservation(context, reservation);
+		REQUIRE(global.GetThreadLimit() >= global.SpillableSize(local) + replacement);
+		const auto decision = local.CheckSharedPressure(global, replacement);
+		REQUIRE(decision == (contested ? RadixHTSharedPressure::DENY_GROWTH : RadixHTSharedPressure::NONE));
+		const auto worker_budget = global.GetThreadLimit() * global.number_of_threads;
+		REQUIRE(live.spillable_bytes.load() <= worker_budget);
+		if (contested) {
+			REQUIRE(live.GetDemand() > global.temporary_memory_state->GetReservation());
+		} else {
+			REQUIRE(live.GetDemand() <= worker_budget);
+		}
+		local.PublishLiveMemory(global);
+		const auto result = local.adaptivity.HandleSinkBoundary(global, local, false);
+		REQUIRE(result ==
+		        (contested ? RadixHTAdaptivity::SinkResult::ABANDONED : RadixHTAdaptivity::SinkResult::GROWN));
+		REQUIRE(local.ht->Capacity() == (contested ? capacity : 2 * capacity));
+		REQUIRE(live.GetDemand() == demand + replacement);
+		competitor.reset();
+		for (idx_t i = 0; i < fixture.locals.size(); i++) {
+			fixture.Combine(i);
+		}
+		REQUIRE(fixture.ScanGroupCount() == groups);
+	}
+}
+
+TEST_CASE("Shared pressure preserves long first values alongside native mode states", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR), mode(i)");
+	auto &global = fixture.Global();
+	REQUIRE(fixture.op.bindings.size() == 2);
+	REQUIRE(fixture.op.bindings[1]->Function().HasStateDestructorCallback());
+	REQUIRE_FALSE(global.spill_plan);
+
+	// Even small vectors need enough arena space to cover the input writer.
+	const auto width = MaxValue<idx_t>(512, 4 * global.block_alloc_size / STANDARD_VECTOR_SIZE);
+	const Value text(string(width, 'a'));
+	const auto winner = Value::BIGINT(11);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.SetPayload(text);
+	fixture.payload.data[1].Reference(Value::BIGINT(7), count_t(STANDARD_VECTOR_SIZE));
+	fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+	fixture.Sink(0);
+	fixture.Sink(1);
+
+	auto &live = *global.live_memory;
+	auto &local = fixture.Local();
+	REQUIRE(live.tables.load() > global.number_of_threads);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	REQUIRE(live.arena_bytes.load() >= arena);
+	REQUIRE(arena > 0);
+	REQUIRE(global.SpillableSize(local) + arena == local.GetSizeInBytes());
+
+	// Leave room for a deferred writer but not the next arena block.
+	auto &context = fixture.con.context->GetContext();
+	auto competitor = TemporaryMemoryManager::Get(context).Register(context);
+	competitor->SetMinimumReservation(global.memory_limit);
+	competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+	const auto grant = live.GetDemand() + arena;
+	auto &memory = *global.temporary_memory_state;
+	memory.SetMinimumReservation(grant);
+	memory.SetRemainingSizeAndUpdateReservation(context, grant);
+	// Repeated keys must keep the first string but change the most frequent integer.
+	fixture.SetPayload(Value(string(128, 'b')));
+	fixture.payload.data[1].Reference(winner, count_t(STANDARD_VECTOR_SIZE));
+	REQUIRE(local.CheckSharedPressure(global, 0, fixture.payload) == RadixHTSharedPressure::DENY_GROWTH);
+	for (idx_t i = 0; i < 3; i++) {
+		fixture.Sink();
+		REQUIRE(local.ht);
+		REQUIRE(local.GetMaterializedCount() == STANDARD_VECTOR_SIZE);
+		REQUIRE(local.ht->GetAggregateAllocator()->AllocationSize() == arena);
+	}
+	REQUIRE(live.deferred_bytes.load() > 0);
+	competitor.reset();
+	fixture.Combine(0);
+	fixture.Combine(1);
+	REQUIRE(fixture.ScanGroupCount(text, winner) == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("Spillable aggregates use the full grant for required input", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	REQUIRE(global.spill_plan);
+	fixture.locals.push_back(fixture.radix->GetLocalSinkState(fixture.context));
+	fixture.Keys(0, 32);
+	for (idx_t i = 0; i < fixture.locals.size(); i++) {
+		fixture.Sink(i);
+	}
+	auto &live = *global.live_memory;
+	REQUIRE(live.tables.load() > global.number_of_threads);
+	REQUIRE(live.arena_bytes.load() == 0);
+
+	auto &context = fixture.con.context->GetContext();
+	auto &memory = *global.temporary_memory_state;
+	const auto grant = global.memory_limit / 8;
+	// Keep the grant fixed even when the sink requests more memory.
+	auto competitor = TemporaryMemoryManager::Get(context).Register(context);
+	competitor->SetMinimumReservation(global.memory_limit);
+	competitor->SetRemainingSizeAndUpdateReservation(context, global.memory_limit);
+	memory.SetMinimumReservation(grant);
+	memory.SetRemainingSizeAndUpdateReservation(context, grant);
+	REQUIRE(memory.GetReservation() == grant);
+
+	auto &local = fixture.Local();
+	const auto usable = RadixHTConfig::UsableMemory(grant);
+	const auto demand = usable + (grant - usable) / 2;
+	REQUIRE(live.GetDemand() < demand);
+
+	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand()) == RadixHTSharedPressure::COMPACT);
+	local.PublishLiveMemory(global);
+	REQUIRE(local.CheckSharedPressure(global, grant + 1 - live.GetDemand(), fixture.payload) ==
+	        RadixHTSharedPressure::COMPACT);
+	local.PublishLiveMemory(global);
+	REQUIRE(memory.GetReservation() == grant);
+	REQUIRE(local.CheckSharedPressure(global, demand - live.GetDemand(), fixture.payload) ==
+	        RadixHTSharedPressure::NONE);
+	REQUIRE(memory.GetReservation() == grant);
+}
+
+TEST_CASE("Local replay observes aggregate sink boundaries and counts each input once", "[radix_ht_sink]") {
+	for (const bool combine : {false, true}) {
+		CAPTURE(combine);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "first(i::VARCHAR)");
+		fixture.SetPayload(Value(string(16, 'a')));
+		auto &local = fixture.Local();
+		idx_t offset = 0;
+		auto next_chunk = [&]() {
+			fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+			offset += STANDARD_VECTOR_SIZE;
+		};
+		next_chunk();
+		fixture.Sink();
+		auto &ht = *local.ht;
+		ht.EnableHLL(false);
+		const auto capacity = ht.Capacity();
+		const auto cycle_chunks = ht.ResizeThreshold() / STANDARD_VECTOR_SIZE;
+		if (combine) {
+			// Keep abandoned rows in the table while replay crosses another lookup boundary.
+			for (idx_t i = 1; i < 3 * cycle_chunks; i++) {
+				next_chunk();
+				fixture.Sink();
+			}
+			REQUIRE(ht.GetMaterializedCount() > ht.Count());
+		}
+		const auto deferred = combine ? cycle_chunks + 1 : 1;
+		for (idx_t i = 0; i < deferred; i++) {
+			next_chunk();
+			local.group_chunk.Reference(fixture.chunk);
+			REQUIRE(local.TryDeferInput(fixture.Global(), fixture.payload, fixture.filter));
+		}
+		REQUIRE_NO_FAIL(fixture.con.Query("SET max_temp_directory_size='0B'"));
+		if (!combine) {
+			next_chunk();
+			fixture.Sink();
+			REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() >= ht.Count());
+		}
+		fixture.Combine(0);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == offset);
+		REQUIRE(ht.Capacity() == capacity);
+		REQUIRE(fixture.ScanGroupCount() == offset);
+	}
+}
+
+TEST_CASE("Deferred groups are replayed before native inserts or combine at the quota boundary", "[radix_ht_sink]") {
+	for (const bool more_input : {false, true}) {
+		CAPTURE(more_input);
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");
+		const Value initial(string(128, 'a'));
+		fixture.SetPayload(initial);
+		fixture.Keys(0, 2 * STANDARD_VECTOR_SIZE);
+		fixture.Sink();
+
+		auto &local = fixture.Local();
+		auto &global = fixture.Global();
+		fixture.Keys(STANDARD_VECTOR_SIZE, 2 * STANDARD_VECTOR_SIZE);
+		local.group_chunk.Reference(fixture.chunk);
+		REQUIRE(local.TryDeferInput(global, fixture.payload, fixture.filter));
+		REQUIRE_NO_FAIL(fixture.con.Query("SET max_temp_directory_size='0B'"));
+		REQUIRE_FALSE(local.contribution->raw[0].empty());
+		if (more_input) {
+			fixture.SetPayload(Value("later"));
+			fixture.Sink();
+			REQUIRE(local.contribution->raw[0].empty());
+		}
+		fixture.Combine(0);
+		REQUIRE(global.contributions.front()->raw[0].empty());
+		REQUIRE(fixture.ScanGroupCount(initial) == 2 * STANDARD_VECTOR_SIZE);
+	}
+}
+
+TEST_CASE("Lookup updates can reuse initialized first and bitstring states", "[radix_ht_sink]") {
+	const auto hit_count = (STANDARD_VECTOR_SIZE + 1) / 2;
+	const auto group_count = MinValue<idx_t>(512, hit_count);
+	SECTION("First preserves its initialized value") {
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "first(i::VARCHAR)");
+		const Value initial(string(128, 'a'));
+		fixture.SetPayload(initial);
+		fixture.Keys(0, group_count);
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == count);
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		fixture.SetPayload(Value(string(4096, 'b')));
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(initial) == group_count);
+	}
+	SECTION("Unset bitstrings leave the initialized hits in input order") {
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
+		fixture.payload.Destroy();
+		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+		{
+			auto values = FlatVector::Writer<int32_t>(fixture.payload.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				if (i % 2 == 0) {
+					values.WriteNull();
+				} else {
+					values.WriteValue(7);
+				}
+			}
+		}
+		fixture.payload.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.Keys(0, 2);
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		const auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		const auto selected = ht.SelectUpdatableGroups(lookup, found, count, fixture.filter);
+		REQUIRE(selected == STANDARD_VECTOR_SIZE / 2);
+		for (idx_t i = 0; i < selected.GetIndex(); i++) {
+			REQUIRE(found.get_index(i) == 2 * i + 1);
+		}
+	}
+	SECTION("Bitstring updates only the selected existing groups") {
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
+		fixture.payload.Destroy();
+		fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+		fixture.SetPayload(Value::INTEGER(7));
+		fixture.Keys(0, group_count);
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		fixture.chunk.Reset();
+		fixture.payload.Reset();
+		{
+			auto keys = FlatVector::Writer<string_t>(fixture.chunk.data[0], STANDARD_VECTOR_SIZE);
+			auto values = FlatVector::Writer<int32_t>(fixture.payload.data[0], STANDARD_VECTOR_SIZE);
+			for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+				const bool existing = i % 2 == 0;
+				const auto key = (i / 2) % group_count + (existing ? 0 : group_count);
+				keys.WriteValue(string_t(std::to_string(key)));
+				values.WriteValue(existing ? 17 : 31);
+			}
+		}
+		fixture.chunk.CheckCardinality(STANDARD_VECTOR_SIZE);
+		fixture.payload.CheckCardinality(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == hit_count);
+		REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == count);
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAdaptivityState().GetSinkCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.GetAdaptivityState().GetCycleInputCount() == STANDARD_VECTOR_SIZE + count);
+		REQUIRE(ht.Count() == group_count);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		auto expected = fixture.con.Query("SELECT bitstring_agg(i::INTEGER, 0, 4095) FROM (VALUES (7), (17)) t(i)");
+		REQUIRE_NO_FAIL(*expected);
+		auto expected_chunk = expected->Fetch();
+		REQUIRE(expected_chunk);
+		const auto expected_value = expected_chunk->GetValue(0, 0);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(expected_value) == group_count);
+	}
+}
+
+TEST_CASE("Lookup hits can require new aggregate state allocation", "[radix_ht_sink]") {
+	for (const bool initialized : {false, true}) {
+		const auto expression = initialized ? "last(i::VARCHAR)" : "any_value(i::VARCHAR)";
+		RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, expression);
+		fixture.Keys(0, 512);
+		if (initialized) {
+			fixture.SetPayload(Value("small"));
+		}
+		fixture.Sink();
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		const auto selected = ht.SelectUpdatableGroups(lookup, found, count, fixture.filter);
+		if (initialized) {
+			REQUIRE_FALSE(selected.IsValid());
+		} else {
+			REQUIRE(selected == 0);
+		}
+	}
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 1, "bitstring_agg(i::INTEGER, 0, 4095)");
+	fixture.payload.Destroy();
+	fixture.payload.Initialize(*fixture.con.context, {LogicalType::INTEGER});
+	fixture.SetPayload(Value(LogicalType::INTEGER));
+	fixture.Keys(0, 512);
+	fixture.Sink();
+	auto &ht = *fixture.Local().ht;
+	AggregateHTLookupState lookup;
+	SelectionVector found(STANDARD_VECTOR_SIZE);
+	auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+	REQUIRE(count == STANDARD_VECTOR_SIZE);
+	REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == 0);
 }
 
 TEST_CASE("Adaptive growth preserves rows under memory pressure", "[radix_ht_sink]") {
@@ -1652,7 +2080,7 @@ TEST_CASE("Abandoned aggregate blocks can be evicted before the next sink call",
 		}
 		fixture.Local().local_sink_capacity = ht.Capacity();
 		fixture.Sink();
-		REQUIRE_FALSE(fixture.Global().external);
+		REQUIRE_FALSE(fixture.Global().IsExternal());
 		REQUIRE(ht.Count() == group_count);
 		REQUIRE(ht.GetMaterializedCount() == 33 * group_count);
 		auto &manager = BufferManager::GetBufferManager(*fixture.con.context);
@@ -1712,7 +2140,7 @@ TEST_CASE("Aggregate partition growth uses shared work without counting it twice
 	}
 	append(16384, 49152);
 	observe();
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	// Each local input is below the size trigger; their combined work justifies more partitions.
 	REQUIRE(fixture.Local().ht->GetMaterializedSize() < (idx_t(1) << initial_bits) * global.block_alloc_size / 2);
 	REQUIRE(config.GetRadixBits() > initial_bits);
@@ -1767,7 +2195,7 @@ TEST_CASE("Aggregate finalization sizes overlapping partial groups from complete
 		}
 		REQUIRE(fixture.ScanGroupCount() == distinct);
 		auto &global = fixture.Global();
-		REQUIRE_FALSE(global.external);
+		REQUIRE_FALSE(global.IsExternal());
 		if (incomplete && iteration == 0) {
 			REQUIRE(global.estimated_groups_per_partition == DConstants::INVALID_INDEX);
 		} else {
@@ -1870,7 +2298,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	};
 
 	sink(0, group_count, false);
-	REQUIRE_FALSE(global.external);
+	REQUIRE_FALSE(global.IsExternal());
 	REQUIRE(global.config.GetRadixBits() > initial_bits);
 	for (idx_t worker = 0; worker < worker_count; worker++) {
 		const auto &ht = *fixture.Local(worker).ht;
@@ -1882,7 +2310,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	}
 	SECTION("External mode after growth") {
 		global.config.SetRadixBitsToExternal();
-		REQUIRE(global.external);
+		REQUIRE(global.IsExternal());
 	}
 	sink(0, group_count, true);
 	const auto expected_count = Value::BIGINT(2 * worker_count);
@@ -1903,6 +2331,28 @@ TEST_CASE("Aggregate state export checks for interrupts", "[radix_ht_sink]") {
 	context.Interrupt();
 	REQUIRE_THROWS_MATCHES(exporter.Export(data.front().data->Rows(), exported), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+}
+
+TEST_CASE("Lookup updates count and bigint sums without growing the aggregate arena", "[radix_ht_sink]") {
+	for (const auto expression : {"count(*), sum(i)", "count(*), sum_no_overflow(i)"}) {
+		RadixSinkFixture fixture("64MB", true, LogicalType::VARCHAR, 1, expression);
+		fixture.Keys(0, STANDARD_VECTOR_SIZE);
+		fixture.SetPayload(Value(LogicalType::BIGINT));
+		fixture.Sink();
+
+		auto &ht = *fixture.Local().ht;
+		AggregateHTLookupState lookup;
+		SelectionVector found(STANDARD_VECTOR_SIZE);
+		const auto count = ht.LookupGroups(fixture.chunk, lookup, found);
+		REQUIRE(count == STANDARD_VECTOR_SIZE);
+		REQUIRE(ht.SelectUpdatableGroups(lookup, found, count, fixture.filter) == count);
+		const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
+		fixture.SetPayload(Value::BIGINT(7));
+		ht.UpdateExistingGroups(lookup, found, count, fixture.payload, fixture.filter);
+		REQUIRE(ht.GetAggregateAllocator()->AllocationSize() == arena_size);
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount(Value::BIGINT(2), Value::HUGEINT(7)) == STANDARD_VECTOR_SIZE);
+	}
 }
 
 } // namespace duckdb

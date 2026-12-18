@@ -4,6 +4,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -191,6 +192,25 @@ public:
 	vector<LogicalType> payload_types;
 	//! Whether or not the aggregate is finished
 	bool finished = false;
+
+	bool CanStartAdditionalScan() override {
+		if (grouping_states.size() != 1 || op.distinct_collection_info) {
+			return true;
+		}
+		auto &state = grouping_states[0].table_state->Cast<RadixHTGlobalSinkState>();
+		if (!state.live_memory || !state.HasNativeAggregates() || state.iteration_reused) {
+			return true;
+		}
+		// Extra producers duplicate native aggregate states even when hits cannot update in place.
+		const annotated_lock_guard<annotated_mutex> guard {state.lock};
+		if (state.IsExternal() || state.live_memory->deferred_bytes.load()) {
+			return false;
+		}
+		// Use completed arenas as a conservative estimate of the cost of another local table.
+		const auto limit = state.GetThreadLimit();
+		const auto retained = state.retained_arena_size.load();
+		return retained <= limit && state.live_memory->GetDemand() / state.number_of_threads <= limit - retained;
+	}
 
 	bool SupportsReuse() const override {
 		return true;
@@ -712,11 +732,6 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 
 	const idx_t group_by_size = op.grouped_aggregate_data.groups.size();
 
-	DataChunk aggregate_input_chunk;
-	if (!gstate.payload_types.empty()) {
-		aggregate_input_chunk.Initialize(executor.context, gstate.payload_types);
-	}
-
 	const auto &finalize_event = event->Cast<HashAggregateDistinctFinalizeEvent>();
 
 	auto &agg_idx = aggregation_idx;
@@ -745,6 +760,12 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 		auto &local_source = *radix_table_lstate;
 		OperatorSourceInput source_input {*finalize_event.global_source_states[grouping_idx][agg_idx], local_source,
 		                                  interrupt_state};
+
+		// Deferred aggregation can store the whole payload, including the other aggregates' columns.
+		DataChunk aggregate_input_chunk;
+		for (auto &type : gstate.payload_types) {
+			aggregate_input_chunk.data.emplace_back(Value(type), count_t(0));
+		}
 
 		// Create a duplicate of the output_chunk, because of multi-threading we cant alter the original
 		DataChunk output_chunk;

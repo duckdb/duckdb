@@ -451,9 +451,15 @@ AggregateFunction GetFirstFunction(const LogicalType &type) {
 		return GetFirstAggregateTemplated<double, LAST, SKIP_NULLS>(type);
 	case PhysicalType::INTERVAL:
 		return GetFirstAggregateTemplated<interval_t, LAST, SKIP_NULLS>(type);
-	case PhysicalType::VARCHAR:
-		return AggregateFunction::UnaryAggregate<FirstStringState, string_t, string_t,
-		                                         FirstFunctionString<LAST, SKIP_NULLS>>(type, type);
+	case PhysicalType::VARCHAR: {
+		auto function = AggregateFunction::UnaryAggregate<FirstStringState, string_t, string_t,
+		                                                  FirstFunctionString<LAST, SKIP_NULLS>>(type, type);
+		if (!LAST) {
+			function.SetUpdateWithoutAllocationCallback(
+			    [](const_data_ptr_t state) { return reinterpret_cast<const FirstStringState *>(state)->is_set; });
+		}
+		return function;
+	}
 	default: {
 		using OP = FirstVectorFunction<LAST, SKIP_NULLS>;
 		using STATE = FirstSortKeyState;

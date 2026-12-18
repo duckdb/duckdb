@@ -312,7 +312,7 @@ private:
 	void InheritDependencies(const Pipeline &other);
 	void ClearExternalInput();
 	void ScheduleSequentialTask(shared_ptr<Event> &event);
-	bool LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads);
+	void LaunchScanTasks(shared_ptr<Event> &event, idx_t max_threads);
 	void ResetSinkAndOperators();
 	void ResetBatchIndexes();
 	shared_ptr<GlobalSourceState> GetSourceState();

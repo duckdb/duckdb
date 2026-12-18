@@ -115,7 +115,7 @@ idx_t StandardBufferManager::GetUsedSwap() const {
 optional_idx StandardBufferManager::GetMaxSwap() const {
 	lock_guard<mutex> guard(temporary_directory.lock);
 	if (!temporary_directory.handle) {
-		return optional_idx();
+		return temporary_directory.maximum_swap_space;
 	}
 	return temporary_directory.handle->GetTempFile().GetMaxSwapSpace();
 }

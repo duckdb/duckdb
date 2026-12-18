@@ -100,7 +100,12 @@ bool CSVBuffer::TryPin(shared_ptr<CSVBufferHandle> &pinned) {
 	if (!guard.owns_lock() || !IsInMemory()) {
 		return false;
 	}
-	pinned = CreatePin();
+	auto pin = CreatePin();
+	// A destroyable block can be evicted between IsInMemory and CreatePin.
+	if (!pin->handle.IsValid()) {
+		return false;
+	}
+	pinned = std::move(pin);
 	return true;
 }
 

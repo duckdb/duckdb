@@ -1,0 +1,38 @@
+# name: test/sql/aggregate/external/grouped_union_refresh_reservation.test_slow
+# description: Grouped file scans can grow their shared reservation before spilling
+# group: [external]
+
+require vector_size 2048
+
+statement ok
+SET threads=1;
+SET scheduler_process_partial=false;
+SET read_ahead_depth=0;
+SET async_threads=0;
+SET debug_force_external=false;
+
+statement ok
+COPY (SELECT md5((i % 20000)::VARCHAR) AS k FROM range(400000) t(i))
+TO '{TEST_DIR}/grouped_union_refresh_reservation.csv' (HEADER);
+
+statement ok
+CREATE VIEW file_keys AS
+SELECT k FROM read_csv('{TEST_DIR}/grouped_union_refresh_reservation.csv', header=true, auto_detect=false,
+                       columns={'k':'VARCHAR'}, buffer_size=2097152, max_line_size=1024);
+
+# The grouped keys fit in memory across all eight parked scans.
+statement ok
+SET memory_limit='128MB';
+SET max_temp_directory_size='0B';
+
+query II
+SELECT count(*), sum(n) FROM (
+    SELECT k, count(*) AS n FROM (
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys UNION ALL
+        SELECT * FROM file_keys UNION ALL SELECT * FROM file_keys
+    ) input GROUP BY k
+) groups;
+----
+20000	3200000
