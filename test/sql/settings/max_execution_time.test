@@ -154,7 +154,7 @@ statement ok
 SET max_execution_time=50
 
 statement error
-SELECT DISTINCT i FROM range(50000000) t(i)
+SELECT DISTINCT i % 25000000 FROM range(50000000) t(i)
 ----
 Query exceeded maximum execution time
 

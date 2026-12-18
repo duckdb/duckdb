@@ -421,6 +421,12 @@ class TestBenchmarkComparison(unittest.TestCase):
         with self.assertRaises(ValueError):
             sampling_batch_sizes(0)
 
+    def test_sampling_batches_use_requested_batch_size(self):
+        self.assertEqual(sampling_batch_sizes(3, 1), [1, 1, 1])
+        self.assertEqual(sampling_batch_sizes(7, 3), [3, 3, 3])
+        with self.assertRaises(ValueError):
+            sampling_batch_sizes(5, 0)
+
 
 class TestRegressionRunnerIntegration(unittest.TestCase):
     repository_root = Path(__file__).resolve().parents[2]
@@ -780,9 +786,9 @@ for run in range(1, runs + 1):
         self.assertIn("Failed to find base TPC-DS answers directory", process.stdout)
 
     @staticmethod
-    def expected_order(total_runs):
+    def expected_order(total_runs, batch_size=5):
         order = []
-        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs)):
+        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs, batch_size)):
             if batch_index % 2 == 0:
                 order.extend([f"old:{batch_size}", f"new:{batch_size}"])
             else:
@@ -820,6 +826,23 @@ for run in range(1, runs + 1):
         self.assertRegex(plain_output, r"(?m)^fake .*\s40$")
         self.assertNotIn("10+30", plain_output)
         self.assertIn("result: failed; geomean regression; no query regressions", plain_output)
+
+    def test_batch_size_one_alternates_every_run(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, new_timing="1.08", extra_args=["--batch-size", "1"]
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertEqual(order[:4], ["old:1", "new:1", "new:1", "old:1"])
+        self.assertEqual(order, self.expected_order(40, batch_size=1))
+        self.assertIn("confirm: fake.benchmark: 30 pairs", process.stdout)
+
+    def test_batch_size_one_early_stops_after_ten_pairs(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, extra_args=["--batch-size", "1", "--samples", "30", "--early-stop"]
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(10, batch_size=1))
+        self.assertIn("samples: fake.benchmark: 10 pairs", process.stdout)
 
     def test_confirmed_noise_does_not_fail_geomean(self):
         runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
