@@ -6,8 +6,13 @@
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 
 namespace duckdb {
@@ -266,6 +271,171 @@ struct TimeBucket {
 	};
 };
 
+struct TimeBucketBindData : public FunctionData {
+	static constexpr idx_t MAX_BUCKETS = 20000;
+
+	TimeBucketBindData(timestamp_t first_p, timestamp_t max_timestamp_p, int64_t width_micros_p, idx_t count_p,
+	                   bool can_have_null)
+	    : first(first_p), max_timestamp(max_timestamp_p), width_micros(width_micros_p), count(count_p),
+	      entry(DictionaryVector::CreateReusableDictionary(LogicalType::TIMESTAMP, count + (can_have_null ? 1 : 0))) {
+		auto writer = FlatVector::Writer<timestamp_t>(entry->data, entry->data.size());
+		auto bucket = first;
+		writer.WriteValue(bucket);
+		for (idx_t i = 1; i < count; i++) {
+			bucket.value += width_micros;
+			writer.WriteValue(bucket);
+		}
+		if (can_have_null) {
+			writer.WriteNull();
+		}
+	}
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<TimeBucketBindData>(*this);
+	}
+
+	bool Equals(const FunctionData &other_p) const override {
+		const auto &other = other_p.Cast<TimeBucketBindData>();
+		return first == other.first && max_timestamp == other.max_timestamp && width_micros == other.width_micros &&
+		       count == other.count && HasNullSlot() == other.HasNullSlot();
+	}
+
+	static idx_t GetBucketIndex(timestamp_t timestamp, timestamp_t first, int64_t width_micros) {
+		D_ASSERT(timestamp.IsFinite() && timestamp >= first && width_micros > 0);
+		// The distance between two finite timestamps can exceed INT64_MAX.
+		return (uint64_t(timestamp.value) - uint64_t(first.value)) / uint64_t(width_micros);
+	}
+
+	idx_t GetBucketIndex(timestamp_t timestamp) const {
+		return GetBucketIndex(timestamp, first, width_micros);
+	}
+
+	bool HasNullSlot() const {
+		return entry->data.size() > count;
+	}
+
+	timestamp_t first;
+	timestamp_t max_timestamp;
+	int64_t width_micros;
+	idx_t count;
+	buffer_ptr<DictionaryEntry> entry;
+};
+
+static bool TryCreateTimeBucketDictionary(ClientContext &context, FunctionStatisticsInput &input,
+                                          const BaseStatistics &stats) {
+	if (!input.node_stats || !input.node_stats->has_estimated_cardinality) {
+		return false;
+	}
+
+	D_ASSERT(NumericStats::HasMinMax(stats));
+	const auto first = NumericStats::GetMin<timestamp_t>(stats);
+	const auto last = NumericStats::GetMax<timestamp_t>(stats);
+	if (!first.IsFinite() || !last.IsFinite()) {
+		return false;
+	}
+
+	Value width_value;
+	if (!ExpressionExecutor::TryEvaluateScalar(context, *input.expr.GetChildren()[0], width_value) ||
+	    width_value.IsNull()) {
+		return false;
+	}
+	const auto interval = width_value.GetValue<interval_t>();
+	int64_t width_micros;
+	if (interval.months != 0 || !Interval::TryGetMicro(interval, width_micros) || width_micros <= 0) {
+		return false;
+	}
+
+	const auto last_index = TimeBucketBindData::GetBucketIndex(last, first, width_micros);
+	D_ASSERT(uint64_t(first.value) + last_index * uint64_t(width_micros) == uint64_t(last.value));
+
+	// Amortize dictionary construction over at least two estimated input rows per bucket.
+	const auto max_count =
+	    MinValue<idx_t>(TimeBucketBindData::MAX_BUCKETS, input.node_stats->estimated_cardinality / 2);
+	if (last_index >= max_count) {
+		return false;
+	}
+	// Beyond the input maximum, subtracting the origin can overflow even within the last bucket.
+	if (!NumericStats::HasMinMax(input.child_stats[1])) {
+		return false;
+	}
+	const auto max_timestamp = NumericStats::GetMax<timestamp_t>(input.child_stats[1]);
+	if (!max_timestamp.IsFinite() || max_timestamp < first ||
+	    TimeBucketBindData::GetBucketIndex(max_timestamp, first, width_micros) != last_index) {
+		return false;
+	}
+	input.bind_data =
+	    make_uniq<TimeBucketBindData>(first, max_timestamp, width_micros, last_index + 1, stats.CanHaveNull());
+	return true;
+}
+
+static unique_ptr<BaseStatistics> TimeBucketStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+	// Derive fresh bounds without any dictionary attached to the expression.
+	input.bind_data.reset();
+	auto result = StatisticsPropagator::PropagateFiniteMonotoneBounds(context, input);
+	if (result) {
+		TryCreateTimeBucketDictionary(context, input, *result);
+	}
+	return result;
+}
+
+bool TryUseCompressedTimeBucket(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto &bind_info = state.expr.Cast<BoundFunctionExpression>().BindInfo();
+	if (!bind_info) {
+		return false;
+	}
+	const auto &bind_data = bind_info->Cast<TimeBucketBindData>();
+	auto values = args.data[1].Values<timestamp_t>();
+	if (values.size() == 0) {
+		return false;
+	}
+
+	SelectionVector selection(values.size());
+	idx_t differences = 0;
+	auto set_index = [&](idx_t row, idx_t index) {
+		selection.set_index(row, index);
+		differences |= index ^ selection.get_index(0);
+	};
+	auto try_set_index = [&](idx_t row, timestamp_t timestamp) {
+		if (!timestamp.IsFinite() || timestamp < bind_data.first || timestamp > bind_data.max_timestamp) {
+			return false;
+		}
+		const auto index = bind_data.GetBucketIndex(timestamp);
+		D_ASSERT(index < bind_data.count);
+		set_index(row, index);
+		return true;
+	};
+	if (!values.CanHaveNull()) {
+		for (auto value : values) {
+			if (!try_set_index(value.GetIndex(), value.GetValue())) {
+				return false;
+			}
+		}
+	} else {
+		const auto has_null_slot = bind_data.HasNullSlot();
+		for (auto value : values) {
+			if (!value.IsValid()) {
+				if (!has_null_slot) {
+					return false;
+				}
+				set_index(value.GetIndex(), bind_data.count);
+				continue;
+			}
+			if (!try_set_index(value.GetIndex(), value.GetValue())) {
+				return false;
+			}
+		}
+	}
+
+	if (differences == 0) {
+		const auto &data = bind_data.entry->data;
+		ConstantVector::Reference(result, count_t(values.size()), data, selection.get_index(0), data.size());
+		return true;
+	}
+
+	result.Dictionary(bind_data.entry, selection, values.size());
+	return true;
+}
+
 template <typename T>
 void TimeBucketFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	D_ASSERT(args.ColumnCount() == 2);
@@ -386,6 +556,18 @@ void TimeBucketOriginFunction(DataChunk &args, ExpressionState &state, Vector &r
 	}
 }
 
+void TimeBucketTimestampFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (!TryUseCompressedTimeBucket(args, state, result)) {
+		TimeBucketFunction<timestamp_t>(args, state, result);
+	}
+}
+
+void TimeBucketTimestampOriginFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	if (!TryUseCompressedTimeBucket(args, state, result)) {
+		TimeBucketOriginFunction<timestamp_t>(args, state, result);
+	}
+}
+
 } // namespace
 
 // Names the bucket_width/timestamp/[offset|origin] arguments shared by time_bucket's per-type overloads.
@@ -419,12 +601,16 @@ ScalarFunctionSet TimeBucketFun::GetFunctions() {
 	time_bucket.AddFunction(NameBucketWidthTimestampOriginArguments(
 	    ScalarFunction({}, LogicalType::DATE, TimeBucketOriginFunction<date_t>), LogicalType::DATE));
 
-	time_bucket.AddFunction(NameBucketWidthTimestampArguments(
-	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketFunction<timestamp_t>), LogicalType::TIMESTAMP));
+	auto timestamp_bucket = NameBucketWidthTimestampArguments(
+	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketTimestampFunction), LogicalType::TIMESTAMP);
+	timestamp_bucket.SetStatisticsCallback(TimeBucketStatistics);
+	time_bucket.AddFunction(std::move(timestamp_bucket));
 	time_bucket.AddFunction(NameBucketWidthTimestampOffsetArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketOffsetFunction<timestamp_t>), LogicalType::TIMESTAMP));
-	time_bucket.AddFunction(NameBucketWidthTimestampOriginArguments(
-	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketOriginFunction<timestamp_t>), LogicalType::TIMESTAMP));
+	auto timestamp_origin_bucket = NameBucketWidthTimestampOriginArguments(
+	    ScalarFunction({}, LogicalType::TIMESTAMP, TimeBucketTimestampOriginFunction), LogicalType::TIMESTAMP);
+	timestamp_origin_bucket.SetStatisticsCallback(TimeBucketStatistics);
+	time_bucket.AddFunction(std::move(timestamp_origin_bucket));
 
 	time_bucket.ApplyToFunctions(
 	    [](ScalarFunction &func) { func.SetArgProperties(1, ArgProperties().NonDecreasing()); });

@@ -12,6 +12,8 @@
 
 namespace duckdb {
 
+class NodeStatistics;
+
 //! Optional context passed to lambda bind callbacks
 struct BindLambdaContext {
 	virtual ~BindLambdaContext() = default;
@@ -53,8 +55,10 @@ struct FunctionStatisticsPruneInput {
 
 struct FunctionStatisticsInput {
 	FunctionStatisticsInput(BoundFunctionExpression &expr_p, cow_ptr<FunctionData> &bind_data_p,
-	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p)
-	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p) {
+	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p,
+	                        optional_ptr<const NodeStatistics> node_stats_p = nullptr)
+	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p),
+	      node_stats(node_stats_p) {
 	}
 
 	BoundFunctionExpression &expr;
@@ -64,6 +68,8 @@ struct FunctionStatisticsInput {
 	//! Owning slot of the expression for statistics-based rewrites. Null when the callback is
 	//! invoked outside the statistics propagator (e.g. join-order cardinality estimation).
 	unique_ptr<Expression> *expr_ptr;
+	//! Statistics of the current operator, when available during statistics propagation.
+	optional_ptr<const NodeStatistics> node_stats;
 };
 
 struct FunctionModifiedDatabasesInput {
