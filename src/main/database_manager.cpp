@@ -553,9 +553,10 @@ Identifier DatabaseManager::TryGetDefaultDatabase(ClientContext &context) {
 		}
 		return Identifier();
 	}
-	if (in_transaction && !manager.HasAttachedDatabase()) {
+	if (in_transaction) {
+		// a database being attached (e.g. replaying its WAL) is the default for its own statements
 		auto modified_database = MetaTransaction::Get(context).ModifiedDatabase();
-		if (modified_database) {
+		if (modified_database && manager.GetDatabase(modified_database->GetName()).get() != modified_database.get()) {
 			return modified_database->GetName();
 		}
 	}
