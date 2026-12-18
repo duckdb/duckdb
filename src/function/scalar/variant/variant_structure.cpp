@@ -17,7 +17,8 @@
 
 namespace duckdb {
 
-namespace {
+//! Named, not anonymous, because the externally linked VariantStructure::Impl derives from StructureTree
+namespace variant_structure {
 //! The union of the domains of the numeric types merged at one position of a structure
 struct VariantNumericDomain {
 	//! The widest signed and unsigned integer types, in bits (0 if there are none)
@@ -171,7 +172,11 @@ private:
 	vector<EmitFrame> emit_stack;
 };
 
-} // namespace
+} // namespace variant_structure
+
+using variant_structure::StructureTree;
+using variant_structure::VariantNumericDomain;
+using variant_structure::VariantStructureKind;
 
 //===--------------------------------------------------------------------===//
 // Numeric domains
