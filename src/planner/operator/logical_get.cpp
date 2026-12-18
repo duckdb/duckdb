@@ -444,10 +444,15 @@ NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {
 	// planning a LogicalGet consumes its bind data - the callbacks that require it must not be called,
 	// while callbacks that accept a null bind data (e.g. the range functions) return no estimate anyway
 	if (function.cardinality && bind_data) {
-		auto node_stats = function.cardinality(context, bind_data.get());
+		TableFunctionCardinalityInput input(context, bind_data.get());
+		auto node_stats = function.cardinality(input);
 		if (node_stats) {
 			result = *node_stats;
 		}
+	}
+	if (!function.pushdown_complex_filter) {
+		result.has_post_filter_estimated_cardinality = false;
+		result.has_post_filter_max_cardinality = false;
 	}
 	if (!result.has_estimated_cardinality) {
 		result.has_estimated_cardinality = true;

@@ -243,7 +243,7 @@ protected:
 	static bool ArrowPushdownType(const FunctionData &bind_data, idx_t col_idx);
 	//! -----Utility Functions:-----
 	//! Gets Arrow Table's Cardinality
-	static unique_ptr<NodeStatistics> ArrowScanCardinality(ClientContext &context, const FunctionData *bind_data);
+	static unique_ptr<NodeStatistics> ArrowScanCardinality(TableFunctionCardinalityInput &input);
 };
 
 } // namespace duckdb

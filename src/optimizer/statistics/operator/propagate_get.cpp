@@ -574,7 +574,8 @@ bool StatisticsPropagator::AttachScanFilterVerification(LogicalGet &get) {
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalGet &get,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
-	node_stats = get.function.cardinality ? get.function.cardinality(context, get.bind_data.get()) : nullptr;
+	TableFunctionCardinalityInput cardinality_input(context, get.bind_data.get());
+	node_stats = get.function.cardinality ? get.function.cardinality(cardinality_input) : nullptr;
 	const bool verify_stats = get.table_filters.HasFilters() && Settings::Get<DebugVerifyStatsSetting>(context);
 	column_binding_map_t<unique_ptr<BaseStatistics>> input_statistics;
 	for (idx_t i = 0; i < get.GetColumnIds().size(); i++) {
