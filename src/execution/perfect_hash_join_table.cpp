@@ -3,8 +3,10 @@
 #include "duckdb/execution/perfect_hash_join_table.hpp"
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 
 namespace duckdb {
 
@@ -12,7 +14,7 @@ PerfectHashJoinTable::~PerfectHashJoinTable() {
 }
 
 void PerfectHashJoinTable::InitializeEntries(idx_t from, idx_t to) {
-	memset(entries.get() + from * sizeof(uint64_t), 0, (to - from) * sizeof(uint64_t));
+	memset(entries->get() + from * sizeof(uint64_t), 0, (to - from) * sizeof(uint64_t));
 	if (track_matches) {
 		static_assert(sizeof(atomic<uint64_t>) == sizeof(uint64_t), "Bitmap words must hold atomic flags");
 		auto matches = GetMatchEntries();
@@ -114,7 +116,7 @@ public:
 		}
 		domain_size = has_bounds ? KeyDistance(max, min).lower + 1 : 0;
 		const auto bytes = size / (track_matches ? 2 : 1);
-		entries = allocator.AllocateHuge(bytes);
+		entries = make_shared_ptr<HugeAllocation>(allocator.AllocateHuge(bytes));
 		if (track_matches) {
 			match_entries = allocator.AllocateHuge(bytes);
 		}
@@ -183,6 +185,21 @@ public:
 			}
 		}
 		count = match_count;
+	}
+
+	unique_ptr<PrefixRangeFilter> CreateMembershipFilter() const override {
+		D_ASSERT(IsBitmap() && has_bounds && domain_size > 0);
+		return PrefixRangeFilter::FromMembershipBitmap(Value::CreateValue(min), domain_size, entries);
+	}
+
+	bool TryGetDenseKeyRange(idx_t build_count, Value &lower, Value &upper) const override {
+		// The extra slot for NULL is outside the integer domain.
+		if (!IsBitmap() || !domain_size || domain_size > build_count || !AllBitsSet(GetEntries().data(), domain_size)) {
+			return false;
+		}
+		lower = Value::CreateValue(min);
+		upper = Value::CreateValue(max);
+		return true;
 	}
 
 	idx_t ProbeMembership(const Vector &keys, unsafe_unique_array<bool> &found_match) const override {
