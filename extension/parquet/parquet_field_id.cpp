@@ -1,5 +1,6 @@
 #include "parquet_field_id.hpp"
 
+#include <algorithm>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -10,11 +11,13 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/pair.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "parquet_writer.hpp"
 
 namespace duckdb {
+
+using duckdb_parquet::Type;
 
 constexpr const char *FieldID::DUCKDB_FIELD_ID;
 
@@ -29,6 +32,10 @@ ChildFieldIDs ChildFieldIDs::Copy() const {
 	return result;
 }
 
+FieldID &ChildFieldIDs::GetOrAdd(const Identifier &name) {
+	return ids->emplace(name, FieldID()).first->second;
+}
+
 FieldID::FieldID() : set(false) {
 }
 
@@ -38,9 +45,56 @@ FieldID::FieldID(int32_t field_id_p) : set(true), field_id(field_id_p) {
 FieldID FieldID::Copy() const {
 	auto result = set ? FieldID(field_id) : FieldID();
 	result.child_field_ids = child_field_ids.Copy();
+	result.encoding = encoding;
 	return result;
 }
 
+template <>
+const char *EnumUtil::ToChars<ParquetWriteEncoding>(ParquetWriteEncoding value) {
+	switch (value) {
+	case ParquetWriteEncoding::AUTO:
+		return "AUTO";
+	case ParquetWriteEncoding::PLAIN:
+		return "PLAIN";
+	case ParquetWriteEncoding::DICTIONARY:
+		return "RLE_DICTIONARY";
+	case ParquetWriteEncoding::DELTA_BINARY_PACKED:
+		return "DELTA_BINARY_PACKED";
+	case ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY:
+		return "DELTA_LENGTH_BYTE_ARRAY";
+	case ParquetWriteEncoding::BYTE_STREAM_SPLIT:
+		return "BYTE_STREAM_SPLIT";
+	default:
+		throw NotImplementedException(StringUtil::Format("Enum value: '%s' not implemented", value));
+	}
+}
+
+template <>
+ParquetWriteEncoding EnumUtil::FromString<ParquetWriteEncoding>(const char *value) {
+	if (StringUtil::Equals(value, "AUTO")) {
+		return ParquetWriteEncoding::AUTO;
+	}
+	if (StringUtil::Equals(value, "PLAIN")) {
+		return ParquetWriteEncoding::PLAIN;
+	}
+	if (StringUtil::Equals(value, "RLE_DICTIONARY")) {
+		return ParquetWriteEncoding::DICTIONARY;
+	}
+	if (StringUtil::Equals(value, "DELTA_BINARY_PACKED")) {
+		return ParquetWriteEncoding::DELTA_BINARY_PACKED;
+	}
+	if (StringUtil::Equals(value, "DELTA_LENGTH_BYTE_ARRAY")) {
+		return ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY;
+	}
+	if (StringUtil::Equals(value, "BYTE_STREAM_SPLIT")) {
+		return ParquetWriteEncoding::BYTE_STREAM_SPLIT;
+	}
+	throw NotImplementedException(StringUtil::Format("Enum value: '%s' not implemented", value));
+}
+
+//===--------------------------------------------------------------------===//
+// FIELD_IDS
+//===--------------------------------------------------------------------===//
 static case_insensitive_map_t<LogicalType> GetChildNameToTypeMap(const LogicalType &type) {
 	case_insensitive_map_t<LogicalType> name_to_type_map;
 	for (auto &[name, child_type] : LogicalType::GetNamedChildTypes(type)) {
@@ -57,8 +111,11 @@ void FieldID::GenerateFieldIDs(ChildFieldIDs &field_ids, idx_t &field_id, const 
 	D_ASSERT(names.size() == sql_types.size());
 	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
 		const auto &col_name = names[col_idx];
-		auto inserted = field_ids.ids->insert(make_pair(col_name, FieldID(UnsafeNumericCast<int32_t>(field_id++))));
-		D_ASSERT(inserted.second);
+		// the requested encoding of the column, if any, is left as it is
+		auto &column = field_ids.GetOrAdd(col_name);
+		D_ASSERT(!column.set);
+		column.set = true;
+		column.field_id = UnsafeNumericCast<int32_t>(field_id++);
 
 		const auto &col_type = sql_types[col_idx];
 		if (col_type.id() != LogicalTypeId::LIST && col_type.id() != LogicalTypeId::MAP &&
@@ -72,7 +129,7 @@ void FieldID::GenerateFieldIDs(ChildFieldIDs &field_ids, idx_t &field_id, const 
 			child_names.push_back(name);
 			child_types.push_back(child_type);
 		}
-		GenerateFieldIDs(inserted.first->second.child_field_ids, field_id, child_names, child_types);
+		GenerateFieldIDs(column.child_field_ids, field_id, child_names, child_types);
 	}
 }
 
@@ -107,8 +164,6 @@ void FieldID::GetFieldIDs(Context &context, const Value &field_ids_value, ChildF
 			    "column is a partition column. Available column names: [%s]",
 			    col_name, names);
 		}
-		D_ASSERT(field_ids.ids->find(Identifier(col_name)) ==
-		         field_ids.ids->end()); // Caught by STRUCT - deduplicates keys
 
 		const auto &child_value = struct_children[i];
 		const auto &child_type = child_value.type();
@@ -130,7 +185,9 @@ void FieldID::GetFieldIDs(Context &context, const Value &field_ids_value, ChildF
 			field_id_value = &child_value;
 		}
 
-		FieldID field_id;
+		// the node may already carry the requested encoding of the column
+		auto &column = field_ids.GetOrAdd(Identifier(col_name));
+		D_ASSERT(!column.set);
 		if (field_id_value) {
 			Value field_id_integer_value = field_id_value->CastAs(context, LogicalType::INTEGER);
 			if (field_id_integer_value.IsNull() || IntegerValue::Get(field_id_integer_value) < 0) {
@@ -141,10 +198,9 @@ void FieldID::GetFieldIDs(Context &context, const Value &field_ids_value, ChildF
 			if (!unique_field_ids.insert(field_id_int).second) {
 				throw BinderException("Duplicate field_id %s found in FIELD_IDS", field_id_integer_value.ToString());
 			}
-			field_id = FieldID(UnsafeNumericCast<int32_t>(field_id_int));
+			column.set = true;
+			column.field_id = UnsafeNumericCast<int32_t>(field_id_int);
 		}
-		auto inserted = field_ids.ids->insert(make_pair(Identifier(col_name), std::move(field_id)));
-		D_ASSERT(inserted.second);
 
 		if (child_field_ids_value) {
 			const auto &col_type = it->second;
@@ -154,10 +210,214 @@ void FieldID::GetFieldIDs(Context &context, const Value &field_ids_value, ChildF
 				                      col_name, LogicalTypeIdToString(col_type.id()));
 			}
 
-			GetFieldIDs(context, *child_field_ids_value, inserted.first->second.child_field_ids, unique_field_ids,
+			GetFieldIDs(context, *child_field_ids_value, column.child_field_ids, unique_field_ids,
 			            GetChildNameToTypeMap(col_type));
 		}
 	}
+}
+
+//===--------------------------------------------------------------------===//
+// COLUMN_ENCODING
+//===--------------------------------------------------------------------===//
+static string EncodingsToString(const vector<ParquetWriteEncoding> &encodings) {
+	string result;
+	for (auto &encoding : encodings) {
+		if (!result.empty()) {
+			result += ", ";
+		}
+		result += EnumUtil::ToChars(encoding);
+	}
+	return result;
+}
+
+vector<ParquetWriteEncoding> FieldID::SupportedEncodings(const LogicalType &type, bool write_timestamp_as_int96) {
+	switch (type.id()) {
+	case LogicalTypeId::BOOLEAN:
+		return {ParquetWriteEncoding::PLAIN};
+	case LogicalTypeId::ENUM:
+		// the dictionary of an ENUM is its dictionary page
+		return {ParquetWriteEncoding::DICTIONARY};
+	case LogicalTypeId::DECIMAL:
+		if (type.InternalType() == PhysicalType::INT128 || type.InternalType() == PhysicalType::VARCHAR) {
+			return {ParquetWriteEncoding::PLAIN};
+		}
+		break;
+	default:
+		break;
+	}
+	vector<ParquetWriteEncoding> result {ParquetWriteEncoding::PLAIN, ParquetWriteEncoding::DICTIONARY};
+	switch (ParquetWriter::DuckDBTypeToParquetType(type, write_timestamp_as_int96)) {
+	case Type::INT32:
+	case Type::INT64:
+		result.push_back(ParquetWriteEncoding::DELTA_BINARY_PACKED);
+		result.push_back(ParquetWriteEncoding::BYTE_STREAM_SPLIT);
+		break;
+	case Type::FLOAT:
+	case Type::DOUBLE:
+	case Type::FIXED_LEN_BYTE_ARRAY:
+		result.push_back(ParquetWriteEncoding::BYTE_STREAM_SPLIT);
+		break;
+	case Type::BYTE_ARRAY:
+		result.push_back(ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY);
+		break;
+	default:
+		break;
+	}
+	return result;
+}
+
+static ParquetWriteEncoding ParseEncoding(const Value &value, const string &column_path) {
+	if (!value.IsNull() && value.type().id() == LogicalTypeId::VARCHAR) {
+		const auto name = StringUtil::Upper(StringValue::Get(value));
+		if (name == "PLAIN") {
+			return ParquetWriteEncoding::PLAIN;
+		}
+		if (name == "RLE_DICTIONARY" || name == "PLAIN_DICTIONARY") {
+			return ParquetWriteEncoding::DICTIONARY;
+		}
+		if (name == "DELTA_BINARY_PACKED") {
+			return ParquetWriteEncoding::DELTA_BINARY_PACKED;
+		}
+		if (name == "DELTA_LENGTH_BYTE_ARRAY") {
+			return ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY;
+		}
+		if (name == "BYTE_STREAM_SPLIT") {
+			return ParquetWriteEncoding::BYTE_STREAM_SPLIT;
+		}
+	}
+	throw BinderException(
+	    "Unsupported encoding %s specified in COLUMN_ENCODING for column \"%s\". Supported encodings: "
+	    "PLAIN, RLE_DICTIONARY, DELTA_BINARY_PACKED, DELTA_LENGTH_BYTE_ARRAY, BYTE_STREAM_SPLIT",
+	    value.ToSQLString(), column_path);
+}
+
+static bool EncodingRequiresV2(ParquetWriteEncoding encoding) {
+	switch (encoding) {
+	case ParquetWriteEncoding::DELTA_BINARY_PACKED:
+	case ParquetWriteEncoding::DELTA_LENGTH_BYTE_ARRAY:
+	case ParquetWriteEncoding::BYTE_STREAM_SPLIT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! The children of a nested column, named like nested FIELD_IDS name them
+static bool TryGetNestedChildren(const LogicalType &type, child_list_t<LogicalType> &children) {
+	switch (type.id()) {
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::LIST:
+	case LogicalTypeId::ARRAY:
+	case LogicalTypeId::MAP:
+		children = LogicalType::GetNamedChildTypes(type);
+		return true;
+	case LogicalTypeId::TUPLE:
+	case LogicalTypeId::UNION:
+		children = TupleType::NamedChildren(type);
+		return true;
+	default:
+		return false;
+	}
+}
+
+static string ChildNames(const child_list_t<LogicalType> &children) {
+	string result;
+	for (auto &child : children) {
+		if (!result.empty()) {
+			result += ", ";
+		}
+		result += child.first.GetIdentifierName();
+	}
+	return result;
+}
+
+static void GetColumnEncodingsRecursive(const Value &encodings_value, ChildFieldIDs &field_ids,
+                                        const child_list_t<LogicalType> &columns, const string &parent_path,
+                                        ParquetVersion parquet_version, bool write_timestamp_as_int96) {
+	const auto &struct_type = encodings_value.type();
+	const auto &struct_children = StructValue::GetChildren(encodings_value);
+	D_ASSERT(StructType::GetChildTypes(struct_type).size() == struct_children.size());
+	for (idx_t i = 0; i < struct_children.size(); i++) {
+		const auto &col_name = StructType::GetChildName(struct_type, i);
+		const auto column_path =
+		    parent_path.empty() ? col_name.GetIdentifierName() : parent_path + "." + col_name.GetIdentifierName();
+
+		optional_ptr<const LogicalType> col_type;
+		idx_t matches = 0;
+		for (auto &column : columns) {
+			if (column.first == col_name) {
+				col_type = &column.second;
+				matches++;
+			}
+		}
+		if (!col_type) {
+			throw BinderException("Column name \"%s\" specified in COLUMN_ENCODING not found. Consider using "
+			                      "WRITE_PARTITION_COLUMNS if this column is a partition column. Available column "
+			                      "names: [%s]",
+			                      column_path, ChildNames(columns));
+		}
+		if (matches > 1) {
+			// a UNION member named like the tag column, "element1", cannot be told apart from it
+			throw BinderException("Column name \"%s\" specified in COLUMN_ENCODING is ambiguous, it matches more than "
+			                      "one column. Available column names: [%s]",
+			                      column_path, ChildNames(columns));
+		}
+
+		const auto &child_value = struct_children[i];
+		child_list_t<LogicalType> nested_children;
+		if (col_type->id() == LogicalTypeId::VARIANT) {
+			throw BinderException("Column \"%s\" with type VARIANT cannot have a COLUMN_ENCODING specification",
+			                      column_path);
+		}
+		// the node may already carry the field id of the column
+		auto &column = field_ids.GetOrAdd(col_name);
+		D_ASSERT(column.encoding == ParquetWriteEncoding::AUTO);
+		if (TryGetNestedChildren(*col_type, nested_children)) {
+			if (child_value.IsNull() || child_value.type().id() != LogicalTypeId::STRUCT) {
+				throw BinderException("Column \"%s\" with type \"%s\" is nested: its COLUMN_ENCODING specification "
+				                      "should be a STRUCT of its child names to encodings, the available child names "
+				                      "are: [%s]",
+				                      column_path, LogicalTypeIdToString(col_type->id()), ChildNames(nested_children));
+			}
+			GetColumnEncodingsRecursive(child_value, column.child_field_ids, nested_children, column_path,
+			                            parquet_version, write_timestamp_as_int96);
+			continue;
+		}
+		if (!child_value.IsNull() && child_value.type().id() == LogicalTypeId::STRUCT) {
+			throw BinderException("Column \"%s\" with type \"%s\" cannot have a nested COLUMN_ENCODING specification",
+			                      column_path, LogicalTypeIdToString(col_type->id()));
+		}
+		const auto encoding = ParseEncoding(child_value, column_path);
+		const auto supported = FieldID::SupportedEncodings(*col_type, write_timestamp_as_int96);
+		if (std::find(supported.begin(), supported.end(), encoding) == supported.end()) {
+			throw BinderException("Encoding %s specified in COLUMN_ENCODING cannot be used for column \"%s\" with type "
+			                      "\"%s\". Supported encodings for this column: %s",
+			                      EnumUtil::ToChars(encoding), column_path, col_type->ToString(),
+			                      EncodingsToString(supported));
+		}
+		if (parquet_version == ParquetVersion::V1 && EncodingRequiresV2(encoding)) {
+			throw BinderException(
+			    "Encoding %s specified in COLUMN_ENCODING for column \"%s\" requires PARQUET_VERSION V2",
+			    EnumUtil::ToChars(encoding), column_path);
+		}
+		column.encoding = encoding;
+	}
+}
+
+void FieldID::GetColumnEncodings(const Value &encodings_value, ChildFieldIDs &field_ids,
+                                 const vector<Identifier> &names, const vector<LogicalType> &sql_types,
+                                 ParquetVersion parquet_version, bool write_timestamp_as_int96) {
+	if (encodings_value.IsNull() || encodings_value.type().id() != LogicalTypeId::STRUCT) {
+		throw BinderException("Expected COLUMN_ENCODING to be a STRUCT of column names to encodings, e.g., {col1: "
+		                      "'DELTA_BINARY_PACKED', col2: 'RLE_DICTIONARY', col3: {nested_col: 'PLAIN'}}");
+	}
+	D_ASSERT(names.size() == sql_types.size());
+	child_list_t<LogicalType> columns;
+	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
+		columns.emplace_back(names[col_idx], sql_types[col_idx]);
+	}
+	GetColumnEncodingsRecursive(encodings_value, field_ids, columns, string(), parquet_version,
+	                            write_timestamp_as_int96);
 }
 
 } // namespace duckdb
