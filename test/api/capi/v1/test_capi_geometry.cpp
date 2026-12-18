@@ -202,6 +202,10 @@ TEST_CASE("Test C API GEOGRAPHY type support", "[capi]") {
 	memcpy(&x, data + 5, 8);
 	memcpy(&y, data + 13, 8);
 
+	meta = BSwapIfBE(meta);
+	x = BSwapIfBE(x);
+	y = BSwapIfBE(y);
+
 	REQUIRE(le == 1);
 	REQUIRE(meta == 0x00000001); // WKB for POINT
 	REQUIRE(x == 42);
