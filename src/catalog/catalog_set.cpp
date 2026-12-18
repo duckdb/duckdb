@@ -407,6 +407,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	map.UpdateEntry(std::move(value));
 
 	// push the old entry in the undo buffer for this transaction
+	unique_ptr<CatalogEntry> entry_to_destroy;
 	if (transaction.transaction) {
 		// serialize the AlterInfo into a temporary buffer: it is read back in memory and written to the WAL with the
 		// database's own options, so it must round-trip everything an alter can carry. This copy no longer rejects
@@ -422,8 +423,11 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
+	} else if (new_entry->type != CatalogType::MACRO_ENTRY && new_entry->type != CatalogType::TABLE_MACRO_ENTRY) {
+		// a non-transactional alter can destroy the old entry right away
+		entry_to_destroy = new_entry->TakeChild();
 	}
-	// without a transaction the old entry stays as the child, as a drop keeps it. A concurrent query may use it
+	// a macro's old entry stays as the child, since a concurrent query may still use it
 
 	// Update shared entry state only after the alter is installed and rollbackable.
 	if (new_entry->name != entry->name) {
