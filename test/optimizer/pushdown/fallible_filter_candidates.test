@@ -93,3 +93,20 @@ query II
 EXPLAIN (FORMAT JSON) SELECT count(*) FROM a, b WHERE a.x=b.y AND TRY(s::INTEGER) = 5;
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN.*"Filters": ".*TRY_CAST.*
+
+# Whole-table ranges prove subtraction safe before any other scan filter narrows them.
+statement ok
+CREATE TABLE delta AS SELECT i AS k, i AS x, i % 7 AS y FROM range(2000) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM delta JOIN b ON k=b.y WHERE delta.x - delta.y = 10;
+----
+physical_plan	<!REGEX>:(?s).*TRY\(.*
+
+statement ok
+INSERT INTO delta VALUES (1, 9223372036854775807, -1);
+
+statement error
+SELECT count(*) FROM delta JOIN b ON k=b.y WHERE delta.x - delta.y = 10;
+----
+Overflow in subtraction

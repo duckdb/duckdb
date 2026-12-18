@@ -1,4 +1,5 @@
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/function/try_properties.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -45,12 +46,12 @@ static bool CanUseTry(const Expression &expr) {
 	       children[1]->GetReturnType() == expr.GetReturnType() && CanUseTry(*children[0]) && CanUseTry(*children[1]);
 }
 
-static unique_ptr<Expression> TryOperand(ClientContext &context, const Expression &expr) {
+static unique_ptr<Expression> TryOperand(ClientContext &context, const Expression &expr, bool single_input) {
 	if (!expr.CanThrow()) {
 		return expr.Copy();
 	}
 	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
-		return TryOperand(context, *expr.Cast<BoundOperatorExpression>().GetChildren()[0]);
+		return TryOperand(context, *expr.Cast<BoundOperatorExpression>().GetChildren()[0], single_input);
 	}
 	if (BoundCastExpression::IsCast(expr)) {
 		auto &cast = expr.Cast<BoundFunctionExpression>();
@@ -63,14 +64,29 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 			                                   BoundCastExpression::GetBoundCast(cast).Copy(), true);
 		}
 	}
+	// Only single-input candidates retain failed evaluations for the strict residual.
 	if (!CanUseTry(expr)) {
-		return nullptr;
+		if (!single_input || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return nullptr;
+		}
+		auto &function = expr.Cast<BoundFunctionExpression>();
+		auto &fun = function.Function();
+		// ICU also implements the built-in strptime. Plain timestamps use the naive parser in both implementations.
+		const bool naive_strptime = fun.GetCatalogName() == SYSTEM_CATALOG && fun.GetSchemaName() == DEFAULT_SCHEMA &&
+		                            fun.GetName() == "strptime" && expr.GetReturnType() == LogicalType::TIMESTAMP &&
+		                            function.GetChildren().size() == 2 &&
+		                            function.GetChildren()[1]->GetReturnType() == LogicalType::VARCHAR;
+		if ((!naive_strptime && !fun.GetProperties().GetBooleanProperty(TRY_CATCHABLE_PROPERTY)) ||
+		    std::any_of(function.GetChildren().begin(), function.GetChildren().end(),
+		                [](const auto &child) { return child->CanThrow(); })) {
+			return nullptr;
+		}
 	}
 	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, expr.GetReturnType(), expr.Copy());
 }
 
 // Replace only operands of predicates for which NULL cannot turn a true result into false.
-static bool MakeCandidate(ClientContext &context, Expression &expr) {
+static bool MakeCandidate(ClientContext &context, Expression &expr, bool single_input) {
 	if (!expr.CanThrow()) {
 		return true;
 	}
@@ -87,8 +103,8 @@ static bool MakeCandidate(ClientContext &context, Expression &expr) {
 			return;
 		}
 		if (conjunction) {
-			valid = MakeCandidate(context, *child);
-		} else if (auto operand = TryOperand(context, *child)) {
+			valid = MakeCandidate(context, *child, single_input);
+		} else if (auto operand = TryOperand(context, *child, single_input)) {
 			child = std::move(operand);
 		} else {
 			valid = false;
@@ -119,7 +135,7 @@ static unique_ptr<Expression> InferCandidate(ClientContext &context, const Expre
 		}
 	}
 	auto test = expr.Copy();
-	if (!MakeCandidate(context, *test)) {
+	if (!MakeCandidate(context, *test, bindings.size() == 1)) {
 		return nullptr;
 	}
 	if (bindings.size() > 1) {
@@ -158,6 +174,16 @@ static bool HasObservableInput(const LogicalOperator &op,
 	                                 [](const auto &child) { return HasObservableInput(*child); });
 }
 
+static bool IsCastNullTest(const Expression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NOT_NULL) {
+		return false;
+	}
+	auto &child = *expr.Cast<BoundOperatorExpression>().GetChildren()[0];
+	return BoundCastExpression::IsCast(child) &&
+	       BoundCastExpression::Child(child.Cast<BoundFunctionExpression>()).GetExpressionClass() ==
+	           ExpressionClass::BOUND_COLUMN_REF;
+}
+
 void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates) {
 	const bool cross_product = op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 	if (predicates.empty() || preserve_input || cte_state || optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) ||
@@ -181,6 +207,14 @@ void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<uni
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		auto &join = op.Cast<LogicalComparisonJoin>();
+		// Test the padded row without moving the fallible predicate below the join.
+		if (join.join_type == JoinType::LEFT && predicates.size() == 1 && IsCastNullTest(*predicates[0])) {
+			unordered_set<TableIndex> right_bindings;
+			LogicalJoin::GetTableReferences(*join.children[1], right_bindings);
+			if (FilterRemovesNull(optimizer, *predicates[0], right_bindings)) {
+				join.join_type = JoinType::INNER;
+			}
+		}
 		if (join.join_type == JoinType::SINGLE) {
 			RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS);
 			if (!properties.HasAtMostOneMatch(*join.children[1], join.conditions, 1)) {

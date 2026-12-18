@@ -399,6 +399,15 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		    if (!expression.CanThrow()) {
 			    return nullptr;
 		    }
+		    // Remove TRY only when whole-table statistics prove the original operation safe.
+		    if (expression.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
+			    auto &operand = *expression.Cast<BoundOperatorExpression>().GetChildren()[0];
+			    unique_ptr<Expression> safe_operand;
+			    if (TryGetSafeValueStatistics(operand, safe_operand) && safe_operand) {
+				    changed = true;
+				    return safe_operand;
+			    }
+		    }
 		    auto scalar = expression.Copy();
 		    PropagateExpression(scalar);
 		    if (scalar->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&

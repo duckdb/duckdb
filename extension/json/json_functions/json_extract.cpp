@@ -1,4 +1,5 @@
 #include "json_executors.hpp"
+#include "duckdb/function/try_properties.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
@@ -105,6 +106,7 @@ static void GetExtractStringFunctionsInternal(ScalarFunctionSet &set, const Logi
 	ScalarFunction path_fun({}, LogicalType::VARCHAR, ExtractStringFunction, JSONReadFunctionData::Bind, nullptr,
 	                        JSONFunctionLocalState::Init);
 	path_fun.GetSignature().AddParameter("json", input_type).AddParameter("path", LogicalType::VARCHAR);
+	path_fun.GetProperties().SetProperty(TRY_CATCHABLE_PROPERTY, Value::BOOLEAN(true));
 	set.AddFunction(path_fun);
 	ScalarFunction many_fun({}, LogicalType::LIST(LogicalType::VARCHAR), ExtractStringManyFunction,
 	                        JSONReadManyFunctionData::Bind, nullptr, JSONFunctionLocalState::Init);
