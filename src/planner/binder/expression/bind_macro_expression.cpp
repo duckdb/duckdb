@@ -21,6 +21,71 @@
 
 namespace duckdb {
 
+static void QualifyStoredMacroParameters(ParsedExpression &expr, DummyBinding &binding,
+                                         vector<identifier_set_t> &lambda_params) {
+	const auto stored_alias = Identifier(string(DummyBinding::DUMMY_NAME) + binding.dummy_name.GetIdentifierName());
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &col_ref = expr.Cast<ColumnRefExpression>();
+		if (LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
+			return;
+		}
+		auto &names = col_ref.ColumnNamesMutable();
+		// A legacy alias can itself be a macro parameter name; preserve that struct qualifier.
+		if (names.size() == 2 && names[0] == stored_alias && !binding.HasMatchingBinding(names[0]) &&
+		    binding.HasMatchingBinding(names[1]) && !LambdaExpression::IsLambdaParameter(lambda_params, names[0])) {
+			names[0] = binding.GetAlias();
+		}
+		return;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expr.Cast<FunctionExpression>();
+		if (function.IsLambdaFunction()) {
+			if (function.FilterMutable()) {
+				QualifyStoredMacroParameters(*function.FilterMutable(), binding, lambda_params);
+			}
+			if (function.OrderByMutable()) {
+				for (auto &order : function.OrderByMutable()->orders) {
+					QualifyStoredMacroParameters(*order.expression, binding, lambda_params);
+				}
+			}
+			for (auto &child : function.GetArgumentsMutable()) {
+				if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+					QualifyStoredMacroParameters(*child.GetExpressionMutable(), binding, lambda_params);
+					continue;
+				}
+				auto &lambda = child.GetExpressionMutable()->Cast<LambdaExpression>();
+				string error_message;
+				auto refs = lambda.ExtractColumnRefExpressions(error_message);
+				bool has_qualified_ref = false;
+				for (const auto &ref : refs) {
+					has_qualified_ref |= ref.get().Cast<ColumnRefExpression>().IsQualified();
+				}
+				if (!error_message.empty()) {
+					QualifyStoredMacroParameters(*lambda.LeftMutable(), binding, lambda_params);
+					QualifyStoredMacroParameters(*lambda.RightMutable(), binding, lambda_params);
+					continue;
+				}
+				if (has_qualified_ref) {
+					QualifyStoredMacroParameters(*lambda.LeftMutable(), binding, lambda_params);
+					QualifyStoredMacroParameters(*lambda.RightMutable(), binding, lambda_params);
+					continue;
+				}
+				lambda_params.emplace_back();
+				for (const auto &ref : refs) {
+					lambda_params.back().emplace(ref.get().Cast<ColumnRefExpression>().GetName());
+				}
+				QualifyStoredMacroParameters(*lambda.RightMutable(), binding, lambda_params);
+				lambda_params.pop_back();
+			}
+			return;
+		}
+	}
+	// Continue through subquery expressions so qualified operands in IN/ANY/ALL are rewritten.
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<ParsedExpression> &child) {
+		QualifyStoredMacroParameters(*child, binding, lambda_params);
+	});
+}
+
 void ExpressionBinder::ReplaceMacroParametersInLambda(FunctionExpression &function,
                                                       vector<identifier_set_t> &lambda_params) {
 	for (auto &child : function.GetArgumentsMutable()) {
@@ -68,11 +133,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 
 		bool bind_macro_parameter = false;
 		if (col_ref.IsQualified()) {
-			// the table qualifier is the component directly before the column name
-			auto &names = col_ref.ColumnNames();
-			if (names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
-				bind_macro_parameter = true;
-			}
+			bind_macro_parameter = macro_binding->IsMacroParameter(col_ref);
 		} else {
 			bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 		}
@@ -212,6 +273,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
+	vector<identifier_set_t> lambda_params;
+	QualifyStoredMacroParameters(*macro_body, *new_macro_binding, lambda_params);
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (window) {

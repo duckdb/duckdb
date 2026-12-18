@@ -24,7 +24,7 @@ string CreateMacroInfo::ToString() const {
 		if (!definitions.empty()) {
 			definitions += ", ";
 		}
-		definitions += function->ToSQL();
+		definitions += function->ToSQL(GetFunctionName());
 	}
 	return prefix + definitions + ";";
 }
