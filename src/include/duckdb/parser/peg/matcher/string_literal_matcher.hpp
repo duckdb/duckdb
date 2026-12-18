@@ -75,6 +75,11 @@ public:
 		first_set.second.class_mask = MatcherTokenClass::STRING;
 	}
 
+	bool FirstSetsListAllTokens() const override {
+		// every continuation is a string literal
+		return true;
+	}
+
 private:
 	static bool IsStringLiteral(const MatcherToken &token, const SpecialStringInfo &string_info) {
 		idx_t dollar_quote_delimiter_length;

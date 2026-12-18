@@ -181,6 +181,10 @@ public:
 		first_set.SetSingleToken();
 	}
 
+	bool FirstSetsListAllTokens() const override {
+		return true;
+	}
+
 private:
 	bool IsAllowedKeyword(TokenIterator &tokens) const {
 		auto info = tokens.CurrentLiteralInfo(literal_table);

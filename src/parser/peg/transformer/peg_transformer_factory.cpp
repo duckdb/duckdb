@@ -50,6 +50,36 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 	return stmt;
 }
 
+//! Matches one TopLevelStatement, with or without the sequence checks of the grammar, and moves token_iterator past
+//! it when it matches. furthest is the furthest token the match reached and tail_rejected_until the furthest token a
+//! sequence skipped by a check could have reached
+static MatcherResult MatchTopLevelStatement(TokenIterator &token_iterator, ParserOptions &options,
+                                            const CompiledGrammar &grammar, Allocator &allocator,
+                                            ParseResultAllocator &parse_result_allocator, bool sequence_checks,
+                                            idx_t &furthest, idx_t &tail_rejected_until) {
+	vector<MatcherSuggestion> suggestions;
+	idx_t max_token_index = token_iterator.Position();
+	// Match processes and packrat entries are no longer needed once the parse result is built.
+	// the packrat cache outlives the match processes, so they need separate arenas
+	ArenaAllocator process_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
+	ArenaAllocator packrat_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
+	ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), token_iterator.Size());
+	MatchContext match_context(suggestions, parse_result_allocator, process_allocator, max_token_index,
+	                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
+	if (sequence_checks) {
+		match_context.sequence_checks = grammar.GetSequenceChecks();
+	}
+	MatchState state(token_iterator, match_context);
+	auto match_result = grammar.TopLevelStatementMatcher().MatchParseResult(state);
+	furthest = state.GetMaxTokenIndex();
+	tail_rejected_until = match_context.tail_rejected_until;
+	if (match_result.IsSuccess()) {
+		// Advance the caller's cursor past the consumed tokens.
+		token_iterator.SetPosition(state.token_iterator);
+	}
+	return match_result;
+}
+
 unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(TokenIterator &token_iterator,
                                                                            ParserOptions &options,
                                                                            const CompiledGrammar &grammar,
@@ -57,32 +87,26 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 	if (!token_iterator.Current()) {
 		return nullptr;
 	}
-	vector<MatcherSuggestion> suggestions;
 	// Parsing is query work too: count its arenas against the database memory
 	// limit instead of letting a complex statement grow the process unchecked.
 	auto &allocator = options.context ? BufferAllocator::Get(*options.context) : Allocator::DefaultAllocator();
 	ParseResultAllocator parse_result_allocator(allocator);
-	idx_t max_token_index = token_iterator.Position();
-	auto match_result = MatcherResult::Failure();
-	{
-		// Match processes and packrat entries are no longer needed once the parse result is built.
-		// the packrat cache outlives the match processes, so they need separate arenas
-		ArenaAllocator process_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
-		ArenaAllocator packrat_allocator(allocator, PARSER_ARENA_INITIAL_CAPACITY);
-		ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), token_iterator.Size());
-		MatchContext match_context(suggestions, parse_result_allocator, process_allocator, max_token_index,
-		                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
-		MatchState state(token_iterator, match_context);
-		match_result = grammar.TopLevelStatementMatcher().MatchParseResult(state);
-		if (!match_result.IsSuccess()) {
-			failure_index = state.GetMaxTokenIndex();
-			return nullptr;
-		}
-		D_ASSERT(match_result.HasParseResult());
-
-		// Advance the caller's cursor past the consumed tokens.
-		token_iterator.SetPosition(state.token_iterator);
+	idx_t furthest = 0;
+	idx_t tail_rejected_until = 0;
+	auto match_result = MatchTopLevelStatement(token_iterator, options, grammar, allocator, parse_result_allocator,
+	                                           true, furthest, tail_rejected_until);
+	if (!match_result.IsSuccess() && tail_rejected_until > furthest) {
+		// a skipped sequence could have come further than the match did: match again without skipping any
+		match_result = MatchTopLevelStatement(token_iterator, options, grammar, allocator, parse_result_allocator,
+		                                      false, furthest, tail_rejected_until);
+		// a sequence check only rejects a sequence that cannot match
+		D_ASSERT(!match_result.IsSuccess());
 	}
+	if (!match_result.IsSuccess()) {
+		failure_index = furthest;
+		return nullptr;
+	}
+	D_ASSERT(match_result.HasParseResult());
 
 	// TopLevelStatement <- Statement? (';'+ / EndOfInput)
 	//   child 0: Optional<Statement>
