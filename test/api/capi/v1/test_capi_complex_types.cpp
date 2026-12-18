@@ -1220,3 +1220,27 @@ TEST_CASE("C API struct with empty member names cannot bypass the storage versio
 	duckdb_destroy_logical_type(&struct_type);
 	duckdb_destroy_logical_type(&child_type);
 }
+
+TEST_CASE("test_vector_types keeps the alias of a registered LIST type nested in a LIST or MAP", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto integer = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto list = duckdb_create_list_type(integer);
+	duckdb_logical_type_set_alias(list, "my_list");
+	REQUIRE(duckdb_register_logical_type(tester.connection, list, nullptr) == DuckDBSuccess);
+
+	auto result = tester.Query("SELECT count(*) FROM test_vector_types(NULL::my_list[])");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 11);
+	result = tester.Query("SELECT count(*) FROM test_vector_types(NULL::MAP(INTEGER, my_list))");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 8);
+	// the database stays usable
+	result = tester.Query("SELECT 42");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 42);
+
+	duckdb_destroy_logical_type(&list);
+	duckdb_destroy_logical_type(&integer);
+}

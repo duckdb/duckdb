@@ -88,17 +88,17 @@ struct TestVectorFlat {
 			if (type.id() == LogicalTypeId::MAP) {
 				auto &child_type = ListType::GetChildType(type);
 				auto child_values = GenerateValues(info, child_type);
-				result.push_back(Value::MAP(child_type, {child_values[0]}));
+				result.push_back(Value::MAP(child_type, {child_values[0]}).WithType(type));
 				result.push_back(Value(type));
-				result.push_back(Value::MAP(child_type, {child_values[1]}));
+				result.push_back(Value::MAP(child_type, {child_values[1]}).WithType(type));
 				break;
 			}
 			auto &child_type = ListType::GetChildType(type);
 			auto child_values = GenerateValues(info, child_type);
 
-			result.push_back(Value::LIST(child_type, {child_values[0], child_values[1]}));
-			result.push_back(Value::LIST(child_type, {}));
-			result.push_back(Value::LIST(child_type, {child_values[2]}));
+			result.push_back(Value::LIST(child_type, {child_values[0], child_values[1]}).WithType(type));
+			result.push_back(Value::LIST(child_type, {}).WithType(type));
+			result.push_back(Value::LIST(child_type, {child_values[2]}).WithType(type));
 			break;
 		}
 		default: {
