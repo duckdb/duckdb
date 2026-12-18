@@ -778,6 +778,7 @@ protected:
 			case CSVState::DELIMITER:
 				T::AddValue(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
+				record_has_data = true;
 				break;
 			case CSVState::QUOTED: {
 				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::MAYBE_QUOTED) &&

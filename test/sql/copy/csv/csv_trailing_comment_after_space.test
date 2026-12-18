@@ -315,3 +315,19 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/comments/comment_only_lines.csv', comment
 3	z	4
 
 endloop
+
+# with a space delimiter the spaces before a comment are delimiters, so an indented comment ends a row of NULLs and
+# counts as a line for skip and header, as the value scanner reads it
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/space_delim_comment.csv', auto_detect=false, delim=' ', comment='#', skip=1, header=true,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+1	2	3
+
+query III
+SELECT * FROM read_csv('{DATA_DIR}/csv/comments/space_delim_comment.csv', auto_detect=false, delim=' ', comment='#', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'});
+----
+NULL	NULL	NULL
+x	y	z
+1	2	3
