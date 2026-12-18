@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -188,6 +189,8 @@ BindResult ExpressionBinder::BindExpression(const ComparisonExpression &expr, id
 		return BindResult(std::move(error));
 	}
 
+	BindContext::DeferProvisionalType(left);
+	BindContext::DeferProvisionalType(right);
 	ErrorData compare_error;
 	auto result = CreateBoundComparison(expr.GetExpressionType(), std::move(left), std::move(right), compare_error);
 	if (!result) {

@@ -185,10 +185,12 @@ BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth
 	if (it != collated_groups.end()) {
 		// This is an implicitly collated group, so we need to refer to the first() aggregate
 		const auto &aggr_index = it->second;
-		const auto return_type = node.aggregates[aggr_index]->GetReturnType();
+		auto &first = *node.aggregates[aggr_index];
+		const auto &return_type = first.GetReturnType();
 		auto uncollated_first_expression = make_uniq<BoundColumnRefExpression>(
 		    Identifier(expr.GetName()), return_type, ColumnBinding(node.aggregate_index, aggr_index), depth);
 
+		uncollated_first_expression->SetProvisionalType(first.HasProvisionalType());
 		if (node.groups.grouping_sets.size() <= 1) {
 			// if there are no more than two grouping sets, you can return the uncollated first expression.
 			// "first" meaning the aggregate function.
@@ -207,11 +209,14 @@ BindResult BaseSelectBinder::BindGroup(const ParsedExpression &expr, idx_t depth
 		auto else_expr = std::move(uncollated_first_expression);
 		auto case_expr =
 		    make_uniq<BoundCaseExpression>(std::move(when_expr), std::move(then_expr), std::move(else_expr));
+		case_expr->SetProvisionalType(first.HasProvisionalType());
 		return BindResult(std::move(case_expr));
 	} else {
 		auto &group = node.groups.group_expressions[group_index];
-		return BindResult(make_uniq<BoundColumnRefExpression>(Identifier(expr.GetName()), group->GetReturnType(),
-		                                                      ColumnBinding(node.group_index, group_index), depth));
+		auto ref = make_uniq<BoundColumnRefExpression>(Identifier(expr.GetName()), group->GetReturnType(),
+		                                               ColumnBinding(node.group_index, group_index), depth);
+		ref->SetProvisionalType(group->HasProvisionalType());
+		return BindResult(std::move(ref));
 	}
 }
 

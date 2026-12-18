@@ -3,6 +3,7 @@
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/query_node/bind_cte_aliases.hpp"
 
 namespace duckdb {
 
@@ -55,6 +56,9 @@ BoundStatement Binder::Bind(SubqueryRef &ref) {
 		CheckImplicitLateralSubquery(ref, *binder);
 	}
 	binder->alias = ref.alias.empty() ? "unnamed_subquery" : ref.alias;
+	if (subquery.has_unknown_column_count) {
+		ApplyCTEColumnAliases(*binder, subquery, ref.column_name_alias);
+	}
 	auto bind_index = subquery.plan->GetRootIndex();
 	Identifier subquery_alias;
 	if (ref.alias.empty()) {

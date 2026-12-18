@@ -174,6 +174,13 @@ public:
 		return is_legacy_function_call;
 	}
 
+	bool HasUnknownArgumentCount() const {
+		return has_unknown_argument_count;
+	}
+	void SetUnknownArgumentCount() {
+		has_unknown_argument_count = true;
+	}
+
 	const vector<FunctionArgument> &GetArguments() const {
 		return arguments;
 	}
@@ -200,6 +207,8 @@ private:
 	//! Whether this function is a legacy function call, which means it was parsed from a function call that does not
 	//! use the new function argument syntax. This is used to determine how to handle named arguments during binding.
 	bool is_legacy_function_call = false;
+	//! Set during name extraction when an unpacked wildcard has unknown width.
+	bool has_unknown_argument_count = false;
 	//! Set by the binder for a call it inlines from the catalog, it is not serialized
 	bool catalog_owned = false;
 

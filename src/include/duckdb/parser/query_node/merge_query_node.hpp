@@ -15,6 +15,7 @@
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/enums/merge_action_type.hpp"
+#include "duckdb/common/enums/join_type.hpp"
 
 namespace duckdb {
 class Serializer;
@@ -43,6 +44,7 @@ public:
 	vector<unique_ptr<ParsedExpression>> returning_list;
 
 public:
+	JoinType GetJoinType() const;
 	string ToString() const override;
 	bool Equals(const QueryNode *other) const override;
 	unique_ptr<QueryNode> Copy() const override;

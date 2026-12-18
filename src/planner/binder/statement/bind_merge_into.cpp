@@ -23,6 +23,10 @@
 
 namespace duckdb {
 
+TableColumn Binder::MergeActionColumn() {
+	return TableColumn("merge_action", LogicalType::VARCHAR);
+}
+
 vector<unique_ptr<ParsedExpression>> GenerateColumnReferences(Binder &binder, const vector<BindingAlias> &aliases,
                                                               const vector<Identifier> &names) {
 	auto result = vector<unique_ptr<ParsedExpression>>::WithCapacity(aliases.size());
@@ -315,23 +319,8 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 	}
 
 	// bind the join between the source and target
-	// our conditions determine the join type we need
-	// if we have WHEN NOT MATCHED BY SOURCE we need all source rows -> RIGHT join
-	// if we have WHEN NOT MATCHED BY TARGET we need all target rows -> LEFT join
-	// if we have both                                               -> FULL join
-	// if we only have WHEN MATCHED we only need matches             -> INNER join
 	JoinRef join;
-	auto has_not_matched_by_source = node.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE) > 0;
-	auto has_not_matched_by_target = node.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET) > 0;
-	if (has_not_matched_by_source && has_not_matched_by_target) {
-		join.type = JoinType::OUTER;
-	} else if (has_not_matched_by_source) {
-		join.type = JoinType::RIGHT;
-	} else if (has_not_matched_by_target) {
-		join.type = JoinType::LEFT;
-	} else {
-		join.type = JoinType::INNER;
-	}
+	join.type = node.GetJoinType();
 	auto &source_op = *source_binding.plan;
 	join.left = make_uniq<BoundRefWrapper>(std::move(source_binding), std::move(source_binder));
 	join.right = make_uniq<BoundRefWrapper>(std::move(bound_table), std::move(target_binder));
@@ -372,9 +361,8 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 		PlanSubqueries(expr, root);
 	}
 
-	if (has_not_matched_by_source) {
-		// if we have "has_not_matched_by_source" we need to push an extra marker into the source
-		// this marker tells us if we have found a source match or not
+	if (node.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE)) {
+		// Mark rows that have a source match.
 		auto new_proj_index = GenerateTableIndex();
 		auto source_bindings = source->GetColumnBindings();
 		auto proj = LogicalProjection::CreateIdentity(new_proj_index, std::move(source));
@@ -452,7 +440,7 @@ BoundStatement Binder::BindNode(MergeQueryNode &node) {
 
 		// add the merge_action virtual column
 		virtual_column_map_t virtual_columns;
-		virtual_columns.insert(make_pair(VIRTUAL_COLUMN_START, TableColumn("merge_action", LogicalType::VARCHAR)));
+		virtual_columns.insert(make_pair(VIRTUAL_COLUMN_START, MergeActionColumn()));
 		return BindReturning(std::move(node.returning_list), table, table_alias, merge_table_index,
 		                     std::move(index_as_logicaloperator), std::move(virtual_columns));
 	}
