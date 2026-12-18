@@ -3,6 +3,8 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/sql.hpp"
+#include "duckdb/parser/expression/positional_reference_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -11,6 +13,23 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
+
+unique_ptr<Expression> GeneratedColumnPlan::BindDefinition(ExpressionBinder &binder, const ColumnDefinition &column) {
+	auto &expression = column.GeneratedExpression();
+	ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
+	    expression, [&](const PositionalReferenceExpression &) {
+		    throw BinderException(
+		        "Failed to bind generated column %s because the expression contains a positional reference",
+		        column.Name());
+	    });
+	auto result = binder.Bind(expression);
+	// Macro expansion can introduce a subquery even when the stored definition has none.
+	if (result->HasSubquery()) {
+		throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
+		                      column.Name());
+	}
+	return result;
+}
 
 GeneratedColumnPlan::GeneratedColumnPlan(ClientContext &context, const TableCatalogEntry &table,
                                          const vector<column_t> &requested, optional_ptr<Binder> parent) {
@@ -55,7 +74,7 @@ GeneratedColumnPlan::GeneratedColumnPlan(ClientContext &context, const TableCata
 				throw BinderException("Circular generated column dependency: %s", column.Name());
 			}
 			expression_binder.target_type = column.Type();
-			definitions[id] = expression_binder.Bind(column.GeneratedExpression());
+			definitions[id] = BindDefinition(expression_binder, column);
 			definitions[id]->SetAlias(column.Name());
 			pending.emplace_back(id, true);
 			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
