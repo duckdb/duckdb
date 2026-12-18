@@ -1,0 +1,58 @@
+# name: test/sql/catalog/nested_schema/nested_function_schema_oid.test
+# description: duckdb_functions() gives the schema oid, which tells apart functions in schemas that share a name
+# group: [nested_schema]
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s1.s2;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE MACRO s1.s2.m(x) AS x + 1;
+
+statement ok
+CREATE MACRO s2.m(x) AS x + 2;
+
+# the schema name is the same for both macros
+query II
+SELECT schema_name, macro_definition FROM duckdb_functions() WHERE function_name = 'm' ORDER BY ALL;
+----
+s2	(x + 1)
+s2	(x + 2)
+
+# the schema oid leads to the schema each one is in
+query II
+SELECT parent.schema_name, f.macro_definition
+FROM duckdb_functions() f
+JOIN duckdb_schemas() s ON s.oid = f.schema_oid
+LEFT JOIN duckdb_schemas() parent ON parent.oid = s.parent_schema_oid
+WHERE f.function_name = 'm'
+ORDER BY ALL;
+----
+s1	(x + 1)
+NULL	(x + 2)
+
+# every function has the oid of its schema, built-in functions included
+query I
+SELECT count(*)
+FROM duckdb_functions() f
+LEFT JOIN duckdb_schemas() s ON s.oid = f.schema_oid
+WHERE s.schema_name IS DISTINCT FROM f.schema_name OR s.database_name IS DISTINCT FROM f.database_name;
+----
+0
+
+# pg_proc lists each function once, with the namespace of its own schema
+query II
+SELECT parent.schema_name, p.prosqlbody
+FROM pg_catalog.pg_proc p
+JOIN duckdb_schemas() s ON s.oid = p.pronamespace
+LEFT JOIN duckdb_schemas() parent ON parent.oid = s.parent_schema_oid
+WHERE p.proname = 'm'
+ORDER BY ALL;
+----
+s1	(x + 1)
+NULL	(x + 2)

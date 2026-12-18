@@ -101,7 +101,10 @@ static unique_ptr<FunctionData> DuckDBFunctionsBind(ClientContext &context, Tabl
 	names.emplace_back("categories");
 	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
 
-	// database_oid is VARCHAR here and there is no schema_oid, so neither is an identity column
+	names.emplace_back("schema_oid");
+	return_types.emplace_back(LogicalType::BIGINT);
+
+	// database_oid is VARCHAR here, so it is not an identity column
 	SystemCatalogIdentityColumns columns;
 	columns.entry_name = "function_name";
 	columns.entry_oid = "function_oid";
@@ -831,6 +834,9 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 
 	// categories, LogicalType::LIST(LogicalType::VARCHAR)
 	output.data[col++].Append(Value::LIST(LogicalType::VARCHAR, ToValueVector(function_description.categories)));
+
+	// schema_oid, LogicalType::BIGINT
+	output.data[col++].Append(Value::BIGINT(NumericCast<int64_t>(function.schema.oid)));
 
 	return function_idx + 1 == OP::FunctionCount(function);
 }
