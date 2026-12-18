@@ -1,0 +1,69 @@
+diff --git a/src/include/postgres_sql_writer.hpp b/src/include/postgres_sql_writer.hpp
+--- a/src/include/postgres_sql_writer.hpp
++++ b/src/include/postgres_sql_writer.hpp
+@@ -11,6 +11,7 @@
+ #include "duckdb.hpp"
+ #include "duckdb/common/case_insensitive_map.hpp"
+ #include "duckdb/common/optional_ptr.hpp"
++#include "duckdb/common/reference_map.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/parser/parsed_expression.hpp"
+ #include "duckdb/parser/query_node.hpp"
+@@ -231,6 +232,12 @@ private:
+ 	case_insensitive_set_t ambiguous_identifiers;
+ 	//! The CTE names visible at the current position in the query
+ 	vector<reference<const CommonTableExpressionMap>> cte_scopes;
++	//! The base table references of the statement that are not references to a CTE
++	reference_set_t<const BaseTableRef> catalog_table_refs;
++	//! The names of the CTEs of the statement
++	identifier_set_t cte_names;
++	//! The depth of the query node that CollectNames is collecting the names of
++	idx_t collect_depth = 0;
+ 	//! The tables in scope at the current position in the query (e.g. the FROM clause of the enclosing SELECT,
+ 	//! or the target and FROM clause of an UPDATE)
+ 	vector<vector<reference<const unique_ptr<TableRef>>>> table_scopes;
+diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
+--- a/src/postgres_sql_writer.cpp
++++ b/src/postgres_sql_writer.cpp
+@@ -636,10 +636,14 @@ void PostgresSQLWriter::CollectNames(TableRef &ref) {
+ 		table_function_aliases[ref.alias.GetIdentifierName()] = function_name.GetIdentifierName();
+ 	}
+ 	if (ref.type == TableReferenceType::BASE_TABLE) {
+-		auto table = LookupTable(ref.Cast<BaseTableRef>());
++		auto &base = ref.Cast<BaseTableRef>();
++		// a reference to a CTE has no table to look up, Postgres would be queried for a table of its name
++		bool is_cte = base.GetQualifiedName().Path().size() == 1 && cte_names.count(base.Table()) > 0 &&
++		              catalog_table_refs.count(base) == 0;
++		auto table = is_cte ? optional_ptr<TableCatalogEntry>() : LookupTable(base);
+ 		if (table) {
+ 			AddTableNames(*table);
+-			auto binding = ref.alias.empty() ? ref.Cast<BaseTableRef>().Table() : ref.alias;
++			auto binding = ref.alias.empty() ? base.Table() : ref.alias;
+ 			binding_tables.emplace(binding.GetIdentifierName(), *table);
+ 		}
+ 	}
+@@ -705,6 +709,16 @@ string PostgresSQLWriter::WriteColumnName(TableCatalogEntry &table, const Column
+ }
+ 
+ void PostgresSQLWriter::CollectNames(QueryNode &node) {
++	if (collect_depth == 0) {
++		// classify the table references of the statement, with the CTEs that are visible at each of them
++		EnumerateTables(node, [&](BaseTableRef &ref) { catalog_table_refs.insert(ref); });
++		ParsedExpressionIterator::EnumerateQueryNodes(node, [&](QueryNode &child) {
++			for (auto &cte : child.cte_map.map) {
++				cte_names.insert(cte.first);
++			}
++		});
++	}
++	collect_depth++;
+ 	if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
+ 		auto table = LookupTable(node.Cast<InsertQueryNode>().qualified_name);
+ 		if (table) {
+@@ -723,6 +737,7 @@ void PostgresSQLWriter::CollectNames(QueryNode &node) {
+ 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+ 	    node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child); },
+ 	    [&](TableRef &ref) { CollectNames(ref); });
++	collect_depth--;
+ }
+ 
+ string PostgresSQLWriter::WriteIdentifier(const string &identifier) {
