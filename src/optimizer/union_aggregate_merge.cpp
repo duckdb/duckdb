@@ -1088,7 +1088,7 @@ private:
 		if (!get.TryGetStorageIndex(column_id, storage_index)) {
 			return false;
 		}
-		const auto type = get.GetColumnType(column_id);
+		const auto &type = get.GetColumnType(column_id);
 		const bool string_bounds = HasStringBounds(type);
 		if ((!HasNumericBounds(type) && !string_bounds) || varying_rows > double(get.EstimateCardinality(context))) {
 			return false;
