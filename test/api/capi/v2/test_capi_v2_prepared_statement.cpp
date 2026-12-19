@@ -1,5 +1,6 @@
 #include "test_capi_v2.hpp"
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -706,6 +707,93 @@ TEST_CASE("V2: only a statement written as a SELECT streams", "[capi_v2][prepare
 	REQUIRE(Query(fx.conn, "SELECT i FROM t", &count) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(DrainRowCount(count) == 100000);
 	duckdb_v2_result_destroy(&count);
+}
+
+// ===========================================================================
+// A table function whose bind requires a rebind is bound again at every execution.
+// ===========================================================================
+
+namespace {
+
+std::atomic<int> ps_rebind_binds {0};
+
+void PsRebindBind(duckdb_v2_function_bind_info_handle, duckdb_v2_table_function_bind_info_handle result,
+                  duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err, bool require_rebind) {
+	ps_rebind_binds++;
+	duckdb_v2_factory_handle factory = nullptr;
+	duckdb_v2_context_get_factory(context, &factory, nullptr);
+	duckdb_v2_logical_type_handle bigint = nullptr;
+	if (duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT, nullptr, nullptr, nullptr, 0,
+	                                          &bigint, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto rc = duckdb_v2_table_function_bind_add_result_column(result, "v", 1, bigint, err);
+	duckdb_v2_logical_type_destroy(&bigint);
+	if (rc == DUCKDB_V2_ERROR_NONE && require_rebind) {
+		duckdb_v2_table_function_bind_set_require_rebind(result, err);
+	}
+}
+
+void PsRebindBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_table_function_bind_info_handle result,
+                    duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	PsRebindBind(info, result, context, err, true);
+}
+
+void PsPlainBindCb(duckdb_v2_function_bind_info_handle info, duckdb_v2_table_function_bind_info_handle result,
+                   duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	PsRebindBind(info, result, context, err, false);
+}
+
+void PsEmptyExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle,
+                   duckdb_v2_error_info_handle *err) {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	duckdb_v2_vector_handle vec = nullptr;
+	if (duckdb_v2_data_source_exec_get_output_chunk(info, &chunk, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_vector_set_size(vec, 0, err);
+}
+
+void PsRegisterBindProbe(EnvFixture &fx, std::string_view name, duckdb_v2_table_function_bind_callback_fn bind) {
+	duckdb_v2_table_function_handle function = nullptr;
+	REQUIRE(TestCreateTable(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, bind, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), PsEmptyExecCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(TestRegisterTable(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	TestDestroyTable(&function);
+}
+
+int PsBindsOverExecutions(duckdb_v2_connection_handle conn, std::string_view sql, idx_t executions) {
+	auto prepared = PsPrepare(conn, sql);
+	REQUIRE(prepared != nullptr);
+	ps_rebind_binds = 0;
+	for (idx_t i = 0; i < executions; i++) {
+		duckdb_v2_result_handle r = nullptr;
+		REQUIRE(duckdb_v2_prepared_statement_execute(prepared, nullptr, nullptr, nullptr, 0, &r, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_result_destroy(&r);
+	}
+	duckdb_v2_prepared_statement_destroy(&prepared);
+	return ps_rebind_binds;
+}
+
+} // namespace
+
+TEST_CASE("V2: a table function bind can require a rebind", "[capi_v2][prepared_statement]") {
+	EnvFixture fx;
+	PsRegisterBindProbe(fx, "ps_rebind_fn", PsRebindBindCb);
+	PsRegisterBindProbe(fx, "ps_plain_fn", PsPlainBindCb);
+
+	REQUIRE(PsReusesPlan(fx.conn, "SELECT v FROM ps_plain_fn()"));
+	REQUIRE_FALSE(PsReusesPlan(fx.conn, "SELECT v FROM ps_rebind_fn()"));
+	// every execution binds the call again
+	REQUIRE(PsBindsOverExecutions(fx.conn, "SELECT v FROM ps_rebind_fn()", 3) >= 3);
+	REQUIRE(PsBindsOverExecutions(fx.conn, "SELECT v FROM ps_plain_fn()", 3) == 0);
+
+	REQUIRE(duckdb_v2_table_function_bind_set_require_rebind(nullptr, nullptr) != DUCKDB_V2_ERROR_NONE);
 }
 
 } // namespace test_capi_v2

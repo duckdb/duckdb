@@ -1,8 +1,10 @@
 #include "test_capi_v2.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // A file compression codec "xor" registered through the C API: the streaming
@@ -228,6 +230,226 @@ TEST_CASE("V2 file compression: a codec registered through the C API reads CSV f
 	// the function is visible in the compression schema
 	REQUIRE(CodecQueryText(fx.conn, "SELECT count(*) FROM duckdb_functions() WHERE schema_name = 'compression' AND "
 	                                "function_name = 'unxor'") == "1");
+}
+
+// ---------------------------------------------------------------------------
+// The compressor, frame scanner and decompressor of a built-in codec, driven
+// from the bind of a table function, which has the context they need.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+struct CodecProbe {
+	bool plain_has_decompressor = true;
+	bool plain_has_compressor = true;
+	bool plain_has_scanner = true;
+	std::string compressed;
+	bool frames_recognized = false;
+	idx_t frame_count = 0;
+	idx_t last_frame_end = 0;
+	bool decode_before_start_refused = false;
+	std::string decompressed;
+	bool finished = false;
+	bool truncated_refused = false;
+	bool destroy_resets_handles = false;
+};
+CodecProbe codec_probe;
+
+std::string CodecProbeText() {
+	std::string text;
+	for (idx_t i = 0; i < 2000; i++) {
+		text += "line " + std::to_string(i % 37) + "\n";
+	}
+	return text;
+}
+
+bool RefusedAndCleared(DUCKDB_V2_ERROR rc, duckdb_v2_error_info_handle &err) {
+	duckdb_v2_error_info_destroy(&err);
+	return rc != DUCKDB_V2_ERROR_NONE;
+}
+
+//! Decompresses the stream in pieces of `piece` bytes, the output buffer smaller than the result
+std::string CodecDecodeAll(duckdb_v2_file_decompressor_handle decompressor, const std::string &compressed, idx_t piece,
+                           bool &finished) {
+	std::string result;
+	finished = false;
+	if (duckdb_v2_file_decompressor_start_stream(decompressor, nullptr) != DUCKDB_V2_ERROR_NONE) {
+		return result;
+	}
+	std::vector<uint8_t> out(1000);
+	idx_t position = 0;
+	while (!finished) {
+		const auto size = std::min<idx_t>(piece, compressed.size() - position);
+		const bool is_last = position + size == compressed.size();
+		idx_t consumed = 0;
+		idx_t written = 0;
+		if (duckdb_v2_file_decompressor_decode(
+		        decompressor, reinterpret_cast<const uint8_t *>(compressed.data()) + position, size, out.data(),
+		        out.size(), is_last, &consumed, &written, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_file_decompressor_is_finished(decompressor, &finished, nullptr) != DUCKDB_V2_ERROR_NONE) {
+			break;
+		}
+		result.append(reinterpret_cast<const char *>(out.data()), written);
+		position += consumed;
+		if (consumed == 0 && written == 0 && position == compressed.size()) {
+			break;
+		}
+	}
+	return result;
+}
+
+void CodecProbeBind(duckdb_v2_function_bind_info_handle, duckdb_v2_table_function_bind_info_handle result,
+                    duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	duckdb_v2_factory_handle factory = nullptr;
+	duckdb_v2_context_get_factory(context, &factory, nullptr);
+	duckdb_v2_logical_type_handle bigint = nullptr;
+	if (duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT, nullptr, nullptr, nullptr, 0,
+	                                          &bigint, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto rc = duckdb_v2_table_function_bind_add_result_column(result, "i", 1, bigint, err);
+	duckdb_v2_logical_type_destroy(&bigint);
+	if (rc != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto &probe = codec_probe;
+	const std::string automatic = "auto";
+	const std::string gzip = "gzip";
+	const std::string plain_path = "plain.csv";
+	const std::string path = "probe.csv.gz";
+
+	// an uncompressed file has none of the three
+	duckdb_v2_file_decompressor_handle plain_decompressor = nullptr;
+	duckdb_v2_file_compressor_handle plain_compressor = nullptr;
+	duckdb_v2_file_frame_scanner_handle plain_scanner = nullptr;
+	if (duckdb_v2_file_decompressor_create(context, automatic.data(), automatic.size(), plain_path.data(),
+	                                       plain_path.size(), &plain_decompressor, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_file_compressor_create(context, automatic.data(), automatic.size(), plain_path.data(),
+	                                     plain_path.size(), &plain_compressor, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_file_frame_scanner_create(context, automatic.data(), automatic.size(), plain_path.data(),
+	                                        plain_path.size(), &plain_scanner, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	probe.plain_has_decompressor = plain_decompressor != nullptr;
+	probe.plain_has_compressor = plain_compressor != nullptr;
+	probe.plain_has_scanner = plain_scanner != nullptr;
+
+	// compress, with the codec named explicitly
+	duckdb_v2_file_compressor_handle compressor = nullptr;
+	if (duckdb_v2_file_compressor_create(context, gzip.data(), gzip.size(), path.data(), path.size(), &compressor,
+	                                     err) != DUCKDB_V2_ERROR_NONE ||
+	    !compressor) {
+		return;
+	}
+	const auto text = CodecProbeText();
+	const uint8_t *output = nullptr;
+	idx_t output_size = 0;
+	if (duckdb_v2_file_compressor_compress(compressor, reinterpret_cast<const uint8_t *>(text.data()), text.size(),
+	                                       err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_file_compressor_get_output(compressor, &output, &output_size, err) != DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_file_compressor_destroy(&compressor);
+		return;
+	}
+	probe.compressed.assign(reinterpret_cast<const char *>(output), output_size);
+	duckdb_v2_file_compressor_destroy(&compressor);
+	const auto &compressed = probe.compressed;
+
+	// find the frames, with the codec detected from the path
+	duckdb_v2_file_frame_scanner_handle scanner = nullptr;
+	if (duckdb_v2_file_frame_scanner_create(context, automatic.data(), automatic.size(), path.data(), path.size(),
+	                                        &scanner, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	if (scanner &&
+	    duckdb_v2_file_frame_scanner_scan(scanner, reinterpret_cast<const uint8_t *>(compressed.data()),
+	                                      compressed.size(), &probe.frames_recognized, err) == DUCKDB_V2_ERROR_NONE &&
+	    duckdb_v2_file_frame_scanner_get_frame_count(scanner, &probe.frame_count, err) == DUCKDB_V2_ERROR_NONE) {
+		for (idx_t i = 0; i < probe.frame_count; i++) {
+			bool has_decompressed_size = false;
+			idx_t decompressed_size = 0;
+			if (duckdb_v2_file_frame_scanner_get_frame(scanner, i, &probe.last_frame_end, &has_decompressed_size,
+			                                           &decompressed_size, err) != DUCKDB_V2_ERROR_NONE) {
+				break;
+			}
+		}
+	}
+	duckdb_v2_file_frame_scanner_destroy(&scanner);
+
+	// decompress in pieces
+	duckdb_v2_file_decompressor_handle decompressor = nullptr;
+	if (duckdb_v2_file_decompressor_create(context, automatic.data(), automatic.size(), path.data(), path.size(),
+	                                       &decompressor, err) != DUCKDB_V2_ERROR_NONE ||
+	    !decompressor) {
+		return;
+	}
+	std::vector<uint8_t> out(1 << 20);
+	idx_t consumed = 0;
+	idx_t written = 0;
+	duckdb_v2_error_info_handle refusal = nullptr;
+	probe.decode_before_start_refused =
+	    RefusedAndCleared(duckdb_v2_file_decompressor_decode(
+	                          decompressor, reinterpret_cast<const uint8_t *>(compressed.data()), compressed.size(),
+	                          out.data(), out.size(), false, &consumed, &written, &refusal),
+	                      refusal);
+	probe.decompressed = CodecDecodeAll(decompressor, compressed, 97, probe.finished);
+
+	// a truncated stream is refused once the input ends
+	if (duckdb_v2_file_decompressor_start_stream(decompressor, err) != DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_file_decompressor_destroy(&decompressor);
+		return;
+	}
+	probe.truncated_refused =
+	    RefusedAndCleared(duckdb_v2_file_decompressor_decode(
+	                          decompressor, reinterpret_cast<const uint8_t *>(compressed.data()), compressed.size() / 2,
+	                          out.data(), out.size(), true, &consumed, &written, &refusal),
+	                      refusal);
+
+	duckdb_v2_file_decompressor_destroy(&decompressor);
+	probe.destroy_resets_handles = decompressor == nullptr &&
+	                               duckdb_v2_file_decompressor_destroy(&decompressor) == DUCKDB_V2_ERROR_NONE &&
+	                               duckdb_v2_file_compressor_destroy(nullptr) == DUCKDB_V2_ERROR_NONE &&
+	                               duckdb_v2_file_frame_scanner_destroy(nullptr) == DUCKDB_V2_ERROR_NONE;
+}
+
+void CodecProbeExec(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle,
+                    duckdb_v2_error_info_handle *err) {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	duckdb_v2_vector_handle vec = nullptr;
+	if (duckdb_v2_data_source_exec_get_output_chunk(info, &chunk, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	duckdb_v2_vector_set_size(vec, 0, err);
+}
+
+} // namespace
+
+TEST_CASE("V2 file compression: compress, scan the frames of and decompress a stream", "[capi_v2][file_compression]") {
+	EnvFixture fx;
+	duckdb_v2_table_function_handle function = nullptr;
+	REQUIRE(TestCreateTable(fx.factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_name(function, "codec_probe", 11, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, CodecProbeBind, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_exec_callback(TestSourceOf(function), CodecProbeExec, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(TestRegisterTable(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	TestDestroyTable(&function);
+
+	codec_probe = CodecProbe {};
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM codec_probe()") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE_FALSE(codec_probe.plain_has_decompressor);
+	REQUIRE_FALSE(codec_probe.plain_has_compressor);
+	REQUIRE_FALSE(codec_probe.plain_has_scanner);
+	REQUIRE(!codec_probe.compressed.empty());
+	REQUIRE(codec_probe.compressed.size() < CodecProbeText().size());
+	REQUIRE(codec_probe.frames_recognized);
+	REQUIRE(codec_probe.frame_count > 0);
+	REQUIRE(codec_probe.last_frame_end == codec_probe.compressed.size());
+	REQUIRE(codec_probe.decode_before_start_refused);
+	REQUIRE(codec_probe.finished);
+	REQUIRE(codec_probe.decompressed == CodecProbeText());
+	REQUIRE(codec_probe.truncated_refused);
+	REQUIRE(codec_probe.destroy_resets_handles);
 }
 
 } // namespace test_capi_v2

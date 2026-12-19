@@ -86,11 +86,46 @@ bool MacroCatalogEntry::InvalidatesDependents(const CatalogEntry &previous) cons
 	return previous.type == type && previous.Cast<MacroCatalogEntry>().macros.size() > macros.size();
 }
 
+unique_ptr<CatalogEntry> MacroCatalogEntry::AddOverloads(AddMacroOverloadsInfo &info) {
+	auto &added = *info.new_overloads;
+	if (added.type != type) {
+		throw CatalogException("Existing object %s is of type %s, trying to add overloads of type %s", name,
+		                       CatalogTypeToString(type), CatalogTypeToString(added.type));
+	}
+	auto new_info_base = GetInfo();
+	auto &new_info = new_info_base->Cast<CreateMacroInfo>();
+	for (auto &macro : added.macros) {
+		// the signature of the overload is its parameters without defaults, an untyped one as ANY
+		vector<LogicalType> signature;
+		for (idx_t i = 0; i < macro->parameters.size(); i++) {
+			const auto untyped = i >= macro->types.size() || macro->types[i].id() == LogicalTypeId::UNKNOWN;
+			signature.push_back(untyped ? LogicalType(LogicalTypeId::ANY) : macro->types[i]);
+		}
+		for (auto &registered : new_info.macros) {
+			if (registered->MatchesSignature(signature)) {
+				throw CatalogException("Macro \"%s\" already has an overload with the same parameter types",
+				                       name.GetIdentifierName());
+			}
+		}
+		new_info.macros.push_back(macro->Copy());
+	}
+	new_info.descriptions = descriptions;
+	new_info.descriptions.insert(new_info.descriptions.end(), added.descriptions.begin(), added.descriptions.end());
+	new_info.extension_name = added.extension_name;
+	new_info.temporary = temporary;
+	auto function = MacroCatalogEntry::Create(ParentCatalog(), schema, new_info);
+	function->internal = internal || added.internal;
+	return std::move(function);
+}
+
 unique_ptr<CatalogEntry> MacroCatalogEntry::AlterEntry(CatalogTransaction transaction, AlterInfo &info) {
 	if (info.type != AlterType::ALTER_MACRO) {
 		return CatalogEntry::AlterEntry(transaction, info);
 	}
 	auto &macro_info = info.Cast<AlterMacroInfo>();
+	if (macro_info.alter_macro_type == AlterMacroType::ADD_OVERLOADS) {
+		return AddOverloads(macro_info.Cast<AddMacroOverloadsInfo>());
+	}
 	if (macro_info.alter_macro_type != AlterMacroType::REMOVE_OVERLOAD) {
 		throw InternalException("Unsupported ALTER MACRO type");
 	}

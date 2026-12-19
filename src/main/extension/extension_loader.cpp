@@ -10,6 +10,11 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/alter_macro_info.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/catalog/default/default_functions.hpp"
+#include "duckdb/catalog/default/default_table_functions.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/main/extension_install_info.hpp"
@@ -268,6 +273,17 @@ void ExtensionLoader::RegisterFunction(CopyFunction function) {
 	system_catalog.CreateCopyFunction(data, info);
 }
 
+//! The built-in macro a lookup without a client context does not create yet, or nullptr when there is none
+static unique_ptr<CreateInfo> GetBuiltInMacroInfo(CatalogType type, const Identifier &schema, const Identifier &name) {
+	if (type == CatalogType::MACRO_ENTRY && DefaultFunctionGenerator::IsDefaultMacro(schema, name)) {
+		return DefaultFunctionGenerator::GetDefaultMacroInfo(schema, name);
+	}
+	if (type == CatalogType::TABLE_MACRO_ENTRY) {
+		return DefaultTableFunctionGenerator::GetDefaultTableMacroInfo(schema, name);
+	}
+	return nullptr;
+}
+
 void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	info.extension_name = GetRegisteredExtensionName();
 	if (info.GetQualifiedName().Schema() == DEFAULT_SCHEMA) {
@@ -276,7 +292,41 @@ void ExtensionLoader::RegisterFunction(CreateMacroInfo &info) {
 	}
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
-	system_catalog.CreateFunction(data, info);
+	auto &schema = system_catalog.GetSchema(data, info.GetQualifiedName().Schema());
+	auto &name = info.GetQualifiedName().Name();
+	while (true) {
+		auto existing = schema.GetEntry(data, info.type, name);
+		if (existing && existing->type != info.type) {
+			// another kind of function holds the name, so the create reports the conflict
+			system_catalog.CreateFunction(data, schema, info);
+			return;
+		}
+		if (!existing) {
+			// create the built-in first, so the overloads are added to it. The create consumes the macros of its info
+			auto built_in = GetBuiltInMacroInfo(info.type, schema.name, name);
+			const bool create_built_in = built_in != nullptr;
+			auto create_info = create_built_in ? std::move(built_in) : info.Copy();
+			create_info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+			auto created = system_catalog.CreateFunction(data, schema, create_info->Cast<CreateMacroInfo>());
+			if (created && !create_built_in) {
+				return;
+			}
+			// the macro exists now, created here or by a concurrent load or query
+			continue;
+		}
+		// the alter swaps in the entry with the added overloads in one step
+		auto overloads = unique_ptr_cast<CreateInfo, CreateMacroInfo>(info.Copy());
+		overloads->internal = true;
+		AddMacroOverloadsInfo alter_info(AlterEntryData(info.GetQualifiedName(), OnEntryNotFound::THROW_EXCEPTION),
+		                                 std::move(overloads));
+		try {
+			schema.Alter(data, alter_info);
+			return;
+		} catch (TransactionException &) {
+			// a concurrent load altered the macro first, so retry on the new entry
+			continue;
+		}
+	}
 }
 
 void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info) {

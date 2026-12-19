@@ -803,6 +803,20 @@ void StandardBufferManager::ReserveMemory(idx_t size) {
 	if (size == 0) {
 		return;
 	}
+	// the accounting is signed: the sum with the memory in use must not wrap
+	const auto used = buffer_pool.GetUsedMemory(false);
+	const auto accountable = static_cast<idx_t>(NumericLimits<int64_t>::Maximum());
+	if (used > accountable || size > accountable - used) {
+		throw OutOfMemoryException("failed to reserve memory data of size %llu bytes: more than can be accounted for",
+		                           size);
+	}
+	// refused before charging, so concurrent oversized requests cannot add up past what is accounted for
+	if (size > GetMaxMemory()) {
+		throw OutOfMemoryException("failed to reserve memory data of size %s (%s/%s used)%s",
+		                           StringUtil::BytesToHumanReadableString(size),
+		                           StringUtil::BytesToHumanReadableString(GetUsedMemory()),
+		                           StringUtil::BytesToHumanReadableString(GetMaxMemory()), InMemoryWarning());
+	}
 	auto reservation =
 	    EvictBlocksOrThrow(db.GetContext(), MemoryTag::EXTENSION, size, nullptr, "failed to reserve memory data");
 	reservation.size = 0;

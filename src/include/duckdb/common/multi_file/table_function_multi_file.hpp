@@ -101,8 +101,9 @@ struct TableFunctionFileInitInput {
 
 //! Input for combining the schemas of several files that were bound individually into one schema
 struct TableFunctionCombineSchemaInput {
-	TableFunctionCombineSchemaInput(const vector<reference<const FunctionData>> &bind_data_p, bool union_by_name_p)
-	    : bind_data(bind_data_p), union_by_name(union_by_name_p) {
+	TableFunctionCombineSchemaInput(const vector<reference<const FunctionData>> &bind_data_p, bool union_by_name_p,
+	                                optional_ptr<TableFunctionInfo> info_p = nullptr)
+	    : bind_data(bind_data_p), union_by_name(union_by_name_p), info(info_p) {
 	}
 
 	//! The bind data of each of the files whose schemas are being combined - in file order
@@ -111,6 +112,8 @@ struct TableFunctionCombineSchemaInput {
 	//! columns, which are unified by name. Otherwise the files are expected to have the same columns, and the
 	//! schemas are combined to determine the schema of the scan more accurately
 	bool union_by_name;
+	//! The info that was set as the combine_schema_info of the settings of the function
+	optional_ptr<TableFunctionInfo> info;
 };
 
 //! Claims the next batch for the given local state - returns false when there is nothing left to scan.
@@ -208,6 +211,8 @@ struct TableFunctionMultiFileSettings {
 	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
+	//! What combine_schema is given as its input's info - e.g. the state of the callback it calls
+	shared_ptr<TableFunctionInfo> combine_schema_info;
 	table_function_get_file_columns_t get_file_columns = nullptr;
 	//! Whether one local state may be used to scan several files in turn - the scan then keeps the state it created
 	//! rather than making a new one per file, so that what the function learns while reading a file (like the order

@@ -135,6 +135,15 @@ DefaultTableFunctionGenerator::FindTableMacro(const DefaultTableMacro macros[], 
 	return nullptr;
 }
 
+unique_ptr<CreateMacroInfo> DefaultTableFunctionGenerator::GetDefaultTableMacroInfo(const Identifier &schema,
+                                                                                    const Identifier &name) {
+	auto macro = FindTableMacro(internal_table_macros, name, schema);
+	if (!macro) {
+		return nullptr;
+	}
+	return CreateTableMacroInfo(*macro);
+}
+
 unique_ptr<CatalogEntry> DefaultTableFunctionGenerator::CreateTableMacroEntry(Catalog &catalog,
                                                                               SchemaCatalogEntry &schema,
                                                                               const DefaultTableMacro &default_macro) {
