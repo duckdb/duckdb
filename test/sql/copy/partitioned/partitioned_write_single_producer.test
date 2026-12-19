@@ -1,0 +1,117 @@
+# name: test/sql/copy/partitioned/partitioned_write_single_producer.test
+# description: a partitioned COPY fed by one thread flushes on every thread and writes the same rows
+# group: [partitioned]
+
+require parquet
+
+statement ok
+SET threads=4;
+
+# range() is read by one thread, so one producer sinks every row. A flush gets a thread per row group of its rows
+# (122,880), so a flush of more rows than that is helped by the other threads. The 1M-row cases and the repeated error
+# cases are in partitioned_write_single_producer.test_slow
+
+# a final flush of partitions above the flush threshold: 300,000 rows get 2 helpers, which write the files, and the
+# files are finalized after the helpers finish
+statement ok
+SET partitioned_write_flush_threshold=100000;
+
+statement ok
+CREATE TABLE final_write AS
+WITH s AS (COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+           TO '{TEST_DIR}/single_final_write' (FORMAT PARQUET, PARTITION_BY (p), RETURN_FILES true))
+SELECT * FROM s;
+
+# the files returned are the files written
+query II
+SELECT "Count", list_sort([replace(f, '\', '/') FOR f IN "Files"])
+       = (SELECT list(replace(file, '\', '/') ORDER BY replace(file, '\', '/'))
+          FROM glob('{TEST_DIR}/single_final_write/**/*.parquet'))
+FROM final_write
+----
+300000	true
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_final_write/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000
+1	150000	22500000000
+
+# flushes while the producer is still sinking: each starts at 131,072 rows (twice the threshold per partition) and
+# gets 1 helper
+statement ok
+SET partitioned_write_flush_threshold=32768;
+
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_int_flushes' (FORMAT PARQUET, PARTITION_BY (p));
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_int_flushes/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+0	150000	22499850000
+1	150000	22500000000
+
+# string keys are sorted into partitions, which the helpers prepare too
+statement ok
+COPY (SELECT 'k' || (i % 2)::VARCHAR AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_sorted' (FORMAT PARQUET, PARTITION_BY (p));
+
+query III
+SELECT p, count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_sorted/**/*.parquet', hive_partitioning = true)
+GROUP BY p ORDER BY p
+----
+k0	150000	22499850000
+k1	150000	22500000000
+
+# ORDER_BY: every file of a partition is still written in order
+statement ok
+COPY (SELECT i % 2 AS p, (300000 - i) AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_ordered' (FORMAT PARQUET, PARTITION_BY (p), ORDER_BY (v ASC));
+
+query I
+SELECT count(*) FILTER (WHERE NOT ordered) FROM (
+	SELECT filename, list(v ORDER BY file_row_number) = list_sort(list(v ORDER BY file_row_number)) AS ordered
+	FROM read_parquet('{TEST_DIR}/single_ordered/**/*.parquet', filename = true, file_row_number = true)
+	GROUP BY filename)
+----
+0
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_ordered/**/*.parquet')
+----
+300000	45000150000
+
+# files rotated by size
+statement ok
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_rotated' (FORMAT PARQUET, PARTITION_BY (p), FILE_SIZE_BYTES '64kb', ROW_GROUP_SIZE 2048);
+
+query II
+SELECT count(*), sum(v) FROM read_parquet('{TEST_DIR}/single_rotated/**/*.parquet')
+----
+300000	44999850000
+
+query I
+SELECT count(DISTINCT filename) > 2 FROM read_parquet('{TEST_DIR}/single_rotated/**/*.parquet', filename = true)
+----
+true
+
+# a task that fails fails the COPY with its error, whichever thread runs it: a helper preparing a batch of p=1, or the
+# producer. The flushes start while the producer sinks, so the error ends the COPY while the producer is still sinking
+statement error
+COPY (SELECT i % 2 AS p, i AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_error' (FORMAT PARQUET, PARTITION_BY (p),
+PARTITION_PATH 'p=' || CASE WHEN p = 1 THEN NULL ELSE p::VARCHAR END);
+----
+PARTITION_PATH evaluated to NULL for partition p=1
+
+# an error in the query feeding the COPY ends it while the helpers flush. Under ASan this checks that no helper
+# outlives the COPY's state
+statement error
+COPY (SELECT i % 2 AS p, CASE WHEN i = 280000 THEN error('producer failed') ELSE i END AS v FROM range(0, 300000) t(i))
+TO '{TEST_DIR}/single_producer_error' (FORMAT PARQUET, PARTITION_BY (p));
+----
+producer failed
