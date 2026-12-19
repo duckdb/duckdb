@@ -90,6 +90,8 @@ public:
 
 public:
 	void AllocateData(idx_t size, uint32_t &block_id, uint32_t &offset, ChunkManagementState *chunk_state);
+	//! Grows the allocation ending at `end` in the last block `block_id` by `size` bytes, if the block has room
+	bool TryExtendData(uint32_t block_id, uint32_t end, idx_t size);
 	void Reset();
 	void ResetPreserveLastBlock();
 
