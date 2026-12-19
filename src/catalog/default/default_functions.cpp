@@ -132,6 +132,23 @@ static const DefaultMacro internal_macros[] = {
     {"pg_catalog", "pg_size_pretty", "(bytes) AS format_bytes(bytes)"},
     {"pg_catalog", "pg_sleep", "(seconds) AS sleep_ms(CAST(seconds * 1000 AS BIGINT))"},
 
+    // identifier and array bound helpers
+    {"pg_catalog", "quote_ident", "(s) AS system.main.quote_ident(s)"},
+    {"pg_catalog", "parse_ident",
+     "(s) AS system.main.parse_ident(s), (s, strict) AS system.main.parse_ident(s, strict)"},
+    {"pg_catalog", "array_lower", "(arr, dim) AS CASE WHEN array_length(arr, dim) > 0 THEN 1 END"},
+    {"pg_catalog", "array_upper", "(arr, dim) AS nullif(array_length(arr, dim), 0)"},
+    {"pg_catalog", "string_to_array",
+     "(s, delim) AS pg_catalog.string_to_array(s, delim, NULL::VARCHAR), "
+     "(s, delim, null_str) AS CASE "
+     "WHEN s IS NULL THEN NULL::VARCHAR[] "
+     "WHEN s::VARCHAR = '' THEN []::VARCHAR[] "
+     "ELSE list_transform("
+     "CASE WHEN delim IS NULL THEN string_split(s::VARCHAR, '') "
+     "WHEN delim::VARCHAR = '' THEN [s::VARCHAR] "
+     "ELSE string_split(s::VARCHAR, delim::VARCHAR) END, "
+     "lambda x: CASE WHEN null_str IS NOT NULL AND x = null_str::VARCHAR THEN NULL ELSE x END) END"},
+
     {DEFAULT_SCHEMA, "nullif", "(a, b) AS CASE WHEN a=b THEN NULL ELSE a END"},
     {DEFAULT_SCHEMA, "if", "(a, b, c) AS CASE WHEN a THEN b ELSE c END"},
     {DEFAULT_SCHEMA, "assert_true",

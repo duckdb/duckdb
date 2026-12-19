@@ -1,0 +1,341 @@
+# name: test/sql/pg_catalog/pg_ident_and_array_bounds.test
+# description: Test pg_catalog quote_ident, parse_ident, array_lower, and array_upper
+# group: [pg_catalog]
+
+# quote_ident
+
+query I
+SELECT quote_ident('foo')
+----
+foo
+
+query I
+SELECT quote_ident('Foo')
+----
+"Foo"
+
+query I
+SELECT quote_ident('foo bar')
+----
+"foo bar"
+
+query I
+SELECT quote_ident('')
+----
+""
+
+query I
+SELECT quote_ident('1foo')
+----
+"1foo"
+
+query I
+SELECT quote_ident('_a')
+----
+_a
+
+query I
+SELECT quote_ident('_1')
+----
+"_1"
+
+query I
+SELECT quote_ident('foo$bar')
+----
+"foo$bar"
+
+query I
+SELECT quote_ident('select')
+----
+"select"
+
+query I
+SELECT quote_ident('abort')
+----
+abort
+
+query I
+SELECT quote_ident('föo')
+----
+"föo"
+
+query I
+SELECT pg_catalog.quote_ident('foo"bar')
+----
+"foo""bar"
+
+query I
+SELECT quote_ident(NULL)
+----
+NULL
+
+# vectorized quote_ident
+query I
+SELECT quote_ident(v) FROM (VALUES ('foo'), ('select'), ('abort'), ('Foo'), (NULL), ('')) t(v)
+----
+foo
+"select"
+abort
+"Foo"
+NULL
+""
+
+# array_lower and array_upper
+
+query I
+SELECT array_lower([4, 5, 6], 1)
+----
+1
+
+query I
+SELECT array_upper([4, 5, 6], 1)
+----
+3
+
+query I
+SELECT array_lower(NULL::INTEGER[], 1)
+----
+NULL
+
+query I
+SELECT array_upper(NULL::INTEGER[], 1)
+----
+NULL
+
+query I
+SELECT array_lower([]::INTEGER[], 1)
+----
+NULL
+
+query I
+SELECT array_upper([]::INTEGER[], 1)
+----
+NULL
+
+query II
+SELECT array_lower([1, 2], NULL), array_upper([1, 2], NULL)
+----
+NULL	NULL
+
+statement error
+SELECT array_lower([1, 2, 3], 2)
+----
+<REGEX>:Not implemented Error:.*dimensions other than 1.*
+
+statement error
+SELECT array_lower([]::INTEGER[], 2)
+----
+<REGEX>:Not implemented Error:.*dimensions other than 1.*
+
+statement error
+SELECT array_upper([]::INTEGER[], 2)
+----
+<REGEX>:Not implemented Error:.*dimensions other than 1.*
+
+# parse_ident (valid cases)
+
+query I
+SELECT parse_ident('x.y.z')
+----
+[x, y, z]
+
+query I
+SELECT parse_ident('foo')
+----
+[foo]
+
+query I
+SELECT parse_ident('Foo')
+----
+[foo]
+
+query I
+SELECT parse_ident('"SomeSchema".someTable')
+----
+[SomeSchema, sometable]
+
+query I
+SELECT pg_catalog.parse_ident('"SomeSchema".someTable')
+----
+[SomeSchema, sometable]
+
+query I
+SELECT parse_ident('"a.b".c')
+----
+[a.b, c]
+
+query I
+SELECT parse_ident('"foo""bar"')
+----
+['foo"bar']
+
+query I
+SELECT parse_ident('foo . bar')
+----
+[foo, bar]
+
+query I
+SELECT parse_ident('"a" . b')
+----
+[a, b]
+
+query I
+SELECT parse_ident('foo . "Bar"')
+----
+[foo, Bar]
+
+query I
+SELECT parse_ident(chr(9) || 'foo' || chr(10) || '.' || chr(9) || '"Bar"' || chr(13))
+----
+[foo, Bar]
+
+query I
+SELECT parse_ident('" Foo "')
+----
+[' Foo ']
+
+query I
+SELECT parse_ident('ÄB')
+----
+[Äb]
+
+query I
+SELECT parse_ident('foo$1')
+----
+[foo$1]
+
+query I
+SELECT parse_ident(NULL)
+----
+NULL
+
+# parse_ident (invalid identifiers in strict mode)
+
+statement error
+SELECT parse_ident('foo..bar')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('foo.')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('.foo')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('   ')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('""')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('"foo')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('foo-bar')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('foo bar')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('"a"b')
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('$foo')
+----
+Invalid Input Error: string is not a valid identifier
+
+# parse_ident with strict parameter
+
+query I
+SELECT parse_ident('foo-bar', false)
+----
+[foo]
+
+query I
+SELECT pg_catalog.parse_ident('foo-bar', false)
+----
+[foo]
+
+query I
+SELECT parse_ident('foo.bar baz', false)
+----
+[foo, bar]
+
+query I
+SELECT parse_ident('"a"b', false)
+----
+[a]
+
+query II
+SELECT parse_ident('foo', NULL), parse_ident(NULL, false)
+----
+NULL	NULL
+
+statement error
+SELECT parse_ident('foo..bar', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('foo.', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('.foo', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('"foo', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+statement error
+SELECT parse_ident('""', false)
+----
+Invalid Input Error: string is not a valid identifier
+
+# vectorized parse_ident
+query I
+SELECT parse_ident(v) FROM (VALUES ('"a" . b'), ('ÄB'), (NULL), ('foo . "Bar"')) t(v)
+----
+[a, b]
+[Äb]
+NULL
+[foo, Bar]
+
+query I
+SELECT parse_ident(v, s) FROM (VALUES ('foo-bar', false), ('a.b', true), (NULL, false), ('x', NULL)) t(v, s)
+----
+[foo]
+[a, b]
+NULL
+NULL
