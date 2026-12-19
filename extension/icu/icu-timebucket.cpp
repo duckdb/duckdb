@@ -257,18 +257,28 @@ struct ICUTimeBucket : public ICUDateFunc {
 		    });
 	}
 
+	static void BindOffset(cxx::ScalarFunction::BindInput &input) {
+		auto offset = input.TryGetConstantArgument(2);
+		if (!offset || offset->IsNull() || offset->Get<interval_t>().months != 0) {
+			// month arithmetic clamps days while preserving time, breaking monotonicity
+			input.SetArgumentMonotonicity(1, cxx::FunctionMonotonicity::UNKNOWN);
+		}
+		Bind(input);
+	}
+
 	template <typename TB>
 	static void AddFunctions(const ICURegistration &reg, const string &type) {
-		auto add = [&](const vector<pair<string, string>> &parameters, cxx::ScalarFunction::ExecCallback exec) {
+		auto add = [&](const vector<pair<string, string>> &parameters, cxx::ScalarFunction::ExecCallback exec,
+		               cxx::ScalarFunction::BindCallback bind_cb = Bind) {
 			auto function = reg.Scalar("time_bucket", parameters, "TIMESTAMPTZ");
-			function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
+			function.SetBindCallback(bind_cb).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
 			function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 			function.SetArgumentMonotonicity(1, cxx::FunctionMonotonicity::NON_DECREASING);
 			reg.extension.Register(function);
 		};
 		add({{"bucket_width", "INTERVAL"}, {"timestamp", type}}, ICUTimeBucketFunction<TB>);
 		add({{"bucket_width", "INTERVAL"}, {"timestamp", type}, {"offset", "INTERVAL"}},
-		    ICUTimeBucketOffsetFunction<TB>);
+		    ICUTimeBucketOffsetFunction<TB>, BindOffset);
 		add({{"bucket_width", "INTERVAL"}, {"timestamp", type}, {"origin", "TIMESTAMPTZ"}},
 		    ICUTimeBucketOriginFunction<TB>);
 		add({{"bucket_width", "INTERVAL"}, {"timestamp", type}, {"timezone", "VARCHAR"}},
