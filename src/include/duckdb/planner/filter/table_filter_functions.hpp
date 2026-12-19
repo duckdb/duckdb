@@ -174,7 +174,7 @@ public:
 		D_ASSERT(sealed);
 		return useful;
 	}
-	//! Probe-side scans read this while the build side publishes; acquire pairs with the release in MarkPublished
+	//! A join that hands this filter to several scans marks it again while earlier scans may read it
 	bool IsPublished() const {
 		return published.load(std::memory_order_acquire);
 	}
@@ -269,7 +269,7 @@ public:
 	                         idx_t count) const = 0;
 	virtual FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound) const = 0;
 	virtual bool IsInitialized() const = 0;
-	//! Probe-side scans read this while the build side publishes; acquire pairs with the release in MarkPublished
+	//! A join that hands this filter to several scans marks it again while earlier scans may read it
 	bool IsPublished() const {
 		return published.load(std::memory_order_acquire);
 	}
