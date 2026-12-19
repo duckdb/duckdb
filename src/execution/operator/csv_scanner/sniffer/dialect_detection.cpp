@@ -389,8 +389,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				return;
 			} else {
 				// Give preference to one that got escaped
-				if (!scanner->ever_escaped && successful_candidates.front()->ever_escaped &&
-				    sniffing_state_machine.dialect_options.state_machine_options.strict_mode.GetValue()) {
+				if (!scanner->ever_escaped && successful_candidates.front()->ever_escaped) {
 					return;
 				}
 				if (stats.best_consistent_rows == consistent_rows && num_cols >= max_columns_found) {

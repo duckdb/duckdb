@@ -1,0 +1,15 @@
+# name: test/sql/copy/csv/test_strict_mode_doubled_quote.test
+# description: Test that read_csv with strict_mode=False unescapes RFC 4180 doubled quotes
+# group: [csv]
+
+query II
+SELECT * FROM read_csv('data/csv/doubled_quote_strict.csv', header=true, all_varchar=true, strict_mode=false);
+----
+a	b
+a"b	c
+
+query II
+SELECT * FROM read_csv('data/csv/doubled_quote_strict.csv', header=true, all_varchar=true, strict_mode=true);
+----
+a	b
+a"b	c
