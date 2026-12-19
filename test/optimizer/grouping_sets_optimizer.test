@@ -271,3 +271,24 @@ query II
 EXPLAIN SELECT region, product, median(amount) FROM sales GROUP BY ROLLUP(region, product);
 ----
 physical_plan	<!REGEX>:.*combine_aggr.*
+
+# product() is computed per grouping set: combining an overflowed partial state (inf) with 0 gives NaN
+statement ok
+CREATE TABLE p AS SELECT (i % 2)::INTEGER AS k, (CASE WHEN i % 2 = 0 THEN 0 ELSE 2 END)::DOUBLE AS v FROM range(2200) t(i);
+
+query II
+EXPLAIN SELECT k, sum(v) FROM p GROUP BY ROLLUP(k);
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN SELECT k, product(v) FROM p GROUP BY ROLLUP(k);
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query IR
+SELECT k, product(v) FROM p GROUP BY ROLLUP(k) ORDER BY ALL;
+----
+0	0.0
+1	inf
+NULL	0.0

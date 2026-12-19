@@ -109,9 +109,14 @@ EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), count(*), count(qty), avg(q
 ----
 logical_opt	<REGEX>:.*EXPORT_STATE.*Join Type.*
 
-# product() is not pushed below the join: a partial product can overflow to inf and meet a 0 above the join
+# product() is not cascaded or pushed below the join: a partial product can overflow to inf and meet a 0
 query II
 EXPLAIN (FORMAT JSON) SELECT brand, class, sum(qty), product(CASE WHEN qty > 500 THEN 1 ELSE -1 END) FROM sales JOIN item USING (item_key) GROUP BY ROLLUP (brand, class)
+----
+logical_opt	<!REGEX>:.*(EXPORT_STATE|combine_aggr).*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT brand, class, product(CASE WHEN qty > 500 THEN 1 ELSE -1 END) EXPORT_STATE FROM sales JOIN item USING (item_key) GROUP BY brand, class
 ----
 logical_opt	<!REGEX>:.*EXPORT_STATE.*Join Type.*
 
