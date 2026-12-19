@@ -684,8 +684,10 @@ LogicalType ParquetReader::DeriveLogicalType(const SchemaElement &s_ele, const P
 ParquetColumnSchema ParquetReader::ParseColumnSchema(const SchemaElement &s_ele, idx_t max_define, idx_t max_repeat,
                                                      idx_t schema_index, idx_t column_index,
                                                      ParquetColumnSchemaType type) {
-	return ParquetColumnSchema::FromSchemaElement(s_ele, max_define, max_repeat, schema_index, column_index, type,
-	                                              parquet_options);
+	auto result = ParquetColumnSchema::FromSchemaElement(s_ele, max_define, max_repeat, schema_index, column_index,
+	                                                     type, parquet_options);
+	result.supported_column_order = ParquetStatisticsUtils::HasSupportedColumnOrder(*GetFileMetadata(), column_index);
+	return result;
 }
 
 static unique_ptr<BaseStatistics> ReadColumnStatistics(const FileMetaData &file_meta_data,
@@ -2354,7 +2356,7 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 			continue;
 		}
 		const auto column_chunk_idx = column_reader.ColumnIndex();
-		if (column_chunk_idx >= group.columns.size()) {
+		if (column_chunk_idx >= group.columns.size() || !column_reader.Schema().supported_column_order) {
 			continue;
 		}
 		auto &column_chunk = group.columns[column_chunk_idx];

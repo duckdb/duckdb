@@ -157,6 +157,8 @@ public:
 	duckdb_parquet::FieldRepetitionType::type repetition_type = duckdb_parquet::FieldRepetitionType::OPTIONAL;
 	//! Whether the column can be recognized as a GEOMETRY type
 	bool allow_geometry = false;
+	//! Whether the column's FileMetaData.column_orders entry is supported for min/max statistics
+	bool supported_column_order = true;
 };
 
 } // namespace duckdb
