@@ -102,7 +102,8 @@ struct SortKeyVectorData {
 	static constexpr data_t LIST_DELIMITER = 0;
 	static constexpr data_t BLOB_ESCAPE_CHARACTER = 1;
 
-	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers) : vec(input) {
+	SortKeyVectorData(const Vector &input, idx_t size, OrderModifiers modifiers, bool normalize_intervals = false)
+	    : vec(input), normalize_interval(normalize_intervals && input.GetType().id() == LogicalTypeId::INTERVAL) {
 		if (size != 0) {
 			input.ToUnifiedFormat(format);
 		} else {
@@ -122,24 +123,31 @@ struct SortKeyVectorData {
 		auto child_null_type =
 		    modifiers.order_type == OrderType::ASCENDING ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
 		OrderModifiers child_modifiers(modifiers.order_type, child_null_type);
+		const auto type = input.GetType().id();
+		// MAP comparison is not covered by interval normalization.
+		const bool normalize_children =
+		    normalize_intervals &&
+		    (type == LogicalTypeId::STRUCT || type == LogicalTypeId::ARRAY || type == LogicalTypeId::LIST);
 		switch (input.GetType().InternalType()) {
 		case PhysicalType::STRUCT: {
 			auto &children = StructVector::GetEntries(input);
 			for (auto &child : children) {
-				child_data.push_back(make_uniq<SortKeyVectorData>(child, size, child_modifiers));
+				child_data.push_back(make_uniq<SortKeyVectorData>(child, size, child_modifiers, normalize_children));
 			}
 			break;
 		}
 		case PhysicalType::ARRAY: {
 			const auto &child_entry = ArrayVector::GetChild(input);
 			auto array_size = ArrayType::GetSize(input.GetType());
-			child_data.push_back(make_uniq<SortKeyVectorData>(child_entry, size * array_size, child_modifiers));
+			child_data.push_back(
+			    make_uniq<SortKeyVectorData>(child_entry, size * array_size, child_modifiers, normalize_children));
 			break;
 		}
 		case PhysicalType::LIST: {
 			const auto &child_entry = ListVector::GetChild(input);
 			auto child_size = size == 0 ? 0 : ListVector::GetListSize(input);
-			child_data.push_back(make_uniq<SortKeyVectorData>(child_entry, child_size, child_modifiers));
+			child_data.push_back(
+			    make_uniq<SortKeyVectorData>(child_entry, child_size, child_modifiers, normalize_children));
 			break;
 		}
 		default:
@@ -159,6 +167,7 @@ struct SortKeyVectorData {
 
 	const Vector &vec;
 	idx_t size;
+	bool normalize_interval;
 	UnifiedVectorFormat format;
 	vector<unique_ptr<SortKeyVectorData>> child_data;
 	data_t null_byte;
@@ -227,6 +236,26 @@ struct SortKeyConstantOperator {
 			result_value = Radix::DecodeData<T>(input);
 		}
 		return sizeof(T);
+	}
+};
+
+struct SortKeyNormalizedIntervalOperator {
+	using TYPE = interval_t;
+	static constexpr idx_t LENGTH = 3 * sizeof(int64_t);
+
+	static idx_t GetEncodeLength(TYPE input) {
+		return LENGTH;
+	}
+
+	template <bool FLIP_BYTES>
+	static idx_t Encode(data_ptr_t result, TYPE input) {
+		int64_t months, days, micros;
+		input.Normalize(months, days, micros);
+		using Part = SortKeyConstantOperator<int64_t>;
+		Part::Encode<FLIP_BYTES>(result, months);
+		Part::Encode<FLIP_BYTES>(result + sizeof(int64_t), days);
+		Part::Encode<FLIP_BYTES>(result + 2 * sizeof(int64_t), micros);
+		return LENGTH;
 	}
 };
 
@@ -552,7 +581,11 @@ void GetSortKeyLengthRecursive(SortKeyVectorData &vector_data, SortKeyChunk chun
 		TemplatedGetSortKeyLength<SortKeyConstantOperator<double>>(vector_data, chunk, result);
 		break;
 	case PhysicalType::INTERVAL:
-		TemplatedGetSortKeyLength<SortKeyConstantOperator<interval_t>>(vector_data, chunk, result);
+		if (vector_data.normalize_interval) {
+			TemplatedGetSortKeyLength<SortKeyNormalizedIntervalOperator>(vector_data, chunk, result);
+		} else {
+			TemplatedGetSortKeyLength<SortKeyConstantOperator<interval_t>>(vector_data, chunk, result);
+		}
 		break;
 	case PhysicalType::UINT128:
 		TemplatedGetSortKeyLength<SortKeyConstantOperator<uhugeint_t>>(vector_data, chunk, result);
@@ -587,7 +620,8 @@ void GetSortKeyLength(SortKeyVectorData &vector_data, SortKeyLengthInfo &result,
 	if (TypeIsConstantSize(physical_type)) {
 		// every row is prefixed by a validity byte
 		result.constant_length += 1;
-		result.constant_length += GetTypeIdSize(physical_type);
+		result.constant_length +=
+		    vector_data.normalize_interval ? SortKeyNormalizedIntervalOperator::LENGTH : GetTypeIdSize(physical_type);
 		return;
 	}
 	GetSortKeyLengthRecursive(vector_data, chunk, result);
@@ -768,7 +802,11 @@ void ConstructSortKeyRecursive(SortKeyVectorData &vector_data, SortKeyChunk chun
 		TemplatedConstructSortKey<SortKeyConstantOperator<double>>(vector_data, chunk, info);
 		break;
 	case PhysicalType::INTERVAL:
-		TemplatedConstructSortKey<SortKeyConstantOperator<interval_t>>(vector_data, chunk, info);
+		if (vector_data.normalize_interval) {
+			TemplatedConstructSortKey<SortKeyNormalizedIntervalOperator>(vector_data, chunk, info);
+		} else {
+			TemplatedConstructSortKey<SortKeyConstantOperator<interval_t>>(vector_data, chunk, info);
+		}
 		break;
 	case PhysicalType::UINT128:
 		TemplatedConstructSortKey<SortKeyConstantOperator<uhugeint_t>>(vector_data, chunk, info);
@@ -956,15 +994,25 @@ static void AssertSortKeyRoundTrip(vector<unique_ptr<SortKeyVectorData>> &sort_k
 
 } // namespace
 
-void CreateSortKeyHelpers::CreateSortKey(const Vector &input, OrderModifiers order_modifier, Vector &result) {
+static void CreateVectorSortKey(const Vector &input, OrderModifiers order_modifier, Vector &result,
+                                bool normalize_intervals) {
 	CreateSortKeyState state;
 	// prepare the sort key data
 	const auto input_count = input.size();
 	vector<OrderModifiers> modifiers {order_modifier};
 	vector<unique_ptr<SortKeyVectorData>> sort_key_data;
-	sort_key_data.push_back(make_uniq<SortKeyVectorData>(input, input_count, order_modifier));
+	sort_key_data.push_back(make_uniq<SortKeyVectorData>(input, input_count, order_modifier, normalize_intervals));
 
 	CreateSortKeyInternal(sort_key_data, modifiers, false, result, input_count, state);
+}
+
+void CreateSortKeyHelpers::CreateSortKey(const Vector &input, OrderModifiers order_modifier, Vector &result) {
+	CreateVectorSortKey(input, order_modifier, result, false);
+}
+
+void CreateSortKeyHelpers::CreateSortKeyWithNormalizedIntervals(const Vector &input, OrderModifiers order_modifier,
+                                                                Vector &result) {
+	CreateVectorSortKey(input, order_modifier, result, true);
 }
 
 void CreateSortKeyHelpers::CreateSortKey(DataChunk &input, const vector<OrderModifiers> &modifiers, Vector &result) {
