@@ -132,9 +132,9 @@ void RowVersionManager::AppendVersionInfo(TransactionData transaction, idx_t cou
 	}
 }
 
-void RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
+bool RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count) {
 	if (count == 0) {
-		return;
+		return false;
 	}
 	idx_t row_group_end = row_group_start + count;
 
@@ -148,6 +148,7 @@ void RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_st
 		auto &info = *vector_info[vector_idx];
 		info.CommitAppend(commit_id, vstart, vend);
 	}
+	return start_vector_idx < end_vector_idx || row_group_end % STANDARD_VECTOR_SIZE == 0;
 }
 
 void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count) {
