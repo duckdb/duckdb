@@ -80,6 +80,8 @@ private:
 	ProjectionMode projection_mode;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
+	//! Whether the operators this pushdown visits are inside a secure view; child workers inherit it
+	bool inside_secure_view = false;
 
 	vector<unique_ptr<Filter>> filters;
 	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
@@ -117,6 +119,11 @@ private:
 	unique_ptr<LogicalOperator> PushdownWindow(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalSecureView op
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
+	//! Whether a filter must carry a barrier when it is pushed into child past a secure view boundary: it can throw or
+	//! is volatile, or references a column that an operator in child computes with such an expression. Walks child
+	static bool RequiresBarrier(const Expression &expr, LogicalOperator &child);
+	//! Inside a secure view, wrap a filter handed to one side of a join in a barrier if it requires one there
+	unique_ptr<Expression> BarForChild(unique_ptr<Expression> expr, LogicalOperator &child);
 	//! Remove the filters carrying a barrier from the current filter set and return them
 	vector<unique_ptr<Expression>> ExtractBarrierFilters();
 	// Pushdown an inner join
