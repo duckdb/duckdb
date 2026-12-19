@@ -23,6 +23,7 @@
 namespace duckdb {
 class BufferedData;
 class ClientContext;
+class Context;
 class DataChunk;
 class PhysicalOperator;
 class PipelineExecutor;
@@ -74,6 +75,8 @@ public:
 
 	//! The executor whose task the calling thread runs, if any
 	static optional_ptr<Executor> GetCurrent();
+	//! Return the current task's executor only if it belongs to this client.
+	static optional_ptr<Executor> GetCurrent(Context &context);
 	//! Marks the calling thread as running a task of the given executor (none if null) while in scope
 	class TaskScope {
 	public:
