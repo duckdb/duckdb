@@ -295,10 +295,7 @@ bool Context::IsInterrupted() const {
 }
 
 CatalogTransaction Context::GetSystemCatalogTransaction() {
-	if (context) {
-		return CatalogTransaction::GetSystemCatalogTransaction(*context);
-	}
-	return CatalogTransaction::GetSystemTransaction(db);
+	return CatalogTransaction::GetSystemCatalogTransaction(*this);
 }
 
 optional_ptr<ClientConfig> Context::TryGetClientConfig() const {

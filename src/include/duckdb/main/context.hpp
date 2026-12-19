@@ -64,7 +64,8 @@ public:
 	DUCKDB_API bool IsClient() const;
 	//! Whether the query of the client was interrupted (always false for database-wide services)
 	DUCKDB_API bool IsInterrupted() const;
-	//! A catalog transaction on the system catalog: the client's own for client services, otherwise a system one
+	//! A catalog transaction on the system catalog: the client's own for client services, otherwise a read of the
+	//! latest commit (see CatalogTransaction::GetLatestCommitRead)
 	DUCKDB_API CatalogTransaction GetSystemCatalogTransaction();
 
 	//! The client config - only present for the services of a ClientContext

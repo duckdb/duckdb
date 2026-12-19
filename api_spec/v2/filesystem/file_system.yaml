@@ -115,8 +115,12 @@ handles:
   file:
     description: |
       An owned opaque handle to an open file, produced by `[[file_system_open]]` and destroyed with `[[file_destroy]]`.
-      Read, write, seek and sync through the `file_*` functions. Only usable while the file system it was opened through
-      is still valid.
+      Read, write, seek and sync through the `file_*` functions. Only usable while the client it was opened for is open:
+      the connection, for a file system borrowed from a connection or from a context of a connection, or the database,
+      for one borrowed from the instance or from a context of the instance. A file opened through the context that the
+      open of a file shared between clients receives is bound to the database instead, and stays usable while the
+      database is (see `[[context_get_file_system]]`). Either way, the file can outlive the borrowed file system handle
+      it was opened through.
 
   file_metadata:
     description: |
@@ -196,7 +200,20 @@ functions:
     description: |
       Borrows the file system of a context.
 
-      The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed.
+      The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed. A
+      context is valid only during the callback that received it, so the file system must not be kept across callbacks
+      either. A file opened through it may be kept, though: it stays usable while the client of the context is, or the
+      database for a context of the instance.
+
+      For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
+      client.
+
+      For the context that the open of a file shared between clients receives, such as an attached database (see
+      `[[vfs_info_try_get_context]]`), a file opened through it is bound to the database rather than to the client, so
+      it can outlive the client. The open reaches the secrets and settings of the client, but a file read through the
+      external file cache (`FILE_FLAG_EXTERNAL_FILE_CACHE`) is opened with those of the database, since the cache may
+      reopen it later. The file system itself is still valid only during the open, while the file stays usable until it
+      is destroyed.
     parameters:
       context:
         type: context

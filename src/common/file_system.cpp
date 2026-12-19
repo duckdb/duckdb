@@ -34,14 +34,17 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 	raw_flags.SetCompression(FileCompressionType::UNCOMPRESSED);
 	raw_flags.SetCachingMode(CachingMode::NO_CACHING);
 
-	auto &context = GetContext();
-	auto caching_file_system =
-	    make_shared_ptr<CachingFileSystemWrapper>(*this, context.GetDatabase(), flags.GetCachingMode());
+	// A handle shared between clients must not hold on to the file system or context of the client opening it.
+	auto &db = GetContext().GetDatabase();
+	auto shared = flags.MultiClientAccess();
+	auto &context = shared ? db.GetContext() : GetContext();
+	auto &file_system = shared ? FileSystem::GetFileSystem(db) : *this;
+	auto caching_file_system = make_shared_ptr<CachingFileSystemWrapper>(file_system, db, flags.GetCachingMode());
 	auto handle = caching_file_system->OpenFile(context, file, raw_flags);
 	if (!handle) {
 		return nullptr;
 	}
-	return GetFileSystem().WrapOpenedFile(GetContext(), std::move(handle), file, flags);
+	return GetFileSystem().WrapOpenedFile(context, std::move(handle), file, flags);
 }
 
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
