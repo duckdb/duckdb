@@ -4,6 +4,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "Verification projections hide the preserved table scan. Result checks run in topn_outer_join.test.",
+      "paths": [
+        "test/sql/topn/topn_outer_join_plan.test"
+      ]
+    },
+    {
       "reason": "Synthetic projections hide direct join scans; result coverage remains in adaptive_redundant_scan_filters.test.",
       "paths": [
         "test/optimizer/pushdown/adaptive_redundant_scan_filters_plan.test"

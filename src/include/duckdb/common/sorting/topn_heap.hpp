@@ -149,6 +149,8 @@ struct TopOneFunc {
 
 class TopNHeap {
 public:
+	static constexpr idx_t SMALL_TOP_N_THRESHOLD = 5000;
+
 	static bool CanOptimize(idx_t limit, idx_t cardinality);
 
 	TopNHeap(ClientContext &context, const vector<LogicalType> &payload_types, const vector<BoundOrderByNode> &orders,
