@@ -1,5 +1,5 @@
 # name: test/sql/function/timestamp/test_timestamp_s_ms_date_part.test
-# description: Test time-part functions on TIMESTAMP_S and TIMESTAMP_MS outside the TIMESTAMP_NS range (1677..2262)
+# description: Test time-part functions on TIMESTAMP_S and TIMESTAMP_MS outside the TIMESTAMP_NS range (1677..2262) and composite UNION/STRUCT cast cost preservation
 # group: [timestamp]
 
 query IIII
@@ -25,3 +25,15 @@ SELECT
     extract('minute' FROM TIMESTAMP_S '1500-01-01 10:20:30');
 ----
 8	20
+
+# Mixed TIMESTAMP_S/MS and TIMESTAMP_NS STRUCTs cast to UNION must still prefer lossless TIMESTAMP_NS
+statement ok
+CREATE TABLE ut (u UNION(ns STRUCT(a TIMESTAMP_NS, b TIMESTAMP_NS), us STRUCT(a TIMESTAMP, b TIMESTAMP)));
+
+statement ok
+INSERT INTO ut VALUES (struct_pack(a := TIMESTAMP_S '1970-01-01', b := TIMESTAMP_NS '1970-01-01 00:00:00.000000001'));
+
+query II
+SELECT union_tag(u), u FROM ut;
+----
+ns	{'a': 1970-01-01 00:00:00, 'b': 1970-01-01 00:00:00.000000001}
