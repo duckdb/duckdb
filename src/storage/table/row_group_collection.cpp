@@ -404,9 +404,8 @@ optional_idx RowGroupCollection::NextParallelScanAtomic(ClientContext &context, 
 			break;
 		}
 		auto &node = state.claim_nodes[index].get();
-		auto &row_group = node.GetNode();
 		const auto start = node.GetRowStart();
-		const auto end = MinValue<idx_t>(start + row_group.count, state.max_row);
+		const auto end = state.row_groups->GetScanEnd(MinValue(state.max_row, node.GetRowEnd()));
 		const auto count = end > start ? end - start : 0;
 		scan_state.batch_index = node.GetIndex() + 1;
 		if (count &&
@@ -444,33 +443,24 @@ optional_idx RowGroupCollection::NextParallelScanLocked(ClientContext &context, 
 				break;
 			}
 			auto &current_row_group = state.current_row_group->GetNode();
-			if (current_row_group.count == 0) {
-				// InitializeAppend creates a row group before any rows are written. A later merge in the
-				// same transaction can append real groups after that empty one, so it is not the end of the table.
-				state.AssignRowGroup(state.GetNextRowGroup(*state.row_groups, *state.current_row_group).get());
-				continue;
-			}
-			auto row_start = state.current_row_group->GetRowStart();
 			collection = state.collection;
 			row_group = state.current_row_group;
-			if (ClientConfig::GetConfig(context).verify_parallelism) {
-				vector_index = state.vector_index;
-				max_row = row_start + MinValue<idx_t>(current_row_group.count,
-				                                      STANDARD_VECTOR_SIZE * state.vector_index + STANDARD_VECTOR_SIZE);
-				D_ASSERT(vector_index * STANDARD_VECTOR_SIZE < current_row_group.count);
+			vector_index = state.vector_index;
+			const auto assignment_start = row_group->GetRowStart() + vector_index * STANDARD_VECTOR_SIZE;
+			const auto vector_end = assignment_start + STANDARD_VECTOR_SIZE;
+			max_row = state.row_groups->GetScanEnd(MinValue(state.max_row, row_group->GetRowEnd()));
+			if (ClientConfig::GetConfig(context).verify_parallelism && vector_end < max_row) {
+				max_row = vector_end;
 				state.vector_index++;
-				if (state.vector_index * STANDARD_VECTOR_SIZE >= current_row_group.count) {
-					state.AssignRowGroup(state.GetNextRowGroup(*state.row_groups, *row_group).get());
-					state.vector_index = 0;
-				}
 			} else {
-				vector_index = 0;
-				max_row = row_start + current_row_group.count;
 				state.AssignRowGroup(state.GetNextRowGroup(*state.row_groups, *row_group).get());
+				state.vector_index = 0;
 			}
-			max_row = MinValue<idx_t>(max_row, state.max_row);
-			const idx_t assignment_start = row_start + vector_index * STANDARD_VECTOR_SIZE;
-			assignment_rows = max_row > assignment_start ? max_row - assignment_start : 0;
+			// The group can be empty or a rollback can remove the remaining vectors between claims.
+			if (assignment_start >= max_row) {
+				continue;
+			}
+			assignment_rows = max_row - assignment_start;
 			scan_state.batch_index = ++state.batch_index;
 			if (!state.row_number_base.IsValid() && scan_state.row_number_base.IsValid()) {
 				state.row_number_base = scan_state.row_number_base.GetIndex();
@@ -960,6 +950,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 	}
 	D_ASSERT(new_end_idx >= row_groups->GetBaseRowId());
 	auto reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
+	row_groups->SetRevertedEnd(new_end_idx);
 	auto rlock = reverted_row_groups->Lock();
 	idx_t new_total_rows = 0;
 	for (auto &entry : row_groups->SegmentNodes(l)) {

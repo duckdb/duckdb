@@ -179,12 +179,9 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	}
 }
 
-void RowVersionManager::RevertAppend(idx_t new_count) {
+void RowVersionManager::MarkRevertedAppend(transaction_t last_start) {
 	lock_guard<mutex> lock(version_lock);
-	idx_t start_vector_idx = (new_count + (STANDARD_VECTOR_SIZE - 1)) / STANDARD_VECTOR_SIZE;
-	for (idx_t vector_idx = start_vector_idx; vector_idx < vector_info.size(); vector_idx++) {
-		vector_info[vector_idx].reset();
-	}
+	last_revert = last_start;
 }
 
 ChunkVectorInfo &RowVersionManager::GetVectorInfo(idx_t vector_idx) {
@@ -248,6 +245,10 @@ void RowVersionManager::CompressVersionIds(VisibilityBound lowest_visibility_bou
 		}
 #endif
 		return;
+	}
+	// Keep the reverted insert IDs until all snapshots pre-dating the rollback are gone.
+	if (last_revert >= lowest_visibility_bound) {
+		row_count = vector_info.size() * STANDARD_VECTOR_SIZE;
 	}
 	bool pending = false;
 	for (idx_t vector_idx = 0; vector_idx < vector_info.size(); vector_idx++) {

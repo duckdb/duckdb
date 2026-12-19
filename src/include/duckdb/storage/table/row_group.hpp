@@ -122,9 +122,13 @@ public:
 	void MarkRevertedAppend() {
 		has_reverted_appends = true;
 	}
+	annotated_shared_mutex &GetScanLock() {
+		return scan_lock;
+	}
 
 private:
 	mutex lock;
+	mutable annotated_shared_mutex scan_lock;
 	vector<MetaBlockPointer> deletes_pointers;
 	atomic<bool> deletes_is_loaded;
 	atomic<bool> has_reverted_appends;
@@ -167,6 +171,9 @@ public:
 	void MoveToCollection(RowGroupCollection &collection);
 	RowGroupCollection &GetCollection() const {
 		return collection.get();
+	}
+	annotated_shared_mutex &GetScanLock() const {
+		return version_info->GetScanLock();
 	}
 	//! Compute per-column metadata blocks by reading column metadata from disk
 	PerColumnMetadataBlocks ComputePerColumnMetadataBlocks() const;
