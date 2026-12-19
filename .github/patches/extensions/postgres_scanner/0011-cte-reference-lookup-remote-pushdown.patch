@@ -1,4 +1,5 @@
 diff --git a/src/include/postgres_sql_writer.hpp b/src/include/postgres_sql_writer.hpp
+index f982a6e..ec8272c 100644
 --- a/src/include/postgres_sql_writer.hpp
 +++ b/src/include/postgres_sql_writer.hpp
 @@ -11,6 +11,7 @@
@@ -23,6 +24,7 @@ diff --git a/src/include/postgres_sql_writer.hpp b/src/include/postgres_sql_writ
  	//! or the target and FROM clause of an UPDATE)
  	vector<vector<reference<const unique_ptr<TableRef>>>> table_scopes;
 diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
+index 6752a2a..ab4f9a7 100644
 --- a/src/postgres_sql_writer.cpp
 +++ b/src/postgres_sql_writer.cpp
 @@ -636,10 +636,14 @@ void PostgresSQLWriter::CollectNames(TableRef &ref) {
@@ -67,3 +69,96 @@ diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
  }
  
  string PostgresSQLWriter::WriteIdentifier(const string &identifier) {
+diff --git a/test/sql/remote_pushdown/remote_pushdown_scope.test b/test/sql/remote_pushdown/remote_pushdown_scope.test
+new file mode 100644
+index 0000000..146196a
+--- /dev/null
++++ b/test/sql/remote_pushdown/remote_pushdown_scope.test
+@@ -0,0 +1,87 @@
++# name: test/sql/remote_pushdown/remote_pushdown_scope.test
++# description: Test the scope of a CTE with the name of a table in a query that is pushed down into Postgres
++# group: [remote_pushdown]
++
++require postgres_scanner
++
++require-env POSTGRES_TEST_DATABASE_AVAILABLE
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++CREATE SCHEMA d
++
++# the same tables in DuckDB and in Postgres
++foreach db d s
++
++statement ok
++CREATE OR REPLACE TABLE {db}.rp_scope ("X" INTEGER)
++
++statement ok
++INSERT INTO {db}.rp_scope VALUES (1), (2), (3)
++
++statement ok
++CREATE OR REPLACE TABLE {db}.rp_scope2 AS SELECT 42 AS x
++
++endloop
++
++statement ok
++SET pg_enable_remote_pushdown = false
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s_local (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++RESET pg_enable_remote_pushdown
++
++# the DuckDB tables, the Postgres tables with the remote pushdown and without it
++foreach db d s s_local
++
++# a CTE shadows the table of its name
++query I
++WITH rp_scope AS (SELECT x FROM {db}.rp_scope2) SELECT x FROM rp_scope
++----
++42
++
++# the table outside the scope of a CTE of its name
++query I
++SELECT rp_scope.x FROM {db}.rp_scope
++WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++# the spelling of its column comes from the lookup of the table
++query I
++SELECT x FROM {db}.rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++endloop
++
++# with the remote pushdown both are executed by Postgres
++query II
++EXPLAIN WITH rp_scope AS (SELECT x FROM s.rp_scope2) SELECT x FROM rp_scope
++----
++physical_plan	<REGEX>:(?s).*Postgres Query.*WITH "rp_scope" AS \(SELECT "x" FROM "public"\."rp_scope2"\) SELECT "x".*
++
++query II
++EXPLAIN SELECT x FROM s.rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++physical_plan	<REGEX>:(?s).*Postgres Query.*SELECT "X" FROM "public"\."rp_scope" WHERE EXISTS\(WITH "rp_scope" AS.*
++
++query II
++EXPLAIN SELECT x FROM s_local.rp_scope
++WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++physical_plan	<!REGEX>:(?s).*Postgres Query.*
++
++statement ok
++DROP TABLE s.rp_scope
++
++statement ok
++DROP TABLE s.rp_scope2
