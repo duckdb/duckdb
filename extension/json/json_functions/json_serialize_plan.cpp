@@ -125,9 +125,10 @@ static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_
 }
 
 //! Whether the serialize callback of a scan is a stub that refuses its bind data
-static bool SerializeCallbackIsNotImplemented(ClientContext &context, const LogicalGet &get) {
+static bool SerializeCallbackIsNotImplemented(ClientContext &context, const LogicalGet &get,
+                                              const SerializationOptions &options) {
 	MemoryStream stream(Allocator::Get(context));
-	BinarySerializer serializer(stream);
+	BinarySerializer serializer(stream, options);
 	try {
 		serializer.Begin();
 		serializer.WriteObject(0, "function_data", [&](Serializer &object) {
@@ -145,16 +146,16 @@ static bool SerializeCallbackIsNotImplemented(ClientContext &context, const Logi
 }
 
 //! A scan without usable callbacks is written as its call, the reader of the document binds it again
-static void WriteScansByCall(ClientContext &context, LogicalOperator &op) {
+static void WriteScansByCall(ClientContext &context, LogicalOperator &op, const SerializationOptions &options) {
 	for (auto &child : op.children) {
-		WriteScansByCall(context, *child);
+		WriteScansByCall(context, *child, options);
 	}
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
 		return;
 	}
 	auto &get = op.Cast<LogicalGet>();
 	if (get.function.HasSerializationCallbacks() && get.function.HasBindCallback() &&
-	    SerializeCallbackIsNotImplemented(context, get)) {
+	    SerializeCallbackIsNotImplemented(context, get, options)) {
 		get.function.SetSerializeCallback(nullptr);
 		get.function.SetDeserializeCallback(nullptr);
 	}
@@ -212,12 +213,12 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 				if (!OperatorSupportsSerialization(*plan, operator_name)) {
 					throw InvalidInputException("Operator '%s' does not support serialization", operator_name);
 				}
-				WriteScansByCall(context, *plan);
 
 				// plan inspection needs the complete current representation, not the default
 				// storage compatibility
 				SerializationOptions serialization_options;
 				serialization_options.storage_compatibility = StorageCompatibility::Latest();
+				WriteScansByCall(context, *plan, serialization_options);
 				auto plan_json = JsonSerializer::Serialize(*plan, doc, info.skip_if_null, info.skip_if_empty,
 				                                           info.skip_if_default, std::move(serialization_options));
 				yyjson_mut_arr_append(plans_arr, plan_json);
