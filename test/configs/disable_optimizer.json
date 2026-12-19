@@ -13,7 +13,8 @@
     {
       "reason": "Checks scan filters and join plans produced by constant propagation.",
       "paths": [
-        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test",
+        "test/sql/window/singleton_rank_constants_plan.test"
       ]
     },
     {
