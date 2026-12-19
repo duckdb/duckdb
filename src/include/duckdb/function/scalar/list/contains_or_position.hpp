@@ -116,8 +116,8 @@ idx_t ListSearchNestedIntervalOp(const Vector &input_list, const Vector &list_ch
 	const auto list_entries = input_list.Values<list_entry_t>();
 	UnifiedVectorFormat child_format;
 	UnifiedVectorFormat target_format;
-	list_child.ToUnifiedFormat(ListVector::GetListSize(input_list), child_format);
-	target.ToUnifiedFormat(count, target_format);
+	list_child.ToUnifiedFormat(child_format);
+	target.ToUnifiedFormat(target_format);
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::Writer<RETURN_TYPE>(result, count);
