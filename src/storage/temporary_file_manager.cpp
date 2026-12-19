@@ -12,6 +12,8 @@
 #include "duckdb/common/encryption_functions.hpp"
 #include "zstd.h"
 
+#include <cstring>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -246,7 +248,9 @@ unique_ptr<FileBuffer> TemporaryFileHandle::ReadTemporaryBuffer(Context &context
 	AllocatedData compressed_buffer;
 	data_ptr_t read_buffer;
 	idx_t read_size;
-	bool is_uncompressed = identifier.size == TemporaryBufferSize::DEFAULT;
+	// A short slot can contain either a raw short buffer or a compressed full block.
+	const bool is_uncompressed =
+	    identifier.size == TemporaryBufferSize::DEFAULT || buffer->AllocSize() < DEFAULT_BLOCK_ALLOC_SIZE;
 	if (is_uncompressed) {
 		// not compressed - read directly into buffer
 		read_buffer = buffer->InternalBuffer();
@@ -263,9 +267,9 @@ unique_ptr<FileBuffer> TemporaryFileHandle::ReadTemporaryBuffer(Context &context
 		uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 		//! Read nonce and tag.
 		handle->Read(context, encryption_metadata, DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE, read_position);
-		//! Read the encrypted compressed buffer.
+		//! Read the encrypted buffer.
 		handle->Read(context, read_buffer, read_size, read_position + DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE);
-		//! Decrypt the compressed buffer.
+		//! Decrypt the buffer.
 		EncryptionEngine::DecryptTemporaryBuffer(db, read_buffer, read_size, encryption_metadata);
 	} else {
 		GetIOHandle(read_buffer, read_size, read_position).Read(context, read_buffer, read_size, read_position);
@@ -298,9 +302,8 @@ unique_ptr<FileBuffer> TemporaryFileHandle::ReadTemporaryBuffer(Context &context
 
 void TemporaryFileHandle::WriteTemporaryBuffer(Context &context, FileBuffer &buffer, const idx_t block_index,
                                                AllocatedData &compressed_buffer) {
-	// We group DEFAULT_BLOCK_ALLOC_SIZE blocks into the same file.
-	D_ASSERT(buffer.AllocSize() == BufferManager::GetBufferManager(db).GetBlockAllocSize());
-	bool is_uncompressed = identifier.size == TemporaryBufferSize::DEFAULT;
+	const bool is_short = buffer.AllocSize() < DEFAULT_BLOCK_ALLOC_SIZE;
+	const bool is_uncompressed = identifier.size == TemporaryBufferSize::DEFAULT || is_short;
 	data_ptr_t write_buffer;
 	idx_t write_size;
 	if (is_uncompressed) {
@@ -314,6 +317,13 @@ void TemporaryFileHandle::WriteTemporaryBuffer(Context &context, FileBuffer &buf
 	}
 	idx_t write_position = GetPositionInFile(block_index);
 	if (IsEncrypted()) {
+		AllocatedData encrypted_buffer;
+		if (is_short) {
+			// Keep the resident bytes intact if the write fails.
+			encrypted_buffer = Allocator::Get(db).Allocate(write_size);
+			memcpy(encrypted_buffer.get(), write_buffer, write_size);
+			write_buffer = encrypted_buffer.get();
+		}
 		uint8_t encryption_metadata[DEFAULT_ENCRYPTED_BUFFER_HEADER_SIZE];
 		EncryptionEngine::EncryptTemporaryBuffer(db, write_buffer, write_size, encryption_metadata);
 
@@ -536,8 +546,9 @@ TemporaryFileManager::TemporaryFileManagerLock::TemporaryFileManagerLock(mutex &
 }
 
 idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t block_id, FileBuffer &buffer) {
-	// We group DEFAULT_BLOCK_ALLOC_SIZE blocks into the same file.
-	D_ASSERT(buffer.AllocSize() == BufferManager::GetBufferManager(db).GetBlockAllocSize());
+	const bool is_short = buffer.AllocSize() < DEFAULT_BLOCK_ALLOC_SIZE;
+	D_ASSERT(buffer.AllocSize() == DEFAULT_BLOCK_ALLOC_SIZE ||
+	         (is_short && buffer.GetBufferType() == FileBufferType::EXTERNAL_FILE));
 
 	auto header_size = buffer.GetHeaderSize();
 	auto buffer_type = buffer.GetBufferType();
@@ -546,7 +557,9 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 
 	const auto time_before = TimePoint::Tick();
 	AllocatedData compressed_buffer;
-	const auto compression_result = CompressBuffer(compression_adaptivity, buffer, compressed_buffer);
+	const auto compression_result = is_short ? CompressionResult {RoundUpSizeToTemporaryBufferSize(buffer.AllocSize()),
+	                                                              TemporaryCompressionLevel::UNCOMPRESSED}
+	                                         : CompressBuffer(compression_adaptivity, buffer, compressed_buffer);
 
 	TemporaryFileIndex index;
 	optional_ptr<TemporaryFileHandle> handle;
@@ -585,7 +598,9 @@ idx_t TemporaryFileManager::WriteTemporaryBuffer(Context &context, block_id_t bl
 		throw;
 	}
 
-	compression_adaptivity.Update(compression_result.level, time_before);
+	if (!is_short) {
+		compression_adaptivity.Update(compression_result.level, time_before);
+	}
 	return PhysicalBlockSize(compression_result.size, handle->IsEncrypted());
 }
 
@@ -693,7 +708,7 @@ bool TemporaryFileManager::IsEncrypted() const {
 	return Settings::Get<TempFileEncryptionSetting>(db);
 }
 
-unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &context, block_id_t id,
+unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &context, block_id_t id, idx_t alloc_size,
                                                                  unique_ptr<FileBuffer> reusable_buffer,
                                                                  idx_t *eviction_size) {
 	TemporaryFileIndex index;
@@ -711,9 +726,8 @@ unique_ptr<FileBuffer> TemporaryFileManager::ReadTemporaryBuffer(Context &contex
 
 	auto &buffer_manager = BufferManager::GetBufferManager(db);
 	auto block_header_size = index.block_header_size.GetIndex();
-	auto buffer =
-	    buffer_manager.ConstructManagedBuffer(buffer_manager.GetBlockAllocSize() - block_header_size, block_header_size,
-	                                          std::move(reusable_buffer), index.buffer_type);
+	auto buffer = buffer_manager.ConstructManagedBuffer(alloc_size - block_header_size, block_header_size,
+	                                                    std::move(reusable_buffer), index.buffer_type);
 	buffer = handle->ReadTemporaryBuffer(context, index, std::move(buffer));
 	{
 		// remove the block (and potentially erase the temp file)
