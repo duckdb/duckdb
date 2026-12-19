@@ -520,7 +520,7 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	}
 	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		if (colons_used) {
-			// a trailing colon is not an offset: the position stays where it was for the caller
+			// a trailing colon is not an offset, so the position stays where it was for the caller
 			return false;
 		}
 		pos = curpos;

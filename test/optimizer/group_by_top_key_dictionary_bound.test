@@ -6,14 +6,14 @@ statement ok
 SET threads=4
 
 # the columns of the build side of the join reach the filter as a dictionary of 3000 entries, more than a vector holds.
-# The names descend with k and the fact table is in the order of k: later rows lower the bound of ORDER BY name
+# The names descend with k and the fact table is in the order of k, so later rows lower the bound of ORDER BY name
 statement ok
 CREATE TABLE dim AS SELECT i::INTEGER AS k, CASE WHEN i % 500 = 3 THEN NULL ELSE 'n' || lpad((2999 - i)::VARCHAR, 4, '0') END AS name, 'c' || (i % 7) AS cat FROM range(3000) r(i)
 
 statement ok
 CREATE TABLE fact AS SELECT (i // 134)::INTEGER AS k, (i % 97)::INTEGER AS v FROM range(402000) r(i)
 
-# every query runs with the rule disabled and enabled: the rewritten plan must reproduce the rows of the unmodified plan
+# every query runs with the rule disabled and enabled, the rewritten plan must reproduce the rows of the unmodified plan
 # and also without compressed materialization, which hands the filter a flat key on a build with assertions
 
 foreach disabled 'group_by_top_key,compressed_materialization' 'compressed_materialization' 'group_by_top_key' ''

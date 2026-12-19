@@ -124,7 +124,7 @@ static bool TemplatedBooleanOperation(const Value &left, const Value &right) {
 		return OP::Operation(StringValue::Get(left), StringValue::Get(right));
 	case PhysicalType::STRUCT: {
 		if (left_type.id() == LogicalTypeId::VARIANT) {
-			// VARIANT values can have different internal representations: they compare by their comparator keys, as
+			// VARIANT values can have different internal representations, so they compare by their comparator keys, as
 			// they do in a vector, which orders the values of all types
 			Vector left_vec(left, count_t(1));
 			Vector right_vec(right, count_t(1));

@@ -138,7 +138,7 @@ public:
 		                       TopNBoundaryRowOrder::INPUT_ORDER, pass_sel);
 	}
 
-	//! Selects the rows by the entries of a dictionary key: the bound is compared with every entry once, not every row
+	//! Selects the rows by the entries of a dictionary key. The bound is compared with every entry once, not every row
 	bool TrySelectDictionary(idx_t count, idx_t &pass_count) {
 		if (key_chunk.ColumnCount() != 1 || key_chunk.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 			return false;

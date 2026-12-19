@@ -63,7 +63,7 @@ public:
 	DUCKDB_API void VerifyCanAccessDirectory(const string &path);
 	DUCKDB_API void VerifyCanAccessFile(const string &path);
 	void VerifyCanAccessExtension(const string &path, const FileOpenFlags &flags) {
-		// only a write can be refused: the name is not resolved for any other open
+		// only a write can be refused, so the name is not resolved for any other open
 		if (!flags.OpenForWriting() || flags.EnableExtensionInstall() || !IsDuckDBExtensionName(path)) {
 			return;
 		}

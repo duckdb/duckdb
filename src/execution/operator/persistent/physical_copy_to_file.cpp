@@ -710,7 +710,7 @@ private:
 	ClientContext &context;
 	mutable annotated_mutex lock;
 	ActiveWrites active_writes DUCKDB_GUARDED_BY(lock);
-	//! The number of files reserved in each directory, relative to the COPY target: partitions can share a directory
+	//! The number of files reserved in each directory, relative to the COPY target. Partitions can share a directory
 	unordered_map<string, idx_t> directory_offsets DUCKDB_GUARDED_BY(lock);
 	//! The claimed directory of each partition, and the partition owning each directory
 	vector_of_value_map_t<string> partition_directories DUCKDB_GUARDED_BY(lock);
@@ -1190,7 +1190,7 @@ private:
 	using Partition = vector_of_value_map_t<DelayedPartitionState>::value_type;
 
 	//! Orders partitions by key. Keys that compare equal can be two partitions (a VARIANT number that is stored with
-	//! two widths), so these are ordered by when they were first buffered: every partition has a place of its own.
+	//! two widths), so these are ordered by when they were first buffered. Every partition has a place of its own.
 	struct DrainOrder {
 		bool operator()(const reference<Partition> &lhs, const reference<Partition> &rhs) const {
 			VectorOfValuesLess less;
