@@ -1,3 +1,5 @@
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -122,6 +124,42 @@ static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_
 	return supported;
 }
 
+//! Whether the serialize callback of a scan is a stub that refuses its bind data
+static bool SerializeCallbackIsNotImplemented(ClientContext &context, const LogicalGet &get) {
+	MemoryStream stream(Allocator::Get(context));
+	BinarySerializer serializer(stream);
+	try {
+		serializer.Begin();
+		serializer.WriteObject(0, "function_data", [&](Serializer &object) {
+			get.function.GetSerializeCallback()(object, get.bind_data.get(), get.function);
+		});
+		serializer.End();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::NOT_IMPLEMENTED) {
+			throw;
+		}
+		return true;
+	}
+	return false;
+}
+
+//! A scan without usable callbacks is written as its call, the reader of the document binds it again
+static void WriteScansByCall(ClientContext &context, LogicalOperator &op) {
+	for (auto &child : op.children) {
+		WriteScansByCall(context, *child);
+	}
+	if (op.type != LogicalOperatorType::LOGICAL_GET) {
+		return;
+	}
+	auto &get = op.Cast<LogicalGet>();
+	if (get.function.HasSerializationCallbacks() && get.function.HasBindCallback() &&
+	    SerializeCallbackIsNotImplemented(context, get)) {
+		get.function.SetSerializeCallback(nullptr);
+		get.function.SetDeserializeCallback(nullptr);
+	}
+}
+
 static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = local_state.json_allocator->GetYYAlc();
@@ -174,6 +212,7 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 				if (!OperatorSupportsSerialization(*plan, operator_name)) {
 					throw InvalidInputException("Operator '%s' does not support serialization", operator_name);
 				}
+				WriteScansByCall(context, *plan);
 
 				// plan inspection needs the complete current representation, not the default
 				// storage compatibility
