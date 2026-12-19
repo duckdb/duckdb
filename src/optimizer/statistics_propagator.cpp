@@ -75,20 +75,31 @@ void StatisticsPropagator::RelaxJoinConditionVerificationStats(Expression &expr)
 	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { RelaxJoinConditionVerificationStats(child); });
 }
 
+static bool IsVolatileOrThrowing(const Expression &expr) {
+	return expr.IsVolatile() || expr.CanThrow();
+}
+
 void StatisticsPropagator::MarkEnclosingFilters() {
 	for (auto &entry : propagation_path) {
 		auto &op = entry.get();
-		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
-			rewritten_filters.insert(CastPointerToValue(op.get()));
+		if (op->type != LogicalOperatorType::LOGICAL_FILTER) {
+			continue;
+		}
+		// Retrying a pure filter can move it below a volatile projection or aggregate.
+		for (auto &condition : op->expressions) {
+			if (IsVolatileOrThrowing(*condition)) {
+				rewritten_filters.insert(CastPointerToValue(op.get()));
+				break;
+			}
 		}
 	}
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagatePushdownBinding(unique_ptr<Expression> &expr) {
-	// Pushdown can inline each projection or group independently of its siblings.
-	const bool was_volatile = mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && expr->IsVolatile();
+	// Pushdown can inline each projection expression independently of its siblings.
+	const bool was_blocking = mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && IsVolatileOrThrowing(*expr);
 	auto stats = PropagateExpression(expr);
-	if (was_volatile && !expr->IsVolatile()) {
+	if (was_blocking && !IsVolatileOrThrowing(*expr)) {
 		MarkEnclosingFilters();
 	}
 	return stats;
@@ -136,7 +147,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		const bool was_volatile =
 		    mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && JoinToSemiJoin::HasVolatileExpression(node);
 		result = PropagateStatistics(node.Cast<LogicalJoin>(), node_ptr);
-		if (was_volatile && !JoinToSemiJoin::HasVolatileExpression(*node_ptr)) {
+		// A replacement can have unrelated volatile expressions of its own.
+		if (was_volatile &&
+		    (original_node.get() != node_ptr.get() || !JoinToSemiJoin::HasVolatileExpression(*node_ptr))) {
 			MarkEnclosingFilters();
 		}
 		break;

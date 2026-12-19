@@ -1,5 +1,5 @@
 # name: test/optimizer/pushdown/statistics_volatile_join_condition.test
-# description: Preserve filter evaluation when statistics remove volatility above or inside a join
+# description: Preserve filter evaluation when statistics remove pushdown barriers above or inside a join
 # group: [pushdown]
 
 statement ok
@@ -60,6 +60,16 @@ HAVING CAST(g AS INTEGER) = 1;
 1	1
 1	1
 
+# Removing a throwing operand also makes the grouping key safe to inline.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND CAST(a.p AS INTEGER) > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	2
+
 # A surviving row must still evaluate the cast.
 statement ok
 INSERT INTO b VALUES (2, 2);
@@ -80,6 +90,15 @@ Could not convert string 'bad' to INT32
 statement error
 WITH m AS MATERIALIZED (SELECT k FROM b)
 SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND CAST(a.p AS INTEGER) > 0) OR a.x > 0 THEN a.p END AS g, count(*)
 FROM a SEMI JOIN m USING (k)
 GROUP BY 1
 HAVING CAST(g AS INTEGER) = 1;
