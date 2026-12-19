@@ -24,13 +24,7 @@ namespace duckdb {
 using Filter = FilterPushdown::Filter;
 
 // TRY only catches execution errors. Checked integer arithmetic can only fail with overflow.
-static bool CanUseTry(const Expression &expr) {
-	if (!expr.CanThrow()) {
-		return true;
-	}
-	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
-		return CanUseTry(*expr.Cast<BoundOperatorExpression>().GetChildren()[0]);
-	}
+static bool IsCheckedArithmetic(const Expression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.GetReturnType().IsIntegral()) {
 		return false;
 	}
@@ -42,8 +36,7 @@ static bool CanUseTry(const Expression &expr) {
 	auto &name = function.Function().GetName();
 	auto &children = function.GetChildren();
 	return (name == "+" || name == "-" || name == "*") && children.size() == 2 &&
-	       children[0]->GetReturnType() == expr.GetReturnType() &&
-	       children[1]->GetReturnType() == expr.GetReturnType() && CanUseTry(*children[0]) && CanUseTry(*children[1]);
+	       children[0]->GetReturnType() == expr.GetReturnType() && children[1]->GetReturnType() == expr.GetReturnType();
 }
 
 static unique_ptr<Expression> TryOperand(ClientContext &context, const Expression &expr, bool single_input) {
@@ -65,7 +58,7 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 				                                   BoundCastExpression::GetBoundCast(cast).Copy(), true);
 			}
 			// Preserve the intermediate type and its range check under a widening cast.
-			if (BoundCastExpression::IsCast(child) &&
+			if ((BoundCastExpression::IsCast(child) || IsCheckedArithmetic(child)) &&
 			    !BoundCastExpression::CastCanThrow(child.GetReturnType(), cast.GetReturnType(), false)) {
 				if (auto inner = TryOperand(context, child, single_input)) {
 					return BoundCastExpression::Create(std::move(inner), cast.GetReturnType(),
@@ -74,23 +67,36 @@ static unique_ptr<Expression> TryOperand(ClientContext &context, const Expressio
 			}
 		}
 	}
+	if (IsCheckedArithmetic(expr)) {
+		auto arithmetic = expr.Copy();
+		for (auto &child : arithmetic->Cast<BoundFunctionExpression>().GetChildrenMutable()) {
+			if (!child->CanThrow()) {
+				continue;
+			}
+			auto operand = TryOperand(context, *child, false);
+			if (!operand) {
+				return nullptr;
+			}
+			child = std::move(operand);
+		}
+		return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, expr.GetReturnType(),
+		                                          std::move(arithmetic));
+	}
 	// Only single-input candidates retain failed evaluations for the strict residual.
-	if (!CanUseTry(expr)) {
-		if (!single_input || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-			return nullptr;
-		}
-		auto &function = expr.Cast<BoundFunctionExpression>();
-		auto &fun = function.Function();
-		// ICU also implements the built-in strptime. Plain timestamps use the naive parser in both implementations.
-		const bool naive_strptime = fun.GetCatalogName() == SYSTEM_CATALOG && fun.GetSchemaName() == DEFAULT_SCHEMA &&
-		                            fun.GetName() == "strptime" && expr.GetReturnType() == LogicalType::TIMESTAMP &&
-		                            function.GetChildren().size() == 2 &&
-		                            function.GetChildren()[1]->GetReturnType() == LogicalType::VARCHAR;
-		if ((!naive_strptime && !fun.GetProperties().GetBooleanProperty(TRY_CATCHABLE_PROPERTY)) ||
-		    std::any_of(function.GetChildren().begin(), function.GetChildren().end(),
-		                [](const auto &child) { return child->CanThrow(); })) {
-			return nullptr;
-		}
+	if (!single_input || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return nullptr;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	auto &fun = function.Function();
+	// ICU also implements the built-in strptime. Plain timestamps use the naive parser in both implementations.
+	const bool naive_strptime = fun.GetCatalogName() == SYSTEM_CATALOG && fun.GetSchemaName() == DEFAULT_SCHEMA &&
+	                            fun.GetName() == "strptime" && expr.GetReturnType() == LogicalType::TIMESTAMP &&
+	                            function.GetChildren().size() == 2 &&
+	                            function.GetChildren()[1]->GetReturnType() == LogicalType::VARCHAR;
+	if ((!naive_strptime && !fun.GetProperties().GetBooleanProperty(TRY_CATCHABLE_PROPERTY)) ||
+	    std::any_of(function.GetChildren().begin(), function.GetChildren().end(),
+	                [](const auto &child) { return child->CanThrow(); })) {
+		return nullptr;
 	}
 	return make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, expr.GetReturnType(), expr.Copy());
 }
@@ -212,9 +218,12 @@ void FilterPushdown::InferCandidateFilters(LogicalOperator &op, const vector<uni
 			return;
 		}
 	}
+	// A failed nested TRY_CAST can match a key containing NULL fields before LIMIT stops.
 	const bool limited = input_mode == InputMode::LIMITED;
-	if (limited && (!cross_product || predicates.size() != 1 ||
-	                predicates[0]->GetExpressionType() != ExpressionType::COMPARE_EQUAL)) {
+	if (limited &&
+	    (!cross_product || predicates.size() != 1 ||
+	     predicates[0]->GetExpressionType() != ExpressionType::COMPARE_EQUAL ||
+	     BoundComparisonExpression::Left(predicates[0]->Cast<BoundFunctionExpression>()).GetReturnType().IsNested())) {
 		return;
 	}
 	if (cross_product) {
@@ -297,10 +306,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownFilter(unique_ptr<LogicalOpe
 		return FinishPushdown(std::move(op));
 	}
 	// The combiner emits residuals before equalities. Keep the volatile suffix after its original prefix.
-	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT && filter.expressions.size() > 1) {
+	if (filter.expressions.size() > 1) {
 		auto first = std::find_if(filter.expressions.begin(), filter.expressions.end(),
 		                          [](const auto &expr) { return expr->IsVolatile(); });
+		// Barriers must follow all their siblings regardless of written order.
 		if (first != filter.expressions.end() &&
+		    std::none_of(filter.expressions.begin(), filter.expressions.end(),
+		                 [](const auto &expr) { return ExpressionBarrier::Contains(*expr); }) &&
 		    std::any_of(filter.expressions.begin(), filter.expressions.end(),
 		                [](const auto &expr) { return !expr->IsVolatile() && expr->CanThrow(); })) {
 			if (input_mode == InputMode::LIMITED &&

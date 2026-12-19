@@ -1,9 +1,11 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -36,6 +38,41 @@ static bool ReferencesCompressExpression(LogicalProjection &proj, const Expressi
 		}
 	});
 	return references_compress_expression;
+}
+
+// A range on a restored key can use the original column without moving the narrowing cast.
+static bool FoldMaterializedKey(LogicalProjection &proj, Expression &expr) {
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return false;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	auto &key = BoundComparisonExpression::LeftMutable(comparison);
+	if (BoundComparisonExpression::Right(comparison).GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    !key->GetReturnType().IsIntegral()) {
+		return false;
+	}
+	auto compressed = CMUtils::GetWrappedInput(*key);
+	if (!compressed || compressed->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	auto &encoding = proj.GetExpression(compressed->Cast<BoundColumnRefExpression>().Binding());
+	auto original = CMUtils::GetWrappedInput(encoding);
+	if (!original || original->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    original->GetReturnType() != key->GetReturnType() || !CMUtils::CompressesInput(encoding)) {
+		return false;
+	}
+	if (RuntimeFilterCastUtil::IsBuiltinCast(*key) && RuntimeFilterCastUtil::IsBuiltinCast(encoding)) {
+		key = original->Copy();
+		return true;
+	}
+	auto restored = key->Copy();
+	restored->Cast<BoundFunctionExpression>().GetChildrenMutable()[0] = encoding.Copy();
+	CMUtils::FoldCompressionRoundTrips(restored);
+	if (!restored->Equals(*original)) {
+		return false;
+	}
+	key = std::move(restored);
+	return true;
 }
 
 static bool NeedsProjectionSplit(LogicalProjection &proj, const FilterPushdown::Filter &filter,
@@ -192,23 +229,26 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 	for (auto &filter : filters) {
 		auto &f = *filter;
 		D_ASSERT(f.bindings.size() <= 1);
-		if (stays_on_top(f) || (f.has_barrier && hold_back_barriers)) {
+		const bool folded = !f.has_barrier && FoldMaterializedKey(proj, *f.filter);
+		if (!folded && (stays_on_top(f) || (f.has_barrier && hold_back_barriers))) {
 			// Volatile inputs, throwing filters and filters over compressed columns cannot move across the
 			// projection. Expressions carrying a barrier are the exception: a projection does not remove any rows,
 			// so pushing them through it does not change which rows they are evaluated on - unless another filter
 			// stays behind, see above.
 			remain_expressions.push_back(std::move(f.filter));
-		} else if (splits_off(f)) {
+			continue;
+		}
+		if (!folded && splits_off(f)) {
 			// Compute filter-dependent projection expressions once, below the filter.
 			split_expressions.push_back(std::move(f.filter));
-		} else {
+			continue;
+		}
+		if (!folded) {
 			// rewrite the bindings within this subquery
 			f.filter = ReplaceProjectionBindings(proj, std::move(f.filter));
-			// add the filter to the child pushdown
-			if (child_pushdown.AddFilter(std::move(f.filter)) == FilterResult::UNSATISFIABLE) {
-				// filter statically evaluates to false, strip tree
-				return make_uniq<LogicalEmptyResult>(std::move(op));
-			}
+		}
+		if (child_pushdown.AddFilter(std::move(f.filter)) == FilterResult::UNSATISFIABLE) {
+			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 	}
 	child_pushdown.GenerateFilters();

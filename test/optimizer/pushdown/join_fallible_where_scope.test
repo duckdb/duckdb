@@ -157,3 +157,56 @@ query I
 SELECT nextval('unnest_calls');
 ----
 3
+
+# Only rows surviving the first conjunct consume a sequence value.
+statement ok
+SET threads = 1;
+CREATE TABLE ta AS SELECT i AS k, i::VARCHAR AS s FROM range(50) t(i);
+CREATE TABLE tb AS SELECT i AS k FROM range(40) t(i);
+CREATE SEQUENCE inner_seq;
+CREATE SEQUENCE left_seq;
+CREATE SEQUENCE first_seq;
+
+query I
+SELECT count(*) FROM ta JOIN tb USING (k)
+WHERE ta.s::INTEGER % 2 = 0 AND nextval('inner_seq') % 3 = 0;
+----
+6
+
+query I
+SELECT currval('inner_seq');
+----
+20
+
+query I
+SELECT count(*) FROM ta LEFT JOIN tb USING (k)
+WHERE ta.s::INTEGER % 2 = 0 AND nextval('left_seq') % 3 = 0;
+----
+8
+
+query I
+SELECT currval('left_seq');
+----
+25
+
+query I
+SELECT count(*) FROM ta JOIN tb USING (k)
+WHERE nextval('first_seq') > 0 AND ta.s::INTEGER % 2 = 0;
+----
+20
+
+query I
+SELECT currval('first_seq');
+----
+40
+
+# A failed field conversion can match a NULL field in a nested key.
+statement ok
+CREATE TABLE probes AS SELECT {'v': NULL::INTEGER} AS k FROM range(65536);
+CREATE TABLE keys_text(s VARCHAR);
+INSERT INTO keys_text VALUES ('{v:NULL}'), ('{v:bad}');
+
+query T
+SELECT k FROM probes, keys_text WHERE k = CAST(s AS STRUCT(v INTEGER)) LIMIT 1;
+----
+{'v': NULL}

@@ -141,3 +141,30 @@ EXPLAIN (FORMAT JSON)
 SELECT count(*) FROM (SELECT a.x FROM a JOIN b ON a.x=b.y WHERE a.s::INTEGER > 5) q JOIN tiny USING(x);
 ----
 physical_plan	<REGEX>:(?s).*"Filters": [^}]*x <= 9.*
+
+# The equivalent bound must also reach the other scan when the join keys are compressed.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM (SELECT a.x FROM a JOIN b ON a.x=b.y WHERE a.s::INTEGER > 5) q JOIN tiny USING(x);
+----
+physical_plan	<REGEX>:(?s).*"Filters": [^}]*y <= 9.*
+
+# A streaming window preserves the limited input of a scalar equality.
+query II
+EXPLAIN (FORMAT JSON) SELECT row_number() OVER (), b.y FROM a, b WHERE b.y=a.s::INTEGER LIMIT 5;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*
+
+# Keep the checked INTEGER operation inside the widening cast.
+statement ok
+CREATE TABLE wide AS SELECT i AS x FROM range(2000) t(i);
+
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM wide, a WHERE wide.x = a.s::INTEGER + 1;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*
+
+query I
+SELECT count(*) FROM wide, a WHERE wide.x = a.s::INTEGER + 1;
+----
+1999

@@ -61,10 +61,10 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractProtectedFilters(bool (*ad
 
 unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(!combiner.HasFilters());
-	// Only a plain projection may separate a streaming LIMIT from its filter.
+	// Safe projections and streaming windows preserve the rows reaching a LIMIT.
 	if (input_mode == InputMode::LIMITED && op->type != LogicalOperatorType::LOGICAL_FILTER &&
 	    op->type != LogicalOperatorType::LOGICAL_CROSS_PRODUCT &&
-	    (op->type != LogicalOperatorType::LOGICAL_PROJECTION ||
+	    ((op->type != LogicalOperatorType::LOGICAL_PROJECTION && op->type != LogicalOperatorType::LOGICAL_WINDOW) ||
 	     std::any_of(op->expressions.begin(), op->expressions.end(), [](const auto &expr) {
 		     return ExpressionBarrier::Required(*expr) || ExpressionBarrier::Contains(*expr);
 	     }))) {
