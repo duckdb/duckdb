@@ -67,6 +67,15 @@ public:
 	ArenaAllocator &ArenaRef() {
 		return arena;
 	}
+	//! Drop the global sink and operator states the last execution left in the operators.
+	void ReleaseOperatorStates() {
+		for (auto &op : ops) {
+			auto &op_ref = op.get();
+			lock_guard<mutex> guard(op_ref.lock);
+			op_ref.sink_state.reset();
+			op_ref.op_state.reset();
+		}
+	}
 
 private:
 	//! The arena allocator storing the physical operator memory.
