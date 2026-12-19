@@ -6,6 +6,10 @@
 # the scan is bounded by the rows of the row groups that are left. A row group that cannot be skipped counts
 # whole, and the bound never raises an estimate.
 
+# these are the estimates without filter sampling
+statement ok
+SET filter_selectivity_sample_size = 0;
+
 statement ok
 SET threads=4;
 
