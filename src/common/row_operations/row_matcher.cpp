@@ -20,6 +20,14 @@ namespace duckdb {
 
 using ValidityBytes = TupleDataLayout::ValidityBytes;
 
+static void PrefetchRowPointer(const void * ptr) {
+#if defined(__GNUC__) || defined(__clang__)
+	__builtin_prefetch(ptr, 0, 2);
+#else
+	(void)ptr;
+#endif
+}
+
 #if DUCKDB_SMALLER_BINARY(row_matcher_validity)
 template <bool NO_MATCH_SEL, class T, class OP>
 #else
@@ -49,7 +57,13 @@ static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, Selecti
 	const auto rhs_column_count = rhs_layout.ColumnCount();
 
 	idx_t match_count = 0;
+	constexpr idx_t TUPLE_PREFETCH_DISTANCE = 32;
 	for (idx_t i = 0; i < count; i++) {
+		if (count - i > TUPLE_PREFETCH_DISTANCE) {
+			const auto prefetch_idx = sel.get_index(i + TUPLE_PREFETCH_DISTANCE);
+			const auto &prefetch_rhs_location = rhs_locations[prefetch_idx];
+			PrefetchRowPointer(prefetch_rhs_location + rhs_offset_in_row);
+		}
 		const auto idx = sel.get_index(i);
 
 		const auto lhs_idx = lhs_sel.get_index(idx);
