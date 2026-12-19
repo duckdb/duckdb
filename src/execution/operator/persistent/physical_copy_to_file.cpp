@@ -396,6 +396,8 @@ public:
 		// Neither ExecuteTask nor Cancel ran, because the executor could not take the task at all. The job
 		// waiter and pending_tasks still have to be settled, or a waiter spins with nothing left to run.
 		if (settled) {
+			// ExecuteTask and Cancel release the job before the task counts as finished
+			D_ASSERT(!job);
 			return;
 		}
 		try {

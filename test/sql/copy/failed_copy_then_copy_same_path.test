@@ -2,8 +2,6 @@
 # description: a failed COPY does not remove the output of a later COPY to the same path
 # group: [copy]
 
-require parquet
-
 statement error
 COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path.csv';
 ----
@@ -22,6 +20,33 @@ SELECT count(*) FROM glob('{TEST_DIR}/same_path.csv');
 ----
 1
 
+# without async file threads, COPY settles its files on the client thread
+statement ok
+SET async_threads=0;
+
+statement error
+COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path_sync.csv';
+----
+boom
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/same_path_sync.csv';
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/same_path_sync.csv');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_path_sync.csv');
+----
+1
+
+statement ok
+RESET async_threads;
+
+require parquet
+
 statement error
 COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path.parquet';
 ----
@@ -37,27 +62,5 @@ SELECT * FROM read_parquet('{TEST_DIR}/same_path.parquet');
 
 query I
 SELECT count(*) FROM glob('{TEST_DIR}/same_path.parquet');
-----
-1
-
-# with async file threads, the failed COPY releases its file before it returns
-statement ok
-SET async_threads=2;
-
-statement error
-COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path_async.csv';
-----
-boom
-
-statement ok
-COPY (SELECT 42 AS i) TO '{TEST_DIR}/same_path_async.csv';
-
-query I
-SELECT * FROM read_csv('{TEST_DIR}/same_path_async.csv');
-----
-42
-
-query I
-SELECT count(*) FROM glob('{TEST_DIR}/same_path_async.csv');
 ----
 1
