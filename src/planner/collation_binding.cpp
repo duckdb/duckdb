@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -30,12 +31,16 @@ CollationFunction CollationFunctions::Lookup(ClientContext &context, const strin
 	QualifiedName qualified_name(catalog.GetName(), GetSchema(), Identifier(collation));
 	auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
 	if (!entry &&
-	    Catalog::AutoLoadExtensionByCatalogEntry(*context.db, CatalogType::COLLATION_ENTRY, Identifier(collation))) {
+	    Catalog::AutoLoadExtensionByCatalogEntry(*context.db, CatalogType::COLLATION_ENTRY, qualified_name.Name())) {
 		entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
 	}
 	if (!entry) {
+		auto extension = ExtensionHelper::FindExtensionInEntries(qualified_name.Name(), EXTENSION_COLLATIONS);
+		if (!extension.empty()) {
+			throw Catalog::MissingExtensionEntryError(context, "Collation", qualified_name.Name(), extension);
+		}
 		auto candidates = StringUtil::TopNJaroWinkler(GetCollations(context), collation, 1);
-		throw CatalogException::MissingEntry(CatalogType::COLLATION_ENTRY, Identifier(collation),
+		throw CatalogException::MissingEntry(CatalogType::COLLATION_ENTRY, qualified_name.Name(),
 		                                     candidates.empty() ? string() : candidates[0]);
 	}
 	auto function = entry->functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});

@@ -1,0 +1,38 @@
+# name: test/extension/autoloading_icu_collation.test
+# description: Resolving an ICU collation hints at or loads its providing extension
+# group: [extension]
+
+require icu
+
+require skip_reload
+
+restart no_extension_load
+
+statement ok
+SET autoinstall_known_extensions=false;
+
+statement ok
+SET autoload_known_extensions=false;
+
+statement error
+SELECT 'á' COLLATE icu_noaccent = 'a';
+----
+<REGEX>:Catalog Error: Collation with name "icu_noaccent".*exists in the icu extension\..*INSTALL icu;.*LOAD icu;.*
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name='icu';
+----
+false
+
+statement ok
+SET autoload_known_extensions=true;
+
+query I
+SELECT 'á' COLLATE icu_noaccent = 'a';
+----
+true
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name='icu';
+----
+true
