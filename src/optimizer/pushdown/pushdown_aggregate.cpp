@@ -55,7 +55,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownAggregate(unique_ptr<Logical
 		op->children[0] = make_uniq<LogicalEmptyResult>(std::move(op->children[0]));
 		return PushFinalFilters(std::move(op));
 	}
+	bool has_volatile_aggregate = false;
+	for (auto &expr : aggr.expressions) {
+		if (expr->IsVolatile()) {
+			has_volatile_aggregate = true;
+			break;
+		}
+	}
 	for (idx_t i = 0; i < filters.size(); i++) {
+		if (has_volatile_aggregate) {
+			// Keep volatile aggregate evaluation counts unchanged.
+			continue;
+		}
 		auto &f = *filters[i];
 		if (f.bindings.find(aggr.aggregate_index) != f.bindings.end()) {
 			// filter on aggregate: cannot pushdown
