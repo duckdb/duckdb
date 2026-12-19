@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -664,6 +665,15 @@ std::string VfsQueryError(duckdb_v2_connection_handle conn, const char *sql) {
 	return ErrorTextOf(&err);
 }
 
+// On a slow runner the file of a failed COPY can be released just after the error is returned.
+bool VfsSettles(const std::function<bool()> &condition) {
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!condition() && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return condition();
+}
+
 // C file API helpers
 duckdb_v2_file_system_handle VfsEngineFs(duckdb_v2_connection_handle conn) {
 	duckdb_v2_file_system_handle fs = nullptr;
@@ -1046,8 +1056,9 @@ TEST_CASE("V2 virtual file system: a failed COPY aborts the file instead of clos
 	auto text = VfsQueryError(fx.conn, "COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i "
 	                                   "FROM range(5)) TO 'mem://out/partial.csv'");
 	REQUIRE(text.find("boom") != std::string::npos);
-	REQUIRE(mem.aborts == 1);
+	REQUIRE(VfsSettles([&]() { return mem.aborts == 1 && mem.opens == mem.file_data_destroyed; }));
 	// Abort takes the place of close, and the file data is still released.
+	REQUIRE(mem.aborts == 1);
 	REQUIRE(mem.closes == 0);
 	REQUIRE(mem.opens == mem.file_data_destroyed);
 	REQUIRE(mem.files.count("mem://out/partial.csv") == 0);
@@ -1115,8 +1126,8 @@ TEST_CASE("V2 virtual file system: a file reported as a pipe is still closed and
 	text = VfsQueryError(fx.conn, "COPY (SELECT CASE WHEN i = 3 THEN error('boom') ELSE i END FROM range(5) t(i)) "
 	                              "TO 'mem://partial.csv'");
 	REQUIRE(text.find("boom") != std::string::npos);
+	REQUIRE(VfsSettles([&]() { return mem.opens == mem.file_data_destroyed; }));
 	REQUIRE(mem.files.count("mem://partial.csv") == 0);
-	REQUIRE(mem.opens == mem.file_data_destroyed);
 }
 
 TEST_CASE("V2 virtual file system: a database file is closed, not aborted, on DETACH", "[capi_v2][vfs]") {
