@@ -13,14 +13,14 @@ SELECT g, sum(i) FROM t GROUP BY ROLLUP (g) HAVING sum(i) > 1 OR g IS NULL;
 2	7
 NULL	15
 
-# the sum is rewritten into sum_no_overflow, which the cascade re-binds by name to combine its states
+# The grouping sets rewrite exports SUM's state before full statistics propagation.
 statement ok
 SET explain_output = 'OPTIMIZED_ONLY';
 
 query II
 EXPLAIN SELECT g, sum(i) FROM t GROUP BY ROLLUP (g) HAVING sum(i) > 1 OR g IS NULL;
 ----
-logical_opt	<REGEX>:.*sum_no_overflow\(i\) EXPORT_STATE.*
+logical_opt	<REGEX>:.*sum\(i\) EXPORT_STATE.*
 
 query II
 EXPLAIN SELECT g, sum(i) FROM t GROUP BY ROLLUP (g) HAVING sum(i) > 1 OR g IS NULL;
@@ -29,6 +29,15 @@ logical_opt	<REGEX>:.*combine_aggr.*
 
 statement ok
 SET explain_output = 'PHYSICAL_ONLY';
+
+# The cascade can also rebind and combine explicit sum_no_overflow states.
+query II rowsort
+SELECT g, sum_no_overflow(i) FROM t GROUP BY ROLLUP (g) HAVING sum_no_overflow(i) > 1 OR g IS NULL;
+----
+0	3
+1	5
+2	7
+NULL	15
 
 query II rowsort
 SELECT g, sum(i::BIGINT) FROM t GROUP BY GROUPING SETS ((g), ()) HAVING sum(i) > 1 OR g IS NULL;

@@ -168,11 +168,11 @@ EXPLAIN SELECT i BETWEEN -1 AND 0 FROM (SELECT * FROM integers LIMIT 10) integer
 ----
 logical_opt	<REGEX>:.*constant_or_null.*
 
-# in the case of null values we cannot prune the filter here
+# The scan still needs to reject NULLs.
 query II
 EXPLAIN SELECT * FROM (SELECT * FROM integers LIMIT 10) integers(i) WHERE i BETWEEN 0 AND 10;
 ----
-logical_opt	<REGEX>:.*FILTER.*
+logical_opt	<REGEX>:.*SEQ_SCAN.*Filters: i IS NOT NULL.*
 
 query I
 SELECT * FROM (SELECT * FROM integers LIMIT 10) integers(i) WHERE i BETWEEN -1 AND 0;

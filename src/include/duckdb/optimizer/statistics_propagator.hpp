@@ -14,6 +14,7 @@
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/bound_tokens.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/logical_tokens.hpp"
@@ -67,8 +68,8 @@ public:
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
 	}
-	bool FilterBindingsChanged() const {
-		return filter_bindings_changed;
+	const unordered_set<uintptr_t> &GetRewrittenFilters() const {
+		return rewritten_filters;
 	}
 	bool HasRemovedExpressions() const {
 		return removed_expressions;
@@ -153,7 +154,9 @@ private:
 	//! Determine whether a propagated condition can be pruned
 	FilterPropagateResult ClassifyFilter(Expression &condition);
 	//! Simplify conjunctions using filter truth semantics
-	bool SimplifyFilter(unique_ptr<Expression> &condition);
+	void SimplifyFilter(unique_ptr<Expression> &condition);
+	//! Fold a fallible comparison only when the checked operands are safe throughout the filter input.
+	void SimplifyFallibleComparison(unique_ptr<Expression> &condition);
 	//! Remove constant_or_null(TRUE, ...) conjuncts whose NULL checks are implied by retained predicates
 	void SimplifyConstantOrNull(vector<unique_ptr<Expression>> &expressions);
 	//! Propagate a filter condition
@@ -194,6 +197,8 @@ private:
 	void CreateFilterFromJoinStats(unique_ptr<LogicalOperator> &child, unique_ptr<Expression> &expr,
 	                               const BaseStatistics &stats_before, const BaseStatistics &stats_after);
 
+	void MarkEnclosingFilters();
+	unique_ptr<BaseStatistics> PropagatePushdownBinding(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(Expression &expr, unique_ptr<Expression> &expr_ptr);
 	//! Run a comparison between the statistics and the table filter; returns the prune result
@@ -201,7 +206,9 @@ private:
 	unique_ptr<BaseStatistics> PropagateBetween(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundCaseExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundConjunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
-	unique_ptr<BaseStatistics> PropagateExpression(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
+	unique_ptr<BaseStatistics> PropagateExpression(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr,
+	                                               bool probe_fallible = false);
+	unique_ptr<BaseStatistics> PropagateFallibilityProbe(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundConstantExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundColumnRefExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundOperatorExpression &expr, unique_ptr<Expression> &expr_ptr);
@@ -247,8 +254,8 @@ private:
 	bool removed_expressions = false;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
-	//! Whether statistics changed which relations a filter depends on
-	bool filter_bindings_changed = false;
+	//! Logical filters needing another pushdown after early propagation. Their ancestors may later discard them.
+	unordered_set<uintptr_t> rewritten_filters;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
 	//! The chain of operators from the root down to the operator currently being propagated

@@ -151,14 +151,17 @@ struct AggregateFinalizeData {
 
 struct AggregateStatisticsInput {
 	AggregateStatisticsInput(cow_ptr<FunctionData> &bind_data_p, vector<BaseStatistics> &child_stats_p,
-	                         optional_ptr<NodeStatistics> node_stats_p)
-	    : bind_data(bind_data_p), child_stats(child_stats_p), node_stats(node_stats_p) {
+	                         optional_ptr<NodeStatistics> node_stats_p, bool allow_function_rewrite_p = true)
+	    : bind_data(bind_data_p), child_stats(child_stats_p), node_stats(node_stats_p),
+	      allow_function_rewrite(allow_function_rewrite_p) {
 	}
 
 	//! The bind data of the aggregate - use write() to modify it
 	cow_ptr<FunctionData> &bind_data;
 	vector<BaseStatistics> &child_stats;
 	optional_ptr<NodeStatistics> node_stats;
+	//! SUM defers specialization and error mode changes until full statistics propagation.
+	bool allow_function_rewrite;
 };
 
 } // namespace duckdb

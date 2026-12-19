@@ -1,0 +1,63 @@
+# name: test/optimizer/statistics/statistics_preserve_sum_rewrites.test
+# description: Early filter statistics keep SUM available to aggregate rewrites
+# group: [statistics]
+
+statement ok
+CREATE TABLE c AS SELECT i::INTEGER AS ck FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE o AS SELECT i::INTEGER AS k, (i % 1000)::INTEGER AS ck FROM range(10000) t(i);
+
+# Large payloads let statistics bound the inner SUM but not the SUM after the joins.
+statement ok
+CREATE TABLE l AS SELECT (i // 4)::INTEGER AS k, ((i % 50) * 40000000)::INTEGER AS q FROM range(40000) t(i);
+
+# The inner SUM's state should replace the second scan of l.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT o.k, sum(l.q)
+FROM c JOIN o ON c.ck = o.ck JOIN l ON o.k = l.k
+WHERE o.k IN (SELECT k FROM l GROUP BY k HAVING sum(q) > 0)
+GROUP BY o.k;
+----
+physical_plan	<REGEX>:(?s).*"Aggregates": "combine_aggr\(.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT o.k, sum(l.q)
+FROM c JOIN o ON c.ck = o.ck JOIN l ON o.k = l.k
+WHERE o.k IN (SELECT k FROM l GROUP BY k HAVING sum(q) > 0)
+GROUP BY o.k;
+----
+physical_plan	<!REGEX>:(?s).*"Table": "[^"]+\.l".*"Table": "[^"]+\.l".*
+
+query II
+SELECT count(*), sum(total)
+FROM (
+	SELECT o.k, sum(l.q) AS total
+	FROM c JOIN o ON c.ck = o.ck JOIN l ON o.k = l.k
+	WHERE o.k IN (SELECT k FROM l GROUP BY k HAVING sum(q) > 0)
+	GROUP BY o.k
+);
+----
+10000	39200000000000
+
+# The HAVING filter activates early statistics before the CASE-to-FILTER rewrite.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT sum(CASE WHEN q % 3 = 0 THEN 1 ELSE 0 END) FROM l
+HAVING sum(CASE WHEN q % 3 = 0 THEN 1 ELSE 0 END) > 0;
+----
+physical_plan	<REGEX>:(?s).*"Aggregates": \[\s*"count\(\) FILTER \(WHERE .*
+
+query I
+SELECT sum(CASE WHEN q % 3 = 0 THEN 1 ELSE 0 END) FROM l
+HAVING sum(CASE WHEN q % 3 = 0 THEN 1 ELSE 0 END) > 0;
+----
+13600
+
+# Full statistics still select the faster SUM implementation.
+query II
+EXPLAIN (FORMAT JSON) SELECT sum(q) FROM l;
+----
+physical_plan	<REGEX>:(?s).*"Aggregates": "sum_no_overflow\(#0\)".*

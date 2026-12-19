@@ -28,7 +28,8 @@ public:
 	                        ProjectionMode projection_mode = ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
 
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
-	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
+	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op,
+	                                                          bool preserve_join_filter_evaluation);
 
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
@@ -66,6 +67,8 @@ public:
 		void ExtractBindings();
 		//! Recompute has_barrier after the filter expression has been created or rewritten
 		void ExtractBarrier();
+		//! Mark the evaluation boundary so it survives plan rewrites and SQL export
+		void AddBarrier();
 	};
 
 private:
@@ -78,6 +81,7 @@ private:
 	Optimizer &optimizer;
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
+	bool preserve_join_filter_evaluation = false;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
 
@@ -95,7 +99,7 @@ private:
 	//! Restrict the seed of a recursive UNION ALL on a column preserved by each step.
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
-	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op, bool from_inner_join = false);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op

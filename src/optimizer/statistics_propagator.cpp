@@ -3,6 +3,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -74,6 +75,36 @@ void StatisticsPropagator::RelaxJoinConditionVerificationStats(Expression &expr)
 	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { RelaxJoinConditionVerificationStats(child); });
 }
 
+static bool IsVolatileOrThrowing(const Expression &expr) {
+	return expr.IsVolatile() || expr.CanThrow();
+}
+
+void StatisticsPropagator::MarkEnclosingFilters() {
+	for (auto &entry : propagation_path) {
+		auto &op = entry.get();
+		if (op->type != LogicalOperatorType::LOGICAL_FILTER) {
+			continue;
+		}
+		// Retrying a pure filter can move it below a volatile projection or aggregate.
+		for (auto &condition : op->expressions) {
+			if (IsVolatileOrThrowing(*condition)) {
+				rewritten_filters.insert(CastPointerToValue(op.get()));
+				break;
+			}
+		}
+	}
+}
+
+unique_ptr<BaseStatistics> StatisticsPropagator::PropagatePushdownBinding(unique_ptr<Expression> &expr) {
+	// Pushdown can inline each projection expression independently of its siblings.
+	const bool was_blocking = mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && IsVolatileOrThrowing(*expr);
+	auto stats = PropagateExpression(expr);
+	if (was_blocking && !IsVolatileOrThrowing(*expr)) {
+		MarkEnclosingFilters();
+	}
+	return stats;
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOperator &node,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	propagation_path.emplace_back(node_ptr);
@@ -112,9 +143,17 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_JOIN:
-	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		const bool was_volatile =
+		    mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && JoinToSemiJoin::HasVolatileExpression(node);
 		result = PropagateStatistics(node.Cast<LogicalJoin>(), node_ptr);
+		// A replacement can have unrelated volatile expressions of its own.
+		if (was_volatile &&
+		    (original_node.get() != node_ptr.get() || !JoinToSemiJoin::HasVolatileExpression(*node_ptr))) {
+			MarkEnclosingFilters();
+		}
 		break;
+	}
 	case LogicalOperatorType::LOGICAL_LIMIT:
 		result = PropagateStatistics(node.Cast<LogicalLimit>(), node_ptr);
 		break;

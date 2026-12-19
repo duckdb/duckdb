@@ -31,7 +31,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundAggreg
 	if (!aggr.Function().GetCallbacks().HasStatisticsCallback()) {
 		return nullptr;
 	}
-	AggregateStatisticsInput input(aggr.BindInfoMutable(), stats, node_stats.get());
+	AggregateStatisticsInput input(aggr.BindInfoMutable(), stats, node_stats.get(),
+	                               mode == StatisticsPropagationMode::FULL);
 	const idx_t child_count = aggr.GetChildren().size();
 	auto result = aggr.Function().GetCallbacks().GetStatisticsCallback()(context, aggr, input);
 	removed_expressions |= aggr.GetChildren().size() < child_count;

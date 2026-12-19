@@ -27,7 +27,8 @@
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
         "test/optimizer/pushdown/filter_projection_map.test",
-        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test",
+        "test/optimizer/pushdown/statistics_pure_filter_retry.test"
       ]
     },
     {
@@ -68,6 +69,7 @@
       "reason": "Native join reordering or implied filters change whether casts on excluded rows are evaluated",
       "paths": [
         "test/optimizer/pullup_join_expression_errors.test",
+        "test/optimizer/pushdown/statistics_cross_product_empty_input.test",
         "test/sql/join/natural/natural_join.test",
         "test/sql/function/generic/test_barrier.test",
         "test/sql/optimizer/secure_view_pushdown.test"

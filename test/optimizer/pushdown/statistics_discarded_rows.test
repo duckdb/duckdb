@@ -1,0 +1,93 @@
+# name: test/optimizer/pushdown/statistics_discarded_rows.test
+# description: Evaluate throwing filters only on rows surviving joins and set operations after statistics
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 'bad'), (2, '1');
+
+statement ok
+CREATE TABLE b(k INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO b VALUES (1, 'bad');
+
+# The volatile branch blocks the initial pushdown but disappears after statistics.
+query I
+SELECT count(*) FROM (SELECT * FROM a EXCEPT ALL SELECT * FROM b) q
+WHERE (k > 999 AND random() > 0) OR CAST(payload AS INTEGER) = 1;
+----
+1
+
+query I
+SELECT count(*) FROM (SELECT * FROM a INTERSECT ALL SELECT 2, '1') q
+WHERE (k > 999 AND random() > 0) OR CAST(payload AS INTEGER) = 1;
+----
+1
+
+# No pair survives the left input filter.
+query I
+SELECT count(*) FROM a CROSS JOIN b
+WHERE hash(a.k) = 0 AND ((b.k > 999 AND random() > 0) OR CAST(b.payload AS INTEGER) = 1);
+----
+0
+
+statement ok
+CREATE TABLE l(k INTEGER, x INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO l VALUES (1, 1, '1'), (2, 2, 'bad'), (3, 3, '1');
+
+statement ok
+CREATE TABLE r(k INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO r VALUES (1, 5), (3, 5);
+
+# Converting LEFT to INNER must keep the ON cast off the unmatched left row.
+query I
+SELECT l.k FROM l LEFT JOIN r ON l.k = r.k AND CAST(l.payload AS INTEGER) = 1
+WHERE l.x > 999 OR r.v > 0 ORDER BY 1;
+----
+1
+3
+
+# A matching row still evaluates the cast.
+statement ok
+INSERT INTO r VALUES (2, 5);
+
+statement error
+SELECT l.k FROM l LEFT JOIN r ON l.k = r.k AND CAST(l.payload AS INTEGER) = 1
+WHERE l.x > 999 OR r.v > 0 ORDER BY 1;
+----
+Could not convert string 'bad' to INT32
+
+# One invalid copy survives subtraction.
+statement ok
+INSERT INTO a VALUES (1, 'bad');
+
+statement error
+SELECT count(*) FROM (SELECT * FROM a EXCEPT ALL SELECT * FROM b) q
+WHERE (k > 999 AND random() > 0) OR CAST(payload AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+SELECT count(*) FROM (SELECT * FROM a INTERSECT ALL SELECT * FROM b) q
+WHERE (k > 999 AND random() > 0) OR CAST(payload AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+SELECT count(*) FROM a CROSS JOIN b
+WHERE hash(a.k) = hash(2::INTEGER) AND ((b.k > 999 AND random() > 0) OR CAST(b.payload AS INTEGER) = 1);
+----
+Could not convert string 'bad' to INT32
+
+statement error
+SELECT count(*) FROM (FROM a USING SAMPLE 100%) l CROSS JOIN b
+WHERE hash(l.k) = hash(2::INTEGER) AND ((b.k > 999 AND random() > 0) OR l.k = CAST(b.payload AS INTEGER));
+----
+Could not convert string 'bad' to INT32

@@ -1,0 +1,106 @@
+# name: test/optimizer/pushdown/statistics_volatile_join_condition.test
+# description: Preserve filter evaluation when statistics remove pushdown barriers above or inside a join
+# group: [pushdown]
+
+statement ok
+CREATE TABLE a(k INTEGER, x INTEGER, p VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 1, '1'), (2, 2, 'bad'), (3, 3, '1');
+
+statement ok
+CREATE TABLE b(k INTEGER, x INTEGER);
+
+statement ok
+INSERT INTO b VALUES (1, 1), (3, 3);
+
+# Only the ON clause changes. The invalid payload belongs to a discarded row.
+query I
+SELECT a.k FROM a SEMI JOIN b ON a.k = b.k AND ((a.x > 999 AND random() > 0) OR a.x = b.x)
+WHERE CAST(a.p AS INTEGER) = 1 ORDER BY a.k;
+----
+1
+3
+
+# A materialized CTE triggers another pushdown even without a rewritten WHERE clause.
+query I
+WITH m AS MATERIALIZED (SELECT 1)
+SELECT b.k FROM b LEFT JOIN a ON b.k = a.k AND ((b.x > 999 AND random() > 0) OR b.x = a.x)
+CROSS JOIN m WHERE CAST(a.p AS INTEGER) = 1 ORDER BY b.k;
+----
+1
+3
+
+# A true ON condition replaces the join with a cross product. Its left input is empty.
+query I
+SELECT count(*) FROM (SELECT * FROM b WHERE hash(b.k) = 0) e
+JOIN a ON (e.x < 999 OR a.k < 999 OR random() > 0)
+WHERE CAST(a.p AS INTEGER) = 1;
+----
+0
+
+# The grouping key becomes safe to inline, but the cast must stay above the SEMI join.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	2
+
+# A second volatile group must not hide the change to the key referenced by HAVING.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1, a.k, random()
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	1
+1	1
+
+# Removing a throwing operand also makes the grouping key safe to inline.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND CAST(a.p AS INTEGER) > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	2
+
+# A surviving row must still evaluate the cast.
+statement ok
+INSERT INTO b VALUES (2, 2);
+
+statement error
+SELECT a.k FROM a SEMI JOIN b ON a.k = b.k AND ((a.x > 999 AND random() > 0) OR a.x = b.x)
+WHERE CAST(a.p AS INTEGER) = 1 ORDER BY a.k;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+WITH m AS MATERIALIZED (SELECT 1)
+SELECT b.k FROM b LEFT JOIN a ON b.k = a.k AND ((b.x > 999 AND random() > 0) OR b.x = a.x)
+CROSS JOIN m WHERE CAST(a.p AS INTEGER) = 1 ORDER BY b.k;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND CAST(a.p AS INTEGER) > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+Could not convert string 'bad' to INT32

@@ -1,0 +1,35 @@
+# name: test/optimizer/pushdown/statistics_ordered_filter.test
+# description: Preserve ordered evaluation when statistics exposes a conjunction
+# group: [pushdown]
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE t(k INTEGER, x INTEGER, payload VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 1, 'bad'), (2, 2, '2'), (3, 3, 'bad');
+
+statement ok
+CREATE SEQUENCE calls;
+
+# The sequence must see the rows that precede k = 2.
+query I
+SELECT count(*) FROM t WHERE x > 1000 OR (nextval('calls') = 2 AND k = 2);
+----
+1
+
+query I
+SELECT currval('calls');
+----
+3
+
+statement ok
+INSERT INTO t VALUES (NULL, 4, 'bad');
+
+# An opaque predicate must still short-circuit the cast after a false or NULL guard.
+query I
+SELECT count(*) FROM t WHERE x > 1000 OR (k = 2 AND CAST(payload AS INTEGER) = 2);
+----
+1

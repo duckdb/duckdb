@@ -1,5 +1,7 @@
 #include "duckdb/function/scalar/generic_functions.hpp"
 
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
@@ -74,6 +76,16 @@ unique_ptr<Expression> ExpressionBarrier::Wrap(unique_ptr<Expression> expr) {
 	arguments.push_back(std::move(expr));
 	return make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments),
 	                                          make_uniq<VariableReturnBindData>(return_type));
+}
+
+unique_ptr<Expression> ExpressionBarrier::WrapPredicate(unique_ptr<Expression> expr) {
+	D_ASSERT(expr->GetReturnType().id() == LogicalTypeId::BOOLEAN);
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+		// CASE uses selection for its check, preserving short-circuiting under the scalar barrier.
+		expr = make_uniq<BoundCaseExpression>(std::move(expr), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+		                                      make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+	}
+	return Wrap(std::move(expr));
 }
 
 } // namespace duckdb

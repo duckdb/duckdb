@@ -7,7 +7,6 @@
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
-#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -18,26 +17,15 @@ namespace duckdb {
 FilterStatisticsOptimizer::FilterStatisticsOptimizer(Optimizer &optimizer) : optimizer(optimizer) {
 }
 
-static bool HasMultipleBindings(const Expression &expr) {
-	unordered_set<TableIndex> bindings;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
-		if (ref.Depth() == 0) {
-			bindings.insert(ref.Binding().table_index);
-		}
-	});
-	return bindings.size() > 1;
-}
-
-bool FilterStatisticsOptimizer::HasMultiBindingFilter(const LogicalOperator &op) const {
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		for (auto &expr : op.Cast<LogicalFilter>().expressions) {
-			if (HasMultipleBindings(*expr)) {
-				return true;
-			}
-		}
+static bool HasResidualFilter(const LogicalOperator &op,
+                              optional_ptr<const unordered_set<uintptr_t>> rewritten = nullptr) {
+	// The early pass only creates filters for projection maps. Existing residuals keep their filter identity.
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER && !op.expressions.empty() &&
+	    (!rewritten || rewritten->count(CastPointerToValue(&op)))) {
+		return true;
 	}
 	for (auto &child : op.children) {
-		if (HasMultiBindingFilter(*child)) {
+		if (HasResidualFilter(*child, rewritten)) {
 			return true;
 		}
 	}
@@ -202,17 +190,18 @@ bool FilterStatisticsOptimizer::Optimize(unique_ptr<LogicalOperator> &plan) {
 	}
 	// a comparison with a column that holds only NULLs never passes: propagating the statistics here removes
 	// the filters and joins on it before the join order is chosen
-	if (!HasMultiBindingFilter(*plan) && !ComparesAllNullColumn(*plan)) {
+	if (!HasResidualFilter(*plan) && !ComparesAllNullColumn(*plan)) {
 		return false;
 	}
 
-	bool filter_bindings_changed = false;
+	bool rewritten_filters = false;
 	optimizer.RunOptimizer(OptimizerType::STATISTICS_PROPAGATION, [&]() {
 		StatisticsPropagator propagator(optimizer, plan, StatisticsPropagationMode::FILTER_SIMPLIFICATION);
 		propagator.PropagateStatistics(plan);
-		filter_bindings_changed = propagator.FilterBindingsChanged();
+		auto &rewritten = propagator.GetRewrittenFilters();
+		rewritten_filters = !rewritten.empty() && HasResidualFilter(*plan, rewritten);
 	});
-	return filter_bindings_changed;
+	return rewritten_filters;
 }
 
 } // namespace duckdb

@@ -93,6 +93,7 @@ TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimiz
 	};
 	auto require_missing = [&](JoinOrderOptimizer &optimizer, idx_t index) {
 		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinition(TableIndex(index)));
+		REQUIRE_FALSE(optimizer.GetMaterializedCTEDefinitionStats(TableIndex(index), definition));
 #ifndef DUCKDB_CRASH_ON_ASSERT
 		REQUIRE_THROWS_MATCHES(
 		    optimizer.GetMaterializedCTEStats(TableIndex(index)), std::exception,
@@ -118,6 +119,11 @@ TEST_CASE("Child join optimizers preserve materialized CTE snapshots", "[optimiz
 	require_missing(descendant, 40);
 	REQUIRE(descendant.GetMaterializedCTEStats(TableIndex(30)).cardinality == 30);
 	REQUIRE(descendant.GetMaterializedCTEDefinition(TableIndex(10)).get() == &definition);
+	auto inherited = descendant.GetMaterializedCTEDefinitionStats(TableIndex(10), definition);
+	REQUIRE(inherited);
+	REQUIRE(inherited->cardinality == 10);
+	LogicalDummyScan other_definition(TableIndex(101));
+	REQUIRE_FALSE(descendant.GetMaterializedCTEDefinitionStats(TableIndex(10), other_definition));
 
 	add_stats(child, 10, 999);
 	REQUIRE(child.GetMaterializedCTEStats(TableIndex(10)).cardinality == 10);
@@ -2770,6 +2776,32 @@ static unique_ptr<LogicalOperator> PlanStatisticsQuery(Connection &connection, c
 	return std::move(planner.plan);
 }
 
+TEST_CASE("Grouped CTE readers reuse materialized definition statistics", "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "WITH c(k) AS MATERIALIZED (VALUES (1), (2), (2)) "
+	                                            "SELECT k FROM c GROUP BY k");
+	auto &cte = plan->Cast<LogicalMaterializedCTE>();
+	auto &definition = *cte.children[0];
+	auto &aggregate = cte.children[1]->children[0]->Cast<LogicalAggregate>();
+	JoinOrderOptimizer optimizer(*connection.context);
+	optimizer.AddMaterializedCTEStats(cte.table_index, CreateStats(definition.GetColumnBindings(), {2}, 3), definition);
+	RelationStatsExtractor extractor(
+	    *connection.context, optimizer.GetSourceStats(),
+	    [&](TableIndex index) { return optimizer.GetMaterializedCTEDefinition(index); },
+	    [&](TableIndex index, const LogicalOperator &op) {
+		    return optimizer.GetMaterializedCTEDefinitionStats(index, op);
+	    });
+	auto stats = extractor.Extract(aggregate);
+	REQUIRE(stats);
+	REQUIRE(stats->MatchesBindings(aggregate.GetColumnBindings()));
+	REQUIRE(stats->cardinality == 2);
+	// Only the aggregate and its CTE reference need extraction.
+	REQUIRE(extractor.ExtractedOperatorCount() == 2);
+	connection.Rollback();
+}
+
 TEST_CASE("LEFT multiplicity capture uses normalized conditions", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
@@ -3514,6 +3546,36 @@ public:
 		return LogicalProjection::GetColumnBindings();
 	}
 };
+
+TEST_CASE("Join ordering reuses definition statistics for a chain of materialized CTEs",
+          "[optimizer][relation_statistics]") {
+	DuckDB db;
+	Connection connection(db);
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, R"(
+		WITH base(k) AS MATERIALIZED (VALUES (399), (400)),
+		     first_split AS MATERIALIZED (SELECT k FROM base WHERE k < 400
+		                                  UNION ALL SELECT k FROM base WHERE k >= 400),
+		     second_split AS MATERIALIZED (SELECT k FROM first_split WHERE k < 400
+		                                   UNION ALL SELECT k FROM first_split WHERE k >= 400)
+		SELECT k, count(*) FROM second_split GROUP BY k
+	)");
+	auto &base = plan->Cast<LogicalMaterializedCTE>();
+	auto projection = LogicalProjection::CreateIdentity(TableIndex(10000), std::move(base.children[0]));
+	auto definition = make_uniq<SourceCountingProjection>(projection->table_index, std::move(projection->expressions));
+	definition->children = std::move(projection->children);
+	// Publish the base separately so any later binding reads come from revisiting its definition.
+	JoinOrderOptimizer optimizer(*connection.context);
+	optimizer.AddMaterializedCTEStats(base.table_index, CreateStats(definition->GetColumnBindings(), {2}, 2),
+	                                  *definition);
+	definition->binding_calls = 0;
+
+	RelationStats stats;
+	auto optimized = optimizer.Optimize(std::move(base.children[1]), &stats);
+	REQUIRE(stats.MatchesBindings(optimized->GetColumnBindings()));
+	REQUIRE(definition->binding_calls == 0);
+	connection.Rollback();
+}
 
 TEST_CASE("Join source collection resolves each nested projection once", "[optimizer][relation_statistics]") {
 	DuckDB db;

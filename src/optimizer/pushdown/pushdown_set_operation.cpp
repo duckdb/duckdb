@@ -77,7 +77,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownSetOperation(unique_ptr<Logi
 			auto filter = make_uniq<Filter>();
 			filter->filter = original_filter->filter->Copy();
 			ReplaceSetOpBindings(left_bindings, *filter, filter->filter, setop);
-			if (!KeepsEqualRowsTogether(*filter->filter, comparisons)) {
+			// EXCEPT and INTERSECT can discard rows on which the predicate would throw.
+			if ((preserve_join_filter_evaluation && filter->filter->CanThrow()) ||
+			    !KeepsEqualRowsTogether(*filter->filter, comparisons)) {
 				remaining_filters.push_back(std::move(original_filter));
 				continue;
 			}

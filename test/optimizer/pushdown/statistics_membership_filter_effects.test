@@ -1,0 +1,111 @@
+# name: test/optimizer/pushdown/statistics_membership_filter_effects.test
+# description: Keep effectful filters above membership joins during the statistics pushdown retry
+# group: [pushdown]
+
+# The random seed belongs to the connection.
+require skip_reload
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE a(k INTEGER, x INTEGER, p VARCHAR);
+
+statement ok
+INSERT INTO a VALUES (1, 1, '1'), (2, 2, 'bad'), (3, 3, '1');
+
+statement ok
+CREATE TABLE odd_keys(k INTEGER);
+
+statement ok
+INSERT INTO odd_keys VALUES (1), (3);
+
+statement ok
+CREATE TABLE even_keys(k INTEGER);
+
+statement ok
+INSERT INTO even_keys VALUES (2);
+
+# Each membership shape keeps rows 1 and 3. Only those rows consume random draws.
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT a.k, a.x FROM a SEMI JOIN odd_keys USING (k)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT a.k, a.x FROM a ANTI JOIN even_keys USING (k)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+SELECT setseed(0.42);
+
+query I
+SELECT count(*) FROM (SELECT k, x FROM a WHERE k IN (SELECT k FROM odd_keys)) q
+WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
+----
+0
+
+statement ok
+CREATE SEQUENCE projection_seq;
+
+# Simplifying the projection must not let the discarded row consume the second draw.
+statement ok
+SELECT setseed(0.42);
+
+query I
+WITH m AS MATERIALIZED (SELECT k FROM odd_keys)
+SELECT count(*) FROM (
+	SELECT CASE WHEN (a.x > 999 AND nextval('projection_seq') > 0) OR a.x > 0 THEN a.k END AS g
+	FROM a SEMI JOIN m USING (k)
+) t WHERE random() < CASE WHEN g > 0 THEN 0.65 ELSE 0 END;
+----
+0
+
+# A projection that loses a cast can also let the predicate through.
+statement ok
+SELECT setseed(0.42);
+
+query I
+WITH m AS MATERIALIZED (SELECT k FROM odd_keys)
+SELECT count(*) FROM (
+	SELECT CASE WHEN (a.x > 999 AND CAST(a.p AS INTEGER) > 0) OR a.x > 0 THEN a.k END AS g
+	FROM a SEMI JOIN m USING (k)
+) t WHERE random() < CASE WHEN g > 0 THEN 0.65 ELSE 0 END;
+----
+0
+
+# The replacement projection is volatile, but it cannot hold the filter above the SEMI join.
+statement ok
+SELECT setseed(0.42);
+
+query I
+WITH m AS MATERIALIZED (SELECT k FROM odd_keys)
+SELECT count(q.r)
+FROM (SELECT a.k, a.x, nextval('projection_seq') AS r FROM a SEMI JOIN m USING (k)) q
+ANTI JOIN odd_keys z ON ((q.x > 999 AND nextval('projection_seq') > 0) OR q.x < 0)
+WHERE random() < CASE WHEN q.k = 2 THEN 0 ELSE 0.65 END;
+----
+0
+
+statement ok
+CREATE SEQUENCE calls;
+
+query I
+SELECT count(*) FROM a
+WHERE x > 1000 OR (k IN (SELECT k FROM odd_keys) AND nextval('calls') <= k + 100);
+----
+2
+
+query I
+SELECT currval('calls');
+----
+2

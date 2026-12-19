@@ -57,7 +57,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 			}
 			auto &aggregate = *over_expr.AggregateFunctionMutable();
 			if (aggregate.GetCallbacks().HasStatisticsCallback()) {
-				AggregateStatisticsInput input(over_expr.BindInfoMutable(), child_stats, node_stats.get());
+				AggregateStatisticsInput input(over_expr.BindInfoMutable(), child_stats, node_stats.get(),
+				                               mode == StatisticsPropagationMode::FULL);
 				const idx_t child_count = agg_children.size();
 				// The callback takes a BoundAggregateExpression; a window aggregate has none, so
 				// synthesise one over the same function and children. Callbacks may rewrite both

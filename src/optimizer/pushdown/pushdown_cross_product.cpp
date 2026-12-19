@@ -55,7 +55,7 @@ static bool HasTransitiveJoinBounds(const vector<unique_ptr<Filter>> &filters) {
 	return false;
 }
 
-unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op) {
+unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<LogicalOperator> op, bool from_inner_join) {
 	D_ASSERT(op->children.size() > 1);
 	auto left_pushdown = CreateChildPushdown();
 	auto right_pushdown = CreateChildPushdown();
@@ -84,8 +84,16 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 		// now check the set of filters
 		for (auto &f : filters) {
 			auto side = JoinSide::GetJoinSide(f->bindings, left_bindings, right_bindings);
-			if (f->filter->IsVolatile()) {
-				// Keep volatile filters on the complete cross-product input.
+			const bool single_side = side == JoinSide::LEFT || side == JoinSide::RIGHT;
+			// A new join key can evaluate a cast before any pair exists. Preserve existing inner join keys.
+			const bool new_join_key = side == JoinSide::BOTH && !from_inner_join;
+			const bool defer_throwing =
+			    preserve_join_filter_evaluation && (single_side || new_join_key) && f->filter->CanThrow();
+			if (f->filter->IsVolatile() || defer_throwing) {
+				if (defer_throwing && single_side) {
+					// Join ordering must not push the predicate back onto an input.
+					f->AddBarrier();
+				}
 				deferred_filters.push_back(std::move(f->filter));
 				continue;
 			}

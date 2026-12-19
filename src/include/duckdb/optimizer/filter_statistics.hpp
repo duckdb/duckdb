@@ -19,11 +19,10 @@ class FilterStatisticsOptimizer {
 public:
 	explicit FilterStatisticsOptimizer(Optimizer &optimizer);
 
-	//! Simplify filters and report whether their bindings changed enough to warrant another pushdown.
+	//! Simplify filters and report whether a rewritten predicate remains in the plan.
 	bool Optimize(unique_ptr<LogicalOperator> &plan);
 
 private:
-	bool HasMultiBindingFilter(const LogicalOperator &op) const;
 	bool ContainsDelimJoin(const LogicalOperator &op) const;
 	//! Whether a filter or join condition of the plan reads a scanned column that holds only NULLs
 	bool ComparesAllNullColumn(LogicalOperator &plan) const;

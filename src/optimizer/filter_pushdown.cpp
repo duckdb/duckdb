@@ -21,6 +21,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	preserve_join_filter_evaluation = parent.preserve_join_filter_evaluation;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {
@@ -77,8 +78,21 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		auto join_type = op->Cast<LogicalJoin>().join_type;
+		if (preserve_join_filter_evaluation &&
+		    (join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK)) {
+			// A membership filter must remove rows before a residual can observe them.
+			for (auto &filter : filters) {
+				if (filter->filter->IsVolatile() || filter->filter->CanThrow()) {
+					filter->AddBarrier();
+				}
+			}
+			auto barrier_expressions = ExtractBarrierFilters();
+			return AddLogicalFilter(PushdownJoin(std::move(op)), std::move(barrier_expressions));
+		}
 		return PushdownJoin(std::move(op));
+	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return PushdownProjection(std::move(op));
 	case LogicalOperatorType::LOGICAL_INTERSECT:
@@ -118,15 +132,19 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownJoin(unique_ptr<LogicalOpera
 	         op->type == LogicalOperatorType::LOGICAL_DELIM_JOIN);
 	auto &join = op->Cast<LogicalJoin>();
 
-	// Filters must not change the rows seen by volatile join conditions.
+	// Filters must not change the rows seen by volatile or protected join conditions.
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-		if (op->Cast<LogicalAnyJoin>().condition->IsVolatile()) {
+		auto &condition = *op->Cast<LogicalAnyJoin>().condition;
+		if (condition.IsVolatile() || ExpressionBarrier::Contains(condition)) {
 			return FinishPushdown(std::move(op));
 		}
 	} else {
 		for (auto &condition : op->Cast<LogicalComparisonJoin>().conditions) {
-			if (condition.IsComparison() ? condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile()
-			                             : condition.GetJoinExpression().IsVolatile()) {
+			const bool keep_join = condition.IsComparison()
+			                           ? condition.GetLHS().IsVolatile() || condition.GetRHS().IsVolatile()
+			                           : condition.GetJoinExpression().IsVolatile() ||
+			                                 ExpressionBarrier::Contains(condition.GetJoinExpression());
+			if (keep_join) {
 				return FinishPushdown(std::move(op));
 			}
 		}
@@ -305,6 +323,13 @@ void FilterPushdown::Filter::ExtractBindings() {
 
 void FilterPushdown::Filter::ExtractBarrier() {
 	has_barrier = ExpressionBarrier::Contains(*filter);
+}
+
+void FilterPushdown::Filter::AddBarrier() {
+	if (!has_barrier) {
+		filter = ExpressionBarrier::WrapPredicate(std::move(filter));
+		has_barrier = true;
+	}
 }
 
 } // namespace duckdb
