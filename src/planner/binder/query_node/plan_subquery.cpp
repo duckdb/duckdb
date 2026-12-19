@@ -486,7 +486,8 @@ static bool PerformDelimOnType(const LogicalType &type) {
 }
 
 static bool PerformDuplicateElimination(Binder &binder, CorrelatedColumns &correlated_columns,
-                                        optional_ptr<LogicalOperator> dependent_plan = nullptr) {
+                                        optional_ptr<LogicalOperator> dependent_plan = nullptr,
+                                        JoinRefType ref_type = JoinRefType::REGULAR) {
 	bool perform_delim = !dependent_plan || !HasVolatileExpressionsIgnoringError(*dependent_plan);
 	if (perform_delim && !Settings::Get<EnableOptimizerSetting>(binder.context)) {
 		// if optimizations are disabled we always do a delim join
@@ -495,6 +496,12 @@ static bool PerformDuplicateElimination(Binder &binder, CorrelatedColumns &corre
 	if (perform_delim) {
 		for (auto &col : correlated_columns) {
 			if (!PerformDelimOnType(col.type)) {
+				perform_delim = false;
+				break;
+			}
+			// An ASOF join requires all equality keys to be comparable by the nested loop join when the join has a
+			// predicate, and the nested loop join does not support nested types. Use the row_number() path instead.
+			if (ref_type == JoinRefType::ASOF && col.type.IsNested()) {
 				perform_delim = false;
 				break;
 			}
@@ -1217,7 +1224,7 @@ void Binder::PlanSubqueries(unique_ptr<Expression> &expr_ptr, unique_ptr<Logical
 
 unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> left, unique_ptr<LogicalOperator> right,
                                                     CorrelatedColumns &correlated, JoinType join_type,
-                                                    unique_ptr<Expression> condition) {
+                                                    unique_ptr<Expression> condition, JoinRefType ref_type) {
 	// scan the right operator for correlated columns
 	// correlated LATERAL JOIN
 	if (condition) {
@@ -1226,7 +1233,7 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 		}
 	}
 
-	auto perform_delim = PerformDuplicateElimination(*this, correlated, right);
+	auto perform_delim = PerformDuplicateElimination(*this, correlated, right, ref_type);
 	auto delim_join = CreateDuplicateEliminatedJoin(correlated, join_type, std::move(left), perform_delim);
 
 	// Store all information required to perform UNNESTING later.
@@ -1234,6 +1241,7 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 	delim_join->any_join = false;
 	delim_join->propagate_null_values = join_type != JoinType::INNER;
 	delim_join->condition = std::move(condition);
+	delim_join->ref_type = ref_type;
 	delim_join->AddChild(std::move(right));
 	return std::move(delim_join);
 }
