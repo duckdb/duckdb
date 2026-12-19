@@ -1,16 +1,22 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <future>
 #include <thread>
 
@@ -441,4 +447,94 @@ TEST_CASE("SQL maintenance scans allow checkpoints before failure or cancellatio
 	REQUIRE_NO_FAIL(*retry);
 	REQUIRE_NO_FAIL(observer.Query("CHECKPOINT"));
 	RequireScalar(observer, "SELECT count(*) FROM a", 10000);
+}
+
+TEST_CASE("Deferred index checkpoint allows concurrent ART reads and skips clean shadow creation",
+          "[api][storage][checkpoint]") {
+	GatedCheckpointDatabase database("deferred_index_checkpoint_concurrent_reads.db");
+	const string key_5000 = "key_0005000_" + string(40, 'x');
+	const string key_42 = "key_0000042_" + string(40, 'x');
+	{
+		Connection con(*database.db);
+		Connection tx_holder(*database.db);
+		Connection reader(*database.db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1TB'"));
+		REQUIRE_NO_FAIL(con.Query("SET debug_verify_blocks=true"));
+		REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE a(k VARCHAR, v BIGINT)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO a SELECT printf('key_%07d_%s', range, repeat('x', 40)), range * 10 "
+		                          "FROM range(10000)"));
+		// Persist table row groups so the next checkpoint only writes the new ART buffers.
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("CREATE UNIQUE INDEX idx_a_k ON a(k)"));
+
+		auto explain = reader.Query("EXPLAIN ANALYZE SELECT v FROM a WHERE k = '" + key_5000 + "'");
+		REQUIRE_NO_FAIL(*explain);
+		REQUIRE(StringUtil::Contains(explain->Collection().GetValue(1, 0).ToString(), "Type: Index Scan"));
+
+		auto get_index_addr = [&]() -> uintptr_t {
+			uintptr_t index_addr = 0;
+			con.context->RunFunctionInTransaction([&]() {
+				auto &table = Catalog::GetEntry<TableCatalogEntry>(
+				                  *con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier("a")))
+				                  .GetStorage();
+				for (auto entry : table.GetDataTableInfo()->GetIndexes().IndexEntries()) {
+					REQUIRE(index_addr == 0);
+					auto handle = entry->GetReadHandle<BoundIndex>();
+					index_addr = reinterpret_cast<uintptr_t>(&(*handle));
+				}
+			});
+			REQUIRE(index_addr != 0);
+			return index_addr;
+		};
+		const auto index_before_checkpoint = get_index_addr();
+
+		// Keep a snapshot open across a commit so CHECKPOINT runs concurrently instead of taking vacuum_lock.
+		REQUIRE_NO_FAIL(tx_holder.Query("BEGIN"));
+		RequireScalar(tx_holder, "SELECT count(*) FROM a", 10000);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE b(i BIGINT)"));
+
+		std::future<unique_ptr<QueryResult>> lookup;
+		// Release the checkpoint before joining any concurrent lookup if an assertion fails.
+		CheckpointReleaseGuard release_guard {database};
+		// The multi-block ART flushes its first full buffer inside IndexEntry::Checkpoint.
+		database.StartCheckpoint(false);
+
+		auto require_concurrent_scalar = [&](Connection &target, const string &sql, int64_t expected) {
+			lookup = std::async(std::launch::async, [&target, sql]() { return target.Query(sql); });
+			REQUIRE(lookup.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+			auto result = lookup.get();
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == expected);
+		};
+		require_concurrent_scalar(reader, "SELECT v FROM a WHERE k = '" + key_5000 + "'", 50000);
+		require_concurrent_scalar(reader, "SELECT count(*) FROM a WHERE k = 'missing_key'", 0);
+		require_concurrent_scalar(tx_holder, "SELECT v FROM a WHERE k = '" + key_42 + "'", 420);
+
+		database.FinishCheckpoint();
+		REQUIRE(database.checkpoint_result);
+		REQUIRE_NO_FAIL(*database.checkpoint_result);
+		REQUIRE_NO_FAIL(tx_holder.Query("ROLLBACK"));
+		const auto index_after_first_checkpoint = get_index_addr();
+		REQUIRE(index_after_first_checkpoint != index_before_checkpoint);
+
+		// Checkpointing while table a's ART is clean skips shadow creation and preserves all blocks.
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO b VALUES (1)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE(get_index_addr() == index_after_first_checkpoint);
+		RequireScalar(reader, "SELECT v FROM a WHERE k = '" + key_5000 + "'", 50000);
+
+		// Emptying a persisted ART leaves an empty buffer that must still be pruned on checkpoint.
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM a"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE(get_index_addr() != index_after_first_checkpoint);
+	}
+
+	database.Reopen();
+	Connection con(*database.db);
+	RequireScalar(con, "SELECT count(*) FROM a", 0);
+	RequireScalar(con, "SELECT count(*) FROM b", 1);
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO a VALUES ('new_key', 7)"));
+	RequireScalar(con, "SELECT v FROM a WHERE k = 'new_key'", 7);
 }
