@@ -372,16 +372,11 @@ private:
 	}
 
 	void VisitSelectItem(ParsedExpression &expr) {
-		if (expr.HasAlias() || expr.GetExpressionClass() == ExpressionClass::STAR) {
+		LegacyNamedLambda::VisitSelectItem(expr, [&] {
+			auto previous_rewrites = rewritten_calls;
 			VisitExpression(expr);
-			return;
-		}
-		auto name = expr.GetName();
-		auto previous_rewrites = rewritten_calls;
-		VisitExpression(expr);
-		if (previous_rewrites != rewritten_calls && name != expr.GetName()) {
-			expr.SetAlias(std::move(name));
-		}
+			return previous_rewrites != rewritten_calls;
+		});
 	}
 
 	void VisitFunction(FunctionExpression &function, bool can_forward) {
@@ -701,6 +696,17 @@ string LegacyNamedLambda::ExpressionToSQL(ClientContext &context, CatalogEntry &
 	StoredLambdaSQLRewrite rewrite(context, entry.ParentCatalog(), entry.ParentSchema().GetSchemaPath());
 	rewrite.VisitExpression(*copy);
 	return copy->ToString();
+}
+
+void LegacyNamedLambda::VisitSelectItem(ParsedExpression &expr, const std::function<bool()> &rewrite) {
+	if (expr.HasAlias() || expr.GetExpressionClass() == ExpressionClass::STAR) {
+		rewrite();
+		return;
+	}
+	auto name = expr.GetName();
+	if (rewrite() && name != expr.GetName()) {
+		expr.SetAlias(std::move(name));
+	}
 }
 
 void LegacyNamedLambda::RewriteForSQL(ClientContext &context, CatalogEntry &entry, CreateInfo &info, bool for_export) {

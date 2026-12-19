@@ -62,7 +62,9 @@ void ExpressionBinder::ReplaceMacroParameters(ColumnQualifier &qualifier, unique
 			ParsedExpressionIterator::EnumerateChildren(*expr, replace);
 		}
 		// Substitution can reveal which argument supplies a legacy call's lambda.
-		if (function.UsesPositionalLambdaArguments() && !function.IsLambdaFunction()) {
+		if (function.UsesPositionalLambdaArguments() &&
+		    (!function.IsLambdaFunction() ||
+		     !qualifier.ResolveLambdaArgumentScope(function, lambda_params).index.IsValid())) {
 			function.SetPositionalLambdaArguments(false);
 		}
 		if (function.IsLegacyFunctionCall() && function.IsLambdaFunction() &&

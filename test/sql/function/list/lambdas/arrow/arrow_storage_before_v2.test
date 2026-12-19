@@ -216,10 +216,25 @@ CREATE VIEW mixed.spelling AS
     FROM mixed.docs
     GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
 
+# The group key forces keyword storage, but the CTE exposes the original arrow name.
+statement ok
+CREATE VIEW mixed.derived AS
+    WITH c AS (
+        SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))
+        FROM mixed.docs
+        GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b')
+    )
+    SELECT COLUMNS('x ->') AS r FROM c;
+
 statement ok
 CREATE VIEW mixed.nested AS
     SELECT (SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))) AS result
     FROM mixed.docs;
+
+query T
+SELECT r FROM mixed.derived;
+----
+b
 
 query T
 SELECT * FROM mixed.repeated;
@@ -239,6 +254,11 @@ ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed;
 
 query T
 SELECT * FROM mixed.v;
+----
+b
+
+query T
+SELECT r FROM mixed.derived;
 ----
 b
 
@@ -336,6 +356,27 @@ CREATE VIEW v12.keyword AS
     FROM v12.docs;
 ----
 This named lambda call requires storage version v1.3.0 or higher
+
+# Matching a keyword spelling doesn't require keyword storage for a positional call.
+statement ok
+CREATE VIEW v12.derived AS
+    SELECT COLUMNS('->') AS r FROM (SELECT invoke(x -> x, 1) GROUP BY invoke(lambda x: x, 1));
+
+query I
+SELECT * FROM v12.derived;
+----
+1
+
+statement ok
+DETACH v12;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v12.db' AS v12;
+
+query I
+SELECT * FROM v12.derived;
+----
+1
 
 statement ok
 DETACH v12;

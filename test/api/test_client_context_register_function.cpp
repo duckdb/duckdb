@@ -215,6 +215,9 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		    SELECT COLUMNS('->') AS r FROM (
 		        SELECT json_or_lambda(CASE WHEN true THEN 1 END, x -> 'a')
 		        FROM (VALUES ('{"a":9}'::JSON)) t(x)))"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE MACRO saved.owner_rows() AS TABLE
+		    SELECT (SELECT max(json_or_lambda(CASE WHEN true THEN 1 END, x -> 'a'))) AS r
+		    FROM (VALUES ('{"a":9}'::JSON), ('{"a":8}'::JSON)) t(x))"));
 		auto check_ownership = [&](const string &view) {
 			auto rows = con.Query("SELECT r FROM " + view);
 			REQUIRE_NO_FAIL(*rows);
@@ -222,6 +225,7 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 			CHECK(CHECK_COLUMN(rows, 0, {1}));
 		};
 		check_ownership("saved.ownership");
+		check_ownership("saved.owner_rows()");
 		REQUIRE_NO_FAIL(con.Query("SET lambda_syntax = 'ENABLE_SINGLE_ARROW'"));
 		REQUIRE_NO_FAIL(con.Query("SET VARIABLE dim = 1"));
 		REQUIRE_NO_FAIL(con.Query(R"(CREATE VIEW saved.dimension AS
@@ -307,11 +311,26 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		                          "range(3) END, x -> 'a')::VARCHAR)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE INDEX mixed_idx ON saved.checked ((json_or_lambda(i, x -> 'a')))"));
 		REQUIRE_NO_FAIL(con.Query("CREATE MACRO saved.unknown_arrow(xs) AS json_or_lambda(xs, x -> 'a')"));
+		REQUIRE_NO_FAIL(con.Query(R"(CREATE MACRO saved.by_argument(xs) AS TABLE
+		    SELECT json_or_lambda(xs, x -> 'a')::VARCHAR AS r FROM (VALUES ('{"a":9}'::JSON)) t(x))"));
+		auto check_argument = [&]() {
+			auto rows = con.Query("SELECT r FROM saved.by_argument(1) UNION ALL SELECT r FROM saved.by_argument([4])");
+			REQUIRE_NO_FAIL(*rows);
+			CHECK(CHECK_COLUMN(rows, 0, {"1", "[a]"}));
+		};
+		check_argument();
 		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
 		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 		REQUIRE_NO_FAIL(con.Query("RESET lambda_syntax"));
 		check_ownership("saved.ownership");
+		check_ownership("saved.owner_rows()");
+		check_argument();
+		REQUIRE_NO_FAIL(con.Query("DROP MACRO TABLE saved.by_argument"));
 		check_ownership("saved.derived");
+		auto stored_body = con.Query("SELECT contains(macro_definition, 'json_extract')::INT FROM duckdb_functions() "
+		                             "WHERE database_name = 'saved' AND function_name = 'owner_rows'");
+		REQUIRE_NO_FAIL(*stored_body);
+		CHECK(CHECK_COLUMN(stored_body, 0, {1}));
 		auto ctes = con.Query(R"(SELECT (length(regexp_extract_all(sql, 'lambda x:')) = 2
 		                         AND NOT contains(sql, 'json_or_lambda(j, (lambda'))::INT
 		                         FROM duckdb_views() WHERE view_name = 'reordered_ctes' )");
@@ -402,6 +421,7 @@ TEST_CASE("Lambda binding follows registered scalar function signatures", "[api]
 		TestDeleteFile(path);
 		REQUIRE_NO_FAIL(con.Query("IMPORT DATABASE '" + export_path + "'"));
 		check_ownership("ownership");
+		check_ownership("owner_rows()");
 		check_ownership("derived");
 		auto imported_views = con.Query("SELECT r FROM reordered_ctes UNION ALL SELECT r FROM dimension");
 		REQUIRE_NO_FAIL(*imported_views);
@@ -512,19 +532,24 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SELECT list_reduce([1, 2], lambda a, b: a + b)"));
-	ScalarFunction ordinary("list_reduce", {}, LogicalType::INTEGER,
-	                        [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
-	ordinary.GetSignature()
-	    .AddParameter(Identifier("list"), LogicalType::INTEGER)
-	    .AddParameter(Identifier("lambda"), LogicalType::INTEGER)
-	    .AddParameter(Identifier("initial_value"), LogicalType::INTEGER);
-	CreateScalarFunctionInfo info(std::move(ordinary));
-	info.SetQualifiedName(QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("list_reduce")));
-	con.context->RegisterFunction(info);
+	auto register_ordinary = [&](const LogicalType &type) {
+		ScalarFunction ordinary(
+		    "list_reduce", {}, LogicalType::INTEGER,
+		    [](DataChunk &args, ExpressionState &, Vector &result) { result.Reference(args.data[0]); });
+		ordinary.GetSignature()
+		    .AddParameter(Identifier("list"), LogicalType::INTEGER)
+		    .AddParameter(Identifier("lambda"), type)
+		    .AddParameter(Identifier("initial_value"), LogicalType::INTEGER);
+		CreateScalarFunctionInfo info(std::move(ordinary));
+		info.SetQualifiedName(
+		    QualifiedName(Identifier("system"), Identifier::DefaultSchema(), Identifier("list_reduce")));
+		con.context->RegisterFunction(info);
+	};
+	register_ordinary(LogicalType::INTEGER);
 
 	auto path = TestCreatePath("forward_overload.db");
 	TestDeleteFile(path);
-	{
+	auto restore_fixture = [&]() {
 		VirtualFileSystem fs;
 		FileOpenFlags flags(FileFlags::FILE_FLAGS_READ);
 		flags.SetCompression(FileCompressionType::GZIP);
@@ -535,7 +560,8 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 		while (auto count = input->Read(buffer, sizeof(buffer))) {
 			REQUIRE(output->Write(buffer, NumericCast<idx_t>(count)) == count);
 		}
-	}
+	};
+	restore_fixture();
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
 	auto result = con.Query("SELECT saved.fwd([1, 2], lambda a, b: list_append(a, b), [10, 20])::VARCHAR");
 	REQUIRE_NO_FAIL(*result);
@@ -615,4 +641,23 @@ TEST_CASE("A matching ordinary overload preserves legacy lambda argument order",
 	                         list_reduce(initial_value := init, "lambda" := f, list := l))");
 	REQUIRE_NO_FAIL(con.Query("DETACH old"));
 	TestDeleteFile(path);
+
+	// Register the JSON overload separately so untyped macro definitions still have a unique ordinary overload.
+	if (db.ExtensionIsLoaded("json")) {
+		register_ordinary(LogicalType::JSON());
+		restore_fixture();
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS saved"));
+		auto explicit_call = con.Query(R"(SELECT list_reduce(initial_value := init, "lambda" := t.f -> 'a', list := l)
+		    FROM (VALUES (11, '{"a":22}'::JSON, 33)) t(l, f, init)
+		    GROUP BY list_reduce(initial_value := init, "lambda" := t.f -> 'a', list := l))");
+		REQUIRE_NO_FAIL(*explicit_call);
+		CHECK(CHECK_COLUMN(explicit_call, 0, {11}));
+		auto json = con.Query(R"(SELECT saved.fwd(l, t.f -> 'a', init)
+		    FROM (VALUES (11, '{"a":22}'::JSON, 33)) t(l, f, init)
+		    GROUP BY list_reduce(initial_value := init, "lambda" := t.f -> 'a', list := l))");
+		REQUIRE_NO_FAIL(*json);
+		CHECK(CHECK_COLUMN(json, 0, {11}));
+		REQUIRE_NO_FAIL(con.Query("DETACH saved"));
+		TestDeleteFile(path);
+	}
 }

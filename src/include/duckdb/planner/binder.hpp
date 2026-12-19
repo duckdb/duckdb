@@ -529,6 +529,8 @@ public:
 	Identifier GetExpressionName(const ParsedExpression &expr);
 
 private:
+	class StoredQueryArrows;
+
 	//! The parent binder (if any)
 	shared_ptr<Binder> parent;
 	//! What kind of node we are binding using this binder

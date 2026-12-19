@@ -8,6 +8,7 @@
 #pragma once
 
 #include "duckdb/common/string.hpp"
+#include <functional>
 #include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
@@ -29,6 +30,8 @@ struct ForwardedLambdaBinding {
 };
 
 struct LegacyNamedLambda {
+	//! Keep derived column and PIVOT names stable when rewriting a stored expression.
+	static void VisitSelectItem(ParsedExpression &expr, const std::function<bool()> &rewrite);
 	static string ExpressionToSQL(ClientContext &context, CatalogEntry &entry, const ParsedExpression &expression);
 	static string CheckToSQL(ClientContext &context, TableCatalogEntry &table, const CheckConstraint &check);
 	static string DefaultToSQL(ClientContext &context, TableCatalogEntry &table, const ColumnDefinition &column);
