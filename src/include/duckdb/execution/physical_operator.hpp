@@ -97,7 +97,17 @@ public:
 	}
 
 	//! Functions to help decide how to set up pipeline dependencies
-	idx_t EstimatedThreadCount() const;
+
+	//! Estimated number of threads the subtree rooted at this operator can keep busy. Outside DEBUG builds, joins
+	//! and unions compare it with the scheduler's thread count to decide whether to add optional orderings that run
+	//! later pipelines after this subtree, and MetaPipeline::AddRecursiveDependencies checks it on each later
+	//! pipeline's source to decide which of them get that ordering. It doesn't change how many threads a pipeline runs
+	//! with, MaxThreads does. Parents take the maximum of their children and unions their sum, saturating at the
+	//! maximum idx_t value.
+	virtual idx_t EstimatedThreadCount() const;
+
+	//! Whether this subtree can keep every scheduler thread busy: EstimatedThreadCount() >= the `threads` setting.
+	//! Always true in DEBUG builds, so the code relying on it gets exercised by every test.
 	bool CanSaturateThreads(ClientContext &context) const;
 
 	virtual void Verify();

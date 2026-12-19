@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/set/physical_union.hpp"
 
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
@@ -15,6 +16,18 @@ PhysicalUnion::PhysicalUnion(PhysicalPlan &physical_plan, vector<LogicalType> ty
 	for (auto &child : children_p) {
 		children.push_back(child);
 	}
+}
+
+idx_t PhysicalUnion::EstimatedThreadCount() const {
+	// union pipelines can run in parallel, so the thread counts of the children add up. Overrides can return
+	// NumericLimits<idx_t>::Maximum() to mean "always parallel", so we saturate instead of wrapping to a tiny estimate
+	idx_t result = 0;
+	for (auto &child : children) {
+		if (!TryAddOperator::Operation(result, child.get().EstimatedThreadCount(), result)) {
+			return NumericLimits<idx_t>::Maximum();
+		}
+	}
+	return result;
 }
 
 //===--------------------------------------------------------------------===//
