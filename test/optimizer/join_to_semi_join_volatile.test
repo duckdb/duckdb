@@ -183,11 +183,11 @@ select distinct a.x from (a left join b on a.x = b.x) join p on a.y > p.lo and (
 6
 7
 
-# the sequence was advanced as often as without the optimizer
-query I
-select nextval('seq');
+# Duplicate matches contribute separate calls to the volatile predicate above the LEFT join.
+query II
+select currval('seq'), count(*) from a left join b on a.x = b.x;
 ----
-11
+14	14
 
 # a volatile filter above the region, below the DISTINCT
 statement ok

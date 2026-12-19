@@ -40,6 +40,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 		child_stats.push_back(std::move(stats));
 	}
+	// A proven-safe input needs no error capture and can match an equivalent unwrapped key.
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY && !expr.GetChildren()[0]->CanThrow() &&
+	    !ContainsThrowingVariantCast(*expr.GetChildren()[0])) {
+		auto child = std::move(expr.GetChildrenMutable()[0]);
+		expr_ptr = std::move(child);
+		removed_expressions = true;
+		return std::move(child_stats[0]);
+	}
 	if ((expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) &&
 	    !child_stats.empty() && HasNoValidValue(child_stats[0].get())) {

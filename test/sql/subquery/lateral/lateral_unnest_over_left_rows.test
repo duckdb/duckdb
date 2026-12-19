@@ -1095,10 +1095,11 @@ EXPLAIN SELECT id, k FROM t, LATERAL (SELECT k * 2 AS k FROM (SELECT v + a AS k 
 ----
 logical_opt	<REGEX>:(?s).*CTE Name.*Join Type: INNER.*
 
+# The fallible residual remains above the unnest after it is fused with the left input.
 query II
 EXPLAIN SELECT id, v FROM guarded, LATERAL (SELECT unnest(CAST(s AS INTEGER[])) AS v) WHERE s LIKE '[%' AND CAST(CAST(v AS VARCHAR) AS INTEGER) > 1;
 ----
-logical_opt	<REGEX>:(?s).*CTE Name.*Join Type: INNER.*
+logical_opt	<!REGEX>:(?s).*(CTE Name|Join Type).*
 
 # 39 a volatile ON condition and an ON condition that can raise an error
 query II

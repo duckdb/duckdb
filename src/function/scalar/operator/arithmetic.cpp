@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/function/try_properties.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -1356,6 +1357,7 @@ ScalarFunctionSet OperatorMultiplyFun::GetFunctions() {
 		if (type.id() == LogicalTypeId::DECIMAL) {
 			ScalarFunction function({type, type}, type, nullptr, BindDecimalMultiply);
 			function.SetResolveTypesCallback(DecimalMultiplyResolveTypes);
+			function.GetProperties().SetProperty(TRY_CATCHABLE_PROPERTY, Value::BOOLEAN(true));
 			function.SetSerializeCallback(SerializeDecimalArithmetic);
 			function.SetDeserializeCallback(
 			    DeserializeDecimalArithmetic<MultiplyOperator, DecimalMultiplyOverflowCheck>);

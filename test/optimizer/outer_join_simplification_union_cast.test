@@ -324,3 +324,30 @@ query II
 EXPLAIN SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.u AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL;
 ----
 physical_plan	<REGEX>:.*INNER.*
+
+# A NULL member has a tag and survives widening. Padded rows have no tag.
+statement ok
+INSERT INTO r VALUES (3, NULL, NULL, union_value(a := NULL::INTEGER));
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE CAST(r.u AS UNION(a INTEGER, b VARCHAR)) IS NOT NULL ORDER BY 1;
+----
+1
+3
+
+# A strict cast must only see matched rows, even after simplifying the join.
+statement ok
+INSERT INTO r VALUES (4, NULL, 'bad', NULL);
+
+query I
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE r.s::INTEGER IS NOT NULL ORDER BY 1;
+----
+1
+
+statement ok
+INSERT INTO l VALUES (4);
+
+statement error
+SELECT l.id FROM l LEFT JOIN r ON l.id = r.id WHERE r.s::INTEGER IS NOT NULL;
+----
+Could not convert string 'bad'

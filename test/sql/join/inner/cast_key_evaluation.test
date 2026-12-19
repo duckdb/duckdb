@@ -1,0 +1,63 @@
+# name: test/sql/join/inner/cast_key_evaluation.test
+# description: Preserve volatile conjunct order around a fallible comma join key
+# group: [inner]
+
+statement ok
+SET threads=1;
+CREATE TABLE ta AS SELECT i AS k FROM range(50) t(i);
+CREATE TABLE tb AS SELECT i::VARCHAR AS t FROM range(40) t(i);
+CREATE SEQUENCE trailing_calls;
+CREATE SEQUENCE leading_calls;
+
+query II
+SELECT count(*), sum(k) FROM ta, tb WHERE ta.k = tb.t::BIGINT AND nextval('trailing_calls') % 3 = 0;
+----
+13	260
+
+query I
+SELECT currval('trailing_calls');
+----
+40
+
+# An earlier volatile expression still runs once per pair.
+query I
+SELECT count(*) FROM ta, tb WHERE nextval('leading_calls') > 0 AND ta.k = tb.t::BIGINT;
+----
+40
+
+query I
+SELECT currval('leading_calls');
+----
+2000
+
+statement ok
+SET debug_disable_optimizer=false;
+SET disabled_optimizers='';
+
+# The outer BIGINT cast must preserve the INTEGER range check.
+query II
+EXPLAIN (FORMAT JSON) SELECT count(*) FROM ta, tb WHERE ta.k = tb.t::INTEGER;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN.*TRY_CAST.*INTEGER.*
+
+statement ok
+INSERT INTO ta VALUES (2147483648);
+INSERT INTO tb VALUES ('2147483648'), ('bad'), (NULL);
+
+query I
+SELECT count(*) FROM ta, tb WHERE ta.k = tb.t::INTEGER;
+----
+40
+
+# A blocking window consumes all matches even below LIMIT.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT rank() OVER (ORDER BY k) FROM ta, tb WHERE k = t::BIGINT AND t::INTEGER > 5 LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*WINDOW.*HASH_JOIN.*
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) OVER (PARTITION BY k % 2) FROM ta, tb WHERE k = t::BIGINT AND t::INTEGER > 5 LIMIT 1;
+----
+physical_plan	<REGEX>:(?s).*WINDOW.*HASH_JOIN.*

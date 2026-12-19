@@ -251,7 +251,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	// perform filter pushdown
 	RunOptimizer(OptimizerType::FILTER_PUSHDOWN, [&]() {
 		FilterPushdown filter_pushdown(*this);
-		plan = filter_pushdown.Rewrite(std::move(plan));
+		plan = filter_pushdown.RewriteRoot(std::move(plan));
 	});
 
 	// Expose filtering joins before choosing aggregate key domains.

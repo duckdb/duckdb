@@ -595,6 +595,11 @@ void FilterTargetFinder::CollectEqualities(const LogicalOperator &op,
 }
 
 bool FilterTargetFinder::CanSkipSubtreeInternal(LogicalOperator &op) {
+	// Accepting a runtime filter does not make it safe to skip a volatile scan entirely.
+	if (op.type == LogicalOperatorType::LOGICAL_GET &&
+	    op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+		return false;
+	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		return skippable_ctes.count(op.Cast<LogicalCTERef>().cte_index) != 0;
 	}

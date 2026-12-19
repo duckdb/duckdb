@@ -4,6 +4,7 @@
 
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -495,19 +496,16 @@ void FilterCombiner::GenerateFilters(const std::function<void(unique_ptr<Express
 					                                   std::move(upper_constant), lower_inclusive, upper_inclusive);
 					callback(std::move(between));
 				}
-			} else if (lower_index.IsValid()) {
-				// only lower index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[lower_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[lower_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
-				callback(std::move(comparison));
-			} else if (upper_index.IsValid()) {
-				// only upper index found, create simple comparison expression
-				auto constant = make_uniq<BoundConstantExpression>(constant_list[upper_index.GetIndex()].constant);
-				auto comparison =
-				    BoundComparisonExpression::Create(constant_list[upper_index.GetIndex()].comparison_type,
-				                                      entries[i].get().Copy(), std::move(constant));
+			} else if (lower_index.IsValid() || upper_index.IsValid()) {
+				auto &bound = constant_list[lower_index.IsValid() ? lower_index.GetIndex() : upper_index.GetIndex()];
+				auto &key = entries[i].get();
+				auto comparison = BoundComparisonExpression::Create(bound.comparison_type, key.Copy(),
+				                                                    make_uniq<BoundConstantExpression>(bound.constant));
+				// The equality relates the compressed columns, while the bound uses the restored key.
+				if (key.GetReturnType().IsIntegral() && CMUtils::GetWrappedInput(key) &&
+				    !CMUtils::CompressesInput(key)) {
+					GenerateEquivalentFilters(*comparison, callback);
+				}
 				callback(std::move(comparison));
 			}
 		}

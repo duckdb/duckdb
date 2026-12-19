@@ -30,6 +30,12 @@ public:
 	//! The single later pushdown opportunity, after consumer filters and bindings have settled.
 	static unique_ptr<LogicalOperator> RewriteAndRestrictCTEs(Optimizer &optimizer, unique_ptr<LogicalOperator> op);
 
+	//! Only a traversal from the root knows that there is no streaming consumer above it.
+	unique_ptr<LogicalOperator> RewriteRoot(unique_ptr<LogicalOperator> op) {
+		input_mode = InputMode::UNRESTRICTED;
+		return Rewrite(std::move(op));
+	}
+
 	//! Perform ordinary filter pushdown
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 	//! Return a reference to the client context (from the optimizer)
@@ -57,6 +63,8 @@ public:
 		unique_ptr<Expression> filter;
 		//! Whether the filter contains a barrier - see ExpressionBarrier
 		bool has_barrier = false;
+		//! Only inferred candidates whose throwing operands are protected by TRY.
+		bool error_contained = false;
 
 		Filter() {
 		}
@@ -78,6 +86,10 @@ private:
 	Optimizer &optimizer;
 	FilterCombiner combiner;
 	ProjectionMode projection_mode;
+	//! A barrier or streaming limit can observe which pairs reach the original predicate.
+	enum class InputMode : uint8_t { PRESERVE, LIMITED, UNRESTRICTED };
+	InputMode input_mode = InputMode::PRESERVE;
+	void InferCandidateFilters(LogicalOperator &op, const vector<unique_ptr<Expression>> &predicates);
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
 
@@ -96,6 +108,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownRecursiveCTE(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalCrossProduct op
 	unique_ptr<LogicalOperator> PushdownCrossProduct(unique_ptr<LogicalOperator> op);
+	//! Rewrite a join without moving observable filters into its inputs.
+	unique_ptr<LogicalOperator> RewriteJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a join operator
 	unique_ptr<LogicalOperator> PushdownJoin(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalProjection op
@@ -117,8 +131,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownWindow(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalSecureView op
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
-	//! Remove the filters carrying a barrier from the current filter set and return them
-	vector<unique_ptr<Expression>> ExtractBarrierFilters();
+	//! Hold back barred filters and, when requested, filters whose evaluation is observable.
+	vector<unique_ptr<Expression>> ExtractProtectedFilters(bool (*additional)(const Expression &) = nullptr);
 	// Pushdown an inner join
 	unique_ptr<LogicalOperator> PushdownInnerJoin(unique_ptr<LogicalOperator> op,
 	                                              unordered_set<TableIndex> &left_bindings,

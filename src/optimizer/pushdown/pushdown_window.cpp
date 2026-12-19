@@ -1,5 +1,7 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -176,6 +178,12 @@ bool FilterPushdown::OnlyRanksWithoutArguments(const LogicalWindow &window) {
 unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_WINDOW);
 	auto &window = op->Cast<LogicalWindow>();
+	if (input_mode != InputMode::UNRESTRICTED && !window.expressions.empty() &&
+	    std::none_of(window.expressions.begin(), window.expressions.end(), [&](const unique_ptr<Expression> &expr) {
+		    return PhysicalStreamingWindow::IsStreamingFunction(GetContext(), expr->Cast<BoundWindowExpression>());
+	    })) {
+		input_mode = InputMode::UNRESTRICTED;
+	}
 	auto pushdown = CreateChildPushdown();
 
 	// 1. Loop through the expressions, find the window expressions and investigate the partitions
