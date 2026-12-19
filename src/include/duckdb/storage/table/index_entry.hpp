@@ -271,8 +271,8 @@ private:
 	void RecordBuildError(std::exception &ex);
 	//! Buffers a change of a building entry whose index type has no deltas
 	void BufferBuildChange(DataChunk &chunk, Vector &row_ids, BufferedIndexReplay replay_type);
-	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
-	void InstallShadowInternal(unique_ptr<BoundIndex> shadow_index);
+	//! Replace the physical index and return the previous one; assumes an exclusive lock is held.
+	unique_ptr<Index> InstallShadowInternal(unique_ptr<BoundIndex> shadow_index);
 
 private:
 	atomic<IndexBindState> bind_state;

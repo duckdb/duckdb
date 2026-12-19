@@ -91,7 +91,6 @@ void FixedSizeBuffer::Finalize(shared_ptr<BlockHandle> block_handle_p, uint32_t 
 shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partial_block_manager,
                                                      const idx_t available_segments, const idx_t segment_size,
                                                      const idx_t bitmask_offset) {
-	D_ASSERT(readers == 0);
 	D_ASSERT(RequiresPersist());
 	D_ASSERT(segment_count != 0);
 	D_ASSERT(&partial_block_manager.GetBlockManager() == &block_manager);
