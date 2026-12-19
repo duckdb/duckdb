@@ -1,0 +1,242 @@
+# name: test/sql/transactions/test_skip_noop_cleanup.test
+# description: Test transactions whose commit cleanup is a no-op alongside transactions requiring cleanup
+# group: [transactions]
+
+# 1. Partial-vector and boundary-crossing inserts with concurrent readers
+statement ok con1
+CREATE TABLE t_insert (id INTEGER);
+
+statement ok con1
+INSERT INTO t_insert SELECT range FROM range(2046);
+
+statement ok con2
+BEGIN TRANSACTION;
+
+# Force con2 to acquire its snapshot before con1's inserts (immediate_transaction_mode defaults to false)
+query I con2
+SELECT count(*) FROM t_insert;
+----
+2046
+
+# Partial-vector single-row insert (row 2047 of vector)
+statement ok con1
+INSERT INTO t_insert VALUES (2046);
+
+# Vector-completing single-row insert (row 2048 of vector)
+statement ok con1
+INSERT INTO t_insert VALUES (2047);
+
+# Next vector partial single-row insert (row 1 of next vector)
+statement ok con1
+INSERT INTO t_insert VALUES (2048);
+
+query I con2
+SELECT count(*) FROM t_insert;
+----
+2046
+
+statement ok con2
+COMMIT;
+
+query II con1
+SELECT count(*), sum(id) FROM t_insert;
+----
+2049	2098176
+
+# 1b. Single-writer (no concurrent reader) vector-completing and boundary-crossing inserts
+statement ok con1
+CREATE TABLE t_insert_solo (id INTEGER);
+
+statement ok con1
+INSERT INTO t_insert_solo SELECT range FROM range(2046);
+
+# Partial-vector single-row insert (row 2047)
+statement ok con1
+INSERT INTO t_insert_solo VALUES (2046);
+
+# Vector-completing single-row insert (row 2048, runs CleanupAppend with no active readers)
+statement ok con1
+INSERT INTO t_insert_solo VALUES (2047);
+
+# Multi-row insert crossing the next vector boundary (rows 2049..4098)
+statement ok con1
+INSERT INTO t_insert_solo SELECT range FROM range(2048, 4098);
+
+query II con1
+SELECT count(*), sum(id) FROM t_insert_solo;
+----
+4098	8394753
+
+# 2. Single-writer deletes (NO_OTHER_TRANSACTIONS) on indexless and indexed tables
+statement ok con1
+CREATE TABLE t_del_noindex (id INTEGER);
+
+statement ok con1
+INSERT INTO t_del_noindex SELECT range FROM range(10);
+
+statement ok con1
+DELETE FROM t_del_noindex WHERE id < 5;
+
+query I con1
+SELECT count(*) FROM t_del_noindex;
+----
+5
+
+statement ok con1
+CREATE TABLE t_del_pk (id INTEGER PRIMARY KEY);
+
+statement ok con1
+INSERT INTO t_del_pk SELECT range FROM range(10);
+
+statement ok con1
+DELETE FROM t_del_pk WHERE id < 5;
+
+# Re-inserting deleted keys must succeed immediately when no other transaction was active
+statement ok con1
+INSERT INTO t_del_pk SELECT range FROM range(5);
+
+query I con1
+SELECT count(*) FROM t_del_pk;
+----
+10
+
+# 3. Concurrent deletes: indexless skips cleanup, indexed still retains deleted_rows_in_use until reader finishes
+statement ok con2
+BEGIN TRANSACTION;
+
+query I con2
+SELECT count(*) FROM t_del_noindex;
+----
+5
+
+query I con2
+SELECT count(*) FROM t_del_pk;
+----
+10
+
+statement ok con1
+DELETE FROM t_del_noindex WHERE id = 5;
+
+statement ok con1
+DELETE FROM t_del_pk WHERE id = 0;
+
+query I con2
+SELECT count(*) FROM t_del_noindex;
+----
+5
+
+query I con2
+SELECT count(*) FROM t_del_pk;
+----
+10
+
+# While con2 is still open, index lookup on con2 still finds pk=0 via deleted_rows_in_use
+query I con2
+SELECT id FROM t_del_pk WHERE id = 0;
+----
+0
+
+statement ok con2
+COMMIT;
+
+# After con2 finishes and cleanup removes pk=0 from deleted_rows_in_use, lookup returns empty and re-insert works
+query I con1
+SELECT id FROM t_del_pk WHERE id = 0;
+----
+
+statement ok con1
+INSERT INTO t_del_pk VALUES (0);
+
+statement error con1
+INSERT INTO t_del_pk VALUES (0);
+----
+Duplicate key
+
+query II con1
+SELECT (SELECT count(*) FROM t_del_noindex), (SELECT count(*) FROM t_del_pk);
+----
+4	10
+
+# 4. Mixed partial-vector insert with update / catalog changes still runs cleanup properly
+statement ok con1
+CREATE TABLE t_mixed (id INTEGER, v INTEGER);
+
+statement ok con1
+INSERT INTO t_mixed VALUES (1, 10), (2, 20);
+
+statement ok con2
+BEGIN TRANSACTION;
+
+query II con2
+SELECT id, v FROM t_mixed ORDER BY id;
+----
+1	10
+2	20
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO t_mixed VALUES (3, 30);
+
+statement ok con1
+UPDATE t_mixed SET v = 100 WHERE id = 1;
+
+statement ok con1
+COMMIT;
+
+query II con2
+SELECT id, v FROM t_mixed ORDER BY id;
+----
+1	10
+2	20
+
+statement ok con2
+COMMIT;
+
+query II con1
+SELECT id, v FROM t_mixed ORDER BY id;
+----
+1	100
+2	20
+3	30
+
+# 5. Sequence-only transactions
+statement ok con1
+CREATE SEQUENCE seq;
+
+query I con1
+SELECT nextval('seq');
+----
+1
+
+query I con1
+SELECT nextval('seq');
+----
+2
+
+# 6. Rollback of partial-vector insert and no-change transaction
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+INSERT INTO t_insert_solo VALUES (999999);
+
+statement ok con1
+ROLLBACK;
+
+statement ok con1
+BEGIN TRANSACTION;
+
+query I con1
+SELECT count(*) FROM t_insert_solo;
+----
+4098
+
+statement ok con1
+ROLLBACK;
+
+query II con1
+SELECT count(*), sum(id) FROM t_insert_solo;
+----
+4098	8394753
