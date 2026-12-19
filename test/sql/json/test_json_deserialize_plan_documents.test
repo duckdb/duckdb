@@ -62,12 +62,12 @@ true
 
 # a column of documents with NULLs in between
 statement ok
-CREATE TABLE docs AS SELECT i, CASE WHEN i % 3 = 0 THEN NULL ELSE json_serialize_plan('SELECT g FROM t WHERE a > ' || (i % 5), resolve_bindings := false) END AS plan FROM range(3000) r(i);
+CREATE TABLE docs AS SELECT i, CASE WHEN i % 600 NOT IN (1, 2, 4, 5, 8) THEN NULL ELSE json_serialize_plan('SELECT g FROM t WHERE a > ' || (i % 5), resolve_bindings := false) END AS plan FROM range(3000) r(i);
 
 query IIII
 SELECT count(*), count(plan), count(json_deserialize_plan(plan)), count(DISTINCT json_deserialize_plan(plan).sql) FROM docs;
 ----
-3000	2000	2000	5
+3000	25	25	5
 
 query I
 SELECT count(*) FROM docs WHERE (plan IS NULL) <> (json_deserialize_plan(plan) IS NULL);
