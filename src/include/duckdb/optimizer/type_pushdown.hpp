@@ -68,6 +68,11 @@ struct CastCollect final : LogicalOperatorVisitor {
 	void VisitOperator(LogicalOperator &op) override;
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *ptr) override;
 	unique_ptr<Expression> VisitReplace(BoundFunctionExpression &expr, unique_ptr<Expression> *ptr) override;
+
+private:
+	bool is_outer_visit = true;
+
+	void VisitOperatorInternal(LogicalOperator &op);
 };
 
 /*
