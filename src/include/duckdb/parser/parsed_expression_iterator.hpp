@@ -27,6 +27,10 @@ public:
 	static void EnumerateChildren(ParsedExpression &expr,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &callback);
 
+	//! Visit expressions in this query node, including table expressions, without entering child queries.
+	static void EnumerateExpressionsInScope(QueryNode &node,
+	                                        const std::function<void(unique_ptr<ParsedExpression> &)> &callback);
+
 	static void EnumerateTableRefChildren(TableRef &ref,
 	                                      const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
 	                                      const std::function<void(TableRef &ref)> &ref_callback = DefaultRefCallback);

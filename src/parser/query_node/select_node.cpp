@@ -4,6 +4,7 @@
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
+#include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
@@ -13,8 +14,6 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
-
-#include <algorithm>
 
 namespace duckdb {
 
@@ -159,132 +158,152 @@ static bool UsesExpandedExpressionName(const ParsedExpression &expr) {
 	return false;
 }
 
-static bool LowerExpandedNames(SelectNode &select, bool mark_list_syntax) {
-	bool lowered = false;
+static bool NeedsExpandedName(const ParsedExpression &expr) {
+	return !expr.HasAlias() && ContainsInScope(expr, UsesExpandedExpressionName) && ContainsListQuantifier(expr);
+}
+
+static bool NeedsExpandedNames(const SelectNode &select) {
 	for (auto &expr : select.select_list) {
-		if (!expr->HasAlias() && ContainsInScope(*expr, UsesExpandedExpressionName) && ContainsListQuantifier(*expr)) {
+		if (NeedsExpandedName(*expr)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// A set operation can bind ORDER BY against any leaf. Collect each affected tree once, bottom up.
+static void CollectSetOperation(QueryNode &node, reference_set_t<QueryNode> &roots) {
+	if (node.type != QueryNodeType::SET_OPERATION_NODE) {
+		return;
+	}
+	for (auto &child : node.Cast<SetOperationNode>().children) {
+		if (roots.erase(*child)) {
+			roots.insert(node);
+		}
+	}
+}
+
+namespace {
+
+// COLUMNS expands the comparison's left side. The list belongs to a separate UNNEST scope.
+struct ExpandedListNames {
+	identifier_set_t unqualified;
+	vector<unique_ptr<ParsedExpression>> operands;
+	parsed_expression_set_t lists;
+	reference_set_t<unique_ptr<ParsedExpression>> projections;
+
+	void Collect(const ParsedExpression &expr, bool needs_name) {
+		if (expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+			auto &list = expr.Cast<OperatorExpression>().GetQuantifiedComparison().Right();
+			if (needs_name) {
+				operands.push_back(list.Copy());
+			}
+			ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
+			    list, [&](const ColumnRefExpression &column) {
+				    if (!column.IsQualified()) {
+					    unqualified.insert(column.GetColumnName());
+				    }
+			    });
+		}
+		for (auto &child : ParsedExpressionIterator::ChildrenInScope(expr)) {
+			Collect(child, needs_name);
+		}
+	}
+
+	void Normalize(ParsedExpression &list) const {
+		// A filter can qualify an otherwise unqualified list. Keep distinct explicit bindings separate.
+		ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(list, [&](ColumnRefExpression &column) {
+			if (column.IsQualified() && unqualified.count(column.GetColumnName())) {
+				column.ColumnNamesMutable() = vector<Identifier> {column.GetColumnName()};
+			}
+		});
+	}
+
+	bool Matches(const ParsedExpression &expr) const {
+		if (expr.GetExpressionType() != ExpressionType::LIST_QUANTIFIER) {
+			return false;
+		}
+		auto &list = expr.Cast<OperatorExpression>().GetQuantifiedComparison().Right();
+		if (unqualified.empty()) {
+			return lists.count(list);
+		}
+		auto key = list.Copy();
+		Normalize(*key);
+		return lists.count(*key);
+	}
+
+	void Lower(unique_ptr<ParsedExpression> &expr, bool mark_list_syntax) const {
+		if (projections.count(expr) || Matches(*expr)) {
 			LowerQuantifiersForName(expr, mark_list_syntax);
-			lowered = true;
+			return;
+		}
+		for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
+			Lower(child, mark_list_syntax);
 		}
 	}
-	const auto &groups = select.groups.group_expressions;
-	auto quantified = [](const unique_ptr<ParsedExpression> &group) {
-		return ContainsListQuantifier(*group);
-	};
-	if (!lowered || std::none_of(groups.begin(), groups.end(), quantified)) {
-		return lowered;
-	}
+};
 
-	// A repeated group key must have the same form everywhere it binds after COLUMNS expansion.
-	for (auto &expr : select.groups.group_expressions) {
-		LowerQuantifiersForName(expr, mark_list_syntax);
-	}
-	for (auto &expr : select.select_list) {
-		LowerQuantifiersForName(expr, mark_list_syntax);
-	}
-	if (select.having) {
-		LowerQuantifiersForName(select.having, mark_list_syntax);
-	}
-	if (select.qualify) {
-		LowerQuantifiersForName(select.qualify, mark_list_syntax);
-	}
-	ParsedExpressionIterator::EnumerateQueryNodeModifiers(
-	    select,
-	    [mark_list_syntax](unique_ptr<ParsedExpression> &expr) { LowerQuantifiersForName(expr, mark_list_syntax); });
-	return true;
-}
+} // namespace
 
-static unique_ptr<ParsedExpression> UnqualifiedOrderExpression(const ParsedExpression &expr) {
-	auto copy = expr.Copy();
-	ParsedExpressionIterator::VisitExpressionMutable<ColumnRefExpression>(*copy, [](ColumnRefExpression &column) {
-		if (column.IsQualified()) {
-			column.ColumnNamesMutable() = vector<Identifier> {column.GetColumnName()};
-		}
-	});
-	return copy;
-}
-
-static bool NeedsLoweredOrder(const SetOperationNode &setop, const ParsedExpression &order,
-                              const reference_set_t<QueryNode> &lowered) {
-	if (!ContainsListQuantifier(order)) {
-		return false;
-	}
-	// A set operation can bind a repeated key against any of its leaves.
-	bool expanded = false;
-	identifier_set_t names;
-	auto key = UnqualifiedOrderExpression(order);
-	vector<reference<const SetOperationNode>> pending {setop};
-	while (!pending.empty()) {
-		auto &current = pending.back().get();
-		pending.pop_back();
-		for (auto &child : current.children) {
-			if (child->type == QueryNodeType::SET_OPERATION_NODE) {
-				pending.emplace_back(child->Cast<SetOperationNode>());
-			} else if (child->type == QueryNodeType::SELECT_NODE) {
-				expanded = expanded || lowered.count(*child);
-				for (auto &expr : child->Cast<SelectNode>().select_list) {
-					if (expr->HasAlias() || expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-						names.insert(expr->GetName());
-					}
-					// An unmodified sibling projection still needs the portable key.
-					if (expr->GetExpressionType() == order.GetExpressionType() &&
-					    UnqualifiedOrderExpression(*expr)->Equals(*key)) {
-						return false;
+static void LowerExpandedNames(const reference_set_t<QueryNode> &roots, bool mark_list_syntax) {
+	for (auto &root : roots) {
+		ExpandedListNames names;
+		vector<reference<QueryNode>> nodes {root};
+		for (idx_t i = 0; i < nodes.size(); i++) {
+			auto &node = nodes[i].get();
+			if (node.type == QueryNodeType::SET_OPERATION_NODE) {
+				for (auto &child : node.Cast<SetOperationNode>().children) {
+					nodes.emplace_back(*child);
+				}
+			} else if (node.type == QueryNodeType::SELECT_NODE) {
+				for (auto &expr : node.Cast<SelectNode>().select_list) {
+					if (NeedsExpandedName(*expr)) {
+						names.projections.insert(expr);
 					}
 				}
 			}
+			ParsedExpressionIterator::EnumerateExpressionsInScope(node, [&](unique_ptr<ParsedExpression> &expr) {
+				names.Collect(*expr, names.projections.count(expr) != 0);
+			});
 		}
-	}
-	// Expressions over result columns bind above the set operation.
-	return expanded && ContainsInScope(order, [&](const ParsedExpression &expr) {
-		       if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
-			       return false;
-		       }
-		       auto &column = expr.Cast<ColumnRefExpression>();
-		       return column.IsQualified() || !names.count(column.GetColumnName());
-	       });
-}
-
-static void LowerSetOperationOrders(QueryNode &node, const reference_set_t<QueryNode> &lowered, bool mark_list_syntax) {
-	if (node.type != QueryNodeType::SET_OPERATION_NODE || lowered.empty()) {
-		return;
-	}
-	for (auto &modifier : node.modifiers) {
-		if (modifier->type != ResultModifierType::ORDER_MODIFIER) {
-			continue;
+		for (auto &list : names.operands) {
+			names.Normalize(*list);
+			names.lists.insert(*list);
 		}
-		for (auto &order : modifier->Cast<OrderModifier>().orders) {
-			if (NeedsLoweredOrder(node.Cast<SetOperationNode>(), *order.expression, lowered)) {
-				LowerQuantifiersForName(order.expression, mark_list_syntax);
-			}
+		// Apply the same encoding in every clause, leaving independent query blocks alone.
+		for (auto &node : nodes) {
+			ParsedExpressionIterator::EnumerateExpressionsInScope(
+			    node, [&](unique_ptr<ParsedExpression> &expr) { names.Lower(expr, mark_list_syntax); });
 		}
 	}
 }
 
 void SelectNode::LowerViewNames(QueryNode &query, bool output_names_used) {
-	reference_set_t<QueryNode> lowered;
+	reference_set_t<QueryNode> roots;
 	ParsedExpressionIterator::EnumerateNamedSelects(
 	    query,
 	    [&](SelectNode &select, idx_t) {
-		    if (LowerExpandedNames(select, false)) {
-			    lowered.insert(select);
+		    if (NeedsExpandedNames(select)) {
+			    roots.insert(select);
 		    }
 	    },
 	    output_names_used);
-	if (!lowered.empty()) {
-		ParsedExpressionIterator::EnumerateQueryNodes(
-		    query, [&](QueryNode &node) { LowerSetOperationOrders(node, lowered, false); });
+	if (!roots.empty()) {
+		ParsedExpressionIterator::EnumerateQueryNodes(query,
+		                                              [&](QueryNode &node) { CollectSetOperation(node, roots); });
+		LowerExpandedNames(roots, false);
 	}
 }
 
 void QuantifiedListJson::Prepare(QueryNode &query) {
-	reference_set_t<QueryNode> lowered;
+	reference_set_t<QueryNode> roots;
 	ParsedExpressionIterator::EnumerateQueryNodes(query, [&](QueryNode &node) {
-		if (node.type == QueryNodeType::SELECT_NODE && LowerExpandedNames(node.Cast<SelectNode>(), true)) {
-			lowered.insert(node);
+		if (node.type == QueryNodeType::SELECT_NODE && NeedsExpandedNames(node.Cast<SelectNode>())) {
+			roots.insert(node);
 		}
-		LowerSetOperationOrders(node, lowered, true);
+		CollectSetOperation(node, roots);
 	});
+	LowerExpandedNames(roots, true);
 }
 
 static bool ReferencesMacroParameter(const ParsedExpression &expr, const identifier_set_t &parameters,
