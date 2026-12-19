@@ -1,0 +1,25 @@
+# name: test/sql/function/list/list_contains_nested_interval.test
+# description: Test list_contains on UNION, MAP, and STRUCT values containing equivalent INTERVAL representations
+# group: [list]
+
+query BBBBBB
+WITH t AS (
+    SELECT INTERVAL '2 days' AS x,
+           INTERVAL '48 hours' AS y
+), q AS (
+    SELECT x, y,
+           union_value(k := x) AS u,
+           union_value(k := y) AS v,
+           map(['k'], [x]) AS m,
+           map(['k'], [y]) AS n
+    FROM t
+)
+SELECT x = y AS interval_eq,
+       list_contains([x], y) AS interval_hit,
+       u = v AS union_eq,
+       list_contains([u], v) AS union_hit,
+       m = n AS map_eq,
+       list_contains([m], n) AS map_hit
+FROM q;
+----
+true	true	true	true	true	true

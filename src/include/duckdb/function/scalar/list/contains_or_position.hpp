@@ -86,9 +86,102 @@ idx_t ListSearchSimpleOp(const Vector &input_list, const Vector &list_child, con
 	return total_matches;
 }
 
+inline bool TypeContainsInterval(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL:
+		return true;
+	case LogicalTypeId::LIST:
+		return TypeContainsInterval(ListType::GetChildType(type));
+	case LogicalTypeId::ARRAY:
+		return TypeContainsInterval(ArrayType::GetChildType(type));
+	case LogicalTypeId::MAP:
+		return TypeContainsInterval(MapType::KeyType(type)) || TypeContainsInterval(MapType::ValueType(type));
+	case LogicalTypeId::STRUCT:
+	case LogicalTypeId::UNION:
+		for (auto &child : StructType::GetChildTypes(type)) {
+			if (TypeContainsInterval(child.second)) {
+				return true;
+			}
+		}
+		return false;
+	default:
+		return false;
+	}
+}
+
+template <class RETURN_TYPE, bool FIND_NULLS>
+idx_t ListSearchNestedIntervalOp(const Vector &input_list, const Vector &list_child, const Vector &target,
+                                 Vector &result, const idx_t count) {
+	const auto return_pos = std::is_same<RETURN_TYPE, int32_t>::value;
+	const auto list_entries = input_list.Values<list_entry_t>();
+	UnifiedVectorFormat child_format;
+	UnifiedVectorFormat target_format;
+	list_child.ToUnifiedFormat(ListVector::GetListSize(input_list), child_format);
+	target.ToUnifiedFormat(count, target_format);
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = FlatVector::Writer<RETURN_TYPE>(result, count);
+	idx_t total_matches = 0;
+
+	for (idx_t row_idx = 0; row_idx < count; ++row_idx) {
+		auto list_entry = list_entries[row_idx];
+		if (!list_entry.IsValid()) {
+			result_data.WriteNull();
+			continue;
+		}
+		auto list = list_entry.GetValue();
+		const auto target_sel_idx = target_format.sel->get_index(row_idx);
+		const bool target_valid = target_format.validity.RowIsValid(target_sel_idx);
+
+		if (list.length == 0 && !return_pos) {
+			result_data.WriteValue(RETURN_TYPE(false));
+			continue;
+		}
+		const auto finished = !FIND_NULLS && !target_valid;
+		if (finished || list.length == 0) {
+			result_data.WriteNull();
+			continue;
+		}
+
+		bool found = false;
+		RETURN_TYPE found_value {};
+		const auto target_val = target_valid ? target.GetValue(row_idx) : Value();
+
+		for (auto list_idx = list.offset; list_idx < list.length + list.offset && !found; list_idx++) {
+			const auto child_sel_idx = child_format.sel->get_index(list_idx);
+			const bool child_valid = child_format.validity.RowIsValid(child_sel_idx);
+			if ((FIND_NULLS && !child_valid && !target_valid) ||
+			    (child_valid && target_valid && list_child.GetValue(list_idx) == target_val)) {
+				found = true;
+				total_matches++;
+				if (return_pos) {
+					found_value = UnsafeNumericCast<int32_t>(1 + list_idx - list.offset);
+				} else {
+					found_value = RETURN_TYPE(true);
+				}
+			}
+		}
+
+		if (!found) {
+			if (return_pos) {
+				result_data.WriteNull();
+			} else {
+				result_data.WriteValue(RETURN_TYPE(false));
+			}
+		} else {
+			result_data.WriteValue(found_value);
+		}
+	}
+	return total_matches;
+}
+
 template <class RETURN_TYPE, bool FIND_NULLS>
 idx_t ListSearchNestedOp(const Vector &list_vec, const Vector &source_vec, const Vector &target_vec, Vector &result_vec,
                          const idx_t target_count) {
+	if (TypeContainsInterval(source_vec.GetType()) || TypeContainsInterval(target_vec.GetType())) {
+		return ListSearchNestedIntervalOp<RETURN_TYPE, FIND_NULLS>(list_vec, source_vec, target_vec, result_vec,
+		                                                           target_count);
+	}
 	// Set up sort keys for nested types.
 	auto source_count = ListVector::GetListSize(list_vec);
 	Vector source_sort_key_vec(LogicalType::BLOB, source_count);
