@@ -20,7 +20,7 @@ SELECT count(*) FROM glob('{TEST_DIR}/same_path.csv');
 ----
 1
 
-# without async file threads, COPY settles its files on the client thread
+# without async threads, COPY waits for each of its file tasks right after scheduling it
 statement ok
 SET async_threads=0;
 
