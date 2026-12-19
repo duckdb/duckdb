@@ -1184,6 +1184,37 @@ TEST_CASE("V2: destroying a finished expanded statement leaves a later transacti
 	duckdb_v2_result_destroy(&rows);
 }
 
+//! Replaces `t` with ten rows, starts the group's ALTER on it and takes up to `steps` steps
+static DUCKDB_V2_RESULT_STEP_STATUS StartGroup(duckdb_v2_connection_handle conn, idx_t steps, bool explicit_transaction,
+                                               duckdb_v2_result_handle *group) {
+	ExecSQL(conn, "CREATE OR REPLACE TABLE t AS SELECT range i FROM range(10)");
+	if (explicit_transaction) {
+		ExecSQL(conn, "BEGIN");
+	}
+	REQUIRE(Query(conn, "ALTER TABLE t ADD COLUMN c DOUBLE DEFAULT random()", group) == DUCKDB_V2_ERROR_NONE);
+	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+	for (idx_t step = 0; step < steps && status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED; step++) {
+		duckdb_v2_data_chunk_handle chunk = nullptr;
+		REQUIRE(duckdb_v2_result_step(*group, &chunk, &status, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_data_chunk_destroy(&chunk);
+	}
+	return status;
+}
+
+//! Whether the group's column exists, setting `filled` when every row has a value
+static bool GroupColumnAdded(duckdb_v2_connection_handle conn, bool &filled) {
+	duckdb_v2_result_handle r = nullptr;
+	auto rc = Query(conn, "SELECT i FROM t WHERE c IS NULL", &r, nullptr);
+	if (rc == DUCKDB_V2_ERROR_QUERY_BINDER) {
+		REQUIRE(r == nullptr);
+		return false;
+	}
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	filled = DrainRowCount(r) == 0;
+	duckdb_v2_result_destroy(&r);
+	return true;
+}
+
 TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothing", "[capi_v2][query_result]") {
 	bool explicit_transaction = false;
 	SECTION("autocommit") {
@@ -1191,47 +1222,41 @@ TEST_CASE("V2: an expanded statement abandoned at any step applies all or nothin
 	SECTION("inside a user transaction") {
 		explicit_transaction = true;
 	}
+	EnvFixture fx;
+	// Without worker threads, only a step moves the statement to its next part
+	ExecSQL(fx.conn, "SET threads=1");
 	// Latched, so the assertion count does not depend on how many steps the statement takes
 	bool all_or_nothing = true;
+	bool rolled_back_after_a_step = false;
+	// Only the step that commits the statement can apply it without reporting FINISHED
+	idx_t added_unfinished = 0;
 	bool finished = false;
-	for (idx_t steps = 0; !finished; steps++) {
-		EnvFixture fx;
-		ExecSQL(fx.conn, "SET threads=1");
-		ExecSQL(fx.conn, "CREATE TABLE t AS SELECT range i FROM range(10)");
-		if (explicit_transaction) {
-			ExecSQL(fx.conn, "BEGIN");
-		}
+	for (idx_t steps = 0; !finished && steps < 1000; steps++) {
+		duckdb_v2_connection_handle conn = nullptr;
+		REQUIRE(duckdb_v2_connection_create(fx.instance, &conn, nullptr) == DUCKDB_V2_ERROR_NONE);
 		duckdb_v2_result_handle group = nullptr;
-		REQUIRE(Query(fx.conn, "ALTER TABLE t ADD COLUMN c DOUBLE DEFAULT random()", &group) == DUCKDB_V2_ERROR_NONE);
-		for (idx_t step = 0; step < steps && !finished; step++) {
-			duckdb_v2_data_chunk_handle chunk = nullptr;
-			auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-			duckdb_v2_result_step(group, &chunk, &status, nullptr);
-			duckdb_v2_data_chunk_destroy(&chunk);
-			finished = status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED;
-		}
-		duckdb_v2_result_destroy(&group);
+		finished = StartGroup(conn, steps, explicit_transaction, &group) == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED;
+		REQUIRE(duckdb_v2_result_destroy(&group) == DUCKDB_V2_ERROR_NONE);
 		if (explicit_transaction) {
 			// An abandoned group invalidated the transaction, so this rolls it back
-			ExecSQL(fx.conn, "COMMIT");
+			ExecSQL(conn, "COMMIT");
 		}
-		duckdb_v2_result_handle column = nullptr;
-		REQUIRE(Query(fx.conn, "SELECT column_name FROM duckdb_columns() WHERE table_name = 't' AND column_name = 'c'",
-		              &column) == DUCKDB_V2_ERROR_NONE);
-		auto added = DrainRowCount(column) == 1;
-		duckdb_v2_result_destroy(&column);
-		if (added) {
-			duckdb_v2_result_handle unfilled = nullptr;
-			REQUIRE(Query(fx.conn, "SELECT i FROM t WHERE c IS NULL", &unfilled) == DUCKDB_V2_ERROR_NONE);
-			if (DrainRowCount(unfilled) != 0) {
-				all_or_nothing = false;
+		bool filled = false;
+		if (GroupColumnAdded(conn, filled)) {
+			all_or_nothing = all_or_nothing && filled;
+			if (!finished) {
+				added_unfinished++;
 			}
-			duckdb_v2_result_destroy(&unfilled);
-		} else if (finished) {
-			all_or_nothing = false;
+		} else {
+			all_or_nothing = all_or_nothing && !finished;
+			rolled_back_after_a_step = rolled_back_after_a_step || steps > 0;
 		}
+		duckdb_v2_connection_destroy(&conn);
 	}
+	REQUIRE(finished);
 	REQUIRE(all_or_nothing);
+	REQUIRE(rolled_back_after_a_step);
+	REQUIRE(added_unfinished <= 1);
 }
 
 TEST_CASE("V2: a statement that completed before its rows are read does not hold the connection",
@@ -1764,47 +1789,24 @@ TEST_CASE("V2: an error inside an expanded group is sticky and rolls back", "[ca
 	duckdb_v2_result_destroy(&r);
 }
 #if (STANDARD_VECTOR_SIZE == DEFAULT_STANDARD_VECTOR_SIZE)
-//! Runs the group's ALTER on a fresh ten-row table with one thread and takes up to `steps` steps
-static DUCKDB_V2_RESULT_STEP_STATUS StartGroup(EnvFixture &fx, idx_t steps, duckdb_v2_result_handle *group) {
+TEST_CASE("V2: interrupt during an expanded group cancels and rolls back", "[capi_v2][query_result]") {
+	EnvFixture fx;
 	// Without worker threads, only a step moves the group to its next statement
 	ExecSQL(fx.conn, "SET threads=1");
-	ExecSQL(fx.conn, "CREATE TABLE t AS SELECT range i FROM range(10)");
-	REQUIRE(Query(fx.conn, "ALTER TABLE t ADD COLUMN c DOUBLE DEFAULT random()", group) == DUCKDB_V2_ERROR_NONE);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	for (idx_t step = 0; step < steps && status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED; step++) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		REQUIRE(duckdb_v2_result_step(*group, &chunk, &status, nullptr) == DUCKDB_V2_ERROR_NONE);
-		duckdb_v2_data_chunk_destroy(&chunk);
-	}
-	return status;
-}
-
-//! Whether the group's column exists: false when the group rolled back, sets `filled` when it committed
-static bool GroupColumnAdded(EnvFixture &fx, bool &filled) {
-	duckdb_v2_result_handle r = nullptr;
-	auto rc = Query(fx.conn, "SELECT i FROM t WHERE c IS NULL", &r, nullptr);
-	if (rc == DUCKDB_V2_ERROR_QUERY_BINDER) {
-		REQUIRE(r == nullptr);
-		return false;
-	}
-	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
-	filled = DrainRowCount(r) == 0;
-	duckdb_v2_result_destroy(&r);
-	return true;
-}
-
-TEST_CASE("V2: interrupt during an expanded group cancels and rolls back", "[capi_v2][query_result]") {
 	// Latched, so the assertion count does not depend on how many steps the group takes
 	bool cancelled_or_filled = true;
 	bool cancelled_after_a_step = false;
+	// Only the step that commits the group can leave its interrupt nothing to cancel
+	idx_t finished_after_interrupt = 0;
 	bool finished = false;
 	// Interrupts after every step count, so some interrupt lands in each statement of the group
 	for (idx_t steps = 0; !finished && steps < 1000; steps++) {
-		EnvFixture fx;
+		duckdb_v2_connection_handle conn = nullptr;
+		REQUIRE(duckdb_v2_connection_create(fx.instance, &conn, nullptr) == DUCKDB_V2_ERROR_NONE);
 		duckdb_v2_result_handle group = nullptr;
-		auto status = StartGroup(fx, steps, &group);
+		auto status = StartGroup(conn, steps, false, &group);
 		finished = status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED;
-		REQUIRE(duckdb_v2_connection_interrupt(fx.conn, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_connection_interrupt(conn, nullptr) == DUCKDB_V2_ERROR_NONE);
 		for (idx_t i = 0; i < 1000 && status != DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED &&
 		                  status != DUCKDB_V2_RESULT_STEP_STATUS_FINISHED;
 		     i++) {
@@ -1815,56 +1817,29 @@ TEST_CASE("V2: interrupt during an expanded group cancels and rolls back", "[cap
 		duckdb_v2_result_destroy(&group);
 
 		bool filled = false;
-		auto added = GroupColumnAdded(fx, filled);
+		auto added = GroupColumnAdded(conn, filled);
 		if (status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
 			cancelled_or_filled = cancelled_or_filled && !added;
 			cancelled_after_a_step = cancelled_after_a_step || steps > 0;
 		} else {
+			if (!finished) {
+				finished_after_interrupt++;
+			}
 			cancelled_or_filled =
 			    cancelled_or_filled && status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED && added && filled;
 		}
 
 		// The connection stays usable.
 		duckdb_v2_result_handle r = nullptr;
-		REQUIRE(Query(fx.conn, "SELECT 1", &r, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(Query(conn, "SELECT 1", &r, nullptr) == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(DrainRowCount(r) == 1);
 		duckdb_v2_result_destroy(&r);
+		duckdb_v2_connection_destroy(&conn);
 	}
 	REQUIRE(finished);
 	REQUIRE(cancelled_or_filled);
 	REQUIRE(cancelled_after_a_step);
-}
-#endif
-#if (STANDARD_VECTOR_SIZE == DEFAULT_STANDARD_VECTOR_SIZE)
-TEST_CASE("V2: destroying a half-executed expanded group is clean", "[capi_v2][query_result]") {
-	// Latched, so the assertion count does not depend on how many steps the group takes
-	bool all_or_nothing = true;
-	bool rolled_back_after_a_step = false;
-	bool finished = false;
-	for (idx_t steps = 0; !finished && steps < 1000; steps++) {
-		EnvFixture fx;
-		duckdb_v2_result_handle group = nullptr;
-		finished = StartGroup(fx, steps, &group) == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED;
-		REQUIRE(duckdb_v2_result_destroy(&group) == DUCKDB_V2_ERROR_NONE);
-
-		// An abandoned group was not committed, a finished one filled every row
-		bool filled = false;
-		if (GroupColumnAdded(fx, filled)) {
-			all_or_nothing = all_or_nothing && filled;
-		} else {
-			all_or_nothing = all_or_nothing && !finished;
-			rolled_back_after_a_step = rolled_back_after_a_step || steps > 0;
-		}
-
-		// The connection works.
-		duckdb_v2_result_handle r = nullptr;
-		REQUIRE(Query(fx.conn, "SELECT count(*) FROM t", &r, nullptr) == DUCKDB_V2_ERROR_NONE);
-		REQUIRE(DrainRowCount(r) == 1);
-		duckdb_v2_result_destroy(&r);
-	}
-	REQUIRE(finished);
-	REQUIRE(all_or_nothing);
-	REQUIRE(rolled_back_after_a_step);
+	REQUIRE(finished_after_interrupt <= 1);
 }
 
 TEST_CASE("V2: an insert that was only waited on is discarded when destroyed", "[capi_v2][query_result]") {
