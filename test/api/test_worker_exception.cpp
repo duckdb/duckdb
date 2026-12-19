@@ -93,7 +93,8 @@ TEST_CASE("A worker thread that cannot deschedule a blocked task tries again", "
 	REQUIRE(blocked->attempts == blocked->failures + 1);
 	// a single sleep can return early, e.g. on Windows, so require about half of RETRY_WAIT per retry on average
 	auto retries = static_cast<int64_t>(blocked->failures);
-	REQUIRE(blocked->last_attempt - blocked->first_attempt >= retries * RETRY_WAIT / 2);
+	auto span = std::chrono::duration_cast<std::chrono::microseconds>(blocked->last_attempt - blocked->first_attempt);
+	REQUIRE(span.count() >= std::chrono::microseconds(retries * RETRY_WAIT / 2).count());
 
 	// the worker still runs tasks
 	auto next = make_shared_ptr<FinishingTask>();
