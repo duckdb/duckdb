@@ -113,8 +113,8 @@ private:
 	//! outside transaction_lock.
 	//! Reserves all required space before mutating the transaction lists so allocation failures leave them intact.
 	unique_ptr<DuckCleanupInfo> RemoveTransaction(DuckTransaction &transaction, bool store_transaction,
-	                                              bool needs_immediate_cleanup,
-	                                              unique_ptr<DuckTransaction> &removed_transaction);
+	                                              unique_ptr<DuckTransaction> &removed_transaction,
+	                                              bool needs_cleanup = false);
 	//! Move the committed transactions below the cleanup info's lowest visibility bound into it.
 	//! Caller holds the transaction lock; must not allocate
 	void SweepCommittedTransactions(DuckCleanupInfo &cleanup_info) noexcept;

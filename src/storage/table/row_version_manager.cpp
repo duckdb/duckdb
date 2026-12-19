@@ -141,18 +141,14 @@ bool RowVersionManager::CommitAppend(transaction_t commit_id, idx_t row_group_st
 	lock_guard<mutex> lock(version_lock);
 	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
 	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
-	bool completed_vector = false;
 	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
 		idx_t vstart = vector_idx == start_vector_idx ? row_group_start - start_vector_idx * STANDARD_VECTOR_SIZE : 0;
 		idx_t vend =
 		    vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
 		auto &info = *vector_info[vector_idx];
 		info.CommitAppend(commit_id, vstart, vend);
-		if (vend == STANDARD_VECTOR_SIZE) {
-			completed_vector = true;
-		}
 	}
-	return completed_vector;
+	return start_vector_idx < end_vector_idx || row_group_end % STANDARD_VECTOR_SIZE == 0;
 }
 
 void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count) {
