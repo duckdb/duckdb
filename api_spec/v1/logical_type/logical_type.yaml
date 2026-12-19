@@ -76,7 +76,7 @@ functions:
     description: |
       Creates an ARRAY type from its child type.
       The return type must be destroyed with `duckdb_destroy_logical_type`.
-    return_description: The logical type.
+    return_description: The logical type, or nullptr, if `array_size` is 0 or greater than 100000.
   create_map_type:
     offset: 161
     lifecycle:
