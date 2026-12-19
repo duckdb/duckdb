@@ -146,6 +146,9 @@ public:
 	//! Always returns false when profiling is disabled or no query is being profiled.
 	DUCKDB_API bool MetricIsTracked(const string &key) const;
 
+	//! Whether operator parameter strings are needed for profiling
+	bool ShouldCollectOperatorExtraInfo() const;
+
 	//! Start a timer for a metric identified by its struct type.
 	template <class METRIC>
 	MetricsTimer StartTimer() {
