@@ -48,7 +48,7 @@ static unique_ptr<ParsedExpression> RestoreQuantifiedList(SubqueryExpression &su
 	// Only the unmodified SELECT unnest(rhs) created by FromQuantifiedList represents list syntax.
 	auto &select = statement.node->Cast<SelectNode>();
 	if (select.select_list.size() != 1 || select.select_list[0]->GetExpressionClass() != ExpressionClass::FUNCTION ||
-	    !select.modifiers.empty() || !select.cte_map.map.empty() || select.where_clause || select.having ||
+	    !select.modifiers.empty() || !select.cte_map.Empty() || select.where_clause || select.having ||
 	    select.qualify || select.sample || !select.groups.group_expressions.empty() ||
 	    !select.groups.grouping_sets.empty() || select.aggregate_handling != AggregateHandling::STANDARD_HANDLING) {
 		return nullptr;

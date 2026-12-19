@@ -499,7 +499,7 @@ static void FromConstantsTemplated(BaseStatistics &stats, const vector<Value> &c
 		stats.SetHasNoNullFast();
 	}
 	if (stats.CanHaveNull()) {
-		// a NULL constant leaves the bounds unknown, as merging its statistics does
+		// Keep constant-list bounds conservative when any element is NULL.
 		NumericStats::SetMin(stats, Value());
 		NumericStats::SetMax(stats, Value());
 	} else if (has_valid) {

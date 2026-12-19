@@ -178,6 +178,9 @@ TEST_CASE("View aliases cover positional set operation names in legacy storage",
 		return SelectNode::HasListQuantifier(*view.query->node);
 	};
 	CHECK(keeps_quantifier(projection + " UNION ALL SELECT true"));
+	CHECK(keeps_quantifier(projection + " UNION ALL SELECT true ORDER BY 1"));
+	CHECK_FALSE(
+	    keeps_quantifier(projection + " UNION ALL " + projection + " ORDER BY greatest(t.i, t.j) = ANY(NULL::INT[])"));
 	CHECK_FALSE(keeps_quantifier(projection + " UNION ALL BY NAME SELECT true"));
 	CHECK_FALSE(keeps_quantifier("SELECT * FROM (" + projection + " UNION ALL SELECT true) q"));
 	CHECK_FALSE(keeps_quantifier(projection, true));
@@ -186,6 +189,51 @@ TEST_CASE("View aliases cover positional set operation names in legacy storage",
 	const string grouped = projection + " GROUP BY greatest(i, j) = ANY(NULL::INT[])";
 	CHECK(keeps_quantifier(grouped));
 	CHECK_FALSE(keeps_quantifier("SELECT * FROM (" + grouped + ") q"));
+}
+
+TEST_CASE("An older checkpoint can add names without invalidating a deferred view", "[serialization]") {
+	auto parser = Parser::GetBuiltinParser();
+	parser.ParseQuery("CREATE VIEW v WITH (DEFER_BINDING) AS "
+	                  "SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)");
+	auto &create = *parser.statements[0]->Cast<CreateStatement>().info;
+	SerializationOptions options;
+	options.storage_compatibility = StorageCompatibility::FromString("v2.0.0");
+
+	// Hide the companion from the intermediate reader without changing the serialized field length.
+	auto roundtrip = [&](CreateInfo &info, const string &from, const string &to) {
+		MemoryStream stream;
+		BinarySerializer::Serialize(info, stream, options);
+		string bytes(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+		auto pos = bytes.find(from);
+		REQUIRE(pos != string::npos);
+		bytes.replace(pos, from.size(), to);
+		MemoryStream input(data_ptr_cast(bytes.data()), bytes.size());
+		return BinaryDeserializer::Deserialize<CreateInfo>(input);
+	};
+	const string tag = "duckdb.list_quantifier.v1";
+	const string hidden = "legacy.list_quantifier.v1";
+	auto legacy = roundtrip(create, tag, hidden);
+	auto &view = legacy->Cast<CreateViewInfo>();
+	REQUIRE_FALSE(SelectNode::HasListQuantifier(*view.query->node));
+	DuckDB db(nullptr);
+	Connection connection(db);
+	auto bound = connection.Query(view.query->Copy());
+	bound->ThrowIfError();
+	view.names = bound->GetNames();
+	view.types = bound->GetTypes();
+	REQUIRE(view.names == vector<Identifier> {"(greatest(t.i, t.j) = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"});
+	auto restored = roundtrip(view, hidden, tag);
+	auto result = connection.Query(std::move(restored->Cast<CreateViewInfo>().query));
+	result->ThrowIfError();
+	CHECK(result->GetNames() == view.names);
+	auto chunk = result->Fetch();
+	REQUIRE(chunk->size() == 1);
+	CHECK(chunk->GetValue(0, 0).IsNull());
+
+	// A tag retained alongside a different body must be ignored.
+	view.query->node->Cast<SelectNode>().select_list[0] = parser.ParseExpressionList("false")[0]->Copy();
+	auto stale = roundtrip(view, hidden, tag);
+	CHECK_FALSE(SelectNode::HasListQuantifier(*stale->Cast<CreateViewInfo>().query->node));
 }
 
 TEST_CASE("Legacy quantifier recovery follows deferred projection names", "[serialization]") {

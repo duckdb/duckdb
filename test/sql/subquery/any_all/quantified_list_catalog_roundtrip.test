@@ -89,6 +89,12 @@ CREATE MACRO quantifier_db.qualified_replace() AS TABLE
 SELECT src.* REPLACE (i = ANY(NULL::INT[]) AS i) FROM quantifier_db.source AS src
 
 statement ok
+CREATE VIEW quantifier_db.ordered_set AS
+SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM quantifier_db.source AS t
+UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM quantifier_db.source AS t
+ORDER BY greatest(t.i, t.j) = ANY([5])
+
+statement ok
 CHECKPOINT quantifier_db
 
 statement ok
@@ -96,6 +102,12 @@ DETACH quantifier_db
 
 statement ok
 ATTACH '{TEST_DIR}/quantified_list_catalog.db' AS quantifier_db
+
+query T
+SELECT * FROM quantifier_db.ordered_set
+----
+false
+false
 
 query TI
 SELECT i, j FROM quantifier_db.star_replace

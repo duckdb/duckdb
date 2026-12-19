@@ -192,6 +192,54 @@ SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
 ----
 NULL	NULL
 
+# The set operation owns ORDER BY, while its children own the expanded projections.
+statement ok
+SET VARIABLE ordered_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     ORDER BY greatest(t.i, t.j) = ANY(NULL::INT[])')
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('ordered_quantifier'))
+----
+NULL
+NULL
+
+query T
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('ordered_quantifier')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false
+false
+
+# An unexpanded sibling keeps the portable form on readers that ignore the marker.
+statement ok
+SET VARIABLE mixed_order = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]), t.i = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]), t.i = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     ORDER BY i = ANY(NULL::INT[])')
+
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('mixed_order')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	NULL
+false	NULL
+
+# An expression over the result columns is evaluated after the set operation.
+statement ok
+SET VARIABLE result_order = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]), i AS k FROM (VALUES (1, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]), i AS k FROM (VALUES (2, 6)) t(i, j)
+     ORDER BY coalesce(k = ANY(NULL::INT[]), k = 1), k')
+
+query TI
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('result_order')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	2
+false	1
+
 statement ok
 SET VARIABLE unpacked_quantifier = json_serialize_sql(
     'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')
@@ -291,6 +339,29 @@ false
 
 query T
 SELECT * FROM query(json_deserialize_sql(getvariable('filtered_quantifier')))
+----
+false
+
+# A scoped macro makes the marked subquery an ordinary SELECT.
+statement ok
+SET VARIABLE macro_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([abs(-5)]) FROM (VALUES (5)) t(i)')
+
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+statement ok
+SET VARIABLE scoped_macros = json_serialize_sql('WITH MACRO abs(x) AS 6 SELECT 1')->'$.statements[0].node.cte_map'
+
+statement ok
+SET VARIABLE scoped_quantifier = json_merge_patch(
+    getvariable('macro_quantifier')->'$.statements[0].node.select_list[0]',
+    json_object('subquery', json_object('node', json_object('cte_map', getvariable('scoped_macros')))))
+
+query T
+SELECT * FROM json_execute_serialized_sql(json_object('error', false, 'statements', json_array(json_merge_patch(
+    getvariable('macro_quantifier')->'$.statements[0]',
+    json_object('node', json_object('select_list', json_array(getvariable('scoped_quantifier'))))))))
 ----
 false
 
