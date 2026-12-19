@@ -1219,6 +1219,58 @@ TEST_CASE("Test appending with an active column list in the C API") {
 	tester.Cleanup();
 }
 
+TEST_CASE("C API appender flush preserves reordered columns and triggers", "[capi][appender]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE tbl (i INTEGER PRIMARY KEY, j INTEGER DEFAULT 9, k INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE audit (value BIGINT, row_count BIGINT)"));
+
+	int64_t audit_entries = 0;
+	int64_t largest_batch = 0;
+	SECTION("Row trigger") {
+		REQUIRE_NO_FAIL(tester.Query("CREATE TRIGGER trg AFTER INSERT ON tbl FOR EACH ROW "
+		                             "INSERT INTO audit VALUES (NEW.i * 100 + NEW.j * 10 + NEW.k, 1)"));
+		audit_entries = 3;
+		largest_batch = 1;
+	}
+	SECTION("Statement trigger with transition table") {
+		REQUIRE_NO_FAIL(tester.Query("CREATE TRIGGER trg AFTER INSERT ON tbl REFERENCING NEW TABLE AS inserted "
+		                             "FOR EACH STATEMENT INSERT INTO audit "
+		                             "SELECT sum(i * 100 + j * 10 + k), count(*) FROM inserted"));
+		audit_entries = 2;
+		largest_batch = 2;
+	}
+
+	CAPIAppender appender(tester, nullptr, "tbl");
+	REQUIRE(duckdb_appender_add_column(appender, "k") == DuckDBSuccess);
+	REQUIRE(duckdb_appender_add_column(appender, "i") == DuckDBSuccess);
+	for (int32_t i = 1; i <= 3; i++) {
+		REQUIRE(duckdb_append_int32(appender, i + 3) == DuckDBSuccess);
+		REQUIRE(duckdb_append_int32(appender, i) == DuckDBSuccess);
+		REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
+		if (i >= 2) {
+			REQUIRE(duckdb_appender_flush(appender) == DuckDBSuccess);
+		}
+	}
+	REQUIRE(duckdb_appender_flush(appender) == DuckDBSuccess);
+
+	auto result = tester.Query("SELECT i, j, k FROM tbl ORDER BY i");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	for (idx_t row = 0; row < 3; row++) {
+		REQUIRE(result->Fetch<int32_t>(0, row) == static_cast<int32_t>(row + 1));
+		REQUIRE(result->Fetch<int32_t>(1, row) == 9);
+		REQUIRE(result->Fetch<int32_t>(2, row) == static_cast<int32_t>(row + 4));
+	}
+
+	result = tester.Query("SELECT count(*), sum(value)::BIGINT, sum(row_count)::BIGINT, max(row_count) FROM audit");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == audit_entries);
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 885);
+	REQUIRE(result->Fetch<int64_t>(2, 0) == 3);
+	REQUIRE(result->Fetch<int64_t>(3, 0) == largest_batch);
+}
+
 TEST_CASE("Test appending default value to data chunk in the C API") {
 	CAPITester tester;
 	duckdb::unique_ptr<CAPIResult> result;
