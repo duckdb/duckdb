@@ -15,6 +15,8 @@ public:
 	idx_t row_index;
 	bool new_row;
 	DataChunk input_chunk;
+	//! Per input column: a one-row constant buffer owned by the operator, for columns of a fixed-size type
+	vector<buffer_ptr<VectorBuffer>> input_buffers;
 	idx_t current_ordinality_idx = 1;
 };
 
@@ -63,6 +65,17 @@ unique_ptr<OperatorState> PhysicalTableInOutFunction::GetOperatorState(Execution
 			D_ASSERT(projected_input[k] >= input_length);
 		}
 		result->input_chunk.Initialize(context.client, input_types);
+		for (auto &type : input_types) {
+			auto physical_type = type.InternalType();
+			if (!TypeIsConstantSize(physical_type)) {
+				result->input_buffers.emplace_back();
+				continue;
+			}
+			auto buffer = make_buffer<StandardVectorBuffer>(capacity_t(1ULL), GetTypeIdSize(physical_type));
+			buffer->SetVectorType(VectorType::CONSTANT_VECTOR);
+			buffer->SetVectorSize(1);
+			result->input_buffers.push_back(std::move(buffer));
+		}
 	}
 	return std::move(result);
 }
@@ -101,6 +114,27 @@ void PhysicalTableInOutFunction::SetOrdinality(DataChunk &chunk, const optional_
 	}
 }
 
+//! Whether the operator can write the next row into its own buffer: nothing else references it, and it is still a
+//! one-row constant without auxiliary data
+static bool CanReuseInputBuffer(const buffer_ptr<VectorBuffer> &buffer) {
+	return buffer && buffer.use_count() == 1 && buffer->GetVectorType() == VectorType::CONSTANT_VECTOR &&
+	       buffer->Size() == 1 && buffer->Capacity() >= 1 && !buffer->GetAuxiliaryData();
+}
+
+//! Write the entry at the given row of the source into the one-row constant target (type-erased: the physical type
+//! is only known at run time)
+static void SetConstantInput(Vector &target, const Vector &source, idx_t row) {
+	UnifiedVectorFormat format;
+	source.ToUnifiedFormat(format);
+	auto source_idx = format.sel->get_index(row);
+	auto is_valid = format.validity.RowIsValid(source_idx);
+	if (is_valid) {
+		auto type_size = GetTypeIdSize(target.GetType().InternalType());
+		memcpy(ConstantVector::GetData(target), format.data + source_idx * type_size, type_size);
+	}
+	ConstantVector::SetNull(target, !is_valid);
+}
+
 OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                        GlobalOperatorState &gstate_p, OperatorState &state_p) const {
 	auto &gstate = gstate_p.Cast<TableInOutGlobalState>();
@@ -131,8 +165,18 @@ OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context
 		state.input_chunk.Reset();
 		// set up the input data to the table in-out function
 		for (idx_t col_idx = 0; col_idx < state.input_chunk.ColumnCount(); col_idx++) {
-			ConstantVector::Reference(state.input_chunk.data[col_idx], count_t(1), input.data[col_idx], state.row_index,
-			                          input.size());
+			auto &target = state.input_chunk.data[col_idx];
+			auto &owned = state.input_buffers[col_idx];
+			if (CanReuseInputBuffer(owned)) {
+				target.SetBuffer(owned);
+				SetConstantInput(target, input.data[col_idx], state.row_index);
+				continue;
+			}
+			if (owned && owned.use_count() == 1) {
+				// the function changed the buffer: stop re-using it
+				owned.reset();
+			}
+			ConstantVector::Reference(target, count_t(1), input.data[col_idx], state.row_index, input.size());
 		}
 		state.row_index++;
 		state.new_row = false;

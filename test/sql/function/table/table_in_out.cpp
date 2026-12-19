@@ -691,3 +691,101 @@ TEST_CASE("Table in-out functions can report progress", "[tablefunction]") {
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "UNSUPPORTED_SINK"));
 }
+
+// Echoes a BIGINT and a VARCHAR input row and keeps a reference to the input vectors of the previous row. It reports
+// whether the kept vectors still hold the previous row's values once the operator has set up the next row.
+// With MUTATE, it also turns its BIGINT input vector into a flat vector, as a function may do with its input.
+template <bool MUTATE>
+struct InputRetainingEcho {
+	struct LocalState : public LocalTableFunctionState {
+		unique_ptr<Vector> kept_value;
+		unique_ptr<Vector> kept_label;
+		Value expected_value;
+		Value expected_label;
+	};
+
+	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,
+	                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+		return_types.emplace_back(LogicalType::BIGINT);
+		names.emplace_back("value");
+		return_types.emplace_back(LogicalType::VARCHAR);
+		names.emplace_back("label");
+		return_types.emplace_back(LogicalType::BOOLEAN);
+		names.emplace_back("kept_ok");
+		return make_uniq<TableFunctionData>();
+	}
+
+	static unique_ptr<LocalTableFunctionState> LocalInit(ExecutionContext &context, TableFunctionInitInput &input,
+	                                                     GlobalTableFunctionState *global_state) {
+		return make_uniq<LocalState>();
+	}
+
+	static OperatorResultType Function(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
+	                                   DataChunk &output) {
+		auto &state = data.local_state->Cast<LocalState>();
+		bool kept_ok = true;
+		if (state.kept_value) {
+			kept_ok = Value::NotDistinctFrom(state.kept_value->GetValue(0), state.expected_value) &&
+			          Value::NotDistinctFrom(state.kept_label->GetValue(0), state.expected_label);
+		}
+		auto value = input.data[0].GetValue(0);
+		auto label = input.data[1].GetValue(0);
+		output.data[0].Append(value);
+		output.data[1].Append(label);
+		output.data[2].Append(Value::BOOLEAN(kept_ok));
+		output.SetChildCardinality(1);
+
+		state.kept_value = make_uniq<Vector>(LogicalType::BIGINT);
+		state.kept_value->Reference(input.data[0]);
+		state.kept_label = make_uniq<Vector>(LogicalType::VARCHAR);
+		state.kept_label->Reference(input.data[1]);
+		state.expected_value = value;
+		state.expected_label = label;
+		if (MUTATE) {
+			state.kept_value.reset();
+			input.data[0].SetVectorType(VectorType::FLAT_VECTOR);
+		}
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+
+	static void Register(Connection &con, const string &name) {
+		con.BeginTransaction();
+		auto &catalog = Catalog::GetSystemCatalog(*con.context);
+		TableFunction function(Identifier(name), {LogicalType::BIGINT, LogicalType::VARCHAR}, nullptr, Bind, nullptr,
+		                       LocalInit);
+		function.in_out_function = Function;
+		CreateTableFunctionInfo info(function);
+		catalog.CreateTableFunction(*con.context, info);
+		con.Commit();
+	}
+};
+
+TEST_CASE("Lateral table in-out functions may keep references to their input", "[tablefunction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	InputRetainingEcho<false>::Register(con, "input_keeping_echo");
+	InputRetainingEcho<true>::Register(con, "input_flattening_echo");
+
+	for (auto &function : {"input_keeping_echo", "input_flattening_echo"}) {
+		for (auto &threads : {"1", "4"}) {
+			REQUIRE_NO_FAIL(con.Query(string("SET threads=") + threads));
+			auto result = con.Query(StringUtil::Format(R"(
+				SELECT count(*), sum(echoed.value), sum(length(echoed.label)), bool_and(echoed.kept_ok),
+				       count(*) FILTER (WHERE echoed.value IS DISTINCT FROM v OR echoed.label IS DISTINCT FROM l)
+				FROM (
+					SELECT CASE WHEN i %% 7 = 0 THEN NULL ELSE i END AS v,
+					       CASE WHEN i %% 5 = 0 THEN NULL ELSE 'a label longer than twelve ' || i END AS l
+					FROM range(5000) t(i)
+				) outer_rows,
+				LATERAL %s(v, l) echoed
+			)",
+			                                           function));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {5000}));
+			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(10710715)}));
+			REQUIRE(CHECK_COLUMN(result, 2, {Value::HUGEINT(123112)}));
+			REQUIRE(CHECK_COLUMN(result, 3, {true}));
+			REQUIRE(CHECK_COLUMN(result, 4, {0}));
+		}
+	}
+}

@@ -1,0 +1,170 @@
+# name: test/sql/table_function/table_in_out_parameter_reuse.test
+# description: Test table in-out functions whose parameters change between NULL and valid values per input row
+# group: [table_function]
+
+require json
+
+query II
+SELECT id, r FROM (VALUES (1, NULL::BIGINT), (2, 2), (3, NULL), (4, 3)) t(id, x), range(x) s(r) ORDER BY id, r
+----
+2	0
+2	1
+4	0
+4	1
+4	2
+
+query IT
+SELECT id, r FROM (VALUES (1, NULL::TIMESTAMP), (2, TIMESTAMP '2024-01-01 00:00:00'), (3, NULL), (4, TIMESTAMP '2024-03-01 12:00:00')) t(id, ts), range(ts, ts + INTERVAL 2 HOUR, INTERVAL 1 HOUR) s(r) ORDER BY id, r
+----
+2	2024-01-01 00:00:00
+2	2024-01-01 01:00:00
+4	2024-03-01 12:00:00
+4	2024-03-01 13:00:00
+
+# variable-size parameters
+query ITT
+SELECT t.id, key, value FROM (VALUES (1, '{"name": "a value that is longer than twelve bytes"}'::JSON), (2, NULL), (3, '{"x": "short", "y": [1, 2]}'), (4, '{}'), (5, '{"z": "another string longer than twelve"}')) t(id, j), json_each(j) ORDER BY t.id, key
+----
+1	name	"a value that is longer than twelve bytes"
+3	x	"short"
+3	y	[1,2]
+5	z	"another string longer than twelve"
+
+query ITI
+SELECT id, u, o FROM (VALUES (1, ['first string longer than twelve', 'b']), (2, NULL), (3, []), (4, [NULL, 'd'])) t(id, l), unnest(l) WITH ORDINALITY s(u, o) ORDER BY id, o
+----
+1	first string longer than twelve	1
+1	b	2
+4	NULL	1
+4	d	2
+
+query IITI
+SELECT id, u.a, u.b, o FROM (VALUES (1, [{'a': 1, 'b': 'x'}, {'a': NULL, 'b': NULL}]), (2, NULL), (3, [{'a': 3, 'b': 'a struct string longer than twelve'}])) t(id, l), unnest(l) WITH ORDINALITY s(u, o) ORDER BY id, o
+----
+1	1	x	1
+1	NULL	NULL	2
+3	3	a struct string longer than twelve	1
+
+query ITI
+SELECT id, u, o FROM (VALUES (1, [[1, 2]::INTEGER[2], NULL]), (2, []), (3, [[5, NULL]::INTEGER[2]])) t(id, l), unnest(l) WITH ORDINALITY s(u, o) ORDER BY id, o
+----
+1	[1, 2]	1
+1	NULL	2
+3	[5, NULL]	1
+
+query III
+SELECT x, r, o FROM (VALUES (2::BIGINT), (NULL), (0), (3)) t(x), range(x) WITH ORDINALITY s(r, o) ORDER BY x, o
+----
+2	0	1
+2	1	2
+3	0	1
+3	1	2
+3	2	3
+
+query II
+SELECT id, r FROM (VALUES (1, 2::BIGINT), (2, NULL), (3, 0)) t(id, x) LEFT JOIN LATERAL range(x) s(r) ON true ORDER BY id, r
+----
+1	0
+1	1
+2	NULL
+3	NULL
+
+query IT
+SELECT t.id, key FROM (VALUES (1, '{"k": 1}'::JSON), (2, NULL)) t(id, j) LEFT JOIN LATERAL json_each(j) ON true ORDER BY t.id
+----
+1	k
+2	NULL
+
+# more input rows than fit in one vector, single and multiple threads
+loop threads 1 3
+
+statement ok
+SET threads={threads}
+
+query III
+SELECT count(*), sum(r), sum(i) FROM range(6000) t(i), range(CASE WHEN i % 5 = 0 THEN NULL ELSE i % 4 END) s(r)
+----
+7200	4800	21600000
+
+query II
+SELECT count(*), sum(length(value::VARCHAR)) FROM (SELECT CASE WHEN i % 9 = 0 THEN NULL ELSE ('{"k": "' || repeat('v', 13 + i % 20) || '"}')::JSON END AS j FROM range(6000) r(i)) t, json_each(j)
+----
+5333	130656
+
+query III
+SELECT count(*), sum(o), sum(length(u)) FROM (SELECT CASE WHEN i % 6 = 0 THEN NULL ELSE ['value number ' || i, 'x'] END AS l FROM range(6000) r(i)) t, unnest(l) WITH ORDINALITY s(u, o)
+----
+10000	15000	89076
+
+endloop
+
+# constant arguments with ordinality: the row-by-row path receives constant input vectors
+query II
+SELECT r, o FROM range(3) WITH ORDINALITY s(r, o)
+----
+0	1
+1	2
+2	3
+
+query I
+SELECT count(*) FROM generate_series(NULL::BIGINT) WITH ORDINALITY s(g, o)
+----
+0
+
+query TI
+SELECT r, o FROM range(TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-01 01:00:00', INTERVAL 20 MINUTE) WITH ORDINALITY s(r, o)
+----
+2024-01-01 00:00:00	1
+2024-01-01 00:20:00	2
+2024-01-01 00:40:00	3
+
+# flat and dictionary input vectors, with NULL runs and mixed validity per column
+foreach verify none dictionary_expression
+
+statement ok
+SET debug_verify_vector='{verify}'
+
+query III
+SELECT count(*), sum(r), sum(i) FROM (SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END AS x FROM range(6000) t(i) WHERE i % 3 <> 0) t, range(x) s(r)
+----
+6854	6853	20564555
+
+query III
+SELECT count(*), sum(o), sum(i) FROM range(3000) t(i), range(CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END) WITH ORDINALITY s(r, o)
+----
+5143	10286	7717709
+
+query III
+SELECT count(*), sum(r), sum(i) FROM (SELECT i, 3::BIGINT AS x FROM range(3000) t(i)) t, range(x) s(r)
+----
+9000	9000	13495500
+
+query II
+SELECT count(*), sum(i) FROM (SELECT i, NULL::BIGINT AS x FROM range(3000) t(i)) t, range(x) s(r)
+----
+0	NULL
+
+query III
+SELECT count(*), sum(g), sum(i) FROM (SELECT i, CASE WHEN i % 11 = 0 THEN NULL ELSE i % 13 END a, CASE WHEN i % 4 = 1 THEN NULL ELSE i % 13 + 3 END b, CASE WHEN i % 9 = 2 THEN NULL ELSE 1 + i % 2 END c FROM range(6000) t(i)) t, generate_series(a, b, c) s(g)
+----
+12116	89642	36345696
+
+# a whole vector of NULL inputs followed by valid inputs
+query III
+SELECT count(*), sum(r), sum(i) FROM (SELECT i, CASE WHEN i < 4096 THEN NULL ELSE i % 3 END AS x FROM range(6000) t(i)) t, range(x) s(r)
+----
+1905	635	9615805
+
+# 16-byte INTERVAL and 8-byte TIMESTAMP inputs, with NULL steps
+query ITT
+SELECT count(*), max(r), min(r) FROM (SELECT i, TIMESTAMP '2024-01-01' + to_hours(i) AS ts, CASE WHEN i % 5 = 0 THEN NULL ELSE to_minutes(15 + i % 4 * 15) END AS step FROM range(5000) t(i)) t, range(ts, ts + INTERVAL 2 HOUR, step) s(r)
+----
+17000	2024-07-27 08:00:00	2024-01-01 01:00:00
+
+# variable-size inputs, with a projected fixed-size column
+query III
+SELECT count(*), sum(i), sum(length(key)) FROM (SELECT i, CASE WHEN i % 6 = 0 THEN NULL ELSE ('{"a": {"k' || (i % 3) || '": ' || i || '}}')::JSON END AS j, CASE WHEN i % 4 = 0 THEN '$.b' ELSE '$.a' END AS p FROM range(6000) t(i)) t, json_each(j, p)
+----
+4000	12000000	8000
+
+endloop
