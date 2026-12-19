@@ -52,6 +52,8 @@ public:
 	void MarkWritten(optional_idx checkpoint_id);
 	//! Removes the delta of the given type and returns it
 	unique_ptr<BoundIndex> Take(IndexDeltaType type);
+	//! Destroys the delta of the given type, if present
+	void Remove(IndexDeltaType type);
 	void Reset();
 
 private:
