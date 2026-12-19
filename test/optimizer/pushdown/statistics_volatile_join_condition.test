@@ -1,5 +1,5 @@
 # name: test/optimizer/pushdown/statistics_volatile_join_condition.test
-# description: Keep throwing filters above joins when statistics remove a volatile ON branch
+# description: Preserve filter evaluation when statistics remove volatility above or inside a join
 # group: [pushdown]
 
 statement ok
@@ -31,6 +31,35 @@ CROSS JOIN m WHERE CAST(a.p AS INTEGER) = 1 ORDER BY b.k;
 1
 3
 
+# A true ON condition replaces the join with a cross product. Its left input is empty.
+query I
+SELECT count(*) FROM (SELECT * FROM b WHERE hash(b.k) = 0) e
+JOIN a ON (e.x < 999 OR a.k < 999 OR random() > 0)
+WHERE CAST(a.p AS INTEGER) = 1;
+----
+0
+
+# The grouping key becomes safe to inline, but the cast must stay above the SEMI join.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	2
+
+# A second volatile group must not hide the change to the key referenced by HAVING.
+query TI
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1, a.k, random()
+HAVING CAST(g AS INTEGER) = 1;
+----
+1	1
+1	1
+
 # A surviving row must still evaluate the cast.
 statement ok
 INSERT INTO b VALUES (2, 2);
@@ -45,5 +74,14 @@ statement error
 WITH m AS MATERIALIZED (SELECT 1)
 SELECT b.k FROM b LEFT JOIN a ON b.k = a.k AND ((b.x > 999 AND random() > 0) OR b.x = a.x)
 CROSS JOIN m WHERE CAST(a.p AS INTEGER) = 1 ORDER BY b.k;
+----
+Could not convert string 'bad' to INT32
+
+statement error
+WITH m AS MATERIALIZED (SELECT k FROM b)
+SELECT CASE WHEN (a.x > 999 AND random() > 0) OR a.x > 0 THEN a.p END AS g, count(*)
+FROM a SEMI JOIN m USING (k)
+GROUP BY 1
+HAVING CAST(g AS INTEGER) = 1;
 ----
 Could not convert string 'bad' to INT32

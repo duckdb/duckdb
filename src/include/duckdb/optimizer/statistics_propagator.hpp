@@ -197,6 +197,8 @@ private:
 	void CreateFilterFromJoinStats(unique_ptr<LogicalOperator> &child, unique_ptr<Expression> &expr,
 	                               const BaseStatistics &stats_before, const BaseStatistics &stats_after);
 
+	void MarkEnclosingFilters();
+	unique_ptr<BaseStatistics> PropagatePushdownBinding(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(unique_ptr<Expression> &expr);
 	unique_ptr<BaseStatistics> PropagateExpression(Expression &expr, unique_ptr<Expression> &expr_ptr);
 	//! Run a comparison between the statistics and the table filter; returns the prune result

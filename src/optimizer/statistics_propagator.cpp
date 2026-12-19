@@ -75,6 +75,25 @@ void StatisticsPropagator::RelaxJoinConditionVerificationStats(Expression &expr)
 	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { RelaxJoinConditionVerificationStats(child); });
 }
 
+void StatisticsPropagator::MarkEnclosingFilters() {
+	for (auto &entry : propagation_path) {
+		auto &op = entry.get();
+		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
+			rewritten_filters.insert(CastPointerToValue(op.get()));
+		}
+	}
+}
+
+unique_ptr<BaseStatistics> StatisticsPropagator::PropagatePushdownBinding(unique_ptr<Expression> &expr) {
+	// Pushdown can inline each projection or group independently of its siblings.
+	const bool was_volatile = mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && expr->IsVolatile();
+	auto stats = PropagateExpression(expr);
+	if (was_volatile && !expr->IsVolatile()) {
+		MarkEnclosingFilters();
+	}
+	return stats;
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOperator &node,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	propagation_path.emplace_back(node_ptr);
@@ -117,14 +136,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalOper
 		const bool was_volatile =
 		    mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && JoinToSemiJoin::HasVolatileExpression(node);
 		result = PropagateStatistics(node.Cast<LogicalJoin>(), node_ptr);
-		if (was_volatile && original_node == node_ptr && !JoinToSemiJoin::HasVolatileExpression(*node_ptr)) {
-			// The volatile join condition previously blocked pushdown of filters above this join.
-			for (auto &entry : propagation_path) {
-				auto &op = entry.get();
-				if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
-					rewritten_filters.insert(CastPointerToValue(op.get()));
-				}
-			}
+		if (was_volatile && !JoinToSemiJoin::HasVolatileExpression(*node_ptr)) {
+			MarkEnclosingFilters();
 		}
 		break;
 	}

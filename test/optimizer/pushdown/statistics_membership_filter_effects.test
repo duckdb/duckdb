@@ -55,6 +55,22 @@ WHERE (x * x BETWEEN 1000 AND x) OR random() < 0.65;
 0
 
 statement ok
+CREATE SEQUENCE projection_seq;
+
+# Simplifying the projection must not let the discarded row consume the second draw.
+statement ok
+SELECT setseed(0.42);
+
+query I
+WITH m AS MATERIALIZED (SELECT k FROM odd_keys)
+SELECT count(*) FROM (
+	SELECT CASE WHEN (a.x > 999 AND nextval('projection_seq') > 0) OR a.x > 0 THEN a.k END AS g
+	FROM a SEMI JOIN m USING (k)
+) t WHERE random() < CASE WHEN g > 0 THEN 0.65 ELSE 0 END;
+----
+0
+
+statement ok
 CREATE SEQUENCE calls;
 
 query I
