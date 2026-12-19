@@ -159,7 +159,83 @@ public:
 		NumericStats::Update(stats_union.numeric_data, new_value);
 	}
 
+	//! Prunes a comparison between two ranges [lmin, lmax] and [rmin, rmax].
+	template <class T>
+	static FilterPropagateResult PropagateComparisonBounds(const T &lmin, const T &lmax, const T &rmin, const T &rmax,
+	                                                       ExpressionType comparison, bool has_null) {
+		const auto always_true =
+		    has_null ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		const auto always_false =
+		    has_null ? FilterPropagateResult::FILTER_FALSE_OR_NULL : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		auto ranges_do_not_overlap = [&]() {
+			return CompareBounds<GreaterThan>(lmin, rmax) || CompareBounds<GreaterThan>(rmin, lmax);
+		};
+		auto ranges_are_equal_constants = [&]() {
+			return CompareBounds<Equals>(lmin, lmax) && CompareBounds<Equals>(rmin, rmax) &&
+			       CompareBounds<Equals>(lmin, rmin);
+		};
+		switch (comparison) {
+		case ExpressionType::COMPARE_EQUAL:
+			if (ranges_do_not_overlap()) {
+				return always_false;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		case ExpressionType::COMPARE_NOTEQUAL:
+			if (ranges_are_equal_constants()) {
+				return always_false;
+			}
+			if (ranges_do_not_overlap()) {
+				return always_true;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			if (CompareBounds<GreaterThan>(lmin, rmax)) {
+				return always_true;
+			}
+			if (CompareBounds<GreaterThanEquals>(rmin, lmax)) {
+				return always_false;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			if (CompareBounds<GreaterThanEquals>(lmin, rmax)) {
+				return always_true;
+			}
+			if (CompareBounds<GreaterThan>(rmin, lmax)) {
+				return always_false;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		case ExpressionType::COMPARE_LESSTHAN:
+			if (CompareBounds<LessThan>(lmax, rmin)) {
+				return always_true;
+			}
+			if (CompareBounds<GreaterThanEquals>(lmin, rmax)) {
+				return always_false;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			if (CompareBounds<LessThanEquals>(lmax, rmin)) {
+				return always_true;
+			}
+			if (CompareBounds<GreaterThan>(lmin, rmax)) {
+				return always_false;
+			}
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		default:
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+	}
+
 private:
+	template <class OP, class T>
+	static bool CompareBounds(const T &left, const T &right) {
+		if constexpr (std::is_same_v<T, Value>) {
+			if (left.IsNull() || right.IsNull()) {
+				return false;
+			}
+		}
+		return OP::Operation(left, right);
+	}
+
 	BaseStatistics();
 	explicit BaseStatistics(LogicalType type);
 

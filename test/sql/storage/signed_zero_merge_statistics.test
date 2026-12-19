@@ -1,0 +1,43 @@
+# name: test/sql/storage/signed_zero_merge_statistics.test
+# description: Merged FLOAT and DOUBLE statistics keep -0.0 as min and 0.0 as max
+# group: [storage]
+
+statement ok
+ATTACH '{TEST_DIR}/signed_zero_merge_statistics.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+USE db;
+
+statement ok
+CREATE TABLE zeros(v DOUBLE, f FLOAT);
+
+statement ok
+INSERT INTO zeros SELECT '0.0', '0.0' FROM range(2048);
+
+statement ok
+INSERT INTO zeros SELECT '-0.0', '-0.0' FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+query IIII
+SELECT signbit(stats(v).min::DOUBLE), signbit(stats(v).max::DOUBLE), signbit(stats(f).min::FLOAT), signbit(stats(f).max::FLOAT) FROM zeros LIMIT 1;
+----
+true	false	true	false
+
+statement ok
+CREATE TABLE zeros_reversed(v DOUBLE, f FLOAT);
+
+statement ok
+INSERT INTO zeros_reversed SELECT '-0.0', '-0.0' FROM range(2048);
+
+statement ok
+INSERT INTO zeros_reversed SELECT '0.0', '0.0' FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+query IIII
+SELECT signbit(stats(v).min::DOUBLE), signbit(stats(v).max::DOUBLE), signbit(stats(f).min::FLOAT), signbit(stats(f).max::FLOAT) FROM zeros_reversed LIMIT 1;
+----
+true	false	true	false
