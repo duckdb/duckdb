@@ -23,7 +23,7 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 	    !target_type.HasExtensionInfo() && !expr_type.HasExtensionInfo()) {
 		auto &target_list = ListType::GetChildType(target_type);
 		auto &expr_list = ListType::GetChildType(expr_type);
-		if (target_list.id() == LogicalTypeId::ANY || expr_list == target_list) {
+		if ((target_list.id() == LogicalTypeId::ANY || expr_list == target_list) && !target_type.HasAlias()) {
 			return expr;
 		}
 	}
