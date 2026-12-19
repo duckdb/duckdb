@@ -1,0 +1,295 @@
+# name: test/sql/logging/logging_sink_files.test
+# description: Two enabled file sinks never write to the same file, and a disabled file sink lets go of its files
+# group: [logging]
+
+require noforcestorage
+
+# Due to different file locking behaviour, this currently fails on windows
+require notwindows
+
+# the files are compared, not the paths: a normalized sink writes two files into its directory
+statement ok
+CALL enable_log_sink('dir', type := 'file', config := {path: '{TEST_DIR}/sink_files_dir'})
+
+statement error
+CALL enable_log_sink('entries', type := 'file', config := {path: '{TEST_DIR}/sink_files_dir/duckdb_log_entries.csv'})
+----
+<REGEX>:.*Log sink 'dir' already writes to '.*sink_files_dir.duckdb_log_entries.csv', choose another path.*
+
+# a denormalized sink writes one file into its directory
+statement ok
+CALL enable_log_sink('denormalized', type := 'file', config := {path: '{TEST_DIR}/sink_files_denormalized', normalize: false})
+
+statement error
+CALL enable_log_sink('logs', type := 'file', config := {path: '{TEST_DIR}/sink_files_denormalized/duckdb_logs.csv'})
+----
+<REGEX>:.*Log sink 'denormalized' already writes to .*
+
+# the same file by another path
+statement ok
+CALL enable_log_sink('x', type := 'file', config := {path: '{TEST_DIR}/sink_files_x.csv'})
+
+statement error
+CALL enable_log_sink('dot_x', type := 'file', config := {path: '{TEST_DIR}/./sink_files_x.csv'})
+----
+<REGEX>:.*Log sink 'x' already writes to .*
+
+# a sink that is enabled again by the setting is checked as well
+statement ok
+CALL enable_logging(type := 'file', config := {path: '{TEST_DIR}/sink_files_default.csv'})
+
+statement ok
+CALL disable_logging()
+
+statement ok
+CALL enable_log_sink('other', type := 'file', config := {path: '{TEST_DIR}/sink_files_default.csv'})
+
+statement error
+SET enable_logging = true
+----
+<REGEX>:.*Log sink 'other' already writes to .*
+
+statement error
+CALL enable_logging()
+----
+<REGEX>:.*Log sink 'other' already writes to .*
+
+query II
+SELECT name, active FROM duckdb_log_sinks() WHERE name IN ('default', 'other') ORDER BY name
+----
+default	false
+other	true
+
+# a disabled sink closes its file, another sink can take it over
+statement ok
+CALL enable_log_sink('p1', type := 'file', config := {path: '{TEST_DIR}/sink_files_p.csv'})
+
+statement ok
+SELECT write_log('from p1')
+
+statement ok
+CALL disable_log_sink('p1')
+
+statement ok
+CALL enable_log_sink('p2', type := 'file', config := {path: '{TEST_DIR}/sink_files_p.csv'})
+
+statement ok
+SELECT write_log('from p2')
+
+# truncating the disabled sink would truncate the file of the other one
+statement error
+CALL truncate_duckdb_logs('p1')
+----
+<REGEX>:.*Cannot truncate log sink 'p1': log sink 'p2' writes to its file '.*sink_files_p.csv' now.*
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sink_files_p.csv') WHERE message IN ('from p1', 'from p2')
+----
+2
+
+# once the other sink is disabled, the disabled sink can be truncated, its closed file included
+statement ok
+CALL disable_log_sink('p2')
+
+statement ok
+CALL truncate_duckdb_logs('p1')
+
+query I
+SELECT count(*) FROM duckdb_logs('p1')
+----
+0
+
+# and it can be enabled again, it opens its file again
+statement ok
+CALL enable_log_sink('p1')
+
+statement ok
+SELECT write_log('p1 again')
+
+query I
+SELECT count(*) FROM duckdb_logs('p1') WHERE message = 'p1 again'
+----
+1
+
+# a sink that moves to another directory writes the contexts there as well
+statement ok
+CALL enable_log_sink('moving', type := 'file', config := {path: '{TEST_DIR}/sink_files_old_logs'})
+
+statement ok
+SELECT write_log('before the move', scope := 'database')
+
+statement ok
+CALL enable_log_sink('moving', config := {path: '{TEST_DIR}/sink_files_new_logs'})
+
+statement ok
+SELECT write_log('after the move', scope := 'database')
+
+query I
+SELECT message FROM duckdb_logs('moving', denormalized_table := true) WHERE message IN ('before the move', 'after the move')
+----
+after the move
+
+# a paused sink that moves writes the contexts to its new directory as well
+statement ok
+CALL enable_log_sink('paused', type := 'file', config := {path: '{TEST_DIR}/sink_files_paused_old'})
+
+statement ok
+SELECT write_log('before the pause', scope := 'database')
+
+statement ok
+CALL disable_log_sink('paused')
+
+statement ok
+CALL enable_log_sink('paused', config := {path: '{TEST_DIR}/sink_files_paused_new'})
+
+statement ok
+SELECT write_log('after the pause', scope := 'database')
+
+query I
+SELECT count(*) FROM duckdb_logs('paused', denormalized_table := true) WHERE message = 'after the pause'
+----
+1
+
+# another spelling of the same directory keeps its files, and the contexts are not written twice
+statement ok
+CALL enable_log_sink('spelled', type := 'file', config := {path: '{TEST_DIR}/sink_files_spelled'})
+
+statement ok
+SELECT write_log('first spelling', scope := 'database')
+
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/./sink_files_spelled'})
+
+statement ok
+SELECT write_log('second spelling', scope := 'database')
+
+query II
+SELECT message, count(*) FROM duckdb_logs('spelled', denormalized_table := true) WHERE message IN ('first spelling', 'second spelling') GROUP BY message ORDER BY message
+----
+first spelling	1
+second spelling	1
+
+query I
+SELECT count(*) = count(DISTINCT context_id) FROM read_csv('{TEST_DIR}/sink_files_spelled/duckdb_log_contexts.csv')
+----
+true
+
+# a sink that returns to a directory it wrote to before does not write the contexts there again
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/sink_files_spelled_elsewhere'})
+
+statement ok
+SELECT write_log('elsewhere', scope := 'database')
+
+statement ok
+CALL enable_log_sink('spelled', config := {path: '{TEST_DIR}/sink_files_spelled'})
+
+statement ok
+SELECT write_log('back again', scope := 'database')
+
+query II
+SELECT message, count(*) FROM duckdb_logs('spelled', denormalized_table := true) WHERE message IN ('first spelling', 'second spelling', 'back again') GROUP BY message ORDER BY message
+----
+back again	1
+first spelling	1
+second spelling	1
+
+query I
+SELECT count(*) = count(DISTINCT context_id) FROM read_csv('{TEST_DIR}/sink_files_spelled/duckdb_log_contexts.csv')
+----
+true
+
+# a paused sink writes its contexts again when its files were emptied meanwhile, here by another sink
+statement ok
+CALL enable_log_sink('taken_a', type := 'file', config := {path: '{TEST_DIR}/sink_files_taken'})
+
+statement ok
+SELECT write_log('before the other sink', scope := 'database')
+
+statement ok
+CALL disable_log_sink('taken_a')
+
+statement ok
+CALL enable_log_sink('taken_b', type := 'file', config := {path: '{TEST_DIR}/sink_files_taken'})
+
+statement ok
+CALL truncate_duckdb_logs('taken_b')
+
+statement ok
+CALL disable_log_sink('taken_b')
+
+statement ok
+CALL enable_log_sink('taken_a')
+
+statement ok
+SELECT write_log('after the other sink', scope := 'database')
+
+query II
+SELECT (SELECT count(*) FROM duckdb_logs('taken_a') WHERE message = 'after the other sink'), (SELECT count(*) FROM duckdb_logs('taken_a', denormalized_table := true) WHERE message = 'after the other sink')
+----
+1	1
+
+# a sink that takes over the files of another sink does not write the contexts that one wrote again
+statement ok
+CALL enable_log_sink('handed_a', type := 'file', config := {path: '{TEST_DIR}/sink_files_handed'})
+
+statement ok
+SELECT write_log('by the first sink', scope := 'database')
+
+statement ok
+CALL disable_log_sink('handed_a')
+
+statement ok
+CALL enable_log_sink('handed_b', type := 'file', config := {path: '{TEST_DIR}/sink_files_handed'})
+
+statement ok
+SELECT write_log('by the second sink', scope := 'database')
+
+query I
+SELECT count(*) FROM duckdb_logs('handed_b', denormalized_table := true) WHERE message = 'by the second sink'
+----
+1
+
+query I
+SELECT count(*) = count(DISTINCT context_id) FROM read_csv('{TEST_DIR}/sink_files_handed/duckdb_log_contexts.csv')
+----
+true
+
+# the delimiter can be a digit, the contexts are written once all the same
+statement ok
+CALL enable_log_sink('digit_delim', type := 'file', log_types := [''], config := {path: '{TEST_DIR}/sink_files_digit_delim', delim: '1'})
+
+statement ok
+SELECT write_log('first', scope := 'database')
+
+statement ok
+CALL disable_log_sink('digit_delim')
+
+statement ok
+CALL enable_log_sink('digit_delim')
+
+statement ok
+SELECT write_log('second', scope := 'database')
+
+statement ok
+CALL disable_log_sink('digit_delim')
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/sink_files_digit_delim/duckdb_log_contexts.csv', delim := '1', header := true)
+----
+1
+
+# '~' is the home directory of the database, as when the file is opened
+statement ok
+SET GLOBAL home_directory = '{TEST_DIR}/sink_files_home'
+
+statement ok
+CALL enable_log_sink('home_normalized', type := 'file', config := {path: '~/audit'})
+
+statement error
+CALL enable_log_sink('home_flat', type := 'file', config := {path: '{TEST_DIR}/sink_files_home/audit/duckdb_log_entries.csv'})
+----
+<REGEX>:.*Log sink 'home_normalized' already writes to .*
+
+statement ok
+RESET GLOBAL home_directory

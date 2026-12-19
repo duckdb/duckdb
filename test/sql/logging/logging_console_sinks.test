@@ -1,0 +1,33 @@
+# name: test/sql/logging/logging_console_sinks.test
+# description: Two sinks that print to the console warn when they print the same log entries, once the call is valid
+# group: [logging]
+
+require noforcestorage
+
+# the fatal level keeps the console quiet
+statement ok
+CALL enable_log_sink('console', type := 'stdout', level := 'fatal')
+
+statement ok
+SET enable_logging = true
+
+statement ok
+SET warnings_as_errors = true
+
+# a call that fails does not warn first, the warning would be its error
+statement error
+CALL enable_log_sink('console2', type := 'stdout', level := 'fatal', config := {path: 'x'})
+----
+Log sink 'console2' is a 'stdout' log sink, which has no option 'path'
+
+# a valid call warns
+statement error
+CALL enable_log_sink('console2', type := 'stdout', level := 'fatal')
+----
+The 'console2' log sink and the 'console' log sink both print the log entries to the console
+
+statement ok
+SET warnings_as_errors = false
+
+statement ok
+CALL disable_log_sink('console')

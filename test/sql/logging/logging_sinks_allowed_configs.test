@@ -1,0 +1,37 @@
+# name: test/sql/logging/logging_sinks_allowed_configs.test
+# description: With the configuration locked, enable_log_sink needs every logging setting it changes to be allowed
+# group: [logging]
+
+require noforcestorage
+
+statement ok
+SET allowed_configs = ['enable_logging', 'enabled_log_types', 'logging_level', 'logging_storage']
+
+statement ok
+CALL enable_log_sink('audit', type := 'memory')
+
+statement ok
+PREPARE stop_audit AS SELECT * FROM disable_log_sink('audit')
+
+statement ok
+SET lock_configuration = true
+
+# the log types of a sink set its logging_mode, which is not allowed
+statement error
+CALL enable_log_sink('default', log_types := ['QueryLog'])
+----
+Cannot call enable_log_sink - the configuration has been locked
+
+query I
+SELECT current_setting('logging_mode')
+----
+LEVEL_ONLY
+
+# turning a sink off only needs enable_logging
+statement ok
+EXECUTE stop_audit
+
+query II
+SELECT name, active FROM duckdb_log_sinks() WHERE name = 'audit'
+----
+audit	false

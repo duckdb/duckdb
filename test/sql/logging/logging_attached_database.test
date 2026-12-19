@@ -11,7 +11,7 @@ statement ok
 ATTACH '{TEST_DIR}/logging_attached_database.duckdb' AS logged_db;
 
 statement ok
-CALL enable_logging('FileSystem', storage = 'memory');
+CALL enable_logging('FileSystem', type = 'memory');
 
 statement ok
 CREATE TABLE logged_db.t AS SELECT range AS i FROM range(1000);
@@ -47,7 +47,7 @@ WHERE type = 'FileSystem' AND contains(message, 'logging_attached_database.duckd
 0
 
 statement ok
-CALL enable_logging('FileSystem', storage = 'memory');
+CALL enable_logging('FileSystem', type = 'memory');
 
 statement ok
 INSERT INTO logged_db.t VALUES (1001);
@@ -78,7 +78,7 @@ statement ok
 CREATE TABLE logged_db.t(i INTEGER);
 
 statement ok
-CALL enable_logging('FileSystem', storage = 'memory');
+CALL enable_logging('FileSystem', type = 'memory');
 
 statement ok
 INSERT INTO logged_db.t VALUES (1);
@@ -106,7 +106,7 @@ WHERE type = 'FileSystem' AND contains(message, 'late_wal_logging.duckdb.wal","o
 0
 
 statement ok
-CALL enable_logging('FileSystem', storage = 'memory');
+CALL enable_logging('FileSystem', type = 'memory');
 
 statement ok
 INSERT INTO logged_db.t VALUES (3);
