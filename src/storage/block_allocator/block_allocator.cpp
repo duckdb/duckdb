@@ -155,7 +155,14 @@ idx_t AllocatorCacheRetention::Target(const idx_t now_ms) const {
 //===--------------------------------------------------------------------===//
 // Memory Helpers
 //===--------------------------------------------------------------------===//
-static data_ptr_t AllocateVirtualMemory(const idx_t size) {
+#ifdef DUCKDB_HUGE_PAGES
+static constexpr bool kUseHugePages = true;
+#else
+static constexpr bool kUseHugePages = false;
+#endif
+
+static data_ptr_t AllocateVirtualMemory(const idx_t size, const bool use_huge_pages) {
+	(void)use_huge_pages; // only used on Linux
 #if INTPTR_MAX == INT32_MAX
 	// Disable on 32-bit
 	return nullptr;
@@ -171,7 +178,16 @@ static data_ptr_t AllocateVirtualMemory(const idx_t size) {
 	flags |= MAP_NORESERVE;
 #endif
 	const auto ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, flags, -1, 0);
-	return ptr == MAP_FAILED ? nullptr : data_ptr_cast(ptr);
+	if (ptr == MAP_FAILED) {
+		return nullptr;
+	}
+#if defined(__linux__) && defined(MADV_HUGEPAGE)
+	if (use_huge_pages) {
+		// Best effort: this is a request, the kernel may still use regular pages.
+		madvise(ptr, size, MADV_HUGEPAGE);
+	}
+#endif
+	return data_ptr_cast(ptr);
 #endif
 }
 
@@ -1127,7 +1143,8 @@ bool BlockAllocatorPool::InitializePool() const {
 		return false;
 	}
 
-	const auto pointer = AllocateVirtualMemory(pool_size);
+	const bool sparse = backing_granularity < block_size;
+	const auto pointer = AllocateVirtualMemory(pool_size, kUseHugePages && !sparse);
 	if (!pointer || (backing_granularity < block_size && !DisableHugePages(pointer, pool_size)) ||
 	    !ProtectPoolGuards(pointer)) {
 		touched->ReleaseOverflow();
