@@ -718,6 +718,95 @@ static void CheckDeserializedListCount(idx_t list_count, idx_t count) {
 	}
 }
 
+static bool ValidateVarcharLengths(const uint32_t *lengths, const ValidityMask &validity, idx_t count,
+                                   idx_t total_bytes) {
+	if (validity.CannotHaveNull()) {
+		if (count > NumericLimits<uint32_t>::Maximum()) {
+			throw SerializationException("Failed to deserialize vector: vector count %llu exceeds maximum", count);
+		}
+		idx_t required_bytes = 0;
+		uint32_t max_len = 0;
+		for (idx_t i = 0; i < count; ++i) {
+			required_bytes += lengths[i];
+			max_len = MaxValue<uint32_t>(max_len, lengths[i]);
+		}
+		if (required_bytes > total_bytes) {
+			throw SerializationException(
+			    "Failed to deserialize vector: string lengths exceed the serialized string data");
+		}
+		return max_len > string_t::INLINE_LENGTH;
+	}
+
+	bool has_non_inlined = false;
+	idx_t remaining_bytes = total_bytes;
+	for (idx_t i = 0; i < count; ++i) {
+		if (!validity.RowIsValidUnsafe(i)) {
+			continue;
+		}
+		if (lengths[i] > remaining_bytes) {
+			throw SerializationException(
+			    "Failed to deserialize vector: string lengths exceed the serialized string data");
+		}
+		remaining_bytes -= lengths[i];
+		if (lengths[i] > string_t::INLINE_LENGTH) {
+			has_non_inlined = true;
+		}
+	}
+	return has_non_inlined;
+}
+
+static void DeserializeVarcharV2(Deserializer &deserializer, Vector &vector, const ValidityMask &validity, idx_t count,
+                                 idx_t total_bytes) {
+	constexpr idx_t STACK_LENGTH_COUNT = 64;
+	constexpr idx_t STACK_BYTE_SIZE = 256;
+
+	uint32_t stack_lengths[STACK_LENGTH_COUNT];
+	unsafe_unique_array<uint32_t> heap_lengths;
+	auto lengths = stack_lengths;
+	if (count > STACK_LENGTH_COUNT) {
+		heap_lengths = make_unsafe_uniq_array_uninitialized<uint32_t>(count);
+		lengths = heap_lengths.get();
+	}
+	deserializer.ReadProperty(108, "length_data", data_ptr_cast(lengths), count * sizeof(uint32_t));
+
+	const bool has_non_inlined = ValidateVarcharLengths(lengths, validity, count, total_bytes);
+
+	data_t stack_bytes[STACK_BYTE_SIZE];
+	unsafe_unique_array<data_t> temp_bytes;
+	unique_ptr<StringDeserializeHolder> byte_data_buffer;
+	data_ptr_t byte_target;
+	if (has_non_inlined) {
+		byte_data_buffer = make_uniq<StringDeserializeHolder>(total_bytes);
+		byte_target = byte_data_buffer->data.get();
+	} else if (total_bytes > STACK_BYTE_SIZE) {
+		temp_bytes = make_unsafe_uniq_array_uninitialized<data_t>(total_bytes);
+		byte_target = temp_bytes.get();
+	} else {
+		byte_target = stack_bytes;
+	}
+	deserializer.ReadProperty(109, "byte_data", byte_target, total_bytes);
+	if (byte_data_buffer) {
+		StringVector::AddAuxiliaryData(vector, std::move(byte_data_buffer));
+	}
+
+	auto byte_read_ptr = const_char_ptr_cast(byte_target);
+	auto strings = FlatVector::GetDataMutable<string_t>(vector);
+	if (validity.CannotHaveNull()) {
+		for (idx_t i = 0; i < count; ++i) {
+			strings[i] = string_t(byte_read_ptr, lengths[i]);
+			byte_read_ptr += lengths[i];
+		}
+	} else {
+		for (idx_t i = 0; i < count; ++i) {
+			if (!validity.RowIsValidUnsafe(i)) {
+				continue;
+			}
+			strings[i] = string_t(byte_read_ptr, lengths[i]);
+			byte_read_ptr += lengths[i];
+		}
+	}
+}
+
 void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 	auto &logical_type = GetType();
 
@@ -726,8 +815,12 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 
 	// first handle deserialization of compressed vector types
 	if (vtype == VectorType::CONSTANT_VECTOR) {
+		if (!buffer || GetVectorType() != VectorType::FLAT_VECTOR || buffer->Capacity() != 1) {
+			Initialize(VectorDataInitialization::UNINITIALIZED, 1);
+		}
 		Vector::Deserialize(deserializer, 1); // read a vector of size 1
 		Vector::SetVectorType(VectorType::CONSTANT_VECTOR);
+		FlatVector::SetSize(*this, count);
 		return;
 	} else if (vtype != VectorType::FLAT_VECTOR) {
 		buffer = VectorBuffer::Deserialize(deserializer, vtype, logical_type, count);
@@ -748,8 +841,9 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 		                                                                                    GeometryStorageType::WKB);
 	}
 
+	CheckCapacity(count);
 	auto &validity = FlatVector::ValidityMutable(*this);
-	auto validity_count = MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE);
+	const auto validity_count = buffer->Capacity();
 	validity.Reset(validity_count);
 	const auto has_validity_mask = deserializer.ReadProperty<bool>(100, "has_validity_mask");
 	if (has_validity_mask) {
@@ -758,12 +852,9 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 	}
 
 	if (TypeIsConstantSize(logical_type.InternalType())) {
-		// constant size type: read fixed amount of data
+		// constant size type: read fixed amount of data directly into the vector buffer
 		auto column_size = GetTypeIdSize(logical_type.InternalType()) * count;
-		auto ptr = make_unsafe_uniq_array_uninitialized<data_t>(column_size);
-		deserializer.ReadProperty(102, "data", ptr.get(), column_size);
-
-		VectorOperations::ReadFromStorage(ptr.get(), count, *this);
+		deserializer.ReadProperty(102, "data", FlatVector::GetDataMutable(*this), column_size);
 	} else if (is_geo_type) {
 		auto blobs = FlatVector::GetDataMutable<string_t>(*this);
 
@@ -797,35 +888,12 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 	} else {
 		switch (logical_type.InternalType()) {
 		case PhysicalType::VARCHAR: {
-			auto strings = FlatVector::GetDataMutable<string_t>(*this);
 			auto byte_data_length =
 			    deserializer.ReadPropertyWithExplicitDefault<optional_idx>(107, "byte_data_length", optional_idx());
 			if (byte_data_length.IsValid()) { // new serialization
-				auto length_data_length = count * sizeof(uint32_t);
-				auto length_data = make_unsafe_uniq_array_uninitialized<data_t>(length_data_length);
-				deserializer.ReadProperty(108, "length_data", length_data.get(), length_data_length);
-
-				auto byte_data_buffer = make_uniq<StringDeserializeHolder>(byte_data_length.GetIndex());
-				// directly read into a string buffer we can glue to the vector
-				deserializer.ReadProperty(109, "byte_data", byte_data_buffer->data.get(), byte_data_length.GetIndex());
-				auto lengths_read_ptr = reinterpret_cast<uint32_t *>(length_data.get());
-				auto byte_read_ptr = reinterpret_cast<const char *>(byte_data_buffer->data.get());
-				StringVector::AddAuxiliaryData(*this, std::move(byte_data_buffer));
-
-				idx_t remaining_bytes = byte_data_length.GetIndex();
-				for (idx_t i = 0; i < count; ++i) {
-					if (!validity.RowIsValid(i)) {
-						continue;
-					}
-					if (lengths_read_ptr[i] > remaining_bytes) {
-						throw SerializationException(
-						    "Failed to deserialize vector: string lengths exceed the serialized string data");
-					}
-					remaining_bytes -= lengths_read_ptr[i];
-					strings[i] = string_t(byte_read_ptr, lengths_read_ptr[i]);
-					byte_read_ptr += lengths_read_ptr[i];
-				}
+				DeserializeVarcharV2(deserializer, *this, validity, count, byte_data_length.GetIndex());
 			} else { // this is ye olde way of string serialization
+				auto strings = FlatVector::GetDataMutable<string_t>(*this);
 				idx_t entry_count = 0;
 				deserializer.ReadList(102, "data", [&](Deserializer::List &list, idx_t i) {
 					CheckDeserializedListIndex(i, count);
@@ -854,7 +922,9 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 		case PhysicalType::LIST: {
 			// Read the list size
 			auto list_size = deserializer.ReadProperty<uint64_t>(104, "list_size");
-			ListVector::Reserve(*this, list_size);
+			if (list_size > 0) {
+				ListVector::Reserve(*this, list_size);
+			}
 			ListVector::SetListSize(*this, list_size);
 
 			// Read the entries
@@ -901,6 +971,7 @@ void Vector::Deserialize(Deserializer &deserializer, idx_t count) {
 			throw InternalException("Unimplemented variable width type for Vector::Deserialize!");
 		}
 	}
+	FlatVector::SetSize(*this, count);
 }
 
 void Vector::SetVectorType(VectorType new_vector_type) {

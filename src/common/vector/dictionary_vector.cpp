@@ -324,7 +324,7 @@ buffer_ptr<VectorBuffer> DictionaryBuffer::Deserialize(Deserializer &deserialize
 			                             sel.get_index(i), dict_count);
 		}
 	}
-	Vector dict(type, MaxValue<idx_t>(dict_count, STANDARD_VECTOR_SIZE));
+	Vector dict(type, dict_count);
 	dict.Deserialize(deserializer, dict_count);
 	FlatVector::SetSize(dict, dict_count);
 	dict.Slice(sel, count);

@@ -140,7 +140,9 @@ void BinaryDeserializer::ReadDataPtr(data_ptr_t &ptr_p, idx_t count) {
 	if (len != count) {
 		throw SerializationException("Tried to read blob of %d size, but only %d elements are available", count, len);
 	}
-	ReadData(ptr_p, count);
+	if (count > 0) {
+		ReadData(ptr_p, count);
+	}
 }
 
 } // namespace duckdb
