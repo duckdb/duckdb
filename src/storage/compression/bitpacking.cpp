@@ -292,15 +292,6 @@ public:
 		                                                              minimum_delta, delta_offset);
 	}
 
-	template <class T_INNER, class T_U = typename MakeUnsigned<T_INNER>::type>
-	void SubtractFrameOfReference(T_INNER *buffer, T_INNER frame_of_reference) {
-		static_assert(NumericLimits<T_INNER>::IsIntegral(), "Integral type required.");
-
-		for (idx_t i = 0; i < compression_buffer_idx; i++) {
-			reinterpret_cast<T_U *>(buffer)[i] -= static_cast<T_U>(frame_of_reference);
-		}
-	}
-
 	template <class OP>
 	bool Flush() {
 		if (compression_buffer_idx == 0) {
@@ -346,8 +337,6 @@ public:
 			bool prefer_for = can_do_for && delta_required_bitwidth >= regular_required_bitwidth;
 
 			if (!prefer_for && mode != BitpackingMode::FOR) {
-				SubtractFrameOfReference(delta_buffer, minimum_delta);
-
 				OP::WriteDeltaFor(reinterpret_cast<T *>(delta_buffer), compression_buffer_validity,
 				                  delta_required_bitwidth, static_cast<T>(minimum_delta), delta_offset,
 				                  compression_buffer, compression_buffer_idx, data_ptr);
@@ -367,7 +356,6 @@ public:
 
 		if (can_do_for) {
 			auto width = BitpackingPrimitives::MinimumBitWidth<T, false>(min_max_diff);
-			SubtractFrameOfReference(compression_buffer, minimum);
 			OP::WriteFor(compression_buffer, compression_buffer_validity, width, minimum, compression_buffer_idx,
 			             data_ptr);
 
@@ -478,6 +466,18 @@ public:
 
 public:
 	struct BitpackingWriter {
+		static void SubtractFrameOfReference(T *values, T frame_of_reference, idx_t count) {
+			static_assert(NumericLimits<T>::IsIntegral(), "Integral type required.");
+			using T_U = typename MakeUnsigned<T>::type;
+
+			auto unsigned_values = reinterpret_cast<T_U *>(values);
+			const auto frame = static_cast<T_U>(frame_of_reference);
+
+			for (idx_t i = 0; i < count; i++) {
+				unsigned_values[i] -= frame;
+			}
+		}
+
 		static void WriteConstant(T constant, idx_t count, void *data_ptr, bool all_invalid) {
 			auto state = reinterpret_cast<BitpackingCompressionState<T, WRITE_STATISTICS> *>(data_ptr);
 
@@ -511,6 +511,7 @@ public:
 			WriteData(state->data_ptr, static_cast<T>(width));
 			WriteData(state->data_ptr, delta_offset);
 
+			SubtractFrameOfReference(values, frame_of_reference, count);
 			BitpackingPrimitives::PackBuffer<T, false>(state->data_ptr, values, count, width);
 			state->data_ptr += bp_size;
 
@@ -528,6 +529,7 @@ public:
 			WriteData(state->data_ptr, frame_of_reference);
 			WriteData(state->data_ptr, (T)width);
 
+			SubtractFrameOfReference(values, frame_of_reference, count);
 			BitpackingPrimitives::PackBuffer<T, false>(state->data_ptr, values, count, width);
 			state->data_ptr += bp_size;
 
