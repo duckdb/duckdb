@@ -164,7 +164,7 @@ public:
 struct FilterInfoWithTotalDomains {
 public:
 	FilterInfoWithTotalDomains(JoinPredicate &predicate, RelationsSetToStats &relation_set_to_stats,
-	                           optional_idx filter_domain_class = optional_idx())
+	                           optional_idx filter_domain_class)
 	    : predicate(predicate), left_domain(relation_set_to_stats.domain_estimate.GetDistinctCount(
 	                                predicate, predicate.GetStatsBinding(true))),
 	      right_domain(
@@ -824,11 +824,65 @@ CardinalityValue CardinalityEstimation::EqualityEstimates::GetFallbackCorrection
 	return correction;
 }
 
+struct PartialFilterTerm {
+	idx_t term_index;
+	idx_t class_index;
+};
+
+static void ApplySubsetFilterBounds(vector<EqualitySelectivityInput> &equality_terms,
+                                    const vector<PartialFilterTerm> &partial_filter_terms,
+                                    const vector<RelationsSetToStats> &relation_set_stats) {
+	// Restrict each connected component of a mixed equivalence class independently when all of its
+	// active bindings have supported filter bounds.
+	unordered_map<idx_t, vector<idx_t>> class_terms;
+	for (auto &entry : partial_filter_terms) {
+		class_terms[entry.class_index].push_back(entry.term_index);
+	}
+	for (auto &entry : class_terms) {
+		auto &filter_bounds = relation_set_stats[entry.first].filter_bounds;
+		JoinEqualityGroups components;
+		for (auto term_index : entry.second) {
+			auto &predicate = equality_terms[term_index].predicate.get();
+			D_ASSERT(predicate.IsEquivalencePredicate());
+			components.AddEquality(predicate.GetEqualityBinding(true), predicate.GetEqualityBinding(false));
+		}
+		unordered_map<idx_t, vector<idx_t>> component_terms;
+		for (auto term_index : entry.second) {
+			auto &predicate = equality_terms[term_index].predicate.get();
+			auto group = components.GetGroup(predicate.GetEqualityBinding(true));
+			component_terms[group].push_back(term_index);
+		}
+		for (auto &component : component_terms) {
+			bool all_active_bounded = true;
+			idx_t retained_bound = 0;
+			for (auto term_index : component.second) {
+				auto &predicate = equality_terms[term_index].predicate.get();
+				for (bool left : {true, false}) {
+					auto bound_entry = filter_bounds.find(predicate.GetEqualityBinding(left));
+					if (bound_entry == filter_bounds.end()) {
+						all_active_bounded = false;
+						break;
+					}
+					retained_bound = MaxValue(retained_bound, bound_entry->second);
+				}
+				if (!all_active_bounded) {
+					break;
+				}
+			}
+			if (!all_active_bounded) {
+				continue;
+			}
+			CardinalityValue bound_value(retained_bound);
+			for (auto term_index : component.second) {
+				auto &term = equality_terms[term_index];
+				term.left_domain.distinct_count = MinValue(term.left_domain.distinct_count, bound_value);
+				term.right_domain.distinct_count = MinValue(term.right_domain.distinct_count, bound_value);
+			}
+		}
+	}
+}
+
 CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
-	struct PartialFilterTerm {
-		idx_t term_index;
-		idx_t class_index;
-	};
 	vector<EqualitySelectivityInput> equality_terms;
 	vector<PartialFilterTerm> partial_filter_terms;
 	vector<reference<JoinRelationSet>> pairs;
@@ -864,39 +918,7 @@ CardinalityValue CardinalityEstimation::GetSelectivity(JoinRelationSet &set) {
 		}
 	}
 	if (!partial_filter_terms.empty()) {
-		// Restrict mixed equivalence classes only when every active binding in this subset has a supported bound.
-		unordered_map<idx_t, vector<idx_t>> class_terms;
-		for (auto &entry : partial_filter_terms) {
-			class_terms[entry.class_index].push_back(entry.term_index);
-		}
-		for (auto &entry : class_terms) {
-			auto &filter_bounds = relation_set_stats[entry.first].filter_bounds;
-			bool all_active_bounded = true;
-			idx_t retained_bound = 0;
-			for (auto term_index : entry.second) {
-				auto &predicate = equality_terms[term_index].predicate.get();
-				for (bool left : {true, false}) {
-					auto bound_entry = filter_bounds.find(predicate.GetEqualityBinding(left));
-					if (bound_entry == filter_bounds.end()) {
-						all_active_bounded = false;
-						break;
-					}
-					retained_bound = MaxValue(retained_bound, bound_entry->second);
-				}
-				if (!all_active_bounded) {
-					break;
-				}
-			}
-			if (!all_active_bounded) {
-				continue;
-			}
-			CardinalityValue bound_value(retained_bound);
-			for (auto term_index : entry.second) {
-				auto &term = equality_terms[term_index];
-				term.left_domain.distinct_count = MinValue(term.left_domain.distinct_count, bound_value);
-				term.right_domain.distinct_count = MinValue(term.right_domain.distinct_count, bound_value);
-			}
-		}
+		ApplySubsetFilterBounds(equality_terms, partial_filter_terms, relation_set_stats);
 	}
 	EqualitySelectivity equalities(equality_terms);
 	EqualityEstimates estimates(*this, equalities);
