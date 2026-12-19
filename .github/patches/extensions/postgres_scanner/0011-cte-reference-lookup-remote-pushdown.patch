@@ -71,10 +71,10 @@ index 6752a2a..ab4f9a7 100644
  string PostgresSQLWriter::WriteIdentifier(const string &identifier) {
 diff --git a/test/sql/remote_pushdown/remote_pushdown_scope.test b/test/sql/remote_pushdown/remote_pushdown_scope.test
 new file mode 100644
-index 0000000..146196a
+index 0000000..54ce410
 --- /dev/null
 +++ b/test/sql/remote_pushdown/remote_pushdown_scope.test
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,101 @@
 +# name: test/sql/remote_pushdown/remote_pushdown_scope.test
 +# description: Test the scope of a CTE with the name of a table in a query that is pushed down into Postgres
 +# group: [remote_pushdown]
@@ -137,6 +137,20 @@ index 0000000..146196a
 +1
 +2
 +3
++
++# the same with the bare name of the table
++statement ok
++USE {db}
++
++query I
++SELECT x FROM rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++statement ok
++USE memory
 +
 +endloop
 +
