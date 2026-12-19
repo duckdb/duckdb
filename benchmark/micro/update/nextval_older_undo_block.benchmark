@@ -1,0 +1,17 @@
+# name: benchmark/micro/update/nextval_older_undo_block.benchmark
+# description: nextval in a transaction whose sequence undo entry sits behind a large DELETE's undo
+# group: [update]
+
+# init runs once on the benchmark's connection, so the transaction stays open across the timed runs
+init
+CREATE SEQUENCE s;
+CREATE TABLE junk AS SELECT range AS i FROM range(10000000);
+BEGIN;
+SELECT nextval('s');
+DELETE FROM junk WHERE i % 2 = 0;
+
+run
+SELECT count(nextval('s')) FROM range(10000000);
+
+result I
+10000000

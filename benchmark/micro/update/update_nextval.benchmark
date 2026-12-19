@@ -1,0 +1,13 @@
+# name: benchmark/micro/update/update_nextval.benchmark
+# description: UPDATE with nextval, where most calls find the sequence's undo entry in an older undo block
+# group: [update]
+
+load
+CREATE SEQUENCE s;
+CREATE TABLE t AS SELECT range AS id FROM range(10000000);
+
+run
+UPDATE t SET id = nextval('s');
+
+result I
+10000000

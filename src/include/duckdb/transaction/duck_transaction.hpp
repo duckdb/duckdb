@@ -14,6 +14,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/transaction/undo_buffer.hpp"
+#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
 namespace duckdb {
@@ -35,6 +36,11 @@ struct CommitInfo {
 	idx_t wal_sync_offset = 0;
 	//! Whether the commit left deleted rows in deleted_rows_in_use for cleanup
 	bool has_index_deletes = false;
+};
+
+struct SequenceUsage {
+	UndoBufferPointer undo_entry;
+	SequenceValue value;
 };
 
 class DuckTransaction : public Transaction {
@@ -126,6 +132,8 @@ public:
 	}
 
 private:
+	//! Copies the latest value of every used sequence into its undo entry, for the WAL
+	void WriteSequenceUsage();
 	//! The undo buffer is used to store old versions of rows that are updated
 	//! or deleted
 	UndoBuffer undo_buffer;
@@ -143,8 +151,8 @@ private:
 	StorageLockKey vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! Map of all sequences that were used during the transaction and the value they had in this transaction
-	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
+	//! Map of all sequences that were used during the transaction to their latest value and its undo entry
+	reference_map_t<SequenceCatalogEntry, SequenceUsage> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	atomic<bool> is_checkpoint_transaction {false};
 };

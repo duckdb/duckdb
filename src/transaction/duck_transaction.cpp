@@ -146,24 +146,32 @@ UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entr
 }
 
 void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const SequenceData &data) {
+	SequenceValue value;
+	value.entry = &sequence;
+	value.usage_count = data.usage_count;
+	value.counter = data.counter;
+	value.has_last_value = data.last_value.has_value();
+	value.last_value = data.last_value.value_or(0);
+
 	lock_guard<mutex> l(sequence_lock);
 	auto entry = sequence_usage.find(sequence);
 	if (entry == sequence_usage.end()) {
+		// CreateEntry's handle is still pinned, so filling the entry now is free and it's never left uninitialized
 		auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue));
-		auto sequence_info = reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable());
-		sequence_info->entry = &sequence;
-		sequence_info->usage_count = data.usage_count;
-		sequence_info->counter = data.counter;
-		sequence_info->has_last_value = data.last_value.has_value();
-		sequence_info->last_value = data.last_value.value_or(0);
-		sequence_usage.emplace(sequence, *sequence_info);
-	} else {
-		auto &sequence_info = entry->second.get();
-		D_ASSERT(RefersToSameObject(*sequence_info.entry, sequence));
-		sequence_info.usage_count = data.usage_count;
-		sequence_info.counter = data.counter;
-		sequence_info.has_last_value = data.last_value.has_value();
-		sequence_info.last_value = data.last_value.value_or(0);
+		*reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable()) = value;
+		sequence_usage.emplace(sequence, SequenceUsage {undo_entry.GetBufferPointer(), value});
+		return;
+	}
+	// WriteSequenceUsage copies this into the undo entry at commit, so nextval never has to pin the undo block
+	D_ASSERT(RefersToSameObject(*entry->second.value.entry, sequence));
+	entry->second.value = value;
+}
+
+void DuckTransaction::WriteSequenceUsage() {
+	lock_guard<mutex> l(sequence_lock);
+	for (auto &entry : sequence_usage) {
+		auto undo_entry = entry.second.undo_entry.Pin();
+		*reinterpret_cast<SequenceValue *>(undo_entry.GetDataMutable()) = entry.second.value;
 	}
 }
 
@@ -270,6 +278,7 @@ ErrorData DuckTransaction::WriteToWAL(ClientContext &context, AttachedDatabase &
 		auto wal = db.GetStorageManager().GetWAL();
 		auto &profiler = QueryProfiler::Get(context.GetContext());
 		auto wal_timer = profiler.StartTimer<MetricStorageWriteToWALLatency>();
+		WriteSequenceUsage();
 		undo_buffer.WriteToWAL(*wal, commit_state.get());
 		wal_timer.EndTimer();
 
