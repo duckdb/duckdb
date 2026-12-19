@@ -136,8 +136,7 @@ public:
 		}
 		return function.bind && (!bind_data || bind_data->SupportStatementCache());
 	}
-	//! Whether a serialized scan can be restored at all: through its callbacks, or bound again from its call
-	//! arguments. Weaker than SupportSerialization, the new binding can differ from the one that was serialized.
+	//! Whether a serialized scan can be restored, through its callbacks or by binding it again from its call
 	bool SupportRebindSerialization() const {
 		return function.verify_serialization && (function.HasSerializationCallbacks() || function.bind);
 	}
