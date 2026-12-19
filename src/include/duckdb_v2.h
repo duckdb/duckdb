@@ -3636,10 +3636,12 @@ typedef struct _duckdb_v2_file_system {
 
 /*!
  * An owned opaque handle to an open file, produced by `duckdb_v2_file_system_open()` and destroyed with
- * `duckdb_v2_file_destroy()`. Read, write, seek and sync through the `file_*` functions. Only usable while the file
- * system it was opened through is still valid. A file opened through the context that the open of a file shared between
- * clients receives is bound to the database instead, and stays usable while the database is (see
- * `duckdb_v2_context_get_file_system()`).
+ * `duckdb_v2_file_destroy()`. Read, write, seek and sync through the `file_*` functions. Only usable while the client
+ * it was opened for is open: the connection, for a file system borrowed from a connection or from a context of a
+ * connection, or the database, for one borrowed from the instance or from a context of the instance. A file opened
+ * through the context that the open of a file shared between clients receives is bound to the database instead, and
+ * stays usable while the database is (see `duckdb_v2_context_get_file_system()`). Either way, the file can outlive the
+ * borrowed file system handle it was opened through.
  */
 typedef struct _duckdb_v2_file {
 	void *internal_ptr;
@@ -3712,7 +3714,9 @@ typedef void (*duckdb_v2_file_system_path_glob_callback_fn)(const char *path, id
  * Borrows the file system of a context.
  *
  * The returned handle is borrowed: it is valid only for as long as the context is, and must not be destroyed. A context
- * is valid only during the callback that received it, so the file system must not be kept across callbacks either.
+ * is valid only during the callback that received it, so the file system must not be kept across callbacks either. A
+ * file opened through it may be kept, though: it stays usable while the client of the context is, or the database for a
+ * context of the instance.
  *
  * For a context of the database instance (`CONTEXT_SCOPE_INSTANCE`) it is the file system of the database, without a
  * client.

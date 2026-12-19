@@ -741,8 +741,8 @@ public:
 	}
 
 	/// The file system this context reads and writes through. Borrowed, and valid only while the context is. A file it
-	/// opens during the open of a file shared between clients is bound to the database, so the file may outlive the
-	/// context.
+	/// opens may be kept beyond that, and stays usable while the client of the context is. A file it opens during the
+	/// open of a file shared between clients is bound to the database instead, and stays usable while the database is.
 	auto GetFileSystem() const -> FileSystem;
 
 	/// The factory values, types and data chunks are created through in this context.
@@ -7761,9 +7761,11 @@ private:
 	}
 };
 
-/// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction. Only usable while the `FileSystem` it
-/// came from is still valid. A file opened through the context of a shared open (see
-/// `VirtualFileSystem::Info::TryGetContext`) is bound to the database instead, and stays usable while the database is.
+/// An open file, obtained from `FileSystem::OpenFile`. Closes on destruction. Only usable while the client it was
+/// opened for is open: the connection, for a `FileSystem` of a connection or of a context of a connection, or the
+/// database, for one of the instance or of a context of the instance. It can outlive the `FileSystem` it came from. A
+/// file opened through the context of a shared open (see `VirtualFileSystem::Info::TryGetContext`) is bound to the
+/// database instead, and stays usable while the database is.
 class FileHandle final : public detail::Handle<FileHandle> {
 	friend detail::HandleFactory;
 
