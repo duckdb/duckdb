@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/planner/legacy_case.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/coordinate_system_catalog_entry.hpp"
@@ -46,6 +47,15 @@
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 
 namespace duckdb {
+
+static void CheckStoredNamedLambda(CatalogTransaction transaction, Catalog &catalog, CatalogSet &set,
+                                   CreateInfo &info) {
+	if (!transaction.HasContext() || (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	                                  set.GetEntry(transaction, info.GetQualifiedName().Name()))) {
+		return;
+	}
+	LegacyNamedLambda::Check(transaction.GetContext(), catalog, info);
+}
 
 // a catalog API caller can create a view or a macro without going through the CREATE binder
 static void CheckStoredQueryIsSupported(Catalog &catalog, const CreateInfo &info) {
@@ -215,6 +225,7 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
+	CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(CatalogType::TABLE_ENTRY), info.Base());
 	auto table = make_uniq<DuckTableEntry>(catalog, *this, info);
 	auto &dependencies = info.Base().dependencies;
 
@@ -266,6 +277,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 		break;
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
+		CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(info.type), info);
 		LegacyCase::Normalize(catalog, info);
 		CheckStoredQueryIsSupported(catalog, info);
 		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
@@ -307,6 +319,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateType(CatalogTransaction transa
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
+	CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(CatalogType::VIEW_ENTRY), info);
 	LegacyCase::Normalize(catalog, info);
 	CheckStoredQueryIsSupported(catalog, info);
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
@@ -318,6 +331,8 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateIndex(CatalogTransaction trans
 	// indexes do not require CASCADE to be dropped, they are simply always dropped along with the table
 	info.dependencies.AddDependency(table, DependencyDependentFlags());
 
+	// A function such as typeof can fold away a lambda that the stored key must still bind.
+	CheckStoredNamedLambda(transaction, catalog, GetCatalogSet(CatalogType::INDEX_ENTRY), info);
 	LegacyCase::Normalize(catalog, info);
 	auto index = make_uniq<DuckIndexEntry>(catalog, *this, info, table);
 	auto dependencies = index->dependencies;

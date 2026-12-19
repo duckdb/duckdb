@@ -9,6 +9,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/parser/constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 
@@ -169,6 +170,7 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 		index_count.Append(Value::BIGINT(NumericCast<int64_t>(storage_info.index_info.size())));
 		check_constraint_count.Append(Value::BIGINT(NumericCast<int64_t>(CheckConstraintCount(table))));
 		auto table_info = table.GetInfo();
+		LegacyNamedLambda::RewriteForSQL(context, table, *table_info);
 		table_info->StripCatalogQualification();
 		sql.Append(Value(table_info->ToString()));
 		count++;

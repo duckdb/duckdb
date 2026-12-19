@@ -22,6 +22,7 @@
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -37,6 +38,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -70,13 +72,14 @@ static unique_ptr<CommonTableExpressionInfo> MakeTriggerValidationCTE(const Tabl
 	return alias_cte;
 }
 
-void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema) {
+bool Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema,
+                                 OnAmbiguousQualifier on_ambiguous) {
 	auto &context = retriever.GetContext();
 	if (schema.empty()) {
-		return;
+		return true;
 	}
 	if (!catalog.empty()) {
-		return;
+		return true;
 	}
 	// schema is specified - but catalog is not
 	// try searching for the catalog instead
@@ -84,7 +87,7 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 	auto database = db_manager.GetDatabase(context, schema);
 	if (!database) {
 		//! No database by that name was found
-		return;
+		return true;
 	}
 	// we have a database with this name
 	// check if there is a schema
@@ -103,6 +106,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 			continue;
 		}
 		if (catalog_ptr->CheckAmbiguousCatalogOrSchema(context, schema)) {
+			if (on_ambiguous == OnAmbiguousQualifier::RETURN_UNRESOLVED) {
+				return false;
+			}
 			throw BinderException(
 			    "Ambiguous reference to catalog or schema %s - use a fully qualified path like '%s.%s'", schema,
 			    SQLIdentifier(catalog_name), SQLIdentifier(schema));
@@ -110,6 +116,7 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &c
 	}
 	catalog = schema;
 	schema = Identifier();
+	return true;
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, Identifier &catalog, Identifier &schema) {
@@ -121,17 +128,21 @@ void Binder::BindSchemaOrCatalog(Identifier &catalog, Identifier &schema) {
 	BindSchemaOrCatalog(context, catalog, schema);
 }
 
-void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name) {
+bool Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name,
+                                 OnAmbiguousQualifier on_ambiguous) {
 	auto &path = qualified_name.Path();
 	if (path.size() != 2) {
 		// only a lone qualifier ("x.name") can be either a schema or a catalog - any deeper qualification is
 		// positional and is resolved by ResolveCatalog
-		return;
+		return true;
 	}
 	Identifier catalog;
 	Identifier schema = path[0];
-	BindSchemaOrCatalog(retriever, catalog, schema);
+	if (!BindSchemaOrCatalog(retriever, catalog, schema, on_ambiguous)) {
+		return false;
+	}
 	qualified_name = QualifiedName(std::move(catalog), std::move(schema), qualified_name.Name());
+	return true;
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name) {
@@ -139,8 +150,9 @@ void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualifie
 	BindSchemaOrCatalog(retriever, qualified_name);
 }
 
-void Binder::BindSchemaOrCatalog(QualifiedName &qualified_name) {
-	BindSchemaOrCatalog(context, qualified_name);
+bool Binder::BindSchemaOrCatalog(QualifiedName &qualified_name, OnAmbiguousQualifier on_ambiguous) {
+	CatalogEntryRetriever retriever(context);
+	return BindSchemaOrCatalog(retriever, qualified_name, on_ambiguous);
 }
 
 Identifier Binder::BindCatalog(const Identifier &catalog) {
@@ -346,11 +358,45 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 	entry_retriever.SetCallback(std::move(callback));
 }
 
+class StoredArrowMatchScope {
+public:
+	StoredArrowMatchScope(GlobalBinderState &state, bool track) : state(state), previous(state.stored_arrow_matches) {
+		if (track) {
+			state.stored_arrow_matches = matches;
+		}
+	}
+
+	~StoredArrowMatchScope() {
+		state.stored_arrow_matches = previous;
+	}
+
+	void Resolve() {
+		// Projection, group and order references can be discovered in either order across set operations.
+		bool changed;
+		do {
+			changed = false;
+			for (auto &match : matches) {
+				if (!match.reference->has_value() && match.source->has_value()) {
+					*match.reference = *match.source;
+					changed = true;
+				}
+			}
+		} while (changed);
+	}
+
+private:
+	GlobalBinderState &state;
+	optional_ptr<StoredArrowMatches> previous;
+	StoredArrowMatches matches;
+};
+
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
+                      bool track_stored_arrows) {
 	auto view_binder = Binder::CreateBinder(context);
+	StoredArrowMatchScope matches(*view_binder->global_binder_state, track_stored_arrows);
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
@@ -375,9 +421,105 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	if (stored_in) {
 		stored_in->CheckBoundEmptyMemberNamesAreSupported(*view_binder);
 	}
+	matches.Resolve();
 	result_types = query_node.types;
 	result_names = query_node.names;
 }
+
+// The binder records decisions on copies. Rewrite only the corresponding arguments of the stored query.
+class Binder::StoredQueryArrows {
+public:
+	void Track(QueryNode &query, optional_ptr<const StorageManager> storage) {
+		if (!storage || storage->InMemory() || storage->GetStorageVersion() >= StorageVersion::V2_0_0) {
+			return;
+		}
+		stores_keyword = storage->GetStorageVersion() >= StorageVersion::V1_3_0;
+		VisitQuery(query);
+	}
+
+	bool Tracking() const {
+		return tracked;
+	}
+
+	void Rewrite(QueryNode &query) {
+		if (tracked) {
+			rewriting = true;
+			VisitQuery(query);
+		}
+	}
+
+private:
+	void VisitQuery(QueryNode &query) {
+		auto visit = [&](unique_ptr<ParsedExpression> &expr) {
+			VisitExpression(*expr);
+		};
+		auto visit_item = [&](unique_ptr<ParsedExpression> &expr) {
+			if (!rewriting) {
+				visit(expr);
+				return;
+			}
+			LegacyNamedLambda::VisitSelectItem(*expr, [&] {
+				auto previous = rewrites;
+				visit(expr);
+				return previous != rewrites;
+			});
+		};
+		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(query, visit, /*include_table_function_calls=*/false,
+		                                                        visit_item);
+	}
+
+	void VisitExpression(ParsedExpression &expr) {
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			VisitQuery(*expr.Cast<SubqueryExpression>().Subquery()->node);
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { VisitExpression(child); });
+		if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+			return;
+		}
+		auto &function = expr.Cast<FunctionExpression>();
+		if (function.IsLegacyFunctionCall()) {
+			return;
+		}
+		for (auto &arg : function.GetArgumentsMutable()) {
+			if (arg.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
+				continue;
+			}
+			if (!rewriting) {
+				// Track keyword copies too. Only binding can tell if a positional reader needs the keyword.
+				arg.TrackStoredLambda();
+				tracked = true;
+				continue;
+			}
+			auto selected = std::move(arg.stored_lambda);
+			if (!selected || !selected->has_value()) {
+				continue;
+			}
+			auto &lambda = arg.GetExpressionMutable()->Cast<LambdaExpression>();
+			if (**selected) {
+				if (!stores_keyword) {
+					throw BinderException(lambda, "This named lambda call requires storage version v1.3.0 or higher");
+				}
+				lambda.GetLambdaSyntaxTypeMutable() = LambdaSyntaxType::LAMBDA_KEYWORD;
+			} else {
+				// An older reader could interpret this JSON operand as a lambda.
+				vector<unique_ptr<ParsedExpression>> children;
+				children.push_back(std::move(lambda.LeftMutable()));
+				children.push_back(std::move(lambda.RightMutable()));
+				auto extract = make_uniq<FunctionExpression>(Identifier("json_extract"), std::move(children));
+				extract->SetAlias(lambda.GetAlias());
+				extract->SetQueryLocation(lambda.GetQueryLocation());
+				arg.GetExpressionMutable() = std::move(extract);
+			}
+			rewrites++;
+		}
+	}
+
+private:
+	bool tracked = false;
+	bool rewriting = false;
+	bool stores_keyword = false;
+	idx_t rewrites = 0;
+};
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
@@ -410,14 +552,17 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
-	// the query of the view is stored, the reading engine binds it again
+	// The query of the view is stored, and the reading engine binds it again.
 	optional_ptr<const StorageManager> stored_in;
 	auto &attached = catalog.GetAttached();
 	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
 		stored_in = attached.GetStorageManager();
 	}
+	StoredQueryArrows arrows;
+	arrows.Track(*base.query->node, stored_in);
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
-	         dependencies, base.aliases, base.types, base.names, stored_in);
+	         dependencies, base.aliases, base.types, base.names, stored_in, arrows.Tracking());
+	arrows.Rewrite(*base.query->node);
 }
 
 void Binder::CheckMacroStorageVersion(Catalog &catalog, const CreateMacroInfo &info) {
@@ -686,15 +831,27 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 			}
 
 			// create a copy of the query node because we do not want to alter the original
-			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+			auto &body = *function->Cast<TableMacroFunction>().query_node;
+			StoredQueryArrows arrows;
+			// Substituted arguments can change overload selection after definition.
+			if (!info.temporary && !attached.IsTemporary() && attached.HasStorageManager() &&
+			    function->parameters.empty() && function->default_parameters.empty()) {
+				arrows.Track(body, attached.GetStorageManager());
+			}
+			auto query_node = body.Copy();
 			ParsedExpressionIterator::EnumerateQueryNodeChildren(
 			    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
 				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);
 			    });
+			StoredArrowMatchScope matches(*dummy_binder->global_binder_state, arrows.Tracking());
 			try {
 				dummy_binder->Bind(*query_node);
 			} catch (const std::exception &ex) {
 				error = ErrorData(ex);
+			}
+			if (!error.HasError()) {
+				matches.Resolve();
+				arrows.Rewrite(body);
 			}
 		}
 

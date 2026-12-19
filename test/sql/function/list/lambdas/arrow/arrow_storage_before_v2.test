@@ -18,6 +18,25 @@ statement ok
 CREATE MACRO v15.m(l) AS list_transform(l, (x, i) -> x + i)
 
 statement ok
+CREATE TABLE v15.checked(i INTEGER CHECK (list_transform(list := [i], "lambda" := i -> 7)[1] = 7))
+
+statement ok
+CREATE TABLE v15.t(j INTEGER)
+
+statement ok
+INSERT INTO v15.t VALUES (1), (1), (2)
+
+statement ok
+CREATE VIEW v15.shadowed AS SELECT (SELECT max(list_transform([4], j -> j + 1)[1])) AS r FROM v15.t
+
+query I
+SELECT r FROM v15.shadowed
+----
+5
+5
+5
+
+statement ok
 DETACH v15
 
 statement ok
@@ -92,8 +111,22 @@ Deprecated lambda arrow (->) detected
 statement ok
 SET lambda_syntax = 'DISABLE_SINGLE_ARROW'
 
+# Both representations of the stored CHECK must replay with single arrows disabled.
+query II
+SELECT contains(expression, 'lambda i:') AND NOT contains(expression, ':='), constraint_text = 'CHECK(' || expression || ')'
+FROM duckdb_constraints() WHERE database_name = 'v15' AND table_name = 'checked'
+----
+true	true
+
 statement ok
 CALL truncate_duckdb_logs()
+
+query I
+SELECT r FROM v15.shadowed
+----
+5
+5
+5
 
 query I
 SELECT r FROM v15.v
@@ -145,3 +178,288 @@ query I
 SELECT r FROM wal15.v
 ----
 [2, 3]
+
+require json
+
+# A legacy reader must not reinterpret a JSON arrow as the lambda.
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+foreach version v1.5.0 v2.1.0
+
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed (STORAGE_VERSION '{version}');
+
+statement ok
+CREATE TABLE mixed.docs(doc JSON, x JSON);
+
+statement ok
+INSERT INTO mixed.docs VALUES ('{"a":4}', '{"b":9}');
+
+statement ok
+CREATE VIEW mixed.v AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs;
+
+statement ok
+CREATE VIEW mixed.repeated AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs
+    GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))
+    HAVING invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) = 'b'
+    ORDER BY invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'));
+
+statement ok
+CREATE VIEW mixed.spelling AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM mixed.docs
+    GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b');
+
+# The group key forces keyword storage, but the CTE exposes the original arrow name.
+statement ok
+CREATE VIEW mixed.derived AS
+    WITH c AS (
+        SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))
+        FROM mixed.docs
+        GROUP BY invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b')
+    )
+    SELECT COLUMNS('x ->') AS r FROM c;
+
+statement ok
+CREATE VIEW mixed.nested AS
+    SELECT (SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b'))) AS result
+    FROM mixed.docs;
+
+query T
+SELECT r FROM mixed.derived;
+----
+b
+
+query T
+SELECT * FROM mixed.repeated;
+----
+b
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_{version}.db' AS mixed;
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+query T
+SELECT r FROM mixed.derived;
+----
+b
+
+query T
+SELECT * FROM mixed.repeated;
+----
+b
+
+query T
+SELECT * FROM mixed.spelling;
+----
+b
+
+query T
+SELECT * FROM mixed.nested;
+----
+b
+
+statement ok
+DETACH mixed;
+
+endloop
+
+statement ok
+SET lambda_syntax = 'DISABLE_SINGLE_ARROW';
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+query T
+SELECT * FROM mixed.v;
+----
+b
+
+statement ok
+DETACH mixed;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+# The same macro argument can be a lambda in one use and a JSON arrow in another.
+statement ok
+ATTACH ':memory:' AS forwarded_macros;
+
+statement ok
+CREATE MACRO forwarded_macros.main.preserve_forwarded_arrow(d, arg) AS
+    struct_pack(a := invoke(arg1 := (d -> 'a'), "lambda" := arg), b := arg);
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+statement ok
+CREATE VIEW mixed.forwarded AS
+    SELECT forwarded_macros.main.preserve_forwarded_arrow(d := doc, arg := (x -> 'b')) AS result
+    FROM mixed.docs;
+
+query T
+SELECT result.a || ':' || result.b::VARCHAR FROM mixed.forwarded;
+----
+b:9
+
+statement ok
+DETACH mixed;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v1.5.0.db' AS mixed;
+
+query T
+SELECT result.a || ':' || result.b::VARCHAR FROM mixed.forwarded;
+----
+b:9
+
+statement ok
+DETACH mixed;
+
+statement ok
+DETACH forwarded_macros;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v12.db' AS v12 (STORAGE_VERSION 'v1.2.0');
+
+statement ok
+CREATE TABLE v12.docs(doc JSON, x JSON);
+
+statement error
+CREATE VIEW v12.v AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := (x -> 'b')) AS result
+    FROM v12.docs;
+----
+This named lambda call requires storage version v1.3.0 or higher
+
+statement error
+CREATE VIEW v12.keyword AS
+    SELECT invoke(arg1 := (doc -> 'a'), "lambda" := lambda x: 'b') AS result
+    FROM v12.docs;
+----
+This named lambda call requires storage version v1.3.0 or higher
+
+# Matching a keyword spelling doesn't require keyword storage for a positional call.
+statement ok
+CREATE VIEW v12.derived AS
+    SELECT COLUMNS('->') AS r FROM (SELECT invoke(x -> x, 1) GROUP BY invoke(lambda x: x, 1));
+
+query I
+SELECT * FROM v12.derived;
+----
+1
+
+statement ok
+DETACH v12;
+
+statement ok
+ATTACH '{TEST_DIR}/mixed_arrows_v12.db' AS v12;
+
+query I
+SELECT * FROM v12.derived;
+----
+1
+
+statement ok
+DETACH v12;
+
+statement ok
+RESET lambda_syntax;
+
+unzip data/storage/legacy_named_lambda_v1_5.db.gz {TEST_DIR}/legacy_named_lambda_export.db
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_lambda_export.db' AS legacy_export (READ_ONLY);
+
+query I
+SELECT result FROM legacy_export.legacy_positional;
+----
+5
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_shape.db' AS legacy_shape (STORAGE_VERSION 'v1.5.0');
+
+statement ok
+CREATE VIEW legacy_shape.named_slot AS SELECT invoke(arg1 := 4, "lambda" := lambda x: x + 1) AS r;
+
+statement ok
+SET lambda_syntax = 'ENABLE_SINGLE_ARROW';
+
+statement ok
+CREATE VIEW legacy_shape.named_arrow AS SELECT invoke(arg1 := 4, "lambda" := (x -> x + 1)) AS r;
+
+statement ok
+DETACH legacy_shape;
+
+statement ok
+RESET lambda_syntax;
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_named_shape.db' AS legacy_shape;
+
+query I
+SELECT r FROM legacy_shape.named_slot;
+----
+5
+
+query I
+SELECT r FROM legacy_shape.named_arrow;
+----
+5
+
+statement ok
+USE legacy_shape;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/legacy_named_shape_export';
+
+statement ok
+USE legacy_export;
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/legacy_named_lambda_export';
+
+statement ok
+ATTACH ':memory:' AS legacy_import;
+
+statement ok
+USE legacy_import;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/legacy_named_lambda_export';
+
+query I
+SELECT result FROM legacy_positional;
+----
+5
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/legacy_named_shape_export';
+
+query I
+SELECT r FROM named_slot;
+----
+5
+
+query I
+SELECT r FROM named_arrow;
+----
+5

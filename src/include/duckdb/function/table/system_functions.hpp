@@ -21,7 +21,8 @@ struct PragmaCollations {
 };
 
 struct PragmaTableInfo {
-	static void GetColumnInfo(TableCatalogEntry &table, const ColumnDefinition &column, DataChunk &output);
+	static void GetColumnInfo(ClientContext &context, TableCatalogEntry &table, const ColumnDefinition &column,
+	                          DataChunk &output);
 
 	static void RegisterFunction(BuiltinFunctions &set);
 };

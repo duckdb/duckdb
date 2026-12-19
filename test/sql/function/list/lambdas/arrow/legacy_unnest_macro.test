@@ -1,0 +1,36 @@
+# name: test/sql/function/list/lambdas/arrow/legacy_unnest_macro.test
+# description: Legacy macro substitution skips ordinary function resolution for UNNEST and UNLIST
+# group: [arrow]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_unnest.db' AS saved (STORAGE_VERSION 'v1.5.0')
+
+foreach fn unnest unlist
+
+statement ok
+CREATE MACRO saved.m_{fn}(j) AS {fn}(j -> 'a')
+
+endloop
+
+statement ok
+DETACH saved
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_unnest.db' AS saved
+
+foreach fn unnest unlist
+
+statement error
+SELECT saved.m_{fn}('{"a":[1,2]}'::JSON)
+----
+Referenced column "j" was not found
+
+endloop
+
+query I
+SELECT unnest([1, 2])
+----
+1
+2

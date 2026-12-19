@@ -331,6 +331,12 @@
         "type": "vector<FunctionArgument>",
         "accessor_mut": "GetArgumentsMutable()",
         "accessor": "GetArguments()"
+      },
+      {
+        "id": 212,
+        "name": "positional_lambda_arguments",
+        "type": "bool",
+        "version": "2.1.0"
       }
     ],
     "custom_implementation": true

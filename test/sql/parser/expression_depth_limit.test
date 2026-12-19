@@ -14,7 +14,93 @@ SELECT (1+(1+(1+(1+(1+(1+(1+1)))))));
 expression depth limit
 
 statement ok
+SET max_expression_depth TO 10;
+
+query I
+SELECT CASE WHEN false THEN 1 ELSE 0 END;
+----
+0
+
+statement ok
 SET max_expression_depth TO 1000;
 
 statement ok
 SELECT (1+(1+(1+(1+(1+(1+(1+1)))))));
+
+# A CASE expression uses the ordinary expression depth budget.
+query I
+FROM query('SELECT ' || repeat('CASE WHEN false THEN 1 ELSE ', 249) || '0' || repeat(' END', 249));
+----
+0
+
+statement ok
+CREATE MACRO larger_of(x, y) AS CASE WHEN x > y THEN x ELSE y END;
+
+statement ok
+CREATE MACRO cast_case(x) AS CAST(CASE WHEN false THEN 1 ELSE x END AS INTEGER);
+
+statement ok
+CREATE MACRO subquery_case(x) AS (SELECT CASE WHEN false THEN 1 ELSE x END);
+
+statement ok
+SET max_expression_depth TO 12;
+
+# A single macro expansion keeps its ordinary expression depth budget.
+query I
+SELECT if(false, 1, 0);
+----
+0
+
+# Use columns so the expanded CASE matches the grouping key even when literals become parameters.
+query I
+SELECT larger_of(i, j) FROM (VALUES (1, 0), (0, 1)) t(i, j)
+GROUP BY CASE WHEN i > j THEN i ELSE j END;
+----
+1
+
+statement ok
+SET max_expression_depth TO 15;
+
+query I
+SELECT cast_case(0);
+----
+0
+
+statement ok
+SET max_expression_depth TO 17;
+
+query I
+SELECT if(false, 1, if(false, 2, 0));
+----
+0
+
+statement ok
+SET max_expression_depth TO 20;
+
+query I
+SELECT subquery_case(0);
+----
+0
+
+statement ok
+SET max_expression_depth TO 24;
+
+query I
+SELECT cast_case(cast_case(0));
+----
+0
+
+statement ok
+SET max_expression_depth TO 50;
+
+statement ok
+CREATE MACRO identity_macro(x) AS x;
+
+# Nested CASEs in a single macro expansion use ordinary expression depth.
+query I
+FROM query('SELECT identity_macro(' || repeat('CASE WHEN false THEN 1 ELSE ', 12) || '0' || repeat(' END', 12) || ')');
+----
+0
+
+statement ok
+RESET max_expression_depth;

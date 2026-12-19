@@ -23,10 +23,9 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
+#include "duckdb/common/enums/lambda_syntax.hpp"
 
 namespace duckdb {
-
-enum class LambdaSyntaxType : uint8_t;
 
 class Binder;
 class ClientContext;
@@ -34,6 +33,7 @@ class ColumnQualifier;
 class QueryNode;
 
 class ScalarFunctionCatalogEntry;
+class ScalarFunctionSet;
 class AggregateFunctionCatalogEntry;
 class WindowFunctionCatalogEntry;
 class ScalarMacroCatalogEntry;
@@ -252,12 +252,10 @@ public:
 
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
-	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
+	void ReplaceMacroParameters(ColumnQualifier &qualifier, unique_ptr<ParsedExpression> &expr,
+	                            vector<identifier_set_t> &lambda_params);
 	//! Replaces macro parameters in a query node, including the bodies of the macros of its WITH clauses
-	void ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params);
-	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
-	//! vector.
-	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	void ReplaceMacroParameters(ColumnQualifier &qualifier, QueryNode &node, vector<identifier_set_t> &lambda_params);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 
@@ -265,6 +263,14 @@ public:
 
 	//! Returns true if the function name is an alias for the UNNEST function
 	static bool IsUnnestFunction(const Identifier &function_name);
+
+	//! The argument supplying the signature's lambda parameter, in call order.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function);
+	//! When rendering SQL (no syntax setting), do not promote an ambiguous arrow without type evidence.
+	static optional_idx GetLambdaArgumentIndex(const ScalarFunctionSet &functions, const FunctionExpression &function,
+	                                           bool &use_argument_names, optional_ptr<ColumnQualifier> qualifier,
+	                                           optional<LambdaSyntax> syntax,
+	                                           optional_ptr<optional_idx> unresolved_arrow = nullptr);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for
 	void ContinueStackDepth(const ExpressionBinder &parent);
@@ -386,7 +392,7 @@ protected:
 	bool transport_try_errors = false;
 
 	BindResult TryBindLambdaOrJson(const FunctionExpression &function, idx_t depth, CatalogEntry &func,
-	                               const LambdaSyntaxType syntax_type);
+	                               const ParsedExpression &first_lambda);
 
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
 };

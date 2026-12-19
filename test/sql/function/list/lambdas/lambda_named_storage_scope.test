@@ -1,0 +1,63 @@
+# name: test/sql/function/list/lambdas/lambda_named_storage_scope.test
+# description: Legacy write validation resolves dot calls in their lambda scope
+# group: [lambdas]
+
+require json
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_scope_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA v20.s;
+
+statement ok
+CREATE MACRO v20.s.list_reduce(initial_value := 0, "lambda" := NULL) AS 'a';
+
+# The lambda's parameter shadows the schema for this dot call.
+statement error
+CREATE VIEW v20.reordered AS
+    SELECT list_transform([[1]], lambda s: s.list_reduce(initial_value := 0, "lambda" := lambda a, b: 0)) AS r;
+----
+Named lambda calls with a different legacy argument mapping
+
+# After the lambda body, the JSON arrow uses the schema macro.
+statement ok
+CREATE VIEW v20.compatible AS
+    SELECT list_transform([[1]], lambda s: s.list_reduce("lambda" := lambda a, b: 0, initial_value := 0)) AS r,
+           struct_pack(j := (s -> s.list_reduce(initial_value := 0, "lambda" := ('{"a":5}'::JSON -> 'a')))).j AS j
+    FROM (VALUES ('{"a":4}'::JSON)) AS src(s);
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_scope_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE SCHEMA v21.s;
+
+statement ok
+CREATE MACRO v21.s.list_reduce(initial_value := 0, "lambda" := NULL) AS 'a';
+
+statement ok
+CREATE VIEW v21.reordered AS
+    SELECT list_transform([[1]], lambda s: s.list_reduce(initial_value := 0, "lambda" := lambda a, b: 0)) AS r;
+
+query T
+SELECT r FROM v21.reordered;
+----
+[0]
+
+statement ok
+DETACH v20;
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_scope_v20.db' AS v20;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_named_scope_v21.db' AS v21;
+
+query TIT
+SELECT r, j::INTEGER, (SELECT r FROM v21.reordered) FROM v20.compatible;
+----
+[0]	4	[0]

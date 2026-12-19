@@ -25,6 +25,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_binder/alter_binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
@@ -55,25 +56,24 @@ IndexStorageInfo GetIndexInfo(const IndexConstraintType type, const bool v1_0_0_
 	return index_info;
 }
 
-//! Throws when an expression an ALTER writes to the WAL holds an empty member name that the storage version of the
-//! database cannot replay, while a replayed ALTER was checked when it was issued
+//! Check expressions written to the WAL. A replayed ALTER was checked when it was issued.
 static void CheckAlterExpressionCanBeReplayed(const AlterInfo &info, const ParsedExpression &expression,
-                                              AttachedDatabase &db) {
+                                              ClientContext &context, DuckTableEntry &entry) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		return;
 	}
-	db.GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+	entry.ParentCatalog().GetAttached().GetStorageManager().CheckExpressionEmptyMemberNamesAreSupported(expression);
+	LegacyNamedLambda::Check(context, entry, expression);
 }
 
-//! Throws when a DEFAULT or generated expression an ALTER stores in the catalog holds an empty member name or a cast to
-//! a wide DECIMAL that the storage version of the database cannot store
+//! Expressions stored in the catalog must also use supported DECIMAL widths.
 static void CheckAlterExpressionIsSupported(const AlterInfo &info, const ParsedExpression &expression,
-                                            AttachedDatabase &db) {
+                                            ClientContext &context, DuckTableEntry &entry) {
 	if (info.bind_mode == AlterBindMode::SKIP_BINDING) {
 		return;
 	}
-	CheckAlterExpressionCanBeReplayed(info, expression, db);
-	db.GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
+	CheckAlterExpressionCanBeReplayed(info, expression, context, entry);
+	entry.ParentCatalog().GetAttached().GetStorageManager().CheckExpressionDecimalsAreSupported(expression);
 }
 
 //! Throws when a field ALTER changes a STRUCT with an empty member name below the storage version that can replay it
@@ -487,7 +487,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 		}
 		if (col.Generated() && column_dependency_manager.IsDependencyOf(col.Logical(), rename_idx)) {
 			RenameExpression(copy.GeneratedExpressionMutable(), info, name);
-			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), catalog.GetAttached());
+			CheckAlterExpressionIsSupported(info, copy.GeneratedExpression(), context, *this);
 		}
 		create_info->columns.AddColumn(std::move(copy));
 	}
@@ -501,7 +501,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::RenameColumn(ClientContext &context, Re
 			// CHECK constraint: need to rename column references that refer to the renamed column
 			auto &check = copy->Cast<CheckConstraint>();
 			RenameExpression(*check.expression, info, name);
-			CheckAlterExpressionIsSupported(info, *check.expression, catalog.GetAttached());
+			CheckAlterExpressionIsSupported(info, *check.expression, context, *this);
 			break;
 		}
 		case ConstraintType::UNIQUE: {
@@ -611,10 +611,10 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddColumn(ClientContext &context, AddCo
 	// Check if type is supported in this database version
 	CheckTypeIsSupported(info.new_column.GetType(), catalog.GetAttached());
 	if (info.new_column.HasDefaultValue()) {
-		CheckAlterExpressionIsSupported(info, info.new_column.DefaultValue(), catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, info.new_column.DefaultValue(), context, *this);
 	}
 	if (info.new_column.Generated()) {
-		CheckAlterExpressionIsSupported(info, info.new_column.GeneratedExpression(), catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, info.new_column.GeneratedExpression(), context, *this);
 	}
 
 	info.new_column.SetOid(columns.LogicalColumnCount());
@@ -764,7 +764,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddField(ClientContext &context, AddFie
 	auto &col = GetColumn(col_idx);
 	// the new field's default is stored with the ALTER (unlike the remap expression built from it below)
 	if (info.new_field.HasDefaultValue()) {
-		CheckAlterExpressionIsSupported(info, info.new_field.DefaultValue(), catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, info.new_field.DefaultValue(), context, *this);
 	}
 	auto res = AddFieldToStruct(col.Type(), info.column_path, info.new_field);
 	if (res.error.HasError()) {
@@ -1161,7 +1161,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::SetDefault(ClientContext &context, SetD
 		throw BinderException("Cannot SET DEFAULT for generated column %s", col.Name());
 	}
 	if (info.expression) {
-		CheckAlterExpressionIsSupported(info, *info.expression, catalog.GetAttached());
+		CheckAlterExpressionIsSupported(info, *info.expression, context, *this);
 	}
 	col.SetDefaultValue(info.expression ? info.expression->Copy() : nullptr);
 
@@ -1255,7 +1255,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::ChangeColumnType(ClientContext &context
 	// internal remap expression that is not stored. The USING expression is replayed from the WAL but not stored in
 	// the catalog, so it may cast to a type the catalog of this storage version cannot hold.
 	if (alter_table_type == AlterTableType::ALTER_COLUMN_TYPE) {
-		CheckAlterExpressionCanBeReplayed(info, *info.expression, catalog.GetAttached());
+		CheckAlterExpressionCanBeReplayed(info, *info.expression, context, *this);
 	}
 	auto binder = Binder::CreateBinder(context);
 	binder->SetSearchPath(catalog, schema.GetSchemaPath());
@@ -1601,6 +1601,13 @@ TableStorageInfo DuckTableEntry::GetStorageInfo(ClientContext &context) {
 }
 
 optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction transaction, CreateTriggerInfo &info) {
+	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT &&
+	    triggers->GetEntry(transaction, info.GetTriggerName())) {
+		return nullptr;
+	}
+	if (transaction.HasContext()) {
+		LegacyNamedLambda::Check(transaction.GetContext(), catalog, info);
+	}
 	LegacyCase::Normalize(catalog, info);
 	if (catalog.GetAttached().HasStorageManager()) {
 		// a catalog API caller does not go through the CREATE binder
@@ -1610,12 +1617,7 @@ optional_ptr<CatalogEntry> DuckTableEntry::CreateTrigger(CatalogTransaction tran
 	auto trigger = make_uniq<TriggerCatalogEntry>(catalog, schema, info);
 	auto entry_name = trigger->name;
 	LogicalDependencyList dependencies = trigger->dependencies;
-	if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
-		auto old_entry = triggers->GetEntry(transaction, entry_name);
-		if (old_entry) {
-			return nullptr;
-		}
-	} else if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
+	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		auto old_entry = triggers->GetEntry(transaction, entry_name);
 		if (old_entry) {
 			triggers->DropEntry(transaction, entry_name, false);

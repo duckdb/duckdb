@@ -6,6 +6,7 @@
 #include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 namespace duckdb {
 
@@ -77,10 +78,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBIndexesInit(ClientContext &context, T
 	return std::move(result);
 }
 
-Value GetIndexExpressions(IndexCatalogEntry &index) {
-	auto create_info = index.GetInfo();
-	auto &create_index_info = create_info->Cast<CreateIndexInfo>();
-
+static Value GetIndexExpressions(const CreateIndexInfo &create_index_info) {
 	auto vec = create_index_info.ExpressionsToList();
 
 	vector<Value> content;
@@ -151,8 +149,11 @@ void DuckDBIndexesFunction(ClientContext &context, TableFunctionInput &data_p, D
 		tags.Append(Value::MAP(index.tags));
 		is_unique.Append(Value::BOOLEAN(index.IsUnique()));
 		is_primary.Append(Value::BOOLEAN(index.IsPrimary()));
-		expressions.Append(Value(GetIndexExpressions(index).ToString()));
-		auto sql = index.ToSQL();
+		auto create_info = index.GetInfo();
+		LegacyNamedLambda::RewriteForSQL(context, index, *create_info);
+		expressions.Append(Value(GetIndexExpressions(create_info->Cast<CreateIndexInfo>()).ToString()));
+		create_info->StripCatalogQualification();
+		auto sql = create_info->ToString();
 		sql_vec.Append(sql.empty() ? Value() : Value(std::move(sql)));
 
 		count++;

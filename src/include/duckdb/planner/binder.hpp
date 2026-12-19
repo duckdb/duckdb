@@ -96,6 +96,7 @@ struct CopyOption;
 struct BoundSetOpChild;
 struct BoundCTEData;
 enum class CopyToType : uint8_t;
+enum class OnAmbiguousQualifier : uint8_t { THROW_EXCEPTION, RETURN_UNRESOLVED };
 template <class T, class INDEX_TYPE>
 class IndexVector;
 
@@ -211,8 +212,17 @@ private:
 	idx_t delim_index;
 };
 
+using StoredArrowBinding = shared_ptr<optional<bool>>;
+struct StoredArrowMatch {
+	StoredArrowBinding reference;
+	StoredArrowBinding source;
+};
+using StoredArrowMatches = vector<StoredArrowMatch>;
+
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
+	//! Repeated expressions skipped when binding a view for storage or SQL rendering.
+	optional_ptr<StoredArrowMatches> stored_arrow_matches;
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
 	//! Statement properties
@@ -333,7 +343,9 @@ public:
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr,
+	                     bool track_stored_arrows = false);
+	void MatchStoredArrows(const ParsedExpression &reference, const ParsedExpression &source);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it
@@ -517,6 +529,8 @@ public:
 	Identifier GetExpressionName(const ParsedExpression &expr);
 
 private:
+	class StoredQueryArrows;
+
 	//! The parent binder (if any)
 	shared_ptr<Binder> parent;
 	//! What kind of node we are binding using this binder
@@ -793,10 +807,13 @@ private:
 
 	//! If only a schema name is provided (e.g. "a.b") then figure out if "a" is a schema or a catalog name
 	void BindSchemaOrCatalog(Identifier &catalog_name, Identifier &schema_name);
-	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema);
+	static bool BindSchemaOrCatalog(CatalogEntryRetriever &retriever, Identifier &catalog, Identifier &schema,
+	                                OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 	//! Resolve the (optional) schema/catalog of a qualified name in-place, overwriting it with the resolved name
-	void BindSchemaOrCatalog(QualifiedName &qualified_name);
-	static void BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name);
+	bool BindSchemaOrCatalog(QualifiedName &qualified_name,
+	                         OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
+	static bool BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName &qualified_name,
+	                                OnAmbiguousQualifier on_ambiguous = OnAmbiguousQualifier::THROW_EXCEPTION);
 	Identifier BindCatalog(const Identifier &catalog_name);
 	SchemaCatalogEntry &BindCreateSchema(CreateInfo &info);
 

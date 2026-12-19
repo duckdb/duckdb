@@ -44,8 +44,15 @@ public:
 		return *expression;
 	}
 
+	shared_ptr<optional<bool>> TrackStoredLambda() {
+		stored_lambda = make_shared_ptr<optional<bool>>();
+		return stored_lambda;
+	}
+
 	FunctionArgument Copy() const {
-		return FunctionArgument(name, expression ? expression->Copy() : nullptr);
+		auto copy = FunctionArgument(name, expression ? expression->Copy() : nullptr);
+		copy.stored_lambda = stored_lambda;
+		return copy;
 	}
 
 	bool Equals(const FunctionArgument &other) const {
@@ -71,6 +78,11 @@ public:
 	static FunctionArgument Deserialize(Deserializer &deserializer);
 
 private:
+	friend class Binder;
+	friend class ExpressionBinder;
+
+	//! Share a stored arrow's binding decision across copies of the argument.
+	shared_ptr<optional<bool>> stored_lambda;
 	Identifier name;
 	unique_ptr<ParsedExpression> expression;
 };
@@ -173,6 +185,12 @@ public:
 	bool IsLegacyFunctionCall() const {
 		return is_legacy_function_call;
 	}
+	bool UsesPositionalLambdaArguments() const {
+		return positional_lambda_arguments;
+	}
+	void SetPositionalLambdaArguments(bool positional) {
+		positional_lambda_arguments = positional;
+	}
 
 	const vector<FunctionArgument> &GetArguments() const {
 		return arguments;
@@ -200,6 +218,8 @@ private:
 	//! Whether this function is a legacy function call, which means it was parsed from a function call that does not
 	//! use the new function argument syntax. This is used to determine how to handle named arguments during binding.
 	bool is_legacy_function_call = false;
+	//! Catalog calls written in the v2.0 format ignored argument names when binding lambdas.
+	bool positional_lambda_arguments = false;
 	//! Set by the binder for a call it inlines from the catalog, it is not serialized
 	bool catalog_owned = false;
 

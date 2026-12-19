@@ -91,6 +91,9 @@ struct QueryExpressionIterator {
 	const std::function<void(TableRef &)> &ref_callback;
 	bool all_expressions;
 	const std::function<void(QueryNode &)> &node_callback;
+	bool include_table_function_calls = true;
+	const std::function<void(unique_ptr<ParsedExpression> &)> &select_callback = expr_callback;
+	bool order_ctes_by_name = false;
 
 	void Visit(TableRef &ref);
 	void Visit(QueryNode &node);
@@ -126,7 +129,8 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 		auto &p_ref = ref.Cast<PivotRef>();
 		Visit(*p_ref.source);
 		for (auto &aggr : p_ref.aggregates) {
-			expr_callback(aggr);
+			// Multiple aggregates contribute their names to the pivoted columns.
+			(p_ref.aggregates.size() > 1 ? select_callback : expr_callback)(aggr);
 		}
 		for (auto &pivot : p_ref.pivots) {
 			for (auto &expr : pivot.pivot_expressions) {
@@ -150,7 +154,11 @@ void QueryExpressionIterator::Visit(TableRef &ref) {
 	}
 	case TableReferenceType::TABLE_FUNCTION: {
 		auto &tf_ref = ref.Cast<TableFunctionRef>();
-		expr_callback(tf_ref.function);
+		if (include_table_function_calls) {
+			expr_callback(tf_ref.function);
+		} else {
+			ParsedExpressionIterator::EnumerateChildren(*tf_ref.function, expr_callback);
+		}
 		if (all_expressions && tf_ref.subquery) {
 			Visit(*tf_ref.subquery->node);
 		}
@@ -221,7 +229,7 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
-			expr_callback(sel_node.select_list[i]);
+			select_callback(sel_node.select_list[i]);
 		}
 		for (idx_t i = 0; i < sel_node.groups.group_expressions.size(); i++) {
 			expr_callback(sel_node.groups.group_expressions[i]);
@@ -367,17 +375,30 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 		ParsedExpressionIterator::EnumerateQueryNodeModifiers(node, expr_callback);
 	}
 
-	for (auto &kv : node.cte_map.map) {
+	auto visit_cte = [&](CommonTableExpressionInfo &cte) {
 		if (all_expressions) {
-			for (auto &expr : kv.second->key_targets) {
+			for (auto &expr : cte.key_targets) {
 				expr_callback(expr);
 			}
-			for (auto &expr : kv.second->payload_aggregates) {
+			for (auto &expr : cte.payload_aggregates) {
 				expr_callback(expr);
 			}
 		}
-		if (kv.second->query_node) {
-			Visit(*kv.second->query_node);
+		if (cte.query_node) {
+			Visit(*cte.query_node);
+		}
+	};
+	auto &ctes = node.cte_map.map;
+	if (order_ctes_by_name && ctes.size() > 1) {
+		// QueryNode::Equals matches CTEs by name, independently of declaration order.
+		auto names = ctes.Keys();
+		std::sort(names.begin(), names.end());
+		for (auto &name : names) {
+			visit_cte(*ctes.at(name));
+		}
+	} else {
+		for (auto &entry : ctes) {
+			visit_cte(*entry.second);
 		}
 	}
 	node_callback(node);
@@ -404,8 +425,14 @@ void ParsedExpressionIterator::EnumerateQueryNodeChildren(
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
-	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, DefaultNodeCallback}.Visit(node);
+    QueryNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+    bool include_table_function_calls, const std::function<void(unique_ptr<ParsedExpression> &child)> &select_callback,
+    bool order_ctes_by_name) {
+	QueryExpressionIterator {
+	    expr_callback,       DefaultRefCallback,           true,
+	    DefaultNodeCallback, include_table_function_calls, select_callback ? select_callback : expr_callback,
+	    order_ctes_by_name}
+	    .Visit(node);
 }
 
 void ParsedExpressionIterator::EnumerateAllQueryNodeChildren(

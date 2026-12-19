@@ -4772,6 +4772,24 @@ template NewLineIdentifier EnumUtil::FromString<NewLineIdentifier>(const char *v
 
 namespace {
 template <>
+struct EnumStringInfo<OnAmbiguousQualifier> {
+	static constexpr const char *NAME = "OnAmbiguousQualifier";
+	static constexpr uint32_t COUNT = 2;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(OnAmbiguousQualifier::THROW_EXCEPTION), "THROW_EXCEPTION" },
+		{ static_cast<uint32_t>(OnAmbiguousQualifier::RETURN_UNRESOLVED), "RETURN_UNRESOLVED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<OnAmbiguousQualifier>(OnAmbiguousQualifier value);
+template OnAmbiguousQualifier EnumUtil::FromString<OnAmbiguousQualifier>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<OnConflictAction> {
 	static constexpr const char *NAME = "OnConflictAction";
 	static constexpr uint32_t COUNT = 4;

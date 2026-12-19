@@ -149,6 +149,15 @@ SELECT outer_m(10);
 6
 
 query I
+WITH MACRO outer_m(xs) AS (
+    WITH MACRO inner_m(xs) AS list_concat(xs.list_transform(lambda x: x + 1), xs)
+    SELECT inner_m([1, 2])
+)
+SELECT outer_m([10, 20]);
+----
+[2, 3, 1, 2]
+
+query I
 WITH MACRO outer_m(x) AS (WITH MACRO inner_m(y := 5) AS x + y SELECT inner_m())
 SELECT outer_m(10);
 ----

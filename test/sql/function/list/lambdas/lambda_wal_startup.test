@@ -1,0 +1,38 @@
+# name: test/sql/function/list/lambdas/lambda_wal_startup.test
+# description: Opening a database replays lambda views without resolving functions at startup
+# group: [lambdas]
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/lambda_startup.db' AS saved (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE SCHEMA saved.lambda_startup;
+
+statement ok
+CREATE VIEW saved.qualified_view AS
+SELECT lambda_startup.list_transform(lambda x: x + 1) AS r FROM (VALUES ([1])) t(lambda_startup);
+
+statement ok
+CREATE VIEW saved.v AS SELECT list_transform([1], lambda x: x + 1) AS r;
+
+statement ok
+DETACH saved;
+
+# At startup lambda_startup names both the main database and a schema.
+load {TEST_DIR}/lambda_startup.db readonly
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE view_name = 'qualified_view';
+----
+1
+
+query T
+SELECT r FROM v;
+----
+[2]

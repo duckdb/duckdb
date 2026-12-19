@@ -146,6 +146,9 @@ optional_idx OrderBinder::FindProjection(unique_ptr<ParsedExpression> &expr) {
 	if (entry->second == DConstants::INVALID_INDEX) {
 		throw BinderException("Ambiguous reference to column");
 	}
+	if (!binders.empty()) {
+		binders.front().get().MatchStoredArrows(*expr, entry->first.get());
+	}
 	return entry->second;
 }
 

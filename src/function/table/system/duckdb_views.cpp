@@ -1,4 +1,6 @@
 #include "duckdb/function/table/system_functions.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/planner/legacy_named_lambda.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -148,10 +150,14 @@ void DuckDBViewsFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 				col_vector.Append(column_count);
 				break;
 			}
-			case 11:
+			case 11: {
 				// sql, LogicalType::VARCHAR
-				col_vector.Append(Value(view.ToSQL()));
+				auto info = view.GetInfo();
+				LegacyNamedLambda::RewriteForSQL(context, view, *info);
+				info->StripCatalogQualification();
+				col_vector.Append(Value(info->ToString()));
 				break;
+			}
 			case 12: {
 				// is_bound, LogicalType::BOOLEAN
 				auto columns = view.GetColumnInfo();

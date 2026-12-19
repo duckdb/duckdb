@@ -140,7 +140,7 @@ void DuckDBTriggersFunction(ClientContext &context, TableFunctionInput &data_p, 
 		comment.Append(Value(trigger.comment));
 		tags.Append(Value::MAP(trigger.tags));
 		temporary.Append(Value::BOOLEAN(trigger.temporary));
-		sql.Append(Value(trigger.ToSQL()));
+		sql.Append(Value(trigger.ToSQL(context)));
 
 		count++;
 	}
