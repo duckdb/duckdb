@@ -97,8 +97,34 @@ void ValidityColumnData::UpdateWithBase(TransactionData transaction, DuckTableEn
 	               row_group_start);
 }
 
+void ValidityColumnData::FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel,
+                                       idx_t fetch_count, Vector &result, idx_t result_offset) {
+	if (!may_have_null.load(std::memory_order_acquire)) {
+		return;
+	}
+	ColumnData::FetchBaseRows(context, offsets, sel, fetch_count, result, result_offset);
+}
+
 void ValidityColumnData::AppendData(ColumnAppendState &state, UnifiedVectorFormat &vdata, idx_t count) {
+	if (!may_have_null.load(std::memory_order_relaxed) && !vdata.validity.CannotHaveNull()) {
+		for (idx_t i = 0; i < count; i++) {
+			if (!vdata.validity.RowIsValidUnsafe(vdata.sel->get_index(i))) {
+				may_have_null.store(true, std::memory_order_release);
+				break;
+			}
+		}
+	}
 	ColumnData::AppendData(state, vdata, count);
+}
+
+void ValidityColumnData::InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats) {
+	for (auto &pointer : column_data.pointers) {
+		if (pointer.statistics.CanHaveNull()) {
+			may_have_null.store(true, std::memory_order_release);
+			break;
+		}
+	}
+	ColumnData::InitializeColumn(column_data, target_stats);
 }
 
 struct ValidityColumnCheckpointState : public ColumnCheckpointState {
@@ -113,6 +139,19 @@ public:
 		                                           original_column.column_index, ColumnDataType::CHECKPOINT_TARGET,
 		                                           nullptr);
 	}
+
+	shared_ptr<ColumnData> GetFinalResult() override {
+		if (result_column) {
+			auto &validity_result = result_column->Cast<ValidityColumnData>();
+			for (auto &segment : validity_result.GetSegmentTree().Segments()) {
+				if (segment.GetStats().CanHaveNull()) {
+					validity_result.may_have_null.store(true, std::memory_order_release);
+					break;
+				}
+			}
+		}
+		return ColumnCheckpointState::GetFinalResult();
+	}
 };
 
 unique_ptr<ColumnCheckpointState>
@@ -123,6 +162,13 @@ ValidityColumnData::CreateCheckpointState(const RowGroup &row_group, Context &co
 
 void ValidityColumnData::Verify(RowGroup &parent) {
 	D_ASSERT(HasParent());
+#ifdef D_ASSERT_IS_ENABLED
+	if (!may_have_null.load(std::memory_order_acquire)) {
+		for (auto &segment : data.Segments()) {
+			D_ASSERT(!segment.GetStats().CanHaveNull());
+		}
+	}
+#endif
 	ColumnData::Verify(parent);
 }
 
