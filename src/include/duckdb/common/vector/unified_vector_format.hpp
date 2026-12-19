@@ -21,6 +21,8 @@ namespace duckdb {
 
 struct UnifiedVectorFormat {
 	DUCKDB_API UnifiedVectorFormat();
+	//! Out-of-line so the (non-trivial) member destruction is not re-emitted at every destruction site
+	DUCKDB_API ~UnifiedVectorFormat();
 	// disable copy constructors
 	UnifiedVectorFormat(const UnifiedVectorFormat &other) = delete;
 	UnifiedVectorFormat &operator=(const UnifiedVectorFormat &) = delete;
