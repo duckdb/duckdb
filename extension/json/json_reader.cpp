@@ -874,12 +874,21 @@ void JSONReader::SkipOverArrayStart(JSONReaderScanState &scan_state) {
 
 static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const buffer_ptr, const idx_t buffer_size,
                                                                   yyjson_alc *alc) {
+	// Skip whitespace
+	idx_t buffer_offset = 0;
+	SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
+	auto remaining = buffer_size - buffer_offset;
+
 	// First we do the easy check whether it's NEWLINE_DELIMITED
 	auto line_end = NextNewline(buffer_ptr, buffer_size);
+	idx_t line_size = 0;
 	if (line_end != nullptr) {
-		idx_t line_size = line_end - buffer_ptr;
+		line_size = line_end - buffer_ptr;
 		SkipWhitespace(buffer_ptr, line_size, buffer_size);
-
+	}
+	// A line that is the whole buffer and starts with '[' can only be ARRAY, which is checked below without parsing
+	const bool one_line_array = line_size == buffer_size && remaining != 0 && buffer_ptr[buffer_offset] == '[';
+	if (line_end != nullptr && !one_line_array) {
 		yyjson_read_err error;
 		auto doc = JSONCommon::ReadDocumentUnsafe(buffer_ptr, line_size, JSONCommon::READ_FLAG, alc, &error);
 		if (error.code == YYJSON_READ_SUCCESS) { // We successfully read the line
@@ -899,11 +908,6 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 		}
 	}
 
-	// Skip whitespace
-	idx_t buffer_offset = 0;
-	SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-	auto remaining = buffer_size - buffer_offset;
-
 	// We know it's not NEWLINE_DELIMITED at this point, if there's a '{', we know it's not ARRAY either
 	// Also if it's fully whitespace we just return something because we don't know
 	if (remaining == 0 || buffer_ptr[buffer_offset] == '{') {
@@ -915,37 +919,23 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 		return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::VALUES);
 	}
 
-	// It's definitely an ARRAY, but now we have to figure out if there's more than one top-level array
-	yyjson_read_err error;
-	auto doc =
-	    JSONCommon::ReadDocumentUnsafe(buffer_ptr + buffer_offset, remaining, JSONCommon::READ_STOP_FLAG, alc, &error);
-	if (error.code == YYJSON_READ_SUCCESS) {
-		D_ASSERT(yyjson_is_arr(doc->root));
-
-		// We successfully read something!
-		buffer_offset += yyjson_doc_get_read_size(doc);
-		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-		remaining = buffer_size - buffer_offset;
-
-		if (remaining != 0) { // There's more
+	// It's definitely an ARRAY, but now we have to figure out if there's more than one top-level array. This scans the
+	// text rather than parsing it: the array is often most of the buffer, and parsing it would allocate several times
+	// its size only to look at its first element
+	idx_t array_end = buffer_offset;
+	if (SkipJSONValue(buffer_ptr, buffer_size, array_end)) {
+		SkipWhitespace(buffer_ptr, array_end, buffer_size);
+		if (array_end != buffer_size) { // There's more
 			return make_pair(JSONFormat::UNSTRUCTURED, JSONRecordType::VALUES);
-		}
-
-		// Just one array, check what's in there
-		if (yyjson_arr_size(doc->root) == 0 || yyjson_is_obj(yyjson_arr_get(doc->root, 0))) {
-			// Either an empty array (assume records), or an array of objects
-			return make_pair(JSONFormat::ARRAY, JSONRecordType::RECORDS);
-		} else {
-			return make_pair(JSONFormat::ARRAY, JSONRecordType::VALUES);
 		}
 	}
 
-	// We weren't able to parse an array, could be broken or an array larger than our buffer size, let's skip over '['
+	// Just one array, or one larger than our buffer size: skip over '[' and check what's in there
 	SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
 	remaining = buffer_size - buffer_offset;
 
-	// If it's '{' we know there's RECORDS in the ARRAY, else it's VALUES
-	if (remaining == 0 || buffer_ptr[buffer_offset] == '{') {
+	// If it's '{' (or the array is empty) we know there's RECORDS in the ARRAY, else it's VALUES
+	if (remaining == 0 || buffer_ptr[buffer_offset] == '{' || buffer_ptr[buffer_offset] == ']') {
 		return make_pair(JSONFormat::ARRAY, JSONRecordType::RECORDS);
 	}
 
