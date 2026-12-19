@@ -20,7 +20,7 @@ namespace duckdb {
 
 using ValidityBytes = TupleDataLayout::ValidityBytes;
 
-static void PrefetchRowPointer(const void * ptr) {
+static void PrefetchRowPointer(const void *ptr) {
 #if defined(__GNUC__) || defined(__clang__)
 	__builtin_prefetch(ptr, 0, 2);
 #else
