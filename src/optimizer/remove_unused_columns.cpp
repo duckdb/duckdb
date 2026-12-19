@@ -1444,21 +1444,32 @@ static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<c
 	return true;
 }
 
+static bool HasSingleScanFilterExtract(unique_ptr<Expression> &expression) {
+	auto references = ColumnReferenceExtractor::GetReferences(&expression);
+	if (references.size() != 1) {
+		return false;
+	}
+	const auto &column = references.begin()->second;
+	return !column.child_columns.empty() && column.unique_paths.size() == 1;
+}
+
 void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
                                                     vector<unique_ptr<Expression>> &retained_columns) {
 	const bool can_reorder_filters = get.CanReorderFilters();
 	const bool single_filter = get.table_filters.GetFilters().size() == 1;
 	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
-		// Rebinding one unary predicate preserves evaluation order unless it is split into conjuncts.
-		const bool can_rebind_filter =
-		    can_reorder_filters || (single_filter && columns.size() == 1 &&
-		                            expr_filter.expr->GetExpressionType() != ExpressionType::CONJUNCTION_AND);
-		if (can_rebind_filter && get.function.pushdown_expression &&
+		const bool single_predicate = single_filter && columns.size() == 1 &&
+		                              expr_filter.expr->GetExpressionType() != ExpressionType::CONJUNCTION_AND;
+		if ((can_reorder_filters || single_predicate) && get.function.pushdown_expression &&
 		    !ExpressionFilter::IsPruningOnlyExpression(*expr_filter.expr) &&
 		    CanExtractScanFilterInputs(*expr_filter.expr, columns)) {
-			filter_expressions.emplace_back(expr_filter, expr_filter.ToExpression(get, columns));
-			return;
+			auto expression = expr_filter.ToExpression(get, columns);
+			// A reader can reject a multi-input filter, moving it after the scan's casts.
+			if (can_reorder_filters || HasSingleScanFilterExtract(expression)) {
+				filter_expressions.emplace_back(expr_filter, std::move(expression));
+				return;
+			}
 		}
 		for (const auto &filter_idx : columns) {
 			auto column_type = get.GetColumnType(get.GetColumnIndex(filter_idx));
