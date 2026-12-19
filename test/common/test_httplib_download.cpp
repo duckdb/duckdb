@@ -84,7 +84,7 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 	if (truncated) {
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->GetRequestError().GetMessage() == "Failed to read connection");
+		CHECK(response->GetError() == "UNKNOWN: Failed to read connection");
 	} else {
 		REQUIRE(!response->HasRequestError());
 		CHECK(response->status == HTTPStatusCode::OK_200);
