@@ -175,7 +175,7 @@ ART::ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr)
     : BoundIndex(src.name, ART::TYPE_NAME, src.index_constraint_type, src.column_ids, src.table_io_manager,
                  src.unbound_expressions, src.db),
       root_ptr(src.root_ptr), allocators(std::move(allocators_ptr)), owns_data(true),
-      storage_version(src.storage_version), prefix_count(src.prefix_count) {
+      storage_version(src.storage_version), prefix_count(src.prefix_count), may_have_gates(src.may_have_gates) {
 	D_ASSERT(allocators);
 }
 
@@ -1154,18 +1154,19 @@ void ART::TransformToDeprecated() {
 		(*allocators)[idx]->Reset();
 		(*allocators)[idx] = std::move(deprecated_allocator);
 	}
+	may_have_gates = false;
 }
 
 IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format,
                                        const ARTSerializationContext context) {
-	const bool can_skip_transformation = target_format == ARTSerializationFormat::V1_0_0 &&
-	                                     context == ARTSerializationContext::CHECKPOINT &&
-	                                     prefix_count == PrefixHandle::DEPRECATED_COUNT && IsUnique();
+	const bool can_skip_transformation =
+	    target_format == ARTSerializationFormat::V1_0_0 && storage_version != StorageVersion::INVALID &&
+	    context == ARTSerializationContext::CHECKPOINT && prefix_count == PrefixHandle::DEPRECATED_COUNT &&
+	    IsUnique() && !may_have_gates;
 	if (can_skip_transformation) {
-		// Checkpoint serialization cannot encounter commit-time gates: commits and checkpoints
-		// are coordinated by the commit lock, and subsequent commits use separate delta indexes.
-		// WAL serialization happens during commit and may encounter gates, so it must still
-		// perform this transformation.
+		// Skip the transformation only if this ART is known not to contain gates.
+		// Failed operations can leave gates behind even after the commit has completed.
+		// WAL serialization must always perform the transformation.
 #ifdef DEBUG
 		if (root_ptr.HasMetadata()) {
 			auto child_handler = [](const NodePtr &child_ptr) -> OptionalNodePtr {

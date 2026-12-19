@@ -78,7 +78,7 @@ public:
 	//! True, if the ART owns its data.
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
-	StorageVersion storage_version;
+	StorageVersion storage_version = StorageVersion::INVALID;
 
 public:
 	//! Try to initialize a scan on the ART with the given expression and filter.
@@ -196,6 +196,8 @@ private:
 	ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr);
 	//! The number of bytes fitting in the prefix.
 	uint8_t prefix_count;
+	//! Whether this ART may contain gated nodes.
+	bool may_have_gates = false;
 
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
