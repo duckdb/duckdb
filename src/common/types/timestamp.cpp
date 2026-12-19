@@ -19,7 +19,7 @@ namespace duckdb {
 static_assert(sizeof(timestamp_t) == sizeof(int64_t), "timestamp_t was padded");
 
 static bool CanStartTimestampSuffix(char c) {
-	return c == 'Z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c);
+	return c == 'Z' || c == 'z' || c == '+' || c == '-' || StringUtil::CharacterIsSpace(c);
 }
 
 static idx_t TimestampTimeLength(const char *str, idx_t len) {
@@ -35,8 +35,8 @@ static idx_t TimestampTimeLength(const char *str, idx_t len) {
 
 // timestamp/datetime uses 64 bits, high 32 bits for date and low 32 bits for time
 // string format is YYYY-MM-DDThh:mm:ssZ
-// T may be a space
-// Z is optional
+// T may be a lowercase t or a space
+// Z is optional and may be a lowercase z
 // ISO 8601
 
 TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len, timestamp_t &result, bool use_offset,
@@ -66,7 +66,7 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		                                                            : TimestampCastResult::ERROR_RANGE;
 	}
 	// try to parse a time field
-	if (str[pos] == ' ' || str[pos] == 'T') {
+	if (str[pos] == ' ' || str[pos] == 'T' || str[pos] == 't') {
 		pos++;
 	}
 	idx_t time_pos = 0;
@@ -85,9 +85,9 @@ TimestampCastResult Timestamp::TryConvertTimestampTZ(const char *str, idx_t len,
 		return TimestampCastResult::ERROR_RANGE;
 	}
 	if (pos < len) {
-		// skip a "Z" at the end (as per the ISO8601 specs)
+		// skip a "Z" or "z" at the end (as per ISO 8601 and RFC 3339)
 		int hh, mm, ss;
-		if (str[pos] == 'Z') {
+		if (str[pos] == 'Z' || str[pos] == 'z') {
 			pos++;
 			has_offset = true;
 		} else if (Timestamp::TryParseUTCOffset(str, pos, len, hh, mm, ss)) {
