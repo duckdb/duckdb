@@ -408,14 +408,17 @@ public:
 	void ExecuteTask() override {
 		settled = true;
 		CopyFileLifecycleTaskFinishGuard finish_guard(lifecycle);
+		// release the job and the callable before the task counts as finished
+		auto owned_job = std::move(job);
+		auto owned_task = std::move(task);
 		try {
-			task();
-			if (!job->IsFinished()) {
-				job->Complete();
+			owned_task();
+			if (!owned_job->IsFinished()) {
+				owned_job->Complete();
 			}
 		} catch (...) {
 			auto error = std::current_exception();
-			job->CompleteException(error);
+			owned_job->CompleteException(error);
 			lifecycle.PushError(error);
 		}
 	}
@@ -424,14 +427,18 @@ public:
 		// the task is retired without running - settle the job, WaitForJob spins until it is finished
 		settled = true;
 		CopyFileLifecycleTaskFinishGuard finish_guard(lifecycle);
-		if (job->IsFinished()) {
+		// release the job and the callable before the task counts as finished
+		auto owned_job = std::move(job);
+		auto owned_task = std::move(task);
+		(void)owned_task;
+		if (owned_job->IsFinished()) {
 			return;
 		}
 		auto error = lifecycle.GetError();
 		if (!error) {
 			error = std::make_exception_ptr(InternalException("COPY file task was cancelled before it could run"));
 		}
-		job->CompleteException(error);
+		owned_job->CompleteException(error);
 	}
 
 	string TaskType() const override {
