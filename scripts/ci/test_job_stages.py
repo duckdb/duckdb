@@ -22,7 +22,14 @@ from scripts.ci import job_stages
 
 class JobStagesTest(unittest.TestCase):
     UNITTEST_TOKEN_RE = re.compile(r"(?:\./)?[\w./-]*unittest(?:\.exe)?$")
-    SKIP_IF_OVERRIDE = "OVERRIDE_JOBS is set; baseline job-selection tests are not applicable."
+
+    def setUp(self):
+        # Unset the CI overrides, since even an empty OVERRIDE_JOBS selects only prepare
+        patcher = mock.patch.dict(os.environ)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("OVERRIDE_JOBS", None)
+        os.environ.pop("OVERRIDE_REDUCED_CI_MODE", None)
 
     def _workflow_paths(self) -> list[Path]:
         return sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
@@ -429,7 +436,6 @@ class JobStagesTest(unittest.TestCase):
         self.assertTrue(job_ids, "failed to parse any top-level jobs from .github/workflows/Main.yml")
         return job_ids
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_merge_group_minimal_jobs(self):
         selection = self._compute_job_selection(
             "merge_group", "gh-readonly-queue/main/pr-1-abc", "duckdb/duckdb", changed_keys={"osx"}
@@ -441,14 +447,12 @@ class JobStagesTest(unittest.TestCase):
         self.assertTrue(selection.linux_release_matrix[0]["test_static"])
         self.assertFalse(selection.save_cache)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_patch_check_enabled_for_prs_and_merge_groups(self):
         for event in ("pull_request", "merge_group"):
             with self.subTest(event=event):
                 selection = self._compute_job_selection(event, "feature/my-branch", "duckdb/duckdb")
                 self.assertIn("check-patches", selection.enabled_jobs)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_default_branch_includes_nightly_only_jobs(self):
         selection = self._compute_job_selection(
             "push", "v2.0-cyanoptera", "duckdb/duckdb", default_branch="v2.0-cyanoptera"
@@ -464,7 +468,6 @@ class JobStagesTest(unittest.TestCase):
         self.assertNotIn("codecov", former_default_selection.enabled_jobs)
         self.assertIn("osx", former_default_selection.enabled_jobs)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_workflow_dispatch_adds_release_jobs(self):
         for ref_name in ["feature/my-branch", "main"]:
             push_selection = self._compute_job_selection("push", ref_name, "duckdb/duckdb")
@@ -542,13 +545,11 @@ class JobStagesTest(unittest.TestCase):
         self.assertEqual(selection.extension_opt_in_archs, "")
         self.assertFalse(selection.save_cache)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_feature_branch_push_enables_osx_for_full_extension_matrix(self):
         selection = self._compute_job_selection("push", "feature/my-branch", "duckdb/duckdb")
         self.assertIn("extensions-build", selection.enabled_jobs)
         self.assertIn("osx", selection.enabled_jobs)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_full_extension_ci_on_pull_request_builds_prebuilt_dependencies(self):
         selection = self._compute_job_selection(
             "pull_request", "feature/my-branch", "duckdb/duckdb", reduced_ci_mode="disabled"
@@ -566,7 +567,6 @@ class JobStagesTest(unittest.TestCase):
             ["linux-amd64", "linux-arm64"],
         )
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_osx_changed_key_enables_osx(self):
         for event_name in ["push", "pull_request"]:
             selection = self._compute_job_selection(
@@ -574,7 +574,6 @@ class JobStagesTest(unittest.TestCase):
             )
             self.assertIn("osx", selection.enabled_jobs)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_extension_changes_enable_osx(self):
         for event_name in ["push", "pull_request"]:
             selection = self._compute_job_selection(
@@ -621,7 +620,6 @@ class JobStagesTest(unittest.TestCase):
         fork_pr = self._compute_job_selection("pull_request", "feature/my-branch", "somefork/duckdb")
         self.assertTrue(fork_pr.windows_full_matrix)
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_workflow_dispatch_with_skipped_tests_includes_optimized_release(self):
         selection = self._compute_job_selection("workflow_dispatch", "main", "duckdb/duckdb", skip_tests=True)
         self.assertIn("linux-release", selection.enabled_jobs)
@@ -773,7 +771,6 @@ class JobStagesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be enabled or disabled"):
             job_stages.resolve_reduced_ci_mode("enabled", "auto")
 
-    @unittest.skipIf(os.getenv("OVERRIDE_JOBS") is not None, SKIP_IF_OVERRIDE)
     def test_main_prints_and_writes_outputs(self):
         with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8", delete=False) as tmp:
             output_path = tmp.name
