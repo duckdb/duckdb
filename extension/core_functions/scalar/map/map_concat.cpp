@@ -73,18 +73,22 @@ void MapConcatFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 			const auto &keys = MapVector::GetKeys(args.data[map_idx]);
 			auto entry = UnifiedVectorFormat::GetData<list_entry_t>(map_format)[index];
 
+			// Only deduplicate against keys from earlier maps; an individual input map is already valid,
+			// so merging with empty/NULL maps must preserve its entries unchanged.
+			const auto prior_keys_size = keys_list.size();
 			// Update the list for this row
 			for (idx_t list_idx = 0; list_idx < entry.length; list_idx++) {
 				auto key_index = entry.offset + list_idx;
 				auto key = keys.GetValue(key_index);
-				auto entry = std::find(keys_list.begin(), keys_list.end(), key);
-				if (entry == keys_list.end()) {
-					// Result list does not contain this value yet
+				auto prior_end = keys_list.begin() + UnsafeNumericCast<ptrdiff_t>(prior_keys_size);
+				auto existing = std::find(keys_list.begin(), prior_end, key);
+				if (existing == prior_end) {
+					// Result list does not contain this value from an earlier map yet
 					keys_list.push_back(key);
 					index_to_map.emplace_back(map_idx, key_index);
 				} else {
 					// Result list already contains this, update where to find the value at
-					auto distance = std::distance(keys_list.begin(), entry);
+					auto distance = std::distance(keys_list.begin(), existing);
 					auto &mapping = *(index_to_map.begin() + distance);
 					mapping.key_index = key_index;
 					mapping.map_index = map_idx;
