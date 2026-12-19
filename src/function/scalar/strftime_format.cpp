@@ -1634,15 +1634,6 @@ bool StrpTimeFormat::TryParseTimestamp(const char *data, size_t size, timestamp_
 	return parse_result.TryToTimestamp(result);
 }
 
-bool StrpTimeFormat::TryParseTimestampNS(string_t input, timestamp_ns_t &result, string &error_message) const {
-	ParseResult parse_result;
-	if (!Parse(input, parse_result)) {
-		error_message = parse_result.FormatError(input, format_specifier);
-		return false;
-	}
-	return parse_result.TryToTimestampNS(result);
-}
-
 bool StrpTimeFormat::TryParseTimestampNS(const char *data, size_t size, timestamp_ns_t &result) const {
 	ParseResult parse_result;
 	if (!Parse(data, size, parse_result)) {

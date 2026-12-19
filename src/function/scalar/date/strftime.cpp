@@ -129,13 +129,13 @@ inline timestamp_ns_t StrpTimeResult(StrpTimeFormat::ParseResult &parsed) {
 }
 
 template <typename T>
-inline bool StrpTimeTryResult(const StrpTimeFormat &format, string_t &input, T &result, string &error) {
-	return format.TryParseTimestamp(input, result, error);
+inline bool StrpTimeTryResult(const StrpTimeFormat &format, string_t &input, T &result) {
+	return format.TryParseTimestamp(input.GetData(), input.GetSize(), result);
 }
 
 template <>
-inline bool StrpTimeTryResult(const StrpTimeFormat &format, string_t &input, timestamp_ns_t &result, string &error) {
-	return format.TryParseTimestampNS(input, result, error);
+inline bool StrpTimeTryResult(const StrpTimeFormat &format, string_t &input, timestamp_ns_t &result) {
+	return format.TryParseTimestampNS(input.GetData(), input.GetSize(), result);
 }
 
 struct StrpTimeFunction {
@@ -176,9 +176,8 @@ struct StrpTimeFunction {
 
 		UnaryExecutor::Execute<string_t, T>(args.data[0], result, [&](string_t input) -> optional<T> {
 			T result;
-			string error;
 			for (auto &format : info.formats) {
-				if (StrpTimeTryResult(format, input, result, error)) {
+				if (StrpTimeTryResult(format, input, result)) {
 					return result;
 				}
 			}
