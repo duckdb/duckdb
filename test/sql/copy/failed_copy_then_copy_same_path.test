@@ -1,0 +1,63 @@
+# name: test/sql/copy/failed_copy_then_copy_same_path.test
+# description: a failed COPY does not remove the output of a later COPY to the same path
+# group: [copy]
+
+require parquet
+
+statement error
+COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path.csv';
+----
+boom
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/same_path.csv';
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/same_path.csv');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_path.csv');
+----
+1
+
+statement error
+COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path.parquet';
+----
+boom
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/same_path.parquet';
+
+query I
+SELECT * FROM read_parquet('{TEST_DIR}/same_path.parquet');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_path.parquet');
+----
+1
+
+# with async file threads, the failed COPY releases its file before it returns
+statement ok
+SET async_threads=2;
+
+statement error
+COPY (SELECT CASE WHEN range = 3 THEN error('boom') ELSE range END AS i FROM range(5)) TO '{TEST_DIR}/same_path_async.csv';
+----
+boom
+
+statement ok
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/same_path_async.csv';
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/same_path_async.csv');
+----
+42
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/same_path_async.csv');
+----
+1
