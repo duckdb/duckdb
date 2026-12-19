@@ -732,6 +732,8 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	} else {
 		get = make_uniq<LogicalGet>(source_bindings[0].table_index, BoundTableFunction(copy_from_function),
 		                            std::move(function_data), expected_types, expected_names);
+		// the scan has no call arguments to bind again
+		get->function.verify_serialization = false;
 	}
 	for (idx_t i = 0; i < expected_types.size(); i++) {
 		get->AddColumnId(i);

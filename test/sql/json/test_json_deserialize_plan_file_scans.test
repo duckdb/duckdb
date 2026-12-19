@@ -1,0 +1,73 @@
+# name: test/sql/json/test_json_deserialize_plan_file_scans.test
+# description: Serialized plans over file scans are bound again from the call arguments of the scan
+# group: [json]
+
+require json
+
+require parquet
+
+statement ok
+COPY (SELECT i AS a, i % 3 AS g, i % 5 AS h FROM range(1000) r(i)) TO '{TEST_DIR}/plan_scan.parquet';
+
+statement ok
+COPY (SELECT i AS a, i % 3 AS g FROM range(100) r(i)) TO '{TEST_DIR}/plan_scan.csv';
+
+statement ok
+COPY (SELECT i AS a, i % 3 AS g FROM range(100) r(i)) TO '{TEST_DIR}/plan_scan.json';
+
+statement ok
+COPY (SELECT i AS a, i % 3 AS g, i % 5 AS h FROM range(1000) r(i)) TO '{TEST_DIR}/plan_scan_hive' (FORMAT parquet, PARTITION_BY (h));
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) FROM read_parquet(''{TEST_DIR}/plan_scan.parquet'') WHERE a > 5 GROUP BY g', optimize := true, resolve_bindings := false)).sql LIKE 'SELECT r0.column1 AS c0, "system".main.count_star() AS c1 FROM "system".main.read_parquet(%plan_scan.parquet%) AS r0(column0, column1, column2) WHERE (r0.column0 > CAST(5 AS BIGINT)) GROUP BY r0.column1';
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g FROM read_json(''{TEST_DIR}/plan_scan.json'') WHERE a > 5', optimize := true, resolve_bindings := false)).sql LIKE '%read_json(%plan_scan.json%WHERE (r0.column0 > CAST(5 AS BIGINT))';
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g FROM read_csv(''{TEST_DIR}/plan_scan.csv'', header := true) WHERE a > 5', optimize := true, resolve_bindings := false)).sql LIKE '%read_csv(%plan_scan.csv%header%WHERE (r0.column0 > CAST(5 AS BIGINT))';
+----
+true
+
+# a predicate that pruned the file list is no longer a filter of the plan, the scan holds it
+query I
+SELECT json_serialize_plan('SELECT g FROM read_parquet(''{TEST_DIR}/plan_scan_hive/*/*.parquet'', hive_partitioning := true) WHERE h = 2 AND a < 20', optimize := true, resolve_bindings := false) ->> '$.plans[0].children[0].extra_info.filtered_files';
+----
+1
+
+# it is stated in the SQL
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g FROM read_parquet(''{TEST_DIR}/plan_scan_hive/*/*.parquet'', hive_partitioning := true) WHERE h = 2 AND a < 20', optimize := true, resolve_bindings := false)).sql LIKE '%hive_partitioning%= CAST(2 AS BIGINT)%< CAST(20 AS BIGINT)%';
+----
+true
+
+# a partition added after the plan was written changes what the new binding does with the file filter
+statement ok
+SET VARIABLE hive_plan = (SELECT json_serialize_plan('SELECT g FROM read_parquet(''{TEST_DIR}/plan_scan_hive/*/*.parquet'', hive_partitioning := true) WHERE h = 2', optimize := true, resolve_bindings := false));
+
+statement ok
+COPY (SELECT 1 AS a, 1 AS g, 'abc' AS h) TO '{TEST_DIR}/plan_scan_hive' (FORMAT parquet, PARTITION_BY (h), APPEND);
+
+statement error
+SELECT json_deserialize_plan(getvariable('hive_plan'));
+----
+Serialization Error: Table function "read_parquet" no longer consumes the file filter (h = 2)
+
+# a cast pushed into the reader changes the column types of the binding, the call arguments do not hold it
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g::VARCHAR, a::DOUBLE FROM ''{TEST_DIR}/plan_scan.csv''', optimize := true, resolve_bindings := false));
+----
+was serialized with type
+
+# COPY FROM scans without call arguments
+statement ok
+CREATE TABLE t(a BIGINT, g BIGINT);
+
+query I
+SELECT json_serialize_plan('COPY t FROM ''{TEST_DIR}/plan_scan.csv''') ->> 'error_message';
+----
+Operator 'LOGICAL_GET' does not support serialization
