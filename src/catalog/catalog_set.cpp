@@ -424,9 +424,15 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
-	} else if (!catalog.IsSystemCatalog() || !transaction.db.StartupFinished()) {
+	} else if (!catalog.IsSystemCatalog()) {
 		// a non-transactional alter can destroy the old entry right away
 		entry_to_destroy = new_entry->TakeChild();
+	} else if (!transaction.db.StartupFinished()) {
+		// a query of the opening thread may still reference the old entry: the database keeps it until opening ends
+		auto old_entry = new_entry->TakeChild();
+		if (old_entry && !transaction.db.RetainUntilStartup(old_entry)) {
+			new_entry->SetChild(std::move(old_entry));
+		}
 	}
 	// after startup, extension loads alter system catalog entries while queries run, so the old entry stays
 

@@ -1,6 +1,8 @@
 #include "catch.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "test_helpers.hpp"
@@ -635,4 +637,29 @@ TEST_CASE("Test an extension load refuses a macro overload with existing paramet
 	// the refused overload leaves the macro as it was
 	auto result = con.Query("SELECT dup_probe(1)");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
+TEST_CASE("Test a query during opening binds a function that an autoload replaces", "[api]") {
+	DBConfig config;
+	// the autoload then loads the copy of core_functions linked into the build
+	config.SetOptionByName("autoinstall_known_extensions", Value::BOOLEAN(false));
+	Value year;
+	string error;
+	LinkedExtension ext;
+	ext.name = "startup_query_probe";
+	ext.load = [&](DuckDB &db) {
+		Connection con(db);
+		// binding date_trunc autoloads core_functions, which replaces the date_part entry being bound
+		auto result = con.Query("SELECT date_part('year', date_trunc('day', TIMESTAMP '2024-05-06 07:08:09'))");
+		if (result->HasError()) {
+			error = result->GetError();
+		} else {
+			year = result->Collection().GetValue(0, 0);
+		}
+	};
+	config.linked_extensions.push_back(ext);
+	DuckDB db(nullptr, &config);
+	INFO(error);
+	REQUIRE(error.empty());
+	REQUIRE(year == Value::BIGINT(2024));
 }

@@ -9,7 +9,10 @@
 #pragma once
 
 #include "duckdb/common/winapi.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/common/vector.hpp"
 #include "duckdb/main/capi/extension_api.hpp"
 #include "duckdb/main/capi_v2/extension_load_v2.hpp"
 #include "duckdb/main/config.hpp"
@@ -28,6 +31,7 @@ class ExternalResourceTypeRegistry;
 class ExternalResourcesManager;
 class StorageManager;
 class Catalog;
+class CatalogEntry;
 class TransactionManager;
 class ConnectionManager;
 class ExtensionManager;
@@ -97,7 +101,10 @@ public:
 	DUCKDB_API bool ExtensionIsLoaded(const string &name);
 	//! Whether opening finished: until then no connection or query of another thread can exist
 	bool StartupFinished() const;
+	//! Frees the entries retained during opening
 	void FinishStartup();
+	//! Keeps a replaced system catalog entry until opening finishes; false if it already has
+	bool RetainUntilStartup(unique_ptr<CatalogEntry> &entry);
 
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
 
@@ -157,6 +164,9 @@ private:
 	//! instantiate, would link the entire engine into them.
 	create_file_filter_fun_t create_file_filter;
 	atomic<bool> startup_finished {false};
+	//! Replaced system catalog entries that a query of the opening thread may still reference
+	mutex retained_entries_lock;
+	vector<unique_ptr<CatalogEntry>> retained_entries;
 };
 
 //! A describe function for an extension class, so that loading it by class goes through the same path as linked

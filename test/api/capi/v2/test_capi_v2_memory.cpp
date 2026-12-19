@@ -1,4 +1,5 @@
 #include "test_capi_v2.hpp"
+#include "test_helpers.hpp"
 
 #include <string>
 #include <vector>
@@ -125,12 +126,7 @@ void ReserveExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_contex
 	duckdb_v2_vector_set_size(vec, 0, err);
 }
 
-} // namespace
-
-TEST_CASE("V2 memory: reserve, resize and release", "[capi_v2][memory]") {
-	EnvFixture fx;
-	ExecSQL(fx.conn, "SET threads=1");
-
+void RegisterReserveFunction(EnvFixture &fx) {
 	auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
 	auto function = MakeFunction(fx.conn, "capi_reserve");
 	duckdb_v2_function_signature_handle sig = nullptr;
@@ -149,6 +145,31 @@ TEST_CASE("V2 memory: reserve, resize and release", "[capi_v2][memory]") {
 	duckdb_v2_data_source_destroy(&source);
 	REQUIRE(duckdb_v2_connection_register_table_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_table_function_destroy(&function);
+}
+
+//! The memory that the buffer manager reports in use
+int64_t MemoryInUse(duckdb_v2_connection_handle conn, std::string_view filter = std::string_view()) {
+	duckdb_v2_result_handle r = nullptr;
+	auto sql = "SELECT coalesce(sum(memory_usage_bytes), 0)::BIGINT FROM duckdb_memory()" + std::string(filter);
+	REQUIRE(Query(conn, sql, &r) == DUCKDB_V2_ERROR_NONE);
+	auto chunk = StepChunk(r);
+	REQUIRE(chunk != nullptr);
+	duckdb_v2_vector_handle vec = nullptr;
+	duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr);
+	duckdb_v2_vector_view view {};
+	duckdb_v2_vector_get_view(vec, &view, nullptr);
+	auto result = static_cast<const int64_t *>(view.data)[SelAt(view.sel, 0)];
+	duckdb_v2_data_chunk_destroy(&chunk);
+	duckdb_v2_result_destroy(&r);
+	return result;
+}
+
+} // namespace
+
+TEST_CASE("V2 memory: reserve, resize and release", "[capi_v2][memory]") {
+	EnvFixture fx;
+	ExecSQL(fx.conn, "SET threads=1");
+	RegisterReserveFunction(fx);
 
 	observed = Observed {};
 	ExecSQL(fx.conn, "SELECT * FROM capi_reserve(10000000)");
@@ -172,19 +193,30 @@ TEST_CASE("V2 memory: reserve, resize and release", "[capi_v2][memory]") {
 	        DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY);
 
 	// everything was released
-	duckdb_v2_result_handle r = nullptr;
-	REQUIRE(Query(fx.conn,
-	              "SELECT coalesce(sum(memory_usage_bytes), 0)::BIGINT FROM duckdb_memory() WHERE tag = 'EXTENSION'",
-	              &r) == DUCKDB_V2_ERROR_NONE);
-	auto chunk = StepChunk(r);
-	REQUIRE(chunk != nullptr);
-	duckdb_v2_vector_handle vec = nullptr;
-	duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr);
-	duckdb_v2_vector_view view {};
-	duckdb_v2_vector_get_view(vec, &view, nullptr);
-	REQUIRE(static_cast<const int64_t *>(view.data)[SelAt(view.sel, 0)] == 0);
-	duckdb_v2_data_chunk_destroy(&chunk);
-	duckdb_v2_result_destroy(&r);
+	REQUIRE(MemoryInUse(fx.conn, " WHERE tag = 'EXTENSION'") == 0);
+}
+
+TEST_CASE("V2 memory: a refused reservation keeps loaded blocks in memory", "[capi_v2][memory]") {
+	EnvFixture fx;
+	ExecSQL(fx.conn, "SET threads=1");
+	RegisterReserveFunction(fx);
+	auto path = duckdb::TestCreatePath("v2_memory_refused_reservation.db");
+	duckdb::DeleteDatabase(path);
+	ExecSQL(fx.conn, ("ATTACH '" + path + "' AS file_db").c_str());
+	ExecSQL(fx.conn, "CREATE TABLE file_db.t AS SELECT i, repeat('x', 100) || i AS v FROM range(200000) t(i)");
+	ExecSQL(fx.conn, "DETACH file_db");
+	// reattached, the table's blocks are loaded from disk by the scan
+	ExecSQL(fx.conn, ("ATTACH '" + path + "' AS file_db").c_str());
+	ExecSQL(fx.conn, "SET memory_limit='4GB'");
+	ExecSQL(fx.conn, "SELECT sum(length(v)) FROM file_db.t");
+	auto before = MemoryInUse(fx.conn);
+	REQUIRE(before > 0);
+
+	// a size past the limit is refused without evicting anything
+	REQUIRE(RunSql(fx.conn, "SELECT * FROM capi_reserve(4611686018427387904)") ==
+	        DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY);
+	REQUIRE(MemoryInUse(fx.conn) == before);
+	ExecSQL(fx.conn, "DETACH file_db");
 }
 
 TEST_CASE("V2 memory: null arguments", "[capi_v2][memory]") {
