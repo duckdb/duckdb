@@ -33,6 +33,10 @@ public:
 	//! This is a weird constructor that exists only for serialization, similarly to GetAllButFirstFunction
 	CreateMacroInfo(CatalogType type, unique_ptr<MacroFunction> function,
 	                vector<unique_ptr<MacroFunction>> extra_functions);
+
+private:
+	InsertionOrderPreservingMap<string> TagsForSerialization(Serializer &serializer) const override;
+	void RestoreQuantifiedCatalogDefinition(Deserializer &deserializer) override;
 };
 
 } // namespace duckdb

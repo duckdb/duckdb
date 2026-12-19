@@ -17,11 +17,19 @@ namespace duckdb {
 
 class ParsedExpressionIterator {
 public:
+	//! Children evaluated in the enclosing query. A quantified list operand belongs to its own UNNEST subquery.
+	static ConstChildrenView ChildrenInScope(const ParsedExpression &expr);
+	static ChildrenView ChildrenInScopeMutable(ParsedExpression &expr);
+
 	static void EnumerateChildren(const ParsedExpression &expression,
 	                              const std::function<void(const ParsedExpression &child)> &callback);
 	static void EnumerateChildren(ParsedExpression &expr, const std::function<void(ParsedExpression &child)> &callback);
 	static void EnumerateChildren(ParsedExpression &expr,
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &callback);
+
+	//! Visit expressions in this query node, including table expressions, without entering child queries.
+	static void EnumerateExpressionsInScope(QueryNode &node,
+	                                        const std::function<void(unique_ptr<ParsedExpression> &)> &callback);
 
 	static void EnumerateTableRefChildren(TableRef &ref,
 	                                      const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
@@ -47,6 +55,13 @@ public:
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
 	                              const std::function<void(TableRef &ref)> &ref_callback,
 	                              const std::function<void(QueryNode &node)> &node_callback);
+
+	//! Visit SELECT projections whose inferred names can be used by an enclosing query.
+	static void EnumerateNamedSelects(QueryNode &node,
+	                                  const std::function<void(SelectNode &, idx_t aliased_columns)> &callback,
+	                                  bool output_names_used = true);
+	static void EnumerateNamedSelects(ParsedExpression &expr,
+	                                  const std::function<void(SelectNode &, idx_t aliased_columns)> &callback);
 
 	//! Visit a query node and every query node nested in it: the children of set operations, CTEs, table
 	//! references and subquery expressions

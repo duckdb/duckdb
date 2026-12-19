@@ -10,6 +10,8 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -300,6 +302,32 @@ void MacroFunction::CopyProperties(MacroFunction &other) const {
 	}
 	other.types = types;
 	other.return_type = return_type;
+}
+
+bool MacroFunction::UseLegacySerialization() const {
+	identifier_set_t parameter_names;
+	for (auto &parameter : parameters) {
+		parameter_names.insert(parameter->Cast<ColumnRefExpression>().GetColumnName());
+	}
+	for (auto &parameter : default_parameters) {
+		parameter_names.insert(parameter.first);
+	}
+	bool found = false;
+	const auto check_names = [&](const SelectNode &select, idx_t aliased_columns) {
+		found = found || select.NeedsQuantifiedMacroNames(aliased_columns, parameter_names);
+	};
+	if (type == MacroType::TABLE_MACRO) {
+		auto &query = Cast<TableMacroFunction>().query_node;
+		if (query) {
+			ParsedExpressionIterator::EnumerateNamedSelects(*query, check_names);
+		}
+	} else {
+		auto &expression = Cast<ScalarMacroFunction>().expression;
+		if (expression) {
+			ParsedExpressionIterator::EnumerateNamedSelects(*expression, check_names);
+		}
+	}
+	return found;
 }
 
 vector<unique_ptr<ParsedExpression>>

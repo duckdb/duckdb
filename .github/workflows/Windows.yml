@@ -84,6 +84,13 @@ jobs:
       run: |
         python test/run.py
 
+    - name: Test quantified macro in an embedding process
+      if: ${{ !inputs.skip_tests }}
+      shell: pwsh
+      run: |
+        $env:Path = "$(Split-Path -Parent $env:DUCKDB_INSTALL_LIB);$env:Path"
+        & .\test\quantified_macro_embedding.exe
+
     - name: Test with VS2019 C++ stdlib
       shell: bash
       if: ${{ !inputs.skip_tests }}

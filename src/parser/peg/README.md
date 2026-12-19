@@ -149,6 +149,21 @@ suffixes such as `FILTER` and `OVER`, type suffixes such as `VARYING` and `WITHO
 `EXCLUDE`), so `SELECT d + 1 day` is a syntax error rather than a column named `day`. New unreserved keywords should be
 added to the list unless they can trail an expression.
 
+### Scalar subqueries in quantified comparisons
+
+`AnyAllSubqueryTail` compares a value with the rows of a subquery. To compare with the elements of a list returned
+by a scalar subquery, `AnyAllScalarSubqueryTail` accepts an extra pair of parentheses and the marker `AS SCALAR`.
+
+```sql
+SELECT 5 = ANY(SELECT 5);                -- Compare with one row
+SELECT 5 = ANY((SELECT [4, 5]) AS SCALAR); -- Compare with two list elements
+```
+
+The renderer uses the second form for list-valued subqueries such as `ARRAY(SELECT ...)`. This preserves the
+distinction when SQL is parsed again, including in view and macro definitions, exports and `json_deserialize_sql`
+output. Older parsers that lack this rule cannot import SQL containing the marker. Binary catalog compatibility
+is handled separately.
+
 ## Building the Grammar
 
 After modifying `.gram` files, keyword lists, or any of the generator configuration files, regenerate the grammar and

@@ -1,0 +1,84 @@
+# name: test/sql/subquery/any_all/quantified_list_macro_expansion_names.test
+# description: Preserve inferred table macro names after a projection expands into struct fields
+# group: [any_all]
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_macro_expansion.db' AS saved (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE MACRO saved.derived_struct(payload, xs) AS TABLE
+SELECT * FROM (SELECT unnest(payload), 5 = ANY(xs)) AS named(a, b)
+
+statement ok
+CREATE MACRO saved.cte_struct(payload, xs) AS TABLE
+WITH named(a, b) AS (SELECT unlist(payload), 5 = ANY(xs)) SELECT * FROM named
+
+statement ok
+CREATE MACRO saved.recursive_struct(payload, xs) AS TABLE
+SELECT * FROM (SELECT unnest(payload, recursive := true), 5 = ANY(xs)) AS named(a, b)
+
+statement ok
+CREATE MACRO saved.expanding_argument(projection, xs) AS TABLE
+SELECT * FROM (SELECT projection, 5 = ANY(xs)) AS named(a, b)
+
+# Keep the literal macro arguments in stored SQL when verifying the inferred names.
+statement ok
+CREATE VIEW saved.derived_struct_result AS
+SELECT * FROM saved.derived_struct({'a': 1, 'b': 2}, NULL::INT[])
+
+statement ok
+CREATE VIEW saved.cte_struct_result AS
+SELECT * FROM saved.cte_struct({'a': 1, 'b': 2}, NULL::INT[])
+
+statement ok
+CREATE VIEW saved.recursive_struct_result AS
+SELECT * FROM saved.recursive_struct([{'a': 1, 'b': 2}], NULL::INT[])
+
+statement ok
+CREATE VIEW saved.expanding_argument_result AS
+SELECT * FROM saved.expanding_argument(unnest({'a': 1, 'b': 2}), NULL::INT[])
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.derived_struct_result
+----
+1	2	NULL
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.expanding_argument_result
+----
+1	2	NULL
+
+statement ok
+CHECKPOINT saved
+
+statement ok
+DETACH saved
+
+statement ok
+ATTACH '{TEST_DIR}/quantified_macro_expansion.db' AS saved
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.derived_struct_result
+----
+1	2	NULL
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.cte_struct_result
+----
+1	2	NULL
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.recursive_struct_result
+----
+1	2	NULL
+
+query IIT
+SELECT a, b, "(5 = ANY(SELECT unnest(CAST(NULL AS INTEGER[]))))"
+FROM saved.expanding_argument_result
+----
+1	2	NULL

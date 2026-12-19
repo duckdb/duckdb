@@ -8,8 +8,8 @@
 //! The SelectStatement of the view
 #include "duckdb/function/table_macro_function.hpp"
 
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/query_node.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
 
 namespace duckdb {
 
@@ -29,6 +29,17 @@ unique_ptr<MacroFunction> TableMacroFunction::Copy() const {
 
 string TableMacroFunction::ToSQL() const {
 	return MacroFunction::ToSQL() + StringUtil::Format("TABLE (%s)", query_node->ToString());
+}
+
+optionally_owned_ptr<const QueryNode> TableMacroFunction::QueryForSerialization(Serializer &serializer) const {
+	if (serializer.GetOptions().storage_compatibility.CanPersistListQuantifier() || !UseLegacySerialization()) {
+		return query_node.get();
+	}
+	// Older readers derive projection names after substituting the macro arguments.
+	auto legacy_query = query_node->Copy();
+	SelectNode::LowerListQuantifiersForLegacyNames(*legacy_query);
+	unique_ptr<const QueryNode> result(std::move(legacy_query));
+	return result;
 }
 
 } // namespace duckdb

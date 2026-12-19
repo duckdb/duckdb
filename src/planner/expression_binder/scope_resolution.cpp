@@ -183,6 +183,9 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 //! so the resolver sees the same names a real bind would.
 static void CollectResolvableColumns(const ParsedExpression &expr, vector<identifier_set_t> &lambda_params,
                                      vector<const_reference<ColumnRefExpression>> &result) {
+	if (expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
+		return;
+	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::SUBQUERY:
 		return;
@@ -304,7 +307,7 @@ static bool CanMatchGroup(const ParsedExpression &expr) {
 }
 
 optional_idx ExpressionBinder::ResolveOuterGroupOwner(const ParsedExpression &expr) {
-	if (!CanMatchGroup(expr)) {
+	if (!CanMatchGroup(expr) || expr.GetExpressionType() == ExpressionType::LIST_QUANTIFIER) {
 		return optional_idx();
 	}
 	// resolving the owner walks the expression, so only do so when some enclosing scope can match at all -

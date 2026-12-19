@@ -1,0 +1,621 @@
+# name: test/sql/json/test_quantified_null_list_serialization.test
+# description: Preserve quantified list semantics through serialization
+# group: [json]
+
+require json
+
+query TTT
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT 5 = ANY(NULL::BIGINT[]) AS a, 5 = ANY(SELECT unnest(NULL::BIGINT[])) AS b, 5 = ANY(ARRAY(SELECT 5)) AS c'))
+----
+NULL	false	true
+
+query TTTTT
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(NULL::BIGINT[2]) AS array_any,
+            (5 <> ALL(NULL::BIGINT[])) IS NULL AS nested_all,
+            5 = ANY(SELECT unnest(NULL::BIGINT[])) AS subquery_any,
+            5 = ANY(ARRAY(SELECT 5)) AS built_array,
+            5 = ANY(CAST((SELECT NULL::BIGINT[]) AS BIGINT[])) AS scalar_array')))
+----
+NULL	true	false	true	NULL
+
+query T
+SELECT "" FROM query(json_deserialize_sql(json_serialize_sql('SELECT 5 = ANY(NULL::BIGINT[]) AS ""')))
+----
+NULL
+
+# ARRAY(SELECT ...) has a scalar-subquery AST, but must keep its list-form meaning on reparse.
+statement ok
+CREATE MACRO list_value() AS NULL::BIGINT[]
+
+query T
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT 5 WHERE false))')))
+----
+NULL
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT 5 WHERE false))'))))
+----
+(5 = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 5 WHERE false)))))
+
+statement ok
+DROP MACRO list_value
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(ARRAY(SELECT 5)) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest((SELECT CASE  WHEN ((array_agg(#1) IS NULL)) THEN (list_value()) ELSE array_agg(#1) END FROM (SELECT 5)))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(COALESCE((SELECT [5]))) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest(COALESCE((SELECT list_value(5))))))
+
+# COALESCE with a real fallback is part of the expression's inferred name.
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT x = ANY(COALESCE((SELECT NULL::INT[]), [5])) FROM (VALUES (5)) t(x)'))))
+----
+(x = ANY(SELECT unnest(COALESCE((SELECT CAST(NULL AS INTEGER[])), list_value(5)))))
+
+query T
+SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT 2 = ANY(ARRAY(SELECT i FROM range(3) t(i) ORDER BY i + 1 DESC LIMIT 1))')))
+----
+true
+
+statement ok
+SET VARIABLE edited_array_alias = regexp_replace(
+    json_serialize_sql(
+        'SELECT 5 = ANY(ARRAY(SELECT x AS __array_internal_idx_1
+             FROM (VALUES (6,0,2),(5,0,1)) t(x,z,y) ORDER BY z, y LIMIT 1)) AS answer'
+    )::VARCHAR,
+    '"alias":"__array_internal_idx_1"(,[^}]*"column_names":\["z"\])',
+    '"alias":"y"\1'
+)::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_array_alias'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_array_alias')))
+----
+false
+
+# Reparse the edited AST without restoring the source query's original aggregate column.
+statement ok
+SET VARIABLE edited_quantifier_ast = replace(json_serialize_sql(
+    'SELECT 5 = ANY(ARRAY(SELECT x FROM (VALUES (5, 6)) t(x, y) ORDER BY y)) AS result')::VARCHAR,
+    '"index":1', '"index":2')::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_quantifier_ast'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_quantifier_ast')))
+----
+false
+
+# Only the explicit subquery owns a SELECT tree. The list predicate owns its two operands.
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+query TTTT
+WITH tree AS (
+    SELECT json_serialize_sql('SELECT x = ANY(xs), x = ANY(SELECT unnest(xs))') AS ast
+)
+SELECT ast->>'$.statements[0].node.select_list[0].type',
+       ast->>'$.statements[0].node.select_list[0].children[0].left.column_names[0]',
+       ast->>'$.statements[0].node.select_list[0].children[0].right.column_names[0]',
+       ast->>'$.statements[0].node.select_list[1].subquery_type'
+FROM tree
+----
+LIST_QUANTIFIER	x	xs	ANY
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query TT
+SELECT match_i, match_j FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT COLUMNS(''(i|j)'') = ANY([5]) AS "match_\1" FROM (VALUES (5, 6)) t(i, j)')))
+----
+true	false
+
+# A scoped macro must survive inside a quantified comparison.
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+query T
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'WITH MACRO abs(x) AS 42 SELECT abs(-1) = ANY([42]) AS result'))
+----
+true
+
+# An explicitly requested older JSON format must be executable with its original expression types.
+statement ok
+SET storage_compatibility_version='v2.0.0'
+
+# v2.0 readers would silently use the built-in abs instead.
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) = ANY([42]) AS result')::VARCHAR
+    LIKE '%Macros in WITH clauses are not supported%';
+----
+true
+
+statement ok
+ATTACH ':memory:' AS quantified_case
+
+statement ok
+CREATE SEQUENCE quantified_case.case_seq
+
+query ITT
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT CASE nextval(''quantified_case.case_seq'') WHEN -1, -2 THEN 0 ELSE 42 END AS v,
+        COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))
+----
+42	true	false
+
+query I
+SELECT currval('quantified_case.case_seq')
+----
+2
+
+statement ok
+DETACH quantified_case
+
+query TT
+SELECT i, j FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT COLUMNS(*) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)'))
+----
+true	false
+
+# The expanded projection and every reference to the group key must round-trip together.
+query TT
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]), greatest(i, j) = ANY(NULL::INT[]) AS repeated
+     FROM (VALUES (5, 6)) t(i, j)
+     GROUP BY greatest(i, j) = ANY(NULL::INT[])
+     HAVING (greatest(i, j) = ANY(NULL::INT[])) IS NULL
+     ORDER BY greatest(i, j) = ANY(NULL::INT[])'))
+----
+NULL	NULL
+
+# The set operation owns ORDER BY, while its children own the expanded projections.
+statement ok
+SET VARIABLE ordered_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     ORDER BY greatest(t.i, t.j) = ANY(NULL::INT[])')
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('ordered_quantifier'))
+----
+NULL
+NULL
+
+query T
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('ordered_quantifier')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false
+false
+
+# Only the second leaf exposes i and j as result names.
+query TII rowsort
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]), 1 AS a, 2 AS b FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]), i, j FROM (VALUES (5, 6)) t(i, j)
+     ORDER BY greatest(i, j) = ANY([5])'))
+----
+false	1	2
+false	5	6
+
+# The qualified key binds to the expanded leaf, not the sibling with a different qualifier.
+query T
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(u.i, u.j) = ANY([5]) FROM (VALUES (5, 6)) u(i, j)
+     ORDER BY greatest(t.i, t.j) = ANY([5])'))
+----
+false
+false
+
+# An older reader must group NULL and empty lists together when both project false.
+statement ok
+SET VARIABLE distinct_key = json_serialize_sql(
+    'SELECT DISTINCT ON (greatest(i) = ANY(xs)) greatest(*COLUMNS(''i'')) = ANY(xs)
+     FROM (VALUES (1, NULL::INT[]), (1, []::INT[])) t(i, xs)')
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('distinct_key')) ORDER BY 1 NULLS FIRST
+----
+NULL
+false
+
+query T
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('distinct_key')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false
+
+# A portable ORDER BY would sort true before NULL, even though the projection returns false.
+query T
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY(xs) FROM (VALUES (1, NULL::INT[]), (1, [1])) t(i, xs)
+     ORDER BY greatest(i) = ANY(xs) NULLS LAST')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false
+true
+
+# A separate query block with fixed names keeps portable NULL semantics.
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT q.*, 1 = ANY(NULL::INT[]) AS fixed FROM
+     (SELECT greatest(*COLUMNS(*)) = ANY(NULL::INT[]) FROM (VALUES (1)) t(i)) q')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	NULL
+
+# Ignoring the marker must not make contradictory filters satisfiable.
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), row_number() OVER () AS rn
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     WHERE (i = ANY(xs)) IS NULL
+     QUALIFY (i = ANY(xs)) IS NOT NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+0
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), row_number() OVER () AS rn
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     JOIN (VALUES (1)) b(k) ON (i = ANY(xs)) IS NULL
+     QUALIFY (i = ANY(xs)) IS NOT NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+0
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), count(*) AS n
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     WHERE (i = ANY(xs)) IS NULL GROUP BY i, xs HAVING (i = ANY(xs)) IS NOT NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+0
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), row_number() OVER () AS rn
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     WHERE (i = ANY(xs)) IS NULL
+     QUALIFY (i = ANY(xs)) IS NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+1
+
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), (SELECT count(*) WHERE (1 = ANY(NULL::INT[])) IS NULL) AS n
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+true	1
+
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY([1]), (i = ANY(xs)) IS NULL AS admitted
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     WHERE (i = ANY(xs)) IS NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+true	true
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY(xs), row_number() OVER () AS rn
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)
+     WHERE (i = ANY(t.xs)) IS NULL
+     QUALIFY (i = ANY(xs)) IS NOT NULL')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+0
+
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY(NULL::INT[]), (SELECT count(*) WHERE (1 = ANY(NULL::INT[])) IS NULL) AS n
+     FROM (VALUES (1, NULL::INT[])) t(i, xs)')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	1
+
+# Only xs participates in the expanded name.
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY(xs), i = ANY(ys) AS independent
+     FROM (VALUES (1, [1], NULL::INT[])) t(i, xs, ys)')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+true	NULL
+
+# Fully qualified lists from different tables remain distinct.
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) = ANY(a.xs), i = ANY(b.xs) AS independent
+     FROM (VALUES (1, [1])) a(i, xs) CROSS JOIN (VALUES (NULL::INT[])) b(xs)')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+true	NULL
+
+# A scalar subquery inside the expanded projection contributes to its name.
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(''i'')) + (SELECT (1 = ANY(NULL::INT[]))::INT) FROM (VALUES (1)) t(i)')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON))
+----
+(greatest(t.i) + (SELECT CAST((1 = ANY(SELECT unnest(CAST(NULL AS INTEGER[])))) AS INTEGER)))
+
+# Unrelated list operands keep portable NULL semantics in a set operation.
+statement ok
+SET VARIABLE mixed_order = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]), t.i = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]), t.i = ANY(NULL::INT[]) FROM (VALUES (5, 6)) t(i, j)
+     ORDER BY i = ANY(NULL::INT[])')
+
+query TT
+SELECT * FROM json_execute_serialized_sql(getvariable('mixed_order'))
+----
+false	NULL
+false	NULL
+
+query TT
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('mixed_order')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	NULL
+false	NULL
+
+# An expression over the result columns is evaluated after the set operation.
+statement ok
+SET VARIABLE result_order = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]), i AS k FROM (VALUES (1, 6)) t(i, j)
+     UNION ALL SELECT greatest(*COLUMNS(*)) = ANY([5]), i AS k FROM (VALUES (2, 6)) t(i, j)
+     ORDER BY coalesce(k = ANY(NULL::INT[]), k = 1), k')
+
+query TI
+SELECT * FROM json_execute_serialized_sql(getvariable('result_order'))
+----
+false	2
+false	1
+
+query TI
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('result_order')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	2
+false	1
+
+statement ok
+SET VARIABLE unpacked_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(getvariable('unpacked_quantifier'))))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getvariable('unpacked_quantifier')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+# A scalar subquery can reference a quantified projection by its expanded name.
+statement ok
+SET VARIABLE nested_quantifier_sql = 'SELECT (
+    SELECT "(greatest(t.i, t.j) = ANY(SELECT unnest(CAST(NULL AS BIGINT[]))))"
+    FROM (SELECT greatest(*COLUMNS(*)) = ANY(NULL::BIGINT[]) FROM (VALUES (5, 6)) t(i, j)) q
+) AS answer'
+
+query I
+SELECT answer FROM query(getvariable('nested_quantifier_sql'))
+----
+NULL
+
+statement ok
+SET VARIABLE nested_quantifier = json_serialize_sql(getvariable('nested_quantifier_sql')
+    || ', 5 = ANY(NULL::INT[]) AS sibling, 5 = ANY(SELECT unnest(NULL::INT[])) AS explicit_any')
+
+query T
+SELECT json_exists(getvariable('nested_quantifier'), '$.statements[0].list_quantifier_definition_v1')
+----
+false
+
+query TTT
+SELECT * FROM json_execute_serialized_sql(getvariable('nested_quantifier'))
+----
+NULL	NULL	false
+
+query TTT
+SELECT * FROM query(json_deserialize_sql(getvariable('nested_quantifier')))
+----
+NULL	NULL	false
+
+# A reader ignoring the list marker can still resolve the inferred name.
+query TTT
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('nested_quantifier')::VARCHAR,
+    '"list_syntax_v1":true', '"list_syntax_v1":false')::JSON)
+----
+false	NULL	false
+
+# Reordering an object's keys preserves the inferred name.
+statement ok
+SET VARIABLE reordered_quantifier_node = (
+    SELECT json_group_object(key, value)
+    FROM (SELECT key, value FROM json_each(getvariable('unpacked_quantifier')->'$.statements[0].node') ORDER BY key)
+)
+
+statement ok
+SET VARIABLE reordered_quantifier = (
+    SELECT json_object('error', false, 'statements', json_array(json_group_object(
+        key, CASE WHEN key = 'node' THEN getvariable('reordered_quantifier_node') ELSE value END)))
+    FROM json_each(getvariable('unpacked_quantifier')->'$.statements[0]')
+)
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(getvariable('reordered_quantifier')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+# Editing the portable comparison changes the quantified result.
+statement ok
+SET VARIABLE edited_portable_quantifier = replace(getvariable('unpacked_quantifier')::VARCHAR,
+    '"comparison_type":"COMPARE_EQUAL"', '"comparison_type":"COMPARE_NOTEQUAL"')::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_portable_quantifier'))
+----
+true
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_portable_quantifier')))
+----
+true
+
+# Adding WHERE to the generated SELECT gives it ordinary subquery semantics.
+statement ok
+SET VARIABLE filtered_quantifier = regexp_replace(getvariable('edited_portable_quantifier')::VARCHAR,
+    '"where_clause":null', '"where_clause":' ||
+    (json_serialize_sql('SELECT false')->'$.statements[0].node.select_list[0]')::VARCHAR)::JSON
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('filtered_quantifier'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('filtered_quantifier')))
+----
+false
+
+# A scoped macro makes the marked subquery an ordinary SELECT.
+statement ok
+SET VARIABLE macro_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([abs(-5)]) FROM (VALUES (5)) t(i)')
+
+statement ok
+SET storage_compatibility_version='v2.1.0'
+
+statement ok
+SET VARIABLE scoped_macros = json_serialize_sql('WITH MACRO abs(x) AS 6 SELECT 1')->'$.statements[0].node.cte_map'
+
+statement ok
+SET VARIABLE scoped_quantifier = json_merge_patch(
+    getvariable('macro_quantifier')->'$.statements[0].node.select_list[0]',
+    json_object('subquery', json_object('node', json_object('cte_map', getvariable('scoped_macros')))))
+
+query T
+SELECT * FROM json_execute_serialized_sql(json_object('error', false, 'statements', json_array(json_merge_patch(
+    getvariable('macro_quantifier')->'$.statements[0]',
+    json_object('node', json_object('select_list', json_array(getvariable('scoped_quantifier'))))))))
+----
+false
+
+# Earlier formats carry a separate typed statement for the inferred name.
+statement ok
+SET storage_compatibility_version='v1.5.0'
+
+statement ok
+SET VARIABLE legacy_quantifier = json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*)) = ANY([5]) FROM (VALUES (5, 6)) t(i, j)')
+
+statement ok
+SET storage_compatibility_version='v2.0.0'
+
+# A conflicting typed comparison must leave the portable comparison in effect.
+statement ok
+SET VARIABLE edited_companion_quantifier = replace(getvariable('legacy_quantifier')::VARCHAR,
+    '"type":"COMPARE_EQUAL"', '"type":"COMPARE_NOTEQUAL"')::JSON
+
+query T
+SELECT getvariable('edited_companion_quantifier')::VARCHAR <> getvariable('legacy_quantifier')::VARCHAR
+----
+true
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('edited_companion_quantifier'))
+----
+false
+
+query T
+SELECT * FROM query(json_deserialize_sql(getvariable('edited_companion_quantifier')))
+----
+false
+
+# A malformed optional definition leaves the valid portable statement readable.
+query T
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('legacy_quantifier')::VARCHAR,
+    '"type":"LIST_QUANTIFIER"', '"type":"INVALID_LIST_QUANTIFIER"')::JSON)
+----
+false
+
+# EXCLUDE and REPLACE store unordered modifiers. Their iteration order can change during decoding.
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(* EXCLUDE(a,b,c)))=ANY([5]) FROM (VALUES (0,0,0,5,6)) t(a,b,c,i,j)')))
+----
+(greatest(t.i, t.j) = ANY(SELECT unnest(list_value(5))))
+
+query T
+SELECT column_name FROM (DESCRIBE SELECT * FROM query(json_deserialize_sql(json_serialize_sql(
+    'SELECT COLUMNS(* REPLACE (i+1 AS i,j+1 AS j))=ANY([5]) FROM (VALUES (4,6)) t(i,j)'))))
+----
+((i + 1) = ANY(SELECT unnest(list_value(5))))
+((j + 1) = ANY(SELECT unnest(list_value(5))))
+
+statement ok
+SET VARIABLE old_list = json_serialize_sql('SELECT 5 = ANY(NULL::BIGINT[])')
+
+query T
+SELECT getvariable('old_list')->>'$.statements[0].node.select_list[0].type'
+----
+SUBQUERY
+
+query T
+SELECT * FROM json_execute_serialized_sql(getvariable('old_list'))
+----
+NULL
+
+statement ok
+SET VARIABLE portable_quantifier_parameters = json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*))=ANY([$a, $b, $c]) FROM (VALUES (5,6)) t(i,j)'))
+
+statement ok
+RESET storage_compatibility_version
+
+query T
+SELECT getvariable('portable_quantifier_parameters') = json_deserialize_sql(json_serialize_sql(
+    'SELECT greatest(*COLUMNS(*))=ANY([$a, $b, $c]) FROM (VALUES (5,6)) t(i,j)'))
+----
+true
+
+# Quantified comparison syntax supports the six ordinary comparison operators.
+statement error
+SELECT json_deserialize_sql(replace(
+    json_serialize_sql('SELECT 5 = ANY([5])')::VARCHAR, 'COMPARE_EQUAL', 'COMPARE_DISTINCT_FROM')::JSON)
+----
+unsupported quantified comparison

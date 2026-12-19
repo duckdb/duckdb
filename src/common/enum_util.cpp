@@ -2530,7 +2530,7 @@ namespace {
 template <>
 struct EnumStringInfo<ExpressionType> {
 	static constexpr const char *NAME = "ExpressionType";
-	static constexpr uint32_t COUNT = 80;
+	static constexpr uint32_t COUNT = 82;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ExpressionType::INVALID), "INVALID" },
@@ -2590,6 +2590,8 @@ struct EnumStringInfo<ExpressionType> {
 		{ static_cast<uint32_t>(ExpressionType::ARROW), "ARROW" },
 		{ static_cast<uint32_t>(ExpressionType::OPERATOR_TRY), "OPERATOR_TRY" },
 		{ static_cast<uint32_t>(ExpressionType::OPERATOR_HAS_ERROR), "OPERATOR_HAS_ERROR" },
+		{ static_cast<uint32_t>(ExpressionType::LIST_QUANTIFIER), "LIST_QUANTIFIER" },
+		{ static_cast<uint32_t>(ExpressionType::QUANTIFIED_LIST_UNNEST), "QUANTIFIED_LIST_UNNEST" },
 		{ static_cast<uint32_t>(ExpressionType::SUBQUERY), "SUBQUERY" },
 		{ static_cast<uint32_t>(ExpressionType::STAR), "STAR" },
 		{ static_cast<uint32_t>(ExpressionType::QUANTIFIER), "QUANTIFIER" },

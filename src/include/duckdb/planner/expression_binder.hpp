@@ -281,6 +281,7 @@ private:
 
 	void InitializeStackCheck();
 	StackChecker<ExpressionBinder> StackCheck(const ParsedExpression &expr, idx_t extra_stack = 1);
+	BindResult BindListQuantifier(const OperatorExpression &expr, idx_t depth, bool root_expression);
 
 protected:
 	BindResult BindExpression(const BetweenExpression &expr, idx_t depth);

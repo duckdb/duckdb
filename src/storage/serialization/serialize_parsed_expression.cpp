@@ -295,23 +295,6 @@ unique_ptr<ParsedExpression> StarExpression::Deserialize(Deserializer &deseriali
 	return result;
 }
 
-void SubqueryExpression::Serialize(Serializer &serializer) const {
-	ParsedExpression::Serialize(serializer);
-	serializer.WriteProperty<SubqueryType>(200, "subquery_type", subquery_type);
-	serializer.WritePropertyWithDefault<unique_ptr<SelectStatement>>(201, "subquery", subquery);
-	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(202, "child", child);
-	serializer.WriteProperty<ExpressionType>(203, "comparison_type", comparison_type);
-}
-
-unique_ptr<ParsedExpression> SubqueryExpression::Deserialize(Deserializer &deserializer) {
-	auto result = duckdb::unique_ptr<SubqueryExpression>(new SubqueryExpression());
-	deserializer.ReadProperty<SubqueryType>(200, "subquery_type", result->subquery_type);
-	deserializer.ReadPropertyWithDefault<unique_ptr<SelectStatement>>(201, "subquery", result->subquery);
-	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(202, "child", result->child);
-	deserializer.ReadProperty<ExpressionType>(203, "comparison_type", result->comparison_type);
-	return std::move(result);
-}
-
 void TypeExpression::Serialize(Serializer &serializer) const {
 	ParsedExpression::Serialize(serializer);
 	serializer.WritePropertyWithDefault<Identifier>(200, "catalog", qualified_name.Catalog());

@@ -53,6 +53,14 @@ SELECT 'a' = ANY((SELECT y FROM allowed));
 ----
 true
 
+# AS SCALAR makes the subquery's single list value the quantified operand.
+query TTT
+SELECT 5 = ANY((SELECT [5]) AS SCALAR),
+       5 <> ALL((SELECT [5]) AS SCALAR),
+       5 = SOME((SELECT NULL::BIGINT[]) AS SCALAR);
+----
+true	false	NULL
+
 query T
 SELECT 'b' <> ALL(SELECT y FROM allowed);
 ----

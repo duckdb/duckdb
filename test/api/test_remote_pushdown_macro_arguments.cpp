@@ -87,6 +87,27 @@ TEST_CASE("Constant-folded macro arguments stay positional with a remote catalog
 	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.macro_args_tbl"));
 }
 
+TEST_CASE("Remote constant folding preserves quantified comparisons", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_remote_test)"));
+
+	auto result = con.Query("SELECT NULL = ANY([1]), NULL = ANY([]::INT[]), 1 + 1 = ALL([2]), 1 = ANY(NULL::INT[])");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value::BOOLEAN(false)}));
+	REQUIRE(CHECK_COLUMN(result, 2, {Value::BOOLEAN(true)}));
+	REQUIRE(CHECK_COLUMN(result, 3, {Value()}));
+
+	result = con.Query(R"SQL(SELECT "(NULL = ANY(SELECT unnest(list_value(1))))" FROM (SELECT NULL = ANY([1])))SQL");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+
+	result = con.Query("SELECT a, b FROM (SELECT * REPLACE (1 = ANY(NULL::INT[]) AS a) FROM (VALUES (1, 7)) t(a, b))");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+	REQUIRE(CHECK_COLUMN(result, 1, {7}));
+}
+
 TEST_CASE("WITH clause macros are not constant-folded away with a remote catalog attached", "[api]") {
 	DBConfig config;
 	StorageExtension::Register(config, "test_remote_test", make_shared_ptr<TestRemoteStorageExtension>());

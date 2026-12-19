@@ -157,8 +157,7 @@ bool BaseStatistics::IsConstant() const {
 }
 
 void BaseStatistics::Merge(const BaseStatistics &other, StatsMergeType merge_type) {
-	has_null = has_null || other.has_null;
-	has_no_null = has_no_null || other.has_no_null;
+	// Merge the payload while each operand still has its own validity flags.
 	switch (GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS:
 		NumericStats::Merge(*this, other);
@@ -187,6 +186,7 @@ void BaseStatistics::Merge(const BaseStatistics &other, StatsMergeType merge_typ
 	default:
 		break;
 	}
+	CombineValidity(*this, other);
 }
 
 void BaseStatistics::ResetAdditiveStatistics() {

@@ -180,9 +180,9 @@ static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_
 		}
 		return;
 	}
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
 		HoistInputReferences(child, symbols, aliases, refs, lambda_parameters);
-	});
+	}
 }
 
 static void HoistInputReferences(unique_ptr<ParsedExpression> &expr, const case_insensitive_set_t &symbols,
@@ -278,9 +278,9 @@ static void HoistMeasureNavigation(Context &context, unique_ptr<ParsedExpression
 			return;
 		}
 	}
-	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+	for (auto &child : ParsedExpressionIterator::ChildrenInScopeMutable(*expr)) {
 		HoistMeasureNavigation(context, child, pattern_window, symbols, universal, hoisted, names);
-	});
+	}
 }
 
 //! The conditions and the frame are bound against the input but evaluated over the projection above
