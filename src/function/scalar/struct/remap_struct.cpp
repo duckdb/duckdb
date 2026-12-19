@@ -371,35 +371,29 @@ struct RemapEntry {
 		auto &target_type = target_entry->second.type;
 
 		bool source_is_nested = IsRemappable(source_type);
-		bool target_is_nested = IsRemappable(target_type);
 		RemapEntry remap;
 		remap.index = entry->second.index;
 		remap.target_type = target_entry->second.type;
-		if (source_type.id() == LogicalTypeId::SQLNULL && struct_val.IsNull()) {
-			// NULL can be cast directly to a nested type without remapping its children.
-			result.emplace(remap_target, std::move(remap));
-			return;
+		// A scalar source mapped by name is cast to the target as a whole, so the target may be nested. This happens
+		// with union_by_name when a field is VARCHAR (or NULL) in one file and a STRUCT, LIST or MAP in another.
+		bool cast_as_whole = !source_is_nested && struct_val.IsNull();
+		if (!cast_as_whole && source_type.id() != target_type.id()) {
+			throw BinderException("Can't change source type (%s) to target type (%s), type conversion not allowed",
+			                      source_type.ToString(), target_type.ToString());
 		}
-		if (source_is_nested || target_is_nested || !struct_val.IsNull()) {
-			if (source_type.id() != target_type.id()) {
-				throw BinderException("Can't change source type (%s) to target type (%s), type conversion not allowed",
-				                      source_type.ToString(), target_type.ToString());
+		if (!struct_val.IsNull()) {
+			if (!source_is_nested) {
+				throw BinderException("Found a struct value (%s) as a remap, this is only expected for a nested "
+				                      "type, source type is '%s', target type is '%s'",
+				                      struct_val.ToString(), entry->second.type.ToString(),
+				                      target_entry->second.type.ToString());
 			}
-			if (!struct_val.IsNull()) {
-				// this is a struct - we actually need all 3 of these to be true (or none of them to be true)
-				if (!source_is_nested || !target_is_nested || struct_val.IsNull()) {
-					throw BinderException("Found a struct value (%s) as a remap, this is only expected for a nested "
-					                      "type, source type is '%s', target type is '%s'",
-					                      struct_val.ToString(), entry->second.type.ToString(),
-					                      target_entry->second.type.ToString());
-				}
-				remap.child_remaps = make_uniq<identifier_map_t<RemapEntry>>();
-				auto &remap_types = StructType::GetChildTypes(struct_val.type());
-				auto &remap_values = StructValue::GetChildren(struct_val);
-				for (idx_t child_idx = 0; child_idx < remap_types.size(); child_idx++) {
-					PerformRemap(remap_types[child_idx].first, remap_values[child_idx], *entry->second.child_map,
-					             *target_entry->second.child_map, *remap.child_remaps, source_type);
-				}
+			remap.child_remaps = make_uniq<identifier_map_t<RemapEntry>>();
+			auto &remap_types = StructType::GetChildTypes(struct_val.type());
+			auto &remap_values = StructValue::GetChildren(struct_val);
+			for (idx_t child_idx = 0; child_idx < remap_types.size(); child_idx++) {
+				PerformRemap(remap_types[child_idx].first, remap_values[child_idx], *entry->second.child_map,
+				             *target_entry->second.child_map, *remap.child_remaps, source_type);
 			}
 		}
 		result.emplace(remap_target, std::move(remap));
