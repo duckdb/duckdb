@@ -19,6 +19,8 @@ enum class VerifyExistenceType : uint8_t { APPEND = 0, APPEND_FK = 1, DELETE_FK 
 enum class ARTConflictType : uint8_t { NO_CONFLICT = 0, CONSTRAINT = 1 };
 enum class ARTSerializationFormat : uint8_t { V1_0_0 = 0, CURRENT = 1 };
 
+enum class ARTSerializationContext { CHECKPOINT, WAL };
+
 //! Result of collecting row IDs; capacity exhaustion cannot be resumed.
 enum class ARTSearchResult : uint8_t { COMPLETED, CAPACITY_EXCEEDED };
 
@@ -95,7 +97,7 @@ public:
 	//! True, if the ART owns its data.
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
-	StorageVersion storage_version;
+	StorageVersion storage_version = StorageVersion::INVALID;
 
 public:
 	//! Declares the filters an ART can scan for.
@@ -217,6 +219,8 @@ private:
 	ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr);
 	//! The number of bytes fitting in the prefix.
 	uint8_t prefix_count;
+	//! Whether this ART may contain gated nodes.
+	bool may_have_gates = false;
 
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
@@ -248,10 +252,11 @@ private:
 	void InitAllocators(const IndexStorageInfo &info);
 	void TransformToDeprecated();
 	//! Gathers metadata used at serialization, optionally transforms the in-memory ART to a deprecated representation
-	//! based on the target serialization format.
-	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format);
+	//! based on the target serialization format and serialization context.
+	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format, ARTSerializationContext context);
 	//! Get the serialization format of the ART based on the active storage version.
 	static ARTSerializationFormat GetSerializationFormat(StorageVersion storage_version);
+
 	void Deserialize(const BlockPointer &pointer);
 	void SetPrefixCount(const IndexStorageInfo &info);
 

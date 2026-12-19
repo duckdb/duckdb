@@ -163,7 +163,7 @@ ART::ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr)
     : BoundIndex(src.name, ART::TYPE_NAME, src.index_constraint_type, src.column_ids, src.table_io_manager,
                  src.unbound_expressions, src.db),
       root_ptr(src.root_ptr), allocators(std::move(allocators_ptr)), owns_data(true),
-      storage_version(src.storage_version), prefix_count(src.prefix_count) {
+      storage_version(src.storage_version), prefix_count(src.prefix_count), may_have_gates(src.may_have_gates) {
 	D_ASSERT(allocators);
 }
 
@@ -1278,13 +1278,41 @@ void ART::TransformToDeprecated() {
 		(*allocators)[idx]->Reset();
 		(*allocators)[idx] = std::move(deprecated_allocator);
 	}
+	may_have_gates = false;
 }
 
-IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format) {
-	if (target_format == ARTSerializationFormat::V1_0_0) {
-		TransformToDeprecated();
+IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format,
+                                       const ARTSerializationContext context) {
+	const bool can_skip_transformation =
+	    target_format == ARTSerializationFormat::V1_0_0 && storage_version != StorageVersion::INVALID &&
+	    context == ARTSerializationContext::CHECKPOINT && prefix_count == PrefixHandle::DEPRECATED_COUNT &&
+	    IsUnique() && !may_have_gates;
+	if (can_skip_transformation) {
+		// Skip the transformation only if this ART is known not to contain gates.
+		// Failed operations can leave gates behind even after the commit has completed.
+		// WAL serialization must always perform the transformation.
+#ifdef DEBUG
+		if (root_ptr.HasMetadata()) {
+			auto child_handler = [](const NodePtr &child_ptr) -> OptionalNodePtr {
+				D_ASSERT(child_ptr.HasMetadata());
+				return child_ptr;
+			};
+
+			auto on_pop = [](NodePtr current_ptr) -> ARTScanNodeResult {
+				D_ASSERT(current_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
+				return ARTScanNodeResult::SCAN_CHILDREN;
+			};
+
+			ARTConstScanPreorder(*this, root_ptr, child_handler, on_pop);
+		}
+#endif
 	}
 
+	if (target_format == ARTSerializationFormat::V1_0_0) {
+		if (!can_skip_transformation) {
+			TransformToDeprecated();
+		}
+	}
 	IndexStorageInfo info(name);
 	info.root = root_ptr.Get();
 
@@ -1339,7 +1367,7 @@ ARTSerializationFormat ART::GetSerializationFormat(const StorageVersion storage_
 IndexCheckpointResult ART::Checkpoint(PartialBlockManager &partial_block_manager, const StorageVersion version) {
 	const auto target_format = GetSerializationFormat(version);
 	// This may mutate the live ART into a deprecated representation, but we accept this to prevent double copying.
-	auto storage_info = PrepareSerialize(target_format);
+	auto storage_info = PrepareSerialize(target_format, ARTSerializationContext::CHECKPOINT);
 
 	const auto new_allocators = make_shared_ptr<AllocatorArray>();
 	const auto allocator_count = GetAllocatorCount(target_format);
@@ -1363,7 +1391,7 @@ IndexStorageInfo ART::SerializeToWAL(const StorageVersion target_version) {
 	// If the storage format uses deprecated leaf storage,
 	// then we need to transform all nested leaves before serialization.
 	const auto target_format = GetSerializationFormat(target_version);
-	auto info = PrepareSerialize(target_format);
+	auto info = PrepareSerialize(target_format, ARTSerializationContext::WAL);
 	const auto allocator_count = GetAllocatorCount(target_format);
 
 	// Set the correct allocation sizes and get the map containing all buffers.
