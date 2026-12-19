@@ -4,6 +4,7 @@ add_library_unity(
   OBJECT
   metadata_block_torn_write.cpp
   test_buffer_manager.cpp
+  test_bitpacking_vector_types.cpp
   test_checksum.cpp
   test_storage.cpp
   test_storage_lock.cpp
