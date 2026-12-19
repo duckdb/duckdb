@@ -2,7 +2,7 @@
 # description: Test list_contains on UNION, MAP, and STRUCT values containing equivalent INTERVAL representations
 # group: [list]
 
-query BBBBBB
+query IIIIII
 WITH t AS (
     SELECT INTERVAL '2 days' AS x,
            INTERVAL '48 hours' AS y
