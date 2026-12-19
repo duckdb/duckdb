@@ -477,19 +477,21 @@ LogicalType ParquetReader::DeriveLogicalType(const SchemaElement &s_ele, const P
 				return LogicalType::FLOAT;
 			}
 		} else if (s_ele.logicalType.__isset.TIMESTAMP) {
-			if (s_ele.logicalType.TIMESTAMP.unit.__isset.MILLIS) {
-				schema.type_info = ParquetExtraTypeInfo::UNIT_MS;
-			} else if (s_ele.logicalType.TIMESTAMP.unit.__isset.MICROS) {
-				schema.type_info = ParquetExtraTypeInfo::UNIT_MICROS;
-			} else if (s_ele.logicalType.TIMESTAMP.unit.__isset.NANOS) {
-				schema.type_info = ParquetExtraTypeInfo::UNIT_NS;
-			} else {
-				throw NotImplementedException("Unimplemented TIMESTAMP encoding - missing UNIT");
+			if (s_ele.type == Type::INT64) {
+				if (s_ele.logicalType.TIMESTAMP.unit.__isset.MILLIS) {
+					schema.type_info = ParquetExtraTypeInfo::UNIT_MS;
+				} else if (s_ele.logicalType.TIMESTAMP.unit.__isset.MICROS) {
+					schema.type_info = ParquetExtraTypeInfo::UNIT_MICROS;
+				} else if (s_ele.logicalType.TIMESTAMP.unit.__isset.NANOS) {
+					schema.type_info = ParquetExtraTypeInfo::UNIT_NS;
+				} else {
+					throw NotImplementedException("Unimplemented TIMESTAMP encoding - missing UNIT");
+				}
+				if (s_ele.logicalType.TIMESTAMP.isAdjustedToUTC) {
+					return LogicalType(ParquetTimestampTzLogicalType(schema.type_info));
+				}
+				return LogicalType(ParquetTimestampLogicalType(schema.type_info));
 			}
-			if (s_ele.logicalType.TIMESTAMP.isAdjustedToUTC) {
-				return LogicalType(ParquetTimestampTzLogicalType(schema.type_info));
-			}
-			return LogicalType(ParquetTimestampLogicalType(schema.type_info));
 		} else if (s_ele.logicalType.__isset.TIME) {
 			if (s_ele.logicalType.TIME.unit.__isset.MILLIS) {
 				schema.type_info = ParquetExtraTypeInfo::UNIT_MS;
