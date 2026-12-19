@@ -22,6 +22,17 @@ unique_ptr<ExtensionInstallInfo> ExternalExtensionProvider::Install(DatabaseInst
 	throw PermissionException("Installing external extensions is not supported: %s", NO_LOADER_HINT);
 }
 
+bool ExternalExtensionProvider::UsesExtensionDirectory() const {
+	return true;
+}
+
+bool ExternalExtensionProvider::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const string &extension,
+                                               const string &repository_name, bool core_only,
+                                               ExtensionInitResult &result, string &error) {
+	throw InternalException("External extension provider \"%s\" loads extensions from the extension directory",
+	                        GetName());
+}
+
 void *ExternalExtensionProvider::OpenLibrary(const string &filename, const string &filebase) {
 	throw PermissionException("Loading external extensions is not supported: %s", NO_LOADER_HINT);
 }

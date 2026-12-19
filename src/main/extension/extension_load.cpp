@@ -555,6 +555,9 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
 		throw PermissionException("Loading external extensions is disabled through configuration");
 	}
+	if (!provider.UsesExtensionDirectory()) {
+		return provider.TryInitialLoad(db, fs, extension, repository_name, core_only, result, error);
+	}
 	auto filename = fs.ConvertSeparators(extension);
 
 	bool direct_load;
@@ -774,6 +777,7 @@ bool ExtensionHelper::TryInitialLoad(DatabaseInstance &db, FileSystem &fs, const
 	// Initialize the ExtensionInitResult
 	result.filebase = lowercase_extension_name;
 	result.filename = filename;
+	result.canonical_filename_path = fs.CanonicalizePath(filename);
 	result.lib_hdl = lib_hdl;
 	result.abi_type = parsed_metadata.abi_type;
 	result.duckdb_capi_version = parsed_metadata.duckdb_capi_version;
@@ -1012,7 +1016,7 @@ void ExtensionHelper::LoadExternalExtensionInternal(DatabaseInstance &db, FileSy
                                                     const string &repository_name, bool core_only,
                                                     ExtensionActiveLoad &info, optional_ptr<ClientContext> context) {
 	auto extension_init_result = InitialLoad(db, fs, extension, repository_name, core_only);
-	auto loaded_path = fs.CanonicalizePath(extension_init_result.filename);
+	auto loaded_path = extension_init_result.canonical_filename_path;
 
 	// C++ ABI
 	if (extension_init_result.abi_type == ExtensionABIType::CPP) {

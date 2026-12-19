@@ -252,7 +252,10 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInsta
 	if (IsBuiltInInstall(extension, options)) {
 		return nullptr;
 	}
-	string local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
+	string local_path;
+	if (DBConfig::GetConfig(db).GetExternalExtensionProvider().UsesExtensionDirectory()) {
+		local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
+	}
 	return InstallExtensionInternal(db, fs, local_path, extension, options);
 }
 
@@ -267,7 +270,10 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(ClientContext
 	}
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto &fs = FileSystem::GetFileSystem(context);
-	string local_path = options.extension_directory.empty() ? ExtensionDirectory(context) : options.extension_directory;
+	string local_path;
+	if (DBConfig::GetConfig(db).GetExternalExtensionProvider().UsesExtensionDirectory()) {
+		local_path = options.extension_directory.empty() ? ExtensionDirectory(context) : options.extension_directory;
+	}
 	return InstallExtensionInternal(db, fs, local_path, extension, options, context);
 }
 
