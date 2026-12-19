@@ -390,6 +390,14 @@ void ParquetMetaDataOperator::BindSchema<ParquetMetadataOperatorType::META_DATA>
 
 	names.emplace_back("offset_index_length");
 	return_types.emplace_back(LogicalType::BIGINT);
+
+	names.emplace_back("sorting_columns");
+	return_types.emplace_back(LogicalType::LIST(LogicalType::STRUCT({
+	    {"column_ordinal", LogicalType::BIGINT},
+	    {"path", LogicalType::VARCHAR},
+	    {"descending", LogicalType::BOOLEAN},
+	    {"nulls_first", LogicalType::BOOLEAN},
+	})));
 }
 
 static Value ConvertParquetStats(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool stats_is_set,
@@ -471,6 +479,43 @@ static Value ConvertParquetGeoStatsTypes(const duckdb_parquet::GeospatialStatist
 		types.push_back(Value(type_name));
 	}
 	return Value::LIST(LogicalType::VARCHAR, types);
+}
+
+//! The sorting_columns metadata of a row group as a list of structures: NULL when the row group declares no
+//! sort order. The column is reported by its ordinal and its path in the schema, so a nested field and a
+//! top-level column with the same dotted name remain distinguishable
+static Value ConvertParquetSortingColumns(ParquetReader &reader, const duckdb_parquet::RowGroup &row_group,
+                                          idx_t row_group_idx) {
+	auto stat_type = LogicalType::STRUCT({
+	    {"column_ordinal", LogicalType::BIGINT},
+	    {"path", LogicalType::VARCHAR},
+	    {"descending", LogicalType::BOOLEAN},
+	    {"nulls_first", LogicalType::BOOLEAN},
+	});
+	if (!row_group.__isset.sorting_columns || row_group.sorting_columns.empty()) {
+		return Value(LogicalType::LIST(stat_type));
+	}
+	vector<Value> sorting_columns;
+	sorting_columns.reserve(row_group.sorting_columns.size());
+	for (const auto &sorting_column : row_group.sorting_columns) {
+		const auto column_idx = sorting_column.column_idx;
+		if (column_idx < 0 || NumericCast<idx_t>(column_idx) >= row_group.columns.size()) {
+			throw DataCorruptionException(
+			    "Failed to read file \"%s\": metadata is corrupt. Row group %llu declares a sorting column with "
+			    "ordinal %d, but it only has %llu column chunks",
+			    reader.file.path, row_group_idx, column_idx, row_group.columns.size());
+		}
+		// resolve the ordinal to the column it refers to
+		auto &sorted_column = row_group.columns[column_idx];
+		sorting_columns.push_back(Value::STRUCT({
+		    {"column_ordinal", Value::BIGINT(column_idx)},
+		    {"path", ParquetStringValue(StringUtil::Join(sorted_column.meta_data.path_in_schema, ".",
+		                                                 [](const ParquetString &part) { return string(part); }))},
+		    {"descending", Value::BOOLEAN(sorting_column.descending)},
+		    {"nulls_first", Value::BOOLEAN(sorting_column.nulls_first)},
+		}));
+	}
+	return Value::LIST(stat_type, std::move(sorting_columns));
 }
 
 void ParquetRowGroupMetadataProcessor::InitializeInternal(ClientContext &context, ParquetReader &reader) {
@@ -600,6 +645,8 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	output[35].get().Append(ParquetElementBigint(column.offset_index_offset, column.__isset.offset_index_offset));
 	// offset_index_length
 	output[36].get().Append(ParquetElementBigint(column.offset_index_length, column.__isset.offset_index_length));
+	// sorting_columns, the sort order the row group is declared to have (NULL when it has none)
+	output[37].get().Append(ConvertParquetSortingColumns(reader, row_group, row_group_idx));
 }
 
 //===--------------------------------------------------------------------===//
