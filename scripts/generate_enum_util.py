@@ -58,6 +58,7 @@ blacklist = [
     "DataflowDependencyMode",
     "ExchangeLogEvent",
     "ExternalInputEventState",
+    "InputMode",
     "MetaPipelineDependencyMode",
     "PipelineBroadcastExchangeCompletionMode",
     "PipelineBroadcastExchangeDirectPushState",
