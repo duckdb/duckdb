@@ -12,3 +12,5 @@ git apply inline_mbedtls_cpp17.diff --reject
 ```
 
 It is recommended to test regular compilation.
+
+`slh_dsa.cpp` is not part of mbedtls: it verifies SLH-DSA (FIPS 205) signatures, which mbedtls 3.6 does not have, using the SHA-256 and SHA-512 of mbedtls. Bumping mbedtls does not touch it.

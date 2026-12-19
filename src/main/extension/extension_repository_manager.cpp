@@ -9,6 +9,7 @@
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/extension_signature.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/settings.hpp"
@@ -81,9 +82,12 @@ string ExtensionRepositoryManager::ToCompactPublicKey(const string &public_key) 
 		result += c;
 	}
 
-	if (!duckdb_mbedtls::MbedTlsWrapper::IsValidRSA2048PublicKey(ToPEMPublicKey(result))) {
-		throw InvalidInputException("Invalid public key: extensions are signed using 2048 bit RSA keys, provide the "
-		                            "public key either in PEM format or as the base64 encoded body of the PEM format");
+	if (!ExtensionSigningKey::IsSlhDsaKey(result) &&
+	    !duckdb_mbedtls::MbedTlsWrapper::IsValidRSA2048PublicKey(ToPEMPublicKey(result))) {
+		throw InvalidInputException(
+		    "Invalid public key: extensions are signed using 2048 bit RSA keys or SLH-DSA keys (SLH-DSA-SHA2-128s, "
+		    "SLH-DSA-SHA2-192s or SLH-DSA-SHA2-256s), provide the public key either in PEM format or as the base64 "
+		    "encoded body of the PEM format");
 	}
 	return result;
 }
