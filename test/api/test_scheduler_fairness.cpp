@@ -183,3 +183,84 @@ TEST_CASE("Scheduler CPU estimates follow pinning and unpinned worker migration"
 	CHECK(TaskScheduler::GetEstimatedCPUId() == first_cpu);
 }
 #endif
+
+#if defined(__APPLE__) && !defined(DUCKDB_NO_THREADS)
+#include <pthread.h>
+#include <sys/sysctl.h>
+
+#if defined(__MAC_11_0) && (defined(__clang__) || (defined(__MAC_OS_X_VERSION_MIN_REQUIRED) &&                         \
+                                                   __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_11_0))
+namespace {
+bool TryGetAppleCPUId(size_t &cpu_out) {
+#if defined(__clang__)
+	if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+		return pthread_cpu_number_np(&cpu_out) == 0;
+	}
+	return false;
+#else
+	return pthread_cpu_number_np(&cpu_out) == 0;
+#endif
+}
+} // namespace
+
+TEST_CASE("Scheduler CPU estimates match pthread_cpu_number_np on Apple platforms", "[scheduler][scheduler_cpu]") {
+	size_t probe = 0;
+	if (!TryGetAppleCPUId(probe)) {
+		return;
+	}
+	int32_t ncpu = 0;
+	size_t ncpu_size = sizeof(ncpu);
+	REQUIRE(sysctlbyname("hw.ncpu", &ncpu, &ncpu_size, nullptr, 0) == 0);
+	REQUIRE(ncpu > 0);
+
+	struct Observation {
+		bool api_ok = true;
+		bool in_range = true;
+		idx_t unmigrated = 0;
+		idx_t matched = 0;
+	};
+
+	const auto thread_count = MinValue<idx_t>(static_cast<idx_t>(ncpu), 32);
+	vector<Observation> results(thread_count);
+	vector<std::thread> threads;
+	threads.reserve(thread_count);
+	for (idx_t t = 0; t < thread_count; t++) {
+		threads.emplace_back([&, t]() {
+			auto &obs = results[t];
+			for (idx_t i = 0; i < 1000; i++) {
+				size_t before = 0;
+				size_t after = 0;
+				if (!TryGetAppleCPUId(before)) {
+					obs.api_ok = false;
+					break;
+				}
+				const auto estimated = TaskScheduler::GetEstimatedCPUId();
+				if (!TryGetAppleCPUId(after)) {
+					obs.api_ok = false;
+					break;
+				}
+				if (estimated >= static_cast<idx_t>(ncpu)) {
+					obs.in_range = false;
+				}
+				if (before == after) {
+					obs.unmigrated++;
+					if (estimated == static_cast<idx_t>(before)) {
+						obs.matched++;
+					}
+				}
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	for (const auto &obs : results) {
+		CHECK(obs.api_ok);
+		CHECK(obs.in_range);
+		CHECK(obs.unmigrated > 0);
+		// A thread can occasionally migrate A -> B -> A between the two probes.
+		CHECK(obs.matched * 20 >= obs.unmigrated * 19);
+	}
+}
+#endif
+#endif
