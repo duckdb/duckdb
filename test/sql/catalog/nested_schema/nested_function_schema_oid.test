@@ -2,6 +2,8 @@
 # description: duckdb_functions() gives the schema oid, which tells apart functions in schemas that share a name
 # group: [nested_schema]
 
+load {TEST_DIR}/nested_function_schema_oid.db readwrite v2.0.0
+
 statement ok
 CREATE SCHEMA s1;
 
