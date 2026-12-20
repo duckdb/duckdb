@@ -58,3 +58,23 @@ ORDER BY ALL;
 ----
 s1	(x + 1)
 NULL	(x + 2)
+
+# the namespace is in the function's own catalog, for an attached database and for temp
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE MACRO other.main.n() AS 1;
+
+statement ok
+CREATE TEMP MACRO n() AS 2;
+
+query III
+SELECT s.database_name, s.schema_name, p.prosqlbody
+FROM pg_catalog.pg_proc p
+JOIN duckdb_schemas() s ON s.oid = p.pronamespace
+WHERE p.proname = 'n'
+ORDER BY ALL;
+----
+other	main	1
+temp	main	2
