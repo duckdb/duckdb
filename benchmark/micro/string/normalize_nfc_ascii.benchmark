@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfc_ascii.benchmark
+# description: NFC normalization of ASCII text
+# group: [string]
+
+name NFC Normalize (ASCII)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfc_normalize(ascii))) FROM strings

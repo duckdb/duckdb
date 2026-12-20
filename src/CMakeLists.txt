@@ -64,6 +64,7 @@ set(DUCKDB_LINK_LIBS
     duckdb_fmt
     duckdb_re2
     duckdb_utf8proc
+    duckdb_simdutf
     duckdb_hyperloglog
     duckdb_skiplistlib
     duckdb_mbedtls

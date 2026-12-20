@@ -9,7 +9,7 @@ add_library_unity(
   length.cpp
   like.cpp
   md5.cpp
-  nfc_normalize.cpp
+  normalize.cpp
   overlay.cpp
   regexp.cpp
   path_join.cpp

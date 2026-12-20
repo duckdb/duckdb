@@ -161,6 +161,36 @@ struct NFCNormalizeFun {
 	static ScalarFunction GetFunction();
 };
 
+struct NFDNormalizeFun {
+	static constexpr const char *Name = "nfd_normalize";
+	static constexpr const char *Parameters = "string";
+	static constexpr const char *Description = "Converts `string` to Unicode NFD normalized string, the canonical decomposition of `string`.";
+	static constexpr const char *Example = "nfd_normalize('ardèch')";
+	static constexpr const char *Categories = "string";
+
+	static ScalarFunction GetFunction();
+};
+
+struct NFKCNormalizeFun {
+	static constexpr const char *Name = "nfkc_normalize";
+	static constexpr const char *Parameters = "string";
+	static constexpr const char *Description = "Converts `string` to Unicode NFKC normalized string, the compatibility decomposition of `string` followed by canonical composition.";
+	static constexpr const char *Example = "nfkc_normalize('①')";
+	static constexpr const char *Categories = "string";
+
+	static ScalarFunction GetFunction();
+};
+
+struct NFKDNormalizeFun {
+	static constexpr const char *Name = "nfkd_normalize";
+	static constexpr const char *Parameters = "string";
+	static constexpr const char *Description = "Converts `string` to Unicode NFKD normalized string, the compatibility decomposition of `string`.";
+	static constexpr const char *Example = "nfkd_normalize('①')";
+	static constexpr const char *Categories = "string";
+
+	static ScalarFunction GetFunction();
+};
+
 struct LengthFun {
 	static constexpr const char *Name = "length";
 	static constexpr const char *Parameters = "string::VARCHAR\001bit::BIT\001list::ANY[]";

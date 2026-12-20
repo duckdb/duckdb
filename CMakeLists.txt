@@ -1153,6 +1153,7 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/fast_float)
   include_directories(third_party/re2)
   include_directories(third_party/utf8proc/include)
+  include_directories(third_party/simdutf/include)
   include_directories(third_party/concurrentqueue)
   include_directories(third_party/pcg)
   include_directories(third_party/pdqsort)
@@ -1411,6 +1412,7 @@ if(PREBUILT_BINARY)
     hyperloglog
     mbedtls
     re2
+    simdutf
     skiplist
     utf8proc
     yyjson
@@ -1439,6 +1441,7 @@ if(NOT EXTENSION_CONFIG_BUILD)
     add_third_party(hyperloglog)
     add_third_party(mbedtls)
     add_third_party(re2)
+    add_third_party(simdutf)
     add_third_party(skiplist)
     add_third_party(utf8proc)
     add_third_party(yyjson)

@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfkc_russian.benchmark
+# description: NFKC normalization of Russian text
+# group: [string]
+
+name NFKC Normalize (Russian)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfkc_normalize(russian))) FROM strings

@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfd_russian.benchmark
+# description: NFD normalization of Russian text
+# group: [string]
+
+name NFD Normalize (Russian)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfd_normalize(russian))) FROM strings

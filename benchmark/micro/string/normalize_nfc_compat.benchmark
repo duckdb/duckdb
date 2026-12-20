@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfc_compat.benchmark
+# description: NFC normalization of Compatibility text
+# group: [string]
+
+name NFC Normalize (Compatibility)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfc_normalize(compat))) FROM strings

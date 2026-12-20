@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfd_latin_nfd.benchmark
+# description: NFD normalization of Latin NFD text
+# group: [string]
+
+name NFD Normalize (Latin NFD)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfd_normalize(latin_nfd))) FROM strings

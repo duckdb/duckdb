@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfd_compat.benchmark
+# description: NFD normalization of Compatibility text
+# group: [string]
+
+name NFD Normalize (Compatibility)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfd_normalize(compat))) FROM strings

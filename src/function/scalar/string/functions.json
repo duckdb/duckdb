@@ -128,6 +128,33 @@
         "struct": "NFCNormalizeFun"
     },
     {
+        "name": "nfd_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFD normalized string, the canonical decomposition of `string`.",
+        "example": "nfd_normalize('ardèch')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFDNormalizeFun"
+    },
+    {
+        "name": "nfkc_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFKC normalized string, the compatibility decomposition of `string` followed by canonical composition.",
+        "example": "nfkc_normalize('①')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFKCNormalizeFun"
+    },
+    {
+        "name": "nfkd_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFKD normalized string, the compatibility decomposition of `string`.",
+        "example": "nfkd_normalize('①')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFKDNormalizeFun"
+    },
+    {
         "name": "length",
         "variants": [
             {
