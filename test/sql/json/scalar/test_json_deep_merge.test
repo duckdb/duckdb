@@ -62,7 +62,7 @@ SELECT json_deep_merge('{"a":1}', '{"b":null}')
 ----
 {"a":1}
 
-# Non-object orig with null in patch: patch replaces entirely (same as merge_patch)
+# Non-object orig with null in patch: patch replaces entirely (differs from merge_patch, which strips null keys)
 query T
 SELECT json_deep_merge('42', '{"a":null}')
 ----
