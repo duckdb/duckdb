@@ -41,11 +41,22 @@ SELECT COUNT(*) FROM t
 ----
 100
 
-# Commit read-only and no-op DML transactions while con1 is open.
+# Commit read-only, explicit read-only, no-op DML, self-canceling DML, and rollback while con1 is open.
 query I con2
 SELECT COUNT(*) FROM t
 ----
 100
+
+statement ok con2
+BEGIN TRANSACTION READ ONLY
+
+query I con2
+SELECT COUNT(*) FROM t
+----
+100
+
+statement ok con2
+COMMIT
 
 statement ok con2
 DELETE FROM t WHERE i < 0
@@ -55,6 +66,27 @@ DELETE FROM t_pk WHERE i < 0
 
 statement ok con2
 UPDATE t SET i = i WHERE i < 0
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO t VALUES (-1)
+
+statement ok con2
+DELETE FROM t WHERE i = -1
+
+statement ok con2
+COMMIT
+
+statement ok con2
+BEGIN
+
+statement ok con2
+INSERT INTO t VALUES (-2)
+
+statement ok con2
+ROLLBACK
 
 # Because no write committed after con1 started, CHECKPOINT stays a full checkpoint and vacuums t.
 statement ok
