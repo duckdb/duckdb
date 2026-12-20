@@ -65,3 +65,26 @@ NULL	NULL	NULL
 3	u	lft
 4	u	lft
 2	u	rght
+
+# UNION-wrapped INTERVAL values must be normalized when radix-encoded for sorting/ranking (#30582)
+statement ok
+CREATE TABLE union_intervals AS
+SELECT id, x, union_value(k := x) AS v
+FROM (VALUES
+    (1, INTERVAL '2 days'),
+    (2, INTERVAL '48 hours'),
+    (3, INTERVAL '1 day'),
+    (4, INTERVAL '1 month -4 days')
+) AS data(id, x);
+
+query III
+SELECT id,
+       RANK() OVER (ORDER BY x) AS plain_rank,
+       RANK() OVER (ORDER BY v) AS wrapped_rank
+FROM union_intervals
+ORDER BY id;
+----
+1	2	2
+2	2	2
+3	1	1
+4	4	4
