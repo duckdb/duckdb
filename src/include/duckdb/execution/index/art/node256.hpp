@@ -51,6 +51,25 @@ public:
 		return handle;
 	}
 
+	//! Get a new Node256 handle initialized with (byte, child) pairs.
+	static NodeHandle New(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes,
+	                      const array_ptr<const NodePtr> children) {
+		D_ASSERT(bytes.size() == children.size());
+		D_ASSERT(bytes.size() <= CAPACITY);
+
+		auto handle = New(art, node_ptr);
+		auto &n = handle.Get<Node256>();
+
+		n.count = UnsafeNumericCast<uint16_t>(bytes.size());
+		for (idx_t i = 0; i < bytes.size(); i++) {
+			D_ASSERT(!n.children[bytes[i]].HasMetadata());
+			D_ASSERT(children[i].HasMetadata());
+			n.children[bytes[i]] = children[i];
+		}
+
+		return handle;
+	}
+
 	//! Insert a child at byte.
 	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr);
 	//! Delete the child at byte.
@@ -87,10 +106,7 @@ public:
 	}
 
 	template <class NODE>
-	static unsafe_optional_ptr<NodePtr> GetChild(NODE &n, const uint8_t byte, const bool unsafe = false) {
-		if (unsafe) {
-			return &n.children[byte];
-		}
+	static unsafe_optional_ptr<NodePtr> GetChild(NODE &n, const uint8_t byte) {
 		if (n.children[byte].HasMetadata()) {
 			return &n.children[byte];
 		}
