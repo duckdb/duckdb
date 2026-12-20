@@ -84,6 +84,8 @@ public:
 	string GetInitSqllogic();
 	string GetCleanupSqllogic();
 	SortStyle GetDefaultSortStyle();
+	//! The name of the query executor driving sqllogic statements through the engine.
+	string GetQueryExecutorName();
 	vector<string> ExtensionToBeLoadedOnLoad();
 	vector<string> ErrorMessagesToBeSkipped();
 	string GetStorageVersion();

@@ -56,8 +56,8 @@ public:
 };
 
 struct NewDatabaseConnection {
-	unique_ptr<DuckDB> db;
-	unique_ptr<Connection> con;
+	unique_ptr<ExecutorDatabase> db;
+	unique_ptr<ExecutorConnection> con;
 };
 
 class SQLLogicTestRunner {
@@ -68,12 +68,14 @@ public:
 	string file_name;
 	string dbpath;
 	vector<string> loaded_databases;
-	duckdb::unique_ptr<DuckDB> db;
-	duckdb::unique_ptr<Connection> con;
+	//! The executor driving every sqllogic statement through one engine API path.
+	QueryExecutor &executor;
+	duckdb::unique_ptr<ExecutorDatabase> db;
+	duckdb::unique_ptr<ExecutorConnection> con;
 	duckdb::unique_ptr<DBConfig> config;
 	unordered_set<string> extensions;
-	unordered_map<string, duckdb::unique_ptr<DuckDB>> named_db;
-	unordered_map<string, duckdb::unique_ptr<Connection>> named_connection_map;
+	unordered_map<string, duckdb::unique_ptr<ExecutorDatabase>> named_db;
+	unordered_map<string, duckdb::unique_ptr<ExecutorConnection>> named_connection_map;
 	bool output_hash_mode = false;
 	bool output_result_mode = false;
 	bool debug_mode = false;
@@ -140,6 +142,12 @@ public:
 	string ReplaceLoopIterator(string text, string loop_iterator_name, string replacement);
 	string LoopReplacement(string text, const vector<LoopDefinition> &loops);
 	static ExtensionLoadResult LoadExtension(DuckDB &db, const std::string &extension);
+	//! Loads an extension into an executor-opened database; declines when the executor cannot
+	//! expose the engine database.
+	ExtensionLoadResult LoadExtension(ExecutorDatabase &db, const std::string &extension);
+	//! The engine connection behind the main connection, for harness utilities (casting comparison
+	//! values, reading SET VARIABLE values). May be nullptr; the utilities degrade.
+	optional_ptr<Connection> TryGetEngineConnection();
 	void SkipTest(const string &reason, TestSkipKind kind = TestSkipKind::REQUIREMENT);
 	static string GetSkipReasonSummary();
 	//! Statement tallies and lifecycle JSON events emitted under --emit-test-events.
@@ -151,7 +159,7 @@ public:
 	static void EmitError(const string &test_name, const string &data);
 	void EmitEnd(const string &test_name, const string &status, const string &data);
 	NewDatabaseConnection CreateDatabase(const string &db_path, bool load_database);
-	unique_ptr<Connection> ConnectToDatabase(DuckDB &db_ref);
+	unique_ptr<ExecutorConnection> ConnectToDatabase(ExecutorDatabase &db_ref);
 	bool IsVariableReplacement(const string &token_name);
 	Value GetVariableReplacement(const string &token_name, string &variable_name);
 

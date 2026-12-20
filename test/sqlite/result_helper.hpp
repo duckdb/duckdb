@@ -23,23 +23,28 @@ public:
 	SQLLogicTestRunner &runner;
 
 public:
-	bool CheckQueryResult(const Query &query, ExecuteContext &context, duckdb::unique_ptr<QueryResult> owned_result);
+	//! Checks a query block. `result` is the executor's text rendering of the rows, or nullptr when the
+	//! executor does not check results - the comparison is then skipped (success was already asserted).
+	//! The rendered values are consumed: the struct's `values` are moved out for the comparison.
+	bool CheckQueryResult(const Query &query, ExecuteContext &context, const ExecutorOutcome &outcome,
+	                      ExecutorResultText *result);
 	optional<string> EvaluateStatementResult(SQLLogicTestLogger &logger, const Statement &statement,
 	                                         ExecuteContext &context, const optional<string> &error) const;
 	bool ErrorMatchesExpected(SQLLogicTestLogger &logger, const string &expected, const string &actual) const;
-	bool CheckStatementResult(const Statement &statement, ExecuteContext &context,
-	                          duckdb::unique_ptr<QueryResult> owned_result);
-	string SQLLogicTestConvertValue(Value value, LogicalType sql_type, bool original_sqlite_test);
-	void DuckDBConvertResult(QueryResult &result, bool original_sqlite_test, vector<string> &out_result);
+	//! Checks a statement block. `result` carries the rendered rows for the debug/output modes and the
+	//! expected-error report; nullptr when nothing will print them or the executor cannot provide them.
+	bool CheckStatementResult(const Statement &statement, ExecuteContext &context, const ExecutorOutcome &outcome,
+	                          const ExecutorResultText *result);
 
 	static bool ResultIsHash(const string &result);
 	static bool ResultIsFile(string result);
 	void SortQueryResult(SortStyle sort_style, vector<string> &result, idx_t ncols);
 
 	bool MatchesRegex(SQLLogicTestLogger &logger, string lvalue_str, string rvalue_str) const;
-	bool CompareValues(SQLLogicTestLogger &logger, QueryResult &result, string lvalue_str, string rvalue_str,
-	                   idx_t current_row, idx_t current_column, vector<string> &values, idx_t expected_column_count,
-	                   bool row_wise, vector<string> &result_values, bool print_error = true);
+	bool CompareValues(SQLLogicTestLogger &logger, const ExecutorOutcome &outcome, const ExecutorResultText &result,
+	                   string lvalue_str, string rvalue_str, idx_t current_row, idx_t current_column,
+	                   vector<string> &values, idx_t expected_column_count, bool row_wise,
+	                   vector<string> &result_values, bool print_error = true);
 	bool SkipErrorMessage(const string &message);
 	bool SkipLoggingSameError(const string &file_name);
 
