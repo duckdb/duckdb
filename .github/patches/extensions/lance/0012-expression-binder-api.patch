@@ -1,0 +1,37 @@
+diff --git a/src/lance_returning.cpp b/src/lance_returning.cpp
+index 0871146..1490bfb 100644
+--- a/src/lance_returning.cpp
++++ b/src/lance_returning.cpp
+@@ -462,7 +462,7 @@ static void BindDeleteReturningVirtualColumns(LogicalOperator &projection,
+     // the lambda body's local BoundReferenceExpressions.
+     ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+         expression,
+-        [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &) {
++        [&](BoundColumnRefExpression &ref, unique_ptr<Expression> &expr) {
+           if (ref.Binding().table_index != del.table_index ||
+               ref.Binding().column_index < column_count) {
+             return;
+@@ -476,8 +476,8 @@ static void BindDeleteReturningVirtualColumns(LogicalOperator &projection,
+             throw InternalException(
+                 "Lance DELETE RETURNING is missing signed rowid");
+           }
+-          ref.BindingMutable().column_index =
+-              ProjectionIndex(rowid_output.GetIndex());
++          expr = ref.WithBinding(ColumnBinding(
++              ref.Binding().table_index, ProjectionIndex(rowid_output.GetIndex())));
+         });
+   }
+ }
+diff --git a/src/lance_table_entry.cpp b/src/lance_table_entry.cpp
+index 8ac5c6b..8a38723 100644
+--- a/src/lance_table_entry.cpp
++++ b/src/lance_table_entry.cpp
+@@ -714,7 +714,7 @@ unique_ptr<CatalogEntry> LanceTableEntry::AlterEntry(ClientContext &context,
+               "Parameters are not supported in ALTER TABLE ... SET (...)");
+         }
+         auto expr_copy = entry.second->Copy();
+-        auto bound_expr = expr_binder.Bind(expr_copy);
++        auto bound_expr = expr_binder.Bind(*expr_copy);
+         if (!bound_expr->IsFoldable() || bound_expr->IsVolatile()) {
+           throw BinderException(
+               "Table option '%s' must be a constant expression", key);
