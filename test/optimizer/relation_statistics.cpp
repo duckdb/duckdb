@@ -2876,8 +2876,8 @@ TEST_CASE("Mixed equivalence classes apply subset-scoped filter bounds to suppor
 
 	SECTION("Disconnected parts of one class keep their own bounds") {
 		const auto e = ColumnBinding(TableIndex(4), ProjectionIndex(0));
-		for (bool bound_cd : {true, false}) {
-			CAPTURE(bound_cd);
+		for (bool bound_de : {true, false}) {
+			CAPTURE(bound_de);
 			EqualityGraphFixture fixture;
 			fixture.AddEqualityEdge(a, u);
 			fixture.AddEqualityEdge(u, c);
@@ -2887,30 +2887,30 @@ TEST_CASE("Mixed equivalence classes apply subset-scoped filter bounds to suppor
 			CardinalityEstimator estimator(fixture.sets, fixture.model);
 
 			auto a_stats = CreateStats({a}, {1}, 20);
-			auto b_stats = CreateStats({u}, {1}, 30);
-			auto u_stats = CreateStats({c}, {10}, 200);
-			auto c_stats = CreateStats({d}, {bound_cd ? idx_t(4) : idx_t(10)}, 40);
-			auto d_stats = CreateStats({e}, {bound_cd ? idx_t(4) : idx_t(10)}, 50);
+			auto u_stats = CreateStats({u}, {1}, 30);
+			auto c_stats = CreateStats({c}, {10}, 200);
+			auto d_stats = CreateStats({d}, {bound_de ? idx_t(4) : idx_t(10)}, 40);
+			auto e_stats = CreateStats({e}, {bound_de ? idx_t(4) : idx_t(10)}, 50);
 			a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
-			b_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
-			u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
-			c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			u_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			c_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
 			d_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			e_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
 			a_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
-			b_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
 			u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
-			if (bound_cd) {
-				c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+			c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			if (bound_de) {
 				d_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
+				e_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(4);
 			}
 
-			estimator.Initialize({a_stats, b_stats, u_stats, c_stats, d_stats});
-			auto ab_rows = estimator.EstimateCardinality(fixture.Union({0, 1}));
-			auto cd_rows = estimator.EstimateCardinality(fixture.Union({3, 4}));
-			auto abcd_rows = estimator.EstimateCardinality(fixture.Union({0, 1, 3, 4}));
-			REQUIRE(ab_rows.GetIndex() == 600);
-			REQUIRE(cd_rows.GetIndex() == (bound_cd ? 500 : 200));
-			REQUIRE(abcd_rows == ab_rows * cd_rows);
+			estimator.Initialize({a_stats, u_stats, c_stats, d_stats, e_stats});
+			auto au_rows = estimator.EstimateCardinality(fixture.Union({0, 1}));
+			auto de_rows = estimator.EstimateCardinality(fixture.Union({3, 4}));
+			auto aude_rows = estimator.EstimateCardinality(fixture.Union({0, 1, 3, 4}));
+			REQUIRE(au_rows.GetIndex() == 600);
+			REQUIRE(de_rows.GetIndex() == (bound_de ? 500 : 200));
+			REQUIRE(aude_rows == au_rows * de_rows);
 		}
 	}
 
