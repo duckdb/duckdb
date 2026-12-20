@@ -1,0 +1,105 @@
+# name: test/sql/aggregate/aggregates/approx_quantile_negative_max.test
+# description: approx_quantile must not return above the max when every input is negative
+# group: [aggregates]
+
+# Regression for https://github.com/duckdb/duckdb/issues/30561:
+# t-digest initialized max_ with numeric_limits<double>::min() (smallest positive normal)
+# instead of lowest(), so all-negative inputs never updated max_ and upper-tail quantiles
+# interpolated toward ~2.2e-308 / 0 / 1970-01-01.
+
+# --- DOUBLE: all-negative values ---
+query III
+SELECT approx_quantile(x, 0.0) AS p0,
+       approx_quantile(x, 0.5) AS p50,
+       approx_quantile(x, 0.99) AS p99
+FROM (VALUES (-5.0::DOUBLE), (-3.0), (-1.0)) t(x);
+----
+-5.0	-3.0	-1.0
+
+query II
+SELECT approx_quantile(x, 1.0) AS p100, max(x) AS mx
+FROM (VALUES (-5.0::DOUBLE), (-3.0), (-1.0)) t(x);
+----
+-1.0	-1.0
+
+query I
+SELECT approx_quantile(x, 0.99) <= max(x)
+FROM (VALUES (-5.0::DOUBLE), (-3.0), (-1.0)) t(x);
+----
+true
+
+# single negative value
+query IIII
+SELECT approx_quantile(x, 0.0), approx_quantile(x, 0.5), approx_quantile(x, 0.99), approx_quantile(x, 1.0)
+FROM (VALUES (-7.0::DOUBLE)) t(x);
+----
+-7.0	-7.0	-7.0	-7.0
+
+# --- INTEGER: all-negative values ---
+query IIII
+SELECT approx_quantile(x, 0.0), approx_quantile(x, 0.5), approx_quantile(x, 0.99), approx_quantile(x, 1.0)
+FROM (VALUES (-5), (-3), (-1)) t(x);
+----
+-5	-3	-1	-1
+
+query I
+SELECT approx_quantile(x, 0.99) <= max(x)
+FROM (VALUES (-5), (-3), (-1)) t(x);
+----
+true
+
+# --- DATE: pre-1970 values (days since epoch are negative) ---
+query II
+SELECT approx_quantile(d, 1.0) AS p100, max(d) AS mx
+FROM (SELECT DATE '1960-01-01' + i::INTEGER AS d FROM range(1000) r(i));
+----
+1962-09-26	1962-09-26
+
+query I
+SELECT approx_quantile(d, 0.99) <= max(d)
+FROM (SELECT DATE '1960-01-01' + i::INTEGER AS d FROM range(1000) r(i));
+----
+true
+
+query IIII
+SELECT approx_quantile(d, 0.0), approx_quantile(d, 0.5), approx_quantile(d, 0.99), approx_quantile(d, 1.0)
+FROM (VALUES (DATE '1960-01-01'), (DATE '1961-06-15'), (DATE '1962-12-31')) t(d);
+----
+1960-01-01	1961-06-15	1962-12-31	1962-12-31
+
+# --- list overload ---
+query I
+SELECT approx_quantile(x, [0.0, 0.5, 0.99, 1.0])
+FROM (VALUES (-5.0::DOUBLE), (-3.0), (-1.0)) t(x);
+----
+[-5.0, -3.0, -1.0, -1.0]
+
+# --- parallel / combine: many groups of all-negative values ---
+statement ok
+SET threads=8;
+
+query II
+SELECT count(*) FILTER (WHERE p99 > mx) AS groups_with_p99_above_max, count(*) AS groups
+FROM (
+	SELECT approx_quantile(x, 0.99) AS p99, max(x) AS mx
+	FROM (SELECT i % 1000 AS g, -1 - (i // 1000) / 20.0 AS x FROM range(20000) r(i))
+	GROUP BY g
+);
+----
+0	1000
+
+query I
+SELECT count(*)
+FROM (
+	SELECT approx_quantile(x, 0.0) AS p0,
+	       approx_quantile(x, 0.5) AS p50,
+	       approx_quantile(x, 0.99) AS p99,
+	       approx_quantile(x, 1.0) AS p100,
+	       min(x) AS mn,
+	       max(x) AS mx
+	FROM (SELECT i % 500 AS g, -1.0 - (i % 20) AS x FROM range(50000) r(i))
+	GROUP BY g
+)
+WHERE p0 >= mn AND p100 <= mx AND p50 BETWEEN mn AND mx AND p99 BETWEEN mn AND mx;
+----
+500
