@@ -1141,6 +1141,10 @@ struct GeneratedDomainReplacement {
 			if (!condition.IsComparison()) {
 				return false;
 			}
+			// Non-equality predicates do not imply the correlated domain binding equals the RHS binding.
+			if (!IsEqualityJoinCondition(condition)) {
+				return false;
+			}
 			all_equality &= IsEqualityJoinCondition(condition);
 			auto left_index = FindDomainOutput(condition.GetLHS(), domain);
 			auto right_index = FindDomainOutput(condition.GetRHS(), domain);
