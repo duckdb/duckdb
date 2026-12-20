@@ -1,0 +1,27 @@
+# name: benchmark/micro/index/checkpoint/checkpoint_art_varchar_pk.benchmark
+# description: Checkpoint a VARCHAR PRIMARY KEY ART using v1.0.0 storage
+# group: [checkpoint]
+
+name Checkpoint (ART VARCHAR PRIMARY KEY v1.0.0)
+group art
+
+#cache art_checkpoint_varchar_pk_v1_0_0.duckdb
+storage persistent v1.0.0
+
+load
+PRAGMA disable_checkpoint_on_shutdown;
+SET checkpoint_threshold = '10.0 GB';
+CREATE TABLE art (id VARCHAR PRIMARY KEY);
+INSERT INTO art
+SELECT 'key_' || lpad(i::VARCHAR, 24, '0')
+FROM range(3000000) t(i);
+
+run
+CHECKPOINT;
+
+cleanup
+DROP TABLE art;
+CREATE TABLE art (id VARCHAR PRIMARY KEY);
+INSERT INTO art
+SELECT 'key_' || lpad(i::VARCHAR, 24, '0')
+FROM range(3000000) t(i);
