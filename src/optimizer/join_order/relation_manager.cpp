@@ -690,10 +690,6 @@ void RelationManager::RemapPassedProjectionMaps(vector<PassedProjectionMap> &pas
 	passed_projection_maps.clear();
 }
 
-void RelationManager::RemapDeferredProjectionMaps() {
-	RemapPassedProjectionMaps(deferred_projection_maps);
-}
-
 bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op,
                                               LogicalOperator &input_op, optional_ptr<LogicalOperator> parent,
                                               RelationStats &child_stats,
@@ -730,6 +726,8 @@ bool RelationManager::ExtractJoinRelations(JoinOrderOptimizer &optimizer, Logica
 		pending_relations.pop_back();
 		can_reorder &= ExtractJoinRelation(optimizer, relation, filter_operators, pending_relations);
 	}
+	// Every leaf is optimized now: repair the maps passed above reorderable joins before anything reads them.
+	RemapPassedProjectionMaps(deferred_projection_maps);
 	PrepareRelations();
 	return can_reorder;
 }
@@ -759,7 +757,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	// pass through single child operators (but never past a non-reorderable op such as a DML node, which
 	// must be preserved as its own relation rather than skipped over and dropped during reconstruction)
 	while (op->children.size() == 1 && !OperatorNeedsRelation(op->type) && !OperatorIsNonReorderable(*op)) {
-		if (LogicalOperatorVisitor::GetProjectionMap(*op, 0)) {
+		if (op->HasProjectionMap()) {
 			passed_projection_maps.push_back({*op, op->children[0]->GetColumnBindings()});
 		}
 		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
@@ -1088,6 +1086,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		RelationStatsExtractor extractor(context, optimizer.GetSourceStats());
 		auto lhs_delim_stats = RelationStatisticsHelper::ExtractAggregationStats(*dummy_aggr, lhs_stats, extractor);
 		if (!lhs_delim_stats) {
+			RemapPassedProjectionMaps(passed_projection_maps);
 			stats_complete = false;
 			return false;
 		}

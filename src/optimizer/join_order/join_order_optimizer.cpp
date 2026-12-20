@@ -81,7 +81,6 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 			                                 relation_manager.GetColumnSources());
 		}
 		if (!new_logical_plan) {
-			relation_manager.RemapDeferredProjectionMaps();
 			unordered_set<RelationIndex> relations;
 			for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
 				relations.insert(RelationIndex(i));
@@ -94,7 +93,6 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 		}
 	}
 	if (!new_logical_plan) {
-		relation_manager.RemapDeferredProjectionMaps();
 		// Keep the original tree when there is nothing to reorder or enumeration cannot complete.
 		new_logical_plan = std::move(plan); // NOLINT: plan is only moved when reconstruction succeeded
 		if (!reorderable && relation_manager.NumRelations() == 1) {

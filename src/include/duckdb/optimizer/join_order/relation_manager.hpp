@@ -85,7 +85,6 @@ public:
 	idx_t NumRelations();
 	bool HasCompleteStats() const;
 	bool HasRecursiveRelations() const;
-	void RemapDeferredProjectionMaps();
 	const SingleJoinRelation &GetRelation(RelationIndex index) const;
 	vector<unique_ptr<SingleJoinRelation>> GetRelations();
 
