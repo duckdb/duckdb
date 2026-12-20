@@ -177,7 +177,9 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			auto &config = DBConfig::GetConfig(context);
 			const auto &order = aggr.OrderBy()->orders[0];
 			const auto sense = config.ResolveOrder(context, order.type);
-			negate_fractions = (sense == OrderType::DESCENDING);
+			const bool orders_argument = aggr.GetArguments().size() < ordered_set_agg ||
+			                             aggr.GetArguments()[0].GetExpression().Equals(*order.expression);
+			negate_fractions = (sense == OrderType::DESCENDING) && orders_argument;
 		}
 	}
 
