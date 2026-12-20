@@ -70,6 +70,12 @@ public:
 	//! Verify that the conditions describe a valid ASOF join (equalities plus exactly one inequality)
 	static void ValidateAsOfConditions(const vector<JoinCondition> &conditions);
 
+	//! Whether an ON condition leaves a predicate that the join itself has to evaluate, after single-side filters
+	//! are pushed into the children
+	static bool HasArbitraryJoinPredicate(ClientContext &context, JoinType type, JoinRefType ref_type,
+	                                      LogicalOperator &left_child, LogicalOperator &right_child,
+	                                      const Expression &condition);
+
 	bool HasEquality(idx_t &range_count) const;
 	bool HasArbitraryConditions() const;
 	//! Two-valued MARK comparisons with at least one null-safe equality hash key.

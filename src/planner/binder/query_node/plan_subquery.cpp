@@ -460,8 +460,18 @@ static bool PerformDelimOnType(const LogicalType &type) {
 
 static bool PerformDuplicateElimination(Binder &binder, CorrelatedColumns &correlated_columns,
                                         optional_ptr<LogicalOperator> dependent_plan = nullptr,
-                                        JoinRefType ref_type = JoinRefType::REGULAR) {
+                                        JoinRefType ref_type = JoinRefType::REGULAR, bool has_join_predicate = false) {
 	bool perform_delim = !dependent_plan || !HasVolatileExpressionsIgnoringError(*dependent_plan);
+	if (perform_delim && ref_type == JoinRefType::ASOF && has_join_predicate) {
+		// An ON predicate forces the ASOF join to use the nested loop join, which cannot compare nested equality
+		// keys. Use the row_number() path instead, which replaces the correlated keys with the scalar delim index.
+		for (auto &col : correlated_columns) {
+			if (col.type.IsNested()) {
+				perform_delim = false;
+				break;
+			}
+		}
+	}
 	if (perform_delim && !Settings::Get<EnableOptimizerSetting>(binder.context)) {
 		// if optimizations are disabled we always do a delim join
 		return true;
@@ -469,12 +479,6 @@ static bool PerformDuplicateElimination(Binder &binder, CorrelatedColumns &corre
 	if (perform_delim) {
 		for (auto &col : correlated_columns) {
 			if (!PerformDelimOnType(col.type)) {
-				perform_delim = false;
-				break;
-			}
-			// An ASOF join requires all equality keys to be comparable by the nested loop join when the join has a
-			// predicate, and the nested loop join does not support nested types. Use the row_number() path instead.
-			if (ref_type == JoinRefType::ASOF && col.type.IsNested()) {
 				perform_delim = false;
 				break;
 			}
@@ -870,7 +874,7 @@ static BindingReplacementGraph PlanLateralUnnest(Binder &binder, unique_ptr<Logi
 		return replacements;
 	}
 	auto &join = op->Cast<LogicalDependentJoin>();
-	if (join.join_type != JoinType::INNER || join.any_join ||
+	if (join.join_type != JoinType::INNER || join.any_join || join.ref_type == JoinRefType::ASOF ||
 	    Optimizer::OptimizerDisabled(binder.context, OptimizerType::UNNEST_REWRITER)) {
 		return replacements;
 	}
@@ -1188,7 +1192,10 @@ unique_ptr<LogicalOperator> Binder::PlanLateralJoin(unique_ptr<LogicalOperator> 
 		}
 	}
 
-	auto perform_delim = PerformDuplicateElimination(*this, correlated, right, ref_type);
+	bool has_join_predicate =
+	    ref_type == JoinRefType::ASOF && condition &&
+	    LogicalComparisonJoin::HasArbitraryJoinPredicate(context, join_type, ref_type, *left, *right, *condition);
+	auto perform_delim = PerformDuplicateElimination(*this, correlated, right, ref_type, has_join_predicate);
 	auto delim_join = CreateDuplicateEliminatedJoin(correlated, join_type, std::move(left), perform_delim);
 
 	// Store all information required to perform UNNESTING later.
