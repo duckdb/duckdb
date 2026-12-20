@@ -98,25 +98,21 @@ SELECT count(*), sum(o), sum(length(u)) FROM (SELECT CASE WHEN i % 6 = 0 THEN NU
 
 endloop
 
-# constant arguments with ordinality: the row-by-row path receives constant input vectors
+# correlated calls with a constant argument: the operator receives a constant input vector next to a flat one
+query IIII
+SELECT count(*), sum(r), sum(o), sum(i) FROM range(3000) t(i), range(i % 7, 5) WITH ORDINALITY s(r, o)
+----
+6434	17156	15014	9645210
+
 query II
-SELECT r, o FROM range(3) WITH ORDINALITY s(r, o)
+SELECT count(*), sum(i) FROM range(3000) t(i), range(i, NULL::BIGINT) s(r)
 ----
-0	1
-1	2
-2	3
+0	NULL
 
-query I
-SELECT count(*) FROM generate_series(NULL::BIGINT) WITH ORDINALITY s(g, o)
+query ITI
+SELECT count(*), max(r), sum(o) FROM (SELECT i, TIMESTAMP '2024-01-01' + to_hours(i) AS ts FROM range(3000) t(i)) t, range(ts, ts + INTERVAL 2 HOUR, INTERVAL 20 MINUTE) WITH ORDINALITY s(r, o)
 ----
-0
-
-query TI
-SELECT r, o FROM range(TIMESTAMP '2024-01-01', TIMESTAMP '2024-01-01 01:00:00', INTERVAL 20 MINUTE) WITH ORDINALITY s(r, o)
-----
-2024-01-01 00:00:00	1
-2024-01-01 00:20:00	2
-2024-01-01 00:40:00	3
+18000	2024-05-05 00:40:00	63000
 
 # flat and dictionary input vectors, with NULL runs and mixed validity per column
 foreach verify none dictionary_expression

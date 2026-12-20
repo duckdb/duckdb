@@ -127,12 +127,16 @@ static void SetConstantInput(Vector &target, const Vector &source, idx_t row) {
 	UnifiedVectorFormat format;
 	source.ToUnifiedFormat(format);
 	auto source_idx = format.sel->get_index(row);
-	auto is_valid = format.validity.RowIsValid(source_idx);
-	if (is_valid) {
+	// the function may have kept a copy of the previous row's validity mask, which shares its bitmap: reset the mask,
+	// so that SetInvalid re-uses the bitmap only when nothing else holds it
+	auto &validity = ConstantVector::Validity(target);
+	validity.ResetForCache(1);
+	if (format.validity.RowIsValid(source_idx)) {
 		auto type_size = GetTypeIdSize(target.GetType().InternalType());
 		memcpy(ConstantVector::GetData(target), format.data + source_idx * type_size, type_size);
+	} else {
+		validity.SetInvalid(0);
 	}
-	ConstantVector::SetNull(target, !is_valid);
 }
 
 OperatorResultType PhysicalTableInOutFunction::Execute(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
