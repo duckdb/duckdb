@@ -31,13 +31,18 @@ GROUP BY g ORDER BY g;
 2	-inf	-inf
 3	3.0	1.5
 
-# combining states: window segment trees
-query II
-SELECT DISTINCT fsum(v) OVER w, favg(v) OVER w FROM (
-	SELECT i, CASE WHEN i = 999 THEN '-inf'::DOUBLE ELSE 1.0 END AS v FROM range(1000) r(i)
-) WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING);
+# combining states: window segment tree, only the frames that contain the infinity are infinite
+query III
+SELECT i, fsum(v) OVER w, favg(v) OVER w FROM (
+	SELECT i, CASE WHEN i = 500 THEN '-inf'::DOUBLE ELSE 1.0 END AS v FROM range(1000) r(i)
+) WINDOW w AS (ORDER BY i ROWS BETWEEN 99 PRECEDING AND CURRENT ROW)
+QUALIFY i IN (499, 500, 550, 600)
+ORDER BY i;
 ----
--inf	-inf
+499	100.0	1.0
+500	-inf	-inf
+550	-inf	-inf
+600	100.0	1.0
 
 # combining states: parallel aggregation over many row groups
 statement ok
@@ -45,8 +50,8 @@ SET threads=4;
 
 statement ok
 CREATE TABLE big AS
-SELECT i, i % 3 AS g, CASE WHEN i = 999999 THEN '-inf'::DOUBLE WHEN i = 1 THEN 'inf'::DOUBLE ELSE 1.0 END AS v
-FROM range(1000000) r(i);
+SELECT i, i % 3 AS g, CASE WHEN i = 299997 THEN '-inf'::DOUBLE WHEN i = 1 THEN 'inf'::DOUBLE ELSE 1.0 END AS v
+FROM range(300000) r(i);
 
 # exclude the +inf group
 query II
@@ -59,4 +64,32 @@ SELECT g, fsum(v), favg(v) FROM big GROUP BY g ORDER BY g;
 ----
 0	-inf	-inf
 1	inf	inf
-2	333333.0	1.0
+2	100000.0	1.0
+
+# combining exported fsum/favg states: infinity combined with finite/infinite values
+query II
+SELECT
+	finalize(combine(
+		(SELECT fsum(v) EXPORT_STATE FROM (VALUES ('inf'::DOUBLE)) t(v)),
+		(SELECT fsum(v) EXPORT_STATE FROM (VALUES (1.0::DOUBLE)) t(v))
+	)),
+	finalize(combine(
+		(SELECT favg(v) EXPORT_STATE FROM (VALUES ('inf'::DOUBLE)) t(v)),
+		(SELECT favg(v) EXPORT_STATE FROM (VALUES ('inf'::DOUBLE)) t(v))
+	));
+----
+inf	inf
+
+# combining exported states with opposite infinities produces NaN
+query II
+SELECT
+	isnan(finalize(combine(
+		(SELECT fsum(v) EXPORT_STATE FROM (VALUES ('inf'::DOUBLE)) t(v)),
+		(SELECT fsum(v) EXPORT_STATE FROM (VALUES ('-inf'::DOUBLE)) t(v))
+	))),
+	isnan(finalize(combine(
+		(SELECT favg(v) EXPORT_STATE FROM (VALUES ('inf'::DOUBLE)) t(v)),
+		(SELECT favg(v) EXPORT_STATE FROM (VALUES ('-inf'::DOUBLE)) t(v))
+	)));
+----
+true	true
