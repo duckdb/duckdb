@@ -463,16 +463,20 @@ GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> 
 	}
 	vector<reference<LogicalOperator>> ancestors;
 	FindJoinRoot(*plan, ancestors);
-	optional_ptr<unique_ptr<LogicalOperator>> parent;
-	if (!ancestors.empty()) {
-		parent = &plan;
-		for (idx_t i = 1; i < ancestors.size(); i++) {
-			parent = &(*parent)->children[0];
+	optional_ptr<unique_ptr<LogicalOperator>> join_parent_slot;
+	optional_ptr<unique_ptr<LogicalOperator>> innermost_mapped_ancestor_slot;
+	auto ancestor_slot = &plan;
+	for (idx_t i = 0; i < ancestors.size(); i++) {
+		join_parent_slot = ancestor_slot;
+		if ((*ancestor_slot)->HasProjectionMap()) {
+			innermost_mapped_ancestor_slot = ancestor_slot;
 		}
+		ancestor_slot = &(*ancestor_slot)->children[0];
 	}
+	// The innermost mapped ancestor restores the layout seen by ancestors above it.
 	vector<ColumnBinding> old_child_bindings;
-	if (parent) {
-		old_child_bindings = (*parent)->children[0]->GetColumnBindings();
+	if (innermost_mapped_ancestor_slot) {
+		old_child_bindings = (*innermost_mapped_ancestor_slot)->children[0]->GetColumnBindings();
 	}
 	unordered_set<RelationIndex> bindings;
 	for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
@@ -507,14 +511,16 @@ GenerateJoinRelation QueryGraphManager::Reconstruct(unique_ptr<LogicalOperator> 
 	}
 
 	// find the first join in the relation to know where to place this node
-	if (!parent) {
+	if (!join_parent_slot) {
 		// first node is the join, return it immediately
 		return join_tree;
 	}
 	// have to replace at this node
-	(*parent)->children[0] = std::move(join_tree.op);
-	// the new join tree can emit its columns in a different order: preserve the parent's output layout
-	ColumnBindingRewrite::ApplyToChild(*parent, 0, std::move(old_child_bindings), BindingReplacementGraph());
+	(*join_parent_slot)->children[0] = std::move(join_tree.op);
+	if (innermost_mapped_ancestor_slot) {
+		ColumnBindingRewrite::ApplyToChild(*innermost_mapped_ancestor_slot, 0, std::move(old_child_bindings),
+		                                   BindingReplacementGraph());
+	}
 	join_tree.stats = ApplyAncestorStats(ancestors, std::move(join_tree.stats), PlanEstimateUpdate::UPDATE);
 	join_tree.op = std::move(plan);
 	return join_tree;
