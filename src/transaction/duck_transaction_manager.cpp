@@ -421,16 +421,22 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// The commit is no work of the query that issued it, so its task executors stay off that query's driver
 	Executor::TaskScope no_query_task(nullptr);
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (!transaction.ChangesMade()) {
+		// Nothing was modified: skip commit id allocation, checkpoint checks, and advancing last_commit.
+		DUCKDB_LOG(context, TransactionLogType, db, "Commit", transaction.GetTransactionId());
+		{
+			lock_guard<mutex> t_lock(transaction_lock);
+			QueueCleanup(RemoveTransaction(transaction, false));
+		}
+		CleanupTransactions();
+		return ErrorData();
+	}
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
 	unique_lock<mutex> t_lock(transaction_lock);
-	if (!db.IsSystem() && !db.IsTemporary()) {
-		if (transaction.ChangesMade()) {
-			if (transaction.IsReadOnly()) {
-				throw InternalException("Attempting to commit a transaction that is read-only but has made changes - "
-				                        "this should not be possible");
-			}
-		}
+	if (!db.IsSystem() && !db.IsTemporary() && transaction.IsReadOnly()) {
+		throw InternalException("Attempting to commit a transaction that is read-only but has made changes - "
+		                        "this should not be possible");
 	}
 
 	// check if we can checkpoint
@@ -458,7 +464,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			skip_wal_write_due_to_checkpoint = true;
 		}
 	}
-	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
+	bool has_changes = !error.HasError() && db.HasStorageManager();
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
@@ -505,22 +511,23 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			storage_manager.AddWALSize(undo_properties.estimated_size);
 		}
 	}
-	// obtain a commit id for the transaction
+	// obtain a commit id and commit the UndoBuffer if any changes remain after flushing local storage
 	CommitInfo info;
-	info.commit_id = GetCommitTimestamp();
-
-	// commit the UndoBuffer of the transaction
-	if (!error.HasError()) {
+	if (!error.HasError() && transaction.ChangesMade()) {
+		info.commit_id = GetCommitTimestamp();
 		if (HasOtherTransactions(transaction)) {
 			info.active_transactions = ActiveTransactionState::OTHER_TRANSACTIONS;
 		} else {
 			info.active_transactions = ActiveTransactionState::NO_OTHER_TRANSACTIONS;
 		}
 		error = transaction.Commit(db, info, std::move(commit_state));
+	} else {
+		commit_state.reset();
 	}
 
 	if (error.HasError()) {
-		DUCKDB_LOG(context, TransactionLogType, db, "Rollback (after failed commit)", info.commit_id);
+		DUCKDB_LOG(context, TransactionLogType, db, "Rollback (after failed commit)",
+		           info.commit_id != 0 ? info.commit_id : transaction.GetTransactionId());
 
 		// COMMIT not successful: ROLLBACK.
 		checkpoint_decision = CheckpointDecision(error.Message());
@@ -539,7 +546,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			    error.Message(), rollback_error.Message());
 		}
 		t_lock.lock();
-	} else {
+	} else if (info.commit_id != 0) {
 		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;
 		if (wal_written && info.wal_sync_offset > 0) {
@@ -558,6 +565,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		if (transaction.catalog_version >= TRANSACTION_ID_START) {
 			transaction.catalog_version = ++last_committed_version;
 		}
+	} else {
+		DUCKDB_LOG(context, TransactionLogType, db, "Commit", transaction.GetTransactionId());
 	}
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 
