@@ -75,7 +75,9 @@ SELECT t.id, key FROM (VALUES (1, '{"k": 1}'::JSON), (2, NULL)) t(id, j) LEFT JO
 1	k
 2	NULL
 
-# more input rows than fit in one vector, single and multiple threads
+# more input rows than fit in one vector. The call references the outer row i, so every row reaches the operator
+# (a correlated call only receives the distinct values of the outer columns it references). The thread setting does
+# not guarantee that more than one operator state runs these queries.
 loop threads 1 3
 
 statement ok
@@ -87,7 +89,7 @@ SELECT count(*), sum(r), sum(i) FROM range(6000) t(i), range(CASE WHEN i % 5 = 0
 7200	4800	21600000
 
 query II
-SELECT count(*), sum(length(value::VARCHAR)) FROM (SELECT CASE WHEN i % 9 = 0 THEN NULL ELSE ('{"k": "' || repeat('v', 13 + i % 20) || '"}')::JSON END AS j FROM range(6000) r(i)) t, json_each(j)
+SELECT count(*), sum(length(value::VARCHAR)) FROM range(6000) r(i), json_each(CASE WHEN i % 9 = 0 THEN NULL ELSE ('{"k": "' || repeat('v', 13 + i % 20) || '"}')::JSON END)
 ----
 5333	130656
 
@@ -114,14 +116,15 @@ SELECT count(*), max(r), sum(o) FROM (SELECT i, TIMESTAMP '2024-01-01' + to_hour
 ----
 18000	2024-05-05 00:40:00	63000
 
-# flat and dictionary input vectors, with NULL runs and mixed validity per column
+# flat and dictionary input vectors, with NULL runs and mixed validity per column. Each call references i, so all of
+# the outer rows reach the operator
 foreach verify none dictionary_expression
 
 statement ok
 SET debug_verify_vector='{verify}'
 
 query III
-SELECT count(*), sum(r), sum(i) FROM (SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END AS x FROM range(6000) t(i) WHERE i % 3 <> 0) t, range(x) s(r)
+SELECT count(*), sum(r), sum(i) FROM (SELECT i FROM range(6000) t(i) WHERE i % 3 <> 0) t, range(CASE WHEN i % 7 = 0 THEN NULL ELSE i % 5 END) s(r)
 ----
 6854	6853	20564555
 
@@ -131,23 +134,23 @@ SELECT count(*), sum(o), sum(i) FROM range(3000) t(i), range(CASE WHEN i % 7 = 0
 5143	10286	7717709
 
 query III
-SELECT count(*), sum(r), sum(i) FROM (SELECT i, 3::BIGINT AS x FROM range(3000) t(i)) t, range(x) s(r)
+SELECT count(*), sum(r), sum(i) FROM range(3000) t(i), range(3 + i // 3000) s(r)
 ----
 9000	9000	13495500
 
 query II
-SELECT count(*), sum(i) FROM (SELECT i, NULL::BIGINT AS x FROM range(3000) t(i)) t, range(x) s(r)
+SELECT count(*), sum(i) FROM range(3000) t(i), range(NULLIF(i, i)) s(r)
 ----
 0	NULL
 
 query III
-SELECT count(*), sum(g), sum(i) FROM (SELECT i, CASE WHEN i % 11 = 0 THEN NULL ELSE i % 13 END a, CASE WHEN i % 4 = 1 THEN NULL ELSE i % 13 + 3 END b, CASE WHEN i % 9 = 2 THEN NULL ELSE 1 + i % 2 END c FROM range(6000) t(i)) t, generate_series(a, b, c) s(g)
+SELECT count(*), sum(g), sum(i) FROM range(6000) t(i), generate_series(CASE WHEN i % 11 = 0 THEN NULL ELSE i % 13 END, CASE WHEN i % 4 = 1 THEN NULL ELSE i % 13 + 3 END, CASE WHEN i % 9 = 2 THEN NULL ELSE 1 + i % 2 END) s(g)
 ----
 12116	89642	36345696
 
 # a whole vector of NULL inputs followed by valid inputs
 query III
-SELECT count(*), sum(r), sum(i) FROM (SELECT i, CASE WHEN i < 4096 THEN NULL ELSE i % 3 END AS x FROM range(6000) t(i)) t, range(x) s(r)
+SELECT count(*), sum(r), sum(i) FROM range(6000) t(i), range(CASE WHEN i < 4096 THEN NULL ELSE i % 3 END) s(r)
 ----
 1905	635	9615805
 
@@ -157,9 +160,9 @@ SELECT count(*), max(r), min(r) FROM (SELECT i, TIMESTAMP '2024-01-01' + to_hour
 ----
 17000	2024-07-27 08:00:00	2024-01-01 01:00:00
 
-# variable-size inputs, with a projected fixed-size column
+# variable-size inputs, with the BIGINT i projected next to them
 query III
-SELECT count(*), sum(i), sum(length(key)) FROM (SELECT i, CASE WHEN i % 6 = 0 THEN NULL ELSE ('{"a": {"k' || (i % 3) || '": ' || i || '}}')::JSON END AS j, CASE WHEN i % 4 = 0 THEN '$.b' ELSE '$.a' END AS p FROM range(6000) t(i)) t, json_each(j, p)
+SELECT count(*), sum(i), sum(length(key)) FROM (SELECT i, CASE WHEN i % 6 = 0 THEN NULL ELSE ('{"a": {"k' || (i % 3) || '": ' || i || '}}')::JSON END AS j FROM range(6000) t(i)) t, json_each(j, CASE WHEN i % 4 = 0 THEN '$.b' ELSE '$.a' END)
 ----
 4000	12000000	8000
 

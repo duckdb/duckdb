@@ -692,7 +692,7 @@ TEST_CASE("Table in-out functions can report progress", "[tablefunction]") {
 	REQUIRE(StringUtil::Contains(result->GetError(), "UNSUPPORTED_SINK"));
 }
 
-// Echoes a BIGINT and a VARCHAR input row. It keeps a reference to the input vectors of every other row, and an owning
+// Echoes a BIGINT and a VARCHAR input row. It keeps a reference to the input vectors of every third row, and an owning
 // copy of the BIGINT input's validity mask of every row (which shares the bitmap, but not the vector buffer). It
 // reports whether the kept vectors and the kept mask still hold the earlier row's values once the operator has set up
 // the next row, and whether those checks ran. With MUTATE, it also turns its BIGINT input vector into a flat vector, as
@@ -752,7 +752,7 @@ struct InputRetainingEcho {
 
 		state.kept_value.reset();
 		state.kept_label.reset();
-		if (state.row++ % 2 == 1) {
+		if (state.row++ % 3 == 1) {
 			state.kept_value = make_uniq<Vector>(LogicalType::BIGINT);
 			state.kept_value->Reference(input.data[0]);
 			state.kept_label = make_uniq<Vector>(LogicalType::VARCHAR);
