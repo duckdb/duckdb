@@ -492,12 +492,7 @@ timestamp_ns_t Timestamp::TimestampNsFromEpochMillis(int64_t millis) {
 }
 
 timestamp_ns_t Timestamp::TimestampNsFromEpochMicros(int64_t micros) {
-	D_ASSERT(timestamp_t(micros).IsFinite());
-	timestamp_ns_t result;
-	if (!TryMultiplyOperator::Operation(micros, Interval::NANOS_PER_MICRO, result.value)) {
-		throw ConversionException("Could not convert Timestamp(US) to Timestamp(NS)");
-	}
-	return result;
+	return timestamp_ns_t(GetEpochNanoSeconds(timestamp_t(micros)));
 }
 
 int64_t Timestamp::GetEpochSeconds(timestamp_t timestamp) {

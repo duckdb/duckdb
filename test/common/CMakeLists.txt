@@ -77,6 +77,7 @@ set(TEST_COMMON_VALUES
     test_logical_type_is_complete.cpp
     test_logical_type_immutable.cpp
     test_type_visitor.cpp
+    test_timestamp.cpp
     test_value_to_sql_string.cpp
     test_wide_decimal_cast.cpp)
 set_source_files_properties(${TEST_COMMON_VALUES} PROPERTIES UNITY_GROUP values)
@@ -116,7 +117,6 @@ set(TEST_COMMON_EXECUTION
     test_expression_executor.cpp
     test_scalar_executor.cpp
     test_time_point.cpp
-    test_timestamp.cpp
     test_test_runner.cpp
     test_pipeline_broadcast_exchange.cpp
     test_recursive_cte_metrics.cpp
