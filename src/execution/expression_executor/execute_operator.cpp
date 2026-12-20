@@ -44,7 +44,9 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundOpera
 	}
 	root.inside_try = save_inside_try;
 
-	result->Finalize();
+	if (expression_type != ExpressionType::OPERATOR_TRY) {
+		result->Finalize();
+	}
 	return result;
 }
 
@@ -171,9 +173,7 @@ bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, Expression
 		}
 	}
 
-	// an error was raised: evaluate per row to capture the failing rows
-	// the failed evaluation may have left values referencing buffers of its inputs, so reinitialize it
-	// before writing into it
+	// discard any partial writes or input buffer references left by the failed evaluation
 	values.Initialize();
 	// CASE/COALESCE write their result at the physical row index, so the intermediate must fit that index
 	SelectionVector selvec(1);
@@ -208,6 +208,7 @@ bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, Expression
 			flag_writer->WriteValue(has_error);
 		}
 	}
+	FlatVector::SetSize(values, count_t(count));
 	return false;
 }
 
@@ -307,24 +308,13 @@ void ExpressionExecutor::Execute(const BoundOperatorExpression &expr, Expression
 		}
 	} else if (expression_type == ExpressionType::OPERATOR_TRY) {
 		auto &child_state = *state->child_states[0];
-		Vector try_result(result.GetType());
-		if (ExecuteErrorCapture(*expr.GetChildren()[0], child_state, sel, count, try_result, nullptr)) {
-			// no error, forward the child result
-			if (try_result.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-				result.Reference(try_result);
-				return;
-			}
-			VectorOperations::Copy(try_result, result, count, 0, 0);
-			return;
-		}
-		// the failing rows were captured as NULL
-		VectorOperations::Copy(try_result, result, count, 0, 0);
-		if (count == 1) {
+		if (!ExecuteErrorCapture(*expr.GetChildren()[0], child_state, sel, count, result, nullptr) && count == 1) {
 			result.SetVectorType(VectorType::CONSTANT_VECTOR);
 		}
 	} else if (expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
 		auto &child_state = *state->child_states[0];
-		Vector probe_result(expr.GetChildren()[0]->GetReturnType());
+		state->intermediate_chunk.Reset();
+		auto &probe_result = state->intermediate_chunk.data[0];
 		if (ExecuteErrorCapture(*expr.GetChildren()[0], child_state, sel, count, probe_result, &result)) {
 			// the child evaluated without an error for every row
 			result.Reference(Value::BOOLEAN(false), count_t(count));
