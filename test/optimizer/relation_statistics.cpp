@@ -535,7 +535,90 @@ TEST_CASE("A positional filter retains its column when a LEFT input is reordered
 	REQUIRE(found == 1);
 }
 
-enum class UnaryProjectionMapBoundary { WINDOW, UNNEST, SECURE_VIEW, DELIM_JOIN };
+TEST_CASE("A positional projection map retains its column when a LEFT input is reordered",
+          "[optimizer][relation_statistics][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer optimizer(*connection.context);
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t side = 0; side < 4; side++) {
+		auto definition = TableIndex(100 + side);
+		auto input = TableIndex(10 * (side + 1));
+		optimizer.AddMaterializedCTEStats(
+		    definition, CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {1}, side == 2 ? 100 : 1));
+		inputs.push_back(make_uniq<LogicalCTERef>(input, definition, vector<LogicalType> {LogicalType::INTEGER},
+		                                          vector<Identifier> {"k"}));
+	}
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::LEFT);
+	join->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(20), ProjectionIndex(0))),
+	    ExpressionType::COMPARE_EQUAL);
+	join->children.push_back(std::move(inputs[0]));
+	join->children.push_back(make_uniq<LogicalCrossProduct>(
+	    make_uniq<LogicalCrossProduct>(std::move(inputs[1]), std::move(inputs[2])), std::move(inputs[3])));
+	auto original_child_bindings = join->GetColumnBindings();
+	auto inner_filter = make_uniq<LogicalFilter>();
+	inner_filter->projection_map.emplace_back(ProjectionIndex(2));
+	inner_filter->children.push_back(std::move(join));
+	auto outer_filter = make_uniq<LogicalFilter>();
+	outer_filter->projection_map.emplace_back(ProjectionIndex(0));
+	outer_filter->children.push_back(std::move(inner_filter));
+	unique_ptr<LogicalOperator> plan = std::move(outer_filter);
+	plan->ResolveOperatorTypes();
+	auto expected = vector<ColumnBinding> {ColumnBinding(TableIndex(30), ProjectionIndex(0))};
+	REQUIRE(plan->GetColumnBindings() == expected);
+
+	plan = optimizer.Optimize(std::move(plan));
+	REQUIRE(plan->children[0]->children[0]->GetColumnBindings() != original_child_bindings);
+	REQUIRE(plan->GetColumnBindings() == expected);
+	REQUIRE(plan->Cast<LogicalFilter>().projection_map == vector<ProjectionIndex> {ProjectionIndex(0)});
+	REQUIRE(plan->children[0]->Cast<LogicalFilter>().projection_map == vector<ProjectionIndex> {ProjectionIndex(3)});
+}
+
+TEST_CASE("A positional projection map retains its column when a cross product is reordered",
+          "[optimizer][relation_statistics][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer optimizer(*connection.context);
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t side = 0; side < 3; side++) {
+		auto definition = TableIndex(100 + side);
+		auto input = TableIndex(10 * (side + 1));
+		optimizer.AddMaterializedCTEStats(
+		    definition, CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {1}, side == 1 ? 100 : 1));
+		inputs.push_back(make_uniq<LogicalCTERef>(input, definition, vector<LogicalType> {LogicalType::INTEGER},
+		                                          vector<Identifier> {"k"}));
+	}
+	auto cross_product = make_uniq<LogicalCrossProduct>(
+	    make_uniq<LogicalCrossProduct>(std::move(inputs[0]), std::move(inputs[1])), std::move(inputs[2]));
+	auto original_child_bindings = cross_product->GetColumnBindings();
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map.emplace_back(ProjectionIndex(1));
+	filter->children.push_back(std::move(cross_product));
+	unique_ptr<LogicalOperator> plan = std::move(filter);
+	plan->ResolveOperatorTypes();
+	auto expected = vector<ColumnBinding> {ColumnBinding(TableIndex(20), ProjectionIndex(0))};
+	REQUIRE(plan->GetColumnBindings() == expected);
+
+	plan = optimizer.Optimize(std::move(plan));
+	auto optimized_child_bindings = plan->children[0]->GetColumnBindings();
+	REQUIRE(optimized_child_bindings != original_child_bindings);
+	REQUIRE(plan->GetColumnBindings() == expected);
+	idx_t expected_index = 0;
+	while (expected_index < optimized_child_bindings.size() &&
+	       optimized_child_bindings[expected_index] != expected[0]) {
+		expected_index++;
+	}
+	REQUIRE(expected_index < optimized_child_bindings.size());
+	REQUIRE(expected_index != 1);
+	auto &projection_map = plan->Cast<LogicalFilter>().projection_map;
+	REQUIRE(projection_map.size() == 1);
+	REQUIRE(projection_map[0].IsValid());
+	REQUIRE(projection_map[0].GetIndex() == expected_index);
+}
+
+enum class UnaryProjectionMapBoundary { WINDOW, UNNEST, SECURE_VIEW, DELIM_JOIN, MATERIALIZED_CTE };
 
 static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary_kind) {
 	DuckDB db;
@@ -560,6 +643,8 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 	const auto window_index = TableIndex(1000000);
 	const auto unnest_index = TableIndex(1000001);
 	const auto delim_index = TableIndex(1000002);
+	const auto cte_producer_index = TableIndex(1000003);
+	const auto cte_index = TableIndex(1000004);
 	vector<ColumnBinding> original_bindings;
 	auto wrap_any_join = [&](auto &&self, unique_ptr<LogicalOperator> &op) -> bool {
 		if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -598,6 +683,12 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 				boundary = std::move(delim_join);
 				break;
 			}
+			case UnaryProjectionMapBoundary::MATERIALIZED_CTE: {
+				auto producer = make_uniq<LogicalDummyScan>(cte_producer_index);
+				boundary = make_uniq<LogicalMaterializedCTE>(Identifier("probe_cte"), cte_index, 1, std::move(producer),
+				                                             std::move(op), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+				break;
+			}
 			}
 			original_bindings = boundary->GetColumnBindings();
 			auto filter = make_uniq<LogicalFilter>();
@@ -618,8 +709,6 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 	REQUIRE(wrap_any_join(wrap_any_join, planner.plan));
 	planner.plan->ResolveOperatorTypes();
 
-	JoinOrderOptimizer optimizer(*connection.context);
-	auto plan = optimizer.Optimize(std::move(planner.plan));
 	auto is_boundary = [&](const LogicalOperator &op) {
 		switch (boundary_kind) {
 		case UnaryProjectionMapBoundary::WINDOW:
@@ -632,40 +721,53 @@ static void CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary boundary
 			return op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW;
 		case UnaryProjectionMapBoundary::DELIM_JOIN:
 			return op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
+		case UnaryProjectionMapBoundary::MATERIALIZED_CTE:
+			return op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+			       op.Cast<LogicalMaterializedCTE>().table_index == cte_index;
 		}
 		return false;
 	};
-	optional_ptr<LogicalFilter> projection_filter;
-	optional_ptr<LogicalOperator> boundary;
-	vector<reference<LogicalOperator>> pending {*plan};
-	while (!pending.empty()) {
-		auto &op = pending.back().get();
-		pending.pop_back();
+	auto find_boundary_path = [&](auto &&self, LogicalOperator &op, vector<reference<LogicalOperator>> &path) -> bool {
+		path.emplace_back(op);
 		if (is_boundary(op)) {
-			boundary = &op;
-		} else if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1 &&
-		           is_boundary(*op.children[0])) {
-			projection_filter = &op.Cast<LogicalFilter>();
+			return true;
 		}
 		for (auto &child : op.children) {
-			pending.push_back(*child);
+			if (self(self, *child, path)) {
+				return true;
+			}
 		}
-	}
-	REQUIRE(projection_filter);
-	REQUIRE(boundary);
-	auto optimized_bindings = boundary->GetColumnBindings();
-	REQUIRE(optimized_bindings != original_bindings);
+		path.pop_back();
+		return false;
+	};
+	auto capture_mapped_filter_outputs = [](const vector<reference<LogicalOperator>> &path) {
+		vector<vector<ColumnBinding>> outputs;
+		for (idx_t i = 0; i + 1 < path.size(); i++) {
+			auto &op = path[i].get();
+			if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+				continue;
+			}
+			auto &filter = op.Cast<LogicalFilter>();
+			if (!filter.projection_map.empty()) {
+				outputs.push_back(op.GetColumnBindings());
+			}
+		}
+		return outputs;
+	};
 
-	vector<ProjectionIndex> expected_projection_map;
-	for (auto &binding : original_bindings) {
-		idx_t new_index = 0;
-		while (new_index < optimized_bindings.size() && optimized_bindings[new_index] != binding) {
-			new_index++;
-		}
-		REQUIRE(new_index < optimized_bindings.size());
-		expected_projection_map.emplace_back(new_index);
-	}
-	REQUIRE(projection_filter->projection_map == expected_projection_map);
+	vector<reference<LogicalOperator>> original_path;
+	REQUIRE(find_boundary_path(find_boundary_path, *planner.plan, original_path));
+	auto original_mapped_filter_outputs = capture_mapped_filter_outputs(original_path);
+	REQUIRE(original_mapped_filter_outputs.size() > 1);
+
+	JoinOrderOptimizer optimizer(*connection.context);
+	auto plan = optimizer.Optimize(std::move(planner.plan));
+	vector<reference<LogicalOperator>> optimized_path;
+	REQUIRE(find_boundary_path(find_boundary_path, *plan, optimized_path));
+	REQUIRE(capture_mapped_filter_outputs(optimized_path) == original_mapped_filter_outputs);
+
+	auto optimized_bindings = optimized_path.back().get().GetColumnBindings();
+	REQUIRE(optimized_bindings != original_bindings);
 	connection.Rollback();
 }
 
@@ -687,6 +789,11 @@ TEST_CASE("Unary projection maps above a secure view follow reordered child bind
 TEST_CASE("Unary projection maps above a delim join follow reordered child bindings",
           "[optimizer][relation_statistics][join_order]") {
 	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::DELIM_JOIN);
+}
+
+TEST_CASE("Unary projection maps above a materialized CTE follow reordered consumer bindings",
+          "[optimizer][relation_statistics][join_order]") {
+	CheckUnaryProjectionMapRemapping(UnaryProjectionMapBoundary::MATERIALIZED_CTE);
 }
 
 TEST_CASE("Join region filters have one statistics owner", "[optimizer][relation_statistics][retained_region]") {

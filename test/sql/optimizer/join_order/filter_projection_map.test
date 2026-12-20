@@ -99,3 +99,25 @@ DROP TABLE table_30522;
 
 statement ok
 DROP TABLE table_30522_null;
+
+# Issue #30518: remap the filter projection map when join order reorders a CROSS_PRODUCT subtree.
+statement ok
+CREATE TABLE table_30518(c0 INTEGER);
+
+statement ok
+INSERT INTO table_30518 VALUES (1), (2);
+
+query I rowsort
+SELECT a.c0
+FROM table_30518 AS a
+SEMI JOIN table_30518 AS b ON EXISTS (SELECT 1)
+INNER JOIN table_30518 AS t1 ON true
+SEMI JOIN table_30518 AS s ON s.c0 = a.c0;
+----
+1
+1
+2
+2
+
+statement ok
+DROP TABLE table_30518;

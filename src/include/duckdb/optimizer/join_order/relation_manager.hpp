@@ -110,7 +110,8 @@ private:
 
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
-	                         vector<PendingRelation> &pending_relations);
+	                         vector<PendingRelation> &pending_relations,
+	                         vector<UnaryProjectionMap> &deferred_unary_projection_maps);
 	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	static void RemapUnaryProjectionMaps(vector<UnaryProjectionMap> &unary_projection_maps);
 	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
