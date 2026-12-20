@@ -60,7 +60,7 @@
     "name": "vertex_extract",
     "parameters": "geom,coordinate",
     "description": "Extracts the specified coordinate (X, Y, Z, M) from a point geometry",
-    "example": "vertex_extract('POINT Z(1 2 3)'::GEOMETRY, 'Z')",
+    "example": "vertex_extract('POINT Z(1 2 3)', 'Z')",
     "categories": ["geometry"],
     "type": "scalar_function_set"
   }
