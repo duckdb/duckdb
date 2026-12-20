@@ -80,7 +80,6 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -220,14 +219,11 @@ void ParquetLoggerPrefetchMetrics::GeneratePrefetchGroup(ThriftFileTransport &tr
 static void LogRowGroupPrefetch(ClientContext &context, const string &file_path, idx_t row_group_id,
                                 ParquetReaderScanState &state) {
 	const bool fully_filtered = !state.prefetch_metrics.had_match;
-	auto &filters_used = state.prefetch_metrics.logger.filters_used;
+	auto &columns_read = state.prefetch_metrics.logger.filter_columns_read;
 	vector<string> minimal_filters;
-	minimal_filters.reserve(filters_used.size());
-	for (idx_t i = 0; i < state.scan_filters.size(); i++) {
-		if (i < filters_used.size() && filters_used[i]) {
-			auto &scan_filter = state.scan_filters[i];
-			MultiFileLocalIndex local_idx(scan_filter.filter_idx);
-			minimal_filters.push_back(state.GetColumnReader(local_idx).Schema().name);
+	for (idx_t i = 0; i < columns_read.size(); i++) {
+		if (columns_read[i]) {
+			minimal_filters.push_back(state.GetColumnReader(i).Schema().name);
 		}
 	}
 	DUCKDB_LOG(context, ParquetPrefetchLogType, file_path, row_group_id, fully_filtered,
@@ -258,11 +254,15 @@ CreateThriftFileProtocol(Context &context, CachingFileHandle &file_handle, bool 
 	                                                                                          container_limit);
 }
 
-static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
+static bool ParquetPrefetchEnabled(ClientContext &context) {
 	bool disable_prefetch = false;
 	context.TryGetCurrentSetting("disable_parquet_prefetching", disable_prefetch);
+	return !disable_prefetch;
+}
+
+static bool ShouldAndCanPrefetch(ClientContext &context, CachingFileHandle &file_handle) {
 	// local files also prefetch by default, the async I/O overlaps with decoding
-	return file_handle.CanSeek() && !disable_prefetch;
+	return file_handle.CanSeek() && ParquetPrefetchEnabled(context);
 }
 
 //! Coalescing gap for the scan's prefetch I/O, either pinned through a setting or chosen by the cost model
@@ -1533,6 +1533,12 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
 	flags.SetRequestSizing(RequestSizing::BY_READER);
+	if (ParquetPrefetchEnabled(context_p)) {
+		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
+		if (FileSystem::IsRemoteFile(file.path)) {
+			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
+		}
+	}
 	file_handle = fs.OpenFile(context_p, file, flags);
 	if (!file_handle->CanSeek()) {
 		throw NotImplementedException(
@@ -2102,7 +2108,8 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		}
 	}
 
-	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto);
+	column_reader.InitializeRead(state.group_index, row_group_num_rows, group.columns, *state.thrift_file_proto,
+	                             *state.page_decompressor);
 }
 
 bool ParquetReader::TryAttachPageIndexBuffer(ThriftFileTransport &transport) const {
@@ -2543,44 +2550,55 @@ ParquetScanFilter::ParquetScanFilter(ProjectionIndex filter_idx, TableFilter &fi
 ParquetScanFilter::~ParquetScanFilter() {
 }
 
-unique_ptr<CachingFileHandle> ParquetReader::OpenScanHandle(ClientContext &context) const {
-	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
-	if (ShouldAndCanPrefetch(context, *file_handle)) {
-		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
-		if (file_handle->IsRemoteFile()) {
-			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
+ParquetFilterPlan::ParquetFilterPlan(const TableFilterSet &filters, idx_t column_count)
+    : filter_columns(column_count, false) {
+	auto rows = ScanFilterExpression::Bind(filters, column_count);
+	row_expression = std::move(rows.expression);
+	for (auto &filter : filters.ColumnFilters()) {
+		filter_columns[filter.GetIndex()] = true;
+	}
+	for (auto column : rows.inputs) {
+		if (!filter_columns[column]) {
+			remaining_inputs.push_back(column);
+			filter_columns[column] = true;
 		}
 	}
-	return fs.OpenFile(context, file, flags);
 }
 
-void ParquetReader::PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &) {
-	// pre-open the scan handle while the file is opened, so the first InitializeScan skips its file-open
-	InitializeScanHandle(context);
+shared_ptr<const ParquetFilterPlan> ParquetReader::BindFilterPlan() const {
+	if (!filters) {
+		return nullptr;
+	}
+	return make_shared_ptr<ParquetFilterPlan>(*filters, column_ids.size());
 }
 
-void ParquetReader::InitializeScanHandle(ClientContext &context) const {
-	CallOnce(scan_handle_initialized, [&] { shared_scan_handle = OpenScanHandle(context); });
+void ParquetReaderScanState::SetFilterPlan(const shared_ptr<const ParquetFilterPlan> &plan) {
+	if (filter_plan.get() != plan.get()) {
+		row_filter.reset();
+		filter_plan = plan;
+	}
 }
 
 void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const {
+	state.SetFilterPlan(BindFilterPlan());
+	InitializeRowGroup(context, state, group_to_read);
+}
+
+void ParquetReader::InitializeRowGroup(ClientContext &context, ParquetReaderScanState &state,
+                                       idx_t group_to_read) const {
 	state.resuming_payload = false;
 	state.offset_in_group = 0;
 	state.filter_count = 0;
 	state.group_index = group_to_read;
 	state.sel.Initialize(STANDARD_VECTOR_SIZE);
-	if (!state.file_handle || state.file_handle->GetPath() != file_handle->GetPath()) {
+	if (state.file_handle != file_handle) {
+		state.file_handle = file_handle;
 		state.prefetch_mode = ShouldAndCanPrefetch(context, *file_handle);
-		// all scan states share one handle (opened with parallel access), so open handles and
-		// connections scale with the number of readers instead of the number of row-group jobs
-		InitializeScanHandle(context);
-		state.file_handle = shared_scan_handle;
 	}
 	state.scan_filters.clear();
 	state.use_page_index = true;
 	context.TryGetCurrentSetting("parquet_use_page_index", state.use_page_index);
-	if (filters) {
+	if (filters && filters->ColumnFilterCount()) {
 		state.adaptive_filter_cache.InitializeAdaptiveFilter(*filters, filter_global_indices,
 		                                                     context.GetContext().GetLoggerPtr(), file.path);
 		for (auto &entry : filters->ColumnFilters()) {
@@ -2594,6 +2612,9 @@ void ParquetReader::InitializeScan(ClientContext &context, ParquetReaderScanStat
 	state.thrift_file_proto = CreateThriftFileProtocol(context, *state.file_handle, state.prefetch_mode,
 	                                                   DetermineAcceptedColumnGap(context, state));
 
+	if (!state.page_decompressor) {
+		state.page_decompressor = make_uniq<ParquetPageDecompressor>(context);
+	}
 	state.column_readers.resize(column_indexes.size());
 	for (idx_t i = 0; i < column_indexes.size(); i++) {
 		auto it = expression_map.find(ProjectionIndex(i));
@@ -2832,38 +2853,37 @@ ParquetPrefetchStrategy ParquetReader::WholeGroupPrefetch(ParquetReaderScanState
 ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState &state, ThriftFileTransport &trans,
                                                           const duckdb_parquet::RowGroup &group,
                                                           bool filters_look_unselective, bool log_prefetch) const {
-	bool has_non_optional_filter = false;
-	if (filters) {
-		for (auto &entry : filters->ColumnFilters()) {
-			if (!ExpressionFilter::IsRootOptionalFilter(entry.Filter())) {
-				has_non_optional_filter = true;
+	const bool lazy_fetch =
+	    state.filter_plan && !filters_look_unselective &&
+	    (state.filter_plan->row_expression ||
+	     std::any_of(state.scan_filters.begin(), state.scan_filters.end(),
+	                 [](const ParquetScanFilter &f) { return !ExpressionFilter::IsRootOptionalFilter(f.filter); }));
+
+	vector<ParquetPrefetchColumn> pending_registrations;
+	auto register_column = [&](ColumnReader &child) {
+		child.RegisterPrefetch(trans, true);
+		if (log_prefetch) {
+			pending_registrations.emplace_back(child.Schema().name, child.PrefetchOffset());
+		}
+	};
+
+	if (lazy_fetch) {
+		if (!state.scan_filters.empty()) {
+			const auto &permutation = state.adaptive_filter_cache.GetAdaptiveFilter().GetPermutation();
+			for (idx_t i = 0; i < state.scan_filters.size(); i++) {
+				// We must do the filter grouping based on the set that excludes all rows
+				if (i > 0 && state.filter_eliminated_all_rows[permutation[i - 1]]) {
+					trans.FinalizeRegistration();
+					if (log_prefetch) {
+						state.prefetch_metrics.logger.GeneratePrefetchGroup(trans, pending_registrations,
+						                                                    group.columns);
+					}
+				}
+				register_column(state.GetColumnReader(state.scan_filters[permutation[i]].filter_idx.GetIndex()));
 			}
 		}
-	}
-	const bool lazy_fetch = has_non_optional_filter && !filters_look_unselective;
-
-	vector<bool> already_registered(column_ids.size(), false);
-	vector<ParquetPrefetchColumn> pending_registrations;
-
-	if (lazy_fetch && !state.scan_filters.empty()) {
-		auto &adaptive_filter = state.adaptive_filter_cache.GetAdaptiveFilter();
-		const auto &permutation = adaptive_filter.GetPermutation();
-		for (idx_t i = 0; i < state.scan_filters.size(); i++) {
-			// We must do the filter grouping based on the set that excludes all rows
-			if (i > 0 && state.filter_eliminated_all_rows[permutation[i - 1]]) {
-				trans.FinalizeRegistration();
-				if (log_prefetch) {
-					state.prefetch_metrics.logger.GeneratePrefetchGroup(trans, pending_registrations, group.columns);
-				}
-			}
-			auto &scan_filter = state.scan_filters[permutation[i]];
-			MultiFileLocalIndex local_idx(scan_filter.filter_idx);
-			auto &child = state.GetColumnReader(local_idx);
-			child.RegisterPrefetch(trans, true);
-			if (log_prefetch) {
-				pending_registrations.emplace_back(child.Schema().name, child.PrefetchOffset());
-			}
-			already_registered[local_idx.GetIndex()] = true;
+		for (auto column : state.filter_plan->remaining_inputs) {
+			register_column(state.GetColumnReader(column.GetIndex()));
 		}
 		// Done with the filter columns, time to merge the non-filter columns.
 		trans.FinalizeRegistration();
@@ -2876,7 +2896,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		// We do the remaining columns that have not yet been prefetched by the previous steps
 		// These can be the remaining projections, or all columns if the filters were not selective
-		if (already_registered[i]) {
+		if (lazy_fetch && state.filter_plan->filter_columns[i]) {
 			continue;
 		}
 		auto col_idx = MultiFileLocalIndex(i);
@@ -2885,10 +2905,7 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 			//! Column reader is skipped entirely
 			continue;
 		}
-		child.RegisterPrefetch(trans, true);
-		if (log_prefetch) {
-			pending_registrations.emplace_back(child.Schema().name, child.PrefetchOffset());
-		}
+		register_column(child);
 	}
 	trans.FinalizeRegistration();
 	ParquetPrefetchStrategy strategy;
@@ -3009,14 +3026,15 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 				strategy = WholeGroupPrefetch(state, trans, group, total_row_group_span, log_prefetch);
 			} else {
 				bool filters_look_unselective = false;
-				if (filters) {
+				if (state.filter_plan) {
 					if (state.prefetch_metrics.row_groups_executed == 0) {
 						filters_look_unselective = true;
 						if (scan_percentage > ParquetReaderPrefetchConfig::WHOLE_GROUP_PREFETCH_MINIMUM_SCAN) {
 							unordered_set<idx_t> filter_column_chunks;
-							for (auto &scan_filter : state.scan_filters) {
-								state.GetColumnReader(scan_filter.filter_idx.GetIndex())
-								    .GatherColumnChunks(filter_column_chunks);
+							for (idx_t i = 0; i < state.filter_plan->filter_columns.size(); i++) {
+								if (state.filter_plan->filter_columns[i]) {
+									state.GetColumnReader(i).GatherColumnChunks(filter_column_chunks);
+								}
 							}
 							uint64_t filter_compressed_bytes = 0;
 							for (auto column_chunk : filter_column_chunks) {
@@ -3083,18 +3101,21 @@ void ParquetReader::FinishRowGroup(ClientContext &context, ParquetReaderScanStat
 	state.prefetch_metrics.FinalizeRowGroupSelectivity();
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
 	trans.ClearPrefetch();
-	// InitializeScan rebuilds the readers, drop them so a finished scan state does not keep their page buffers
+	// Release the page buffers when the row group finishes.
 	state.column_readers.clear();
 }
 
-idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,
-                                     uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch) {
+idx_t ParquetReader::EvaluateFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result,
+                                     idx_t scan_count, uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch) {
 	idx_t filter_count = result.size();
 	D_ASSERT(filter_count == scan_count);
 
 	state.sel.Initialize(nullptr);
 	D_ASSERT(!filters || state.scan_filters.size() == filters->ColumnFilterCount());
 
+	if (log_prefetch && state.prefetch_metrics.logger.filter_columns_read.size() != column_ids.size()) {
+		state.prefetch_metrics.logger.filter_columns_read.assign(column_ids.size(), false);
+	}
 	bool is_first_filter = true;
 	if (deletion_filter) {
 		auto row_start = UnsafeNumericCast<row_t>(state.offset_in_group + state.group_offset);
@@ -3103,10 +3124,43 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 		//! As part of 'DirectFilter' we also initialize reads of the child readers
 		is_first_filter = false;
 	}
-	if (!filters) {
-		return filter_count;
+	if (!state.scan_filters.empty()) {
+		filter_count = EvaluateColumnFilters(state, result, scan_count, filter_count, define_ptr, repeat_ptr,
+		                                     is_first_filter, log_prefetch);
 	}
+	if (state.filter_plan && state.filter_plan->row_expression) {
+		for (auto column : state.filter_plan->remaining_inputs) {
+			auto &reader = state.GetColumnReader(column.GetIndex());
+			if (!filter_count) {
+				reader.Skip(scan_count);
+				continue;
+			}
+			ColumnReaderInput input(scan_count, define_ptr, repeat_ptr);
+			reader.Select(input, result.data[column], state.sel, filter_count);
+			if (log_prefetch) {
+				state.prefetch_metrics.logger.filter_columns_read[column] = true;
+			}
+		}
+		if (filter_count) {
+			if (!state.row_filter) {
+				state.row_filter =
+				    make_uniq<ScanFilterExecutor>(context.GetContext(), *state.filter_plan->row_expression);
+			}
+			filter_count = state.row_filter->Select(result, state.sel, filter_count);
+		}
+	}
+	if (filters) {
+		state.prefetch_metrics.filter_ran = true;
+		if (filter_count > 0) {
+			state.prefetch_metrics.had_match = true;
+		}
+	}
+	return filter_count;
+}
 
+idx_t ParquetReader::EvaluateColumnFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,
+                                           idx_t filter_count, uint8_t *define_ptr, uint8_t *repeat_ptr,
+                                           bool is_first_filter, bool log_prefetch) {
 	// first load the columns that are used in filters
 	auto &adaptive_filter = state.adaptive_filter_cache.GetAdaptiveFilter();
 	auto filter_state = adaptive_filter.BeginFilter();
@@ -3129,11 +3183,7 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 			child_reader.Select(reader_input, result_vector, state.sel, filter_count);
 		}
 		if (log_prefetch) {
-			auto &filters_used = state.prefetch_metrics.logger.filters_used;
-			if (filters_used.size() != state.scan_filters.size()) {
-				filters_used.assign(state.scan_filters.size(), false);
-			}
-			filters_used[permutation[i]] = true;
+			state.prefetch_metrics.logger.filter_columns_read[local_idx.GetIndex()] = true;
 		}
 		is_first_filter = false;
 		if (filter_count == 0) {
@@ -3141,28 +3191,14 @@ idx_t ParquetReader::EvaluateFilters(ParquetReaderScanState &state, DataChunk &r
 		}
 	}
 	adaptive_filter.EndFilter(filter_state);
-	state.prefetch_metrics.filter_ran = true;
-	if (filter_count > 0) {
-		state.prefetch_metrics.had_match = true;
-	}
 	return filter_count;
-}
-
-// Whether column position `i` is used by a filter.
-static bool IsFilterColumn(const vector<ParquetScanFilter> &scan_filters, idx_t column_index) {
-	for (auto &scan_filter : scan_filters) {
-		if (MultiFileLocalIndex(scan_filter.filter_idx).GetIndex() == column_index) {
-			return true;
-		}
-	}
-	return false;
 }
 
 void ParquetReader::DecodeRemainingColumns(ParquetReaderScanState &state, DataChunk &result, idx_t filter_count,
                                            uint8_t *define_ptr, uint8_t *repeat_ptr) {
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		MultiFileLocalIndex col_idx(i);
-		if (IsFilterColumn(state.scan_filters, i)) {
+		if (state.filter_plan && state.filter_plan->filter_columns[i]) {
 			// already decoded (or skipped) by EvaluateFilters
 			continue;
 		}
@@ -3194,10 +3230,11 @@ vector<unique_ptr<AsyncTask>> ParquetReader::ScheduleRemainingColumns(ParquetRea
 	return scheduled.ExtractAsyncTasks();
 }
 
-AsyncResult ParquetReader::ProcessFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,
-                                          uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch) {
+AsyncResult ParquetReader::ProcessFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result,
+                                          idx_t scan_count, uint8_t *define_ptr, uint8_t *repeat_ptr,
+                                          bool log_prefetch) {
 	if (!state.resuming_payload) {
-		state.filter_count = EvaluateFilters(state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
+		state.filter_count = EvaluateFilters(context, state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
 		auto io_tasks = ScheduleRemainingColumns(state, result, scan_count);
 		if (!io_tasks.empty()) {
 			return AsyncResult(std::move(io_tasks), TaskSchedulerType::ASYNC);
@@ -3248,7 +3285,7 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 	auto repeat_ptr = (uint8_t *)state.repeat_buf.GetCurrentLoc();
 
 	if (filters || deletion_filter) {
-		auto res = ProcessFilters(state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
+		auto res = ProcessFilters(context, state, result, scan_count, define_ptr, repeat_ptr, log_prefetch);
 		if (res.GetResultType() == AsyncResultType::BLOCKED) {
 			// we must wait  on the payload I/O
 			return res;

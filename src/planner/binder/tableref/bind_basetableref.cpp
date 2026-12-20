@@ -113,7 +113,7 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 		return nullptr;
 	}
 	ConstantBinder binder(*this, context, "AT clause");
-	auto expr = binder.Bind(at_clause->ExpressionMutable());
+	auto expr = binder.Bind(*at_clause->Expression());
 	auto val = ExpressionExecutor::EvaluateScalar(context, *expr);
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
@@ -153,6 +153,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	BindingAlias binding_alias(ref.GetQualifiedName().Schema(), ref.Table());
 	auto ctebinding = GetCTEBinding(binding_alias);
 	if (ctebinding && ctebinding->CanBeReferenced()) {
+		if (ref.at_clause) {
+			// a CTE is bound once for all its references, so one reference cannot read another snapshot
+			throw BinderException(error_context,
+			                      "AT clause cannot be applied to the CTE %s, apply it to the tables inside the CTE",
+			                      ref.Table());
+		}
 		ctebinding->Reference();
 
 		// There is a CTE binding in the BindContext.
@@ -274,7 +280,6 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// TODO: bundle the type and name vector in a struct (e.g PackedColumnMetadata)
 		vector<LogicalType> table_types;
 		vector<Identifier> table_names;
-		vector<TableColumnType> table_categories;
 
 		auto &columns = table.GetColumns();
 		table_types.reserve(columns.LogicalColumnCount());

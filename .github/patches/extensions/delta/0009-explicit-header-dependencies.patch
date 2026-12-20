@@ -1,0 +1,21 @@
+--- a/src/include/delta_utils.hpp
++++ b/src/include/delta_utils.hpp
+@@ -4,6 +4,8 @@
+ #define DEFINE_DEFAULT_ENGINE_BASE 1
+ #include "delta_kernel_ffi.hpp"
+ #include "duckdb/common/enum_util.hpp"
++#include "duckdb/common/enums/set_scope.hpp"
++#include "duckdb/logging/logging.hpp"
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/filter/table_filter_functions.hpp"
+ #include "duckdb/planner/expression.hpp"
+--- a/src/include/storage/delta_transaction.hpp
++++ b/src/include/storage/delta_transaction.hpp
+@@ -9,6 +9,7 @@
+ #pragma once
+
+ #include "delta_utils.hpp"
++#include "duckdb/common/enums/access_mode.hpp"
+ #include "duckdb/common/optional_idx.hpp"
+ #include "duckdb/common/types/timestamp.hpp"
+ #include "duckdb/transaction/transaction.hpp"

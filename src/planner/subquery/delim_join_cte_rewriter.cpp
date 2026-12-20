@@ -2206,12 +2206,27 @@ DelimJoinCTERewriter::DelimJoinCTERewriter(Binder &binder) : binder(binder) {
 	                          !config.IsOptimizerDisabled(OptimizerType::DELIMINATOR);
 }
 
-BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &plan,
-                                                                        LogicalOperator &rewrite_root,
-                                                                        bool null_rejecting_filter_above,
-                                                                        bool preserve_evidence_side,
-                                                                        bool preserve_nested_evidence_side) {
-	BindingReplacementGraph output_replacements;
+static void RetargetDomainRefs(LogicalOperator &op, TableIndex original, TableIndex shared) {
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().cte_index == original) {
+		op.Cast<LogicalCTERef>().cte_index = shared;
+	}
+	for (auto &child : op.children) {
+		RetargetDomainRefs(*child, original, shared);
+	}
+}
+
+struct DelimJoinCTERewriter::RewriteResult {
+	BindingReplacementGraph replacements;
+	// The deduplicated correlation keys of this MARK, if both the producer and its restriction survived.
+	optional_ptr<LogicalMaterializedCTE> mark_domain;
+};
+
+DelimJoinCTERewriter::RewriteResult
+DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &plan, LogicalOperator &rewrite_root,
+                                                bool null_rejecting_filter_above, bool preserve_evidence_side,
+                                                bool preserve_nested_evidence_side,
+                                                optional_ptr<LogicalMaterializedCTE> input_domain) {
+	RewriteResult result;
 	{
 		auto &join = plan->Cast<LogicalComparisonJoin>();
 		if (join.delim_flipped) {
@@ -2237,7 +2252,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 		}
 		GeneratedDedupRefEliminator eliminator(binder, plan, dedup_cte_index, dedup_ref_count, rewrite_root,
 		                                       preservation, preserve_nested_evidence_side);
-		dedup_ref_count = eliminator.Remove(output_replacements);
+		dedup_ref_count = eliminator.Remove(result.replacements);
 		auto &join = plan->Cast<LogicalComparisonJoin>();
 		if (SingleJoinRHSIsDeduplicated(join)) {
 			join.join_type = null_rejecting_filter_above ? JoinType::INNER : JoinType::LEFT;
@@ -2246,9 +2261,8 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	auto &join = plan->Cast<LogicalComparisonJoin>();
 	if (dedup_ref_count == 0) {
 		join.duplicate_eliminated_columns.clear();
-		return output_replacements;
+		return result;
 	}
-	generated_dedup_cte_indexes.push_back(dedup_cte_index);
 	unordered_set<TableIndex> local_ctes {dedup_cte_index};
 	const bool requires_left_row = join.join_type == JoinType::INNER || join.join_type == JoinType::LEFT ||
 	                               join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
@@ -2256,6 +2270,22 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	// Only RHS partitions are removed; ordinary filter pushdown handles the producer.
 	const bool can_restrict_input = requires_left_row && CanRestrictCorrelationDomain(*plan->children[1], local_ctes);
 
+	auto &input = plan->children[0];
+	if (input_domain && can_restrict_input && input->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+	    input->children[1].get() == input_domain.get()) {
+		D_ASSERT(join.join_type == JoinType::MARK &&
+		         input_domain->column_count == join.duplicate_eliminated_columns.size());
+		RetargetDomainRefs(*plan->children[1], dedup_cte_index, input_domain->table_index);
+		join.duplicate_eliminated_columns.clear();
+		// Attach this MARK above the previous MARK, inside the same domain's continuation.
+		auto materialized_input = std::move(input);
+		input = std::move(input_domain->children[1]);
+		input_domain->children[1] = std::move(plan);
+		plan = std::move(materialized_input);
+		result.mark_domain = input_domain;
+		return result;
+	}
+	generated_dedup_cte_indexes.push_back(dedup_cte_index);
 	auto left_bindings = plan->children[0]->GetColumnBindings();
 	auto visible_left_column_count = left_bindings.size();
 
@@ -2299,7 +2329,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 		projection_replacer.BuildIndex();
 		projection_replacer.stop_operator = plan->children[1];
 		projection_replacer.VisitOperator(*plan);
-		output_replacements.Merge(projection_replacements);
+		result.replacements.Merge(projection_replacements);
 		if (join.left_projection_map.empty()) {
 			join.left_projection_map.reserve(visible_left_column_count);
 			for (idx_t i = 0; i < visible_left_column_count; i++) {
@@ -2322,7 +2352,7 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	                                             GenerateCTEColumnNames(left_column_count, "__duckdb_delim_col_"));
 	auto new_left_bindings = left_cte_ref->GetColumnBindings();
 	auto binding_replacements = CreateConstructedBindingReplacements(cte_source_bindings, new_left_bindings);
-	output_replacements.Merge(binding_replacements);
+	result.replacements.Merge(binding_replacements);
 
 	plan->children[0] = std::move(left_cte_ref);
 	ColumnBindingReplacer replacer;
@@ -2356,6 +2386,9 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 	auto dedup_cte =
 	    make_uniq<LogicalMaterializedCTE>(dedup_cte_name, dedup_cte_index, dedup_types.size(), std::move(dedup),
 	                                      std::move(dedup_cte_child), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+	if (can_restrict_input && join.join_type == JoinType::MARK) {
+		result.mark_domain = dedup_cte.get();
+	}
 	auto cte_child = std::move(dedup_cte);
 	auto cte = make_uniq<LogicalMaterializedCTE>(cte_name, cte_index, left_column_count, std::move(cte_source),
 	                                             std::move(cte_child), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
@@ -2363,18 +2396,50 @@ BindingReplacementGraph DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_p
 		cte->filter_dependency = make_uniq<CTEFilterDependency>(left_cte_ref_index, dedup_child_index);
 	}
 	plan = std::move(cte);
-	return output_replacements;
+	return result;
 }
 
-BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr<LogicalOperator> &plan,
-                                                                      LogicalOperator &rewrite_root,
-                                                                      bool null_rejecting_filter_above,
-                                                                      bool preserve_evidence_side) {
-	BindingReplacementGraph output_replacements;
+static optional_ptr<const Expression> GetProtectedExistenceKey(const LogicalComparisonJoin &join,
+                                                               const set<TableIndex> &protected_marks) {
+	// ANY adds a value comparison after the correlation conditions. Keep its evaluation boundary.
+	if (join.join_type != JoinType::MARK || join.delim_flipped || !protected_marks.count(join.mark_index) ||
+	    join.duplicate_eliminated_columns.size() != 1 || join.mark_types.size() != 1 ||
+	    !HasSingleEqualityJoinCondition(join)) {
+		return nullptr;
+	}
+	auto &key = *join.duplicate_eliminated_columns[0];
+	if (key.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF ||
+	    key.Cast<BoundColumnRefExpression>().Depth() != 0 || key.GetReturnType().IsNested() ||
+	    !StringType::GetCollation(key.GetReturnType()).empty() ||
+	    !BoundComparisonExpression::EqualityPreservesValueRepresentation(key.GetReturnType())) {
+		return nullptr;
+	}
+	return key;
+}
+
+// A MARK adds a boolean to the probe but leaves its rows and key values intact.
+static bool CanShareMarkDomain(const LogicalComparisonJoin &upper, const set<TableIndex> &protected_marks) {
+	if (upper.children[0]->type != LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+		return false;
+	}
+	auto upper_key = GetProtectedExistenceKey(upper, protected_marks);
+	auto lower_key = GetProtectedExistenceKey(upper.children[0]->Cast<LogicalComparisonJoin>(), protected_marks);
+	return upper_key && lower_key && upper_key->Equals(*lower_key) &&
+	       upper_key->GetReturnType().EqualsIncludingCollation(lower_key->GetReturnType());
+}
+
+DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr<LogicalOperator> &plan,
+                                                                                  LogicalOperator &rewrite_root,
+                                                                                  bool null_rejecting_filter_above,
+                                                                                  bool preserve_evidence_side) {
+	RewriteResult result;
 	bool preserve_nested_evidence_side = false;
 	bool has_non_subquery_selection = false;
+	bool share_mark_domain = false;
+	optional_ptr<LogicalMaterializedCTE> input_domain;
 	if (plan->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		auto &join = plan->Cast<LogicalComparisonJoin>();
+		share_mark_domain = cte_deliminator_enabled && CanShareMarkDomain(join, preserve_marker_indexes);
 		preserve_nested_evidence_side =
 		    NestedDelimJoinUsesAdditionalCorrelation(*join.children[0], join.duplicate_eliminated_columns);
 		has_non_subquery_selection =
@@ -2392,11 +2457,15 @@ BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr
 			child_null_rejecting_filter_above = FilterNullRejectsDelimJoinRHS(filter, delim_join);
 			child_preserve_evidence_side = FilterNegatesDelimJoinMarker(filter, delim_join);
 		}
-		auto child_replacements = RewriteDelimJoinsToCTEs(child, rewrite_root, child_null_rejecting_filter_above,
-		                                                  child_preserve_evidence_side);
-		ColumnBindingRewrite::ApplyToChild(plan, child_idx, std::move(old_child_bindings), child_replacements);
+		auto child_result = RewriteDelimJoinsToCTEs(child, rewrite_root, child_null_rejecting_filter_above,
+		                                            child_preserve_evidence_side);
+		if (child_idx == 0 && share_mark_domain) {
+			input_domain = child_result.mark_domain;
+		}
+		ColumnBindingRewrite::ApplyToChild(plan, child_idx, std::move(old_child_bindings), child_result.replacements);
 		// Scope to the child's output boundary: operators above cannot see bindings that no longer resolve into it
-		output_replacements.Merge(child_replacements.ScopedToBoundary(plan->children[child_idx]->GetColumnBindings()));
+		result.replacements.Merge(
+		    child_result.replacements.ScopedToBoundary(plan->children[child_idx]->GetColumnBindings()));
 	}
 	if (plan->type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
 		auto &join = plan->Cast<LogicalComparisonJoin>();
@@ -2407,15 +2476,17 @@ BindingReplacementGraph DelimJoinCTERewriter::RewriteDelimJoinsToCTEs(unique_ptr
 			    preserve_nested_evidence_side || has_non_subquery_selection ||
 			    preserve_nested_marker_indexes.find(join.mark_index) != preserve_nested_marker_indexes.end();
 		}
-		auto materialize_replacements = MaterializeDelimJoinAsCTE(
-		    plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side, preserve_nested_evidence_side);
-		for (auto &replacement : materialize_replacements.ScopedToBoundary(plan->GetColumnBindings())) {
+		auto materialized =
+		    MaterializeDelimJoinAsCTE(plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side,
+		                              preserve_nested_evidence_side, input_domain);
+		result.mark_domain = materialized.mark_domain;
+		for (auto &replacement : materialized.replacements.ScopedToBoundary(plan->GetColumnBindings())) {
 			// a dedup-ref elimination edge can race an edge recorded by an enclosed materialization for the same
 			// binding; the recorded edge already resolves at this boundary, so keep it
-			output_replacements.TryAdd(replacement);
+			result.replacements.TryAdd(replacement);
 		}
 	}
-	return output_replacements;
+	return result;
 }
 
 void DelimJoinCTERewriter::Rewrite(Binder &binder, unique_ptr<LogicalOperator> &plan) {

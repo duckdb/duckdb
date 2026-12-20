@@ -2,7 +2,6 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/gzip/deflate.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
@@ -17,174 +16,34 @@ namespace duckdb {
 
 namespace {
 
-enum class GZipDecodeState : uint8_t { HEADER, EXTRA_LENGTH, EXTRA_DATA, FILE_NAME, DEFLATE, FOOTER };
+constexpr uint8_t GZIP_COMPRESSION_DEFLATE = GZipStream::GZIP_COMPRESSION_DEFLATE;
+constexpr uint8_t GZIP_FLAG_EXTRA = GZipStream::GZIP_FLAG_EXTRA;
+constexpr uint8_t GZIP_HEADER_MINSIZE = GZipStream::GZIP_HEADER_MINSIZE;
+constexpr uint8_t GZIP_FOOTER_SIZE = GZipStream::GZIP_FOOTER_SIZE;
+//! The extra field of a BGZF member: the "BC" subfield, which holds the size of the member minus one
+constexpr uint8_t BGZF_EXTRA_SIZE = 8;
+//! The maximum size of a BGZF member, and of its decompressed data
+constexpr idx_t BGZF_MAX_MEMBER_SIZE = 1u << 16;
+//! The input of a member that bgzip writes, so that the compressed member stays below BGZF_MAX_MEMBER_SIZE
+constexpr idx_t BGZF_FRAME_SIZE = 65280;
 
-//! Decodes a gzip stream of one or more members, parsing the member headers in the stream
+//! Decodes a gzip stream of one or more members
 class GZipDecoder : public FileDecoder {
 public:
-	GZipDecoder() : inflater(true) {
-	}
-
-	void Decode(FileDecodeBuffers &buffers) override;
-	void Finish() override;
-
-private:
-	//! Consume member header (or footer) bytes, returns true once the deflate data of a member starts
-	bool ConsumeHeader(FileDecodeBuffers &buffers);
-	void VerifyHeader() const;
-
-private:
 	//! Streaming, as consecutive calls write to different buffers
-	DeflateDecompressor inflater;
-	GZipDecodeState state = GZipDecodeState::HEADER;
-	idx_t state_bytes_remaining = 0;
-	idx_t header_size = 0;
-	idx_t header_bytes = 0;
-	uint8_t header[GZIP_HEADER_MINSIZE];
-	idx_t xlen_bytes = 0;
-	uint8_t xlen[2];
-	//! Number of members whose header was read
-	idx_t member_count = 0;
+	GZipDecoder() : decoder(true) {
+	}
+
+	void Decode(FileDecodeBuffers &buffers) override {
+		decoder.Decode(buffers.in, buffers.in_end, buffers.out, buffers.out_end);
+	}
+	void Finish() override {
+		decoder.Finish();
+	}
+
+private:
+	GZipStreamDecoder decoder;
 };
-
-void GZipDecoder::VerifyHeader() const {
-	if (header[0] != 0x1F || header[1] != 0x8B) {
-		throw IOException("Input is not a GZIP stream");
-	}
-	if (header[2] != GZIP_COMPRESSION_DEFLATE) {
-		throw IOException("Unsupported GZIP compression method");
-	}
-	if (header[3] & GZIP_FLAG_UNSUPPORTED) {
-		throw IOException("Unsupported GZIP archive");
-	}
-}
-
-bool GZipDecoder::ConsumeHeader(FileDecodeBuffers &buffers) {
-	while (buffers.in < buffers.in_end) {
-		auto available = NumericCast<idx_t>(buffers.in_end - buffers.in);
-		switch (state) {
-		case GZipDecodeState::FOOTER: {
-			auto consume_count = MinValue<idx_t>(available, state_bytes_remaining);
-			buffers.in += consume_count;
-			state_bytes_remaining -= consume_count;
-			if (state_bytes_remaining > 0) {
-				return false;
-			}
-			state = GZipDecodeState::HEADER;
-			header_size = 0;
-			header_bytes = 0;
-			break;
-		}
-		case GZipDecodeState::HEADER: {
-			auto consume_count = MinValue<idx_t>(available, GZIP_HEADER_MINSIZE - header_bytes);
-			memcpy(header + header_bytes, buffers.in, consume_count);
-			buffers.in += consume_count;
-			header_bytes += consume_count;
-			header_size += consume_count;
-			if (header_bytes < GZIP_HEADER_MINSIZE) {
-				return false;
-			}
-			VerifyHeader();
-			member_count++;
-			if (header[3] & GZIP_FLAG_EXTRA) {
-				state = GZipDecodeState::EXTRA_LENGTH;
-				xlen_bytes = 0;
-			} else if (header[3] & GZIP_FLAG_NAME) {
-				state = GZipDecodeState::FILE_NAME;
-			} else {
-				state = GZipDecodeState::DEFLATE;
-				return true;
-			}
-			break;
-		}
-		case GZipDecodeState::EXTRA_LENGTH: {
-			auto consume_count = MinValue<idx_t>(available, 2 - xlen_bytes);
-			memcpy(xlen + xlen_bytes, buffers.in, consume_count);
-			buffers.in += consume_count;
-			xlen_bytes += consume_count;
-			header_size += consume_count;
-			if (xlen_bytes < 2) {
-				return false;
-			}
-			state_bytes_remaining = NumericCast<idx_t>(xlen[0] | xlen[1] << 8);
-			if (header_size + state_bytes_remaining >= GZIP_HEADER_MAXSIZE) {
-				throw DataCorruptionException("Extra field resulting in GZIP header larger than defined maximum (%d)",
-				                              GZIP_HEADER_MAXSIZE);
-			}
-			state = GZipDecodeState::EXTRA_DATA;
-			break;
-		}
-		case GZipDecodeState::EXTRA_DATA: {
-			auto consume_count = MinValue<idx_t>(available, state_bytes_remaining);
-			buffers.in += consume_count;
-			state_bytes_remaining -= consume_count;
-			header_size += consume_count;
-			if (state_bytes_remaining > 0) {
-				return false;
-			}
-			if (header[3] & GZIP_FLAG_NAME) {
-				state = GZipDecodeState::FILE_NAME;
-			} else {
-				state = GZipDecodeState::DEFLATE;
-				return true;
-			}
-			break;
-		}
-		case GZipDecodeState::FILE_NAME:
-			while (buffers.in < buffers.in_end) {
-				auto c = *buffers.in++;
-				header_size++;
-				if (header_size >= GZIP_HEADER_MAXSIZE) {
-					throw DataCorruptionException("Filename resulting in GZIP header larger than defined maximum (%d)",
-					                              GZIP_HEADER_MAXSIZE);
-				}
-				if (c == '\0') {
-					state = GZipDecodeState::DEFLATE;
-					return true;
-				}
-			}
-			return false;
-		case GZipDecodeState::DEFLATE:
-			return true;
-		}
-	}
-	return false;
-}
-
-void GZipDecoder::Decode(FileDecodeBuffers &buffers) {
-	while (true) {
-		if (state != GZipDecodeState::DEFLATE) {
-			if (!ConsumeHeader(buffers)) {
-				return;
-			}
-			inflater.Reset();
-		}
-		if (buffers.out == buffers.out_end) {
-			return;
-		}
-		switch (inflater.Inflate(buffers.in, buffers.in_end, buffers.out, buffers.out_end)) {
-		case InflateStatus::STREAM_END:
-			// the member ended: its footer follows, then possibly another member
-			state = GZipDecodeState::FOOTER;
-			state_bytes_remaining = GZIP_FOOTER_SIZE;
-			break;
-		case InflateStatus::NEED_INPUT:
-		case InflateStatus::NEED_OUTPUT:
-			return;
-		case InflateStatus::DATA_ERROR:
-			throw IOException("Failed to decode gzip stream: %s", inflater.ErrorMessage());
-		}
-	}
-}
-
-void GZipDecoder::Finish() {
-	if (member_count == 0) {
-		throw IOException("Input is not a GZIP stream");
-	}
-	if (state != GZipDecodeState::HEADER || header_bytes != 0) {
-		throw IOException("Unexpected end of GZIP stream");
-	}
-}
 
 //! Finds the members of a BGZF file: gzip members whose header holds their compressed size, and whose footer holds
 //! their decompressed size
@@ -259,19 +118,65 @@ private:
 
 constexpr int32_t GZIP_DEFAULT_LEVEL = 6;
 
-void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+void VerifyGZipLevel(int32_t level) {
 	if (level < 1 || level > 9) {
 		throw InvalidInputException("gzip_compress: the level must be between 1 and 9, not %d", level);
 	}
+}
+
+//! Compresses a gzip member with a plain header, which every gzip reader accepts
+void GZipCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+	VerifyGZipLevel(level);
 	const auto start = output.size();
 	output.resize(start + GZipStream::MaxCompressedLength(input_size));
 	auto header = reinterpret_cast<unsigned char *>(&output[start]);
-	GZipStream::InitializeGZIPHeader(header);
 	DeflateCompressor compressor(level);
 	const auto compressed_size = compressor.Compress(input, input_size, header + GZIP_HEADER_MINSIZE);
-	auto footer = header + GZIP_HEADER_MINSIZE + compressed_size;
+	GZipStream::InitializeGZIPHeader(header);
+	const auto member_size = GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE;
+	auto footer = header + member_size - GZIP_FOOTER_SIZE;
 	GZipStream::InitializeGZIPFooter(footer, GZipCRC32(0, input, input_size), input_size);
-	output.resize(start + GZIP_HEADER_MINSIZE + compressed_size + GZIP_FOOTER_SIZE);
+	output.resize(start + member_size);
+}
+
+//! Compresses a frame of a gzip file. A member within the BGZF limits records its size in a "BC" extra field, as in
+//! BGZF, so that readers find the members of a file without decoding it
+void GZipCompressFrame(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
+	if (input_size > BGZF_MAX_MEMBER_SIZE) {
+		GZipCompress(input, input_size, level, output);
+		return;
+	}
+	VerifyGZipLevel(level);
+	const auto start = output.size();
+	const idx_t header_size = GZIP_HEADER_MINSIZE + BGZF_EXTRA_SIZE;
+	output.resize(start + GZipStream::MaxCompressedLength(input_size) + BGZF_EXTRA_SIZE);
+	auto header = reinterpret_cast<unsigned char *>(&output[start]);
+	DeflateCompressor compressor(level);
+	const auto compressed_size = compressor.Compress(input, input_size, header + header_size);
+	GZipStream::InitializeGZIPHeader(header);
+	auto member_size = header_size + compressed_size + GZIP_FOOTER_SIZE;
+	if (member_size <= BGZF_MAX_MEMBER_SIZE) {
+		header[3] |= GZIP_FLAG_EXTRA;
+		const auto block_size = member_size - 1;
+		const uint8_t extra[BGZF_EXTRA_SIZE] = {
+		    6, 0, 'B', 'C', 2, 0, static_cast<uint8_t>(block_size & 0xFF), static_cast<uint8_t>(block_size >> 8)};
+		memcpy(header + GZIP_HEADER_MINSIZE, extra, BGZF_EXTRA_SIZE);
+	} else {
+		memmove(header + GZIP_HEADER_MINSIZE, header + header_size, compressed_size);
+		member_size -= BGZF_EXTRA_SIZE;
+	}
+	auto footer = header + member_size - GZIP_FOOTER_SIZE;
+	GZipStream::InitializeGZIPFooter(footer, GZipCRC32(0, input, input_size), input_size);
+	output.resize(start + member_size);
+}
+
+void GZipDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	GZipStream stream;
+	auto remaining = stream.Decompress(const_char_ptr_cast(input), input_size, char_ptr_cast(output), output_size);
+	if (remaining != 0) {
+		throw DataCorruptionException("GZIP uncompressed data size mismatch (expected %d, actual: %d)", output_size,
+		                              output_size - remaining);
+	}
 }
 
 //! Decodes a zstd stream of one or more frames
@@ -477,6 +382,13 @@ private:
 	idx_t stream_offset = 0;
 };
 
+void ZstdDecompressSized(const_data_ptr_t input, idx_t input_size, data_ptr_t output, idx_t output_size) {
+	auto res = duckdb_zstd::ZSTD_decompress(output, output_size, input, input_size);
+	if (duckdb_zstd::ZSTD_isError(res) || res != output_size) {
+		throw InvalidInputException("ZSTD Decompression failure");
+	}
+}
+
 void ZstdCompress(const_data_ptr_t input, idx_t input_size, int32_t level, string &output) {
 	if (level < duckdb_zstd::ZSTD_minCLevel() || level > duckdb_zstd::ZSTD_maxCLevel()) {
 		throw InvalidInputException("zstd_compress: the level must be between %d and %d, not %d",
@@ -518,8 +430,11 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	gzip.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<BGZFFrameScanner>();
 	};
+	gzip.decompress_sized = GZipDecompressSized;
 	gzip.compress = GZipCompress;
+	gzip.compress_frame = GZipCompressFrame;
 	gzip.default_level = GZIP_DEFAULT_LEVEL;
+	gzip.frame_size = BGZF_FRAME_SIZE;
 	RegisterFileCompressionCodec(gzip);
 
 	FileCompressionCodecFunctions zstd;
@@ -531,6 +446,7 @@ void BuiltinFunctions::RegisterFileCompressionFunctions() {
 	zstd.create_frame_scanner = []() -> unique_ptr<FileFrameScanner> {
 		return make_uniq<ZstdFrameScanner>();
 	};
+	zstd.decompress_sized = ZstdDecompressSized;
 	zstd.compress = ZstdCompress;
 	zstd.default_level = ZSTD_CLEVEL_DEFAULT;
 	RegisterFileCompressionCodec(zstd);
