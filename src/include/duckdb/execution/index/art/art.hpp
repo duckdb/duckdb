@@ -196,7 +196,8 @@ private:
 	ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr);
 	//! The number of bytes fitting in the prefix.
 	uint8_t prefix_count;
-	//! Whether this ART may contain gated nodes.
+	//! Tracks possible gates for the UNIQUE v1.0.0 checkpoint fast path.
+	//! This is not a complete gate-presence invariant for non-unique ARTs.
 	bool may_have_gates = false;
 
 	//! Returns how many allocators are used based on the target serialization format.
