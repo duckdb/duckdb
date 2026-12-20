@@ -109,3 +109,27 @@ SELECT encodings NOT LIKE '%DICTIONARY%', (SELECT count(*) FROM '{TEST_DIR}/limi
 FROM parquet_metadata('{TEST_DIR}/limit_1.parquet');
 ----
 true	10
+
+# Non-inlined strings exceeding INITIAL_TARGET_CAPACITY (256 KiB) relocate pointers after table growth
+statement ok
+COPY (
+	SELECT
+		i,
+		lpad((i % 1000)::VARCHAR, 4, '0') || repeat('x', 1024) AS s,
+		'medium_length_value_' || (i % 20000) AS m
+	FROM range(40000) t(i)
+) TO '{TEST_DIR}/relocation.parquet' (FORMAT parquet, DICTIONARY_SIZE_LIMIT 4000000, STRING_DICTIONARY_PAGE_SIZE_LIMIT 4000000, WRITE_BLOOM_FILTER FALSE);
+
+query III
+SELECT
+	count(*),
+	count(*) FILTER (WHERE s IS DISTINCT FROM lpad((i % 1000)::VARCHAR, 4, '0') || repeat('x', 1024)),
+	count(*) FILTER (WHERE m IS DISTINCT FROM 'medium_length_value_' || (i % 20000))
+FROM '{TEST_DIR}/relocation.parquet';
+----
+40000	0	0
+
+query I
+SELECT bool_and(encodings LIKE '%DICTIONARY%') FROM parquet_metadata('{TEST_DIR}/relocation.parquet') WHERE path_in_schema IN ('s', 'm');
+----
+true

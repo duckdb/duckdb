@@ -123,8 +123,7 @@ public:
 
 private:
 	optional<string> HasDuplicateKeys(const Vector &keys) {
-		allocator.AlignNext();
-		PrimitiveDictionary<string_t> seen_keys(allocator.GetAllocator(), MaxValue(keys.size(), idx_t(1)), 1);
+		PrimitiveDictionary<string_t> seen_keys(allocator.GetUnderlyingAllocator(), MaxValue(keys.size(), idx_t(1)), 1);
 		auto key_iterator = keys.Values<string_t>();
 
 		for (const auto &entry : key_iterator) {

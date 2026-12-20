@@ -55,24 +55,22 @@ private:
 		}
 	};
 
-	static idx_t ComputeMaxCapacity(idx_t maximum_size_p) {
-		const auto capped_size = MinValue<idx_t>(maximum_size_p, MAXIMUM_POSSIBLE_SIZE);
-		return NextPowerOfTwo(capped_size * LOAD_FACTOR);
+	static idx_t ComputeMaxCapacity(idx_t capped_maximum_size) {
+		return NextPowerOfTwo(capped_maximum_size * LOAD_FACTOR);
 	}
 
-	static idx_t ComputeInitialCapacity(idx_t maximum_size_p) {
-		return MinValue<idx_t>(INITIAL_DICTIONARY_CAPACITY, ComputeMaxCapacity(maximum_size_p));
+	static idx_t ComputeInitialCapacity(idx_t capped_maximum_size) {
+		return MinValue<idx_t>(INITIAL_DICTIONARY_CAPACITY, ComputeMaxCapacity(capped_maximum_size));
 	}
 
-	static idx_t ComputeInitialTargetCapacity(idx_t maximum_size_p, idx_t maximum_target_capacity_p) {
-		if (maximum_size_p == 0) {
+	static idx_t ComputeInitialTargetCapacity(idx_t capped_maximum_size, idx_t maximum_target_capacity_p) {
+		if (capped_maximum_size == 0) {
 			return 1;
 		}
 		if (std::is_same<TGT, string_t>::value) {
 			return MinValue<idx_t>(INITIAL_TARGET_CAPACITY, maximum_target_capacity_p);
 		}
-		const auto capped_size = MinValue<idx_t>(maximum_size_p, MAXIMUM_POSSIBLE_SIZE);
-		const idx_t initial_entries = MinValue<idx_t>(INITIAL_DICTIONARY_CAPACITY / LOAD_FACTOR, capped_size);
+		const idx_t initial_entries = MinValue<idx_t>(INITIAL_DICTIONARY_CAPACITY / LOAD_FACTOR, capped_maximum_size);
 		return initial_entries * sizeof(TGT);
 	}
 
@@ -83,11 +81,11 @@ public:
 	//! PrimitiveDictionary is a linear probing hash table for primitive types that grows up to maximum_size_p
 	//! It is used to dictionary-encode data in, e.g., Parquet files
 	PrimitiveDictionary(Allocator &allocator_p, idx_t maximum_size_p, idx_t maximum_target_capacity_p)
-	    : allocator(allocator_p), maximum_size(maximum_size_p), size(0),
-	      max_capacity(ComputeMaxCapacity(maximum_size_p)), capacity(ComputeInitialCapacity(maximum_size_p)),
+	    : allocator(allocator_p), maximum_size(MinValue<idx_t>(maximum_size_p, MAXIMUM_POSSIBLE_SIZE)), size(0),
+	      max_capacity(ComputeMaxCapacity(maximum_size)), capacity(ComputeInitialCapacity(maximum_size)),
 	      capacity_mask(capacity - 1), maximum_target_capacity(maximum_target_capacity_p),
 	      allocated_dictionary(allocator.Allocate(capacity * sizeof(primitive_dictionary_entry_t))),
-	      allocated_target(allocator.Allocate(ComputeInitialTargetCapacity(maximum_size_p, maximum_target_capacity_p))),
+	      allocated_target(allocator.Allocate(ComputeInitialTargetCapacity(maximum_size, maximum_target_capacity_p))),
 	      target_stream(allocated_target.get(), allocated_target.GetSize()),
 	      dictionary(reinterpret_cast<primitive_dictionary_entry_t *>(allocated_dictionary.get())), full(false) {
 		ClearAllSlots();
@@ -116,18 +114,15 @@ public:
 				full = true;
 				return;
 			}
+			auto *target_entry = &entry;
 			if (ShouldGrowDictionary()) {
 				GrowDictionary();
-				auto &new_entry = Lookup(value, hash);
-				D_ASSERT(new_entry.IsEmpty());
-				new_entry.value = value;
-				new_entry.index = size++;
-				occupied.push_back(UnsafeNumericCast<uint32_t>(&new_entry - dictionary));
-				return;
+				target_entry = &Lookup(value, hash);
+				D_ASSERT(target_entry->IsEmpty());
 			}
-			entry.value = value;
-			entry.index = size++;
-			occupied.push_back(UnsafeNumericCast<uint32_t>(&entry - dictionary));
+			target_entry->value = value;
+			target_entry->index = size++;
+			occupied.push_back(UnsafeNumericCast<uint32_t>(target_entry - dictionary));
 		}
 	}
 
@@ -251,7 +246,7 @@ private:
 	}
 
 	void GrowDictionary() {
-		const idx_t new_capacity = MinValue<idx_t>(capacity * 2, max_capacity);
+		const idx_t new_capacity = MinValue<idx_t>(capacity * 4, max_capacity);
 		auto new_allocated_dictionary = allocator.Allocate(new_capacity * sizeof(primitive_dictionary_entry_t));
 		auto new_dictionary = reinterpret_cast<primitive_dictionary_entry_t *>(new_allocated_dictionary.get());
 		for (idx_t i = 0; i < new_capacity; i++) {
@@ -286,7 +281,7 @@ private:
 		const auto write_size = OP::template WriteSize<SRC, TGT>(tgt_value);
 		const auto required_size = target_stream.GetPosition() + write_size;
 		if (required_size > allocated_target.GetSize()) {
-			const idx_t max_target_bytes = MinValue<idx_t>(maximum_size, MAXIMUM_POSSIBLE_SIZE) * write_size;
+			const idx_t max_target_bytes = maximum_size * write_size;
 			idx_t new_target_capacity = allocated_target.GetSize();
 			while (new_target_capacity < required_size) {
 				if (new_target_capacity >= max_target_bytes) {
