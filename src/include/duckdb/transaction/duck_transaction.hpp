@@ -39,9 +39,10 @@ struct CommitInfo {
 
 class DuckTransaction : public Transaction {
 public:
-	DuckTransaction(DuckTransactionManager &manager, Context &context, transaction_t start_time, SnapshotView view,
-	                idx_t catalog_version);
+	DuckTransaction(DuckTransactionManager &manager, Context &context);
 	~DuckTransaction() override;
+
+	void InitializeSnapshot(transaction_t start_time, SnapshotView view, idx_t catalog_version) noexcept;
 
 	//! The start timestamp of this transaction
 	transaction_t start_time;
