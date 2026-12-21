@@ -64,3 +64,44 @@ statement error
 SELECT nextval('ro.roseq');
 ----
 <REGEX>:Invalid Input Error.*read-only mode.*
+
+# setval() advances the sequence through a fold as well
+statement ok
+PREPARE p4 AS SELECT * FROM range(setval('s', 100));
+
+query I
+SELECT currval('s');
+----
+100
+
+# an EXECUTE parameter is folded by a binder of its own
+statement ok
+PREPARE p5 AS SELECT $1::BIGINT;
+
+statement ok
+EXECUTE p5(nextval('s'));
+
+query I
+SELECT currval('s') > 100;
+----
+true
+
+# a refused fold leaves the sequence where it was
+statement ok
+CREATE SEQUENCE refused;
+
+statement ok
+BEGIN TRANSACTION READ ONLY;
+
+statement error
+SELECT * FROM range(nextval('refused'));
+----
+<REGEX>:TransactionContext Error.*read-only mode.*
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT nextval('refused');
+----
+1
