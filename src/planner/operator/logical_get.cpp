@@ -641,10 +641,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 			bind_return_types.emplace(ordinality_pos, LogicalType::BIGINT);
 			// keep the names aligned with the types
 			auto ordinality_idx = result->ordinality_idx.GetIndex();
-			bind_names.emplace(bind_names.begin() + NumericCast<int64_t>(MinValue(ordinality_idx, bind_names.size())),
-			                   Identifier());
-			saved_names.emplace(
-			    saved_names.begin() + NumericCast<int64_t>(MinValue(ordinality_idx, saved_names.size())), Identifier());
+			auto bind_pos = NumericCast<int64_t>(MinValue<idx_t>(ordinality_idx, bind_names.size()));
+			auto saved_pos = NumericCast<int64_t>(MinValue<idx_t>(ordinality_idx, saved_names.size()));
+			bind_names.emplace(bind_names.begin() + bind_pos);
+			saved_names.emplace(saved_names.begin() + saved_pos);
 		}
 		if (function.get_virtual_columns) {
 			virtual_columns = function.get_virtual_columns(context, bind_data.get());
