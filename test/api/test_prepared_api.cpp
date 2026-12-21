@@ -808,10 +808,12 @@ TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows
 TEST_CASE("Test dropping a prepared statement handle while its submitted query is in flight", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	// PhysicalPrepare registers its statement in ClientData::prepared_statements from a pipeline
-	// worker thread, while ~PreparedStatement erases the handle's own registration from the client
-	// thread with the submitted query still in flight; both must serialize on the map's lock.
+	// PhysicalPrepare, PhysicalDrop and duckdb_prepared_statements() touch ClientData::prepared_statements from
+	// pipeline worker threads, while ~PreparedStatement erases the handle's own registration from the client
+	// thread with the submitted query still in flight; all must serialize on the map's lock.
 	// The plain run rarely hits the window; a ThreadSanitizer build reports the race reliably.
+	// With a single worker thread the race cannot occur, so set the thread count explicitly.
+	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	for (idx_t i = 0; i < 500; i++) {
 		auto prepare = con.Prepare("PREPARE p AS SELECT ?::INT IS NULL");
 		REQUIRE(!prepare->HasError());
@@ -823,5 +825,21 @@ TEST_CASE("Test dropping a prepared statement handle while its submitted query i
 		result->Complete();
 		REQUIRE(!result->HasError());
 		REQUIRE_NO_FAIL(con.Query("EXECUTE p(1)"));
+	}
+	for (idx_t i = 0; i < 50; i++) {
+		REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT 1"));
+		for (auto &sql : {"DEALLOCATE q", "SELECT count(*) FROM duckdb_prepared_statements()"}) {
+			auto submitted = con.Prepare(sql);
+			// the victim's destructor races the submitted query's map access
+			auto victim = con.Prepare("SELECT 42");
+			REQUIRE(!submitted->HasError());
+			REQUIRE(!victim->HasError());
+			duckdb::identifier_map_t<BoundParameterData> values;
+			QueryParameters parameters;
+			auto result = submitted->Submit(values, parameters);
+			victim.reset();
+			result->Complete();
+			REQUIRE(!result->HasError());
+		}
 	}
 }

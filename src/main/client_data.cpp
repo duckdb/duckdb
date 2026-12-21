@@ -17,8 +17,9 @@
 namespace duckdb {
 
 void PreparedStatementMap::Insert(const Identifier &name, shared_ptr<PreparedStatementData> statement) {
+	// swapped into the parameter so a replaced entry is destroyed without holding the lock
 	lock_guard<mutex> guard(lock);
-	statements[name] = std::move(statement);
+	statements[name].swap(statement);
 }
 
 shared_ptr<PreparedStatementData> PreparedStatementMap::Find(const Identifier &name) const {
