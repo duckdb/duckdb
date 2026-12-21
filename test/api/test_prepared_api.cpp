@@ -804,3 +804,24 @@ TEST_CASE("Test PhysicalExpressionScan non-foldable VALUES at 2048 and 2049 rows
 		REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(expected_sum)}));
 	}
 }
+
+TEST_CASE("Test dropping a prepared statement handle while its submitted query is in flight", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// PhysicalPrepare registers its statement in ClientData::prepared_statements from a pipeline
+	// worker thread, while ~PreparedStatement erases the handle's own registration from the client
+	// thread with the submitted query still in flight; both must serialize on the map's lock.
+	// The plain run rarely hits the window; a ThreadSanitizer build reports the race reliably.
+	for (idx_t i = 0; i < 500; i++) {
+		auto prepare = con.Prepare("PREPARE p AS SELECT ?::INT IS NULL");
+		REQUIRE(!prepare->HasError());
+		duckdb::identifier_map_t<BoundParameterData> values;
+		QueryParameters parameters;
+		auto result = prepare->Submit(values, parameters);
+		// dropping the handle does not end the submitted query
+		prepare.reset();
+		result->Complete();
+		REQUIRE(!result->HasError());
+		REQUIRE_NO_FAIL(con.Query("EXECUTE p(1)"));
+	}
+}

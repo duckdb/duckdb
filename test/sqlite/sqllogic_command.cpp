@@ -211,7 +211,7 @@ bool CanRestart(Connection &conn) {
 	for (auto &conn_ref : connection_list) {
 		auto &conn = conn_ref.first.get();
 		// do we have any prepared statements?
-		if (!conn.client_data->prepared_statements.empty()) {
+		if (!conn.client_data->prepared_statements.Empty()) {
 			return false;
 		}
 		// we are currently inside a transaction?

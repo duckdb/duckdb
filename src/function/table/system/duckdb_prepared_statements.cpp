@@ -37,8 +37,7 @@ static unique_ptr<FunctionData> DuckDBPreparedStatementsBind(ClientContext &cont
 unique_ptr<GlobalTableFunctionState> DuckDBPreparedStatementsInit(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBPreparedStatementsData>();
-	auto &prepared_statements = context.client_data->prepared_statements;
-	for (auto &it : prepared_statements) {
+	for (auto &it : context.client_data->prepared_statements.Snapshot()) {
 		result->entries.emplace_back(it.first, it.second);
 	}
 	return std::move(result);
