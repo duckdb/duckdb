@@ -35,7 +35,7 @@
 #include "duckdb/storage/table/row_id_column_data.hpp"
 #include "duckdb/storage/table/row_number_column_data.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"

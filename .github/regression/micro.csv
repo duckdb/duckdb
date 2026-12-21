@@ -37,6 +37,7 @@ benchmark/micro/logger/storage/file/log_message_size/huge_string.benchmark
 benchmark/micro/logger/storage/file/log_message_size/small_string.benchmark
 benchmark/micro/filter/choose_correct_filter_function.benchmark
 benchmark/micro/optimizer/topn_window_elimination.benchmark
+benchmark/micro/optimizer/group_by_top_key_join_dictionary.benchmark
 benchmark/micro/window/window_streamed_sum.benchmark
 benchmark/micro/optimizer/count_not_null_column_prune.benchmark
 benchmark/micro/optimizer/removed_filter_column_prune.benchmark
