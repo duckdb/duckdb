@@ -466,3 +466,10 @@ SELECT
     NULL::JSON[]::JSON;
 ----
 [null]	[]	NULL
+
+query TI
+SELECT
+    ['"a"'::JSON, NULL, '{"k":[1,2]}'::JSON]::JSON,
+    json_array_length(json_extract('{"a":1}', ['$.a', '$.b']));
+----
+["a",null,{"k":[1,2]}]	2
