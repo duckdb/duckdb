@@ -201,6 +201,83 @@ class TestReadFromStdin(object):
         result.check_stdout('100,true')
 
 
+    def test_read_stdin_csv_scanned_again(self, shell):
+        # a pipe cannot be read a second time: scanning it again is an error, not an empty result. A recursive CTE
+        # scans the buffers of its bind data once per iteration
+        input_data = 'i\n' + '1\n' * 32
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                """
+                SET threads = 1;
+                WITH RECURSIVE r(n, s) AS (
+                    SELECT 0, 0::BIGINT
+                    UNION ALL
+                    SELECT n + 1, (SELECT sum(i) FROM read_single_csv_file('/dev/stdin', header = true,
+                        columns = {'i': 'BIGINT'}, buffer_size = 16, parallel = true))
+                    FROM r WHERE n < 2
+                )
+                SELECT * FROM r ORDER BY n;
+                """
+            )
+        )
+        result = test.run_raw(input_data)
+        assert '32' not in result.stdout
+        result.check_stderr('Recursive CTEs are not allowed when using piped csv files')
+
+
+    def test_read_stdin_csv_scanned_again_first_buffer(self, shell):
+        # a scan that stopped in the first buffer of the pipe released nothing, so the next one reads the same rows
+        input_data = 'i\n' + ''.join(f'{i}\n' for i in range(30000))
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                """
+                WITH RECURSIVE r(n, c) AS (
+                    SELECT 0, 0::BIGINT
+                    UNION ALL
+                    SELECT n + 1, (SELECT count(*) FROM (SELECT * FROM read_single_csv_file('/dev/stdin',
+                        buffer_size = 4096) LIMIT 5))
+                    FROM r WHERE n < 2
+                )
+                SELECT * FROM r ORDER BY n;
+                """
+            )
+        )
+        result = test.run_raw(input_data)
+        assert result.stdout.split() == ['n,c', '0,0', '1,5', '2,5']
+        result.check_stderr(None)
+
+
+    def test_read_stdin_csv_scanned_again_released(self, shell):
+        # a scan that one thread ran has released the buffers of the pipe behind it
+        input_data = 'i\n' + ''.join(f'{i}\n' for i in range(30000))
+        test = (
+            ShellTest(shell)
+            .add_argument(
+                '-csv',
+                '-c',
+                """
+                WITH RECURSIVE r(n, c) AS (
+                    SELECT 0, 0::BIGINT
+                    UNION ALL
+                    SELECT n + 1, (SELECT count(*) FROM read_single_csv_file('/dev/stdin', buffer_size = 4096,
+                        parallel = false))
+                    FROM r WHERE n < 2
+                )
+                SELECT * FROM r ORDER BY n;
+                """
+            )
+        )
+        result = test.run_raw(input_data)
+        assert '30000' not in result.stdout
+        result.check_stderr('Recursive CTEs are not allowed when using piped csv files')
+
+
     def test_read_stdin_ndjson(self, shell, json_extension):
         test = (
             ShellTest(shell)
