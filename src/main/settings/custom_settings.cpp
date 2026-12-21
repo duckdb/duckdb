@@ -21,6 +21,7 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/local_file_system.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -1159,6 +1160,26 @@ void HomeDirectorySetting::OnSet(SettingCallbackInfo &info, Value &input) {
 			throw InvalidInputException("Cannot set the home directory to a remote path");
 		}
 	}
+}
+
+//===----------------------------------------------------------------------===//
+// External File Cache Directory
+//===----------------------------------------------------------------------===//
+
+void ExternalFileCacheDirectorySetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	if (input.IsNull()) {
+		throw InvalidInputException("%s setting cannot be NULL", ExternalFileCacheDirectorySetting::Name);
+	}
+	const auto directory = input.ToString();
+	if (directory.empty()) {
+		return;
+	}
+	if (FileSystem::IsRemoteFile(directory)) {
+		throw InvalidInputException("Cannot set the external file cache directory to a remote path");
+	}
+	// fails for a path that the local file system does not accept
+	LocalFileSystem local_fs;
+	local_fs.JoinPath(directory, "block");
 }
 
 //===----------------------------------------------------------------------===//

@@ -4,6 +4,8 @@
 #include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/types/uuid.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "mbedtls_wrapper.hpp"
 
 namespace duckdb {
 
@@ -42,6 +45,75 @@ idx_t GapBlockCount(idx_t nr_bytes, idx_t max_block_size) {
 //! Whether the last modified timestamp is usable as a cache validator
 bool HasUsableLastModified(timestamp_t last_modified) {
 	return last_modified.IsFinite() && last_modified != timestamp_t(0);
+}
+
+//! A file in 'external_file_cache_directory' is this header followed by the bytes of the block
+struct DirectoryBlockHeader {
+	static constexpr uint64_t MAGIC = 0x3143464542445544ULL;
+
+	uint64_t magic;
+	uint64_t nr_bytes;
+	uint64_t checksum;
+	//! Hash of the name of the file, so that a block that was copied to another name is not used
+	uint64_t name_hash;
+};
+
+constexpr idx_t DIRECTORY_BLOCK_NAME_LENGTH = duckdb_mbedtls::MbedTlsWrapper::SHA256_HASH_LENGTH_TEXT;
+constexpr const char *DIRECTORY_BLOCK_EXTENSION = ".block";
+
+bool IsLowerHex(char c) {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+//! The name of a block file: the SHA-256 of its key in hexadecimal, followed by '.block'
+bool IsDirectoryBlockName(const string &name) {
+	if (name.size() != DIRECTORY_BLOCK_NAME_LENGTH + strlen(DIRECTORY_BLOCK_EXTENSION)) {
+		return false;
+	}
+	for (idx_t i = 0; i < DIRECTORY_BLOCK_NAME_LENGTH; i++) {
+		if (!IsLowerHex(name[i])) {
+			return false;
+		}
+	}
+	return name.compare(DIRECTORY_BLOCK_NAME_LENGTH, string::npos, DIRECTORY_BLOCK_EXTENSION) == 0;
+}
+
+//! Whether the cache directory wrote this file: a block, or a block that is being written ('<block>.<uuid>.tmp')
+bool IsDirectoryFileName(const string &name) {
+	if (IsDirectoryBlockName(name)) {
+		return true;
+	}
+	static constexpr idx_t UUID_LENGTH = 36;
+	const idx_t block_name_length = DIRECTORY_BLOCK_NAME_LENGTH + strlen(DIRECTORY_BLOCK_EXTENSION);
+	if (name.size() != block_name_length + 1 + UUID_LENGTH + 4 ||
+	    !IsDirectoryBlockName(name.substr(0, block_name_length)) || name[block_name_length] != '.' ||
+	    !StringUtil::EndsWith(name, ".tmp")) {
+		return false;
+	}
+	const auto uuid = name.substr(block_name_length + 1, UUID_LENGTH);
+	hugeint_t parsed;
+	return UUID::FromString(uuid, parsed, true) && UUID::ToString(parsed) == uuid;
+}
+
+//! The version of a file that the names of its blocks in the cache directory are derived from. Empty if none.
+string DirectoryVersion(const CacheValidationInfo &info) {
+	if (!info.version_tag.empty()) {
+		return info.version_tag;
+	}
+	// without a version tag, the last modified time identifies the version under the rule of IsValid
+	if (!HasUsableLastModified(info.last_modified) ||
+	    !ExternalFileCache::IsValid(true, string(), info.last_modified, string(), info.last_modified)) {
+		return string();
+	}
+	return to_string(info.last_modified.value);
+}
+
+//! Part of the key of every block name, so that another layout of the block files gets other names
+constexpr const char *DIRECTORY_BLOCK_FORMAT = "duckdb_cache_block_v1";
+
+uint64_t DirectoryBlockNameHash(FileSystem &fs, const string &block_path) {
+	const auto name = fs.ExtractName(block_path);
+	return Checksum(const_data_ptr_cast(name.c_str()), name.size());
 }
 
 } // namespace
@@ -101,8 +173,29 @@ idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path) const {
 	if (!FileSystem::IsRemoteFile(path)) {
 		return 1;
 	}
+	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(buffer_manager.GetDatabase());
+}
+
+idx_t ExternalFileCache::GetCacheMinBlockSize(const string &path, const CacheValidationInfo &info) const {
+	const auto min_block_size = GetCacheMinBlockSize(path);
+	const auto target = GetDirectoryTarget(path, info);
+	return target.IsValid() ? MaxValue(min_block_size, target.block_size) : min_block_size;
+}
+
+CacheDirectoryTarget ExternalFileCache::GetDirectoryTarget(const string &path, const CacheValidationInfo &info) const {
+	static constexpr idx_t DIRECTORY_BLOCK_SIZE = 1024ULL * 1024ULL;
+	CacheDirectoryTarget target;
 	auto &db = buffer_manager.GetDatabase();
-	return Settings::Get<ExternalFileCacheRemoteMinBlockSizeSetting>(db);
+	if (!FileSystem::IsRemoteFile(path) || info.IsCacheReuseProhibited() || DirectoryVersion(info).empty()) {
+		return target;
+	}
+	// the key that encrypts temporary files is private to this instance, so encrypted blocks cannot be shared
+	if (Settings::Get<TempFileEncryptionSetting>(db)) {
+		return target;
+	}
+	target.directory = Settings::Get<ExternalFileCacheDirectorySetting>(db);
+	target.block_size = MinValue(DIRECTORY_BLOCK_SIZE, GetCacheMaxBlockSize(path));
+	return target;
 }
 
 bool ExternalFileCache::ShouldCacheFile(const string &path) const {
@@ -355,7 +448,8 @@ bool ExternalFileCache::IsValid(bool validate, const CacheValidationInfo &cached
 }
 
 ExternalFileCache::ExternalFileCache(DatabaseInstance &db, bool enable_p)
-    : buffer_manager(BufferManager::GetBufferManager(db)), enable(enable_p), generation(0) {
+    : buffer_manager(BufferManager::GetBufferManager(db)), enable(enable_p), generation(0),
+      directory_write_allowance(0) {
 }
 
 bool ExternalFileCache::IsEnabled() const {
@@ -439,11 +533,199 @@ BufferManager &ExternalFileCache::GetBufferManager() const {
 	return buffer_manager;
 }
 
-BufferHandle ExternalFileCache::AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes) {
-	const bool spill = Settings::Get<ExternalFileCacheSpillSetting>(buffer_manager.GetDatabase()) &&
-	                   FileSystem::IsRemoteFile(path) && buffer_manager.HasTemporaryDirectory() &&
+BufferHandle ExternalFileCache::AllocateCacheBuffer(BufferManager &buffer_manager, const string &path, idx_t nr_bytes,
+                                                    bool stored_in_directory) {
+	auto &db = buffer_manager.GetDatabase();
+	// with a cache directory the block is already on disk when it is evicted
+	const bool spill = Settings::Get<ExternalFileCacheSpillSetting>(db) && FileSystem::IsRemoteFile(path) &&
+	                   !stored_in_directory && buffer_manager.HasTemporaryDirectory() &&
 	                   nr_bytes >= buffer_manager.GetBlockAllocSize();
 	return buffer_manager.Allocate(MemoryTag::EXTERNAL_FILE_CACHE, nr_bytes, !spill);
+}
+
+string ExternalFileCache::GetDirectoryBlockPath(const CacheDirectoryTarget &target, const string &path,
+                                                const CacheValidationInfo &info, idx_t block_index) const {
+	if (!target.IsValid()) {
+		return string();
+	}
+	// the name of a block is derived from the version of the file, so a changed file never finds the old blocks
+	string key = DIRECTORY_BLOCK_FORMAT;
+	for (auto &part : {path, DirectoryVersion(info), to_string(info.file_size), to_string(target.block_size),
+	                   to_string(block_index)}) {
+		key += '\0';
+		key += part;
+	}
+	auto hash = duckdb_mbedtls::MbedTlsWrapper::ComputeSha256Hash(key);
+	string name(duckdb_mbedtls::MbedTlsWrapper::SHA256_HASH_LENGTH_TEXT, '\0');
+	duckdb_mbedtls::MbedTlsWrapper::ToBase16(&hash[0], &name[0], hash.size());
+	try {
+		return FileSystem::GetFileSystem(buffer_manager.GetDatabase())
+		    .JoinPath(target.directory, name + DIRECTORY_BLOCK_EXTENSION);
+	} catch (std::exception &) {
+		// not a directory that blocks can be stored in
+		return string();
+	}
+}
+
+bool ExternalFileCache::TryReadDirectoryBlock(Context &context, const string &block_path, data_ptr_t buffer,
+                                              idx_t nr_bytes) {
+	auto &fs = FileSystem::GetFileSystem(buffer_manager.GetDatabase());
+	if (block_path.empty()) {
+		return false;
+	}
+	try {
+		// only regular files are blocks: anything else at this name (a pipe, a directory) is left alone
+		if (!fs.FileExists(block_path)) {
+			return false;
+		}
+		auto handle = fs.OpenFile(block_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+		if (!handle) {
+			return false;
+		}
+		// the file is written by another process and can be damaged: verify it in full before using any of it
+		DirectoryBlockHeader header;
+		if (handle->GetFileSize() == sizeof(header) + nr_bytes) {
+			handle->Read(context, &header, sizeof(header), 0);
+			handle->Read(context, buffer, nr_bytes, sizeof(header));
+			if (header.magic == DirectoryBlockHeader::MAGIC && header.nr_bytes == nr_bytes &&
+			    header.checksum == Checksum(buffer, nr_bytes) &&
+			    header.name_hash == DirectoryBlockNameHash(fs, block_path)) {
+				return true;
+			}
+		}
+		handle.reset();
+		fs.TryRemoveFile(block_path);
+	} catch (std::exception &) {
+		// the block is fetched from the source instead
+	}
+	return false;
+}
+
+void ExternalFileCache::WriteDirectoryBlock(Context &context, const CacheDirectoryTarget &target,
+                                            const string &block_path, data_ptr_t buffer, idx_t nr_bytes) {
+	if (block_path.empty()) {
+		return;
+	}
+	auto &db = buffer_manager.GetDatabase();
+	auto &fs = FileSystem::GetFileSystem(db);
+	const auto &directory = target.directory;
+	const auto file_size = NumericCast<int64_t>(sizeof(DirectoryBlockHeader) + nr_bytes);
+	// readers only ever see complete files: write under a unique name, then rename
+	const auto temp_path = block_path + "." + UUID::ToString(UUID::GenerateRandomUUID()) + ".tmp";
+	// a write that fails is tried once more after the directory was checked, which creates it again if it is gone
+	for (idx_t attempt = 0; attempt < 2; attempt++) {
+		try {
+			{
+				annotated_lock_guard<annotated_mutex> guard(directory_eviction_lock);
+				const auto limit = DBConfig::GetConfig(db).options.maximum_swap_space;
+				if (attempt > 0 || directory_write_allowance <= 0 || directory != directory_checked ||
+				    limit != directory_checked_limit) {
+					// the allowance is for the directory and the limit that were set when it was computed
+					directory_write_allowance = 0;
+					EvictDirectoryBlocks(directory);
+					directory_checked = directory;
+					directory_checked_limit = limit;
+				}
+				if (directory_write_allowance <= 0) {
+					return;
+				}
+				directory_write_allowance -= file_size;
+			}
+			DirectoryBlockHeader header;
+			header.magic = DirectoryBlockHeader::MAGIC;
+			header.nr_bytes = nr_bytes;
+			header.checksum = Checksum(buffer, nr_bytes);
+			header.name_hash = DirectoryBlockNameHash(fs, block_path);
+			auto handle = fs.OpenFile(temp_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+			                                         FileFlags::FILE_FLAGS_PRIVATE);
+			handle->Write(context, &header, sizeof(header), 0);
+			handle->Write(context, buffer, nr_bytes, sizeof(header));
+			handle.reset();
+			fs.MoveFile(temp_path, block_path);
+			return;
+		} catch (std::exception &) {
+			try {
+				fs.TryRemoveFile(temp_path);
+			} catch (std::exception &) { // NOLINT
+			}
+		}
+	}
+	// nothing was written: check the directory again before the next write
+	annotated_lock_guard<annotated_mutex> guard(directory_eviction_lock);
+	directory_write_allowance = 0;
+}
+
+void ExternalFileCache::EvictDirectoryBlocks(const string &directory) {
+	auto &db = buffer_manager.GetDatabase();
+	auto &fs = FileSystem::GetFileSystem(db);
+	directory_write_allowance = 0;
+	// the directory shares 'max_temp_directory_size' with the temporary files of this instance, which come first
+	idx_t limit = DBConfig::GetConfig(db).options.maximum_swap_space;
+	const bool has_limit = limit != DConstants::INVALID_INDEX;
+	const idx_t used_swap = buffer_manager.GetUsedSwap();
+	if (has_limit && used_swap >= limit) {
+		// nothing can be written, and what other processes stored is theirs to keep or evict
+		return;
+	}
+	if (!fs.DirectoryExists(directory)) {
+		fs.CreateDirectoriesRecursive(directory);
+	}
+	// other processes write to and evict from the directory, so its size is only known by listing it
+	struct DirectoryFile {
+		timestamp_t last_modified;
+		idx_t size;
+		string name;
+	};
+	vector<DirectoryFile> files;
+	idx_t total_size = 0;
+	const bool listed = fs.ListFiles(directory, [&](OpenFileInfo &info) {
+		// only the files that the cache directory wrote are counted and removed; any other file is left alone
+		if (!info.extended_info || !IsDirectoryFileName(info.path)) {
+			return;
+		}
+		auto &options = info.extended_info->options;
+		auto type_entry = options.find("type");
+		if (type_entry == options.end() || type_entry->second.IsNull() || type_entry->second.ToString() != "file") {
+			return;
+		}
+		auto size_entry = options.find("file_size");
+		auto modified_entry = options.find("last_modified");
+		if (size_entry == options.end() || modified_entry == options.end() || size_entry->second.IsNull() ||
+		    modified_entry->second.IsNull()) {
+			return;
+		}
+		const auto size = NumericCast<idx_t>(size_entry->second.GetValue<int64_t>());
+		files.push_back({modified_entry->second.GetValue<timestamp_t>(), size, info.path});
+		total_size += size;
+	});
+	if (!listed) {
+		// without its size, the directory cannot be kept within the limit
+		return;
+	}
+
+	if (!has_limit) {
+		// by default, use at most 90% of the disk space that is available without the cached blocks
+		const auto available = FileSystem::GetAvailableDiskSpace(directory);
+		limit = available.IsValid() ? (available.GetIndex() + total_size) / 10 * 9 : NumericLimits<idx_t>::Maximum();
+	}
+	limit = MinValue<idx_t>(limit, NumericCast<idx_t>(NumericLimits<int64_t>::Maximum()));
+	const idx_t budget = limit - MinValue(limit, used_swap);
+	if (total_size > budget) {
+		// make room for a while, starting with the blocks that were written first
+		std::sort(files.begin(), files.end(), [](const DirectoryFile &left, const DirectoryFile &right) {
+			return left.last_modified < right.last_modified;
+		});
+		for (auto &file : files) {
+			if (total_size <= budget / 8 * 7) {
+				break;
+			}
+			fs.TryRemoveFile(fs.JoinPath(directory, file.name));
+			total_size -= file.size;
+		}
+	}
+	// this many bytes can be written before the size of the directory is checked again
+	const idx_t remaining = budget - MinValue(budget, total_size);
+	directory_write_allowance = NumericCast<int64_t>(MinValue(remaining, MaxValue<idx_t>(budget / 64, 1)));
 }
 
 void ExternalFileCache::DeleteObjectCacheEntries(const vector<string> &paths) {

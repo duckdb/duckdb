@@ -100,6 +100,22 @@ public:
 	DUCKDB_API idx_t CountCachedBlocks(idx_t location, idx_t nr_bytes);
 	//! Whether the cache can serve all of [location, location + nr_bytes) without a read; false without a cache
 	DUCKDB_API bool IsCached(idx_t location, idx_t nr_bytes);
+	//! How a range of the file is read through 'external_file_cache_directory'
+	struct DirectoryRead {
+		//! Not valid if the range is not read through the directory
+		CacheDirectoryTarget target;
+		//! The version of the file that the blocks are of
+		CacheValidationInfo info;
+	};
+	//! Whether, and how, this handle reads a range through 'external_file_cache_directory': only if the range is
+	//! made of directory blocks, the file can be stored there, and the handle reads 'cached_version', the version
+	//! that the cached file had when the cache block of the range was acquired
+	DUCKDB_API DirectoryRead GetDirectoryTarget(const CacheValidationInfo &cached_version, idx_t nr_bytes,
+	                                            idx_t location);
+	//! Read through 'external_file_cache_directory': from the blocks stored there, and the rest in one read of
+	//! the file, which is then stored there. Sets from_file if the file was read.
+	DUCKDB_API void ReadThroughDirectory(Context &context, const DirectoryRead &directory, data_ptr_t buffer,
+	                                     idx_t nr_bytes, idx_t location, bool &from_file);
 	//! The memory limit of the buffer manager that holds the cached blocks
 	DUCKDB_API idx_t GetMaxMemory() const;
 	DUCKDB_API idx_t SeekPosition();
@@ -128,6 +144,8 @@ private:
 	void ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location);
 	//! Reconcile cached blocks with validation metadata observed while reading them.
 	void ReconcileCacheAfterRead(CachedFile &cached_file);
+	//! Whether this handle has opened the file and reads the given version of it
+	bool ReadsCachedVersion(const CacheValidationInfo &cached);
 	//! Record a timed read of a local file into the throughput estimate
 	void RecordReadThroughput(double total_seconds, idx_t bytes);
 
