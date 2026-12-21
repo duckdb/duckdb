@@ -289,16 +289,17 @@ static idx_t CountChainLinks(ParseResult &parse_result) {
 }
 
 idx_t PEGTransformer::ExpressionDepthWeight(optional_ptr<const CompiledGrammarRule> rule, ParseResult &parse_result) {
+	idx_t collapsed_weight = parse_result.collapsed_expression_depth ? 1 : 0;
 	if (!rule) {
-		return 0;
+		return collapsed_weight;
 	}
 	switch (rule->expression_depth) {
 	case ExpressionDepthKind::NESTING:
-		return 1;
+		return collapsed_weight + 1;
 	case ExpressionDepthKind::CHAIN:
-		return CountChainLinks(parse_result);
+		return collapsed_weight + CountChainLinks(parse_result);
 	default:
-		return 0;
+		return collapsed_weight;
 	}
 }
 
