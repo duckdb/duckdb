@@ -187,10 +187,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	// avoid variant_comparator for filters over fully shredded integral VARIANT columns by comparing the
 	// shredded values directly - this has to run before constant folding turns the comparison value into a sort key
 	// only filters directly on a scan are rewritten, filters pushed into a CTE afterwards keep the comparator
-	RunOptimizer(OptimizerType::VARIANT_COMPARISON_REWRITER, [&]() {
-		VariantComparisonRewriter variant_comparison_rewriter(context);
-		variant_comparison_rewriter.Rewrite(plan);
-	});
+	// DML CTEs can invalidate the table statistics captured during planning.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::VARIANT_COMPARISON_REWRITER, [&]() {
+			VariantComparisonRewriter variant_comparison_rewriter(context);
+			variant_comparison_rewriter.Rewrite(plan);
+		});
+	}
 
 	// first we perform expression rewrites using the ExpressionRewriter
 	// this does not change the logical plan structure, but only simplifies the expression trees

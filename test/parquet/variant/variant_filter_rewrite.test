@@ -616,6 +616,12 @@ unsigned_128_nbtw	4
 unsigned_128_ne	5
 unsigned_128_rev	3
 
+# a data-modifying CTE adds a BOOLEAN after the statistics were read, and a BOOLEAN orders before the numbers
+query I
+WITH ins AS (INSERT INTO signed_shredded VALUES (TRUE::VARIANT) RETURNING v) SELECT count(*) FROM signed_shredded WHERE v > 0
+----
+2
+
 statement ok
 RESET variant_minimum_shredding_size
 
