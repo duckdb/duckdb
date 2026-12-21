@@ -123,23 +123,8 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
-	// commit in reverse start order, with the system database last so that a failed commit also undoes its attaches
-	vector<reference<AttachedDatabase>> commit_order;
-	commit_order.reserve(all_transactions.size());
-	optional_ptr<AttachedDatabase> system_db;
-	for (idx_t i = all_transactions.size(); i > 0; i--) {
-		auto &db = all_transactions[i - 1].get();
-		if (db.IsSystem()) {
-			system_db = &db;
-		} else {
-			commit_order.push_back(db);
-		}
-	}
-	if (system_db) {
-		commit_order.push_back(*system_db);
-	}
-	for (auto &db_ref : commit_order) {
-		auto &db = db_ref.get();
+	// commits one database, or rolls it back once an earlier one failed
+	auto commit_database = [&](AttachedDatabase &db) {
 		auto entry = transactions.find(db);
 		if (entry == transactions.end()) {
 			throw InternalException("Could not find transaction corresponding to database in MetaTransaction");
@@ -156,10 +141,10 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 		auto &transaction_ref = entry->second;
 		if (ValidChecker::IsInvalidated(db)) {
 			error.Merge(ErrorData(IOException("%s", ValidChecker::InvalidatedMessage(db))));
-			continue;
+			return;
 		}
 		if (transaction_ref.state != TransactionState::UNCOMMITTED) {
-			continue;
+			return;
 		}
 		auto &transaction = transaction_ref.transaction;
 		try {
@@ -176,6 +161,19 @@ ErrorData MetaTransaction::Commit(ClientContext &context) {
 			error.Merge(db.ScopeFatalError(ErrorData(ex)));
 			transaction_ref.state = TransactionState::ROLLED_BACK;
 		}
+	};
+	// commit in reverse start order, with the system database last so that a failed commit also undoes its attaches
+	optional_ptr<AttachedDatabase> system_db;
+	for (idx_t i = all_transactions.size(); i > 0; i--) {
+		auto &db = all_transactions[i - 1].get();
+		if (db.IsSystem()) {
+			system_db = &db;
+		} else {
+			commit_database(db);
+		}
+	}
+	if (system_db) {
+		commit_database(*system_db);
 	}
 	return error;
 }
