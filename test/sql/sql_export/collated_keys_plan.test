@@ -62,17 +62,18 @@ SELECT typeof(c0) FROM (SELECT r2.c1 COLLATE C COLLATE nocase AS c0 FROM (SELECT
 ----
 VARCHAR('nocase')
 
-# A group over a collated column that is no key function is written as before: the duplicate elimination of a delim
-# join, and a volatile group of GROUP BY ALL, which the binder pushes no collation into
+# A group over a collated column that is no key function is grouped by value as well: the duplicate elimination of a
+# delim join, and a volatile group of GROUP BY ALL, which the binder pushes no collation into. Written without the
+# binary collation, either would bind to the key function of the collation.
 query II
 EXPLAIN (SQL) SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL;
 ----
-sql	<REGEX>:[\s\S]*FROM __duckdb_delim_\d+ AS r\d+\(c0\)\s+GROUP BY r\d+\.c0\s[\s\S]*
+sql	<REGEX>:[\s\S]*FROM __duckdb_delim_\d+ AS r\d+\(c0\)\s+GROUP BY r\d+\.c0 COLLATE C\s[\s\S]*
 
 query II
 EXPLAIN (SQL) SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL;
 ----
-sql	<!REGEX>:[\s\S]*GROUP BY[^\n]*COLLATE C(\s[\s\S]*)?
+sql	<REGEX>:[\s\S]*GROUP BY r2\.c1 COLLATE C(\s[\s\S]*)?
 
 # DISTINCT ON
 query II

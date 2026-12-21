@@ -1,0 +1,659 @@
+# name: test/sql/sql_export/collated_operands.test
+# description: Statements over collated operands return their rows through the text SQL export writes for them
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('b', 'é', 'b', 'b', 6);
+
+statement ok
+CREATE TABLE other(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO other VALUES ('A', 'E', 'A', 10), ('c', 'é', 'c', 20), (NULL, NULL, NULL, 30), ('B', 'e', 'b', 40);
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the generated statement also goes through plan serialization
+statement ok
+SET debug_verify_serializer=true;
+
+# comparisons in a select list
+query ITTT
+SELECT v, s = 'A' AS e, s < p AS f, s <> 'A' AS g FROM words ORDER BY v;
+----
+1	true	false	false
+2	true	false	false
+3	false	false	true
+4	false	false	true
+5	NULL	NULL	NULL
+6	false	false	true
+
+query ITT
+SELECT v, s BETWEEN 'A' AND 'B' AS e, s NOT BETWEEN 'A' AND 'a' AS f FROM words ORDER BY v;
+----
+1	true	false
+2	true	false
+3	true	true
+4	true	true
+5	NULL	NULL
+6	true	true
+
+query ITT
+SELECT v, s IN ('A', 'B') AS e, s NOT IN ('A', 'c') AS f FROM words ORDER BY v;
+----
+1	true	false
+2	true	false
+3	true	true
+4	true	true
+5	NULL	NULL
+6	true	true
+
+query ITT
+SELECT v, s IS NOT DISTINCT FROM p AS e, s IS DISTINCT FROM 'A' AS f FROM words ORDER BY v;
+----
+1	true	false
+2	true	false
+3	true	true
+4	true	true
+5	true	true
+6	true	true
+
+query II
+SELECT v, CASE WHEN s = 'A' THEN 1 WHEN s < 'C' THEN 2 ELSE 0 END AS e FROM words ORDER BY v;
+----
+1	1
+2	1
+3	2
+4	2
+5	0
+6	2
+
+query II
+SELECT v, CASE s WHEN 'A' THEN 1 WHEN 'B' THEN 2 ELSE 0 END AS e FROM words ORDER BY v;
+----
+1	1
+2	1
+3	2
+4	2
+5	0
+6	2
+
+query ITTT
+SELECT v, a = 'e' AS e, a < 'f' AS f, a BETWEEN 'é' AND 'f' AS g FROM words ORDER BY v;
+----
+1	true	true	true
+2	true	true	true
+3	false	true	false
+4	true	true	true
+5	NULL	NULL	NULL
+6	true	true	true
+
+query ITTT
+SELECT v, upper(s) = 'a' AS e, concat(s, p) = 'AA' AS f, lower(s) < 'B' AS g FROM words ORDER BY v;
+----
+1	true	true	true
+2	true	true	true
+3	false	false	false
+4	false	false	false
+5	NULL	false	NULL
+6	false	false	false
+
+# functions that push the combinable collations of their arguments
+query ITTT
+SELECT v, contains(s, 'B') AS e, s LIKE '%B%' AS f, s ILIKE 'B' AS g FROM words ORDER BY v;
+----
+1	false	false	false
+2	false	false	false
+3	true	true	true
+4	true	true	true
+5	NULL	NULL	NULL
+6	true	true	true
+
+query ITTT
+SELECT v, starts_with(a, 'é') AS e, a LIKE 'é%' AS f, suffix(s, 'B') AS g FROM words ORDER BY v;
+----
+1	true	true	false
+2	true	true	false
+3	false	false	true
+4	true	true	true
+5	NULL	NULL	NULL
+6	true	true	true
+
+# a collation stated in the statement
+query ITTT
+SELECT v, p COLLATE nocase = 'A' AS e, p COLLATE "nocase.noaccent" = 'É' AS f, a COLLATE nocase = 'É' AS g FROM words ORDER BY v;
+----
+1	true	false	false
+2	true	false	true
+3	false	false	false
+4	false	false	false
+5	NULL	NULL	NULL
+6	false	false	true
+
+# a binary collation and no collation
+query ITTT
+SELECT v, b = 'A' AS e, p = 'A' AS f, s COLLATE "C" = 'A' AS g FROM words ORDER BY v;
+----
+1	false	false	false
+2	true	true	true
+3	false	false	false
+4	false	false	false
+5	NULL	NULL	NULL
+6	false	false	false
+
+# nested operands
+query ITT
+SELECT v, [s] = ['A'] AS e, {'x': s} = {'x': 'A'} AS f FROM words ORDER BY v;
+----
+1	true	true
+2	true	true
+3	false	false
+4	false	false
+5	false	false
+6	false	false
+
+# the collation a function or a CASE propagates into its result
+query ITTT
+SELECT v, typeof(upper(s)) AS x, typeof(concat(a, 'x')) AS y, typeof(CASE WHEN s = 'A' THEN s ELSE 'x' END) AS z FROM words WHERE v = 1;
+----
+1	VARCHAR('nocase')	VARCHAR('noaccent')	VARCHAR('nocase')
+
+# filters that are not pushed into a scan
+query T
+SELECT lower(x) AS x FROM (SELECT s AS x, count(*) AS n FROM words GROUP BY 1) WHERE x = 'A';
+----
+a
+
+query TI
+SELECT lower(s) AS s, count(*) AS n FROM words GROUP BY s HAVING max(a) >= 'é' ORDER BY ALL;
+----
+a	2
+b	3
+
+query I
+SELECT v FROM (SELECT v, s AS x, row_number() OVER (ORDER BY v) AS rn FROM words) WHERE x = 'A' AND rn > 1;
+----
+2
+
+query II
+SELECT count(*) FILTER (WHERE s = 'A') AS x, count(*) FILTER (WHERE a BETWEEN 'e' AND 'f') AS y FROM words;
+----
+2	4
+
+query I
+SELECT v FROM words QUALIFY max(s) OVER (PARTITION BY v % 2) > 'A' ORDER BY v;
+----
+1
+2
+3
+4
+5
+6
+
+# join conditions
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.s ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.a = o.a ORDER BY ALL;
+----
+1	20
+1	40
+2	20
+2	40
+3	10
+4	20
+4	40
+6	20
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.p ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s < o.s ORDER BY ALL;
+----
+1	20
+1	40
+2	20
+2	40
+3	20
+4	20
+6	20
+
+query II
+SELECT w.v, o.v FROM words w LEFT JOIN other o ON w.s = o.s AND w.v < 3 ORDER BY ALL;
+----
+1	10
+2	10
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+
+query II
+SELECT w.v, o.v FROM words w FULL JOIN other o ON w.s = o.s ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+5	NULL
+6	40
+NULL	20
+NULL	30
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s IS NOT DISTINCT FROM o.s ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+5	30
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s BETWEEN o.s AND 'b' ORDER BY ALL;
+----
+1	10
+2	10
+3	10
+3	40
+4	10
+4	40
+6	10
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON upper(w.s) = lower(o.s) ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.s OR w.v = o.v ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query I
+SELECT w.v FROM words w SEMI JOIN other o ON w.s = o.s ORDER BY ALL;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT w.v FROM words w ANTI JOIN other o ON w.s = o.s ORDER BY ALL;
+----
+5
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o USING (s) ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.p COLLATE nocase = o.p ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w ASOF JOIN other o ON w.s >= o.s ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+# subqueries
+query I
+SELECT v FROM words WHERE s IN (SELECT s FROM other) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words WHERE s NOT IN (SELECT s FROM other WHERE s IS NOT NULL) ORDER BY v;
+----
+
+
+query I
+SELECT v FROM words WHERE s = ANY (SELECT s FROM other) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words WHERE s > ALL (SELECT s FROM other WHERE v < 20) ORDER BY v;
+----
+3
+4
+6
+
+query I
+SELECT v FROM words WHERE s = (SELECT max(s) FROM other WHERE v <> 20) ORDER BY v;
+----
+3
+4
+6
+
+# correlated subqueries: the duplicates of the correlated column are eliminated and joined back by value
+query I
+SELECT v FROM words w WHERE EXISTS (SELECT 1 FROM other o WHERE o.s = w.s) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words w WHERE NOT EXISTS (SELECT 1 FROM other o WHERE o.a = w.a AND o.v > 10) ORDER BY v;
+----
+3
+5
+
+query II
+SELECT v, (SELECT count(*) FROM other o WHERE o.s = w.s) AS n FROM words w ORDER BY v;
+----
+1	1
+2	1
+3	1
+4	1
+5	0
+6	1
+
+query II
+SELECT v, (SELECT count(*) FROM other o WHERE o.s COLLATE "C" = w.s COLLATE "C") AS n FROM words w ORDER BY v;
+----
+1	0
+2	1
+3	0
+4	1
+5	0
+6	0
+
+query II
+SELECT v, (SELECT max(o.v) FROM other o WHERE o.a = w.a) AS n FROM words w ORDER BY v;
+----
+1	40
+2	40
+3	10
+4	40
+5	NULL
+6	40
+
+query TI
+SELECT (SELECT s) AS k, v FROM words ORDER BY v;
+----
+a	1
+A	2
+b	3
+B	4
+NULL	5
+b	6
+
+query TTI
+SELECT (SELECT s) || 'x' AS k, typeof((SELECT s)) AS t, v FROM words ORDER BY v;
+----
+ax	VARCHAR('nocase')	1
+Ax	VARCHAR('nocase')	2
+bx	VARCHAR('nocase')	3
+Bx	VARCHAR('nocase')	4
+NULL	VARCHAR('nocase')	5
+bx	VARCHAR('nocase')	6
+
+query TI
+SELECT lower(k) AS k, n FROM (SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL) ORDER BY ALL;
+----
+a	2
+b	3
+NULL	1
+
+query IT
+SELECT w.v, x.k FROM words w, LATERAL (SELECT upper(w.s) AS k) x ORDER BY w.v;
+----
+1	A
+2	A
+3	B
+4	B
+5	NULL
+6	B
+
+# set operations
+query T
+SELECT lower(s) AS x FROM words INTERSECT SELECT lower(s) FROM other ORDER BY x;
+----
+a
+b
+NULL
+
+query I
+SELECT lower(s) AS x FROM words EXCEPT SELECT lower(s) FROM other ORDER BY x;
+----
+
+
+query T
+SELECT lower(s) AS x FROM words INTERSECT ALL SELECT lower(s) FROM other ORDER BY x;
+----
+a
+b
+NULL
+
+query T
+SELECT lower(s) AS x FROM words UNION SELECT lower(s) FROM other ORDER BY x;
+----
+a
+b
+c
+NULL
+
+# keys of a collated type that are no key function are grouped by value
+query I
+SELECT count(*) AS n FROM words GROUP BY s COLLATE "C" ORDER BY n;
+----
+1
+1
+1
+1
+2
+
+query TI
+SELECT s COLLATE "C" AS k, count(*) AS n FROM words GROUP BY 1 ORDER BY k;
+----
+A	1
+B	1
+a	1
+b	2
+NULL	1
+
+query T
+SELECT DISTINCT ON (s COLLATE "C") s FROM words ORDER BY s COLLATE "C";
+----
+A
+B
+a
+b
+NULL
+
+query TIT
+SELECT lower(s) AS k, min(v) AS n, max(lower(s)) AS m FROM words GROUP BY s HAVING max(s) > 'A' ORDER BY k;
+----
+b	3	b
+
+query II
+SELECT v, count(*) OVER (PARTITION BY s) AS n FROM words ORDER BY v;
+----
+1	2
+2	2
+3	3
+4	3
+5	1
+6	3
+
+query T
+SELECT string_agg(DISTINCT lower(s), ',' ORDER BY lower(s)) AS x FROM words;
+----
+a,b
+
+query TII
+SELECT lower(s) AS k, GROUPING(s) AS g, count(*) AS n FROM words GROUP BY ROLLUP (s) ORDER BY ALL;
+----
+a	0	2
+b	0	3
+NULL	0	1
+NULL	1	6
+
+query TI
+SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL ORDER BY ALL;
+----
+A0	2
+B0	3
+NULL	1
+
+# aggregates whose ordering argument is collated
+query TTI
+SELECT lower(min(s)) AS x, strip_accents(max(a)) AS y, arg_min(v, s) AS z FROM words;
+----
+a	e	1
+
+# Under a default collation the operands that name no collation bind as before, and those that state one are
+# stated under the binary collation
+statement ok
+SET default_collation='nocase';
+
+query ITTT
+SELECT v, p = 'A' AS e, s = 'A' AS f, a = 'É' AS g FROM words ORDER BY v;
+----
+1	true	true	false
+2	true	true	false
+3	false	false	true
+4	false	false	false
+5	NULL	NULL	NULL
+6	false	false	false
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.p = o.p ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query II
+SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.s ORDER BY ALL;
+----
+1	10
+2	10
+3	40
+4	40
+6	40
+
+query I
+SELECT v FROM words w WHERE EXISTS (SELECT 1 FROM other o WHERE o.p = w.p) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words w WHERE EXISTS (SELECT 1 FROM other o WHERE o.s = w.s) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query II
+SELECT v, (SELECT count(*) FROM other o WHERE o.s = w.s) AS n FROM words w ORDER BY v;
+----
+1	1
+2	1
+3	1
+4	1
+5	0
+6	1
+
+query TI
+SELECT (SELECT s) AS k, v FROM words ORDER BY v;
+----
+a	1
+A	2
+b	3
+B	4
+NULL	5
+b	6
+
+query I
+SELECT v FROM words WHERE p = 'A' ORDER BY v;
+----
+1
+2
+
+statement ok
+RESET default_collation;
+
+# histogram, mode and entropy are planned as a GROUP BY over the column itself. Their states have no type, so the
+# aggregate state export verification cannot rewrite them.
+statement ok
+SET debug_verify_aggregate_state_export=false;
+
+query I
+SELECT cardinality(histogram(s)) AS n FROM words;
+----
+4
+
+query T
+SELECT mode(s) AS m FROM words WHERE v IN (3, 4, 6);
+----
+b
+
+query T
+SELECT round(entropy(s), 3) AS e FROM words;
+----
+1.922

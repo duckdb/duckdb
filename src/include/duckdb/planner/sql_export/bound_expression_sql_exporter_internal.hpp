@@ -10,6 +10,7 @@
 
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/sql_export/operand_collations.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -171,6 +172,8 @@ private:
 	                    vector<unique_ptr<ParsedExpression>> &result, vector<LogicalPlanVerificationIssue> &issues);
 	const BoundExpressionSQLExportContext &context;
 	vector<vector<unique_ptr<ParsedExpression>>> lambda_reference_scopes;
+	//! Restates the operands of the expressions this state writes, created with the first of them
+	unique_ptr<OperandCollations> operand_collations;
 };
 
 } // namespace duckdb

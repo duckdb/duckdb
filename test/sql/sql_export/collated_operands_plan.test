@@ -1,0 +1,299 @@
+# name: test/sql/sql_export/collated_operands_plan.test
+# description: The text SQL export writes for an expression over collated operands binds to the expression of the plan
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('b', 'é', 'b', 'b', 6);
+
+statement ok
+CREATE TABLE other(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO other VALUES ('A', 'E', 'A', 10), ('c', 'é', 'c', 20), (NULL, NULL, NULL, 30), ('B', 'e', 'b', 40);
+
+statement ok
+SET explain_output='all';
+
+# The plan compares the key of the collation with the folded key of the constant, by value. Both operands are stated
+# under the binary collation: the comparison of the text pushes no key function.
+query II
+EXPLAIN (SQL) SELECT v, s = 'A' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+# Bound again, the text holds the key function once
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase(r0.column0) COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<REGEX>:[\s\S]*nocase\(column0\) = 'a'[\s\S]*
+logical_opt	<REGEX>:[\s\S]*nocase\(column0\) = 'a'[\s\S]*
+physical_plan	<REGEX>:[\s\S]*nocase\(column0\) = 'a'[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase(r0.column0) COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# The same comparison stated under the collation of the column, as it was written before, binds to the key of the key
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase(r0.column0) COLLATE nocase = CAST('a' COLLATE nocase AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# An operand that names no collation is combined with the binary one and keeps its text
+query II
+EXPLAIN (SQL) SELECT v, s < p AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\(r0\.column0\) COLLATE "binary" < "system"\.collations\.nocase\(r0\.column3\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase(r0.column0) COLLATE "binary" < "system".collations.nocase(r0.column3)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# BETWEEN
+query II
+EXPLAIN (SQL) SELECT v, s BETWEEN 'A' AND 'B' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\(r0\.column0\) COLLATE "binary" BETWEEN CAST\('a' COLLATE "binary" AS VARCHAR\) AND CAST\('b' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase(r0.column0) COLLATE "binary" BETWEEN CAST('a' COLLATE "binary" AS VARCHAR) AND CAST('b' COLLATE "binary" AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# A key that several comparisons share is computed once, in a projection. The comparisons read it as a column of the
+# collated type: the reference is stated under the binary collation as the key function is.
+query II
+EXPLAIN (SQL) SELECT v, s IN ('A', 'B') AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*\(r2\.c1 COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\) OR \(r2\.c1 COLLATE "binary" = CAST\('b' COLLATE "binary" AS VARCHAR\)\)[\s\S]*"system"\.collations\.nocase\(r0\.column0\) COLLATE nocase AS c1[\s\S]*
+
+query II
+EXPLAIN SELECT r2.c0 AS v, ((r2.c1 COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR)) OR (r2.c1 COLLATE "binary" = CAST('b' COLLATE "binary" AS VARCHAR))) FROM (SELECT r0.column4 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(c1\)[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, CASE WHEN s = 'A' THEN 1 WHEN s < 'C' THEN 2 ELSE 0 END AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*WHEN \(\(r2\.c1 COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)\)[\s\S]*WHEN \(\(r2\.c1 COLLATE "binary" < CAST\('c' COLLATE "binary" AS VARCHAR\)\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r2.c0 AS v, CASE WHEN ((r2.c1 COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR))) THEN (CAST(1 AS INTEGER)) WHEN ((r2.c1 COLLATE "binary" < CAST('c' COLLATE "binary" AS VARCHAR))) THEN (CAST(2 AS INTEGER)) ELSE CAST(0 AS INTEGER) END FROM (SELECT r0.column4 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(c1\)[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# every collation that has a key function
+query II
+EXPLAIN (SQL) SELECT v, a = 'e' AS e, a IS DISTINCT FROM 'f' AS f FROM words;
+----
+sql	<REGEX>:[\s\S]*r2\.c1 COLLATE "binary" = CAST\('e' COLLATE "binary" AS VARCHAR\)[\s\S]*r2\.c1 COLLATE "binary" IS DISTINCT\s+FROM CAST\('f' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+query II
+EXPLAIN SELECT r2.c0 AS v, (r2.c1 COLLATE "binary" = CAST('e' COLLATE "binary" AS VARCHAR)), (r2.c1 COLLATE "binary" IS DISTINCT FROM CAST('f' COLLATE "binary" AS VARCHAR)) FROM (SELECT r0.column4 AS c0, "system".collations.noaccent(r0.column1) COLLATE noaccent AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1);
+----
+logical_plan	<!REGEX>:[\s\S]*noaccent\(c1\)[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*noaccent\(noaccent\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*noaccent\(noaccent\([\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, p COLLATE "nocase.noaccent" = 'É' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\("system"\.collations\.noaccent\(r0\.column3 COLLATE "nocase\.noaccent"\) COLLATE "nocase\.noaccent"\) COLLATE "binary" = CAST\('e' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase("system".collations.noaccent(r0.column3 COLLATE "nocase.noaccent") COLLATE "nocase.noaccent") COLLATE "binary" = CAST('e' COLLATE "binary" AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(noaccent\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(noaccent\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(noaccent\(nocase\([\s\S]*
+
+# The collation a function propagates into its result stays stated on the result. The comparison over the key of that
+# result states the key as binary.
+query II
+EXPLAIN (SQL) SELECT v, upper(s) = 'a' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\("system"\.main\.upper\(r0\.column0\) COLLATE nocase\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, ("system".collations.nocase("system".main.upper(r0.column0) COLLATE nocase) COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR)) FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# a function that pushes the combinable collations of its arguments
+query II
+EXPLAIN (SQL) SELECT v, contains(s, 'B') AS e, s ILIKE 'B' AS f FROM words;
+----
+sql	<REGEX>:[\s\S]*contains\(\s*r2\.c1 COLLATE "binary", CAST\('b' COLLATE "binary" AS VARCHAR\)\)[\s\S]*"~~\*"\(\s*r2\.c1 COLLATE "binary", CAST\('b' COLLATE "binary" AS VARCHAR\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r2.c0 AS v, "system".main.contains(r2.c1 COLLATE "binary", CAST('b' COLLATE "binary" AS VARCHAR)), "system".main."~~*"(r2.c1 COLLATE "binary", CAST('b' COLLATE "binary" AS VARCHAR)) FROM (SELECT r0.column4 AS c0, "system".collations.nocase(r0.column0) COLLATE nocase AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) AS r2(c0, c1);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(c1\)[\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# a filter that is not pushed into a scan, and the filter of an aggregate
+query II
+EXPLAIN (SQL) SELECT lower(x) AS x FROM (SELECT s AS x, count(*) AS n FROM words GROUP BY 1) WHERE x = 'A';
+----
+sql	<REGEX>:[\s\S]*WHERE \("system"\.collations\.nocase\(r3\.c1\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT count(*) FILTER (WHERE s = 'A') AS x FROM words;
+----
+sql	<REGEX>:[\s\S]*WHERE \("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT "system".main.count_star() FILTER (WHERE ("system".collations.nocase(r0.column0) COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR))) AS x FROM words AS r0(column0, column1, column2, column3, column4);
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# The two sides of a join condition are the operands of one comparison
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.s;
+----
+sql	<REGEX>:[\s\S]*INNER\s+JOIN[\s\S]*ON \(\("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = "system"\.collations\.nocase\(r2\.column0\) COLLATE "binary"\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, r2.column3 AS v FROM (words AS r0(column0, column1, column2, column3, column4) INNER JOIN other AS r2(column0, column1, column2, column3) ON (("system".collations.nocase(r0.column0) COLLATE "binary" = "system".collations.nocase(r2.column0) COLLATE "binary")));
+----
+logical_plan	<REGEX>:[\s\S]*nocase\(column0\) = nocase\(column0\)[\s\S]*
+logical_opt	<REGEX>:[\s\S]*nocase\(column0\) = nocase\(column0\)[\s\S]*
+physical_plan	<REGEX>:[\s\S]*nocase\(column0\) = nocase\(column0\)[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w JOIN other o ON w.a < o.a;
+----
+sql	<REGEX>:[\s\S]*ON \(\("system"\.collations\.noaccent\(r0\.column1\) COLLATE "binary" < "system"\.collations\.noaccent\(r2\.column1\) COLLATE "binary"\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, r2.column3 AS v FROM (words AS r0(column0, column1, column2, column3, column4) INNER JOIN other AS r2(column0, column1, column2, column3) ON (("system".collations.noaccent(r0.column1) COLLATE "binary" < "system".collations.noaccent(r2.column1) COLLATE "binary")));
+----
+logical_plan	<!REGEX>:[\s\S]*noaccent\(noaccent\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*noaccent\(noaccent\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*noaccent\(noaccent\([\s\S]*
+
+# a side that names no collation
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w JOIN other o ON w.s = o.p;
+----
+sql	<REGEX>:[\s\S]*ON \(\("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = "system"\.collations\.nocase\(r2\.column2\)\)\)[\s\S]*
+
+query II
+EXPLAIN SELECT r0.column4 AS v, r2.column3 AS v FROM (words AS r0(column0, column1, column2, column3, column4) INNER JOIN other AS r2(column0, column1, column2, column3) ON (("system".collations.nocase(r0.column0) COLLATE "binary" = "system".collations.nocase(r2.column2))));
+----
+logical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+logical_opt	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+physical_plan	<!REGEX>:[\s\S]*nocase\(nocase\([\s\S]*
+
+# a condition that is no comparison of two sides
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w LEFT JOIN other o ON w.s BETWEEN o.s AND 'b';
+----
+sql	<REGEX>:[\s\S]*LEFT\s+JOIN[\s\S]*nocase\(r0\.column0\) COLLATE "binary" BETWEEN "system"\.collations\.nocase\(r2\.column0\) COLLATE "binary" AND CAST\('b' COLLATE "binary" AS VARCHAR\)[\s\S]*
+
+# the join an IN over a subquery is planned as, and the join of an INTERSECT
+query II
+EXPLAIN (SQL) SELECT v FROM words WHERE s IN (SELECT s FROM other);
+----
+sql	<REGEX>:[\s\S]*SEMI\s+JOIN[\s\S]*ON \(\("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = "system"\.collations\.nocase\(r2\.column0\) COLLATE "binary"\)\)[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT lower(s) AS x FROM words INTERSECT SELECT lower(s) FROM other;
+----
+sql	<REGEX>:[\s\S]*SEMI\s+JOIN[\s\S]*nocase\(r2\.c0\) COLLATE "binary" IS NOT DISTINCT\s+FROM "system"\.collations\.nocase\(r5\.c0\) COLLATE "binary"[\s\S]*GROUP BY r7\.c1 COLLATE C
+
+# A correlated subquery: the plan eliminates the duplicates of the correlated column by value and joins them back by
+# value. The group and both comparisons are stated under the binary collation.
+query II
+EXPLAIN (SQL) SELECT v FROM words w WHERE EXISTS (SELECT 1 FROM other o WHERE o.s = w.s);
+----
+sql	<REGEX>:[\s\S]*GROUP BY r6\.c0 COLLATE C\s[\s\S]*nocase\(r4\.column0\) COLLATE "binary" = "system"\.collations\.nocase\(r10\.c0\) COLLATE "binary"[\s\S]*r2\.c0 COLLATE "binary" IS NOT DISTINCT\s+FROM r10\.c0 COLLATE "binary"[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT (SELECT s) AS k, v FROM words;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r4\.c0 COLLATE C\s[\s\S]*r2\.c0 COLLATE "binary" IS NOT DISTINCT\s+FROM r9\.c0 COLLATE "binary"[\s\S]*
+
+# A group over a column of a collated type that is no key function is grouped by value as well
+query II
+EXPLAIN (SQL) SELECT count(*) AS n FROM words GROUP BY s COLLATE "C";
+----
+sql	<REGEX>:[\s\S]*GROUP BY r0\.column0 COLLATE C(\s[\s\S]*)?
+
+# A column under the binary collation and a column without a collation are compared as before
+query II
+EXPLAIN (SQL) SELECT v, b = 'A' AS e, p = 'A' AS f FROM words;
+----
+sql	<REGEX>:[\s\S]*\(r0\.column2 = CAST\('A' COLLATE C AS VARCHAR\)\) AS e,\s+\(r0\.column3 = CAST\('A' AS VARCHAR\)\) AS f[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, s COLLATE "C" = 'A' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*\(r0\.column0 COLLATE C = CAST\('A' COLLATE C AS VARCHAR\)\) AS e[\s\S]*
+
+# a function that propagates the collation of its argument pushes nothing: its text is unchanged
+query II
+EXPLAIN (SQL) SELECT v, upper(s) AS x FROM words;
+----
+sql	<REGEX>:[\s\S]*"system"\.main\.upper\(r0\.column0\) COLLATE nocase AS x[\s\S]*
+
+# a filter pushed into the scan is stated as before
+query II
+EXPLAIN (SQL) SELECT v FROM words WHERE s = 'A';
+----
+sql	<REGEX>:[\s\S]*WHERE \("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)
+
+# Not restated: a nested operand, which is written under the type it was bound with
+query II
+EXPLAIN (SQL) SELECT v, [s] = ['A'] AS e FROM words;
+----
+sql	<!REGEX>:[\s\S]*binary[\s\S]*
+
+# Not restated: the ordering argument of an aggregate
+query II
+EXPLAIN (SQL) SELECT min(s) AS x FROM words;
+----
+sql	<REGEX>:[\s\S]*arg_min\(r0\.column0, r0\.column0\)[\s\S]*
+
+# Under a default collation an operand that names no collation is written as before. The text of a group over such a
+# column binds under the default collation, and a comparison with its output has to bind the same way.
+statement ok
+SET default_collation='nocase';
+
+query II
+EXPLAIN (SQL) SELECT v, p = 'A' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*\("system"\.collations\.nocase\(r0\.column3\) = CAST\('a' AS VARCHAR\)\) AS e[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w JOIN other o ON w.p = o.p;
+----
+sql	<REGEX>:[\s\S]*ON \(\("system"\.collations\.nocase\(r0\.column3\) = "system"\.collations\.nocase\(r2\.column2\)\)\)[\s\S]*
+
+# an operand that states its collation is restated under a default collation as well
+query II
+EXPLAIN (SQL) SELECT v, s = 'A' AS e FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)[\s\S]*

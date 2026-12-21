@@ -97,17 +97,19 @@ struct SQLExportHelpers {
 		       function.GetSchemaName() == CollationFunctions::GetSchema();
 	}
 
-	//! Whether a group, DISTINCT ON or partition key is the key function of a collation under the type of that
-	//! collation. The function propagates the collation of its argument, and binding a key of such a type pushes the
-	//! function over it once more.
-	static bool IsPushedCollationKey(const Expression &key) {
-		return IsCollationKey(key) && !StringType::GetCollation(key.GetReturnType()).empty();
+	//! Whether the type of a group, DISTINCT ON or partition key names a collation that has a key function. The plan
+	//! compares the key by value, whether it is the key function of the collation (which propagates the collation of
+	//! its argument) or a column of that type. Binding a key of such a type pushes the key function over it.
+	static bool IsCollatedKey(const LogicalType &type) {
+		return type.id() == LogicalTypeId::VARCHAR && !type.HasAlias() &&
+		       !CollationBinding::GetCanonicalCollation(StringType::GetCollation(type)).empty();
 	}
 
-	//! The plan compares a key by value: a pushed collation key is stated under the binary collation, as an order
+	//! The plan compares a key by value: a key of a collated type is stated under the binary collation, as an order
 	//! key is
-	static unique_ptr<ParsedExpression> KeyExpression(const Expression &key, unique_ptr<ParsedExpression> expression) {
-		if (IsPushedCollationKey(key)) {
+	static unique_ptr<ParsedExpression> KeyExpression(const LogicalType &type,
+	                                                  unique_ptr<ParsedExpression> expression) {
+		if (IsCollatedKey(type)) {
 			return make_uniq<CollateExpression>("C", std::move(expression));
 		}
 		return expression;

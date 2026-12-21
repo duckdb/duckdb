@@ -142,7 +142,19 @@ BoundExpressionSQLExportState::BoundExpressionSQLExportState(const BoundExpressi
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::Export(const Expression &expression,
                                                                      const LogicalPlanVerificationPath &path) {
-	auto result = ExportInternal(expression, path);
+	// The operands of an expression that would be collated once more when its text is bound are stated under a
+	// collation that pushes nothing: the text binds to the expression it was written from.
+	unique_ptr<Expression> restated;
+	if (auto client_context = context.client_context) {
+		if (!operand_collations) {
+			operand_collations = make_uniq<OperandCollations>(*client_context, context.resolve_binding, false);
+		}
+		if (operand_collations->CanRestate(expression)) {
+			restated = expression.Copy();
+			operand_collations->Restate(*restated);
+		}
+	}
+	auto result = ExportInternal(restated ? *restated : expression, path);
 	const bool preserves_collation = expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
 	                                 (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
 	                                  expression.GetReturnType().id() != LogicalTypeId::VARCHAR) ||

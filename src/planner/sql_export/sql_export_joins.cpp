@@ -6,8 +6,11 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/sql_export/operand_collations.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 
 namespace duckdb {
@@ -101,15 +104,35 @@ ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
 				    path, "mark_group_null_semantics", "The MARK join requires its group-specific NULL semantics")});
 			}
 		}
+		OperandCollations collations(context.GetClientContext(), expression_context.resolve_binding, false);
 		idx_t ordinal = 0;
 		for (auto &condition : comparison.conditions) {
-			auto lhs = context.ExportExpression(op, expressions, ordinal++, expression_context, path);
+			// The two sides of a condition are the operands of one comparison: where binding it again would collate
+			// them once more, they are stated as the operands of any other comparison are.
+			unique_ptr<Expression> restated;
+			if (condition.IsComparison()) {
+				auto bound = BoundComparisonExpression::Create(condition.GetComparisonType(), condition.GetLHS().Copy(),
+				                                               condition.GetRHS().Copy());
+				if (collations.CanRestate(*bound)) {
+					collations.Restate(*bound);
+					restated = std::move(bound);
+				}
+			}
+			auto export_side = [&](idx_t side) {
+				if (!restated) {
+					return context.ExportExpression(op, expressions, ordinal++, expression_context, path);
+				}
+				auto &operand = *restated->Cast<BoundFunctionExpression>().GetChildren()[side];
+				return BoundExpressionSQLExporter::ExportAtPath(
+				    operand, expression_context, LogicalPlanSQLExportHelpers::PlanExpressionPath(path, ordinal++));
+			};
+			auto lhs = export_side(0);
 			if (lhs.HasError()) {
 				return Result::Failure(lhs);
 			}
 			auto conjunct = std::move(lhs.GetValue());
 			if (condition.IsComparison()) {
-				auto rhs = context.ExportExpression(op, expressions, ordinal++, expression_context, path);
+				auto rhs = export_side(1);
 				if (rhs.HasError()) {
 					return Result::Failure(rhs);
 				}

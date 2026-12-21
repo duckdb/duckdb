@@ -185,8 +185,28 @@ static bool StateOperands(Expression &expr, bool propagates, const string &colla
 }
 
 OperandCollations::OperandCollations(ClientContext &context_p,
-                                     const BoundExpressionSQLBindingResolver &resolve_binding_p)
-    : context(context_p), resolve_binding(resolve_binding_p) {
+                                     const BoundExpressionSQLBindingResolver &resolve_binding_p, bool state_default_p)
+    : context(context_p), resolve_binding(resolve_binding_p), state_default(state_default_p) {
+}
+
+bool OperandCollations::CanRestate(const Expression &expr) const {
+	const auto combination = GetOperandCollationHandling(expr);
+	if (combination == OperandCollationHandling::IGNORED) {
+		return false;
+	}
+	const bool propagates = combination == OperandCollationHandling::PROPAGATED;
+	StatedCollations stated;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (Combines(child, propagates)) {
+			stated.Add(child.GetReturnType());
+		}
+	});
+	if (propagates) {
+		// the binder pushes nothing and refuses operands that state different collations
+		return stated.differ;
+	}
+	return !stated.collation.empty() ||
+	       (state_default && stated.has_default && !Settings::Get<DefaultCollationSetting>(context).empty());
 }
 
 void OperandCollations::Restate(Expression &expr) {
@@ -217,14 +237,14 @@ void OperandCollations::Restate(Expression &expr) {
 	}
 	// The default collation is pushed, and never propagated. It is asked about once, and not before the text
 	// depends on it.
-	bool state_default = false;
-	bool default_is_known = propagates || !stated.has_default;
+	bool states_default = false;
+	bool default_is_known = !state_default || propagates || !stated.has_default;
 	auto pushes_default = [&]() {
 		if (!default_is_known) {
-			state_default = PushesKeyFunctions(string(), pushed);
+			states_default = PushesKeyFunctions(string(), pushed);
 			default_is_known = true;
 		}
-		return state_default;
+		return states_default;
 	};
 	if (!stated.differ) {
 		// A leaf that states no collation takes the one a leaf it is combined with states. Only the leaves of a
@@ -282,17 +302,24 @@ bool OperandCollations::IsResolvable(const string &collation) const {
 	return true;
 }
 
-bool OperandCollations::PushesKeyFunctions(const string &collation, CollationType pushed) const {
-	if (!IsResolvable(collation)) {
-		return true;
+bool OperandCollations::PushesKeyFunctions(const string &collation, CollationType pushed) {
+	auto &known = pushed == CollationType::COMBINABLE_COLLATIONS ? pushes_combinable : pushes_all;
+	auto entry = known.find(collation);
+	if (entry != known.end()) {
+		return entry->second;
 	}
-	auto type = collation.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(collation);
-	unique_ptr<Expression> operand = make_uniq<BoundConstantExpression>(Value(type));
-	try {
-		return ExpressionBinder::PushCollation(context, operand, type, pushed);
-	} catch (const BinderException &) {
-		return true;
+	bool pushes = true;
+	if (IsResolvable(collation)) {
+		auto type = collation.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(collation);
+		unique_ptr<Expression> operand = make_uniq<BoundConstantExpression>(Value(type));
+		try {
+			pushes = ExpressionBinder::PushCollation(context, operand, type, pushed);
+		} catch (const BinderException &) {
+			pushes = true;
+		}
 	}
+	known.emplace(collation, pushes);
+	return pushes;
 }
 
 } // namespace duckdb

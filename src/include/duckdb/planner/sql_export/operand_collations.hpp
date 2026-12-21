@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 
@@ -29,10 +30,18 @@ namespace duckdb {
 //! extension is not loaded) is taken to push a key function, and so is one the binder refuses: the operands are then
 //! stated as binary, which needs no knowledge of it. The export loads no extension, and it adds no collation to an
 //! operand that the session cannot resolve.
+//!
+//! An operand that names no collation takes the default collation. It is stated only on request: the text of a
+//! group over such an operand binds under the default collation as well, and a comparison with its output has to
+//! bind as the group does.
 class OperandCollations {
 public:
-	OperandCollations(ClientContext &context, const BoundExpressionSQLBindingResolver &resolve_binding);
+	OperandCollations(ClientContext &context, const BoundExpressionSQLBindingResolver &resolve_binding,
+	                  bool state_default);
 
+	//! Whether Restate can change the expression: it pushes collations into operands that state one or that take a
+	//! default collation, or it propagates the collations of operands that state different ones
+	bool CanRestate(const Expression &expr) const;
 	//! States the operands of the expression under a collation that pushes no key function into them. The operands
 	//! of its operands are left to their own export.
 	void Restate(Expression &expr);
@@ -45,10 +54,15 @@ private:
 	//! Whether the binder pushes a key function into an operand that states the collation, or none if it is empty.
 	//! A collation the session cannot resolve is taken to push one, and so is one the binder refuses: the names of
 	//! a default collation set when the database was opened can resolve and not combine.
-	bool PushesKeyFunctions(const string &collation, CollationType pushed) const;
+	bool PushesKeyFunctions(const string &collation, CollationType pushed);
 
 	ClientContext &context;
 	const BoundExpressionSQLBindingResolver &resolve_binding;
+	const bool state_default;
+	//! What PushesKeyFunctions answered. The answer takes binding the key functions, and the expressions of one
+	//! statement ask about few collations.
+	unordered_map<string, bool> pushes_all;
+	unordered_map<string, bool> pushes_combinable;
 };
 
 } // namespace duckdb

@@ -33,7 +33,8 @@ static LogicalPlanVerificationIssue ExtensionIssue(LogicalPlanVerificationIssueC
 //! A pushed filter is evaluated on the stored values. The reference to a VARCHAR column does not carry the type it
 //! was bound with: the export writes it under the collation the column declares. A raw stored reference reads bytes,
 //! which is spelled out where its SQL column declares a collation. The operands of every expression of the filter
-//! are then stated under a collation that pushes no key function into them (OperandCollations).
+//! are then stated as those of any bound expression are (OperandCollations), an operand that takes the default
+//! collation included: a pushed filter reads stored columns, and no group of the text is one of its operands.
 static void RestateScanFilter(Expression &expr, OperandCollations &collations,
                               const BoundExpressionSQLExportContext &bindings) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
@@ -149,7 +150,7 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {source}, {plain});
 	auto select = export_context.ForwardFields(source, fields.GetValue(), plain);
 	vector<unique_ptr<Expression>> predicates;
-	OperandCollations scan_filter_collations(export_context.GetClientContext(), binding_context.resolve_binding);
+	OperandCollations scan_filter_collations(export_context.GetClientContext(), binding_context.resolve_binding, true);
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "LogicalGet::ToSQL");
 		if (!ExpressionFilter::IsOptionalFilter(entry)) {
