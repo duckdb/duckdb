@@ -71,9 +71,12 @@ struct FunctionStatisticsInput {
 	optional_ptr<StatisticsPropagator> propagator;
 
 	//! Returns the statistics of the body of the lambda that is the argument at the given index, or nullptr if
-	//! they cannot be derived or the argument is not a lambda. Takes the statistics of the arguments of the lambda
-	//! and of its captures, in the order of the captures. Empty capture statistics leave them unknown. The body is
-	//! only rewritten based on the statistics if the StatisticsPropagator invokes this callback.
+	//! they cannot be derived or the argument is not a lambda.
+	//! arg_stats: one entry per input that the function passes to the body before the captures, in that order and
+	//! not in the order of the lambda's parameters: [index?, element, accumulator?] for the list functions, the
+	//! arguments in reverse for invoke. A null entry leaves that input unknown.
+	//! capture_stats: one entry per capture, in the order of the captures. Empty leaves the captures unknown.
+	//! The body is only rewritten based on the statistics if the StatisticsPropagator invokes this callback.
 	DUCKDB_API unique_ptr<BaseStatistics> TryPropagateLambdaStats(ClientContext &context, idx_t lambda_arg_idx,
 	                                                              vector<unique_ptr<BaseStatistics>> arg_stats,
 	                                                              vector<unique_ptr<BaseStatistics>> capture_stats);
