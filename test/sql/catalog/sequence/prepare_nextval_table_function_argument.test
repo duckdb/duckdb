@@ -1,0 +1,66 @@
+# name: test/sql/catalog/sequence/prepare_nextval_table_function_argument.test
+# description: binding nextval() inside a table function argument advances the sequence, so the transaction must commit as a write
+# group: [sequence]
+
+statement ok
+CREATE SEQUENCE s;
+
+# binding folds the argument, which advances the sequence: the PREPARE's transaction commits a sequence write
+statement ok
+PREPARE p AS SELECT * FROM range(nextval('s'));
+
+statement ok
+EXECUTE p;
+
+query I
+SELECT currval('s') >= 1;
+----
+true
+
+statement ok
+SELECT * FROM range(nextval('s'));
+
+# a read-only transaction cannot advance the sequence, not even through a bind-time fold
+statement ok
+BEGIN TRANSACTION READ ONLY;
+
+statement error
+PREPARE p2 AS SELECT * FROM range(nextval('s'));
+----
+<REGEX>:TransactionContext Error.*read-only mode.*
+
+statement ok
+ROLLBACK;
+
+# currval does not write, so it stays allowed in a read-only transaction
+statement ok
+BEGIN TRANSACTION READ ONLY;
+
+statement ok
+SELECT currval('s');
+
+statement ok
+ROLLBACK;
+
+# a sequence in a database attached read-only cannot be advanced through a bind-time fold either
+statement ok
+ATTACH '{TEST_DIR}/prepare_nextval_ro.db' AS rw;
+
+statement ok
+CREATE SEQUENCE rw.roseq;
+
+statement ok
+DETACH rw;
+
+statement ok
+ATTACH '{TEST_DIR}/prepare_nextval_ro.db' AS ro (READ_ONLY);
+
+statement error
+PREPARE p3 AS SELECT * FROM range(nextval('ro.roseq'));
+----
+<REGEX>:Invalid Input Error.*read-only mode.*
+
+statement error
+SELECT nextval('ro.roseq');
+----
+<REGEX>:Invalid Input Error.*read-only mode.*

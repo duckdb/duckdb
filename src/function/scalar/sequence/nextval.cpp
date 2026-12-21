@@ -9,6 +9,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/planner/binder.hpp"
 
@@ -90,6 +91,17 @@ void NextValFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		return;
 	}
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<NextValLocalState>();
+	if constexpr (!std::is_same_v<OP, CurrentSequenceValueOperator>) {
+		// advancing the sequence writes to the transaction, which must be registered as a database modification even
+		// when the statement's own properties do not (e.g. a bind-time fold of a table function argument in a PREPARE)
+		auto &context = state.GetClientContext();
+		auto &db = lstate.sequence.ParentCatalog().GetAttached();
+		if (db.IsReadOnly()) {
+			throw InvalidInputException("Cannot update sequence %s in database %s which is attached in read-only mode!",
+			                            lstate.sequence.name, db.GetName());
+		}
+		MetaTransaction::Get(context).ModifyDatabase(context, db, DatabaseModificationType::SEQUENCE);
+	}
 	// sequence to use is hard coded
 	// increment the sequence
 	result.SetVectorType(VectorType::FLAT_VECTOR);
