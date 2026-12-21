@@ -342,7 +342,12 @@ static bool OperatorTypeHasSQLForm(const char *type_name) {
 }
 
 //! Refuses operators without a SQL form before any of them is deserialized
-static void CheckOperatorTypes(yyjson_val *op) {
+static void CheckOperatorTypes(yyjson_val *op, idx_t depth = 0) {
+	// the deserializer refuses deeper documents, each operator level nests at least once
+	if (depth >= JsonDeserializer::MAX_NESTING_DEPTH) {
+		throw SerializationException("Serialized JSON exceeds the maximum nesting depth of %d",
+		                             JsonDeserializer::MAX_NESTING_DEPTH);
+	}
 	auto type = yyjson_obj_get(op, "type");
 	if (yyjson_is_str(type) && !OperatorTypeHasSQLForm(yyjson_get_str(type))) {
 		throw InvalidInputException("json_deserialize_plan: operator type %s has no SQL form", yyjson_get_str(type));
@@ -355,7 +360,7 @@ static void CheckOperatorTypes(yyjson_val *op) {
 	yyjson_val *child;
 	yyjson_arr_foreach(children, idx, max, child) {
 		if (yyjson_is_obj(child)) {
-			CheckOperatorTypes(child);
+			CheckOperatorTypes(child, depth + 1);
 		}
 	}
 }
