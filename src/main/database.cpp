@@ -50,9 +50,16 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "mbedtls_wrapper.hpp"
 
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/file_system.hpp"
+
 #ifndef DUCKDB_NO_THREADS
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
 #endif
 
 namespace duckdb {
