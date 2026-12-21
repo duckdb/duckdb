@@ -234,6 +234,8 @@ public:
 	//! (Optional) dependency function
 	//! Sets up which catalog entries this table function depend on
 	table_function_dependency_t dependency;
+	//! A non-null, unique output column for a single invocation, before projection.
+	optional_idx unique_column;
 	//! (Optional) cardinality function
 	//! Returns the expected cardinality of this scan
 	table_function_cardinality_t cardinality;

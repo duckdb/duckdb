@@ -1045,7 +1045,7 @@ void FunctionBinder::CastToFunctionArguments(const Identifier &function_name, ve
 			throw ParameterNotResolvedException();
 		}
 		target_type.Verify();
-		// don't cast lambda children, their slot only ever holds a placeholder
+		// don't cast lambda children, their slot holds the captures of the lambda
 		if (children[i]->GetReturnType().id() == LogicalTypeId::LAMBDA) {
 			continue;
 		}

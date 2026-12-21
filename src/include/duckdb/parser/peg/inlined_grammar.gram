@@ -1247,9 +1247,10 @@ OrderByCopyOption <- 'ORDER' 'BY' GenericCopyOptionValue?
 PartitionedByCopyOption <- ('PARTITION' / 'PARTITIONED') 'BY' GenericCopyOptionValue?
 GenericCopyOptionList <- Parens(List(GenericCopyOption))
 GenericCopyOption <- CopyOptionName GenericCopyOptionValue?
-GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression
+GenericCopyOptionValue <- GenericCopyOptionOrderList / GenericCopyOptionExpression / GenericCopyOptionKeyword
 GenericCopyOptionOrderList <- GenericCopyOptionParenthesizedExpressionList
 GenericCopyOptionExpression <- Expression
+GenericCopyOptionKeyword <- ColLabel
 GenericCopyOptionParenthesizedExpressionList <- Parens(OrderByExpressionList)
 
 CopyFromDatabase <- CopyFromDatabaseWithFlag / CopyFromDatabaseWithoutFlag
