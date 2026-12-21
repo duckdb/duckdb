@@ -740,6 +740,122 @@ void ArrowTopLevelValidityExec(duckdb_v2_scalar_function_exec_info_handle info, 
 	}
 }
 
+// The layout of one element of an exported month_day_nano interval array.
+struct ArrowMonthDayNano {
+	int32_t months;
+	int32_t days;
+	int64_t nanoseconds;
+};
+
+// What the hidden-interval probe observed for one parent kind.
+struct HiddenIntervalObserved {
+	std::string type_text;
+	idx_t values_per_row = 0;
+	DUCKDB_V2_ERROR hidden_append_rc = DUCKDB_V2_ERROR_INPUT_INVALID;
+	int64_t column_null_count = -1;
+	int64_t child_null_count = -1;
+	int64_t visible_nanos = -1;
+	DUCKDB_V2_ERROR visible_append_rc = DUCKDB_V2_ERROR_NONE;
+};
+std::vector<HiddenIntervalObserved> arrow_hidden_interval_observed;
+
+// Plants an out-of-range interval under a NULL STRUCT and ARRAY row. The parent mask is written raw,
+// so the child value stays physically present under the NULL row, as a chunk built through the C API
+// can carry. The export must succeed and mask the value; once the row is visible it must be refused.
+void ArrowHiddenIntervalExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
+                             duckdb_v2_error_info_handle *err) {
+	duckdb_v2_factory_handle factory = nullptr;
+	duckdb_v2_context_get_factory(context, &factory, nullptr);
+	arrow_hidden_interval_observed.clear();
+	duckdb_v2_vector_handle result = nullptr;
+	if (duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	constexpr int64_t out_of_range_micros = -9223372036854775807LL - 1;
+	for (auto type_text : {std::string_view("STRUCT(v INTERVAL)"), std::string_view("INTERVAL[2]")}) {
+		HiddenIntervalObserved observed;
+		observed.type_text = std::string(type_text);
+		observed.values_per_row = type_text == "STRUCT(v INTERVAL)" ? 1 : 2;
+
+		duckdb_v2_logical_type_handle column_type = nullptr;
+		if (duckdb_v2_factory_create_type_from_text(factory, type_text.data(), type_text.size(), &column_type, err) !=
+		    DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		duckdb_v2_data_chunk_handle input = nullptr;
+		if (duckdb_v2_data_chunk_create(factory, &column_type, 1, &input, err) != DUCKDB_V2_ERROR_NONE) {
+			duckdb_v2_logical_type_destroy(&column_type);
+			return;
+		}
+		duckdb_v2_vector_handle vec = nullptr;
+		duckdb_v2_vector_handle child = nullptr;
+		void *data = nullptr;
+		uint64_t *mask = nullptr;
+		if (duckdb_v2_data_chunk_get_vector(input, 0, &vec, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_vector_get_child(vec, 0, &child, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_vector_get_data_mutable(child, &data, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_vector_flat_get_validity_mutable(vec, &mask, err) != DUCKDB_V2_ERROR_NONE) {
+			duckdb_v2_data_chunk_destroy(&input);
+			duckdb_v2_logical_type_destroy(&column_type);
+			return;
+		}
+		// row 0 holds the out-of-range value, row 1 holds 1 second
+		auto entries = static_cast<duckdb_v2_interval_t *>(data);
+		for (idx_t k = 0; k < observed.values_per_row; k++) {
+			entries[k] = duckdb_v2_interval_t {0, 0, out_of_range_micros};
+			entries[observed.values_per_row + k] = duckdb_v2_interval_t {0, 0, 1000000};
+		}
+		duckdb_v2_vector_set_size(vec, 2, err);
+		// a raw mask write NULLs row 0 without touching the child, keeping the hidden value in place
+		mask[0] &= ~static_cast<uint64_t>(1);
+
+		std::string_view column = "v";
+		auto *rt = ArrowMakeRoundtrip(context, &column_type, &column, 1, 0, 0, err);
+		if (!rt) {
+			duckdb_v2_data_chunk_destroy(&input);
+			duckdb_v2_logical_type_destroy(&column_type);
+			return;
+		}
+		// The expected failures go to a scratch slot: they must not poison the callback's own error
+		// slot, which the engine reads after exec returns.
+		auto borrowed = input;
+		observed.hidden_append_rc = duckdb_v2_arrow_exporter_append(rt->exporter, &borrowed, false, true, nullptr);
+		if (observed.hidden_append_rc == DUCKDB_V2_ERROR_NONE) {
+			ArrowArray array {};
+			if (duckdb_v2_arrow_exporter_next_array(rt->exporter, &array, err) == DUCKDB_V2_ERROR_NONE &&
+			    array.release) {
+				auto &column_array = *array.children[0];
+				observed.column_null_count = column_array.null_count;
+				auto &values = *column_array.children[0];
+				observed.child_null_count = values.null_count;
+				auto value_data = static_cast<const ArrowMonthDayNano *>(values.buffers[1]);
+				observed.visible_nanos = value_data[observed.values_per_row].nanoseconds;
+				array.release(&array);
+			}
+		}
+		ArrowRoundtripDestroy(rt);
+
+		// make the hidden value visible again; a fresh exporter must now refuse it
+		mask[0] |= 1;
+		auto *visible_rt = ArrowMakeRoundtrip(context, &column_type, &column, 1, 0, 0, err);
+		if (visible_rt) {
+			auto again = input;
+			observed.visible_append_rc =
+			    duckdb_v2_arrow_exporter_append(visible_rt->exporter, &again, false, true, nullptr);
+			ArrowRoundtripDestroy(visible_rt);
+		}
+
+		duckdb_v2_data_chunk_destroy(&input);
+		duckdb_v2_logical_type_destroy(&column_type);
+		arrow_hidden_interval_observed.push_back(observed);
+	}
+	int32_t one = 1;
+	void *out = nullptr;
+	if (duckdb_v2_vector_get_data_mutable(result, &out, err) == DUCKDB_V2_ERROR_NONE) {
+		std::memcpy(out, &one, sizeof(one));
+	}
+}
+
 } // namespace
 
 // ===========================================================================
@@ -2073,29 +2189,31 @@ TEST_CASE("V2 arrow: an interval whose nanoseconds exceed int64 is refused", "[c
 	// error rather than wrap around.
 	for (auto sql : {"SELECT arrow_roundtrip(to_microseconds(-9223372036854775807 - 1))",
 	                 "SELECT arrow_roundtrip(to_microseconds(9223372036854776))"}) {
-		duckdb_v2_result_handle r = nullptr;
 		duckdb_v2_error_info_handle err = nullptr;
-		auto rc = Query(fx.conn, sql, &r, &err);
-		auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-		while (rc == DUCKDB_V2_ERROR_NONE) {
-			duckdb_v2_data_chunk_handle chunk = nullptr;
-			rc = duckdb_v2_result_step(r, &chunk, &status, &err);
-			if (chunk) {
-				duckdb_v2_data_chunk_destroy(&chunk);
-			}
-			if (status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED || status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-				break;
-			}
-			if (rc == DUCKDB_V2_ERROR_NONE && status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-				rc = duckdb_v2_result_wait(r, &err);
-			}
-		}
+		auto rc = RunSql(fx.conn, sql, &err);
 		INFO(sql);
-		REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+		REQUIRE(rc == DUCKDB_V2_ERROR_TYPE_CONVERSION);
 		REQUIRE(err != nullptr);
 		REQUIRE(ErrorText(err).find("exceeds the range of the Arrow interval") != std::string::npos);
 		duckdb_v2_error_info_destroy(&err);
-		duckdb_v2_result_destroy(&r);
+	}
+}
+
+TEST_CASE("V2 arrow: an out-of-range interval hidden under a NULL parent exports as NULL", "[capi_v2][arrow]") {
+	EnvFixture fx;
+	RegisterArrowProbe(fx, "arrow_hidden_interval", ArrowHiddenIntervalExec);
+	RunArrowProbe(fx.conn, "SELECT arrow_hidden_interval(1)");
+
+	REQUIRE(arrow_hidden_interval_observed.size() == 2);
+	for (auto &observed : arrow_hidden_interval_observed) {
+		INFO(observed.type_text);
+		// a value nobody can see does not fail the export; it comes out as NULL
+		REQUIRE(observed.hidden_append_rc == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(observed.column_null_count == 1);
+		REQUIRE(observed.child_null_count == observed.values_per_row);
+		REQUIRE(observed.visible_nanos == 1000000000);
+		// the same value in a row everyone can see is still refused
+		REQUIRE(observed.visible_append_rc == DUCKDB_V2_ERROR_TYPE_CONVERSION);
 	}
 }
 

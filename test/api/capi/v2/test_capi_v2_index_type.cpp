@@ -416,25 +416,8 @@ void RegisterRecordingIndexType(EnvFixture &fx, const char *name, IndexRecord &r
 
 // Runs a statement to completion, returning the code it failed with and the text of its error.
 DUCKDB_V2_ERROR RunIndexSql(duckdb_v2_connection_handle conn, std::string_view sql, std::string &error_text) {
-	duckdb_v2_result_handle result = nullptr;
 	duckdb_v2_error_info_handle err = nullptr;
-	auto rc = Query(conn, sql, &result, &err);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, &err);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, &err);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
+	auto rc = RunSql(conn, sql, &err);
 	error_text = rc == DUCKDB_V2_ERROR_NONE ? std::string() : ConsumeIndexTypeError(err);
 	return rc;
 }
