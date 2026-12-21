@@ -19,7 +19,7 @@ statement ok
 SET checkpoint_threshold = '1TB'
 
 statement ok
-SET memory_limit = '49MB'
+SET memory_limit = '47MB'
 
 statement ok
 CREATE TABLE t (id BIGINT, s VARCHAR)
