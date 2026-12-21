@@ -350,8 +350,8 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
 	if (aggregate->IsVolatile()) {
-		// volatile aggregates must not be deduplicated
-		aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+		// Only references to the same select entry may share a volatile aggregate.
+		aggr_index = node.bind_state.BindVolatileAggregate(node.aggregates, std::move(aggregate));
 	} else {
 		auto entry = node.aggregate_map.find(*aggregate);
 		if (entry == node.aggregate_map.end()) {

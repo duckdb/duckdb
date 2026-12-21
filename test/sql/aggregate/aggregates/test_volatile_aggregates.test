@@ -117,3 +117,66 @@ query I
 SELECT currval('s_having')
 ----
 6
+
+# Nested aliases must restore the enclosing entry's aggregate position.
+statement ok
+CREATE SEQUENCE s_nested
+
+query III
+SELECT sum(nextval('s_nested')) AS a, a + 1 AS b, b + a FROM range(3)
+----
+6	7	13
+
+query I
+SELECT currval('s_nested')
+----
+3
+
+# Two independent occurrences in one entry must both be replayed by its alias.
+statement ok
+CREATE SEQUENCE s_pair
+
+query II
+SELECT sum(nextval('s_pair')) + sum(nextval('s_pair')) AS a, a + 1 FROM range(3)
+----
+21	22
+
+query I
+SELECT currval('s_pair')
+----
+6
+
+# QUALIFY binds before the SELECT list.
+statement ok
+CREATE SEQUENCE s_qualify
+
+query II
+SELECT sum(nextval('s_qualify')) AS a, row_number() OVER () FROM range(3) QUALIFY a = 6
+----
+6	1
+
+query I
+SELECT currval('s_qualify')
+----
+3
+
+# An expanded struct changes output positions, but not the identity of the alias.
+statement ok
+CREATE TABLE expanded(g STRUCT(a INT, b INT), x INT)
+
+statement ok
+INSERT INTO expanded VALUES ({'a': 1, 'b': 2}, 1), ({'a': 1, 'b': 2}, 2), ({'a': 3, 'b': 4}, 10)
+
+query IIII
+SELECT unnest(g), count(*) AS n, sum(x) AS total FROM expanded GROUP BY g HAVING total > 5
+----
+3	4	1	10
+
+# Volatile calls outside the aggregate remain subject to the normal alias checks.
+statement ok
+CREATE SEQUENCE s_outer
+
+statement error
+SELECT count(*) + nextval('s_outer') AS k FROM range(3) HAVING k = 4
+----
+side effects

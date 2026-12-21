@@ -47,6 +47,7 @@ bool ColumnAliasBinder::BindAlias(ExpressionBinder &enclosing_binder, const Colu
 	auto alias_expr = bind_state.BindAlias(alias_entry->second);
 	visited_select_indexes.insert(alias_entry->second);
 
+	SelectBindState::AggregateScope aggregate_scope(bind_state, alias_entry->second);
 	result = enclosing_binder.BindExpression(*alias_expr, depth, root_expression);
 	visited_select_indexes.erase(alias_entry->second);
 	return true;

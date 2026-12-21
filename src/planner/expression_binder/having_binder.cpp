@@ -4,8 +4,6 @@
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 
@@ -39,36 +37,6 @@ BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t dep
 		auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
 		if (value_function) {
 			return BindExpression(*value_function, depth);
-		}
-	}
-
-	// Reuse an already-bound SELECT alias expression when it references an aggregate (and only group/aggregate
-	// columns) so volatile aggregates referenced by alias (e.g. HAVING k = k) are not re-evaluated.
-	if (ExpressionBinder::IsPotentialAlias(col_ref)) {
-		auto alias_entry = node.bind_state.alias_map.find(col_ref.ColumnNames().back());
-		if (alias_entry != node.bind_state.alias_map.end() && alias_entry->second < node.select_list.size() &&
-		    node.select_list[alias_entry->second]) {
-			auto &select_expr = *node.select_list[alias_entry->second];
-			bool valid_in_having = !select_expr.HasSubquery();
-			bool has_aggregate_ref = false;
-			if (valid_in_having) {
-				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-				    select_expr, [&](const BoundColumnRefExpression &bound_colref) {
-					    if (bound_colref.Depth() != 0 || (bound_colref.Binding().table_index != node.group_index &&
-					                                      bound_colref.Binding().table_index != node.aggregate_index)) {
-						    valid_in_having = false;
-					    } else if (bound_colref.Binding().table_index == node.aggregate_index) {
-						    has_aggregate_ref = true;
-					    }
-				    });
-			}
-			if (valid_in_having && has_aggregate_ref) {
-				if (depth > 0) {
-					throw BinderException("Having clause cannot reference alias %s in correlated subquery",
-					                      column_name);
-				}
-				return BindResult(select_expr.Copy());
-			}
 		}
 	}
 

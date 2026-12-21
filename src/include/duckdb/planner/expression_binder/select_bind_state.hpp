@@ -37,6 +37,26 @@ struct SelectBindState {
 	unordered_map<idx_t, ProjectionIndex> used_group_aliases;
 
 public:
+	//! Alias expansion binds a fresh copy of a select entry. Replay its volatile aggregates in
+	//! encounter order, keeping separate occurrences within the same entry independent.
+	struct AggregateScope {
+		AggregateScope(SelectBindState &state, idx_t index) : state(state), index(index), previous(state.active_scope) {
+			state.active_scope = this;
+		}
+		~AggregateScope() {
+			state.active_scope = previous;
+		}
+		AggregateScope(const AggregateScope &) = delete;
+		AggregateScope &operator=(const AggregateScope &) = delete;
+
+		SelectBindState &state;
+		idx_t index;
+		idx_t position = 0;
+		AggregateScope *previous;
+	};
+
+	ProjectionIndex BindVolatileAggregate(vector<unique_ptr<Expression>> &aggregates, unique_ptr<Expression> aggregate);
+
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);
 	static unique_ptr<ParsedExpression> SearchedCaseGroupKey(const ParsedExpression &expr);
 
@@ -52,6 +72,8 @@ public:
 	ProjectionIndex GetFinalIndex(idx_t index) const;
 
 private:
+	AggregateScope *active_scope = nullptr;
+	unordered_map<idx_t, vector<ProjectionIndex>> volatile_aggregates;
 	//! The set of referenced aliases
 	unordered_set<idx_t> referenced_aliases;
 	//! The set of expressions that is volatile
