@@ -43,21 +43,19 @@ public:
 	void InitializeCandidateTypes(idx_t max_depth, bool convert_strings_to_integers,
 	                              bool user_specified_timestamp_format = false, idx_t depth = 0);
 	void RefineCandidateTypes(yyjson_val *vals[], idx_t val_count, Vector &string_vector, ArenaAllocator &allocator,
-	                          MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format = false,
-	                          bool is_map_variant = false);
+	                          MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format = false);
 
 private:
 	void RefineCandidateTypesArray(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
 	                               ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
-	                               bool user_specified_timestamp_format, bool is_map_variant);
+	                               bool user_specified_timestamp_format);
 	void RefineCandidateTypesObject(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
 	                                ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
-	                                bool user_specified_timestamp_format, bool is_map_variant);
+	                                bool user_specified_timestamp_format);
 	void RefineCandidateTypesString(yyjson_val *vals[], idx_t val_count, Vector &string_vector,
-	                                MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format,
-	                                bool is_map_variant);
+	                                MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format);
 	void EliminateCandidateTypes(idx_t vec_count, Vector &string_vector, MutableDateFormatMap &date_format_map,
-	                             bool user_specified_timestamp_format, bool is_map_variant);
+	                             bool user_specified_timestamp_format);
 
 public:
 	unique_ptr<string> key;
@@ -68,12 +66,6 @@ public:
 	//! Object keys that differ only in ASCII case are the same key (read_json case_insensitive_keys). Set when the
 	//! node is created: the root from the reader options, every child from its parent
 	bool case_insensitive_keys = false;
-};
-
-struct JSONStructureCandidateState {
-	vector<LogicalTypeId> candidate_types;
-	type_id_map_t<vector<idx_t>> candidate_formats;
-	TimestampOffsetState timestamp_offset_state = TimestampOffsetState::UNKNOWN;
 };
 
 struct JSONStructureDescription {
@@ -90,6 +82,7 @@ public:
 	JSONStructureNode &GetOrCreateChild(const char *key_ptr, size_t key_size);
 	JSONStructureNode &GetOrCreateChild(yyjson_val *key, yyjson_val *val, bool ignore_errors, bool detect_geojson,
 	                                    const idx_t depth);
+	JSONStructureNode &GetOrCreateMapVariant();
 
 public:
 	//! Type of this description
@@ -111,15 +104,15 @@ public:
 	//! MIXED clears the timestamp candidates (VARCHAR): neither TIMESTAMPTZ nor TIMESTAMP is safe
 	TimestampOffsetState timestamp_offset_state = TimestampOffsetState::UNKNOWN;
 
-	//! Separate candidate state for case-variant object entries when an object is inferred as MAP
-	unique_ptr<JSONStructureCandidateState> map_variant_candidates;
+	//! Merged structure of later case-variant duplicate entries (used only if this object becomes a MAP)
+	unique_ptr<JSONStructureNode> map_variant;
 };
 
 struct JSONStructure {
 public:
 	static void ExtractStructure(yyjson_val *val, JSONStructureNode &node, bool ignore_errors, bool detect_geojson,
 	                             const idx_t depth = 0);
-	static void MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node, bool merge_map_variants = false);
+	static void MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node);
 	static LogicalType StructureToType(ClientContext &context, const JSONStructureNode &node, idx_t max_depth,
 	                                   double field_appearance_threshold, idx_t map_inference_threshold,
 	                                   idx_t depth = 0, const LogicalType &null_type = LogicalType::JSON(),

@@ -109,6 +109,9 @@ bool JSONStructureNode::ContainsVarchar() const {
 			return true;
 		}
 	}
+	if (description.map_variant && description.map_variant->ContainsVarchar()) {
+		return true;
+	}
 
 	return false;
 }
@@ -150,12 +153,16 @@ void JSONStructureNode::InitializeCandidateTypes(const idx_t max_depth, const bo
 			child.InitializeCandidateTypes(max_depth, convert_strings_to_integers, user_specified_timestamp_format,
 			                               depth + 1);
 		}
+		if (description.map_variant) {
+			description.map_variant->InitializeCandidateTypes(max_depth, convert_strings_to_integers,
+			                                                user_specified_timestamp_format, depth + 1);
+		}
 	}
 }
 
 void JSONStructureNode::RefineCandidateTypes(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
                                              ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
-                                             const bool user_specified_timestamp_format, const bool is_map_variant) {
+                                             const bool user_specified_timestamp_format) {
 	if (descriptions.size() != 1) {
 		// We can't refine types if we have more than 1 description (yet), defaults to JSON type for now
 		return;
@@ -167,13 +174,13 @@ void JSONStructureNode::RefineCandidateTypes(yyjson_val *vals[], const idx_t val
 	switch (description.type) {
 	case LogicalTypeId::LIST:
 		return RefineCandidateTypesArray(vals, val_count, string_vector, allocator, date_format_map,
-		                                 user_specified_timestamp_format, is_map_variant);
+		                                 user_specified_timestamp_format);
 	case LogicalTypeId::STRUCT:
 		return RefineCandidateTypesObject(vals, val_count, string_vector, allocator, date_format_map,
-		                                  user_specified_timestamp_format, is_map_variant);
+		                                  user_specified_timestamp_format);
 	case LogicalTypeId::VARCHAR:
 		return RefineCandidateTypesString(vals, val_count, string_vector, date_format_map,
-		                                  user_specified_timestamp_format, is_map_variant);
+		                                  user_specified_timestamp_format);
 	default:
 		return;
 	}
@@ -181,8 +188,7 @@ void JSONStructureNode::RefineCandidateTypes(yyjson_val *vals[], const idx_t val
 
 void JSONStructureNode::RefineCandidateTypesArray(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
                                                   ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
-                                                  const bool user_specified_timestamp_format,
-                                                  const bool is_map_variant) {
+                                                  const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::LIST);
 	auto &desc = descriptions[0];
 	D_ASSERT(desc.children.size() == 1);
@@ -210,13 +216,12 @@ void JSONStructureNode::RefineCandidateTypesArray(yyjson_val *vals[], const idx_
 		}
 	}
 	child.RefineCandidateTypes(child_vals, total_list_size, string_vector, allocator, date_format_map,
-	                           user_specified_timestamp_format, is_map_variant);
+	                           user_specified_timestamp_format);
 }
 
 void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
                                                    ArenaAllocator &allocator, MutableDateFormatMap &date_format_map,
-                                                   const bool user_specified_timestamp_format,
-                                                   const bool is_map_variant) {
+                                                   const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::STRUCT);
 	auto &desc = descriptions[0];
 
@@ -237,7 +242,7 @@ void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx
 	const auto found_key_lens =
 	    case_insensitive_keys ? reinterpret_cast<size_t *>(allocator.AllocateAligned(sizeof(size_t) * child_count))
 	                          : nullptr;
-	vector<vector<yyjson_val *>> extra_map_vals;
+	vector<yyjson_val *> extra_map_vals;
 
 	const auto &key_map = desc.key_map;
 	size_t idx, max;
@@ -266,10 +271,7 @@ void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx
 				} else if (case_insensitive_keys && (key_len != found_key_lens[child_idx] ||
 				                                     memcmp(key_ptr, found_key_ptrs[child_idx], key_len) != 0)) {
 					// MAP scans read every case-variant key while STRUCT reads only the first occurrence
-					if (extra_map_vals.empty()) {
-						extra_map_vals.resize(child_count);
-					}
-					extra_map_vals[child_idx].push_back(child_val);
+					extra_map_vals.push_back(child_val);
 				}
 			}
 
@@ -290,30 +292,27 @@ void JSONStructureNode::RefineCandidateTypesObject(yyjson_val *vals[], const idx
 
 	for (idx_t child_idx = 0; child_idx < child_count; child_idx++) {
 		desc.children[child_idx].RefineCandidateTypes(child_vals[child_idx], val_count, string_vector, allocator,
-		                                              date_format_map, user_specified_timestamp_format, is_map_variant);
-		if (!extra_map_vals.empty() && !extra_map_vals[child_idx].empty()) {
-			auto &extra = extra_map_vals[child_idx];
-			for (idx_t offset = 0; offset < extra.size(); offset += STANDARD_VECTOR_SIZE) {
-				const auto chunk_size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, extra.size() - offset);
-				desc.children[child_idx].RefineCandidateTypes(extra.data() + offset, chunk_size, string_vector,
-				                                              allocator, date_format_map,
-				                                              user_specified_timestamp_format, true);
-			}
+		                                              date_format_map, user_specified_timestamp_format);
+	}
+	if (desc.map_variant && !extra_map_vals.empty()) {
+		for (idx_t offset = 0; offset < extra_map_vals.size(); offset += STANDARD_VECTOR_SIZE) {
+			const auto chunk_size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, extra_map_vals.size() - offset);
+			desc.map_variant->RefineCandidateTypes(extra_map_vals.data() + offset, chunk_size, string_vector, allocator,
+			                                       date_format_map, user_specified_timestamp_format);
 		}
 	}
 }
 
 void JSONStructureNode::RefineCandidateTypesString(yyjson_val *vals[], const idx_t val_count, Vector &string_vector,
                                                    MutableDateFormatMap &date_format_map,
-                                                   const bool user_specified_timestamp_format,
-                                                   const bool is_map_variant) {
+                                                   const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::VARCHAR);
 	if (descriptions[0].candidate_types.empty()) {
 		return;
 	}
 	JSONTransformOptions options;
 	JSONTransform::GetStringVector(vals, val_count, LogicalType::SQLNULL, string_vector, options);
-	EliminateCandidateTypes(val_count, string_vector, date_format_map, user_specified_timestamp_format, is_map_variant);
+	EliminateCandidateTypes(val_count, string_vector, date_format_map, user_specified_timestamp_format);
 }
 
 // Single commutative transition table, shared by per-vector refinement and parallel merges,
@@ -446,31 +445,12 @@ static void EliminateCandidateTypesInState(vector<LogicalTypeId> &candidate_type
 
 void JSONStructureNode::EliminateCandidateTypes(const idx_t vec_count, Vector &string_vector,
                                                 MutableDateFormatMap &date_format_map,
-                                                const bool user_specified_timestamp_format, const bool is_map_variant) {
+                                                const bool user_specified_timestamp_format) {
 	D_ASSERT(descriptions.size() == 1 && descriptions[0].type == LogicalTypeId::VARCHAR);
 	auto &description = descriptions[0];
-	if (is_map_variant) {
-		if (!description.map_variant_candidates) {
-			description.map_variant_candidates = make_uniq<JSONStructureCandidateState>();
-			description.map_variant_candidates->candidate_types = description.candidate_types;
-			description.map_variant_candidates->candidate_formats = description.candidate_formats;
-			description.map_variant_candidates->timestamp_offset_state = description.timestamp_offset_state;
-		}
-		EliminateCandidateTypesInState(description.map_variant_candidates->candidate_types,
-		                               description.map_variant_candidates->candidate_formats,
-		                               description.map_variant_candidates->timestamp_offset_state, vec_count,
-		                               string_vector, date_format_map, user_specified_timestamp_format);
-		return;
-	}
 	EliminateCandidateTypesInState(description.candidate_types, description.candidate_formats,
 	                               description.timestamp_offset_state, vec_count, string_vector, date_format_map,
 	                               user_specified_timestamp_format);
-	if (description.map_variant_candidates) {
-		EliminateCandidateTypesInState(description.map_variant_candidates->candidate_types,
-		                               description.map_variant_candidates->candidate_formats,
-		                               description.map_variant_candidates->timestamp_offset_state, vec_count,
-		                               string_vector, date_format_map, user_specified_timestamp_format);
-	}
 }
 
 static bool TryParseIsoTimestampVector(const Vector &string_vector, const idx_t count) {
@@ -588,7 +568,7 @@ static void SwapJSONStructureDescription(JSONStructureDescription &a, JSONStruct
 	std::swap(a.candidate_formats, b.candidate_formats);
 	std::swap(a.has_large_ubigint, b.has_large_ubigint);
 	std::swap(a.timestamp_offset_state, b.timestamp_offset_state);
-	std::swap(a.map_variant_candidates, b.map_variant_candidates);
+	std::swap(a.map_variant, b.map_variant);
 }
 
 JSONStructureDescription::JSONStructureDescription(JSONStructureDescription &&other) noexcept {
@@ -634,6 +614,14 @@ JSONStructureNode &JSONStructureDescription::GetOrCreateChild(yyjson_val *key, y
 	return child;
 }
 
+JSONStructureNode &JSONStructureDescription::GetOrCreateMapVariant() {
+	D_ASSERT(type == LogicalTypeId::STRUCT);
+	if (!map_variant) {
+		map_variant = make_uniq<JSONStructureNode>(key_map.hash_function().case_insensitive);
+	}
+	return *map_variant;
+}
+
 static void ExtractStructureArray(yyjson_val *arr, JSONStructureNode &node, const bool ignore_errors,
                                   const bool detect_geojson, const idx_t depth) {
 	D_ASSERT(yyjson_is_arr(arr));
@@ -670,7 +658,12 @@ static void ExtractStructureObject(yyjson_val *obj, JSONStructureNode &node, con
 			                                    *insert_result.first + "\" in object %s",
 			                                obj);
 		}
-		description.GetOrCreateChild(key, val, ignore_errors, detect_geojson, depth + 1);
+		if (node.case_insensitive_keys && !insert_result.second && *insert_result.first != obj_key) {
+			JSONStructure::ExtractStructure(val, description.GetOrCreateMapVariant(), ignore_errors, detect_geojson,
+			                                depth + 1);
+		} else {
+			description.GetOrCreateChild(key, val, ignore_errors, detect_geojson, depth + 1);
+		}
 	}
 }
 
@@ -731,13 +724,12 @@ static LogicalType StructureToTypeArray(ClientContext &context, const JSONStruct
 	return LogicalType::LIST(elem_type);
 }
 
-static void MergeNodeArray(JSONStructureNode &merged, const JSONStructureDescription &child_desc,
-                           const bool merge_map_variants) {
+static void MergeNodeArray(JSONStructureNode &merged, const JSONStructureDescription &child_desc) {
 	D_ASSERT(child_desc.type == LogicalTypeId::LIST);
 	auto &merged_desc = merged.GetOrCreateDescription(LogicalTypeId::LIST);
 	auto &merged_child = merged_desc.GetOrCreateChild();
 	for (auto &list_child : child_desc.children) {
-		JSONStructure::MergeNodes(merged_child, list_child, merge_map_variants);
+		JSONStructure::MergeNodes(merged_child, list_child);
 	}
 }
 
@@ -747,9 +739,10 @@ static void MergeNodeObject(JSONStructureNode &merged, const JSONStructureDescri
 	for (auto &struct_child : child_desc.children) {
 		const auto &struct_child_key = *struct_child.key;
 		auto &merged_child = merged_desc.GetOrCreateChild(struct_child_key.c_str(), struct_child_key.length());
-		// Nested objects inside a map entry are scanned as STRUCTs (duplicates dropped) unless themselves inferred
-		// as MAP.
-		JSONStructure::MergeNodes(merged_child, struct_child, false);
+		JSONStructure::MergeNodes(merged_child, struct_child);
+	}
+	if (child_desc.map_variant) {
+		JSONStructure::MergeNodes(merged_desc.GetOrCreateMapVariant(), *child_desc.map_variant);
 	}
 }
 
@@ -815,7 +808,7 @@ static void MergeCandidateState(vector<LogicalTypeId> &merged_types, type_id_map
 }
 
 static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescription &child_desc,
-                         const bool node_initialized, const bool merge_map_variants) {
+                         const bool node_initialized) {
 	D_ASSERT(child_desc.type != LogicalTypeId::LIST && child_desc.type != LogicalTypeId::STRUCT);
 	auto &merged_desc = merged.GetOrCreateDescription(child_desc.type);
 	if (child_desc.has_large_ubigint) {
@@ -824,62 +817,25 @@ static void MergeNodeVal(JSONStructureNode &merged, const JSONStructureDescripti
 	if (merged_desc.type != LogicalTypeId::VARCHAR || !node_initialized || merged.descriptions.size() != 1) {
 		return;
 	}
-	if (merge_map_variants) {
-		const auto &src_types = child_desc.map_variant_candidates ? child_desc.map_variant_candidates->candidate_types
-		                                                          : child_desc.candidate_types;
-		const auto &src_formats = child_desc.map_variant_candidates
-		                              ? child_desc.map_variant_candidates->candidate_formats
-		                              : child_desc.candidate_formats;
-		const auto src_offset = child_desc.map_variant_candidates
-		                            ? child_desc.map_variant_candidates->timestamp_offset_state
-		                            : child_desc.timestamp_offset_state;
-		MergeCandidateState(merged_desc.candidate_types, merged_desc.candidate_formats,
-		                    merged_desc.timestamp_offset_state, src_types, src_formats, src_offset, merged.initialized);
-		merged.initialized = true;
-		return;
-	}
-
-	if (merged_desc.map_variant_candidates || child_desc.map_variant_candidates) {
-		if (!merged_desc.map_variant_candidates) {
-			merged_desc.map_variant_candidates = make_uniq<JSONStructureCandidateState>();
-			merged_desc.map_variant_candidates->candidate_types = merged_desc.candidate_types;
-			merged_desc.map_variant_candidates->candidate_formats = merged_desc.candidate_formats;
-			merged_desc.map_variant_candidates->timestamp_offset_state = merged_desc.timestamp_offset_state;
-		}
-		const auto &src_types = child_desc.map_variant_candidates ? child_desc.map_variant_candidates->candidate_types
-		                                                          : child_desc.candidate_types;
-		const auto &src_formats = child_desc.map_variant_candidates
-		                              ? child_desc.map_variant_candidates->candidate_formats
-		                              : child_desc.candidate_formats;
-		const auto src_offset = child_desc.map_variant_candidates
-		                            ? child_desc.map_variant_candidates->timestamp_offset_state
-		                            : child_desc.timestamp_offset_state;
-		MergeCandidateState(merged_desc.map_variant_candidates->candidate_types,
-		                    merged_desc.map_variant_candidates->candidate_formats,
-		                    merged_desc.map_variant_candidates->timestamp_offset_state, src_types, src_formats,
-		                    src_offset, merged.initialized);
-	}
-
 	MergeCandidateState(merged_desc.candidate_types, merged_desc.candidate_formats, merged_desc.timestamp_offset_state,
 	                    child_desc.candidate_types, child_desc.candidate_formats, child_desc.timestamp_offset_state,
 	                    merged.initialized);
 	merged.initialized = true;
 }
 
-void JSONStructure::MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node,
-                               const bool merge_map_variants) {
+void JSONStructure::MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node) {
 	merged.count += node.count;
 	merged.null_count += node.null_count;
 	for (const auto &child_desc : node.descriptions) {
 		switch (child_desc.type) {
 		case LogicalTypeId::LIST:
-			MergeNodeArray(merged, child_desc, merge_map_variants);
+			MergeNodeArray(merged, child_desc);
 			break;
 		case LogicalTypeId::STRUCT:
 			MergeNodeObject(merged, child_desc);
 			break;
 		default:
-			MergeNodeVal(merged, child_desc, node.initialized, merge_map_variants);
+			MergeNodeVal(merged, child_desc, node.initialized);
 			break;
 		}
 	}
@@ -998,7 +954,10 @@ static LogicalType GetMergedType(ClientContext &context, const JSONStructureNode
 	auto &desc = node.descriptions[0];
 	auto merged = JSONStructureNode::EmptyLike(node);
 	for (const auto &child : desc.children) {
-		JSONStructure::MergeNodes(merged, child, true);
+		JSONStructure::MergeNodes(merged, child);
+	}
+	if (desc.map_variant) {
+		JSONStructure::MergeNodes(merged, *desc.map_variant);
 	}
 	return JSONStructure::StructureToType(context, merged, max_depth, field_appearance_threshold,
 	                                      map_inference_threshold, depth + 1, null_type, detected_formats);

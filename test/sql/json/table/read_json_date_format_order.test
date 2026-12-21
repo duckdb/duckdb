@@ -397,3 +397,26 @@ query II
 select typeof(m), m['a'].d from read_json('{TEMP_DIR}/map_struct_ci2.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
 ----
 MAP(VARCHAR, STRUCT(d DATE))	2026-02-01
+
+# Object-valued case-variant entries in a MAP contribute to the merged value type
+statement ok
+copy (select '{"m":{"a":{"d":"30-11-2026"},"A":{"d":"11-30-2026"},"b":{"d":"30-11-2026"}}}') to '{TEMP_DIR}/mapvariant_struct.json' (format csv, quote '', header 0);
+
+query II
+select typeof(m), m from read_json('{TEMP_DIR}/mapvariant_struct.json', case_insensitive_keys=true, map_inference_threshold=2);
+----
+MAP(VARCHAR, STRUCT(d VARCHAR))	{a={'d': 30-11-2026}, A={'d': 11-30-2026}, b={'d': 30-11-2026}}
+
+query II
+select typeof(m), m from read_json('{TEMP_DIR}/mapvariant_struct.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
+----
+MAP(VARCHAR, STRUCT(d VARCHAR))	{a={'d': 30-11-2026}, A={'d': 11-30-2026}, b={'d': 30-11-2026}}
+
+# Ignored case-variant parent key does not pollute an inner MAP's date format
+statement ok
+copy (select '{"m":{"a":"01-02-2026","b":"01-02-2026"},"M":{"a":"11-30-2026","b":"11-30-2026"}}') to '{TEMP_DIR}/anc_ignored_parent.json' (format csv, quote '', header 0);
+
+query I
+select m['a'] as a from read_json('{TEMP_DIR}/anc_ignored_parent.json', case_insensitive_keys=true, map_inference_threshold=2, ignore_errors=true);
+----
+2026-02-01
