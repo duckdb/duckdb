@@ -1095,7 +1095,7 @@ TEST_CASE("Test buffer managed query result", "[api]") {
 }
 
 TEST_CASE("Test ClientInterruptState suppresses interrupts after irreversible operations", "[api]") {
-	// Verify the three-state interrupt mechanism that prevents a completed COMMIT
+	// Verify the interrupt state machine that prevents a completed COMMIT
 	// from being incorrectly reported as failed due to a late Interrupt() call.
 
 	DuckDB db;
@@ -1178,7 +1178,7 @@ TEST_CASE("Test internal connections follow the interrupts of their base client"
 	Connection con(db);
 	auto child = Connection::CreateInternal(*con.context);
 	auto grandchild = Connection::CreateInternal(*child.context);
-	REQUIRE(grandchild.context->base_context == con.context);
+	REQUIRE(grandchild.context->base_context == child.context);
 	REQUIRE(grandchild.context->internal_depth == 2);
 
 	SECTION("Interrupting the base interrupts every internal connection") {
@@ -1192,8 +1192,19 @@ TEST_CASE("Test internal connections follow the interrupts of their base client"
 
 	SECTION("Interrupting an internal connection does not interrupt the base") {
 		child.context->Interrupt();
+		REQUIRE(grandchild.context->IsInterrupted());
 		REQUIRE(!con.context->IsInterrupted());
 		child.context->ClearInterrupt();
+	}
+
+	SECTION("An internal caller shields its nested query during finalization") {
+		con.Interrupt();
+		child.context->SuppressInterrupts();
+		auto nested = Connection::CreateInternal(*child.context);
+		nested.context->query_deadline = 0;
+		REQUIRE_NOTHROW(nested.context->InterruptCheck());
+		child.context->ClearInterrupt();
+		REQUIRE_THROWS(nested.context->InterruptCheck());
 	}
 
 	SECTION("The base client's query deadline applies to internal connections while it is set") {

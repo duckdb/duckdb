@@ -132,24 +132,23 @@ TEST_CASE("Cancellation during commit stops later statements in the same query",
 	unique_ptr<QueryResult> result;
 	SECTION("autocommit") {
 		state->armed = true;
-		result = con.Query("INSERT INTO items VALUES (42); SELECT sum(sin(i)) FROM range(1000000) t(i)");
+		result = con.Query("INSERT INTO items VALUES (42); INSERT INTO items VALUES (99)");
 	}
 	SECTION("explicit commit") {
 		con.BeginTransaction();
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES (42)"));
 		state->armed = true;
-		result = con.Query("COMMIT; SELECT sum(sin(i)) FROM range(1000000) t(i)");
+		result = con.Query("COMMIT; INSERT INTO items VALUES (99)");
 	}
 	SECTION("autocommit before a pragma") {
 		state->armed = true;
-		result =
-		    con.Query("INSERT INTO items VALUES (42); PRAGMA version; SELECT sum(sin(i)) FROM range(1000000) t(i)");
+		result = con.Query("INSERT INTO items VALUES (42); PRAGMA version; INSERT INTO items VALUES (99)");
 	}
 	SECTION("explicit commit before a pragma") {
 		con.BeginTransaction();
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES (42)"));
 		state->armed = true;
-		result = con.Query("COMMIT; PRAGMA version; SELECT sum(sin(i)) FROM range(1000000) t(i)");
+		result = con.Query("COMMIT; PRAGMA version; INSERT INTO items VALUES (99)");
 	}
 	REQUIRE(state->interrupted);
 	REQUIRE(result->HasError());
@@ -164,7 +163,13 @@ TEST_CASE("Standalone binding discards cancellation from an earlier query", "[ap
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE items(i INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW item_view AS SELECT * FROM items"));
+	bool explicit_transaction = false;
 	SECTION("idle connection") {
+	}
+	SECTION("inside an explicit transaction") {
+		explicit_transaction = true;
+		con.BeginTransaction();
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO items VALUES (42)"));
 	}
 	SECTION("after direct commit") {
 		con.BeginTransaction();
@@ -182,7 +187,14 @@ TEST_CASE("Standalone binding discards cancellation from an earlier query", "[ap
 		con.Interrupt();
 		REQUIRE_NOTHROW(con.GetTableNames("PRAGMA table_info('item_view')"));
 	}
-	REQUIRE_NO_FAIL(con.Query("SELECT * FROM item_view"));
+	if (explicit_transaction) {
+		con.Commit();
+		auto result = con.Query("SELECT * FROM item_view");
+		REQUIRE_NO_FAIL(*result);
+		CHECK_COLUMN(result, 0, {42});
+	} else {
+		REQUIRE_NO_FAIL(con.Query("SELECT * FROM item_view"));
+	}
 }
 
 TEST_CASE("Test ClientContextState", "[api]") {

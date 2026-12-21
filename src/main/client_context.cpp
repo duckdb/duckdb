@@ -619,6 +619,7 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> st
 
 StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> statement) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	StatementSignature signature;
 	ErrorData bind_error;
 	RunFunctionInTransactionInternal(
@@ -729,8 +730,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatementInternal(ClientContextLock
 unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientContextLock &lock,
                                                                       unique_ptr<SQLStatement> statement,
                                                                       const char *refusal) {
-	StatementPreprocessor preprocessor(*this);
-	auto expanded = preprocessor.PreprocessStatement(lock, std::move(statement));
+	auto expanded = PreprocessStatementInternal(lock, std::move(statement));
 	if (expanded.statements.size() != 1) {
 		throw InvalidInputException(refusal);
 	}
@@ -740,7 +740,7 @@ unique_ptr<SQLStatement> ClientContext::ExpandSingleStatementInternal(ClientCont
 PreprocessedStatement ClientContext::PreprocessStatementInternal(ClientContextLock &lock,
                                                                  unique_ptr<SQLStatement> statement) {
 	StatementPreprocessor preprocessor(*this);
-	return preprocessor.PreprocessStatement(lock, std::move(statement), true);
+	return preprocessor.PreprocessStatement(lock, std::move(statement));
 }
 
 unique_ptr<QueryResult> ClientContext::RunStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
@@ -1225,26 +1225,23 @@ bool ClientContext::HasQueryDeadline() const {
 	return query_deadline.IsValid() || (base_context && base_context->HasQueryDeadline());
 }
 
-static bool InterruptsSuppressed(const ClientContext &context) {
-	// Internal queries can have their own deadline while their caller is finalizing.
-	auto state = context.interrupt_state.load(std::memory_order_relaxed);
-	return state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
-	       state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED ||
-	       (context.base_context && InterruptsSuppressed(*context.base_context));
-}
-
 bool ClientContext::QueryDeadlinePassed() const {
-	if (InterruptsSuppressed(*this)) {
-		return false;
-	}
-	if (query_deadline.IsValid()) {
-		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
-		if (now >= query_deadline.GetIndex()) {
-			return true;
+	// An ancestor that is finalizing shields the entire chain, including earlier deadlines on its children.
+	optional_idx earliest;
+	for (auto current = this; current; current = current->base_context.get()) {
+		auto state = current->interrupt_state.load(std::memory_order_relaxed);
+		if (state == ClientInterruptState::INTERRUPTS_SUPPRESSED ||
+		    state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+			return false;
+		}
+		if (current->query_deadline.IsValid() &&
+		    (!earliest.IsValid() || current->query_deadline.GetIndex() < earliest.GetIndex())) {
+			earliest = current->query_deadline;
 		}
 	}
-	// an internal connection is also out of time when the query it runs on behalf of is
-	return base_context && base_context->QueryDeadlinePassed();
+	return earliest.IsValid() &&
+	       NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count()) >=
+	           earliest.GetIndex();
 }
 
 void ClientContext::CancelTransaction() {
@@ -1372,13 +1369,14 @@ void ClientContext::RunTransactionStatement(const TransactionInfo &info) {
 	RunTransactionStatementInternal(info);
 }
 
-void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
-                                                     bool requires_valid_transaction) {
-	RunFunctionInTransactionInternal(lock, fun, requires_valid_transaction, false);
+void ClientContext::BeginStandaloneOperation() {
+	if (!active_query) {
+		ClearInterrupt();
+	}
 }
 
 void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
-                                                     bool requires_valid_transaction, bool preserve_interrupts) {
+                                                     bool requires_valid_transaction) {
 	if (requires_valid_transaction && transaction.HasActiveTransaction() &&
 	    ValidChecker::IsInvalidated(ActiveTransaction())) {
 		throw TransactionException(ErrorManager::FormatException(*this, ErrorType::INVALIDATED_TRANSACTION));
@@ -1389,11 +1387,7 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 	if (require_new_transaction) {
 		D_ASSERT(!active_query);
 		transaction.BeginTransaction();
-		if (preserve_interrupts) {
-			RestoreInterrupts();
-		} else {
-			ClearInterrupt();
-		}
+		RestoreInterrupts();
 	}
 	try {
 		fun();
@@ -1421,6 +1415,7 @@ void ClientContext::RunFunctionInTransactionInternal(ClientContextLock &lock, co
 
 void ClientContext::RunFunctionInTransaction(const std::function<void(void)> &fun, bool requires_valid_transaction) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	RunFunctionInTransactionInternal(*lock, fun, requires_valid_transaction);
 }
 
@@ -1466,6 +1461,7 @@ void ClientContext::Append(TableDescription &description, ColumnDataCollection &
 
 unordered_set<string> ClientContext::GetTableNames(const string &query, const bool qualified) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 
 	// Preprocess before binding so PRAGMA reparse / macro expansion happens up front — GetTableNames
 	// extracts names from the *underlying* query (e.g. `PRAGMA tpch(1)` -> the TPC-H SELECT, whose
@@ -1550,6 +1546,7 @@ ClientProperties ClientContext::GetClientProperties() {
 
 LogicalType ClientContext::ParseLogicalType(const string &type) {
 	auto lock = LockContext();
+	BeginStandaloneOperation();
 	LogicalType logical_type;
 	RunFunctionInTransactionInternal(*lock,
 	                                 [&]() { logical_type = TypeManager::Get(*db).ParseLogicalType(type, *this); });

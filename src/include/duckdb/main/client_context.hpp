@@ -128,7 +128,7 @@ public:
 	atomic<ClientInterruptState> interrupt_state {ClientInterruptState::NOT_INTERRUPTED};
 	//! The deadline for the current query (milliseconds since epoch)
 	optional_idx query_deadline;
-	//! For an internal connection created on behalf of another client: the outermost client, whose interrupts and
+	//! For an internal connection created on behalf of another client: the immediate caller, whose interrupts and
 	//! query deadline also apply. An internal connection runs within a query of its base client.
 	shared_ptr<ClientContext> base_context;
 	//! The number of internal connections between this client and its base client (0 for a base client)
@@ -266,9 +266,6 @@ public:
 	//! Same as RunFunctionInTransaction, but does not obtain a lock on the client context or check for validation
 	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
 	                                                 bool requires_valid_transaction = true);
-	//! Statement expansion within an existing query must preserve cancellation from its earlier statements.
-	DUCKDB_API void RunFunctionInTransactionInternal(ClientContextLock &lock, const std::function<void(void)> &fun,
-	                                                 bool requires_valid_transaction, bool preserve_interrupts);
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
@@ -339,6 +336,8 @@ public:
 	DUCKDB_API LogicalType ParseLogicalType(const string &type);
 
 private:
+	//! Discard stale cancellation unless an open query still owns it.
+	void BeginStandaloneOperation();
 	//! End statement-scoped suppression while preserving deferred cancellation.
 	void RestoreInterrupts();
 

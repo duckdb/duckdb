@@ -29,8 +29,7 @@ public:
 	explicit StatementPreprocessor(ClientContext &context);
 
 	//! Expands one user statement, in a transaction of its own unless one is active
-	PreprocessedStatement PreprocessStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
-	                                          bool preserve_interrupts = false);
+	PreprocessedStatement PreprocessStatement(ClientContextLock &lock, unique_ptr<SQLStatement> statement);
 	//! Expands one user statement, for a caller that already runs inside a transaction
 	PreprocessedStatement ExpandStatement(unique_ptr<SQLStatement> statement) const;
 
