@@ -140,3 +140,28 @@ query I
 SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM (SELECT 3 AS k) s, generate_series(1, s.k) WITH ORDINALITY AS u(x, o)', resolve_bindings := false)).sql IS NOT NULL;
 ----
 true
+
+# a consumed file filter names a column the scan does not read
+statement ok
+COPY (SELECT * FROM (VALUES (10, 1), (11, 1), (20, 2), (21, 2)) AS rows(a, h)) TO '{TEMP_DIR}/drift_hive' (FORMAT parquet, PARTITION_BY (h));
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT a FROM read_parquet(''{TEMP_DIR}/drift_hive/**/*.parquet'', hive_partitioning := true) WHERE h = 1', optimize := true, resolve_bindings := false));
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported')) ORDER BY ALL;
+----
+10
+11
+
+# a new partition key takes the position of the filtered one
+statement ok
+COPY (SELECT * FROM (VALUES (10, 2, 1), (11, 2, 1), (20, 1, 2), (21, 1, 2)) AS rows(a, g, h)) TO '{TEMP_DIR}/drift_hive' (FORMAT parquet, PARTITION_BY (g, h), OVERWRITE);
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column 1 was serialized with name "h", but now has name "g"

@@ -649,6 +649,21 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		if (function.get_virtual_columns) {
 			virtual_columns = function.get_virtual_columns(context, bind_data.get());
 		}
+		auto check_name = [&](idx_t idx) {
+			if (!check_names) {
+				return;
+			}
+			if (idx >= saved_names.size() || idx >= bind_names.size()) {
+				throw SerializationException("Table function deserialization failure in function %s - column "
+				                             "%llu has no name to compare",
+				                             function.GetName(), idx);
+			}
+			if (!(saved_names[idx] == bind_names[idx])) {
+				throw SerializationException("Table function deserialization failure in function %s - column "
+				                             "%llu was serialized with name %s, but now has name %s",
+				                             function.GetName(), idx, saved_names[idx], bind_names[idx]);
+			}
+		};
 		for (auto &col_id : result->column_ids) {
 			if (col_id.IsVirtualColumn()) {
 				auto idx = col_id.GetPrimaryIndex();
@@ -666,19 +681,19 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 					                             "name %s was serialized with type %s, but now has type %s",
 					                             function.GetName(), col_name, ret_type, bind_return_types[idx]);
 				}
-				if (!check_names) {
+				check_name(idx);
+			}
+		}
+		// consumed file filters name source columns that the scan may not read
+		if (result->extra_info.file_filter_expressions) {
+			for (auto &filter : *result->extra_info.file_filter_expressions) {
+				if (!filter) {
 					continue;
 				}
-				if (idx >= saved_names.size() || idx >= bind_names.size()) {
-					throw SerializationException("Table function deserialization failure in function %s - column "
-					                             "%llu has no name to compare",
-					                             function.GetName(), idx);
-				}
-				if (!(saved_names[idx] == bind_names[idx])) {
-					throw SerializationException("Table function deserialization failure in function %s - column "
-					                             "%llu was serialized with name %s, but now has name %s",
-					                             function.GetName(), idx, saved_names[idx], bind_names[idx]);
-				}
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    *filter, [&](const BoundColumnRefExpression &column) {
+					    check_name(column.Binding().column_index.GetIndex());
+				    });
 			}
 		}
 		result->returned_types = std::move(bind_return_types);
