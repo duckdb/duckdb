@@ -1,0 +1,142 @@
+# name: test/sql/json/test_json_deserialize_plan_scan_names.test
+# description: A scan that is bound again from its call is checked against the column names of its first binding
+# group: [json]
+
+require json
+
+require parquet
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g) TO '{TEMP_DIR}/drift.parquet';
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g) TO '{TEMP_DIR}/drift.csv' (HEADER);
+
+statement ok
+CREATE TABLE saved AS SELECT * FROM (VALUES
+	('parquet', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') WHERE a > 5', resolve_bindings := false)),
+	('parquet optimized', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') WHERE a > 5', optimize := true, resolve_bindings := false)),
+	('parquet alias', json_serialize_plan('SELECT y FROM read_parquet(''{TEMP_DIR}/drift.parquet'') AS r(x, y) WHERE x > 5', resolve_bindings := false)),
+	('parquet partial alias', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') AS r(x) WHERE x > 5', resolve_bindings := false)),
+	('csv', json_serialize_plan('SELECT g FROM read_csv(''{TEMP_DIR}/drift.csv'') WHERE a > 5', resolve_bindings := false)),
+	('csv alias', json_serialize_plan('SELECT y FROM read_csv(''{TEMP_DIR}/drift.csv'') AS r(x, y) WHERE x > 5', resolve_bindings := false))
+) v(name, doc);
+
+# the document holds the names the binding returned, not the aliases
+query I
+SELECT count(*) FROM saved WHERE doc::VARCHAR LIKE '%"bound_names":["a","g"]%';
+----
+6
+
+# the file is unchanged: every document reads back, and its SQL returns the column the query selected
+query I
+SELECT count(*) FROM saved WHERE json_deserialize_plan(doc).sql IS NOT NULL;
+----
+6
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet alias');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv alias');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+# names compare without case
+statement ok
+COPY (SELECT 10 AS "A", 20 AS "G") TO '{TEMP_DIR}/drift.parquet';
+
+query I
+SELECT count(*) FROM saved WHERE name LIKE 'parquet%' AND json_deserialize_plan(doc).sql IS NOT NULL;
+----
+4
+
+# both columns keep their type and swap their position
+statement ok
+COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift.parquet';
+
+statement ok
+COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift.csv' (HEADER);
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet';
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+# the optimizer decides which column the scan reads first
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet optimized';
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet alias';
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet partial alias';
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv';
+----
+Serialization Error: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv alias';
+----
+Serialization Error: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+
+# the error leaves the database usable
+query I
+SELECT count(*) FROM saved;
+----
+6
+
+# a document without the names, as an older version wrote it, still reads
+query I
+SELECT count(*) FROM saved WHERE json_deserialize_plan(regexp_replace(doc::VARCHAR, '"bound_names":\[[^\]]*\],?', '')::JSON).sql IS NOT NULL;
+----
+6
+
+# a column that is not read may change its name
+statement ok
+COPY (SELECT 10 AS a, 20 AS g, 30 AS h) TO '{TEMP_DIR}/drift_unread.parquet';
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift_unread.parquet'') WHERE a > 5', resolve_bindings := false));
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g, 30 AS other) TO '{TEMP_DIR}/drift_unread.parquet';
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+# an ordinality column and an alias list keep the names aligned
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM (SELECT 3 AS k) s, generate_series(1, s.k) WITH ORDINALITY AS u(x, o)', resolve_bindings := false)).sql IS NOT NULL;
+----
+true

@@ -502,6 +502,9 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(217, "table_filters_by_projection", true);
 	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
+	// a scan that is bound again is checked against the names of its first binding
+	serializer.WritePropertyWithDefault(220, "bound_names",
+	                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_names);
 }
 
 //! A scan bound again from its call arguments has the full file list. File predicates the first binding consumed
@@ -595,6 +598,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	result->has_pushed_projection =
 	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
 	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
+	deserializer.ReadPropertyWithDefault(220, "bound_names", result->bound_names);
 	if (!legacy_column_ids.empty()) {
 		if (!result->column_ids.empty()) {
 			throw SerializationException(
@@ -622,6 +626,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 			throw InternalException("Table function %s has neither bind nor (de)serialize", function.GetName());
 		}
 		bind_data = function.bind(context, input, bind_return_types, bind_names);
+		// a plan written by an older version does not hold the names of its first binding
+		auto check_names = !result->bound_names.empty();
+		auto saved_names = std::move(result->bound_names);
+		result->bound_names = bind_names;
 		if (result->ordinality_idx.IsValid()) {
 			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {
 				throw SerializationException("Table function deserialization failure in function %s - ordinality "
@@ -631,6 +639,12 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 			}
 			auto ordinality_pos = bind_return_types.begin() + NumericCast<int64_t>(result->ordinality_idx.GetIndex());
 			bind_return_types.emplace(ordinality_pos, LogicalType::BIGINT);
+			// keep the names aligned with the types
+			auto ordinality_idx = result->ordinality_idx.GetIndex();
+			bind_names.emplace(bind_names.begin() + NumericCast<int64_t>(MinValue(ordinality_idx, bind_names.size())),
+			                   Identifier());
+			saved_names.emplace(
+			    saved_names.begin() + NumericCast<int64_t>(MinValue(ordinality_idx, saved_names.size())), Identifier());
 		}
 		if (function.get_virtual_columns) {
 			virtual_columns = function.get_virtual_columns(context, bind_data.get());
@@ -651,6 +665,19 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 					throw SerializationException("Table function deserialization failure in function %s - column with "
 					                             "name %s was serialized with type %s, but now has type %s",
 					                             function.GetName(), col_name, ret_type, bind_return_types[idx]);
+				}
+				if (!check_names) {
+					continue;
+				}
+				if (idx >= saved_names.size() || idx >= bind_names.size()) {
+					throw SerializationException("Table function deserialization failure in function %s - column "
+					                             "%llu has no name to compare",
+					                             function.GetName(), idx);
+				}
+				if (!(saved_names[idx] == bind_names[idx])) {
+					throw SerializationException("Table function deserialization failure in function %s - column "
+					                             "%llu was serialized with name %s, but now has name %s",
+					                             function.GetName(), idx, saved_names[idx], bind_names[idx]);
 				}
 			}
 		}
