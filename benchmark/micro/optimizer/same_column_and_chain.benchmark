@@ -1,5 +1,5 @@
 # name: benchmark/micro/optimizer/same_column_and_chain.benchmark
-# description: Plan and run 1430 AND-ed filters on one column (the scan filter must stay one flat AND)
+# description: Plan and run 1430 AND-ed filters on one column
 # group: [optimizer]
 
 name Same Column AND Chain
@@ -8,151 +8,10 @@ subgroup optimizer
 
 load
 CREATE TABLE t AS SELECT range::INTEGER AS c FROM range(20000);
+SET VARIABLE and_chain_sql = (SELECT 'SELECT count(*) FROM t WHERE ' || string_agg(format('c <> {}', i * 7), ' AND ' ORDER BY i) FROM range(1430) r(i));
 
 run
-SELECT count(*) FROM t WHERE c <> 0 AND c <> 7 AND c <> 14 AND c <> 21 AND c <> 28 AND c <> 35 AND c <> 42 AND c <> 49 AND c <> 56 AND c <> 63
-AND c <> 70 AND c <> 77 AND c <> 84 AND c <> 91 AND c <> 98 AND c <> 105 AND c <> 112 AND c <> 119 AND c <> 126 AND c <> 133
-AND c <> 140 AND c <> 147 AND c <> 154 AND c <> 161 AND c <> 168 AND c <> 175 AND c <> 182 AND c <> 189 AND c <> 196 AND c <> 203
-AND c <> 210 AND c <> 217 AND c <> 224 AND c <> 231 AND c <> 238 AND c <> 245 AND c <> 252 AND c <> 259 AND c <> 266 AND c <> 273
-AND c <> 280 AND c <> 287 AND c <> 294 AND c <> 301 AND c <> 308 AND c <> 315 AND c <> 322 AND c <> 329 AND c <> 336 AND c <> 343
-AND c <> 350 AND c <> 357 AND c <> 364 AND c <> 371 AND c <> 378 AND c <> 385 AND c <> 392 AND c <> 399 AND c <> 406 AND c <> 413
-AND c <> 420 AND c <> 427 AND c <> 434 AND c <> 441 AND c <> 448 AND c <> 455 AND c <> 462 AND c <> 469 AND c <> 476 AND c <> 483
-AND c <> 490 AND c <> 497 AND c <> 504 AND c <> 511 AND c <> 518 AND c <> 525 AND c <> 532 AND c <> 539 AND c <> 546 AND c <> 553
-AND c <> 560 AND c <> 567 AND c <> 574 AND c <> 581 AND c <> 588 AND c <> 595 AND c <> 602 AND c <> 609 AND c <> 616 AND c <> 623
-AND c <> 630 AND c <> 637 AND c <> 644 AND c <> 651 AND c <> 658 AND c <> 665 AND c <> 672 AND c <> 679 AND c <> 686 AND c <> 693
-AND c <> 700 AND c <> 707 AND c <> 714 AND c <> 721 AND c <> 728 AND c <> 735 AND c <> 742 AND c <> 749 AND c <> 756 AND c <> 763
-AND c <> 770 AND c <> 777 AND c <> 784 AND c <> 791 AND c <> 798 AND c <> 805 AND c <> 812 AND c <> 819 AND c <> 826 AND c <> 833
-AND c <> 840 AND c <> 847 AND c <> 854 AND c <> 861 AND c <> 868 AND c <> 875 AND c <> 882 AND c <> 889 AND c <> 896 AND c <> 903
-AND c <> 910 AND c <> 917 AND c <> 924 AND c <> 931 AND c <> 938 AND c <> 945 AND c <> 952 AND c <> 959 AND c <> 966 AND c <> 973
-AND c <> 980 AND c <> 987 AND c <> 994 AND c <> 1001 AND c <> 1008 AND c <> 1015 AND c <> 1022 AND c <> 1029 AND c <> 1036 AND c <> 1043
-AND c <> 1050 AND c <> 1057 AND c <> 1064 AND c <> 1071 AND c <> 1078 AND c <> 1085 AND c <> 1092 AND c <> 1099 AND c <> 1106 AND c <> 1113
-AND c <> 1120 AND c <> 1127 AND c <> 1134 AND c <> 1141 AND c <> 1148 AND c <> 1155 AND c <> 1162 AND c <> 1169 AND c <> 1176 AND c <> 1183
-AND c <> 1190 AND c <> 1197 AND c <> 1204 AND c <> 1211 AND c <> 1218 AND c <> 1225 AND c <> 1232 AND c <> 1239 AND c <> 1246 AND c <> 1253
-AND c <> 1260 AND c <> 1267 AND c <> 1274 AND c <> 1281 AND c <> 1288 AND c <> 1295 AND c <> 1302 AND c <> 1309 AND c <> 1316 AND c <> 1323
-AND c <> 1330 AND c <> 1337 AND c <> 1344 AND c <> 1351 AND c <> 1358 AND c <> 1365 AND c <> 1372 AND c <> 1379 AND c <> 1386 AND c <> 1393
-AND c <> 1400 AND c <> 1407 AND c <> 1414 AND c <> 1421 AND c <> 1428 AND c <> 1435 AND c <> 1442 AND c <> 1449 AND c <> 1456 AND c <> 1463
-AND c <> 1470 AND c <> 1477 AND c <> 1484 AND c <> 1491 AND c <> 1498 AND c <> 1505 AND c <> 1512 AND c <> 1519 AND c <> 1526 AND c <> 1533
-AND c <> 1540 AND c <> 1547 AND c <> 1554 AND c <> 1561 AND c <> 1568 AND c <> 1575 AND c <> 1582 AND c <> 1589 AND c <> 1596 AND c <> 1603
-AND c <> 1610 AND c <> 1617 AND c <> 1624 AND c <> 1631 AND c <> 1638 AND c <> 1645 AND c <> 1652 AND c <> 1659 AND c <> 1666 AND c <> 1673
-AND c <> 1680 AND c <> 1687 AND c <> 1694 AND c <> 1701 AND c <> 1708 AND c <> 1715 AND c <> 1722 AND c <> 1729 AND c <> 1736 AND c <> 1743
-AND c <> 1750 AND c <> 1757 AND c <> 1764 AND c <> 1771 AND c <> 1778 AND c <> 1785 AND c <> 1792 AND c <> 1799 AND c <> 1806 AND c <> 1813
-AND c <> 1820 AND c <> 1827 AND c <> 1834 AND c <> 1841 AND c <> 1848 AND c <> 1855 AND c <> 1862 AND c <> 1869 AND c <> 1876 AND c <> 1883
-AND c <> 1890 AND c <> 1897 AND c <> 1904 AND c <> 1911 AND c <> 1918 AND c <> 1925 AND c <> 1932 AND c <> 1939 AND c <> 1946 AND c <> 1953
-AND c <> 1960 AND c <> 1967 AND c <> 1974 AND c <> 1981 AND c <> 1988 AND c <> 1995 AND c <> 2002 AND c <> 2009 AND c <> 2016 AND c <> 2023
-AND c <> 2030 AND c <> 2037 AND c <> 2044 AND c <> 2051 AND c <> 2058 AND c <> 2065 AND c <> 2072 AND c <> 2079 AND c <> 2086 AND c <> 2093
-AND c <> 2100 AND c <> 2107 AND c <> 2114 AND c <> 2121 AND c <> 2128 AND c <> 2135 AND c <> 2142 AND c <> 2149 AND c <> 2156 AND c <> 2163
-AND c <> 2170 AND c <> 2177 AND c <> 2184 AND c <> 2191 AND c <> 2198 AND c <> 2205 AND c <> 2212 AND c <> 2219 AND c <> 2226 AND c <> 2233
-AND c <> 2240 AND c <> 2247 AND c <> 2254 AND c <> 2261 AND c <> 2268 AND c <> 2275 AND c <> 2282 AND c <> 2289 AND c <> 2296 AND c <> 2303
-AND c <> 2310 AND c <> 2317 AND c <> 2324 AND c <> 2331 AND c <> 2338 AND c <> 2345 AND c <> 2352 AND c <> 2359 AND c <> 2366 AND c <> 2373
-AND c <> 2380 AND c <> 2387 AND c <> 2394 AND c <> 2401 AND c <> 2408 AND c <> 2415 AND c <> 2422 AND c <> 2429 AND c <> 2436 AND c <> 2443
-AND c <> 2450 AND c <> 2457 AND c <> 2464 AND c <> 2471 AND c <> 2478 AND c <> 2485 AND c <> 2492 AND c <> 2499 AND c <> 2506 AND c <> 2513
-AND c <> 2520 AND c <> 2527 AND c <> 2534 AND c <> 2541 AND c <> 2548 AND c <> 2555 AND c <> 2562 AND c <> 2569 AND c <> 2576 AND c <> 2583
-AND c <> 2590 AND c <> 2597 AND c <> 2604 AND c <> 2611 AND c <> 2618 AND c <> 2625 AND c <> 2632 AND c <> 2639 AND c <> 2646 AND c <> 2653
-AND c <> 2660 AND c <> 2667 AND c <> 2674 AND c <> 2681 AND c <> 2688 AND c <> 2695 AND c <> 2702 AND c <> 2709 AND c <> 2716 AND c <> 2723
-AND c <> 2730 AND c <> 2737 AND c <> 2744 AND c <> 2751 AND c <> 2758 AND c <> 2765 AND c <> 2772 AND c <> 2779 AND c <> 2786 AND c <> 2793
-AND c <> 2800 AND c <> 2807 AND c <> 2814 AND c <> 2821 AND c <> 2828 AND c <> 2835 AND c <> 2842 AND c <> 2849 AND c <> 2856 AND c <> 2863
-AND c <> 2870 AND c <> 2877 AND c <> 2884 AND c <> 2891 AND c <> 2898 AND c <> 2905 AND c <> 2912 AND c <> 2919 AND c <> 2926 AND c <> 2933
-AND c <> 2940 AND c <> 2947 AND c <> 2954 AND c <> 2961 AND c <> 2968 AND c <> 2975 AND c <> 2982 AND c <> 2989 AND c <> 2996 AND c <> 3003
-AND c <> 3010 AND c <> 3017 AND c <> 3024 AND c <> 3031 AND c <> 3038 AND c <> 3045 AND c <> 3052 AND c <> 3059 AND c <> 3066 AND c <> 3073
-AND c <> 3080 AND c <> 3087 AND c <> 3094 AND c <> 3101 AND c <> 3108 AND c <> 3115 AND c <> 3122 AND c <> 3129 AND c <> 3136 AND c <> 3143
-AND c <> 3150 AND c <> 3157 AND c <> 3164 AND c <> 3171 AND c <> 3178 AND c <> 3185 AND c <> 3192 AND c <> 3199 AND c <> 3206 AND c <> 3213
-AND c <> 3220 AND c <> 3227 AND c <> 3234 AND c <> 3241 AND c <> 3248 AND c <> 3255 AND c <> 3262 AND c <> 3269 AND c <> 3276 AND c <> 3283
-AND c <> 3290 AND c <> 3297 AND c <> 3304 AND c <> 3311 AND c <> 3318 AND c <> 3325 AND c <> 3332 AND c <> 3339 AND c <> 3346 AND c <> 3353
-AND c <> 3360 AND c <> 3367 AND c <> 3374 AND c <> 3381 AND c <> 3388 AND c <> 3395 AND c <> 3402 AND c <> 3409 AND c <> 3416 AND c <> 3423
-AND c <> 3430 AND c <> 3437 AND c <> 3444 AND c <> 3451 AND c <> 3458 AND c <> 3465 AND c <> 3472 AND c <> 3479 AND c <> 3486 AND c <> 3493
-AND c <> 3500 AND c <> 3507 AND c <> 3514 AND c <> 3521 AND c <> 3528 AND c <> 3535 AND c <> 3542 AND c <> 3549 AND c <> 3556 AND c <> 3563
-AND c <> 3570 AND c <> 3577 AND c <> 3584 AND c <> 3591 AND c <> 3598 AND c <> 3605 AND c <> 3612 AND c <> 3619 AND c <> 3626 AND c <> 3633
-AND c <> 3640 AND c <> 3647 AND c <> 3654 AND c <> 3661 AND c <> 3668 AND c <> 3675 AND c <> 3682 AND c <> 3689 AND c <> 3696 AND c <> 3703
-AND c <> 3710 AND c <> 3717 AND c <> 3724 AND c <> 3731 AND c <> 3738 AND c <> 3745 AND c <> 3752 AND c <> 3759 AND c <> 3766 AND c <> 3773
-AND c <> 3780 AND c <> 3787 AND c <> 3794 AND c <> 3801 AND c <> 3808 AND c <> 3815 AND c <> 3822 AND c <> 3829 AND c <> 3836 AND c <> 3843
-AND c <> 3850 AND c <> 3857 AND c <> 3864 AND c <> 3871 AND c <> 3878 AND c <> 3885 AND c <> 3892 AND c <> 3899 AND c <> 3906 AND c <> 3913
-AND c <> 3920 AND c <> 3927 AND c <> 3934 AND c <> 3941 AND c <> 3948 AND c <> 3955 AND c <> 3962 AND c <> 3969 AND c <> 3976 AND c <> 3983
-AND c <> 3990 AND c <> 3997 AND c <> 4004 AND c <> 4011 AND c <> 4018 AND c <> 4025 AND c <> 4032 AND c <> 4039 AND c <> 4046 AND c <> 4053
-AND c <> 4060 AND c <> 4067 AND c <> 4074 AND c <> 4081 AND c <> 4088 AND c <> 4095 AND c <> 4102 AND c <> 4109 AND c <> 4116 AND c <> 4123
-AND c <> 4130 AND c <> 4137 AND c <> 4144 AND c <> 4151 AND c <> 4158 AND c <> 4165 AND c <> 4172 AND c <> 4179 AND c <> 4186 AND c <> 4193
-AND c <> 4200 AND c <> 4207 AND c <> 4214 AND c <> 4221 AND c <> 4228 AND c <> 4235 AND c <> 4242 AND c <> 4249 AND c <> 4256 AND c <> 4263
-AND c <> 4270 AND c <> 4277 AND c <> 4284 AND c <> 4291 AND c <> 4298 AND c <> 4305 AND c <> 4312 AND c <> 4319 AND c <> 4326 AND c <> 4333
-AND c <> 4340 AND c <> 4347 AND c <> 4354 AND c <> 4361 AND c <> 4368 AND c <> 4375 AND c <> 4382 AND c <> 4389 AND c <> 4396 AND c <> 4403
-AND c <> 4410 AND c <> 4417 AND c <> 4424 AND c <> 4431 AND c <> 4438 AND c <> 4445 AND c <> 4452 AND c <> 4459 AND c <> 4466 AND c <> 4473
-AND c <> 4480 AND c <> 4487 AND c <> 4494 AND c <> 4501 AND c <> 4508 AND c <> 4515 AND c <> 4522 AND c <> 4529 AND c <> 4536 AND c <> 4543
-AND c <> 4550 AND c <> 4557 AND c <> 4564 AND c <> 4571 AND c <> 4578 AND c <> 4585 AND c <> 4592 AND c <> 4599 AND c <> 4606 AND c <> 4613
-AND c <> 4620 AND c <> 4627 AND c <> 4634 AND c <> 4641 AND c <> 4648 AND c <> 4655 AND c <> 4662 AND c <> 4669 AND c <> 4676 AND c <> 4683
-AND c <> 4690 AND c <> 4697 AND c <> 4704 AND c <> 4711 AND c <> 4718 AND c <> 4725 AND c <> 4732 AND c <> 4739 AND c <> 4746 AND c <> 4753
-AND c <> 4760 AND c <> 4767 AND c <> 4774 AND c <> 4781 AND c <> 4788 AND c <> 4795 AND c <> 4802 AND c <> 4809 AND c <> 4816 AND c <> 4823
-AND c <> 4830 AND c <> 4837 AND c <> 4844 AND c <> 4851 AND c <> 4858 AND c <> 4865 AND c <> 4872 AND c <> 4879 AND c <> 4886 AND c <> 4893
-AND c <> 4900 AND c <> 4907 AND c <> 4914 AND c <> 4921 AND c <> 4928 AND c <> 4935 AND c <> 4942 AND c <> 4949 AND c <> 4956 AND c <> 4963
-AND c <> 4970 AND c <> 4977 AND c <> 4984 AND c <> 4991 AND c <> 4998 AND c <> 5005 AND c <> 5012 AND c <> 5019 AND c <> 5026 AND c <> 5033
-AND c <> 5040 AND c <> 5047 AND c <> 5054 AND c <> 5061 AND c <> 5068 AND c <> 5075 AND c <> 5082 AND c <> 5089 AND c <> 5096 AND c <> 5103
-AND c <> 5110 AND c <> 5117 AND c <> 5124 AND c <> 5131 AND c <> 5138 AND c <> 5145 AND c <> 5152 AND c <> 5159 AND c <> 5166 AND c <> 5173
-AND c <> 5180 AND c <> 5187 AND c <> 5194 AND c <> 5201 AND c <> 5208 AND c <> 5215 AND c <> 5222 AND c <> 5229 AND c <> 5236 AND c <> 5243
-AND c <> 5250 AND c <> 5257 AND c <> 5264 AND c <> 5271 AND c <> 5278 AND c <> 5285 AND c <> 5292 AND c <> 5299 AND c <> 5306 AND c <> 5313
-AND c <> 5320 AND c <> 5327 AND c <> 5334 AND c <> 5341 AND c <> 5348 AND c <> 5355 AND c <> 5362 AND c <> 5369 AND c <> 5376 AND c <> 5383
-AND c <> 5390 AND c <> 5397 AND c <> 5404 AND c <> 5411 AND c <> 5418 AND c <> 5425 AND c <> 5432 AND c <> 5439 AND c <> 5446 AND c <> 5453
-AND c <> 5460 AND c <> 5467 AND c <> 5474 AND c <> 5481 AND c <> 5488 AND c <> 5495 AND c <> 5502 AND c <> 5509 AND c <> 5516 AND c <> 5523
-AND c <> 5530 AND c <> 5537 AND c <> 5544 AND c <> 5551 AND c <> 5558 AND c <> 5565 AND c <> 5572 AND c <> 5579 AND c <> 5586 AND c <> 5593
-AND c <> 5600 AND c <> 5607 AND c <> 5614 AND c <> 5621 AND c <> 5628 AND c <> 5635 AND c <> 5642 AND c <> 5649 AND c <> 5656 AND c <> 5663
-AND c <> 5670 AND c <> 5677 AND c <> 5684 AND c <> 5691 AND c <> 5698 AND c <> 5705 AND c <> 5712 AND c <> 5719 AND c <> 5726 AND c <> 5733
-AND c <> 5740 AND c <> 5747 AND c <> 5754 AND c <> 5761 AND c <> 5768 AND c <> 5775 AND c <> 5782 AND c <> 5789 AND c <> 5796 AND c <> 5803
-AND c <> 5810 AND c <> 5817 AND c <> 5824 AND c <> 5831 AND c <> 5838 AND c <> 5845 AND c <> 5852 AND c <> 5859 AND c <> 5866 AND c <> 5873
-AND c <> 5880 AND c <> 5887 AND c <> 5894 AND c <> 5901 AND c <> 5908 AND c <> 5915 AND c <> 5922 AND c <> 5929 AND c <> 5936 AND c <> 5943
-AND c <> 5950 AND c <> 5957 AND c <> 5964 AND c <> 5971 AND c <> 5978 AND c <> 5985 AND c <> 5992 AND c <> 5999 AND c <> 6006 AND c <> 6013
-AND c <> 6020 AND c <> 6027 AND c <> 6034 AND c <> 6041 AND c <> 6048 AND c <> 6055 AND c <> 6062 AND c <> 6069 AND c <> 6076 AND c <> 6083
-AND c <> 6090 AND c <> 6097 AND c <> 6104 AND c <> 6111 AND c <> 6118 AND c <> 6125 AND c <> 6132 AND c <> 6139 AND c <> 6146 AND c <> 6153
-AND c <> 6160 AND c <> 6167 AND c <> 6174 AND c <> 6181 AND c <> 6188 AND c <> 6195 AND c <> 6202 AND c <> 6209 AND c <> 6216 AND c <> 6223
-AND c <> 6230 AND c <> 6237 AND c <> 6244 AND c <> 6251 AND c <> 6258 AND c <> 6265 AND c <> 6272 AND c <> 6279 AND c <> 6286 AND c <> 6293
-AND c <> 6300 AND c <> 6307 AND c <> 6314 AND c <> 6321 AND c <> 6328 AND c <> 6335 AND c <> 6342 AND c <> 6349 AND c <> 6356 AND c <> 6363
-AND c <> 6370 AND c <> 6377 AND c <> 6384 AND c <> 6391 AND c <> 6398 AND c <> 6405 AND c <> 6412 AND c <> 6419 AND c <> 6426 AND c <> 6433
-AND c <> 6440 AND c <> 6447 AND c <> 6454 AND c <> 6461 AND c <> 6468 AND c <> 6475 AND c <> 6482 AND c <> 6489 AND c <> 6496 AND c <> 6503
-AND c <> 6510 AND c <> 6517 AND c <> 6524 AND c <> 6531 AND c <> 6538 AND c <> 6545 AND c <> 6552 AND c <> 6559 AND c <> 6566 AND c <> 6573
-AND c <> 6580 AND c <> 6587 AND c <> 6594 AND c <> 6601 AND c <> 6608 AND c <> 6615 AND c <> 6622 AND c <> 6629 AND c <> 6636 AND c <> 6643
-AND c <> 6650 AND c <> 6657 AND c <> 6664 AND c <> 6671 AND c <> 6678 AND c <> 6685 AND c <> 6692 AND c <> 6699 AND c <> 6706 AND c <> 6713
-AND c <> 6720 AND c <> 6727 AND c <> 6734 AND c <> 6741 AND c <> 6748 AND c <> 6755 AND c <> 6762 AND c <> 6769 AND c <> 6776 AND c <> 6783
-AND c <> 6790 AND c <> 6797 AND c <> 6804 AND c <> 6811 AND c <> 6818 AND c <> 6825 AND c <> 6832 AND c <> 6839 AND c <> 6846 AND c <> 6853
-AND c <> 6860 AND c <> 6867 AND c <> 6874 AND c <> 6881 AND c <> 6888 AND c <> 6895 AND c <> 6902 AND c <> 6909 AND c <> 6916 AND c <> 6923
-AND c <> 6930 AND c <> 6937 AND c <> 6944 AND c <> 6951 AND c <> 6958 AND c <> 6965 AND c <> 6972 AND c <> 6979 AND c <> 6986 AND c <> 6993
-AND c <> 7000 AND c <> 7007 AND c <> 7014 AND c <> 7021 AND c <> 7028 AND c <> 7035 AND c <> 7042 AND c <> 7049 AND c <> 7056 AND c <> 7063
-AND c <> 7070 AND c <> 7077 AND c <> 7084 AND c <> 7091 AND c <> 7098 AND c <> 7105 AND c <> 7112 AND c <> 7119 AND c <> 7126 AND c <> 7133
-AND c <> 7140 AND c <> 7147 AND c <> 7154 AND c <> 7161 AND c <> 7168 AND c <> 7175 AND c <> 7182 AND c <> 7189 AND c <> 7196 AND c <> 7203
-AND c <> 7210 AND c <> 7217 AND c <> 7224 AND c <> 7231 AND c <> 7238 AND c <> 7245 AND c <> 7252 AND c <> 7259 AND c <> 7266 AND c <> 7273
-AND c <> 7280 AND c <> 7287 AND c <> 7294 AND c <> 7301 AND c <> 7308 AND c <> 7315 AND c <> 7322 AND c <> 7329 AND c <> 7336 AND c <> 7343
-AND c <> 7350 AND c <> 7357 AND c <> 7364 AND c <> 7371 AND c <> 7378 AND c <> 7385 AND c <> 7392 AND c <> 7399 AND c <> 7406 AND c <> 7413
-AND c <> 7420 AND c <> 7427 AND c <> 7434 AND c <> 7441 AND c <> 7448 AND c <> 7455 AND c <> 7462 AND c <> 7469 AND c <> 7476 AND c <> 7483
-AND c <> 7490 AND c <> 7497 AND c <> 7504 AND c <> 7511 AND c <> 7518 AND c <> 7525 AND c <> 7532 AND c <> 7539 AND c <> 7546 AND c <> 7553
-AND c <> 7560 AND c <> 7567 AND c <> 7574 AND c <> 7581 AND c <> 7588 AND c <> 7595 AND c <> 7602 AND c <> 7609 AND c <> 7616 AND c <> 7623
-AND c <> 7630 AND c <> 7637 AND c <> 7644 AND c <> 7651 AND c <> 7658 AND c <> 7665 AND c <> 7672 AND c <> 7679 AND c <> 7686 AND c <> 7693
-AND c <> 7700 AND c <> 7707 AND c <> 7714 AND c <> 7721 AND c <> 7728 AND c <> 7735 AND c <> 7742 AND c <> 7749 AND c <> 7756 AND c <> 7763
-AND c <> 7770 AND c <> 7777 AND c <> 7784 AND c <> 7791 AND c <> 7798 AND c <> 7805 AND c <> 7812 AND c <> 7819 AND c <> 7826 AND c <> 7833
-AND c <> 7840 AND c <> 7847 AND c <> 7854 AND c <> 7861 AND c <> 7868 AND c <> 7875 AND c <> 7882 AND c <> 7889 AND c <> 7896 AND c <> 7903
-AND c <> 7910 AND c <> 7917 AND c <> 7924 AND c <> 7931 AND c <> 7938 AND c <> 7945 AND c <> 7952 AND c <> 7959 AND c <> 7966 AND c <> 7973
-AND c <> 7980 AND c <> 7987 AND c <> 7994 AND c <> 8001 AND c <> 8008 AND c <> 8015 AND c <> 8022 AND c <> 8029 AND c <> 8036 AND c <> 8043
-AND c <> 8050 AND c <> 8057 AND c <> 8064 AND c <> 8071 AND c <> 8078 AND c <> 8085 AND c <> 8092 AND c <> 8099 AND c <> 8106 AND c <> 8113
-AND c <> 8120 AND c <> 8127 AND c <> 8134 AND c <> 8141 AND c <> 8148 AND c <> 8155 AND c <> 8162 AND c <> 8169 AND c <> 8176 AND c <> 8183
-AND c <> 8190 AND c <> 8197 AND c <> 8204 AND c <> 8211 AND c <> 8218 AND c <> 8225 AND c <> 8232 AND c <> 8239 AND c <> 8246 AND c <> 8253
-AND c <> 8260 AND c <> 8267 AND c <> 8274 AND c <> 8281 AND c <> 8288 AND c <> 8295 AND c <> 8302 AND c <> 8309 AND c <> 8316 AND c <> 8323
-AND c <> 8330 AND c <> 8337 AND c <> 8344 AND c <> 8351 AND c <> 8358 AND c <> 8365 AND c <> 8372 AND c <> 8379 AND c <> 8386 AND c <> 8393
-AND c <> 8400 AND c <> 8407 AND c <> 8414 AND c <> 8421 AND c <> 8428 AND c <> 8435 AND c <> 8442 AND c <> 8449 AND c <> 8456 AND c <> 8463
-AND c <> 8470 AND c <> 8477 AND c <> 8484 AND c <> 8491 AND c <> 8498 AND c <> 8505 AND c <> 8512 AND c <> 8519 AND c <> 8526 AND c <> 8533
-AND c <> 8540 AND c <> 8547 AND c <> 8554 AND c <> 8561 AND c <> 8568 AND c <> 8575 AND c <> 8582 AND c <> 8589 AND c <> 8596 AND c <> 8603
-AND c <> 8610 AND c <> 8617 AND c <> 8624 AND c <> 8631 AND c <> 8638 AND c <> 8645 AND c <> 8652 AND c <> 8659 AND c <> 8666 AND c <> 8673
-AND c <> 8680 AND c <> 8687 AND c <> 8694 AND c <> 8701 AND c <> 8708 AND c <> 8715 AND c <> 8722 AND c <> 8729 AND c <> 8736 AND c <> 8743
-AND c <> 8750 AND c <> 8757 AND c <> 8764 AND c <> 8771 AND c <> 8778 AND c <> 8785 AND c <> 8792 AND c <> 8799 AND c <> 8806 AND c <> 8813
-AND c <> 8820 AND c <> 8827 AND c <> 8834 AND c <> 8841 AND c <> 8848 AND c <> 8855 AND c <> 8862 AND c <> 8869 AND c <> 8876 AND c <> 8883
-AND c <> 8890 AND c <> 8897 AND c <> 8904 AND c <> 8911 AND c <> 8918 AND c <> 8925 AND c <> 8932 AND c <> 8939 AND c <> 8946 AND c <> 8953
-AND c <> 8960 AND c <> 8967 AND c <> 8974 AND c <> 8981 AND c <> 8988 AND c <> 8995 AND c <> 9002 AND c <> 9009 AND c <> 9016 AND c <> 9023
-AND c <> 9030 AND c <> 9037 AND c <> 9044 AND c <> 9051 AND c <> 9058 AND c <> 9065 AND c <> 9072 AND c <> 9079 AND c <> 9086 AND c <> 9093
-AND c <> 9100 AND c <> 9107 AND c <> 9114 AND c <> 9121 AND c <> 9128 AND c <> 9135 AND c <> 9142 AND c <> 9149 AND c <> 9156 AND c <> 9163
-AND c <> 9170 AND c <> 9177 AND c <> 9184 AND c <> 9191 AND c <> 9198 AND c <> 9205 AND c <> 9212 AND c <> 9219 AND c <> 9226 AND c <> 9233
-AND c <> 9240 AND c <> 9247 AND c <> 9254 AND c <> 9261 AND c <> 9268 AND c <> 9275 AND c <> 9282 AND c <> 9289 AND c <> 9296 AND c <> 9303
-AND c <> 9310 AND c <> 9317 AND c <> 9324 AND c <> 9331 AND c <> 9338 AND c <> 9345 AND c <> 9352 AND c <> 9359 AND c <> 9366 AND c <> 9373
-AND c <> 9380 AND c <> 9387 AND c <> 9394 AND c <> 9401 AND c <> 9408 AND c <> 9415 AND c <> 9422 AND c <> 9429 AND c <> 9436 AND c <> 9443
-AND c <> 9450 AND c <> 9457 AND c <> 9464 AND c <> 9471 AND c <> 9478 AND c <> 9485 AND c <> 9492 AND c <> 9499 AND c <> 9506 AND c <> 9513
-AND c <> 9520 AND c <> 9527 AND c <> 9534 AND c <> 9541 AND c <> 9548 AND c <> 9555 AND c <> 9562 AND c <> 9569 AND c <> 9576 AND c <> 9583
-AND c <> 9590 AND c <> 9597 AND c <> 9604 AND c <> 9611 AND c <> 9618 AND c <> 9625 AND c <> 9632 AND c <> 9639 AND c <> 9646 AND c <> 9653
-AND c <> 9660 AND c <> 9667 AND c <> 9674 AND c <> 9681 AND c <> 9688 AND c <> 9695 AND c <> 9702 AND c <> 9709 AND c <> 9716 AND c <> 9723
-AND c <> 9730 AND c <> 9737 AND c <> 9744 AND c <> 9751 AND c <> 9758 AND c <> 9765 AND c <> 9772 AND c <> 9779 AND c <> 9786 AND c <> 9793
-AND c <> 9800 AND c <> 9807 AND c <> 9814 AND c <> 9821 AND c <> 9828 AND c <> 9835 AND c <> 9842 AND c <> 9849 AND c <> 9856 AND c <> 9863
-AND c <> 9870 AND c <> 9877 AND c <> 9884 AND c <> 9891 AND c <> 9898 AND c <> 9905 AND c <> 9912 AND c <> 9919 AND c <> 9926 AND c <> 9933
-AND c <> 9940 AND c <> 9947 AND c <> 9954 AND c <> 9961 AND c <> 9968 AND c <> 9975 AND c <> 9982 AND c <> 9989 AND c <> 9996 AND c <> 10003
+FROM query(getvariable('and_chain_sql'));
 
 result I
 18570

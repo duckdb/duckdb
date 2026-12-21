@@ -567,7 +567,7 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
 		auto &current = filters[index]->Cast<ExpressionFilter>();
 		if (current.expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
-			// Append instead of nesting: N pushes must not build an AND of depth N
+			// Keep one flat AND per column
 			auto &conjunction = current.expr->Cast<BoundConjunctionExpression>();
 			conjunction.GetChildrenMutable().push_back(std::move(filter->Cast<ExpressionFilter>().expr));
 			return;
