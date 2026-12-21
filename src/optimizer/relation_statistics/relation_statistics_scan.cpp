@@ -673,9 +673,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(LogicalGet &get, ClientC
 		auto fraction = range.Fraction();
 		if (fraction) {
 			// Intersect same-column bounds before applying the default-selectivity floor.
-			auto range_cardinality =
-			    *fraction == 0 ? CardinalityValue(0)
-			                   : FilterFraction(scan_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
+			auto range_cardinality = *fraction == 0
+			                             ? CardinalityValue(0)
+			                             : FilterFraction(scan_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
 			estimate.Combine({range_cardinality, true, *fraction == 0});
 		}
 	}
