@@ -299,6 +299,7 @@ TEST_CASE("A successful checkpoint preserves pending blocks during unrelated unw
 		REQUIRE_NO_FAIL(con.Query("SET enable_optimistic_write=false"));
 		REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS " + expected));
+		REQUIRE_NO_FAIL(con.Query("CREATE UNIQUE INDEX t_k ON t (k)"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT i, 'other-' || i::VARCHAR AS s FROM range(32) t(i)"));
 
 		// Throw from core so its exception runtime sees the unwind even across a library boundary.
@@ -325,6 +326,9 @@ TEST_CASE("A successful checkpoint preserves pending blocks during unrelated unw
 	RequireScalar(con, "SELECT count(*) FROM t", 32);
 	RequireScalar(con, "SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (" + expected + "))", 0);
 	RequireScalar(con, "SELECT count(*) FROM u WHERE s = 'other-' || i::VARCHAR", 32);
+	auto duplicate = con.Query("INSERT INTO t (k, s) VALUES (5, 'duplicate')");
+	REQUIRE(duplicate->HasError());
+	REQUIRE(StringUtil::Contains(duplicate->GetError(), "Duplicate key"));
 }
 
 TEST_CASE("Full checkpoint defers remapped collections under vacuum exclusion", "[api][storage][checkpoint]") {
