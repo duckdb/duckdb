@@ -44,14 +44,12 @@ public:
 		       ManagedAsyncWriteQueue::AccountedWriteAdoption::ACCEPTED;
 	}
 
-	static void AddExternalPendingBytes(ManagedAsyncWriteQueue &queue, idx_t size,
-	                                    optional_idx allocation_size = optional_idx()) {
-		queue.AddExternalPendingBytes(size, allocation_size.IsValid() ? allocation_size.GetIndex() : size);
+	static void AddExternalPendingBytes(ManagedAsyncWriteQueue &queue, idx_t size, idx_t allocation_size) {
+		queue.AddExternalPendingBytes(size, allocation_size);
 	}
 
-	static void DiscardExternalPendingBytes(ManagedAsyncWriteQueue &queue, idx_t size,
-	                                        optional_idx allocation_size = optional_idx()) {
-		queue.DiscardExternalPendingBytes(size, allocation_size.IsValid() ? allocation_size.GetIndex() : size);
+	static void DiscardExternalPendingBytes(ManagedAsyncWriteQueue &queue, idx_t size, idx_t allocation_size) {
+		queue.DiscardExternalPendingBytes(size, allocation_size);
 	}
 
 	static idx_t ExternalPendingBytes(ManagedAsyncWriteQueue &queue) {
@@ -70,6 +68,10 @@ public:
 
 	static idx_t RetainedBytes(ManagedAsyncWriteStreamQueue &queue) {
 		return queue.write_queue->RetainedBytes();
+	}
+
+	static idx_t RetainedBytes(AsyncFileWriter &writer) {
+		return RetainedBytes(*writer.write_queue);
 	}
 
 	static idx_t ExternalRetainedBytes(ManagedAsyncWriteQueue &queue) {
@@ -2230,14 +2232,16 @@ TEST_CASE("AsyncFileWriter does not eagerly schedule tiny remote tails after one
 	AsyncFileWriter writer(con->context->GetContext(), bound_fs_20, path);
 	{
 		auto batch_guard = writer.StartBatch();
-		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(large));
-		writer.WriteData(make_uniq<StringAsyncWriteBuffer>(tail));
+		writer.WriteData(const_data_ptr_cast(large.data()), large.size());
+		writer.WriteData(const_data_ptr_cast(tail.data()), tail.size());
 		batch_guard.Finish();
 	}
 
-	REQUIRE(fs.WaitForBlockedWrites(1));
+	CHECK(fs.WaitForBlockedWrites(1));
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	REQUIRE(fs.BlockedWrites() == 1);
+	CHECK(fs.BlockedWrites() == 1);
+	// The short tail still owns a full staging buffer while the first write is blocked.
+	CHECK(ManagedAsyncWriteQueueTest::RetainedBytes(writer) == large.size() + AsyncWriteConfig::COPIED_BUFFER_CAPACITY);
 
 	fs.ReleaseWrites();
 	writer.Close();

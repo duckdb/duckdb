@@ -1000,18 +1000,13 @@ idx_t ManagedAsyncWriteStreamQueue::PendingWrite::Size() const {
 
 class ManagedAsyncWriteStreamQueue::CoalescedWritePayload : public AsyncWritePayload {
 public:
-	CoalescedWritePayload(Context &context_p, deque<PendingWrite> writes_p, idx_t size_p)
-	    : context(context_p), writes(std::move(writes_p)), size(size_p), allocation_size(size_p) {
+	CoalescedWritePayload(Context &context_p, deque<PendingWrite> writes_p, idx_t size_p, idx_t source_capacity)
+	    : context(context_p), writes(std::move(writes_p)), size(size_p), allocation_size(source_capacity + size_p) {
 		// Materialization allocates the destination before releasing the original buffers.
-		for (auto &write : writes) {
-			allocation_size += write.payload->AllocationSize();
-		}
+		D_ASSERT(writes.size() > 1);
 	}
 
 	data_ptr_t Ptr() override {
-		if (writes.size() == 1) {
-			return writes.front().payload->Ptr();
-		}
 		if (!coalesced.get()) {
 			coalesced = BufferAllocator::Get(context).Allocate(size);
 			idx_t offset = 0;
@@ -1391,7 +1386,7 @@ bool ManagedAsyncWriteStreamQueue::TakePendingWriteRequest(AsyncWriteRequest &re
 			writes.push_back(std::move(pending_writes.front()));
 			pending_writes.pop_front();
 		}
-		payload = CreatePayload(std::move(writes), selected_bytes);
+		payload = CreatePayload(std::move(writes), selected_bytes, allocation_size);
 	}
 	auto prepared_request = AsyncWriteRequest(std::move(payload), write_offset, std::move(completion));
 	if (write_mode == FileWriteMode::CONCURRENT_SEQUENTIAL) {
@@ -1409,7 +1404,8 @@ bool ManagedAsyncWriteStreamQueue::TakePendingWriteRequest(AsyncWriteRequest &re
 	return true;
 }
 
-unique_ptr<AsyncWritePayload> ManagedAsyncWriteStreamQueue::CreatePayload(deque<PendingWrite> writes, idx_t size) {
+unique_ptr<AsyncWritePayload> ManagedAsyncWriteStreamQueue::CreatePayload(deque<PendingWrite> writes, idx_t size,
+                                                                          idx_t source_capacity) {
 	D_ASSERT(!writes.empty());
 	auto expected_offset = writes.front().offset;
 	for (auto &write : writes) {
@@ -1419,7 +1415,7 @@ unique_ptr<AsyncWritePayload> ManagedAsyncWriteStreamQueue::CreatePayload(deque<
 	if (writes.size() == 1) {
 		return std::move(writes.front().payload);
 	}
-	return make_uniq<CoalescedWritePayload>(context, std::move(writes), size);
+	return make_uniq<CoalescedWritePayload>(context, std::move(writes), size, source_capacity);
 }
 
 unique_ptr<AsyncWritePayload> ManagedAsyncWriteStreamQueue::CreateMaterializedPayload(idx_t end, idx_t size) {

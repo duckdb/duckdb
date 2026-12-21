@@ -14,7 +14,6 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
-#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/serializer/async_memory_governor.hpp"
 
 #include <functional>
@@ -420,7 +419,7 @@ private:
 	//! Move one byte-budgeted prefix of pending writes into a physical async request.
 	bool TakePendingWriteRequest(AsyncWriteRequest &request, SchedulePolicy policy, idx_t &allocation_size);
 	//! Convert one or more contiguous pending writes into a lazily materialized payload.
-	unique_ptr<AsyncWritePayload> CreatePayload(deque<PendingWrite> writes, idx_t size);
+	unique_ptr<AsyncWritePayload> CreatePayload(deque<PendingWrite> writes, idx_t size, idx_t source_capacity);
 	//! Materialize one pending concurrent-sequential physical request before publishing it to the lower queue.
 	unique_ptr<AsyncWritePayload> CreateMaterializedPayload(idx_t end, idx_t size);
 	//! Release byte accounting for one submitted physical request.

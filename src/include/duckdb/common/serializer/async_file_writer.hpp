@@ -92,6 +92,7 @@ public:
 	DUCKDB_API idx_t GetTotalWritten() const;
 
 private:
+	friend class ManagedAsyncWriteQueueTest;
 	enum class FileWritePublicationState : uint8_t {
 		//! The underlying file handle has not completed a close attempt.
 		NOT_ATTEMPTED,
