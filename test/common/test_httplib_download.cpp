@@ -4,6 +4,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "httplib.hpp"
+#include "test_helpers.hpp"
 
 #include <atomic>
 #include <stdexcept>
@@ -25,12 +26,16 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	auto &http_util = HTTPUtil::Get(*db.instance);
 	REQUIRE(http_util.GetName() == "Built-In");
 
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
+
 	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
 	bool use_callbacks = false;
 	bool stream_content = false;
 	bool no_content = false;
+	bool not_found = false;
 	SECTION("Content-Length") {
 	}
 	SECTION("Chunked") {
@@ -39,6 +44,10 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	SECTION("Truncated Content-Length") {
 		response_length = 128;
 		truncated = true;
+	}
+	SECTION("Completed HTTP error retains its reason in logs") {
+		response_length = 128;
+		not_found = true;
 	}
 	SECTION("Successful streaming delivers headers before content") {
 		response_length = 128;
@@ -70,6 +79,9 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 		if (no_content) {
 			response.status = 204;
 			return;
+		}
+		if (not_found) {
+			response.status = 404;
 		}
 		if (chunked) {
 			response.set_chunked_content_provider(
@@ -103,14 +115,17 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	});
 	server.wait_until_ready();
 
-	HTTPParams params(http_util);
+	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	auto initialized_params = http_util.InitializeParameters(*connection.context, url);
+	auto &params = *initialized_params;
 	params.retries = 0;
 	params.keep_alive = false;
 	params.follow_location = false;
-	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-	const auto expected_status = no_content ? HTTPStatusCode::NoContent_204 : HTTPStatusCode::OK_200;
+	const auto expected_status = no_content  ? HTTPStatusCode::NoContent_204
+	                             : not_found ? HTTPStatusCode::NotFound_404
+	                                         : HTTPStatusCode::OK_200;
 	idx_t response_calls = 0;
 	idx_t content_calls = 0;
 	optional_ptr<const HTTPResponse> delivered_response;
@@ -141,6 +156,14 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	REQUIRE(client);
 	auto response = http_util.Request(request, client);
 	REQUIRE(response);
+	auto logs = connection.Query("SELECT response.status, response.reason FROM duckdb_logs_parsed('HTTP')");
+	REQUIRE_NO_FAIL(*logs);
+	CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
+	CHECK(CHECK_COLUMN(logs, 1,
+	                   {truncated    ? "UNKNOWN: Failed to read connection"
+	                    : no_content ? "No Content"
+	                    : not_found  ? "Not Found"
+	                                 : "OK"}));
 	CHECK(response_calls == (use_callbacks ? 1 : 0));
 	if (use_callbacks) {
 		CHECK(delivered_response.get() == response.get());
