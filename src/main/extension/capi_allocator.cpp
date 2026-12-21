@@ -3,6 +3,7 @@
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/likely.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -84,7 +85,9 @@ struct ThreadSlotRelease {
 
 idx_t AssignThreadSlot() {
 	// Constructing it registers the destructor that hands the slot back when the thread exits.
+	DUCKDB_ALLOW_STATIC_LIFETIME_BEGIN
 	static thread_local ThreadSlotRelease release;
+	DUCKDB_ALLOW_STATIC_LIFETIME_END
 	auto index = ThreadIndexRegistry::Get().Acquire();
 	thread_slot = index.IsValid() ? index.GetIndex() + 1 : SLOT_SHARED;
 	return thread_slot;
@@ -131,8 +134,8 @@ struct ExtensionCounters {
 	unordered_map<string, reference_set_t<ChargeCounter>> by_name;
 
 	static shared_ptr<ExtensionCounters> Get() {
-		static auto registry = make_shared_ptr<ExtensionCounters>();
-		return registry;
+		static NoDestructor<shared_ptr<ExtensionCounters>> registry(make_shared_ptr<ExtensionCounters>());
+		return *registry;
 	}
 };
 
