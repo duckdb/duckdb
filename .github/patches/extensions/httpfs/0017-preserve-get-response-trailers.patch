@@ -1,5 +1,5 @@
 diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
-index 55cc0b4..0322428 100644
+index 62955ce..6350a44 100644
 --- a/src/http/httpfs_curl_client.cpp
 +++ b/src/http/httpfs_curl_client.cpp
 @@ -22,10 +22,29 @@ static size_t RequestWriteCallback(void *contents, size_t size, size_t nmemb, vo
@@ -76,30 +76,30 @@ index 55cc0b4..0322428 100644
  			if (parsing_error) {
  				std::rethrow_exception(parsing_error);
  			}
--			if (processing_state == ProcessingState::STOPPED && result == CURLE_WRITE_ERROR) {
+-			if (delivery_state == DeliveryState::STOPPED && result == CURLE_WRITE_ERROR) {
 -				result = CURLE_OK;
 -			}
- 			if (result == CURLE_OK && processing_state == ProcessingState::AWAITING_HEADERS &&
+ 			if (result == CURLE_OK && delivery_state == DeliveryState::AWAITING_HEADERS &&
  			    client.request_info->response_code != 0) {
  				// Preserve the existing final notification for responses excluded by the redirect filter.
 +				if (!client.request_info->header_collection.empty()) {
 +					selected_response = client.request_info->header_collection.size() - 1;
 +				}
- 				processing_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
- 				                       ? ProcessingState::BODY
- 				                       : ProcessingState::STOPPED;
+ 				delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
+ 				                     ? DeliveryState::BODY
+ 				                     : DeliveryState::STOPPED;
  			}
 -			auto response = request.FinalizeResponse(client.GetRequestError(result));
 +			// Normalize intentional STOP for core without treating an aborted native transfer as complete.
 +			const auto error_result =
-+			    processing_state == ProcessingState::STOPPED && result == CURLE_WRITE_ERROR ? CURLE_OK : result;
++			    delivery_state == DeliveryState::STOPPED && result == CURLE_WRITE_ERROR ? CURLE_OK : result;
 +			auto response = request.FinalizeResponse(client.GetRequestError(error_result));
 +			// A followed intermediate response must not contribute trailers to the returned response.
 +			if (result == CURLE_OK && selected_response.IsValid() &&
 +			    selected_response.GetIndex() + 1 == client.request_info->header_collection.size()) {
 +				client.AppendResponseTrailers(*response, selected_response.GetIndex());
 +			}
- 			if (processing_state == ProcessingState::AWAITING_HEADERS) {
+ 			if (delivery_state == DeliveryState::AWAITING_HEADERS) {
  				// Preserve a received status even if the transfer failed before completing its headers.
  				response->status = HTTPUtil::ToStatusCode(client.request_info->response_code);
 @@ -443,6 +476,9 @@ private:
@@ -109,16 +109,16 @@ index 55cc0b4..0322428 100644
 +			if (!client.request_info->header_collection.empty()) {
 +				selected_response = client.request_info->header_collection.size() - 1;
 +			}
- 			processing_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
- 			                       ? ProcessingState::BODY
- 			                       : ProcessingState::STOPPED;
+ 			delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
+ 			                     ? DeliveryState::BODY
+ 			                     : DeliveryState::STOPPED;
 @@ -468,6 +504,8 @@ private:
  		//! Retain metadata parsing failures until curl unwinds, core owns consumer exceptions.
  		std::exception_ptr parsing_error;
  		idx_t bytes_received = 0;
 +		//! The header block delivered to core, not a later block from a followed response.
 +		optional_idx selected_response;
- 		ProcessingState processing_state = ProcessingState::AWAITING_HEADERS;
+ 		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
  	};
  
 @@ -1022,7 +1060,7 @@ private:

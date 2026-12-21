@@ -26,7 +26,7 @@ namespace duckdb {
 
 class HTTPLibClient : public HTTPClient {
 private:
-	enum class ProcessingState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
+	enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
 
 public:
 	HTTPLibClient(HTTPParams &http_params, const string &proto_host_port) : HTTPClient(proto_host_port) {
@@ -56,21 +56,22 @@ public:
 
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
-		auto state = ProcessingState::AWAITING_HEADERS;
+		auto delivery_state = DeliveryState::AWAITING_HEADERS;
 		auto result = client->Get(
 		    info.path, headers,
 		    [&](const duckdb_httplib::Response &response) {
-			    state = info.OnResponseHeaders(TransformResponse(response)) ? ProcessingState::BODY
-			                                                                : ProcessingState::STOPPED;
-			    return state != ProcessingState::STOPPED;
+			    delivery_state =
+			        info.OnResponseHeaders(TransformResponse(response)) ? DeliveryState::BODY : DeliveryState::STOPPED;
+			    return delivery_state != DeliveryState::STOPPED;
 		    },
 		    [&](const char *data, size_t data_length) {
-			    state = info.OnResponseContent(const_data_ptr_cast(data), data_length) ? ProcessingState::BODY
-			                                                                           : ProcessingState::STOPPED;
-			    return state != ProcessingState::STOPPED;
+			    delivery_state = info.OnResponseContent(const_data_ptr_cast(data), data_length)
+			                         ? DeliveryState::BODY
+			                         : DeliveryState::STOPPED;
+			    return delivery_state != DeliveryState::STOPPED;
 		    });
 		auto error = result.error();
-		if (state == ProcessingState::STOPPED && error == duckdb_httplib::Error::Canceled) {
+		if (delivery_state == DeliveryState::STOPPED && error == duckdb_httplib::Error::Canceled) {
 			// Only cancellation caused by our delivery stop is not a transport failure.
 			error = duckdb_httplib::Error::Success;
 		}

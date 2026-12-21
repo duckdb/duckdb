@@ -20,10 +20,10 @@ index c7f290fae2e6d989ba8e4a71e1426cf8f1618cdd..640dc04e86e786613ae7598a2ac3ad51
  
  unique_ptr<HTTPResponse> HTTPFileSystem::RunPutRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
 diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
-index eaa861c2f9ed1596e3ad089c78534cef25847288..b5083cbfcef17ff2e6df2ee13de0784e78b5da45 100644
+index 93de0cb1fe403d9ac4f8df8ecb866d4b46a0f20a..62955ce60150ce9ef1ec263dc7a2485183934a60 100644
 --- a/src/http/httpfs_curl_client.cpp
 +++ b/src/http/httpfs_curl_client.cpp
-@@ -684,7 +684,6 @@ public:
+@@ -681,7 +681,6 @@ public:
  		}
  
  		request_info->response_code = curl->GetResponseCode();
@@ -32,7 +32,7 @@ index eaa861c2f9ed1596e3ad089c78534cef25847288..b5083cbfcef17ff2e6df2ee13de0784e
  		return TransformBufferedResponseCurl(res);
  	}
 diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
-index eb4f6c1db5b22c4cacaf1a0b738ec646cf5fd155..2181da3203c30c9e19247560d62b59c623f66123 100644
+index 83eb6a4e6d8e2850e508380e98f89b9d2fcb31ba..831f799efc562ec57f4a57ca3b25c95efd213d9d 100644
 --- a/src/http/httpfs_httplib_client.cpp
 +++ b/src/http/httpfs_httplib_client.cpp
 @@ -215,17 +215,18 @@ public:

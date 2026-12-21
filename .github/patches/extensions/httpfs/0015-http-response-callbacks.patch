@@ -67,15 +67,15 @@ index e3c1fd2dfd4c7c71418cab8231cb58607adf4a4f..c7f290fae2e6d989ba8e4a71e1426cf8
  
  	HTTPResultBase Finalize(unique_ptr<HTTPResponse> response_p, const GetRequestInfo &request) {
 diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
-index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef25847288 100644
+index 6904cfb82fa70bfaccf6949e83a52d893d6cd4fb..93de0cb1fe403d9ac4f8df8ecb866d4b46a0f20a 100644
 --- a/src/http/httpfs_curl_client.cpp
 +++ b/src/http/httpfs_curl_client.cpp
-@@ -339,9 +339,11 @@ private:
+@@ -336,9 +336,11 @@ private:
  	};
  
  	class GetTransferState {
 +	private:
-+		enum class ProcessingState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
++		enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
 +
  	public:
 -		GetTransferState(HTTPFSCurlClient &client_p, GetRequestInfo &request_p)
@@ -84,7 +84,7 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
  			try {
  				client.curl->SetOption(CURLOPT_HEADERFUNCTION, HeaderCallback);
  				client.curl->SetOption(CURLOPT_HEADERDATA, this);
-@@ -369,31 +371,24 @@ private:
+@@ -366,31 +368,24 @@ private:
  	public:
  		unique_ptr<HTTPResponse> Finish(CURLcode result) {
  			client.request_info->response_code = client.curl->GetResponseCode();
@@ -116,24 +116,24 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
 +			if (parsing_error) {
 +				std::rethrow_exception(parsing_error);
 +			}
-+			if (processing_state == ProcessingState::STOPPED && result == CURLE_WRITE_ERROR) {
++			if (delivery_state == DeliveryState::STOPPED && result == CURLE_WRITE_ERROR) {
 +				result = CURLE_OK;
 +			}
-+			if (result == CURLE_OK && processing_state == ProcessingState::AWAITING_HEADERS &&
++			if (result == CURLE_OK && delivery_state == DeliveryState::AWAITING_HEADERS &&
 +			    client.request_info->response_code != 0) {
 +				// Preserve the existing final notification for responses excluded by the redirect filter.
-+				processing_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
-+				                       ? ProcessingState::BODY
-+				                       : ProcessingState::STOPPED;
++				delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
++				                     ? DeliveryState::BODY
++				                     : DeliveryState::STOPPED;
 +			}
 +			auto response = request.FinalizeResponse(client.GetRequestError(result));
-+			if (processing_state == ProcessingState::AWAITING_HEADERS) {
++			if (delivery_state == DeliveryState::AWAITING_HEADERS) {
 +				// Preserve a received status even if the transfer failed before completing its headers.
 +				response->status = HTTPUtil::ToStatusCode(client.request_info->response_code);
  			}
  			return response;
  		}
-@@ -401,20 +396,18 @@ private:
+@@ -398,20 +393,18 @@ private:
  	private:
  		static size_t HeaderCallback(void *contents, size_t size, size_t nmemb, void *userp) {
  			auto &state = *static_cast<GetTransferState *>(userp);
@@ -148,10 +148,10 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
 +				const auto total_size = RequestHeaderCallback(
 +				    contents, size, nmemb, static_cast<void *>(&state.client.request_info->header_collection));
 +				if (total_size != 0 && state.IsEndOfHeaders(contents, total_size) &&
-+				    state.processing_state == ProcessingState::AWAITING_HEADERS) {
++				    state.delivery_state == DeliveryState::AWAITING_HEADERS) {
 +					state.StartResponse();
  				}
-+				return state.processing_state == ProcessingState::STOPPED ? 0 : total_size;
++				return state.delivery_state == DeliveryState::STOPPED ? 0 : total_size;
  			} catch (...) {
 -				state.error = std::current_exception();
 +				state.parsing_error = std::current_exception();
@@ -161,7 +161,7 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
  		}
  
  		static size_t WriteCallback(void *contents, size_t size, size_t nmemb, void *userp) {
-@@ -423,7 +416,7 @@ private:
+@@ -420,7 +413,7 @@ private:
  			try {
  				return state.Write(contents, total_size);
  			} catch (...) {
@@ -170,13 +170,13 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
  				return 0;
  			}
  		}
-@@ -434,46 +427,28 @@ private:
+@@ -431,46 +424,28 @@ private:
  		}
  
  		size_t Write(void *contents, idx_t size) {
 -			if (!response_started && !StartResponse()) {
 -				return stopped ? 0 : size;
-+			if (processing_state == ProcessingState::AWAITING_HEADERS) {
++			if (delivery_state == DeliveryState::AWAITING_HEADERS) {
 +				StartResponse();
  			}
 -			if (!stream_content) {
@@ -192,15 +192,15 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
 -			} else if (!request.content_handler(const_data_ptr_cast(contents), size)) {
 -				stopped = true;
 -				return 0;
-+			if (processing_state != ProcessingState::BODY) {
-+				return processing_state == ProcessingState::STOPPED ? 0 : size;
++			if (delivery_state != DeliveryState::BODY) {
++				return delivery_state == DeliveryState::STOPPED ? 0 : size;
  			}
  			bytes_received += size;
 -			return size;
 +			if (!request.OnResponseContent(const_data_ptr_cast(contents), size)) {
-+				processing_state = ProcessingState::STOPPED;
++				delivery_state = DeliveryState::STOPPED;
 +			}
-+			return processing_state == ProcessingState::STOPPED ? 0 : size;
++			return delivery_state == DeliveryState::STOPPED ? 0 : size;
  		}
  
 -		bool StartResponse() {
@@ -224,13 +224,13 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
 +				return;
  			}
 -			return true;
-+			processing_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
-+			                       ? ProcessingState::BODY
-+			                       : ProcessingState::STOPPED;
++			delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
++			                     ? DeliveryState::BODY
++			                     : DeliveryState::STOPPED;
  		}
  
  		void RecordMetrics() {
-@@ -493,12 +468,10 @@ private:
+@@ -490,12 +465,10 @@ private:
  	private:
  		HTTPFSCurlClient &client;
  		GetRequestInfo &request;
@@ -242,11 +242,11 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
 -		bool response_started = false;
 -		bool response_handler_called = false;
 -		bool stopped = false;
-+		ProcessingState processing_state = ProcessingState::AWAITING_HEADERS;
++		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
  	};
  
  public:
-@@ -1019,26 +992,32 @@ private:
+@@ -1016,26 +989,32 @@ private:
  		}
  	}
  
@@ -291,7 +291,7 @@ index dc48ca8d8281e0c92cabd3bc3d9a151ade3170b5..eaa861c2f9ed1596e3ad089c78534cef
  		}
  		if (include_body) {
 diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
-index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646cf5fd155 100644
+index cf316143919fcc06da870cbcb7a4fe37f5ee4781..83eb6a4e6d8e2850e508380e98f89b9d2fcb31ba 100644
 --- a/src/http/httpfs_httplib_client.cpp
 +++ b/src/http/httpfs_httplib_client.cpp
 @@ -10,6 +10,9 @@ namespace duckdb {
@@ -299,7 +299,7 @@ index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646
  private:
  	class GetTransferState {
 +	private:
-+		enum class ProcessingState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
++		enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
 +
  	public:
  		GetTransferState(HTTPFSClient &client_p, GetRequestInfo &request_p)
@@ -318,9 +318,9 @@ index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646
 -				return false;
 -			}
 -			return true;
-+			processing_state = request.OnResponseHeaders(client.TransformResponse(response)) ? ProcessingState::BODY
-+			                                                                                 : ProcessingState::STOPPED;
-+			return processing_state != ProcessingState::STOPPED;
++			delivery_state = request.OnResponseHeaders(client.TransformResponse(response)) ? DeliveryState::BODY
++			                                                                               : DeliveryState::STOPPED;
++			return delivery_state != DeliveryState::STOPPED;
  		}
  
  		bool HandleContent(const char *data, size_t data_length) {
@@ -337,10 +337,10 @@ index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646
 -				}
 -				return true;
 +			if (!request.OnResponseContent(const_data_ptr_cast(data), chunk_size)) {
-+				processing_state = ProcessingState::STOPPED;
++				delivery_state = DeliveryState::STOPPED;
  			}
 -			return !request.content_handler || request.content_handler(const_data_ptr_cast(data), chunk_size);
-+			return processing_state != ProcessingState::STOPPED;
++			return delivery_state != DeliveryState::STOPPED;
  		}
  
  		unique_ptr<HTTPResponse> Finish(duckdb_httplib_openssl::Result result) {
@@ -354,7 +354,7 @@ index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646
 -				return client.TransformResult(result, std::move(deferred_response));
 +			HTTPRequestError error;
 +			if (result.error() != duckdb_httplib_openssl::Error::Success &&
-+			    !(processing_state == ProcessingState::STOPPED &&
++			    !(delivery_state == DeliveryState::STOPPED &&
 +			      result.error() == duckdb_httplib_openssl::Error::Canceled)) {
 +				error = {client.ClassifyRequestError(result.error()),
 +				         HTTPFSUtil::DescribeRequestError(to_string(result.error()), os_errno)};
@@ -376,7 +376,7 @@ index bd48fc512a5bb5b9c2e6a84b83c434d6a225da44..eb4f6c1db5b22c4cacaf1a0b738ec646
  		bool first_chunk = true;
 -		unique_ptr<HTTPResponse> deferred_response;
 -		unique_ptr<HTTPResponse> stopped_response;
-+		ProcessingState processing_state = ProcessingState::AWAITING_HEADERS;
++		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
  	};
  
  public:
