@@ -34,6 +34,14 @@ select i, j, filename as file from parquet_scan('{DATA_DIR}/parquet-testing/glob
 ----
 
 # A file filter proving one INNER JOIN side empty must skip the other scan
+query I
+SELECT count(*)
+FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet', FILENAME=1) empty_side
+INNER JOIN parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet') other_side USING (i)
+WHERE empty_side.filename LIKE '%missing.parquet%';
+----
+0
+
 query II
 EXPLAIN ANALYZE SELECT count(*)
 FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet', FILENAME=1) empty_side
@@ -41,6 +49,27 @@ INNER JOIN parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet') other_sid
 WHERE empty_side.filename LIKE '%missing.parquet%';
 ----
 analyzed_plan	<REGEX>:.*Empty Result.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*)
+FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet', FILENAME=1) empty_side
+INNER JOIN parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet') other_side USING (i)
+WHERE empty_side.filename LIKE '%missing.parquet%';
+----
+analyzed_plan	<!REGEX>:.*(Hash Join|Table Scan).*
+
+# A pruned input to an ungrouped aggregate still produces one row
+query II
+SELECT count(*), max(i) FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet', FILENAME=1) WHERE filename LIKE '%missing.parquet%';
+----
+0	NULL
+
+# A pruned right side of a LEFT JOIN keeps every left row
+query II
+SELECT count(*), count(e.i) FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet') o
+LEFT JOIN (FROM parquet_scan('{DATA_DIR}/parquet-testing/glob*/t?.parquet', FILENAME=1) WHERE filename LIKE '%missing.parquet%') e USING (i);
+----
+3	0
 
 # This query should trigger the file skipping mechanism, which prevents reading metadata for files that are not scanned
 query IIII

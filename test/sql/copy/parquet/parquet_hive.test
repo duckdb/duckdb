@@ -85,10 +85,11 @@ EXPLAIN select id, date from parquet_scan('{DATA_DIR}/parquet-testing/hive-parti
 ----
 physical_plan	<REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2013.*-01.*-01'.*
 
+# No partition matches: the scan is replaced by an empty result
 query II
 EXPLAIN select id, date from parquet_scan('{DATA_DIR}/parquet-testing/hive-partitioning/different_order/*/*/test.parquet', HIVE_PARTITIONING=1, HIVE_TYPES_AUTOCAST=0) where date = '2018-01-01';
 ----
-physical_plan	<REGEX>:.*PARQUET_SCAN.*File Filters:.*date = '2018.*-01.*-01'.*
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 # No Parquet Scan Filters should be applied here
 query II

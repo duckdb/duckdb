@@ -40,9 +40,9 @@ public:
 	optional<vector<unique_ptr<Expression>>> file_filter_expressions;
 	//! Total size of file list
 	optional_idx total_files;
-	//! Size of file list after applying filters
+	//! Size of file list after applying filters. Must be exact: the optimizer removes the scan when this is 0
 	optional_idx filtered_files;
-	//! Whether file-filter pushdown proved that no source file can produce rows
+	//! Whether filter pushdown left no files to scan
 	bool FilesPrunedToEmpty() const {
 		return total_files.IsValid() && filtered_files.IsValid() && filtered_files.GetIndex() == 0;
 	}

@@ -144,7 +144,6 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 
 		// Return an empty relation when file-filter pushdown removes every file.
 		if (get.extra_info.FilesPrunedToEmpty()) {
-			restore_barrier_filters();
 			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 
