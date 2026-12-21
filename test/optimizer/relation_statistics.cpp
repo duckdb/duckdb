@@ -626,6 +626,58 @@ TEST_CASE("A positional projection map retains its column when a cross product h
 	REQUIRE(plan->Cast<LogicalFilter>().projection_map == vector<ProjectionIndex> {ProjectionIndex(4)});
 }
 
+TEST_CASE("A positional projection map is remapped when a child layout changes in a non-reorderable region",
+          "[optimizer][relation_statistics][join_order]") {
+	DuckDB db;
+	Connection connection(db);
+	JoinOrderOptimizer optimizer(*connection.context);
+	vector<unique_ptr<LogicalOperator>> inputs;
+	for (idx_t side = 0; side < 4; side++) {
+		auto definition = TableIndex(100 + side);
+		auto input = TableIndex(10 * (side + 1));
+		optimizer.AddMaterializedCTEStats(
+		    definition, CreateStats({ColumnBinding(definition, ProjectionIndex(0))}, {1}, side == 2 ? 100 : 1));
+		inputs.push_back(make_uniq<LogicalCTERef>(input, definition, vector<LogicalType> {LogicalType::INTEGER},
+		                                          vector<Identifier> {"k"}));
+	}
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::LEFT);
+	join->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(10), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(20), ProjectionIndex(0))),
+	    ExpressionType::COMPARE_EQUAL);
+	join->children.push_back(std::move(inputs[0]));
+	join->children.push_back(make_uniq<LogicalCrossProduct>(
+	    make_uniq<LogicalCrossProduct>(std::move(inputs[1]), std::move(inputs[2])), std::move(inputs[3])));
+
+	auto cte = make_uniq<LogicalMaterializedCTE>(
+	    Identifier("retained"), TableIndex(200), 1, make_uniq<LogicalDummyScan>(TableIndex(201)),
+	    make_uniq<LogicalDummyScan>(TableIndex(50)), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+	auto enclosing_cross_product = make_uniq<LogicalCrossProduct>(std::move(join), std::move(cte));
+	auto original_child_bindings = enclosing_cross_product->GetColumnBindings();
+	REQUIRE(original_child_bindings == vector<ColumnBinding> {ColumnBinding(TableIndex(10), ProjectionIndex(0)),
+	                                                          ColumnBinding(TableIndex(20), ProjectionIndex(0)),
+	                                                          ColumnBinding(TableIndex(30), ProjectionIndex(0)),
+	                                                          ColumnBinding(TableIndex(40), ProjectionIndex(0)),
+	                                                          ColumnBinding(TableIndex(50), ProjectionIndex(0))});
+	auto outer_filter = make_uniq<LogicalFilter>();
+	outer_filter->projection_map.emplace_back(ProjectionIndex(2));
+	outer_filter->children.push_back(std::move(enclosing_cross_product));
+	unique_ptr<LogicalOperator> plan = std::move(outer_filter);
+	plan->ResolveOperatorTypes();
+	auto expected = vector<ColumnBinding> {ColumnBinding(TableIndex(30), ProjectionIndex(0))};
+	REQUIRE(plan->GetColumnBindings() == expected);
+
+	plan = optimizer.Optimize(std::move(plan));
+	auto optimized_child_bindings = plan->children[0]->GetColumnBindings();
+	REQUIRE(optimized_child_bindings == vector<ColumnBinding> {ColumnBinding(TableIndex(10), ProjectionIndex(0)),
+	                                                           ColumnBinding(TableIndex(20), ProjectionIndex(0)),
+	                                                           ColumnBinding(TableIndex(40), ProjectionIndex(0)),
+	                                                           ColumnBinding(TableIndex(30), ProjectionIndex(0)),
+	                                                           ColumnBinding(TableIndex(50), ProjectionIndex(0))});
+	REQUIRE(plan->GetColumnBindings() == expected);
+	REQUIRE(plan->Cast<LogicalFilter>().projection_map == vector<ProjectionIndex> {ProjectionIndex(3)});
+}
+
 enum class ProjectionMapIntermediateOperator { UNMAPPED_FILTER, LIMIT };
 
 static void
