@@ -111,3 +111,14 @@ query I
 SELECT count(*) FROM t;
 ----
 100
+
+# the deserializer reads type names without case, so does the check
+query I
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"logical_dummy_scan","table_index":0}]}').sql IS NOT NULL;
+----
+true
+
+statement error
+SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"logical_load"}]}');
+----
+Invalid Input Error: json_deserialize_plan: operator type logical_load has no SQL form
