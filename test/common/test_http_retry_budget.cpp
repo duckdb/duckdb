@@ -486,8 +486,10 @@ TEST_CASE("HTTP deadlines stop retries without spending quota", "[http]") {
 		response->headers.InsertIfAbsent("Retry-After", "5");
 		return response;
 	};
+	CHECK_FALSE(HTTPInterruptState::RemainingTimeMs(request.deadline).IsValid());
 	SECTION("expired before sending") {
 		request.deadline = 0;
+		CHECK(HTTPInterruptState::RemainingTimeMs(request.deadline) == 0);
 		REQUIRE_THROWS_MATCHES(http.Request(request), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("deadline")));
 		CHECK(sends == 0);

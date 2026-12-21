@@ -19,8 +19,16 @@
 
 namespace duckdb {
 
+optional_idx HTTPInterruptState::RemainingTimeMs(optional_idx deadline) {
+	if (!deadline.IsValid()) {
+		return optional_idx();
+	}
+	const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
+	return deadline.GetIndex() > now ? deadline.GetIndex() - now : 0;
+}
+
 void HTTPInterruptState::InterruptCheck() const {
-	if (deadline.IsValid() && NumericCast<idx_t>(TimePoint::GetTickMs()) >= deadline.GetIndex()) {
+	if (RemainingTimeMs(deadline) == 0) {
 		throw InterruptException("HTTP request deadline exceeded");
 	}
 	if (interrupt_context) {
@@ -362,14 +370,11 @@ HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &dec
 	RandomEngine random;
 	const auto sleep_ms =
 	    BackoffMs(wait_ms, retry_backoff, retries_used + 1, floor_ms, random.NextRandomInteger64(), throttled);
-	if (interrupt.deadline.IsValid()) {
-		const auto now = NumericCast<idx_t>(TimePoint::GetTickMs());
-		const auto deadline = interrupt.deadline.GetIndex();
-		if (deadline <= now || sleep_ms >= deadline - now) {
-			// The retry cannot be sent before the deadline: end with the last response, without charging quota.
-			ForgetLastRetry();
-			return HTTPRetryStopReason::DEADLINE;
-		}
+	const auto remaining = HTTPInterruptState::RemainingTimeMs(interrupt.deadline);
+	if (remaining.IsValid() && sleep_ms >= remaining.GetIndex()) {
+		// The retry cannot be sent before the deadline. Keep the last response without charging quota.
+		ForgetLastRetry();
+		return HTTPRetryStopReason::DEADLINE;
 	}
 #endif
 	const auto cost = decision.type == HTTPRetryDecision::Type::TRANSIENT ? HTTPRetryQuota::TRANSIENT_RETRY_COST

@@ -27,6 +27,8 @@ struct HTTPInterruptState {
 	optional_ptr<ClientContext> interrupt_context;
 	//! Independent absolute deadline in monotonic milliseconds (TimePoint::GetTickMs).
 	optional_idx deadline;
+	//! No value for an unbounded request, zero for an expired deadline.
+	DUCKDB_API static optional_idx RemainingTimeMs(optional_idx deadline);
 	DUCKDB_API void InterruptCheck() const;
 };
 
