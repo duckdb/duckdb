@@ -404,6 +404,61 @@ TEST_CASE("Prefix range staged lookup handles string prefixes", "[filter][prefix
 	                            1ULL << 25);
 }
 
+TEST_CASE("Dense prefix range batches preserve bounds and selection positions", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto check = [&](auto min) {
+		using T = decltype(min);
+		const T max = static_cast<T>(min + 63);
+		auto value = [](T key) {
+			return Value::CreateValue<T>(key);
+		};
+		const auto min_value = value(min);
+		const auto &type = min_value.type();
+
+		Vector build(type, 64);
+		for (idx_t i = 0; i < 64; i++) {
+			build.SetValue(i, value(static_cast<T>(min + NumericCast<T>(i))));
+		}
+		FlatVector::SetSize(build, count_t(64));
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+		filter->Initialize(*con.context, build.size(), min_value, value(max), 64);
+		auto state = filter->InitializeBuildState(*con.context);
+		filter->InsertKeys(build, *state);
+		filter->MergeBuildState(std::move(state));
+		REQUIRE(filter->LookupRange(min_value, value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+		const array<T, 5> pattern {T(min - 1), min, max, T(max + 1), T(min + 1)};
+		Vector probe(type, 137);
+		for (idx_t i = 0; i < 137; i++) {
+			probe.SetValue(i, value(pattern[i % pattern.size()]));
+		}
+		FlatVector::SetSize(probe, count_t(137));
+		for (idx_t count : {63, 64, 65, 131}) {
+			CAPTURE(type, count);
+			const auto sentinel = NumericLimits<sel_t>::Maximum();
+			vector<sel_t> positions(count + 1, sentinel);
+			SelectionVector result(positions.data(), count);
+			const auto found = filter->LookupKeys(probe, result, count);
+			idx_t expected_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key = pattern[i % pattern.size()];
+				if (key >= min && key <= max) {
+					REQUIRE(expected_count < found);
+					REQUIRE(result.get_index(expected_count++) == i);
+				}
+			}
+			REQUIRE(found == expected_count);
+			REQUIRE(positions[count] == sentinel);
+		}
+	};
+	check(int16_t(-32));
+	check(NumericLimits<uint32_t>::Maximum() - 64);
+	check(int64_t(-32));
+	check(NumericLimits<uint64_t>::Maximum() - 64);
+}
+
 TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
 	Connection con(db);
