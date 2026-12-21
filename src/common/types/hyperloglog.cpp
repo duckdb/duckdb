@@ -15,6 +15,9 @@ namespace duckdb {
 
 //! Taken from redis code
 double HyperLogLogBase::HLLSigma(double x) {
+	if (x == 0.) {
+		return 0.;
+	}
 	if (x == 1.) {
 		return std::numeric_limits<double>::infinity();
 	}
@@ -42,7 +45,8 @@ double HyperLogLogBase::HLLTau(double x) {
 		x = sqrt(x);
 		z_prime = z;
 		y *= 0.5;
-		z -= pow(1 - x, 2) * y;
+		const double one_minus_x = 1 - x;
+		z -= one_minus_x * one_minus_x * y;
 	} while (z_prime != z);
 	return z / 3;
 }

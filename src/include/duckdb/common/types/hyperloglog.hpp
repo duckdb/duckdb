@@ -78,11 +78,15 @@ public:
 		return static_cast<idx_t>(EstimateCardinality(c));
 	}
 
-	//! Algorithm 2
-	void Merge(const HyperLogLogP &other) {
+	//! Algorithm 2 - returns true if any register changed
+	bool Merge(const HyperLogLogP &other) {
+		uint8_t diff = 0;
 		for (idx_t i = 0; i < M; ++i) {
-			Update(i, other.k[i]);
+			const auto next = MaxValue<uint8_t>(k[i], other.k[i]);
+			diff = static_cast<uint8_t>(diff | (next ^ k[i]));
+			k[i] = next;
 		}
+		return diff != 0;
 	}
 
 public:

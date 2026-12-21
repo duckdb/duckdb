@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/constants.hpp"
 #include "duckdb/common/types/hyperloglog.hpp"
 
 namespace duckdb {
@@ -48,6 +49,9 @@ private:
 	void UpdateInternal(const Vector &update, idx_t count, Vector &hashes);
 
 private:
+	//! Cached log->Count() (INVALID_INDEX when stale); relaxed ops rely on external writer/reader synchronization
+	mutable atomic<idx_t> cached_hll_count {DConstants::INVALID_INDEX};
+
 	//! For distinct statistics we sample the input to speed up insertions
 	static constexpr double BASE_SAMPLE_RATE = 0.1;
 	//! For integers, we sample more: likely to be join keys (and hashing is cheaper than, e.g., strings)

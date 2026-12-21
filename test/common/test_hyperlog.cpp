@@ -4,6 +4,10 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/hyperloglog.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/storage/statistics/distinct_statistics.hpp"
+
+#include <cmath>
 
 using namespace duckdb;
 
@@ -94,4 +98,119 @@ TEST_CASE("Test different hyperloglog version serialization", "[hyperloglog]") {
 		const auto deserialized_count = deserialized_log->Count();
 		REQUIRE(original_count == deserialized_count);
 	}
+}
+
+TEST_CASE("Test HyperLogLog::Merge change tracking and HLLSigma/HLLTau edge cases", "[hyperloglog]") {
+	REQUIRE(HyperLogLogBase::HLLSigma(0.0) == 0.0);
+	REQUIRE(std::isinf(HyperLogLogBase::HLLSigma(1.0)));
+	REQUIRE(HyperLogLogBase::HLLTau(0.0) == 0.0);
+	REQUIRE(HyperLogLogBase::HLLTau(1.0) == 0.0);
+	REQUIRE(HyperLogLogBase::HLLTau(0.5) > 0.0);
+
+	HyperLogLog a;
+	HyperLogLog b;
+	REQUIRE(!a.Merge(b));
+
+	a.InsertElement(Hash<int64_t>(42));
+	b.InsertElement(Hash<int64_t>(42));
+	REQUIRE(!a.Merge(b));
+
+	for (int64_t i = 0; i < 1000; i++) {
+		b.InsertElement(Hash<int64_t>(i));
+	}
+	REQUIRE(a.Merge(b));
+	REQUIRE(a.Count() == b.Count());
+	REQUIRE(!a.Merge(b));
+}
+
+TEST_CASE("Test DistinctStatistics cached HLL count invalidation", "[hyperloglog]") {
+	DistinctStatistics stats;
+	Vector hashes(LogicalType::HASH);
+	REQUIRE(stats.GetCount() == 0);
+
+	// Update via UpdateInternal (count < STANDARD_VECTOR_SIZE or full Update)
+	Vector one_val(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(one_val, 1);
+		writer.WriteValue(0);
+	}
+	stats.Update(one_val, 1, hashes);
+	REQUIRE(stats.GetCount() == 1);
+	REQUIRE(stats.GetCount() == 1);
+
+	// Subsequent Update (UpdateInternal) invalidates the already-cached HLL count
+	const idx_t small_batch_size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 16);
+	Vector small_batch(LogicalType::BIGINT);
+	for (idx_t offset = 0; offset < 64; offset += small_batch_size) {
+		{
+			auto writer = FlatVector::Writer<int64_t>(small_batch, small_batch_size);
+			for (idx_t i = 0; i < small_batch_size; i++) {
+				writer.WriteValue(static_cast<int64_t>(50000 + offset + i));
+			}
+		}
+		stats.Update(small_batch, small_batch_size, hashes);
+	}
+	const auto after_update = stats.GetCount();
+	REQUIRE(after_update > 1);
+	{
+		DistinctStatistics fresh(stats.log->Copy(), stats.sample_count, stats.total_count);
+		REQUIRE(after_update == fresh.GetCount());
+	}
+
+	// UpdateSample exercises the TryUpdateSampleValues fast path when count == STANDARD_VECTOR_SIZE
+	Vector full_vec(LogicalType::BIGINT);
+	{
+		auto writer = FlatVector::Writer<int64_t>(full_vec, STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			writer.WriteValue(static_cast<int64_t>(i + 1));
+		}
+	}
+	stats.UpdateSample(full_vec, STANDARD_VECTOR_SIZE, hashes);
+	const auto after_sample = stats.GetCount();
+	REQUIRE(after_sample == stats.GetCount());
+	{
+		DistinctStatistics fresh(stats.log->Copy(), stats.sample_count, stats.total_count);
+		REQUIRE(after_sample == fresh.GetCount());
+	}
+
+	// Copy preserves cached count and matches fresh computation
+	auto copied = stats.Copy();
+	REQUIRE(copied->GetCount() == after_sample);
+
+	// Merge with a dominated sketch (no register changes) still reflects updated sample/total counts
+	DistinctStatistics dominated;
+	dominated.Update(one_val, 1, hashes);
+	copied->Merge(dominated);
+	{
+		DistinctStatistics fresh(copied->log->Copy(), copied->sample_count, copied->total_count);
+		REQUIRE(copied->GetCount() == fresh.GetCount());
+	}
+
+	// Merge with new values that mutate HLL registers invalidates the cached count
+	DistinctStatistics extra;
+	const idx_t batch_size = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 64);
+	Vector batch(LogicalType::BIGINT);
+	for (idx_t offset = 0; offset < 4096; offset += batch_size) {
+		{
+			auto writer = FlatVector::Writer<int64_t>(batch, batch_size);
+			for (idx_t i = 0; i < batch_size; i++) {
+				writer.WriteValue(static_cast<int64_t>(100000 + offset + i));
+			}
+		}
+		extra.Update(batch, batch_size, hashes);
+	}
+	copied->Merge(extra);
+	{
+		DistinctStatistics fresh(copied->log->Copy(), copied->sample_count, copied->total_count);
+		REQUIRE(copied->GetCount() == fresh.GetCount());
+		REQUIRE(copied->GetCount() > after_sample);
+	}
+
+	// Serialization round-trip recomputes cleanly from deserialized HLL
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	BinarySerializer::Serialize(*copied, stream);
+	stream.Rewind();
+	auto deserialized = BinaryDeserializer::Deserialize<DistinctStatistics>(stream);
+	REQUIRE(deserialized->GetCount() == copied->GetCount());
 }
