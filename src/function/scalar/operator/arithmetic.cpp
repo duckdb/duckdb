@@ -4,7 +4,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_function.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bignum.hpp"

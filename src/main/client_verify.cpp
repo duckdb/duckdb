@@ -3,7 +3,7 @@
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/enums/debug_statement_verification.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
