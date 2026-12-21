@@ -167,7 +167,8 @@ struct OrderedAggregateThresholdSetting {
 struct PerfectHtThresholdSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "perfect_ht_threshold";
-	static constexpr const char *Description = "Threshold in bytes for when to use a perfect hash table.";
+	static constexpr const char *Description = "Threshold for using a perfect hash table (HT): the maximum total "
+	                                           "number of bits for the group keys of an aggregate.";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

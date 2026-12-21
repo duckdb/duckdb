@@ -1809,7 +1809,7 @@
     {
         "name": "perfect_ht_threshold",
         "section": "optimizer",
-        "description": "Threshold in bytes for when to use a perfect hash table.",
+        "description": "Threshold for using a perfect hash table (HT): the maximum total number of bits for the group keys of an aggregate.",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "12",
