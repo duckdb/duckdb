@@ -688,7 +688,7 @@ TEST_CASE("V2: only a statement written as a SELECT streams", "[capi_v2][prepare
 		}
 	}
 	SECTION("prepared_statement_execute") {
-		// The engine runs a prepared statement through an EXECUTE, so its result reports that type, not the SELECT's
+		// Verify prepared execution follows the same streaming rules as stateless execution
 		for (auto &entry : STREAM_CASES) {
 			INFO(entry.sql);
 			auto prepared = PsPrepare(fx.conn, entry.sql);

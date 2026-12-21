@@ -1066,7 +1066,7 @@ TEST_CASE("duckdb_result_statement_type preserves prepared statement type", "[ca
 	    {"DELETE FROM t", DUCKDB_STATEMENT_TYPE_DELETE},
 	};
 
-	auto check_pending = [](CAPIPending &pending, duckdb_statement_type expected_type) {
+	auto check_pending = [](CAPIPending &pending, duckdb_statement_type expected_type, bool expect_streaming) {
 		Deadline deadline;
 		duckdb_pending_state state;
 		while (!duckdb_pending_execution_is_finished(state = pending.ExecuteTask())) {
@@ -1076,6 +1076,9 @@ TEST_CASE("duckdb_result_statement_type preserves prepared statement type", "[ca
 		auto via_pending = pending.Execute();
 		REQUIRE(!via_pending->HasError());
 		REQUIRE(duckdb_result_statement_type(via_pending->InternalResult()) == expected_type);
+		if (expect_streaming) {
+			REQUIRE(duckdb_result_is_streaming(via_pending->InternalResult()));
+		}
 	};
 
 	for (auto &tc : cases) {
@@ -1089,24 +1092,29 @@ TEST_CASE("duckdb_result_statement_type preserves prepared statement type", "[ca
 			REQUIRE(duckdb_result_statement_type(executed->InternalResult()) == tc.expected_type);
 		}
 
+		const bool expect_streaming = tc.expected_type == DUCKDB_STATEMENT_TYPE_SELECT;
+
 		{
 			duckdb_result streamed_res;
 			auto stream_ok = duckdb_execute_prepared_streaming(prepared.prepared, &streamed_res) == DuckDBSuccess;
 			CAPIResult streamed(streamed_res, stream_ok);
 			REQUIRE(!streamed.HasError());
 			REQUIRE(duckdb_result_statement_type(streamed.InternalResult()) == tc.expected_type);
+			if (expect_streaming) {
+				REQUIRE(duckdb_result_is_streaming(streamed.InternalResult()));
+			}
 		}
 
 		{
 			CAPIPending pending;
 			REQUIRE(pending.Pending(prepared));
-			check_pending(pending, tc.expected_type);
+			check_pending(pending, tc.expected_type, false);
 		}
 
 		{
 			CAPIPending pending_stream;
 			REQUIRE(pending_stream.PendingStreaming(prepared));
-			check_pending(pending_stream, tc.expected_type);
+			check_pending(pending_stream, tc.expected_type, expect_streaming);
 		}
 	}
 
