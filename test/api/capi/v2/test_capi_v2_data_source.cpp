@@ -192,6 +192,58 @@ void DsProbingExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_cont
 	DsCountExecCb(info, context, err);
 }
 
+// In the column lists of the scan, a virtual column is 2^63 plus its value in the public enum
+constexpr idx_t DsVirtualColumn(DUCKDB_V2_TABLE_VIRTUAL_COLUMN column) {
+	return (idx_t(1) << 63) + static_cast<idx_t>(column);
+}
+
+// Like DsCountExecCb, but aware of the empty virtual column: its vector carries only the number of rows, so the
+// callback sets its size and writes no values, as the column's documentation says.
+void DsEmptyColumnExecCb(duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle,
+                         duckdb_v2_error_info_handle *err) {
+	void *bind_ptr = nullptr;
+	void *global_ptr = nullptr;
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	idx_t column_count = 0;
+	if (duckdb_v2_data_source_exec_get_bind_data(info, &bind_ptr, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_source_exec_get_global_state(info, &global_ptr, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_source_exec_get_output_chunk(info, &chunk, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_data_source_exec_get_column_count(info, &column_count, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto &bind = *static_cast<DsCountBind *>(bind_ptr);
+	auto &global = *static_cast<DsCountGlobal *>(global_ptr);
+
+	auto remaining = bind.count - global.position;
+	auto produced =
+	    remaining < static_cast<int64_t>(STANDARD_VECTOR_SIZE) ? remaining : static_cast<int64_t>(STANDARD_VECTOR_SIZE);
+	if (produced < 0) {
+		produced = 0;
+	}
+	for (idx_t c = 0; c < column_count; c++) {
+		idx_t declared = 0;
+		duckdb_v2_vector_handle vec = nullptr;
+		if (duckdb_v2_data_source_exec_get_column_index(info, c, &declared, err) != DUCKDB_V2_ERROR_NONE ||
+		    duckdb_v2_data_chunk_get_vector(chunk, c, &vec, err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+		if (declared != DsVirtualColumn(DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY)) {
+			void *raw = nullptr;
+			if (duckdb_v2_vector_get_data_mutable(vec, &raw, err) != DUCKDB_V2_ERROR_NONE) {
+				return;
+			}
+			auto *out = static_cast<int64_t *>(raw);
+			for (int64_t i = 0; i < produced; i++) {
+				out[i] = global.position + i + static_cast<int64_t>(declared) * 1000;
+			}
+		}
+		if (c == 0 && duckdb_v2_vector_set_size(vec, static_cast<idx_t>(produced), err) != DUCKDB_V2_ERROR_NONE) {
+			return;
+		}
+	}
+	global.position += produced;
+}
+
 duckdb_v2_data_source_handle DsMakeCountSource(duckdb_v2_factory_handle factory) {
 	auto source = DsMakeSource(factory);
 	REQUIRE(duckdb_v2_data_source_set_init_global_callback(source, DsCountInitGlobalCb, nullptr) ==
@@ -356,6 +408,35 @@ TEST_CASE("V2 data source: projection pushdown reaches the scan", "[capi_v2][dat
 	REQUIRE(DsQueryI64(fx.conn, "SELECT sum(c)::BIGINT FROM ds_projected(4)") == 6 + 4 * 2000);
 	REQUIRE(ds_probe.exec_calls > 0);
 	REQUIRE(ds_probe.max_column_count == 1);
+}
+
+TEST_CASE("V2 data source: the empty virtual column reaches readers of the chunk", "[capi_v2][data_source]") {
+	EnvFixture fx;
+
+	auto source = DsMakeSource(fx.factory);
+	REQUIRE(duckdb_v2_data_source_set_init_global_callback(source, DsCountInitGlobalCb, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_data_source_set_exec_callback(source, DsEmptyColumnExecCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+	auto function = DsMakeFunction(fx.factory, "ds_empty_column");
+	DsSetCountSignature(fx.factory, function);
+	REQUIRE(duckdb_v2_table_function_set_bind_callback(function, DsCountBindCb<1, 1>, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_projection_pushdown(function, true, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_add_virtual_column(function, DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_table_function_set_data_source(function, source, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_connection_register_table_function(fx.conn, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_table_function_destroy(&function);
+	duckdb_v2_data_source_destroy(&source);
+
+	// count(*) projects no columns: the scan produces only the empty virtual column, whose vector carries the row
+	// count and no values. The serialization round-trip of the verification reads every vector of the chunk.
+	ExecSQL(fx.conn, "SET debug_verification_mode='verify_serialization'");
+	REQUIRE(DsQueryI64(fx.conn, "SELECT count(*) FROM ds_empty_column(5000)") == 5000);
+	REQUIRE(DsQueryI64(fx.conn, "SELECT count(*) FROM ds_empty_column(0)") == 0);
+	// a query reading a declared column does not ask for the empty column
+	REQUIRE(DsQueryI64(fx.conn, "SELECT sum(a)::BIGINT FROM ds_empty_column(10)") == 45);
+	// the mode is process wide: put it back for the tests that run later
+	ExecSQL(fx.conn, "SET debug_verification_mode='none'");
 }
 
 TEST_CASE("V2 data source: refusals", "[capi_v2][data_source]") {

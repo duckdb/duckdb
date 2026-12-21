@@ -820,6 +820,16 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 	for (auto &column : output.data) {
 		FlatVector::DropAllValidMasks(column);
 	}
+	if (args.in_scan_columns) {
+		// the empty virtual column carries rows, not values: hand the engine a
+		// constant NULL, never the unwritten buffer the function left behind
+		const auto &scan_columns = *args.in_scan_columns;
+		for (idx_t i = 0; i < scan_columns.size() && i < output.ColumnCount(); i++) {
+			if (scan_columns[i] == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)) {
+				output.data[i].Reference(Value(LogicalType::BOOLEAN), count_t(row_count));
+			}
+		}
+	}
 }
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,
