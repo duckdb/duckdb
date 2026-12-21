@@ -171,13 +171,19 @@ void StandardColumnData::RevertAppend(row_t new_count) {
 
 void StandardColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
                                 Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+	if (UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, nullptr,
+	                   row_group_start)) {
+		validity->UpdateWithBase(transaction, table_entry, column_index, update_vector, row_ids, update_count, *this,
+		                         row_group_start);
+		return;
+	}
 	Vector base_vector(type, update_count);
 	FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 	validity->FetchBaseRows(row_ids, update_count, base_vector, row_group_start);
 
-	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	               row_group_start);
-	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, base_vector,
+	validity->UpdateInternal(transaction, table_entry, column_index, update_vector, row_ids, update_count, &base_vector,
 	                         row_group_start);
 }
 
@@ -216,7 +222,7 @@ void StandardColumnData::FetchRows(TransactionData transaction, ColumnFetchState
                                    const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                    idx_t fetch_count, Vector &result, idx_t result_offset) {
 	if (state.child_states.empty()) {
-		state.child_states.emplace_back(make_uniq<ColumnFetchState>());
+		state.child_states.emplace_back(make_uniq<ColumnFetchState>(state.context));
 	}
 	// Bulk fetch the data and the validity in two passes.
 	FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
@@ -339,6 +345,10 @@ bool StandardColumnData::HasAnyChanges() const {
 	return ColumnData::HasAnyChanges() || validity->HasAnyChanges();
 }
 
+bool StandardColumnData::HasAnyUpdates() const {
+	return ColumnData::HasAnyUpdates() || validity->HasAnyUpdates();
+}
+
 PersistentColumnData StandardColumnData::Serialize() {
 	auto persistent_data = ColumnData::Serialize();
 	persistent_data.child_columns.push_back(validity->Serialize());
@@ -365,7 +375,7 @@ void StandardColumnData::InitializeColumn(PersistentColumnData &column_data, Bas
 	}
 }
 
-void StandardColumnData::GetColumnSegmentInfo(const QueryContext &context, duckdb::idx_t row_group_index,
+void StandardColumnData::GetColumnSegmentInfo(Context &context, duckdb::idx_t row_group_index,
                                               vector<duckdb::idx_t> col_path, vector<duckdb::ColumnSegmentInfo> &result,
                                               const ColumnSegmentInfoScanOptions &options) {
 	ColumnData::GetColumnSegmentInfo(context, row_group_index, col_path, result, options);

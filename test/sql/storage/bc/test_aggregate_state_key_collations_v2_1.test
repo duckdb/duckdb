@@ -1,0 +1,44 @@
+# name: test/sql/storage/bc/test_aggregate_state_key_collations_v2_1.test
+# description: Aggregate states stored before states recorded the collations of their keys combine like states with binary keys
+# group: [bc]
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+# data/storage/aggregate_state_key_collations_v2_1_0.db.gz was written by a DuckDB that did not record the collations
+# of aggregate state keys yet (v2.1.0-dev98082, 0b97717606), with these statements
+#   ATTACH 'aggregate_state_key_collations_v2_1_0.db' AS d (STORAGE_VERSION 'v2.1.0')
+#   CREATE TABLE d.states AS SELECT arg_max(v, k) EXPORT_STATE am, first(v ORDER BY k) EXPORT_STATE fo,
+#       arg_max(v, k COLLATE nocase) EXPORT_STATE am_nocase FROM (VALUES (1, 'a'), (4, 'B')) t(v, k)
+#   CHECKPOINT d
+
+unzip data/storage/aggregate_state_key_collations_v2_1_0.db.gz {TEST_DIR}/aggregate_state_key_collations_v2_1_0.db
+
+statement ok
+ATTACH '{TEST_DIR}/aggregate_state_key_collations_v2_1_0.db' AS old
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE default_states AS SELECT arg_max(v, k) EXPORT_STATE am, first(v ORDER BY k) EXPORT_STATE fo FROM (VALUES (2, 'Ab')) t(v, k);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP TABLE binary_states AS SELECT arg_max(v, k) EXPORT_STATE am, first(v ORDER BY k) EXPORT_STATE fo FROM (VALUES (2, 'b')) t(v, k);
+
+# the stored binary states do not mix with states built under the default collation
+statement error
+SELECT finalize(combine_aggr(am)) FROM (SELECT am FROM old.states UNION ALL SELECT am FROM default_states);
+----
+<REGEX>:.*Cannot cast an aggregate state to a state of the same aggregate that was created with different collations.*
+
+# they combine with binary states and the stored explicit collation with the default one
+query III
+SELECT (SELECT finalize(combine_aggr(am)) FROM (SELECT am FROM old.states UNION ALL SELECT am FROM binary_states)),
+       (SELECT finalize(combine_aggr(fo)) FROM (SELECT fo FROM binary_states UNION ALL SELECT fo FROM old.states)),
+       (SELECT finalize(combine_aggr(am)) FROM (SELECT am_nocase am FROM old.states UNION ALL SELECT am FROM default_states));
+----
+2	4	4

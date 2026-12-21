@@ -1,0 +1,155 @@
+diff --git a/src/lance_common.cpp b/src/lance_common.cpp
+index 6c49d31..b7f08b2 100644
+--- a/src/lance_common.cpp
++++ b/src/lance_common.cpp
+@@ -663,7 +663,7 @@ void ApplyDuckDBFilters(ClientContext &context, TableFilterSet &filters,
+     return;
+   }
+   unique_ptr<Expression> combined;
+-  for (auto &it : filters) {
++  for (auto &it : filters.ColumnFilters()) {
+     auto scan_col_idx = it.GetIndex();
+     if (scan_col_idx >= chunk.ColumnCount()) {
+       throw InternalException("Lance filter refers to a missing scan column");
+diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
+index c872753..477433d 100644
+--- a/src/lance_filter_ir.cpp
++++ b/src/lance_filter_ir.cpp
+@@ -473,9 +473,9 @@ LanceFilterIRBuildResult BuildLanceTableFilterIRParts(
+     return result;
+   }
+ 
+-  result.parts.reserve(input.filters->FilterCount());
++  result.parts.reserve(input.filters->ColumnFilterCount());
+ 
+-  for (auto &it : *input.filters) {
++  for (auto &it : input.filters->ColumnFilters()) {
+     auto scan_col_idx = it.GetIndex();
+     auto &filter = it.Filter();
+ 
+diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+index 0b30ef3..7979b7e 100644
+--- a/src/lance_scan.cpp
++++ b/src/lance_scan.cpp
+@@ -1329,27 +1329,14 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+       LanceDeferredMaterializationEnabled(context)) {
+     // Collect columns referenced by DuckDB-side filters.
+     unordered_set<string> filter_referenced_columns;
+-    for (auto &it : *input.filters) {
+-      auto scan_col_idx = it.GetIndex();
++    input.filters->VisitColumns([&](ProjectionIndex scan_col_idx) {
+       if (scan_col_idx < input.column_ids.size()) {
+         auto col_id = input.column_ids[scan_col_idx];
+         if (col_id < bind_data.names.size()) {
+           filter_referenced_columns.insert(bind_data.names[col_id]);
+         }
+       }
+-    }
+-
+-    for (const auto &filter : input.filters->GetMultiColumnFilters()) {
+-      const auto &expression_filter = ExpressionFilter::GetExpressionFilter(
+-          *filter, "Lance deferred materialization");
+-      for (auto projection : expression_filter.column_indexes) {
+-        if (projection < input.column_ids.size() &&
+-            input.column_ids[projection] < bind_data.names.size()) {
+-          filter_referenced_columns.insert(
+-              bind_data.names[input.column_ids[projection]]);
+-        }
+-      }
+-    }
++    });
+ 
+     // Detect heavy columns: stats-based with type-based fallback.
+     unordered_set<string> heavy_columns;
+@@ -1498,8 +1485,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+   if (!scan_state.lance_filter_ir.empty()) {
+     unordered_set<string> filtered_columns;
+     if (input.filters) {
+-      for (auto &it : *input.filters) {
+-        auto scan_col_idx = it.GetIndex();
++      input.filters->VisitColumns([&](ProjectionIndex scan_col_idx) {
+         if (scan_col_idx < input.column_ids.size()) {
+           string filtered_path;
+           if (scan_col_idx < input.column_indexes.size() &&
+@@ -1514,7 +1500,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+             }
+           }
+         }
+-      }
++      });
+     }
+ 
+     if (!filtered_columns.empty()) {
+@@ -2632,7 +2618,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
+     return op;
+   }
+   auto &col_ids = get.GetColumnIds();
+-  for (auto &entry : get.table_filters) {
++  for (auto &entry : get.table_filters.ColumnFilters()) {
+     if (entry.GetIndex() >= col_ids.size()) {
+       continue;
+     }
+@@ -2799,23 +2785,34 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
+     vector<string> filter_parts;
+     string filter_ir_msg;
+     vector<idx_t> extra_scan_col_ids;
+-    extra_scan_col_ids.reserve(scan_get.table_filters.FilterCount());
+ 
+-    if (scan_get.table_filters.HasFilters() ||
+-        scan_get.table_filters.HasMultiColumnFilters()) {
++    if (scan_get.table_filters.HasFilters()) {
+       // rowid filters have exec-pushdown-specific semantics; the shared
+       // probe below only covers IR encodability, so bail early here.
+-      for (auto &it : scan_get.table_filters) {
+-        auto col_id = scan_get.GetColumnIds()[it.GetIndex()].GetPrimaryIndex();
++      string invalid_filter_column;
++      scan_get.table_filters.VisitColumns([&](ProjectionIndex scan_col_idx) {
++        if (scan_col_idx >= scan_get.GetColumnIds().size()) {
++          invalid_filter_column =
++              "Lance exec pushdown: table_filters column out of bounds";
++          return;
++        }
++        auto col_id = scan_get.GetColumnIds()[scan_col_idx].GetPrimaryIndex();
+         if (col_id >= scan_bind.names.size() ||
+             col_id >= scan_bind.types.size()) {
+-          return bail(
+-              "Lance exec pushdown: table_filters column out of bounds");
++          invalid_filter_column =
++              "Lance exec pushdown: table_filters column out of bounds";
++          return;
+         }
+         if (col_id == COLUMN_IDENTIFIER_ROW_ID ||
+             IsLanceVirtualRowIdColumnId(col_id)) {
+-          return bail("Lance exec pushdown: rowid filters not supported");
++          invalid_filter_column =
++              "Lance exec pushdown: rowid filters not supported";
++          return;
+         }
++        extra_scan_col_ids.push_back(col_id);
++      });
++      if (!invalid_filter_column.empty()) {
++        return bail(invalid_filter_column);
+       }
+ 
+       auto table_filters =
+@@ -2824,20 +2821,6 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
+         return bail("Lance exec pushdown: table_filters not fully pushable");
+       }
+       filter_parts = std::move(table_filters.parts);
+-
+-      for (auto &it : scan_get.table_filters) {
+-        auto col_id = scan_get.GetColumnIds()[it.GetIndex()].GetPrimaryIndex();
+-        extra_scan_col_ids.push_back(col_id);
+-      }
+-    }
+-
+-    for (const auto &filter : scan_get.table_filters.GetMultiColumnFilters()) {
+-      const auto &expression_filter = ExpressionFilter::GetExpressionFilter(
+-          *filter, "Lance aggregate pushdown");
+-      for (auto projection : expression_filter.column_indexes) {
+-        extra_scan_col_ids.push_back(
+-            scan_get.GetColumnIds()[projection].GetPrimaryIndex());
+-      }
+     }
+ 
+     if (filter_exprs && !filter_exprs->empty()) {

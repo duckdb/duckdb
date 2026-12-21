@@ -10,7 +10,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/query_profiler.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/planner/constraints/bound_not_null_constraint.hpp"
 #include "duckdb/storage/checkpoint/table_data_writer.hpp"
@@ -32,6 +33,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/main/database.hpp"
 
 namespace duckdb {
 
@@ -322,7 +324,7 @@ void RowGroupCollection::Verify() {
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-void RowGroupCollection::InitializeScan(const QueryContext &context, CollectionScanState &state,
+void RowGroupCollection::InitializeScan(Context &context, CollectionScanState &state,
                                         const vector<StorageIndex> &column_ids,
                                         optional_ptr<TableFilterSet> table_filters) {
 	state.row_groups = GetRowGroups();
@@ -337,20 +339,6 @@ void RowGroupCollection::InitializeScan(const QueryContext &context, CollectionS
 void RowGroupCollection::InitializeCreateIndexScan(CreateIndexScanState &state) {
 	state.row_groups = GetRowGroups();
 	state.segment_lock = state.row_groups->Lock();
-}
-
-void RowGroupCollection::InitializeScanWithOffset(const QueryContext &context, CollectionScanState &state,
-                                                  const vector<StorageIndex> &column_ids, idx_t start_row,
-                                                  idx_t end_row) {
-	state.row_groups = GetRowGroups();
-	auto row_group = state.row_groups->GetSegment(start_row);
-	D_ASSERT(row_group);
-	state.max_row = end_row;
-	state.Initialize(context, GetTypes());
-	idx_t start_vector = (start_row - row_group->GetRowStart()) / STANDARD_VECTOR_SIZE;
-	if (!row_group->GetNode().InitializeScanWithOffset(state, *row_group, start_vector)) {
-		throw InternalException("Failed to initialize row group scan with offset");
-	}
 }
 
 bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
@@ -545,7 +533,7 @@ RowGroupIterationHelper::RowGroupIterator::RowGroupIterator(optional_ptr<RowGrou
 		// initialize the scan
 		state = make_uniq<TableScanState>();
 		state->Initialize(column_ids, nullptr);
-		collection->InitializeScan(QueryContext(), state->local_state, column_ids, nullptr);
+		collection->InitializeScan(collection->GetDatabase().GetContext(), state->local_state, column_ids, nullptr);
 		// scan the first chunk
 		this->operator++();
 	}
@@ -677,6 +665,91 @@ void RowGroupCollection::Fetch(TransactionData transaction, DataChunk &result, c
 	result.SetChildCardinality(count);
 }
 
+void RowGroupCollection::ScanRange(idx_t row_start, idx_t count,
+                                   const std::function<void(DataChunk &chunk)> &function) {
+	if (count == 0) {
+		return;
+	}
+
+	auto &attached = GetAttached();
+	auto &context = attached.GetContext();
+	auto &transaction_manager = DuckTransactionManager::Get(attached);
+	TransactionData transaction(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound());
+	TableScanOptions scan_options;
+	scan_options.scan_transaction = &transaction;
+
+	vector<ColumnScanState> column_scans;
+	column_scans.reserve(types.size());
+	for (idx_t i = 0; i < types.size(); i++) {
+		column_scans.emplace_back(nullptr, context);
+		column_scans.back().Initialize(context, types[i], StorageIndex(i), &scan_options);
+	}
+
+	const idx_t chunk_capacity = MinValue<idx_t>(count, STANDARD_VECTOR_SIZE);
+	DataChunk chunk;
+	chunk.Initialize(GetAllocator(), types, chunk_capacity);
+
+	auto row_groups = GetRowGroups();
+	idx_t current_row = row_start;
+	idx_t remaining = count;
+	optional_ptr<SegmentNode<RowGroup>> rg_node;
+	{
+		idx_t segment_index;
+		auto l = row_groups->Lock();
+		if (!row_groups->TryGetSegmentIndex(l, current_row, segment_index)) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
+		}
+		rg_node = row_groups->GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
+	}
+	bool needs_reset = false;
+	while (remaining > 0) {
+		if (!rg_node) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu out of range", current_row);
+		}
+		auto rg_payload = rg_node->ReferenceNode();
+		auto &rg = *rg_payload;
+		const idx_t rg_start = rg_node->GetRowStart();
+		if (current_row < rg_start) {
+			throw InternalException("RowGroupCollection::ScanRange: row %llu before row group start %llu", current_row,
+			                        rg_start);
+		}
+		idx_t rg_offset = current_row - rg_start;
+		const idx_t rg_count = rg.count.load();
+		if (rg_offset < rg_count) {
+			const idx_t rg_scan_count = MinValue<idx_t>(rg_count - rg_offset, remaining);
+			const idx_t rg_end = rg_offset + rg_scan_count;
+			for (idx_t i = 0; i < types.size(); i++) {
+				auto &col_data = rg.GetRawColumnData(i);
+				col_data.InitializeScanWithOffset(column_scans[i], rg_offset);
+			}
+			while (rg_offset < rg_end) {
+				if (needs_reset) {
+					chunk.Reset();
+				}
+				needs_reset = true;
+				const idx_t scan_count = MinValue<idx_t>(chunk_capacity, rg_end - rg_offset);
+				for (idx_t i = 0; i < types.size(); i++) {
+					auto &col_data = rg.GetRawColumnData(i);
+					auto scanned = col_data.ScanCount(column_scans[i], chunk.data[i], scan_count);
+					if (scanned != scan_count) {
+						throw InternalException("RowGroupCollection::ScanRange: scanned %llu rows, expected %llu",
+						                        scanned, scan_count);
+					}
+				}
+				chunk.SetChildCardinality(scan_count);
+				chunk.Verify(GetDatabase());
+				function(chunk);
+				rg_offset += scan_count;
+			}
+			current_row += rg_scan_count;
+			remaining -= rg_scan_count;
+		}
+		if (remaining > 0) {
+			rg_node = row_groups->GetNextSegment(*rg_node);
+		}
+	}
+}
+
 bool RowGroupCollection::CanFetch(TransactionData transaction, const row_t row_id) {
 	auto row_groups = GetRowGroups();
 	optional_ptr<SegmentNode<RowGroup>> row_group;
@@ -748,8 +821,11 @@ void RowGroupCollection::InitializeAppend(TransactionData transaction, TableAppe
 	state.row_group_start = state.start_row_group->GetRowStart();
 
 	// initialize thread-local stats so we have less lock contention when updating distinct statistics
-	state.stats = TableStatistics();
-	state.stats.InitializeEmpty(types);
+	state.stats.clear();
+	state.stats.reserve(types.size());
+	for (auto &type : types) {
+		state.stats.emplace_back(BaseStatistics::CreateEmpty(type));
+	}
 }
 
 void RowGroupCollection::InitializeAppend(TableAppendState &state) {
@@ -809,11 +885,8 @@ optional_idx RowGroupCollection::Append(DataChunk &chunk, TableAppendState &stat
 	}
 	state.current_row += row_t(total_append_count);
 
-	auto local_stats_lock = state.stats.GetLock();
-
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
-		auto &column_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		column_stats.UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
+		state.stats[col_idx].UpdateDistinctStatistics(chunk.data[col_idx], chunk.size(), state.hashes);
 	}
 
 	return flushed_row_group_idx;
@@ -841,12 +914,10 @@ void RowGroupCollection::FinalizeAppend(TransactionData transaction, TableAppend
 	state.total_append_count = 0;
 	state.start_row_group = nullptr;
 
-	auto local_stats_lock = state.stats.GetLock();
 	auto global_stats_lock = stats.GetLock();
 	for (idx_t col_idx = 0; col_idx < types.size(); col_idx++) {
 		auto &global_stats = stats.GetStats(*global_stats_lock, col_idx);
-		auto &local_stats = state.stats.GetStats(*local_stats_lock, col_idx);
-		global_stats.Merge(local_stats);
+		global_stats.Merge(state.stats[col_idx]);
 	}
 
 	Verify();
@@ -1129,9 +1200,12 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 	}
 }
 
-void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableIndexList &indexes,
-                                           Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                           optional_idx active_checkpoint, VisibilityBound bound) {
+void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
+                                           idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
+                                           VisibilityBound bound, transaction_t commit_id) {
+	if (count == 0) {
+		return;
+	}
 	// Collect the indexed columns of the indexes we remove from.
 	auto indexed_column_id_set = indexes.GetIndexedColumns(bound);
 	if (indexed_column_id_set.empty()) {
@@ -1139,8 +1213,6 @@ void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableInd
 		return;
 	}
 
-	// Sorted so that the fetched columns align with the ascending physical order used when
-	// referencing them into result_chunk below.
 	vector<StorageIndex> column_ids {indexed_column_id_set.begin(), indexed_column_id_set.end()};
 	sort(column_ids.begin(), column_ids.end());
 
@@ -1151,34 +1223,23 @@ void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableInd
 	}
 
 	DataChunk fetch_chunk;
-	fetch_chunk.Initialize(GetAllocator(), column_types);
+	fetch_chunk.Initialize(GetAllocator(), column_types, count);
 
-	ColumnFetchState state;
+	ColumnFetchState state(context);
 	state.fetch_type = FetchType::FORCE_FETCH;
 	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
 	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
 
-	// Used for index value removal.
-	// Contains all columns but only initializes indexed ones.
+	// Reference only the fetched indexed columns into the table-shaped chunk. Non-indexed columns stay
+	// unreferenced because index expressions only read indexed columns (see ApplyBufferedReplays).
 	DataChunk result_chunk;
-	auto fetched_columns = vector<bool>(types.size(), false);
-	result_chunk.Initialize(GetAllocator(), types, fetched_columns);
-	// Now set all to-be-fetched columns.
-	for (auto &col : indexed_column_id_set) {
-		fetched_columns[col] = true;
+	result_chunk.InitializeEmpty(types);
+	for (idx_t i = 0; i < column_ids.size(); i++) {
+		result_chunk.data[column_ids[i].GetPrimaryIndex()].Reference(fetch_chunk.data[i]);
 	}
+	result_chunk.SetCardinalityUnsafe(fetch_chunk.size());
 
-	// Reference the necessary columns of the fetch_chunk.
-	idx_t fetch_idx = 0;
-	for (idx_t j = 0; j < types.size(); j++) {
-		if (fetched_columns[j]) {
-			result_chunk.data[j].Reference(fetch_chunk.data[fetch_idx++]);
-			continue;
-		}
-		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
-	}
-
-	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound);
+	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint, bound, commit_id);
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,
@@ -1481,7 +1542,7 @@ public:
 
 		TableScanState scan_state;
 		scan_state.Initialize(column_ids);
-		scan_state.table_state.Initialize(QueryContext(), types);
+		scan_state.table_state.Initialize(checkpoint_state.writer.GetContext(), types);
 		scan_state.table_state.max_row = idx_t(-1);
 		idx_t merged_groups = 0;
 		idx_t total_row_groups = vacuum_state.row_group_counts.size();
@@ -2360,7 +2421,7 @@ vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionDat
 //===--------------------------------------------------------------------===//
 // GetColumnSegmentInfo
 //===--------------------------------------------------------------------===//
-vector<ColumnSegmentInfo> RowGroupCollection::GetColumnSegmentInfo(const QueryContext &context,
+vector<ColumnSegmentInfo> RowGroupCollection::GetColumnSegmentInfo(Context &context,
                                                                    const ColumnSegmentInfoScanOptions &options) const {
 	vector<ColumnSegmentInfo> result;
 	ColumnSegmentInfoScanState state;
@@ -2380,7 +2441,7 @@ void RowGroupCollection::InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanSt
 	state.current_row_group = state.row_groups->GetRootSegment();
 }
 
-bool RowGroupCollection::ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
+bool RowGroupCollection::ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state,
                                                vector<ColumnSegmentInfo> &result) const {
 	if (!state.current_row_group) {
 		return false;
@@ -2461,7 +2522,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::RemoveColumn(idx_t col_idx) {
 
 shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &context, idx_t changed_idx,
                                                              const LogicalType &target_type,
-                                                             vector<StorageIndex> bound_columns, Expression &cast_expr,
+                                                             vector<StorageIndex> bound_columns,
+                                                             ExpressionExecutor &cast_executor,
                                                              TransactionData transaction) {
 	D_ASSERT(changed_idx < types.size());
 	auto new_types = types;
@@ -2484,9 +2546,6 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	DataChunk scan_chunk;
 	scan_chunk.Initialize(GetAllocator(), scan_types);
 
-	ExpressionExecutor executor(context);
-	executor.AddExpression(cast_expr);
-
 	TableScanState scan_state;
 	scan_state.Initialize(bound_columns);
 	scan_state.table_state.Initialize(context, GetTypes());
@@ -2500,7 +2559,7 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	for (auto &node : row_groups->SegmentNodes()) {
 		auto &current_row_group = node.GetNode();
 		auto new_row_group =
-		    current_row_group.AlterType(*result, target_type, changed_idx, executor, scan_state.table_state, node,
+		    current_row_group.AlterType(*result, target_type, changed_idx, cast_executor, scan_state.table_state, node,
 		                                scan_chunk, transaction, changed_stats);
 		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
 		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
@@ -2508,8 +2567,8 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	return result;
 }
 
-void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTransaction &transaction,
-                                             DataTable &parent, const BoundConstraint &constraint) {
+void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
+                                             const BoundConstraint &constraint) {
 	if (total_rows == 0) {
 		return;
 	}
@@ -2533,10 +2592,11 @@ void RowGroupCollection::VerifyNewConstraint(const QueryContext &context, DuckTr
 
 	InitializeCreateIndexScan(state);
 
-	auto &transaction_manager = DuckTransactionManager::Get(parent.db);
-	TransactionData constraint_visibility(transaction.GetTransactionId(),
-	                                      VisibilityBound::Through(transaction_manager.GetLastCommit()));
-	ScanOptions scan_options(constraint_visibility);
+	// Rows inserted by any transaction are verified (ALL_ROWS), so only the deletes depend on the snapshot.
+	// Skip only the rows whose delete this transaction sees. A row that a concurrent transaction deleted after this
+	// transaction started is still visible to it, and the optimizer relies on NOT NULL for every row the
+	// transaction can read.
+	ScanOptions scan_options {TransactionData(transaction)};
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
 	scan_options.update_type = UpdateScanType::DISALLOW_UPDATES;
 	while (true) {

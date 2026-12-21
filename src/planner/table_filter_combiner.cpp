@@ -200,7 +200,7 @@ static bool RewriteScanConjuncts(unique_ptr<Expression> &expr, reference_set_t<c
 }
 
 FilterResult TableFilterSet::Finalize() {
-	for (auto &entry : *this) {
+	for (auto &entry : ColumnFilters()) {
 		auto &filter = entry.Filter().Cast<ExpressionFilter>();
 		if (filter.expr->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
 			continue;

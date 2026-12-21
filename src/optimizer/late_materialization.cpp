@@ -17,7 +17,8 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 namespace duckdb {
 
@@ -220,9 +221,8 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 	for (auto &entry : column_references) {
 		required_columns.insert(entry.first);
 	}
-	for (auto &filter_entry : get.table_filters) {
-		required_columns.insert(ColumnBinding(get.table_index, filter_entry.GetIndex()));
-	}
+	get.table_filters.VisitColumns(
+	    [&](ProjectionIndex column) { required_columns.insert(ColumnBinding(get.table_index, column)); });
 	if (required_columns.size() >= get.GetColumnIds().size()) {
 		// we do not benefit from late materialization
 		// every column the scan reads is already required upstream (Top-N/Limit/etc) or by its pushed-down filters

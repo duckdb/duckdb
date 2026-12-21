@@ -1,20 +1,23 @@
 #include "catch.hpp"
 
 #include "test_config.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/main/http/http_transport_manager_state.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/local_file_system.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/extension_helper.hpp"
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -69,7 +72,20 @@ enum class MockResponseMode : uint8_t {
 	CLIENT_THROW
 };
 
+//! A context to initialize the parameters of the mock providers with
+static Context &HTTPTestContext() {
+	static DuckDB db(nullptr);
+	return db.instance->GetContext();
+}
+
 struct HTTPTransportManagerTestHelper {
+	//! Creates a session on a manager that does not belong to a database
+	static HTTPTransportManager::Session CreateSession(HTTPTransportManager &manager) {
+		auto reservation = manager.ReserveSession();
+		return manager.FinishSession(reservation,
+		                             reservation.state->http_util->InitializeParameters(HTTPTestContext(), nullptr));
+	}
+
 	static unique_ptr<HTTPTransportManager> Create(const shared_ptr<HTTPUtil> &provider, idx_t capacity) {
 		auto result = HTTPTransportManager::Create(provider);
 		HTTPClientPool clients(capacity);
@@ -258,11 +274,14 @@ public:
 		}
 		case MockResponseMode::REQUEST_ERROR: {
 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = "mock request error";
+			response->request_error = {HTTPRequestErrorType::UNKNOWN, "mock request error"};
 			return response;
 		}
-		case MockResponseMode::HTTP_ERROR:
-			return make_uniq<HTTPResponse>(HTTPStatusCode::NotFound_404);
+		case MockResponseMode::HTTP_ERROR: {
+			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::NotFound_404);
+			response->headers.InsertIfAbsent("ETag", "mock-etag");
+			return response;
+		}
 		case MockResponseMode::RETRYABLE_HTTP_ERROR:
 			return make_uniq<HTTPResponse>(HTTPStatusCode::InternalServerError_500);
 		case MockResponseMode::NOT_MODIFIED:
@@ -321,16 +340,14 @@ public:
 		return policy;
 	}
 
-	unique_ptr<HTTPParams> InitializeParameters(optional_ptr<FileOpener> opener,
-	                                            optional_ptr<FileOpenerInfo> info) override {
+	unique_ptr<HTTPParams> InitializeParameters(Context &context, optional_ptr<FileLookupInfo> info) override {
 		if (state->callback) {
 			state->callback();
 		}
 		state->initialized_paths.push_back(info ? info->file.path : string());
-		state->initialized_with_context.push_back(
-		    bool(Context::TryGetClientContext(FileOpener::TryGetContext(opener))));
+		state->initialized_with_context.push_back(context.IsClient());
 		auto result = make_uniq<MockHTTPParams>(*this);
-		result->Initialize(opener);
+		result->Initialize(context);
 		result->retries = state->retries;
 		return unique_ptr<HTTPParams>(std::move(result));
 	}
@@ -363,7 +380,10 @@ public:
 
 	unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
 		if (policy == HTTPTransportReusePolicy::CLIENT_FREE) {
-			return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+			state->response_attempt++;
+			return make_uniq<HTTPResponse>(state->response_mode == MockResponseMode::RETRYABLE_HTTP_ERROR
+			                                   ? HTTPStatusCode::InternalServerError_500
+			                                   : HTTPStatusCode::OK_200);
 		}
 		if (state->response_mode == MockResponseMode::NULL_RESPONSE) {
 			return nullptr;
@@ -482,7 +502,7 @@ TEST_CASE("HTTP transport manager capacity and provider contracts", "[http_trans
 	SECTION("default provider contracts preserve direct callers") {
 		HTTPUtil provider;
 		CHECK(provider.GetTransportReusePolicy() == HTTPTransportReusePolicy::EPHEMERAL);
-		auto params = provider.InitializeParameters(nullptr, nullptr);
+		auto params = provider.InitializeParameters(HTTPTestContext(), nullptr);
 		CHECK(&params->http_util == &provider);
 	}
 
@@ -490,7 +510,7 @@ TEST_CASE("HTTP transport manager capacity and provider contracts", "[http_trans
 		auto first = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::EPHEMERAL, "first");
 		auto second = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::EPHEMERAL, "second");
 		auto manager = HTTPTransportManagerTestHelper::Create(first, 1);
-		auto direct_params = first->InitializeParameters(nullptr, nullptr);
+		auto direct_params = first->InitializeParameters(HTTPTestContext(), nullptr);
 
 		HTTPTransportManagerTestHelper::SetHTTPUtil(*manager, second);
 		CHECK(HTTPTransportManagerTestHelper::GetHTTPUtil(*manager).GetName() == "second");
@@ -512,15 +532,13 @@ TEST_CASE("HTTP transport manager capacity and provider contracts", "[http_trans
 		auto wrong_database = Catch::Contains("belongs to a different database");
 		CHECK_THROWS_WITH(manager.CreateSession(*second.instance, "https://example.com/"), wrong_database);
 		CHECK_THROWS_WITH(manager.CreateSession(*second_connection.context, "https://example.com/"), wrong_database);
-		DatabaseFileOpener second_opener(*second.instance);
-		FileOpenerInfo info {"https://example.com/"};
-		CHECK_THROWS_WITH(manager.CreateSession(second_opener, info), wrong_database);
+		FileLookupInfo info {"https://example.com/"};
+		CHECK_THROWS_WITH(manager.CreateSession(second.instance->GetContext(), info), wrong_database);
 
 		auto session = manager.CreateSession(*first.instance, "https://example.com/");
 		CHECK(&session.Parameters().http_util == provider.get());
-		DatabaseFileOpener first_opener(*first.instance);
-		auto opener_session = manager.CreateSession(first_opener, info);
-		CHECK(&opener_session.Parameters().http_util == provider.get());
+		auto context_session = manager.CreateSession(first.instance->GetContext(), info);
+		CHECK(&context_session.Parameters().http_util == provider.get());
 	}
 }
 
@@ -528,7 +546,7 @@ static unique_ptr<HTTPResponse> RunManagedRequest(HTTPTransportManager::Session 
                                                   const string &url) {
 	HTTPHeaders headers;
 	GetRequestInfo request(url, headers, params, nullptr, nullptr);
-	request.try_request = true;
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	return session.Request(request);
 }
 
@@ -563,7 +581,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("resizing wakes waiters and retires excess clients") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto params = make_uniq<HTTPParams>(session.Parameters());
 		BlockMockRequests(*provider->state);
 		auto first = std::async(std::launch::async, [&]() {
@@ -596,7 +614,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 			auto provider = make_shared_ptr<MockHTTPUtil>(policy);
 			auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 			{
-				auto session = manager->CreateSession(nullptr, nullptr);
+				auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 				REQUIRE(RunManagedRequest(session, session.Parameters(), "https://example.com/"));
 				if (policy == HTTPTransportReusePolicy::SESSION_LOCAL || policy == HTTPTransportReusePolicy::SHARED) {
 					CHECK(provider->state->live == 1);
@@ -617,7 +635,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("cloned parameters reuse and explicit invalidation advances the connection epoch") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SESSION_LOCAL);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto clone = make_uniq<HTTPParams>(session.Parameters());
 		REQUIRE(RunManagedRequest(session, session.Parameters(), "https://example.com/"));
 		REQUIRE(RunManagedRequest(session, *clone, "https://example.com/"));
@@ -632,7 +650,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("transport reuse domains separate otherwise identical clients") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto &params = session.Parameters().Cast<MockHTTPParams>();
 		params.SetReuseDomain(42);
 		auto clone = make_uniq<HTTPParams>(params);
@@ -651,8 +669,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("core isolates transport settings even when the provider accepts every client") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
-		auto first = manager->CreateSession(nullptr, nullptr);
-		auto second = manager->CreateSession(nullptr, nullptr);
+		auto first = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto second = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto &first_params = first.Parameters();
 		auto &second_params = second.Parameters();
 		first_params.http_proxy = second_params.http_proxy = "proxy.example.com";
@@ -701,8 +719,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("inactive transport fields and request-local settings do not split clients") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto first = manager->CreateSession(nullptr, nullptr);
-		auto second = manager->CreateSession(nullptr, nullptr);
+		auto first = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto second = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto &params = second.Parameters();
 		params.http_proxy_port = 8080;
 		params.http_proxy_username = "unused-user";
@@ -725,7 +743,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("generic failure discards only its client") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		REQUIRE(RunManagedRequest(session, session.Parameters(), "https://healthy.example.com/"));
 		provider->state->response_mode = MockResponseMode::REQUEST_ERROR;
 		auto response = RunManagedRequest(session, session.Parameters(), "https://failing.example.com/");
@@ -740,7 +758,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("capacity waiters sleep and reuse a client across threads") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto second_params = make_uniq<HTTPParams>(session.Parameters());
 		BlockMockRequests(*provider->state);
 
@@ -770,8 +788,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("FIFO admission prevents a later exact-key request from barging") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto busy_session = manager->CreateSession(nullptr, nullptr);
-		auto waiting_session = manager->CreateSession(nullptr, nullptr);
+		auto busy_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto waiting_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto busy_params = make_uniq<HTTPParams>(busy_session.Parameters());
 		BlockMockRequests(*provider->state);
 
@@ -815,9 +833,9 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("FIFO admission hands off after client creation fails") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto holding_session = manager->CreateSession(nullptr, nullptr);
-		auto failing_session = manager->CreateSession(nullptr, nullptr);
-		auto succeeding_session = manager->CreateSession(nullptr, nullptr);
+		auto holding_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto failing_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto succeeding_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		BlockMockRequests(*provider->state);
 
 		auto holder = std::async(std::launch::async, [&]() {
@@ -853,7 +871,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("exact keys reuse clients and local sessions remain separate") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SESSION_LOCAL);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
-		auto first_session = manager->CreateSession(nullptr, nullptr);
+		auto first_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto first_clone = make_uniq<HTTPParams>(first_session.Parameters());
 		BlockMockRequests(*provider->state);
 
@@ -877,7 +895,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		CHECK(provider->state->last_initialized_client >= 1);
 		CHECK(provider->state->last_initialized_client <= 2);
 		CHECK(provider->state->created == 2);
-		auto second_session = manager->CreateSession(nullptr, nullptr);
+		auto second_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		REQUIRE(RunManagedRequest(second_session, second_session.Parameters(), "https://example.com/"));
 		CHECK(provider->state->created == 3);
 		CHECK(provider->state->high_water == 2);
@@ -886,8 +904,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("shared clients cross sessions and idle keys remain bounded during origin churn") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
-		auto first_session = manager->CreateSession(nullptr, nullptr);
-		auto second_session = manager->CreateSession(nullptr, nullptr);
+		auto first_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+		auto second_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		REQUIRE(RunManagedRequest(first_session, first_session.Parameters(), "https://shared.example.com/"));
 		REQUIRE(RunManagedRequest(second_session, second_session.Parameters(), "https://shared.example.com/"));
 		CHECK(provider->state->created == 1);
@@ -908,7 +926,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("creation compatibility initialization and cleanup failures release capacity") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 
 		provider->state->throw_on_create = true;
 		CHECK_THROWS_WITH(RunManagedRequest(session, session.Parameters(), "https://example.com/"),
@@ -944,7 +962,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		auto reusable_provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		reusable_provider->state->return_null = true;
 		auto reusable_manager = HTTPTransportManagerTestHelper::Create(reusable_provider, 1);
-		auto reusable_session = reusable_manager->CreateSession(nullptr, nullptr);
+		auto reusable_session = HTTPTransportManagerTestHelper::CreateSession(*reusable_manager);
 		CHECK_THROWS_WITH(RunManagedRequest(reusable_session, reusable_session.Parameters(), "https://example.com/"),
 		                  Catch::Contains("Reusable HTTP provider returned a null client"));
 		CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*reusable_manager) == 0);
@@ -952,7 +970,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		auto ephemeral_provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::EPHEMERAL);
 		ephemeral_provider->state->return_null = true;
 		auto ephemeral_manager = HTTPTransportManagerTestHelper::Create(ephemeral_provider, 1);
-		auto ephemeral_session = ephemeral_manager->CreateSession(nullptr, nullptr);
+		auto ephemeral_session = HTTPTransportManagerTestHelper::CreateSession(*ephemeral_manager);
 		REQUIRE(RunManagedRequest(ephemeral_session, ephemeral_session.Parameters(), "https://example.com/"));
 		CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*ephemeral_manager) == 0);
 	}
@@ -961,7 +979,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		auto first_provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED, "first");
 		auto second_provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED, "second");
 		auto manager = HTTPTransportManagerTestHelper::Create(first_provider, 2);
-		auto first_session = manager->CreateSession(nullptr, nullptr);
+		auto first_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		BlockMockRequests(*first_provider->state);
 		auto request = std::async(std::launch::async, [&]() {
 			return RunManagedRequest(first_session, first_session.Parameters(), "https://example.com/");
@@ -972,7 +990,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		REQUIRE(request.get());
 		CHECK(first_provider->state->live == 0);
 
-		auto second_session = manager->CreateSession(nullptr, nullptr);
+		auto second_session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		BlockMockRequests(*second_provider->state);
 		auto invalidated_request = std::async(std::launch::async, [&]() {
 			return RunManagedRequest(second_session, second_session.Parameters(), "https://example.com/");
@@ -988,7 +1006,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("stale invalidation does not discard clients from a newer connection epoch") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 2);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		REQUIRE(RunManagedRequest(session, session.Parameters(), "https://example.com/"));
 
 		bool nested_request_succeeded = false;
@@ -1015,7 +1033,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		for (idx_t callback_index = 0; callback_index < 5; callback_index++) {
 			auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 			auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-			auto session = manager->CreateSession(nullptr, nullptr);
+			auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 			if (callback_index != 0) {
 				REQUIRE(RunManagedRequest(session, session.Parameters(), "https://example.com/"));
 			}
@@ -1059,7 +1077,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("shutdown wakes capacity waiters") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		auto second_params = make_uniq<HTTPParams>(session.Parameters());
 		auto third_params = make_uniq<HTTPParams>(session.Parameters());
 		BlockMockRequests(*provider->state);
@@ -1075,7 +1093,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		REQUIRE(WaitForAdmissionWaiters(*manager, 2));
 		HTTPTransportManagerTestHelper::Close(*manager);
 		auto closed = Catch::Contains("HTTP transport manager is closed");
-		CHECK_THROWS_WITH(manager->CreateSession(nullptr, nullptr), closed);
+		CHECK_THROWS_WITH(HTTPTransportManagerTestHelper::CreateSession(*manager), closed);
 		CHECK_THROWS_WITH(HTTPTransportManagerTestHelper::SetHTTPUtil(*manager, provider), closed);
 		CHECK_THROWS_WITH(first_waiter.get(), closed);
 		CHECK_THROWS_WITH(second_waiter.get(), closed);
@@ -1091,8 +1109,8 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 		auto second_provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::EPHEMERAL);
 		auto first_manager = HTTPTransportManagerTestHelper::Create(first_provider, 1);
 		auto second_manager = HTTPTransportManagerTestHelper::Create(second_provider, 1);
-		auto first_session = first_manager->CreateSession(nullptr, nullptr);
-		auto second_session = second_manager->CreateSession(nullptr, nullptr);
+		auto first_session = HTTPTransportManagerTestHelper::CreateSession(*first_manager);
+		auto second_session = HTTPTransportManagerTestHelper::CreateSession(*second_manager);
 		CHECK_THROWS_WITH(RunManagedRequest(first_session, second_session.Parameters(), "https://example.com/"),
 		                  Catch::Contains("HTTP parameters do not belong to this transport session"));
 	}
@@ -1100,7 +1118,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 	SECTION("client-free requests still validate shutdown admission") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
 		auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
-		auto session = manager->CreateSession(nullptr, nullptr);
+		auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
 		HTTPTransportManagerTestHelper::Close(*manager);
 		CHECK_THROWS_WITH(RunManagedRequest(session, session.Parameters(), "https://example.com/"),
 		                  Catch::Contains("HTTP transport manager is closed"));
@@ -1109,7 +1127,7 @@ TEST_CASE("HTTP transport manager synchronous session API", "[http_transport_man
 
 static string ReadExtensionBinary(const string &path) {
 	LocalFileSystem fs;
-	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_READ, nullptr);
+	auto handle = fs.OpenFile(HTTPTestContext(), path, FileFlags::FILE_FLAGS_READ);
 	auto size = NumericCast<idx_t>(handle->GetFileSize());
 	string result(size, '\0');
 	handle->Read(data_ptr_cast(result.data()), size, 0);
@@ -1138,7 +1156,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 	const string extension_url = "http://mock.test/" + extension_filename;
 	auto extension_body = ReadExtensionBinary(build_directory + "/test/extension/" + extension_filename);
 
-	SECTION("client-context and database openers preserve provider capture") {
+	SECTION("client and database contexts preserve provider capture") {
 		auto first = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED, "first");
 		auto second = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED, "second");
 		first->state->response_body = extension_body;
@@ -1176,7 +1194,7 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(second->state->live == 1);
 	}
 
-	SECTION("retry replaces the client before a successful attempt") {
+	SECTION("returned failures retry and exceptions or null responses are terminal") {
 		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 		provider->state->response_body = extension_body;
 		provider->state->retries = 1;
@@ -1192,11 +1210,19 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->high_water == 1);
 
 		provider->state->response_attempt = 0;
-		provider->state->response_sequence = {MockResponseMode::CLIENT_THROW, MockResponseMode::SUCCESS};
-		REQUIRE(ExtensionHelper::InstallExtension(*connection.context, extension_url, options));
-		CHECK(provider->state->response_attempt == 2);
-		CHECK(provider->state->created == 3);
+		auto failure_mode = GENERATE(MockResponseMode::CLIENT_THROW, MockResponseMode::NULL_RESPONSE);
+		provider->state->response_sequence = {failure_mode, MockResponseMode::SUCCESS};
+		auto client_error = CaptureExceptionMessage(
+		    [&]() { ExtensionHelper::InstallExtension(*connection.context, extension_url, options); });
+		CHECK(StringUtil::Contains(client_error, "\"exception_type\":\"IO\""));
+		CHECK(StringUtil::Contains(client_error, failure_mode == MockResponseMode::CLIENT_THROW
+		                                             ? "mock client request failure"
+		                                             : "HTTP provider returned no response"));
+		CHECK(provider->state->response_attempt == 1);
+		CHECK(provider->state->created == 2);
 		CHECK(provider->state->destroyed == 2);
+		CHECK(provider->state->live == 0);
+		CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(db.instance->config.GetHTTPTransportManager()) == 0);
 		CHECK(provider->state->high_water == 1);
 
 		provider->state->response_attempt = 0;
@@ -1339,60 +1365,270 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
-TEST_CASE("HTTP retries classify serialized errors without exception RTTI", "[http_transport_manager]") {
-	HTTPUtil http;
+TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto &params = session.Parameters();
+	params.retries = GENERATE(0, 1);
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+
+	auto stop_reason = HTTPRetryStopReason::NONE;
+	idx_t attempts = 1;
+	SECTION("non-retryable HTTP failure") {
+		provider->state->response_mode = MockResponseMode::HTTP_ERROR;
+	}
+	SECTION("exhausted HTTP retries") {
+		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
+		attempts += params.retries;
+	}
+	SECTION("host quota refuses an HTTP retry") {
+		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+		auto quota = provider->GetRetryQuota(request.proto_host_port);
+		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+		stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
+	}
+
+	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {
+		auto response = session.Request(request);
+		CHECK(response->retry_stop_reason == stop_reason);
+		CHECK_FALSE(response->HasRequestError());
+		CHECK_FALSE(response->Success());
+	} else {
+		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("Request returned HTTP")));
+	}
+	CHECK(provider->state->requests_started == attempts);
+	CHECK(provider->state->live == 1);
+	CHECK(HTTPTransportManagerTestHelper::IdleClients(*manager) == 1);
+	auto created = provider->state->created.load();
+	auto last_client = provider->state->request_client_ids.back();
+
+	provider->state->response_mode = MockResponseMode::SUCCESS;
+	auto response = session.Request(request);
+	CHECK(response->Success());
+	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
+	CHECK(provider->state->created == created);
+	CHECK(provider->state->request_client_ids.back() == last_client);
+}
+
+TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	auto &params = session.Parameters();
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://mock.test/retry_refused", HTTPHeaders(), params, nullptr, nullptr);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	const bool empty_quota = GENERATE(false, true);
+	if (empty_quota) {
+		REQUIRE(provider->GetRetryQuota(request.proto_host_port)->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
+	}
+	provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+	if (request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS) {
+		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("HTTP 500")));
+	} else {
+		auto response = session.Request(request);
+		CHECK_FALSE(response->Success());
+		CHECK(response->retry_stop_reason ==
+		      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+	}
+	CHECK(provider->state->response_attempt == (empty_quota ? 1 : 2));
+	CHECK(provider->state->created == 0);
+	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
+}
+
+TEST_CASE("Request execution failures still invalidate a pooled client", "[http_transport_manager]") {
+	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
+	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	GetRequestInfo request("http://mock.test/execution_error", HTTPHeaders(), session.Parameters(), nullptr, nullptr);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	// A previously healthy client must still be discarded on execution failure.
+	REQUIRE(session.Request(request)->Success());
+
+	SECTION("typed request error") {
+		provider->state->response_mode = MockResponseMode::REQUEST_ERROR;
+	}
+	SECTION("null provider response") {
+		provider->state->response_mode = MockResponseMode::NULL_RESPONSE;
+	}
+	SECTION("provider HTTP exception") {
+		provider->state->request_callback = []() {
+			HTTPResponse response(HTTPStatusCode::NotFound_404);
+			throw HTTPException(response, "provider failure");
+		};
+	}
+
+	if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS &&
+	    provider->state->response_mode == MockResponseMode::REQUEST_ERROR) {
+		auto response = session.Request(request);
+		CHECK(response->HasRequestError());
+		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
+		CHECK(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
+	} else {
+		const bool provider_exception = bool(provider->state->request_callback);
+		const auto message = provider_exception ? "provider failure"
+		                     : provider->state->response_mode == MockResponseMode::REQUEST_ERROR
+		                         ? "mock request error"
+		                         : "HTTP provider returned no response";
+		REQUIRE_THROWS_MATCHES(
+		    session.Request(request), std::exception,
+		    ExceptionMatches(provider_exception ? ExceptionType::HTTP : ExceptionType::IO, Catch::Contains(message)));
+	}
+	CHECK(provider->state->live == 0);
+	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
+	auto created = provider->state->created.load();
+
+	provider->state->response_mode = MockResponseMode::SUCCESS;
+	provider->state->request_callback = nullptr;
+	REQUIRE(session.Request(request)->Success());
+	CHECK(provider->state->created == created + 1);
+}
+
+TEST_CASE("HTTP final error reporting preserves response metadata", "[http_transport_manager]") {
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
+	HTTPParams params(http);
+	params.retries = 0;
+	GetRequestInfo request("http://mock.test/final_error", HTTPHeaders(), params, nullptr, nullptr);
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_mode = MockResponseMode::HTTP_ERROR;
+	auto message = CaptureExceptionMessage([&]() { http.Request(request, client); });
+	CHECK(StringUtil::Contains(message, "\"exception_type\":\"HTTP\""));
+	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
+	CHECK(StringUtil::Contains(message, "\"header_ETag\":\"mock-etag\""));
+
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	const bool throw_all = request.error_policy == HTTPErrorPolicy::THROW_ALL_ERRORS;
+	http.state->response_mode = throw_all ? MockResponseMode::SUCCESS : MockResponseMode::HTTP_ERROR;
+	auto response = http.Request(request, client);
+	CHECK(response->status == (throw_all ? HTTPStatusCode::OK_200 : HTTPStatusCode::NotFound_404));
+	CHECK(response->GetHeaderValue("ETag") == "mock-etag");
+	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
+}
+
+TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_transport_manager]") {
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
 	HTTPParams params(http);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	params.retry_throttled_wait_ms = 0;
-	GetRequestInfo request("http://mock.test/serialized_error", HTTPHeaders(), params, nullptr, nullptr);
+	GetRequestInfo request("http://mock.test/request_exception", HTTPHeaders(), params, nullptr, nullptr);
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
 	string message;
-	bool retry = false;
+	std::exception_ptr error;
+	auto set_error = [&](const auto &exception) {
+		message = exception.what();
+		error = std::make_exception_ptr(exception);
+	};
 
-	SECTION("IO errors are retried") {
-		message = IOException("serialized transport failure").what();
-		retry = true;
+	SECTION("IO errors are terminal") {
+		set_error(IOException("request failure"));
 	}
-	SECTION("retryable HTTP statuses are retried") {
+	SECTION("retryable HTTP statuses in exceptions are terminal") {
 		HTTPResponse response(HTTPStatusCode::ServiceUnavailable_503);
 		response.headers.Append("Retry-After", "0");
 		response.headers.Append("Retry-After", "1");
 		response.headers.Append("retry-after", "2");
-		message = HTTPException(response, "serialized HTTP failure").what();
-		ErrorData error(message);
-		REQUIRE(error.ExtraInfo().at("header_Retry-After") == "0");
-		REQUIRE(error.ExtraInfo().count("header_retry-after") == 0);
-		retry = true;
+		auto http_error = HTTPException(response, "HTTP failure");
+		ErrorData error_data(http_error);
+		REQUIRE(error_data.ExtraInfo().at("header_Retry-After") == "0");
+		REQUIRE(error_data.ExtraInfo().count("header_retry-after") == 0);
+		set_error(http_error);
 	}
 	SECTION("non-retryable HTTP errors retain their response details") {
 		HTTPResponse response(HTTPStatusCode::NotFound_404);
 		response.body = "missing object";
 		response.headers.InsertIfAbsent("test-header", "test-value");
-		message = HTTPException(response, "serialized HTTP failure").what();
+		set_error(HTTPException(response, "HTTP failure"));
 	}
-	SECTION("permission errors are not retried") {
-		message = PermissionException("serialized permission failure").what();
+	SECTION("permission errors are terminal") {
+		set_error(PermissionException("permission failure"));
 	}
-	SECTION("unstructured errors are not retried") {
-		message = "unstructured transport failure";
+	SECTION("unstructured errors are terminal") {
+		set_error(std::runtime_error("unstructured request failure"));
+	}
+	SECTION("serialized IO errors are terminal") {
+		set_error(std::runtime_error(IOException("serialized request failure").what()));
+	}
+	SECTION("serialized HTTP errors are terminal") {
+		HTTPResponse response(HTTPStatusCode::ServiceUnavailable_503);
+		set_error(std::runtime_error(HTTPException(response, "serialized HTTP failure").what()));
+	}
+	SECTION("null responses are terminal") {
+		message = IOException("HTTP provider returned no response for HTTP GET to '%s'", request.url).what();
 	}
 
 	idx_t attempts = 0;
-	auto on_request = [&]() -> unique_ptr<HTTPResponse> {
-		if (++attempts == 1) {
-			throw std::runtime_error(message);
+	idx_t retries = 0;
+	auto quota = http.GetRetryQuota(request.proto_host_port);
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_sequence = {MockResponseMode::NULL_RESPONSE};
+	http.state->request_callback = [&]() {
+		attempts++;
+		if (error) {
+			std::rethrow_exception(error);
 		}
-		return make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
 	};
-	if (retry) {
-		auto response = HTTPUtil::RunRequestWithRetry(on_request, request, {});
-		REQUIRE(response);
-		CHECK(response->Success());
-		CHECK(attempts == 2);
-	} else {
-		CHECK_THROWS_WITH(HTTPUtil::RunRequestWithRetry(on_request, request, {}), message);
-		CHECK(attempts == 1);
-	}
+	http.state->create_callback = [&]() {
+		retries++;
+	};
+	CHECK_THROWS_WITH(http.Request(request, client), message);
+	CHECK(attempts == 1);
+	CHECK(retries == 0);
+	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+}
+
+TEST_CASE("HTTP retry client setup failures are terminal", "[http_transport_manager]") {
+	MockHTTPUtil http(HTTPTransportReusePolicy::SHARED);
+	HTTPParams params(http);
+	params.retries = 2;
+	params.retry_wait_ms = 0;
+	HTTPRetryBudget budget(params);
+	GetRequestInfo request("http://mock.test/retry_setup", HTTPHeaders(), params, nullptr, nullptr);
+	request.retry_budget = budget;
+	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
+	                                HTTPErrorPolicy::RETURN_ERRORS);
+	unique_ptr<HTTPClient> client = make_uniq<MockHTTPClient>(http.state, request.proto_host_port);
+	client->Initialize(params);
+	http.state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+	const bool null_client = GENERATE(false, true);
+	http.state->return_null_after_first = null_client;
+	http.state->throw_on_create = !null_client;
+	idx_t retries = 0;
+	http.state->create_callback = [&]() {
+		retries++;
+	};
+	const auto type = null_client ? ExceptionType::INVALID_CONFIGURATION : ExceptionType::IO;
+	const auto message = null_client ? "HTTP provider returned a null client during retry" : "mock create failure";
+	REQUIRE_THROWS_MATCHES(http.Request(request, client), std::exception,
+	                       ExceptionMatches(type, Catch::Contains(message)));
+	CHECK(http.state->response_attempt == 1);
+	CHECK(retries == 1);
+	CHECK(http.state->live == 0);
+	CHECK(budget.RetriesUsed() == 1);
+	auto quota = http.GetRetryQuota(request.proto_host_port);
+	CHECK(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY - HTTPRetryQuota::RETRY_COST);
+
+	// Retry setup failed after admission, so the shared budget still includes that retry.
+	idx_t attempts = 0;
+	CHECK(budget.Run([&]() {
+		attempts++;
+		return HTTPRetryDecision::Retry();
+	}) == HTTPRetryStopReason::RETRY_LIMIT);
+	CHECK(attempts == 2);
 }
 
 TEST_CASE("A linked httplib client is the default HTTP provider", "[http_transport_manager]") {

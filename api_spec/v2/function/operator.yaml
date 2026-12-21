@@ -27,8 +27,8 @@ enums:
       OPERATOR_RESULT_FINISHED:
         value: 2
         description: |
-          The operator needs no more input at all, e.g. because it has produced every row it ever will. The engine
-          stops feeding it input, and calls the finalize callback if one is set.
+          The operator needs no more input at all, e.g. because it has produced every row it ever will. The engine stops
+          feeding it input, and calls the finalize callback if one is set.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Handles
@@ -36,37 +36,37 @@ enums:
 handles:
   operator:
     description: |
-      An owned opaque handle to a custom streaming operator being built. Created with `[[operator_create]]`,
-      configured with the setter functions (e.g. `[[operator_set_execute_callback]]`), handed to the object that runs
-      it (e.g. with `[[table_function_set_operator]]`), and destroyed with `[[operator_destroy]]`.
+      An owned opaque handle to a custom streaming operator being built. Created with `[[operator_create]]`, configured
+      with the setter functions (e.g. `[[operator_set_execute_callback]]`), handed to the object that runs it (e.g. with
+      `[[table_function_set_operator]]`), and destroyed with `[[operator_destroy]]`.
 
-      An operator transforms a stream of input chunks into a stream of output chunks. The engine may run it on
-      several threads at once: every thread processes a part of the input with a "local state" of its own, next to a
-      "global state" all threads share.
+      An operator transforms a stream of input chunks into a stream of output chunks. The engine may run it on several
+      threads at once: every thread processes a part of the input with a "local state" of its own, next to a "global
+      state" all threads share.
 
   operator_init_global_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an operator during the global state initialization
-      "init global" phase. The "init global" callback receives this handle and can use it to set up the state shared
-      by every thread running the operator, and to declare how many threads may run it.
+      A borrowed opaque handle to the arguments supplied to an operator during the global state initialization "init
+      global" phase. The "init global" callback receives this handle and can use it to set up the state shared by every
+      thread running the operator, and to declare how many threads may run it.
 
   operator_init_local_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an operator during the local state initialization
-      "init local" phase. The "init local" callback receives this handle and can use it to set up the state of one
-      thread running the operator.
+      A borrowed opaque handle to the arguments supplied to an operator during the local state initialization "init
+      local" phase. The "init local" callback receives this handle and can use it to set up the state of one thread
+      running the operator.
 
   operator_execute_info:
     description: |
       A borrowed opaque handle to the arguments supplied to an operator during the "execute" phase. The "execute"
-      callback receives this handle and uses it to read the input chunk, write the output chunk, and report whether
-      it is done with the input chunk.
+      callback receives this handle and uses it to read the input chunk, write the output chunk, and report whether it
+      is done with the input chunk.
 
   operator_finalize_info:
     description: |
-      A borrowed opaque handle to the arguments supplied to an operator during the "finalize" phase, after the
-      thread's input is exhausted. The "finalize" callback receives this handle and uses it to write the output the
-      operator held back, and to report whether it has more of it.
+      A borrowed opaque handle to the arguments supplied to an operator during the "finalize" phase, after the thread's
+      input is exhausted. The "finalize" callback receives this handle and uses it to write the output the operator held
+      back, and to report whether it has more of it.
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
@@ -137,14 +137,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Creates a new operator through a factory.
 
-      The operator starts out empty: configure it with the setter functions (e.g.
-      `[[operator_set_execute_callback]]`), then hand it to the object that runs it, e.g. with
-      `[[table_function_set_operator]]`. The caller owns the returned handle and must destroy it with
-      `[[operator_destroy]]`, also after handing it over.
+      The operator starts out empty: configure it with the setter functions (e.g. `[[operator_set_execute_callback]]`),
+      then hand it to the object that runs it, e.g. with `[[table_function_set_operator]]`. The caller owns the returned
+      handle and must destroy it with `[[operator_destroy]]`, also after handing it over.
 
       The operator can only be handed to objects created through a factory of the same database.
     role: constructor
@@ -161,7 +160,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -169,7 +169,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_set_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets arbitrary user data on the operator.
 
@@ -187,12 +187,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_set_init_global_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional global init callback of the operator.
 
@@ -209,12 +210,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_set_init_local_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional local init callback of the operator.
 
@@ -230,20 +232,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_set_execute_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the execute callback of the operator.
 
-      The execute callback implements the operator's logic. It is invoked with an input chunk and an empty output
-      chunk, writes the rows it produces for the input into the output chunk, and reports with
+      The execute callback implements the operator's logic. It is invoked with an input chunk and an empty output chunk,
+      writes the rows it produces for the input into the output chunk, and reports with
       `[[operator_execute_set_result]]` whether it is done with the input chunk. It may produce no rows for an input
-      chunk, and it may produce rows for an input chunk over several invocations. An execute callback must be set
-      before the operator is handed over.
+      chunk, and it may produce rows for an input chunk over several invocations. An execute callback must be set before
+      the operator is handed over.
     parameters:
       op:
         type: operator
@@ -254,12 +257,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_set_finalize_callback:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the optional finalize callback of the operator.
 
@@ -280,7 +284,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -288,7 +293,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_init_global_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -302,12 +307,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_global_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the bind data of the call the operator runs for, e.g. the bind data set by the bind callback of the
       table function the operator was handed to.
@@ -323,19 +329,19 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_global_set_global_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the operator's "global state" from the global init callback.
 
-      The global state lives as long as the operator runs and is retrievable from the local init, execute and
-      finalize callbacks. Every thread running the operator shares it, so the operator must synchronize its own
-      access to it. The opaque handle bundles the pointer with an optional destructor, invoked when the operator is
-      done with the state.
+      The global state lives as long as the operator runs and is retrievable from the local init, execute and finalize
+      callbacks. Every thread running the operator shares it, so the operator must synchronize its own access to it. The
+      opaque handle bundles the pointer with an optional destructor, invoked when the operator is done with the state.
     parameters:
       info:
         type: operator_init_global_info
@@ -347,19 +353,20 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_global_set_max_threads:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets how many threads may run the operator in parallel.
 
-      By default the operator runs on as many threads as the operators feeding it. This sets an upper bound, e.g. 1
-      for an operator that must see its whole input on a single thread; it is not a request, and the engine may use
-      fewer threads. Some ways of running an operator always use a single thread: e.g. a table function called with
-      constant arguments.
+      By default the operator runs on as many threads as the operators feeding it. This sets an upper bound, e.g. 1 for
+      an operator that must see its whole input on a single thread; it is not a request, and the engine may use fewer
+      threads. Some ways of running an operator always use a single thread: e.g. a table function called with constant
+      arguments.
     parameters:
       info:
         type: operator_init_global_info
@@ -370,7 +377,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -378,7 +386,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_init_local_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -392,13 +400,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_local_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
-    description: Retrieves the bind data of the call the operator runs for (see `[[operator_init_global_get_bind_data]]`).
+      - ["unstable", "v2.1.0", "2026-11-25"]
+    description: Retrieves the bind data of the call the operator runs for (see
+      `[[operator_init_global_get_bind_data]]`).
     parameters:
       info:
         type: operator_init_local_info
@@ -411,12 +421,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_local_get_global_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -430,12 +441,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_init_local_set_local_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Sets the "local state" of the thread from the local init callback.
 
@@ -453,7 +465,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -461,7 +474,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_execute_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -475,13 +488,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
-    description: Retrieves the bind data of the call the operator runs for (see `[[operator_init_global_get_bind_data]]`).
+      - ["unstable", "v2.1.0", "2026-11-25"]
+    description: Retrieves the bind data of the call the operator runs for (see
+      `[[operator_init_global_get_bind_data]]`).
     parameters:
       info:
         type: operator_execute_info
@@ -494,12 +509,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_get_global_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -513,12 +529,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_get_local_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the local state set via `[[operator_init_local_set_local_state]]`.
     parameters:
       info:
@@ -532,20 +549,21 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_get_input_chunk:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the input chunk the execute callback processes.
 
       Read its row count with `[[data_chunk_get_size]]` and its columns with `[[data_chunk_get_vector]]`. What the
       columns are depends on the object that runs the operator: for a table function, see
       `[[table_function_set_operator]]`. When the previous invocation reported `OPERATOR_RESULT_HAVE_MORE_OUTPUT`, this
-      is the same input chunk as before. The vectors may be in any representation, e.g. a range of numbers arrives as
-      a sequence: call `[[vector_flatten]]` on a vector before reading it through `[[vector_get_view]]` if needed.
+      is the same input chunk as before. The vectors may be in any representation, e.g. a range of numbers arrives as a
+      sequence: call `[[vector_flatten]]` on a vector before reading it through `[[vector_get_view]]` if needed.
       Borrowed; other than flattening its vectors, the callback must not modify it. Valid only for the duration of the
       callback.
     parameters:
@@ -560,21 +578,22 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_get_output_chunk:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Retrieves the output chunk the execute callback writes the rows it produces into.
 
-      The chunk holds one vector per output column of the operator, in order (for a table function: the columns
-      declared with `[[table_function_bind_add_result_column]]`), and starts out empty on every invocation. Write the
-      rows, then declare how many there are with `[[vector_set_size]]` on the first vector, which the engine takes as
-      the chunk's row count and propagates to the other vectors. The chunk holds at most as many rows as the engine's
-      vector size (2048 by default): report `OPERATOR_RESULT_HAVE_MORE_OUTPUT` to produce more rows for the same input.
-      Borrowed; valid only for the duration of the callback.
+      The chunk holds one vector per output column of the operator, in order (for a table function: the columns declared
+      with `[[table_function_bind_add_result_column]]`), and starts out empty on every invocation. Write the rows, then
+      declare how many there are with `[[vector_set_size]]` on the first vector, which the engine takes as the chunk's
+      row count and propagates to the other vectors. The chunk holds at most as many rows as the engine's vector size
+      (2048 by default): report `OPERATOR_RESULT_HAVE_MORE_OUTPUT` to produce more rows for the same input. Borrowed;
+      valid only for the duration of the callback.
     parameters:
       info:
         type: operator_execute_info
@@ -587,15 +606,16 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_execute_set_result:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
-      Reports whether the execute callback is done with the input chunk. Defaults to
-      `OPERATOR_RESULT_NEED_MORE_INPUT`; see `[[OPERATOR_RESULT]]` for what each result makes the engine do next.
+      Reports whether the execute callback is done with the input chunk. Defaults to `OPERATOR_RESULT_NEED_MORE_INPUT`;
+      see `[[OPERATOR_RESULT]]` for what each result makes the engine do next.
     parameters:
       info:
         type: operator_execute_info
@@ -606,7 +626,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -614,7 +635,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_finalize_get_user_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the user data set via `[[operator_set_user_data]]`.
     parameters:
       info:
@@ -628,13 +649,15 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_finalize_get_bind_data:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
-    description: Retrieves the bind data of the call the operator runs for (see `[[operator_init_global_get_bind_data]]`).
+      - ["unstable", "v2.1.0", "2026-11-25"]
+    description: Retrieves the bind data of the call the operator runs for (see
+      `[[operator_init_global_get_bind_data]]`).
     parameters:
       info:
         type: operator_finalize_info
@@ -647,12 +670,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_finalize_get_global_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
     parameters:
       info:
@@ -666,12 +690,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_finalize_get_local_state:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: Retrieves the local state set via `[[operator_init_local_set_local_state]]`.
     parameters:
       info:
@@ -685,16 +710,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_finalize_get_output_chunk:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
-      Retrieves the output chunk the finalize callback writes the rows it produces into. It is laid out and sized
-      like the output chunk of the execute callback (see `[[operator_execute_get_output_chunk]]`). Borrowed; valid
-      only for the duration of the callback.
+      Retrieves the output chunk the finalize callback writes the rows it produces into. It is laid out and sized like
+      the output chunk of the execute callback (see `[[operator_execute_get_output_chunk]]`). Borrowed; valid only for
+      the duration of the callback.
     parameters:
       info:
         type: operator_finalize_info
@@ -707,12 +733,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   operator_finalize_set_have_more_output:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Reports whether the finalize callback has more output after this invocation. Defaults to false: the operator is
       done on this thread. With true, the engine calls the finalize callback again once it has consumed the output.
@@ -726,7 +753,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -734,13 +762,13 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   operator_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-11-25" ]
+      - ["unstable", "v2.1.0", "2026-11-25"]
     description: |
       Destroys the operator, releasing its resources.
 
       Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
-      double-destruction. Destroying the handle after handing it over (e.g. with `[[table_function_set_operator]]`)
-      does not affect the object it was handed to.
+      double-destruction. Destroying the handle after handing it over (e.g. with `[[table_function_set_operator]]`) does
+      not affect the object it was handed to.
     parameters:
       op:
         type: operator

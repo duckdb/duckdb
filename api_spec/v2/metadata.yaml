@@ -1,6 +1,7 @@
 schema_version: "0.7"
 versions:
   - "v2.0.0"
+  - "v2.1.0"
 prefix: "duckdb_v2_"
 lifecycle_states:
   stable:

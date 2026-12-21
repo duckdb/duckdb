@@ -3,7 +3,7 @@
 
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/parser/column_definition.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
@@ -98,7 +98,7 @@ void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &c
 	// TODO: scan all the nodes from all segments, no need for CheckpointScan to virtualize this I think..
 	for (auto &segment_node : col_data.data.SegmentNodes()) {
 		auto &segment = segment_node.GetNode();
-		ColumnScanState scan_state(nullptr);
+		ColumnScanState scan_state(nullptr, col_data.GetDatabase().GetContext());
 		scan_state.current = segment_node;
 		segment.InitializeScan(scan_state);
 

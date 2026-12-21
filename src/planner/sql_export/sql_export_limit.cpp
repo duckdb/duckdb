@@ -226,6 +226,16 @@ LogicalPlanVerificationResult<LimitSQLExport> LimitSQLExporter::Export(LogicalLi
 					return LogicalPlanVerificationResult<LimitSQLExport>::Failure(expression);
 				}
 				target = std::move(expression.GetValue());
+				if (!target->HasSubquery()) {
+					// Keep dynamic LIMIT validation when a projected input has become constant.
+					auto scalar = make_uniq<SelectNode>();
+					scalar->select_list.push_back(std::move(target));
+					auto subquery = make_uniq<SubqueryExpression>();
+					subquery->SubqueryMutable() = make_uniq<SelectStatement>();
+					subquery->SubqueryMutable()->node = std::move(scalar);
+					subquery->GetSubqueryTypeMutable() = SubqueryType::SCALAR;
+					target = std::move(subquery);
+				}
 				if (value.Type() == LimitNodeType::EXPRESSION_PERCENTAGE) {
 					modifier->limit_type = LimitValueType::PERCENTAGE;
 				}

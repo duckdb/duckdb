@@ -2,6 +2,7 @@
 
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
+#include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -60,6 +61,8 @@ public:
 	//! limit covers too many of the keys for the filter to pay off
 	static constexpr idx_t INEFFECTIVE_CHECK_ROWS = idx_t(100) * STANDARD_VECTOR_SIZE;
 	static constexpr idx_t INEFFECTIVE_PASS_FRACTION = 8;
+	//! A dictionary of a key column with fewer entries than this is compared with the bound instead of the rows
+	static constexpr idx_t MAX_DICTIONARY_SIZE = 20000;
 
 public:
 	TopKeyFilterState(ExecutionContext &context, const PhysicalTopKeyFilter &op)
@@ -108,6 +111,13 @@ public:
 	idx_t passed_rows = 0;
 	//! Whether this thread has stopped filtering
 	bool pass_through = false;
+	//! Whether the entries of a dictionary are up to a bound, and the dictionary and the bound that this holds for
+	unsafe_unique_array<bool> dictionary_passes;
+	idx_t dictionary_capacity = 0;
+	string dictionary_id;
+	string dictionary_boundary;
+	//! The number of rows that were compared with the bound since the dictionary or the bound changed
+	idx_t stale_dictionary_rows = 0;
 
 	SelectionVector pass_sel;
 	SelectionVector candidate_sel;
@@ -116,6 +126,71 @@ public:
 public:
 	void Finalize(const PhysicalOperator &op, ExecutionContext &context) override {
 		context.thread.profiler.Flush(op);
+	}
+
+	//! Selects the rows up to the global bound into pass_sel, in the order of the input
+	idx_t SelectUpToBoundary(idx_t count) {
+		idx_t pass_count;
+		if (TrySelectDictionary(count, pass_count)) {
+			return pass_count;
+		}
+		return selector.Select(key_chunk, selector.BoundaryValues(), nullptr, count, TopNBoundaryTies::INCLUDE,
+		                       TopNBoundaryRowOrder::INPUT_ORDER, pass_sel);
+	}
+
+	//! Selects the rows by the entries of a dictionary key. The bound is compared with every entry once, not every row
+	bool TrySelectDictionary(idx_t count, idx_t &pass_count) {
+		if (key_chunk.ColumnCount() != 1 || key_chunk.data[0].GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+			return false;
+		}
+		auto &key = key_chunk.data[0];
+		const auto dictionary_size = DictionaryVector::DictionarySize(key);
+		auto &id = DictionaryVector::DictionaryId(key);
+		auto &dictionary = DictionaryVector::Child(key);
+		if (!dictionary_size.IsValid() || id.empty() || dictionary.GetVectorType() != VectorType::FLAT_VECTOR) {
+			// not a dictionary that other chunks share
+			return false;
+		}
+		const auto entry_count = dictionary_size.GetIndex();
+		if (entry_count == 0 || entry_count >= MAX_DICTIONARY_SIZE) {
+			return false;
+		}
+		auto &boundary = selector.BoundaryKey();
+		if (id != dictionary_id || boundary != dictionary_boundary) {
+			// the entries are only compared after as many rows have come, which at most doubles the comparisons
+			stale_dictionary_rows += count;
+			if (stale_dictionary_rows < entry_count) {
+				return false;
+			}
+			stale_dictionary_rows = 0;
+			if (entry_count > dictionary_capacity) {
+				dictionary_passes = make_unsafe_uniq_array<bool>(entry_count);
+				dictionary_capacity = entry_count;
+			}
+			memset(dictionary_passes.get(), 0, entry_count * sizeof(bool));
+			DataChunk dictionary_keys;
+			dictionary_keys.InitializeEmpty(key_chunk.GetTypes());
+			for (idx_t offset = 0; offset < entry_count; offset += STANDARD_VECTOR_SIZE) {
+				const auto entries = MinValue<idx_t>(entry_count - offset, STANDARD_VECTOR_SIZE);
+				Vector dictionary_slice(dictionary, offset, offset + entries);
+				dictionary_keys.data[0].Reference(dictionary_slice);
+				dictionary_keys.CheckCardinality(entries);
+				const auto passing = selector.Select(dictionary_keys, selector.BoundaryValues(), nullptr, entries,
+				                                     TopNBoundaryTies::INCLUDE, TopNBoundaryRowOrder::ANY, pass_sel);
+				for (idx_t i = 0; i < passing; i++) {
+					dictionary_passes[offset + pass_sel.get_index(i)] = true;
+				}
+			}
+			dictionary_id = id;
+			dictionary_boundary = boundary;
+		}
+		auto &dictionary_sel = DictionaryVector::SelVector(key);
+		pass_count = 0;
+		for (idx_t row = 0; row < count; row++) {
+			pass_sel.set_index(pass_count, row);
+			pass_count += dictionary_passes[dictionary_sel.get_index(row)];
+		}
+		return true;
 	}
 
 	//! Offers the rows that passed (sel, or the whole chunk) to the local set and publishes a changed bound
@@ -240,9 +315,7 @@ OperatorResultType PhysicalTopKeyFilter::Execute(ExecutionContext &context, Data
 	if (has_boundary) {
 		// the rows of the bound key itself pass (it is the key of a group that can be returned), in the order of the
 		// input (the aggregate may depend on it)
-		pass_count =
-		    state.selector.Select(state.key_chunk, state.selector.BoundaryValues(), nullptr, count,
-		                          TopNBoundaryTies::INCLUDE, TopNBoundaryRowOrder::INPUT_ORDER, state.pass_sel);
+		pass_count = state.SelectUpToBoundary(count);
 		if (!dynamic_filter && !warming_up) {
 			// without a dynamic filter in the scans this operator sees every row: if too many of them pass, the
 			// filter costs more than the aggregate saves. Passing every row is always correct. Every compared chunk

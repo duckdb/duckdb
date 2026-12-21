@@ -97,6 +97,25 @@ static bool AppendTableFunctionColumnPath(vector<Identifier> &path, const Logica
 	return AppendTableFunctionColumnPath(path, child_type, index.GetChildIndexes()[0], source_type);
 }
 
+//! Renders [relation, column, field...]; fields from the first empty name on use subscripts, as `""` does not parse
+static unique_ptr<ParsedExpression> TableFunctionColumnPathToSQL(vector<Identifier> path) {
+	D_ASSERT(path.size() >= 2);
+	idx_t column_ref_size = 2;
+	while (column_ref_size < path.size() && !path[column_ref_size].empty()) {
+		column_ref_size++;
+	}
+	vector<Identifier> fields(path.begin() + NumericCast<int64_t>(column_ref_size), path.end());
+	path.resize(column_ref_size);
+	unique_ptr<ParsedExpression> result = make_uniq<ColumnRefExpression>(std::move(path));
+	for (auto &field : fields) {
+		auto extract = make_uniq<OperatorExpression>(ExpressionType::ARRAY_EXTRACT);
+		extract->GetChildrenMutable().push_back(std::move(result));
+		extract->GetChildrenMutable().push_back(ConstantExpression::FromValue(Value(field.GetIdentifierName())));
+		result = std::move(extract);
+	}
+	return result;
+}
+
 static unique_ptr<ParsedExpression> TableScanColumnToSQL(const ColumnIndex &index, const LogicalType &type,
                                                          unique_ptr<ParsedExpression> expression) {
 	if (!index.IsPushdownExtract()) {
@@ -170,11 +189,11 @@ static unique_ptr<ParsedExpression> TableFunctionColumn(const LogicalGet &get, c
 	                                   source_type)) {
 		return nullptr;
 	}
-	auto column = make_uniq<ColumnRefExpression>(std::move(path));
+	auto column = TableFunctionColumnPathToSQL(std::move(path));
 	if (!source_type.EqualsIncludingCollation(index.GetScanType())) {
 		return make_uniq<CastExpression>(index.GetScanType(), std::move(column));
 	}
-	return std::move(column);
+	return column;
 }
 
 SQLSourceQueryResult LogicalPlanSQLExportHelpers::ReconstructSQLSource(ClientContext &context, const LogicalGet &get,

@@ -1,10 +1,10 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/execution/operator/helper/physical_load.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
 
 namespace duckdb {
 

@@ -1,11 +1,11 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
-#include "duckdb/common/file_opener.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
@@ -24,7 +24,7 @@
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/task_executor.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
@@ -588,7 +588,7 @@ public:
 // Partitioned Copy Type Declarations
 //===--------------------------------------------------------------------===//
 enum class PartitionedCopyStage : uint8_t { PREPARE_INPUT, PLAN, BATCH, PREPARE, FLUSH, DONE };
-enum class FileCreationReason : uint8_t { NORMAL, SORTED_RUN_BOUNDARY, ROTATION };
+enum class FileCreationReason : uint8_t { SORTED_RUN_BOUNDARY, ROTATION };
 
 struct PartitionedCopyTask {
 	PartitionedCopyStage stage = PartitionedCopyStage::DONE;
@@ -692,8 +692,9 @@ public:
 public:
 	PartitionWriteLease Acquire(const vector<Value> &values) DUCKDB_EXCLUDES(lock);
 	ReservationLock LockForReservation() DUCKDB_EXCLUDES(lock);
-	PartitionFileStateReservation ReserveFileState(ReservationLock &reservation_lock, const vector<Value> &values,
-	                                               FileCreationReason reason) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
+	//! Reserves the next file of a directory
+	PartitionFileStateReservation ReserveFileState(ReservationLock &reservation_lock,
+	                                               const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
 	//! Claims the directory of a partition, throws if another partition already owns it
 	void ClaimDirectory(ReservationLock &reservation_lock, const vector<Value> &values,
 	                    const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS;
@@ -709,8 +710,8 @@ private:
 	ClientContext &context;
 	mutable annotated_mutex lock;
 	ActiveWrites active_writes DUCKDB_GUARDED_BY(lock);
-	vector_of_value_map_t<idx_t> previous_partitions DUCKDB_GUARDED_BY(lock);
-	idx_t global_offset DUCKDB_GUARDED_BY(lock) = 0;
+	//! The number of files reserved in each directory, relative to the COPY target. Partitions can share a directory
+	unordered_map<string, idx_t> directory_offsets DUCKDB_GUARDED_BY(lock);
 	//! The claimed directory of each partition, and the partition owning each directory
 	vector_of_value_map_t<string> partition_directories DUCKDB_GUARDED_BY(lock);
 	unordered_map<string, vector<Value>> directory_partitions DUCKDB_GUARDED_BY(lock);
@@ -1056,6 +1057,11 @@ struct DelayedPartitionState {
 		return in_flight > 0;
 	}
 
+	//! Holds data that no flush has taken yet
+	bool Drainable() const {
+		return HasBufferedData() && !InFlight();
+	}
+
 	void Buffer(PartitionedCopyCollection data) {
 		if (!HasBufferedData()) {
 			buffer = std::move(data);
@@ -1066,7 +1072,7 @@ struct DelayedPartitionState {
 	}
 
 	bool Ready(idx_t flush_threshold, bool force) const {
-		return HasBufferedData() && !InFlight() && (force || buffer.Count() >= flush_threshold);
+		return Drainable() && (force || buffer.Count() >= flush_threshold);
 	}
 
 	DelayedPartitionFlush Take(const vector<Value> &values) {
@@ -1090,6 +1096,8 @@ struct DelayedPartitionState {
 
 	PartitionedCopyCollection buffer;
 	idx_t in_flight = 0;
+	//! The position of the partition among the partitions that were buffered
+	idx_t sequence = 0;
 };
 
 class DelayedPartitionBuffers {
@@ -1115,13 +1123,22 @@ public:
 		bool has_result = false;
 		{
 			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto &state = partitions[values];
+			auto entry = partitions.find(values);
+			if (entry == partitions.end()) {
+				entry = partitions.emplace(values, DelayedPartitionState()).first;
+				entry->second.sequence = partition_count++;
+			}
+			auto &state = entry->second;
+			const bool was_drainable = state.Drainable();
 			state.Buffer(std::move(data));
 			if (state.Ready(flush_threshold, force)) {
 				result = state.Take(values);
 				has_result = true;
 			}
-			EraseIfInactive(values, state);
+			UpdateDrainable(*entry, was_drainable);
+			if (!state.Active()) {
+				partitions.erase(entry);
+			}
 		}
 
 		if (!has_result) {
@@ -1131,25 +1148,14 @@ public:
 	}
 
 	optional<DelayedPartitionFlush> TakeNext() DUCKDB_EXCLUDES(lock) {
-		DelayedPartitionFlush result;
-		{
-			annotated_lock_guard<annotated_mutex> guard(lock);
-			auto next = partitions.end();
-			for (auto entry = partitions.begin(); entry != partitions.end(); entry++) {
-				auto &state = entry->second;
-				if (!state.HasBufferedData() || state.InFlight()) {
-					continue;
-				}
-				if (next == partitions.end() || VectorOfValuesLess()(entry->first, next->first)) {
-					next = entry;
-				}
-			}
-			if (next != partitions.end()) {
-				result = next->second.Take(next->first);
-				return std::move(result);
-			}
+		annotated_lock_guard<annotated_mutex> guard(lock);
+		if (drainable.empty()) {
+			return nullopt;
 		}
-		return nullopt;
+		// The smallest key, so partitions are drained in a fixed order
+		auto &next = drainable.begin()->get();
+		drainable.erase(drainable.begin());
+		return next.second.Take(next.first);
 	}
 
 	optional<DelayedPartitionFlush> Complete(const vector<Value> &values, const idx_t flush_threshold,
@@ -1162,13 +1168,16 @@ public:
 		if (entry == partitions.end()) {
 			return nullopt;
 		}
+		const bool was_drainable = entry->second.Drainable();
 		entry->second.Complete();
 		if (take_ready && entry->second.Ready(flush_threshold, false)) {
 			// Data for the same partition reached the threshold while an earlier flush was in-flight.
 			// Hand it back to the caller immediately so the partition does not wait for a global drain.
 			result = entry->second.Take(values);
 			has_result = true;
-		} else if (!entry->second.Active()) {
+		}
+		UpdateDrainable(*entry, was_drainable);
+		if (!entry->second.Active()) {
 			partitions.erase(entry);
 		}
 		if (!has_result) {
@@ -1178,14 +1187,44 @@ public:
 	}
 
 private:
-	void EraseIfInactive(const vector<Value> &values, const DelayedPartitionState &state) DUCKDB_REQUIRES(lock) {
-		if (!state.Active()) {
-			partitions.erase(values);
+	using Partition = vector_of_value_map_t<DelayedPartitionState>::value_type;
+
+	//! Orders partitions by key. Keys that compare equal can be two partitions (a VARIANT number that is stored with
+	//! two widths), so these are ordered by when they were first buffered. Every partition has a place of its own.
+	struct DrainOrder {
+		bool operator()(const reference<Partition> &lhs, const reference<Partition> &rhs) const {
+			VectorOfValuesLess less;
+			if (less(lhs.get().first, rhs.get().first)) {
+				return true;
+			}
+			if (less(rhs.get().first, lhs.get().first)) {
+				return false;
+			}
+			return lhs.get().second.sequence < rhs.get().second.sequence;
+		}
+	};
+
+	//! Keeps 'drainable' in step with the state of a partition. Comparing keys costs, so a partition whose
+	//! drainability did not change is left alone.
+	void UpdateDrainable(Partition &partition, bool was_drainable) DUCKDB_REQUIRES(lock) {
+		const bool is_drainable = partition.second.Drainable();
+		if (is_drainable == was_drainable) {
+			return;
+		}
+		if (is_drainable) {
+			drainable.insert(partition);
+		} else {
+			drainable.erase(partition);
 		}
 	}
 
 	mutable annotated_mutex lock;
 	vector_of_value_map_t<DelayedPartitionState> partitions DUCKDB_GUARDED_BY(lock);
+	//! The number of partitions that were buffered
+	idx_t partition_count DUCKDB_GUARDED_BY(lock) = 0;
+	//! The partitions with buffered data that is not in flight, so TakeNext does not scan all partitions. They refer
+	//! to the entries of 'partitions', which stay in place.
+	set<reference<Partition>, DrainOrder> drainable DUCKDB_GUARDED_BY(lock);
 };
 
 //===--------------------------------------------------------------------===//
@@ -1526,8 +1565,7 @@ public:
 	                                 unique_ptr<PartitionedCopyBatch> batch);
 	void FlushPartitionCollection(ExecutionContext &execution_context, InterruptState &interrupt_state,
 	                              DelayedPartitionFlush flush);
-	void RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values,
-	                               FileCreationReason reason = FileCreationReason::NORMAL)
+	void RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values)
 	    DUCKDB_EXCLUDES(copy_gstate.lock);
 	void TryFinalizePartitionWrite(const vector<Value> &values) DUCKDB_EXCLUDES(copy_gstate.lock);
 	void FinalizeActiveWrites() DUCKDB_EXCLUDES(copy_gstate.lock);
@@ -1602,8 +1640,8 @@ public:
 class PartitionFileRequestBuilder {
 public:
 	PartitionFileRequestBuilder(PartitionedCopy &partitioned_copy_p, FileStateHandle &file_state_p,
-	                            const vector<Value> &values_p, FileCreationReason reason_p)
-	    : partitioned_copy(partitioned_copy_p), file_state(file_state_p), values(values_p), reason(reason_p) {
+	                            const vector<Value> &values_p)
+	    : partitioned_copy(partitioned_copy_p), file_state(file_state_p), values(values_p) {
 	}
 
 public:
@@ -1617,7 +1655,6 @@ private:
 	PartitionedCopy &partitioned_copy;
 	FileStateHandle &file_state;
 	const vector<Value> &values;
-	FileCreationReason reason;
 	PartitionFileStateReservation reservation;
 };
 
@@ -1656,11 +1693,6 @@ private:
 //===--------------------------------------------------------------------===//
 // Utility Helpers
 //===--------------------------------------------------------------------===//
-static bool UsePerPartitionFileOffsets(const PhysicalCopyToFile &op) {
-	// every partition has a directory of its own, unless all files are written to the COPY target
-	return op.hive_file_pattern || op.partition_path_expression;
-}
-
 //! The hive layout, e.g. year=2024/month=1, as an expression over the partition values
 static unique_ptr<Expression> CreateHivePartitionPath(ClientContext &context, const PhysicalCopyToFile &op) {
 	if (op.partition_columns.empty()) {
@@ -2070,8 +2102,8 @@ void PartitionWriteManager::ClaimDirectory(ReservationLock &reservation_lock, co
 }
 
 PartitionFileStateReservation
-PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock, const vector<Value> &values,
-                                        FileCreationReason reason) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock,
+                                        const string &directory) DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 	D_ASSERT(reservation_lock.guard.owns_lock());
 	PartitionFileStateReservation reservation;
 	if (active_writes.size() >= Settings::Get<PartitionedWriteMaxOpenFilesSetting>(context)) {
@@ -2083,18 +2115,7 @@ PartitionWriteManager::ReserveFileState(ReservationLock &reservation_lock, const
 		}
 	}
 
-	if (UsePerPartitionFileOffsets(op)) {
-		if (reason == FileCreationReason::SORTED_RUN_BOUNDARY || reason == FileCreationReason::ROTATION) {
-			++previous_partitions[values];
-		}
-		auto prev_offset = previous_partitions.find(values);
-		if (prev_offset != previous_partitions.end()) {
-			reservation.offset = prev_offset->second;
-		}
-	} else {
-		reservation.offset = global_offset++;
-	}
-
+	reservation.offset = directory_offsets[directory]++;
 	return reservation;
 }
 
@@ -2116,9 +2137,6 @@ FileStateHandle PartitionWriteManager::TakeInactiveFileStateLocked(ActiveWriteIt
 	D_ASSERT(entry->second->active_writes == 0);
 
 	auto file_state = std::move(entry->second->file_state);
-	if (UsePerPartitionFileOffsets(op)) {
-		++previous_partitions[entry->first];
-	}
 	active_writes.erase(entry);
 	return file_state;
 }
@@ -4210,7 +4228,7 @@ optional<PartitionFileRequest> PartitionFileRequestBuilder::Build() {
 		partitioned_copy.partition_writes.ClaimDirectory(reservation_lock, values, directory.relative_path);
 	}
 
-	reservation = partitioned_copy.partition_writes.ReserveFileState(reservation_lock, values, reason);
+	reservation = partitioned_copy.partition_writes.ReserveFileState(reservation_lock, directory.relative_path);
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	auto full_path = op.filename_pattern.CreateFilename(fs, directory.path, op.file_extension, reservation.offset);
@@ -4378,9 +4396,8 @@ void PartitionedCopy::FlushPartitionCollection(ExecutionContext &execution_conte
 	}
 }
 
-void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values,
-                                                FileCreationReason reason) {
-	PartitionFileRequestBuilder builder(*this, file_state, values, reason);
+void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values) {
+	PartitionFileRequestBuilder builder(*this, file_state, values);
 	optional<PartitionFileRequest> request;
 	try {
 		request = builder.Build();
@@ -4450,7 +4467,7 @@ void PartitionedCopy::EnsureFreshPartitionFile(PartitionWriteInfo &write_info, c
 	}
 
 	FileStateHandle new_file_state;
-	RequestPartitionFileState(new_file_state, values, reason);
+	RequestPartitionFileState(new_file_state, values);
 
 	FileStateHandle old_file_state;
 	{
@@ -4692,11 +4709,17 @@ void PartitionFileOpenRequest::Run(CopyToFileGlobalState &copy_gstate) {
 	auto output_path = std::move(pending_file_state.output_path);
 	if (copy_gstate.op.overwrite_mode == CopyOverwriteMode::COPY_APPEND) {
 		while (fs.FileExists(output_path)) {
-			if (!copy_gstate.op.filename_pattern.HasUUID()) {
-				throw InternalException("CopyOverwriteMode::COPY_APPEND without {uuid} - and file exists");
+			// how often a name is drawn rests on what the file system answers
+			copy_gstate.context.InterruptCheck();
+			auto redrawn_path = copy_gstate.op.filename_pattern.CreateFilename(fs, directory.path,
+			                                                                   copy_gstate.op.file_extension, offset);
+			if (redrawn_path == output_path) {
+				// the drawn UUID does not reach the path, so that every draw creates this one
+				throw IOException("Cannot APPEND to \"%s\": the file exists and drawing another {uuid} for "
+				                  "FILENAME_PATTERN creates the same path",
+				                  output_path);
 			}
-			output_path = copy_gstate.op.filename_pattern.CreateFilename(fs, directory.path,
-			                                                             copy_gstate.op.file_extension, offset);
+			output_path = std::move(redrawn_path);
 		}
 	}
 	{
@@ -5036,7 +5059,15 @@ SinkResultType PhysicalCopyToFile::Sink(ExecutionContext &context, DataChunk &ch
 	idx_t offset = 0;
 	while (offset < chunk.size()) {
 		if (!lstate.batch) {
-			lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			if (!parallel && !per_thread_output) {
+				// a sequential copy sinks its pipelines (e.g. the children of a UNION ALL) one after another:
+				// continue the leftover of the previous pipeline, so that its rows are written before this one's
+				annotated_lock_guard<annotated_mutex> guard(gstate.last_batch_lock);
+				lstate.batch = std::move(gstate.last_batch);
+			}
+			if (!lstate.batch) {
+				lstate.batch = make_uniq<ColumnDataCollection>(context.client, expected_types);
+			}
 			lstate.batch->InitializeAppend(lstate.batch_append_state);
 		}
 		auto &slice = lstate.batch_slicer->Slice(chunk, offset, *lstate.batch);

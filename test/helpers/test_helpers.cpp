@@ -4,7 +4,10 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/execution.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "compare_result.hpp"
@@ -36,6 +39,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/context.hpp"
+
+duckdb::Context &duckdb::TestServicesContext() {
+	static duckdb::DuckDB *db = new duckdb::DuckDB(nullptr); // NOLINT: intentionally leaked
+	return db->instance->GetContext();
+}
 
 #define TESTING_DIRECTORY_NAME "duckdb_unittest_tempdir"
 
@@ -178,7 +188,7 @@ bool NO_FAIL(duckdb::unique_ptr<QueryResult> result) {
 
 FileSystem &TestLocalFileSystem() {
 	static LocalFileSystem local_fs;
-	static BoundFileSystem fs(local_fs, nullptr);
+	static BoundFileSystem fs(local_fs, TestServicesContext());
 	return fs;
 }
 

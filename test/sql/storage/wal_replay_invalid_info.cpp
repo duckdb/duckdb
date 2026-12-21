@@ -4,7 +4,8 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/enums/wal_type.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/transaction_info.hpp"
 #include "test_helpers.hpp"
@@ -16,9 +17,9 @@ static void AppendWALEntry(FileSystem &fs, const string &path, MemoryStream &pay
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_APPEND);
 	uint64_t size = payload.GetPosition();
 	uint64_t checksum = Checksum(payload.GetData(), size);
-	handle->Write(QueryContext(), &size, sizeof(uint64_t));
-	handle->Write(QueryContext(), &checksum, sizeof(uint64_t));
-	handle->Write(QueryContext(), payload.GetData(), size);
+	handle->Write(TestServicesContext(), &size, sizeof(uint64_t));
+	handle->Write(TestServicesContext(), &checksum, sizeof(uint64_t));
+	handle->Write(TestServicesContext(), payload.GetData(), size);
 }
 
 //! Replay a WAL whose only new entry is written by the callback and followed by a flush, expecting the given error

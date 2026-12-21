@@ -279,6 +279,7 @@ MacroFunction:
   by_value: true
   rules:
     - MacroDefinition
+    - WithMacroOverload
     - MacroDefinitionBody
     - TableMacroDefinition
     - ScalarMacroDefinition
@@ -372,6 +373,7 @@ ResultModifier:
   by_value: true
   rules:
     - LimitOffset
+    - LimitByClause
     - OffsetLimitClause
     - LimitOffsetClause
     - OffsetFetchClause
@@ -439,6 +441,7 @@ Expression:
     - AtTimeZoneExpressionTail
     - UnaryExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - ConstantLiteral
     - ColumnReference
     - Parameter
@@ -519,6 +522,8 @@ Expression:
     - ZoneIntervalWithPrecision
     - ZoneLocal
     - ZoneDefault
+    - VariableValue
+    - VariableOn
     - ZoneStringLiteral
     - ZoneIdentifier
     - DefArg
@@ -670,6 +675,7 @@ ExpressionList:
     - ReturningClause
     - WindowPartition
     - DistinctOnTargets
+    - LimitByTargets
     - ValuesExpressions
     - MapStructExpression
     - MapStructField
@@ -682,6 +688,8 @@ ExpressionList:
     - SubstringFor
     - SubstringArguments
     - SubstringExpressionList
+    - OverlapsTail
+    - OverlapsRow
     - OverlayArguments
     - OverlayParameters
     - OverlayExpressionList
@@ -850,7 +858,9 @@ QualifiedName:
     - SchemaNameAsUseTarget
     - CatalogNameAsUseTarget
     - CatalogReservedSchemaIdentifier
-    - SchemaReservedIdentifierOrStringLiteral
+    - SchemaReservedIdentifier
+    - QualifiedOwnerName
+    - UnqualifiedOwnerName
 
 OrderByNode:
   type: "OrderByNode"
@@ -1004,6 +1014,7 @@ GenericCopyOptionValue:
     - GenericCopyOptionValue
     - GenericCopyOptionOrderList
     - GenericCopyOptionExpression
+    - GenericCopyOptionKeyword
 
 MacroParameter:
   type: "MacroParameter"
@@ -1129,6 +1140,7 @@ String:
     - MinusPrefixOperator
     - PlusPrefixOperator
     - TildePrefixOperator
+    - CustomPrefixOperator
     - Framing
     - RowsFraming
     - RangeFraming
@@ -1510,6 +1522,9 @@ SecretPersistType:
     - Persistent
     - TempPersistent
     - TemporaryPersistent
+    - CreatePersistence
+    - LocalTemporary
+    - TempOrTemporary
 
 InsertColumnOrder:
   type: "InsertColumnOrder"
@@ -1801,7 +1816,13 @@ overrides:
     by_value: true
   # select.gram
   WithStatement:
-    type: "pair<Identifier, unique_ptr<CommonTableExpressionInfo>>"
+    type: "WithEntry"
+    by_value: true
+  WithMacroStatement:
+    type: "WithEntry"
+    by_value: true
+  WithCTEStatement:
+    type: "WithEntry"
     by_value: true
   JoinType:
     type: "JoinType"
@@ -1838,7 +1859,6 @@ IdentifierType:
     - TypeFuncName
     - IdentifierColId
     - CopyFileNameSuffix
-    - ReservedIdentifierOrStringLiteral
     - AttachAlias
     - TargetAlias
     - CollationName
@@ -1960,7 +1980,8 @@ expression_depth_nesting_rules:
   - Type
   - NestedType
   - SubqueryReference
-  - WithStatement
+  - WithMacroStatement
+  - WithCTEStatement
   - CustomPrefixExpression
 
 expression_depth_chain_rules:
@@ -1979,6 +2000,7 @@ expression_depth_chain_rules:
   - CollateExpression
   - AtTimeZoneExpression
   - PrefixExpression
+  - PrefixedCustomExpression
   - IndirectionList
 
 # collapsible_rules: see ParsedGrammar::SetTransformProcess. Every rule below has a transformer that returns its
@@ -2022,6 +2044,8 @@ packrat_memoized_rules:
   - SchemaQualification
   - ReservedSchemaQualification
   - SelectParens
+  - WithClause
+  - JoinedTableRef
 
 # rule_labels: see Matcher::SetLabel. When a syntax error lists what the parser expected at the failure point,
 # every alternative inside a labelled rule is summarised by the label instead of being spelled out. Only label
@@ -2045,8 +2069,11 @@ rule_labels:
     - CollateExpression
     - AtTimeZoneExpression
     - PrefixExpression
+    - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
+    # the value of a setting: an expression, or ON
+    - VariableValue
   a type:
     - Type
 

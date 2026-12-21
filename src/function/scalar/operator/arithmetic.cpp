@@ -4,7 +4,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/function/scalar_function.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bignum.hpp"
@@ -648,7 +648,6 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 		} else if (left_type.IsFloating()) {
 			ScalarFunction function("+", {left_type, right_type}, left_type,
 			                        GetScalarBinaryFunction<AddOperator>(left_type.InternalType()));
-			function.SetFallible();
 			function.SetArgProperties({inc, inc});
 			function.SetStatisticsCallback(PropagateFloatingStats<AddPropagateStatistics, AddOperator>);
 			return function;
@@ -1046,7 +1045,6 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 		} else if (left_type.IsFloating()) {
 			ScalarFunction function("-", {left_type, right_type}, left_type,
 			                        GetScalarBinaryFunction<SubtractOperator>(left_type.InternalType()));
-			function.SetFallible();
 			function.SetArgProperties({ArgProperties().StrictlyIncreasing(), ArgProperties().StrictlyDecreasing()});
 			function.SetStatisticsCallback(PropagateFloatingStats<SubtractPropagateStatistics, SubtractOperator>);
 			return function;
@@ -1571,12 +1569,43 @@ scalar_function_t GetBinaryFunctionZeroCheck(PhysicalType type, bool null_on_zer
 }
 
 template <class OP>
+struct IntegralDivisionSafety;
+
+template <>
+struct IntegralDivisionSafety<DivideOperator> {
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = true;
+};
+
+template <>
+struct IntegralDivisionSafety<ModuloOperator> {
+	// The signed wrappers return zero for MIN % -1.
+	static constexpr bool MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS = false;
+};
+
+template <class OP>
+static bool IntegralDivisionCannotThrow(BindScalarFunctionInput &input) {
+	const auto &type = input.GetBoundFunction().GetArguments()[1];
+	if (!type.IsIntegral()) {
+		return false;
+	}
+	// The function binder casts arguments to the selected signature before this callback.
+	auto divisor = input.TryGetConstant(1);
+	if (!divisor || divisor->IsNull() || *divisor == 0) {
+		return false;
+	}
+	return !type.IsSigned() || !IntegralDivisionSafety<OP>::MIN_DIVIDED_BY_NEGATIVE_ONE_OVERFLOWS || *divisor != -1;
+}
+
+template <class OP>
 unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
+	if (IntegralDivisionCannotThrow<OP>(input)) {
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
 	return nullptr;
 }
 
@@ -1591,6 +1620,30 @@ unique_ptr<FunctionData> BindIntervalDivide(BindScalarFunctionInput &input) {
 		                                                                 BinaryZeroCheckWrapper<false>>);
 	}
 	return nullptr;
+}
+
+template <class T>
+bool RangeExcludesZero(const BaseStatistics &stats) {
+	return NumericStats::GetMin<T>(stats) > T(0) || NumericStats::GetMax<T>(stats) < T(0);
+}
+
+//! Drops the zero check when statistics prove the divisor is never zero
+template <class OP, unique_ptr<BaseStatistics> (*PROPAGATE)(ClientContext &, FunctionStatisticsInput &)>
+unique_ptr<BaseStatistics> PropagateFloatingZeroCheckStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &rstats = input.child_stats[1];
+	auto type = input.expr.GetReturnType().InternalType();
+	if (NumericStats::HasMinMax(rstats)) {
+		bool excludes_zero =
+		    type == PhysicalType::FLOAT ? RangeExcludesZero<float>(rstats) : RangeExcludesZero<double>(rstats);
+		if (excludes_zero) {
+			auto &function = input.expr.FunctionMutable();
+			function.SetFunctionCallback(GetScalarBinaryFunction<OP>(type));
+			if (std::is_same<OP, DivideOperator>::value) {
+				function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+			}
+		}
+	}
+	return PROPAGATE(context, input);
 }
 
 template <class OP>
@@ -1696,14 +1749,18 @@ static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input)
 	return nullptr;
 }
 
+static unique_ptr<BaseStatistics> FloatDivideStats(ClientContext &context, FunctionStatisticsInput &input) {
+	return PropagateFloatingStats<DividePropagateStatistics, DivideOperator>(context, input);
+}
+
 ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {
 	ScalarFunctionSet fp_divide("/");
 	fp_divide.AddFunction(ScalarFunction({LogicalType::FLOAT, LogicalType::FLOAT}, LogicalType::FLOAT, nullptr,
 	                                     BindBinaryFloatingPoint<DivideOperator>,
-	                                     PropagateFloatingStats<DividePropagateStatistics, DivideOperator>));
+	                                     PropagateFloatingZeroCheckStats<DivideOperator, FloatDivideStats>));
 	fp_divide.AddFunction(ScalarFunction({LogicalType::DOUBLE, LogicalType::DOUBLE}, LogicalType::DOUBLE, nullptr,
 	                                     BindBinaryFloatingPoint<DivideOperator>,
-	                                     PropagateFloatingStats<DividePropagateStatistics, DivideOperator>));
+	                                     PropagateFloatingZeroCheckStats<DivideOperator, FloatDivideStats>));
 	fp_divide.AddFunction(ScalarFunction({LogicalType::INTERVAL, LogicalType::DOUBLE}, LogicalType::INTERVAL, nullptr,
 	                                     BindIntervalDivide));
 	fp_divide.SetFallible();
@@ -2014,7 +2071,7 @@ ScalarFunctionSet OperatorModuloFun::GetFunctions() {
 	for (auto &type : LogicalType::Numeric()) {
 		if (type.id() == LogicalTypeId::FLOAT || type.id() == LogicalTypeId::DOUBLE) {
 			modulo.AddFunction(ScalarFunction({type, type}, type, nullptr, BindBinaryFloatingPoint<ModuloOperator>,
-			                                  PropagateModuloStats));
+			                                  PropagateFloatingZeroCheckStats<ModuloOperator, PropagateModuloStats>));
 		} else if (type.id() == LogicalTypeId::DECIMAL) {
 			ScalarFunction function({type, type}, type, nullptr, BindDecimalArithmetic<true>, PropagateModuloStats);
 			function.SetResolveTypesCallback(DecimalModuloResolveTypes<ModuloOperator>);
@@ -2099,6 +2156,66 @@ static int64_t InterpolateInt64(const int64_t lo, const double d, const int64_t 
 		return lo + offset_max;
 	}
 	return lo + std::llround(offset);
+}
+
+//! A DECIMAL stored in 64 bits. While both values are doubles exactly this is the generic template.
+//! A value beyond that would lose its last digits in the template's casts (and the result could leave the two
+//! values, and with them the width of the DECIMAL), so there the same sum lo + (hi - lo) * d is taken exactly
+//! and truncated towards zero like the template's cast. While the delta is a double exactly, its product with d
+//! is the template's double product, which rounds, so that the offset from lo is the one the template would take.
+template <>
+int64_t InterpolateOperator::Operation(const int64_t &lo, const double d, const int64_t &hi) {
+	//	Every integer up to this magnitude is a double
+	static constexpr int64_t DOUBLE_EXACT_INTEGER = int64_t(1) << 53;
+	if (lo >= -DOUBLE_EXACT_INTEGER && lo <= DOUBLE_EXACT_INTEGER && hi >= -DOUBLE_EXACT_INTEGER &&
+	    hi <= DOUBLE_EXACT_INTEGER) {
+		const auto delta = static_cast<double>(hi) - static_cast<double>(lo);
+		return LossyNumericCast<int64_t>(static_cast<double>(lo) + delta * d);
+	}
+	if (!(d > 0 && d < 1)) {
+		return d >= 1 ? hi : lo;
+	}
+	const auto delta = Hugeint::Subtract(hugeint_t(hi), hugeint_t(lo));
+	if (Hugeint::Abs(delta) < hugeint_t(DOUBLE_EXACT_INTEGER)) {
+		const auto offset = static_cast<double>(Hugeint::Cast<int64_t>(delta)) * d;
+		const auto whole = std::floor(offset);
+		//	The sum lies between lo and hi. Truncation towards zero puts a negative sum with a fraction one above
+		//	its floor
+		auto sum = lo + static_cast<int64_t>(whole);
+		if (sum < 0 && offset != whole) {
+			sum++;
+		}
+		return sum;
+	}
+	//	d = mantissa / 2^shift. The delta of two 64-bit values has at most 65 bits and the mantissa 53,
+	//	so the product fits a hugeint
+	int exponent;
+	const double fraction = std::frexp(d, &exponent);
+	const auto mantissa = static_cast<int64_t>(std::ldexp(fraction, 53));
+	const int shift = 53 - exponent;
+	const bool negative = delta.upper < 0;
+	const auto product = Hugeint::Multiply(negative ? Hugeint::Negate(delta) : delta, hugeint_t(mantissa));
+	//	The scaled delta as its floor and whether a fraction was dropped
+	hugeint_t magnitude(0);
+	bool inexact = product != hugeint_t(0);
+	if (shift < 128) {
+		magnitude = product >> hugeint_t(shift);
+		inexact = (magnitude << hugeint_t(shift)) != product;
+	}
+	auto sum = hugeint_t(lo);
+	if (negative) {
+		sum -= magnitude;
+		if (inexact) {
+			sum -= hugeint_t(1);
+		}
+	} else {
+		sum += magnitude;
+	}
+	//	Truncation towards zero puts a negative sum with a dropped fraction one above its floor
+	if (sum.upper < 0 && inexact) {
+		sum += hugeint_t(1);
+	}
+	return Hugeint::Cast<int64_t>(sum);
 }
 
 template <>

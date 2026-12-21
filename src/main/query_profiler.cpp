@@ -19,7 +19,7 @@
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/profiler/gathered_metrics.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/json_document.hpp"
@@ -465,9 +465,8 @@ void QueryProfiler::PrintProfilerOutput(optional_ptr<TreeRenderer> renderer, con
 
 void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRenderer &ss) const {
 	lock_guard<std::mutex> guard(lock);
-	// checking the tree to ensure the query is really empty
-	// the query string is empty when a logical plan is deserialized
-	if (query_metrics.query_sql.empty() || !root) {
+	// the query string is empty when a logical plan is deserialized, so only return early when there is no tree
+	if (!root) {
 		return;
 	}
 	renderer.Render(*root, ss);
@@ -1151,8 +1150,9 @@ void QueryProfiler::Initialize(const PhysicalOperator &root_op) {
 	}
 	query_requires_profiling = false;
 	root = CreateTree(root_op, 0);
-	if (!query_requires_profiling) {
-		// query does not require profiling: disable profiling for this query
+	if (!query_requires_profiling && !is_explain_analyze) {
+		// no operator of the query is one that profiling_coverage lists, and the profile was not asked for by
+		// EXPLAIN ANALYZE: disable profiling for this query
 		running = false;
 		tree_map.clear();
 		root = nullptr;

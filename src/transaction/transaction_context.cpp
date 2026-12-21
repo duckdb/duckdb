@@ -8,12 +8,29 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"
 
 namespace duckdb {
+
+namespace {
+
+//! Marks the transaction context as ending a transaction for as long as it lives.
+struct EndingTransaction {
+	explicit EndingTransaction(bool &ending_p) : ending(ending_p), previous(ending_p) {
+		ending = true;
+	}
+	~EndingTransaction() {
+		ending = previous;
+	}
+
+	bool &ending;
+	bool previous;
+};
+
+} // namespace
 
 TransactionContext::TransactionContext(ClientContext &context)
     : context(context), auto_commit(true), invalidation_policy(TransactionInvalidationPolicy::STANDARD_POLICY),
@@ -61,9 +78,26 @@ void TransactionContext::BeginTransaction() {
 	SetCurrentTransaction(make_shared_ptr<MetaTransaction>(*context.db, context.client_data->temporary_objects,
 	                                                       start_timestamp, global_transaction_id));
 
-	// Notify any registered state of transaction begin
+	// Notify any registered state of transaction begin - all of them, also when one of them fails, so that all see the
+	// transaction end
+	ErrorData begin_error;
 	for (auto &state : context.GetContext().GetRegisteredState().States()) {
-		state->TransactionBegin(*current_transaction, context);
+		try {
+			state->TransactionBegin(*current_transaction, context);
+		} catch (std::exception &ex) {
+			if (!begin_error.HasError()) {
+				begin_error = ErrorData(ex);
+			}
+		}
+	}
+	if (begin_error.HasError()) {
+		// a state rejected the transaction: it does not stay open
+		try {
+			Rollback(&begin_error);
+		} catch (...) {
+			// the rejection is the error reported
+		}
+		begin_error.Throw();
 	}
 }
 
@@ -83,6 +117,7 @@ void TransactionContext::Commit() {
 	if (!current_transaction) {
 		throw TransactionException("failed to commit: no transaction active");
 	}
+	EndingTransaction ending_transaction(ending);
 	autocheckpoint_error = ErrorData();
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
@@ -148,6 +183,7 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 	if (!current_transaction) {
 		throw TransactionException("failed to rollback: no transaction active");
 	}
+	EndingTransaction ending_transaction(ending);
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
 	ClearTransaction();

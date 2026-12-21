@@ -1,0 +1,75 @@
+# name: test/sql/json/issues/issue29695.test
+# description: Literal JSON keys containing quotes and path metacharacters
+# group: [issues]
+
+require json
+
+statement ok
+CREATE TABLE json_keys AS
+SELECT '{"x": {"y": 1}, "x\".\"y": 2, "a\"": {"b": 3}, "a\"/b": 4}'::JSON AS j;
+
+query IIII
+SELECT j['x"."y'], j."x"".""y", j->'a"/b', json_extract(j, '$."x\".\"y"') FROM json_keys;
+----
+2	2	4	2
+
+statement ok
+CREATE TABLE special_keys AS
+SELECT json_object(
+    'a"/b', 10, 'a"', json_object('b', -10),
+    'a"~1b', 20, 'a"b', -20, 'a"~b', 30, 'a"/~b', 40,
+    'a\b', 50, 'a\\b', 60, 'a\', 70, '*', 80,
+    '$.x', 90, '/x', 100, '0', 110
+) AS j;
+
+# Constant subscripts and dot notation escape quotes and backslashes.
+query IIIIIII
+SELECT j['a"/b'], j."a""/b", j['a\b'], j."a\b", j['a\\b'], j."a\\b", j['a\'] FROM special_keys;
+----
+10	10	50	50	60	60	70
+
+# The list-of-paths overload also treats unprefixed keys literally.
+query T
+SELECT json_extract(j, ['a"/b', 'a"~1b', 'a"~b', 'a"/~b', 'a\b', 'a\\b', 'a\', '*']) FROM special_keys;
+----
+[10, 20, 30, 40, 50, 60, 70, 80]
+
+statement ok
+CREATE TABLE key_names (key VARCHAR, expected INTEGER);
+
+statement ok
+INSERT INTO key_names VALUES
+    ('a"/b', 10), ('a"~1b', 20), ('a"~b', 30), ('a"/~b', 40),
+    ('a\b', 50), ('a\\b', 60), ('a\', 70), ('*', 80);
+
+# Column-supplied keys follow the same rules as constant keys.
+query IIIII
+SELECT expected, json_extract(j, key), json_extract_string(j, key), j->key, j[key]
+FROM special_keys, key_names ORDER BY expected;
+----
+10	10	10	10	10
+20	20	20	20	20
+30	30	30	30	30
+40	40	40	40	40
+50	50	50	50	50
+60	60	60	60	60
+70	70	70	70	70
+80	80	80	80	80
+
+# Explicit JSON Pointer and JSONPath expressions retain their path semantics.
+query III
+SELECT json_extract(j, '/a"~1b'), json_extract(j, '/a"~01b'), json_extract(j, '$."a\"/b"') FROM special_keys;
+----
+10	20	10
+
+# Subscripts and dot notation can name fields that look like paths.
+query III
+SELECT j['$.x'], j['/x'], j."0" FROM special_keys;
+----
+90	100	110
+
+# String keys are object lookups; integral arguments remain array indices.
+query IIII
+SELECT json_extract(j, '0'), json_extract('[9]'::JSON, '0'), json_extract('[9]'::JSON, 0), json_extract('[9]'::JSON, '/0') FROM special_keys;
+----
+110	NULL	9	9

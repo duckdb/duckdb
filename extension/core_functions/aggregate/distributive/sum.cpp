@@ -135,15 +135,6 @@ struct ClusteredSumOperation : public ClusteredSumStateCopy<BASE> {
 		LOCAL_OP::template Execute<STATE>(local, input, count);
 	}
 
-	template <class T, class STATE>
-	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (!state.is_set) {
-			finalize_data.ReturnNull();
-		} else {
-			target = state.value;
-		}
-	}
-
 	template <class STATE_TYPE, class INPUT_TYPE>
 	static void ExecuteFlatI64HugeintSum(const INPUT_TYPE *vals, const ClusteredAggr &clustered,
 	                                     const SelectionVector *isel, const sel_t *cluster_iter) {
@@ -245,6 +236,51 @@ struct IntegerSumOperation
 		} else {
 			target = Hugeint::Convert(state.value);
 		}
+	}
+};
+
+//! Counts TRUE values with count semantics: a plain counter state, like count, so that an empty or
+//! all-NULL group holds (and exports) a non-NULL zero state that finalizes to 0 rather than NULL
+struct CountIfOperation : public ClusteredStateCopy {
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input) {
+		local += input;
+	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
+		if (input) {
+			local += UnsafeNumericCast<STATE>(count);
+		}
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input);
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void ConstantOperation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &, idx_t count) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input, count);
+	}
+
+	template <class STATE, class OP>
+	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
+		target += source;
+	}
+
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
+		RepeatedStateValue::Add(target, RepeatedStateValue::Multiply(source, count));
+	}
+
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &) {
+		target = Hugeint::Convert(state);
+	}
+
+	static bool IgnoreNull() {
+		return true;
 	}
 };
 
@@ -425,10 +461,11 @@ template <class OP>
 struct DecimalSumOperation : public OP {
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		OP::template Finalize<T, STATE>(state, target, finalize_data);
 		if (!state.is_set) {
+			finalize_data.ReturnNull();
 			return;
 		}
+		target = state.value;
 		const auto &max_value = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_INT128];
 		if (target >= max_value || target <= -max_value) {
 			throw OutOfRangeException("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(%d)",
@@ -581,6 +618,20 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 	auto result = NumericStats::CreateEmpty(expr.GetReturnType()).ToUnique();
 	NumericStats::SetMin(*result, Value::HUGEINT(bounds->min));
 	NumericStats::SetMax(*result, Value::HUGEINT(bounds->max));
+	result->Set(StatsInfo::CAN_HAVE_NULL_AND_VALID_VALUES);
+	return result;
+}
+
+unique_ptr<BaseStatistics> CountIfPropagateStats(ClientContext &context, BoundAggregateExpression &expr,
+                                                 AggregateStatisticsInput &input) {
+	auto bounds = SumAccumulatorBounds::TryGet(input);
+	if (!bounds) {
+		return nullptr;
+	}
+	// a count: empty, all-NULL and all-FALSE groups count 0, so the lower bound is always 0
+	auto result = NumericStats::CreateEmpty(expr.GetReturnType()).ToUnique();
+	NumericStats::SetMin(*result, Value::HUGEINT(0));
+	NumericStats::SetMax(*result, Value::HUGEINT(MaxValue(bounds->max, hugeint_t(0))));
 	result->Set(StatsInfo::CAN_HAVE_NULL_AND_VALID_VALUES);
 	return result;
 }
@@ -869,7 +920,7 @@ void BignumSumExportState(Vector &state_vector, AggregateFinalizeInputData &, Ve
 
 void BignumSumImportState(AggregateImportInputData &input) {
 	auto entries = input.input_vec.Values<string_t>();
-	for (idx_t i = 0; i < input.input_vec.size(); i++) {
+	for (idx_t i = 0; i < entries.size(); i++) {
 		auto &state = *reinterpret_cast<BignumState *>(input.dest_buffer + i * input.layout.total_state_size);
 		const auto entry = entries[i];
 		state.is_set = entry.IsValid();
@@ -948,7 +999,14 @@ AggregateFunctionSet SumFun::GetFunctions() {
 }
 
 AggregateFunction CountIfFun::GetFunction() {
-	return GetSumAggregate(PhysicalType::BOOL);
+	auto function = AggregateFunction::UnaryAggregate<int64_t, bool, hugeint_t, CountIfOperation>(LogicalType::BOOLEAN,
+	                                                                                              LogicalType::HUGEINT);
+	function.GetSignature().GetParameter(0).SetName("arg");
+	function.SetStatisticsCallback(CountIfPropagateStats);
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	// like count, the result on empty input is 0 rather than NULL
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 AggregateFunctionSet SumNoOverflowFun::GetFunctions() {
