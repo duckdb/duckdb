@@ -1099,23 +1099,9 @@ private:
 				continue;
 			}
 
-			D_ASSERT(operator_infos.find(subplan_info.subplans[0].op) != operator_infos.end());
-			auto &parent_op = operator_infos.find(subplan_info.subplans[0].op)->second.parent;
-			D_ASSERT(operator_infos.find(parent_op) != operator_infos.end());
-			auto &parent_signature = operator_infos.find(parent_op)->second.signature;
-			if (parent_signature) {
-				auto parent_it = subplans.find(*parent_signature);
-				if (parent_it != subplans.end()) {
-					const auto subplan_count = subplan_info.subplans.size() * signature.OperatorCount();
-					const auto parent_subplan_count = parent_it->second.subplans.size();
-					const auto parent_count = parent_subplan_count * parent_signature->OperatorCount();
-					if (parent_subplan_count != 1 && parent_count >= subplan_count &&
-					    ShouldMaterialize(parent_it->second, subplan_stats) &&
-					    HasUniqueCanonicalTableBindings(parent_it->second)) {
-						to_remove.push_back(signature); // Parent is better, this one is redundant
-						continue;
-					}
-				}
+			if (HasBetterAncestor(subplan_info, signature, subplan_stats)) {
+				to_remove.push_back(signature); // An ancestor is better, this one is redundant
+				continue;
 			}
 
 			if (!SelectPrimarySubplan(subplan_info)) {
@@ -1516,6 +1502,44 @@ private:
 			}
 		}
 		return true;
+	}
+
+	//! Whether an ancestor that is extracted makes this subplan redundant
+	bool HasBetterAncestor(const SubplanInfo &subplan_info, const PlanSignature &signature,
+	                       const subplan_stats_map_t &subplan_stats) {
+		const auto subplan_count = subplan_info.subplans.size() * signature.OperatorCount();
+		bool below_rejected_parent = false;
+		reference<unique_ptr<LogicalOperator>> op = subplan_info.subplans[0].op;
+		while (true) {
+			D_ASSERT(operator_infos.find(op) != operator_infos.end());
+			auto &ancestor_op = operator_infos.find(op)->second.parent;
+			D_ASSERT(operator_infos.find(ancestor_op) != operator_infos.end());
+			auto &ancestor_signature = operator_infos.find(ancestor_op)->second.signature;
+			if (!ancestor_signature) {
+				return false;
+			}
+			auto ancestor_it = subplans.find(*ancestor_signature);
+			if (ancestor_it == subplans.end() || ancestor_it->second.subplans.size() == 1) {
+				return false;
+			}
+			auto &ancestor_info = ancestor_it->second;
+			if (!HasUniqueCanonicalTableBindings(ancestor_info)) {
+				// A rejected ancestor is not extracted, but an extractable one above it can cover this subplan
+				below_rejected_parent = true;
+				op = ancestor_op;
+				continue;
+			}
+			if (!ShouldMaterialize(ancestor_info, subplan_stats)) {
+				return false;
+			}
+			if (below_rejected_parent) {
+				// A rejected parent repeating this subplan still shares it inside the ancestor;
+				// drop only when each occurrence sits in its own occurrence of the ancestor
+				return subplan_info.subplans.size() <= ancestor_info.subplans.size();
+			}
+			const auto ancestor_count = ancestor_info.subplans.size() * ancestor_signature->OperatorCount();
+			return ancestor_count >= subplan_count;
+		}
 	}
 
 	//! Moves a subplan that can expose every binding required by the duplicate occurrences to the front
