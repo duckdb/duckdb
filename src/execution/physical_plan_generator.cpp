@@ -11,7 +11,7 @@
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/execution/operator/helper/physical_verify_vector.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 namespace duckdb {
 
