@@ -206,7 +206,8 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 		return nullptr;
 	}
 	auto &struct_pack = inner_base->Cast<BoundFunctionExpression>();
-	if (!IsStructPack(struct_pack)) {
+	// The rewrite discards any fields other than filter and result.
+	if (!IsStructPack(struct_pack) || struct_pack.GetChildren().size() != 2) {
 		return nullptr;
 	}
 	auto filter_expr = FindStructPackChildByName(struct_pack, "filter");
@@ -217,7 +218,8 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 	if (inner_bind.has_index && UsesIndexParameter(*result_expr)) {
 		return nullptr;
 	}
-	if (result_expr->IsVolatile()) {
+	// Filtering first skips evaluation of the result for rejected elements.
+	if (result_expr->IsVolatile() || result_expr->CanThrow()) {
 		return nullptr;
 	}
 

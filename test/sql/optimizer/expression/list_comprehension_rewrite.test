@@ -14,23 +14,24 @@ CREATE TABLE t(l INTEGER[]);
 statement ok
 INSERT INTO t VALUES ([10, 9, 8, 7, 6]);
 
+# Use non-throwing results to isolate the index check. Integer addition can overflow.
 query II
-EXPLAIN SELECT [i + 5 FOR x, i IN l IF i > 2] FROM t;
+EXPLAIN SELECT [i FOR x, i IN l IF i > 2] FROM t;
 ----
 logical_opt	<REGEX>:.*list_apply.*list_filter.*list_apply.*
 
 query II
-EXPLAIN SELECT [i + 5 FOR x, i IN l IF x > 8] FROM t;
+EXPLAIN SELECT [i FOR x, i IN l IF x > 8] FROM t;
 ----
 logical_opt	<REGEX>:.*list_apply.*list_filter.*list_apply.*
 
 query II
-EXPLAIN SELECT [x + 5 FOR x, i IN l IF i > 2] FROM t;
+EXPLAIN SELECT [x::BIGINT FOR x, i IN l IF i > 2] FROM t;
 ----
 logical_opt	<!REGEX>:.*list_apply.*list_filter.*list_apply.*
 
 query II
-EXPLAIN SELECT [x + 5 FOR x, i IN l IF x > 8] FROM t;
+EXPLAIN SELECT [x::BIGINT FOR x, i IN l IF x > 8] FROM t;
 ----
 logical_opt	<!REGEX>:.*list_apply.*list_filter.*list_apply.*
 
@@ -55,7 +56,7 @@ SELECT [x + 5 FOR x, i IN l IF x > 8] FROM t;
 [15, 14]
 
 query II
-EXPLAIN SELECT [x + 5 FOR x, i IN l IF x >> 8] FROM t;
+EXPLAIN SELECT [x::BIGINT FOR x, i IN l IF x >> 8] FROM t;
 ----
 logical_opt	<!REGEX>:.*list_apply.*list_filter.*list_apply.*
 
@@ -71,12 +72,12 @@ foreach f list_filter array_filter filter
 
 # Test the number of functions with the number of round brackets as there is no ${...} string replacement in the results
 query II
-EXPLAIN SELECT {t}({f}({t}(l, lambda x, i: struct_pack(filter := i > 2, result := i + 5)), lambda s: s.filter), lambda s: s.result) FROM t;
+EXPLAIN SELECT {t}({f}({t}(l, lambda x, i: struct_pack(filter := i > 2, result := i)), lambda s: s.filter), lambda s: s.result) FROM t;
 ----
 logical_opt	<REGEX>:.*PROJECTION.*Expressions.*\(.*\(.*\(.*l.*\).*SCAN.*
 
 query II
-EXPLAIN SELECT {t}({f}({t}(l, lambda x, i: struct_pack(filter := i > 2, result := x + 5)), lambda s: s.filter), lambda s: s.result) FROM t;
+EXPLAIN SELECT {t}({f}({t}(l, lambda x, i: struct_pack(filter := i > 2, result := x::BIGINT)), lambda s: s.filter), lambda s: s.result) FROM t;
 ----
 logical_opt	<REGEX>:.*PROJECTION.*Expressions.*\(.*\(.*l.*\).*\).*SCAN.*
 
@@ -122,3 +123,37 @@ query II
 EXPLAIN SELECT [x * random() FOR x, i IN l IF x > 2] FROM t;
 ----
 logical_opt	<REGEX>:.*list_apply.*list_filter.*list_apply.*
+
+# An unused struct field can still have side effects on every input element.
+statement ok
+CREATE SEQUENCE list_seq;
+
+query I
+SELECT list_transform(
+	list_filter(list_transform(l, lambda x: struct_pack(filter := x > 1, result := x, extra := nextval('list_seq'))),
+	            lambda s: s.filter),
+	lambda s: s.result
+) FROM (VALUES ([1, 2, 3])) v(l);
+----
+[2, 3]
+
+query I
+SELECT nextval('list_seq');
+----
+4
+
+# The inner transform must evaluate the cast even for an element rejected by the filter.
+statement error
+SELECT list_transform(
+	list_filter(list_transform(l, lambda x: struct_pack(filter := x <> 'bad', result := x::INTEGER)),
+	            lambda s: s.filter),
+	lambda s: s.result
+) FROM (VALUES (['bad', '2'])) v(l);
+----
+Could not convert string 'bad'
+
+# Integer addition can overflow before filtering.
+statement error
+SELECT [x + 5 FOR x IN l IF x < 10] FROM (VALUES ([2147483647, 1])) v(l);
+----
+Overflow in addition
