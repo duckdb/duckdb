@@ -1,6 +1,7 @@
 # name: test/sql/index/art/storage/test_art_unique_stale_rowid_checkpoint.test
 # description: Test v1.0.0 UNIQUE ART checkpointing with stale row IDs from historical WAL replay
 # group: [storage]
+
 #
 # Historical fixture provenance:
 # Generated using DuckDB v2.1.0-dev98153 at commit 447c9ba3104,
