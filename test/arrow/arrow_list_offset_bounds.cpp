@@ -2,6 +2,7 @@
 
 #include "arrow/arrow_test_helper.hpp"
 #include "duckdb/common/adbc/single_batch_array_stream.hpp"
+#include "duckdb/common/limits.hpp"
 
 #include <string>
 #include <utility>
@@ -171,7 +172,15 @@ TEST_CASE("Arrow scan of a large list view whose offset and size exceed the chil
 }
 
 TEST_CASE("Arrow scan of a list view whose offset and size wrap around", "[arrow]") {
-	OffsetBoundsColumn<uint32_t> list_column({0, 0xFFFFFFF0}, {4, 32}, {0, 1, 2, 3});
+	// the offset is within the child array and the size only fits if the sum wraps in the offset type
+	OffsetBoundsColumn<uint32_t> list_column({1}, {0xFFFFFFFF}, {0, 1, 2, 3});
+	auto result = ScanOffsetBoundsColumn(list_column.schema, list_column.array);
+	REQUIRE(result.failed);
+	REQUIRE(StringUtil::Contains(result.error, "Arrow list view entries must lie within the child array"));
+}
+
+TEST_CASE("Arrow scan of a large list view whose offset and size wrap around", "[arrow]") {
+	OffsetBoundsColumn<uint64_t> list_column({1}, {NumericLimits<uint64_t>::Maximum()}, {0, 1, 2, 3});
 	auto result = ScanOffsetBoundsColumn(list_column.schema, list_column.array);
 	REQUIRE(result.failed);
 	REQUIRE(StringUtil::Contains(result.error, "Arrow list view entries must lie within the child array"));
