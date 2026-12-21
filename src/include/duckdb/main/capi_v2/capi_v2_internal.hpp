@@ -463,6 +463,10 @@ public:
 
 	//! Runs `fn` with a transaction active on the context.
 	virtual void WithContext(const std::function<void(ClientContext &)> &fn) = 0;
+	//! Whether WithContext takes the client's lock, which only callers outside the client's queries may do.
+	virtual bool LocksClient() const {
+		return false;
+	}
 
 	ClientContext &context;
 	//! The decimal width limit of the bind this context was handed to (if any): types parsed through the context's
@@ -514,7 +518,13 @@ public:
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
 		context.RunFunctionInTransaction([&]() { fn(context); });
 	}
+	bool LocksClient() const override {
+		return true;
+	}
 };
+
+//! Runs `fn` in the client's transaction, or in one of its own if it has none, without taking the client's lock.
+void RunInClientTransaction(ClientContext &context, const std::function<void()> &fn);
 
 inline auto Convert(duckdb_v2_context_handle ctx) -> CV2Context * {
 	return reinterpret_cast<CV2Context *>(ctx);

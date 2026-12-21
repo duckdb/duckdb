@@ -83,27 +83,31 @@ public:
 	}
 
 	void WithContext(const std::function<void(ClientContext &)> &fn) override {
-		auto &transaction = context.transaction;
-		if (transaction.HasActiveTransaction() || !transaction.IsAutoCommit()) {
-			fn(context);
-			return;
-		}
-		if (transaction.IsEnding()) {
-			// What the registered states are told when a transaction ends cannot begin another.
-			throw TransactionException("No transaction is active while a transaction ends, and none can begin to "
-			                           "serve a call through the context of a file system callback");
-		}
-		transaction.BeginTransaction();
-		try {
-			fn(context);
-		} catch (std::exception &ex) {
-			ErrorData error(ex);
-			transaction.Rollback(error);
-			throw;
-		}
-		transaction.Commit();
+		RunInClientTransaction(context, [&]() { fn(context); });
 	}
 };
+
+void RunInClientTransaction(ClientContext &context, const std::function<void()> &fn) {
+	auto &transaction = context.transaction;
+	if (transaction.HasActiveTransaction() || !transaction.IsAutoCommit()) {
+		fn();
+		return;
+	}
+	if (transaction.IsEnding()) {
+		// What the registered states are told when a transaction ends cannot begin another.
+		throw TransactionException("No transaction is active while a transaction ends, and none can begin to "
+		                           "serve a call through the context of a file system callback");
+	}
+	transaction.BeginTransaction();
+	try {
+		fn();
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		transaction.Rollback(error);
+		throw;
+	}
+	transaction.Commit();
+}
 
 // What every callback receives about the operation it serves: the context when there is one, and the way back to
 // the file system.
