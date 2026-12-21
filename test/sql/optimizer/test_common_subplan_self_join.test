@@ -189,3 +189,15 @@ FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = 
 JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b;
 ----
 logical_opt	<REGEX>:.*__common_subplan_2.*
+
+query III
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b
+UNION ALL
+SELECT sum(x.c), sum(y.b), count(*)
+FROM (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) x
+JOIN (SELECT sub_t1.a, sub_t1.b, sub_t2.c FROM sub_t1 JOIN sub_t2 ON sub_t1.a = sub_t2.a) y ON x.b = y.b;
+----
+1530	27	34
+1530	27	34

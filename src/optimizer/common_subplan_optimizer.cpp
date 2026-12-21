@@ -1533,8 +1533,7 @@ private:
 				return false;
 			}
 			if (below_rejected_parent) {
-				// A rejected parent repeating this subplan still shares it inside the ancestor;
-				// drop only when each occurrence sits in its own occurrence of the ancestor
+				// Below a rejected parent, drop only a subplan that occurs once per ancestor occurrence
 				return subplan_info.subplans.size() <= ancestor_info.subplans.size();
 			}
 			const auto ancestor_count = ancestor_info.subplans.size() * ancestor_signature->OperatorCount();
