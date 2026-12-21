@@ -493,7 +493,7 @@ private:
 
 	Value min_ = std::numeric_limits<Value>::max();
 
-	// For floating-point, min() is the smallest positive normal; lowest() is the most negative finite value.
+	// lowest() is the most negative finite value
 	Value max_ = std::numeric_limits<Value>::lowest();
 
 	Index maxProcessed_;

@@ -74,10 +74,14 @@ FROM (VALUES (-5.0::DOUBLE), (-3.0), (-1.0)) t(x);
 ----
 [-5.0, -3.0, -1.0, -1.0]
 
-# --- parallel / combine: many groups of all-negative values ---
-statement ok
-SET threads=8;
+# --- combine over exported states ---
+query I
+WITH s AS (SELECT i % 10 AS g, approx_quantile(x, 1.0) EXPORT_STATE AS st FROM (SELECT i, (-1 - i)::DOUBLE AS x FROM range(5000) r(i)) GROUP BY g)
+SELECT finalize(combine_aggr(st)) FROM s;
+----
+-1.0
 
+# --- many groups of all-negative values ---
 query II
 SELECT count(*) FILTER (WHERE p99 > mx) AS groups_with_p99_above_max, count(*) AS groups
 FROM (
@@ -97,7 +101,7 @@ FROM (
 	       approx_quantile(x, 1.0) AS p100,
 	       min(x) AS mn,
 	       max(x) AS mx
-	FROM (SELECT i % 500 AS g, -1.0 - (i % 20) AS x FROM range(50000) r(i))
+	FROM (SELECT i % 500 AS g, -((i // 500) % 20)::DOUBLE AS x FROM range(50000) r(i))
 	GROUP BY g
 )
 WHERE p0 >= mn AND p100 <= mx AND p50 BETWEEN mn AND mx AND p99 BETWEEN mn AND mx;
