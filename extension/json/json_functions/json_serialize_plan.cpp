@@ -315,7 +315,7 @@ static bool OperatorTypeHasSQLForm(const char *type_name) {
 	                                                         LogicalOperatorType::LOGICAL_CREATE_TABLE,
 	                                                         LogicalOperatorType::LOGICAL_COPY_TO_FILE};
 	for (auto type : RENDERED_TYPES) {
-		if (StringUtil::Equals(EnumUtil::ToChars(type), type_name)) {
+		if (StringUtil::CIEquals(EnumUtil::ToChars(type), type_name)) {
 			return true;
 		}
 	}
