@@ -89,3 +89,25 @@ SELECT statement FROM rendered WHERE json_deserialize_plan(json_serialize_plan(s
 ----
 
 endloop
+
+# the check stops at the nesting depth the deserializer accepts
+statement error
+SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 300) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 300) || ']}')::JSON);
+----
+Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
+
+statement error
+SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 200000) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 200000) || ']}')::JSON);
+----
+Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
+
+# a refused type below that depth is still found first
+statement error
+SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 100) || '{"type":"LOGICAL_LOAD"}' || repeat(']}', 100) || ']}')::JSON);
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_LOAD has no SQL form
+
+query I
+SELECT count(*) FROM t;
+----
+100
