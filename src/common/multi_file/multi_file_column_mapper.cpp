@@ -104,6 +104,10 @@ struct FieldIdMapper : public ColumnMapper {
 	explicit FieldIdMapper(const vector<MultiFileColumnDefinition> &columns) {
 		for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
 			auto &column = columns[col_idx];
+			name_map.emplace(column.name, MultiFileLocalIndex(col_idx));
+		}
+		for (idx_t col_idx = 0; col_idx < columns.size(); col_idx++) {
+			auto &column = columns[col_idx];
 			if (column.identifier.IsNull()) {
 				// Extra columns at the end will not have a field_id
 				break;
@@ -117,6 +121,14 @@ struct FieldIdMapper : public ColumnMapper {
 		return make_uniq<FieldIdMapper>(columns);
 	}
 	MultiFileLocalIndex Find(const MultiFileColumnDefinition &column) const override {
+		if (column.identifier.IsNull()) {
+			// Nested fields of a type-only schema have no field id. Match those fields by name.
+			auto entry = name_map.find(column.GetIdentifierName());
+			if (entry == name_map.end()) {
+				return MultiFileLocalIndex();
+			}
+			return entry->second;
+		}
 		D_ASSERT(!column.identifier.IsNull());
 		auto entry = field_id_map.find(column.GetIdentifierFieldId());
 		if (entry == field_id_map.end()) {
@@ -153,6 +165,7 @@ struct FieldIdMapper : public ColumnMapper {
 
 private:
 	unordered_map<int32_t, MultiFileLocalIndex> field_id_map;
+	case_insensitive_map_t<MultiFileLocalIndex> name_map;
 };
 
 struct NameMapper : public ColumnMapper {
@@ -631,6 +644,14 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	}
 	auto mapping_idx = is_root ? top_level_index : local_idx;
 	auto mapping = make_uniq<MultiFileIndexMapping>(mapping_idx);
+	if (global_column.children.empty() && global_index.HasChildren() && !global_index.IsPushdownExtract() &&
+	    local_column.type.IsNested()) {
+		// A schema can declare a nested type without explicitly describing its children. When only some children
+		// are projected, materialize the child definitions from the type so the local indexes are mapped by name.
+		auto nested_global_column = MultiFileColumnDefinition::CreateNested(global_column.name, global_column.type);
+		return MapColumnToLocal(context, nested_global_column, global_index, local_columns, mapper, local_idx,
+		                        top_level_index);
+	}
 	if (global_column.children.empty() || !local_column.type.IsNested()) {
 		// Map directly when no child remapping is needed or the source requires a scalar cast.
 		result.column_map = Value(local_column.name);
