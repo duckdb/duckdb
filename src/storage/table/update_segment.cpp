@@ -2032,19 +2032,29 @@ string_t CopyBaseValue(optional_ptr<UpdateStringHeap> heap, string_t value) {
 	return heap->AddString(value);
 }
 
-static void StoreBaseValidity(UpdateInfo &source, Vector &base_data, optional_ptr<UpdateStringHeap> heap,
-                              UpdateInfo &target) {
+static idx_t GetBaseIndex(const SelectionVector &base_sel, sel_t tuple) {
+	auto base_idx = base_sel.get_index(tuple);
+	// GetRowsReadingBase listed every row, as no update can start reading the replaced base later
+	D_ASSERT(base_idx < STANDARD_VECTOR_SIZE);
+	return base_idx;
+}
+
+static void StoreBaseValidity(UpdateInfo &source, Vector &base_data, const SelectionVector &base_sel,
+                              optional_ptr<UpdateStringHeap> heap, UpdateInfo &target) {
 	auto &base_validity = FlatVector::Validity(base_data);
-	CopyWithBaseValues<bool>(source, target, [&](sel_t tuple) { return base_validity.RowIsValid(tuple); });
+	CopyWithBaseValues<bool>(source, target,
+	                         [&](sel_t tuple) { return base_validity.RowIsValid(GetBaseIndex(base_sel, tuple)); });
 }
 
 template <class T>
-static void TemplatedStoreBaseValues(UpdateInfo &source, Vector &base_data, optional_ptr<UpdateStringHeap> heap,
-                                     UpdateInfo &target) {
+static void TemplatedStoreBaseValues(UpdateInfo &source, Vector &base_data, const SelectionVector &base_sel,
+                                     optional_ptr<UpdateStringHeap> heap, UpdateInfo &target) {
 	auto base_values = FlatVector::GetData<T>(base_data);
 	auto &base_validity = FlatVector::Validity(base_data);
 	CopyWithBaseValues<T>(source, target, [&](sel_t tuple) {
-		return base_validity.RowIsValid(tuple) ? CopyBaseValue<T>(heap, base_values[tuple]) : GetUpdateNullPadding<T>();
+		auto base_idx = GetBaseIndex(base_sel, tuple);
+		return base_validity.RowIsValid(base_idx) ? CopyBaseValue<T>(heap, base_values[base_idx])
+		                                          : GetUpdateNullPadding<T>();
 	});
 }
 
@@ -2091,8 +2101,8 @@ static bool ReadsReplacedBase(UpdateInfo &info, VisibilityBound visibility_bound
 	return info.version_number.load() < visibility_bound && !info.GetValueMask().CheckAllValid(info.N);
 }
 
-vector<idx_t> UpdateSegment::GetVectorsReadingBase(VisibilityBound visibility_bound) {
-	vector<idx_t> result;
+vector<pair<idx_t, vector<sel_t>>> UpdateSegment::GetRowsReadingBase(VisibilityBound visibility_bound) {
+	vector<pair<idx_t, vector<sel_t>>> result;
 	auto read_lock = lock.GetSharedLock();
 	if (!root) {
 		return result;
@@ -2102,22 +2112,43 @@ vector<idx_t> UpdateSegment::GetVectorsReadingBase(VisibilityBound visibility_bo
 		if (!entry.IsSet()) {
 			continue;
 		}
+		bool reads_base[STANDARD_VECTOR_SIZE] = {};
+		idx_t row_count = 0;
 		auto root_pin = entry.Pin();
 		auto next = UpdateInfo::Get(root_pin).next;
 		while (next.IsSet()) {
 			auto pin = next.Pin();
 			auto &info = UpdateInfo::Get(pin);
-			if (ReadsReplacedBase(info, visibility_bound)) {
-				result.push_back(vector_idx);
-				break;
-			}
 			next = info.next;
+			if (!ReadsReplacedBase(info, visibility_bound)) {
+				continue;
+			}
+			auto tuples = info.GetTuples();
+			auto value_mask = info.GetValueMask();
+			for (idx_t i = 0; i < info.N; i++) {
+				if (!value_mask.RowIsValid(i) && !reads_base[tuples[i]]) {
+					reads_base[tuples[i]] = true;
+					row_count++;
+				}
+			}
 		}
+		if (row_count == 0) {
+			continue;
+		}
+		vector<sel_t> rows;
+		rows.reserve(row_count);
+		for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+			if (reads_base[row]) {
+				rows.push_back(UnsafeNumericCast<sel_t>(row));
+			}
+		}
+		result.emplace_back(vector_idx, std::move(rows));
 	}
 	return result;
 }
 
-void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data) {
+void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data,
+                                    const SelectionVector &base_sel) {
 	auto write_lock = lock.GetExclusiveLock();
 	auto entry = GetUpdateNode(write_lock, vector_index);
 	if (!entry.IsSet()) {
@@ -2150,7 +2181,7 @@ void UpdateSegment::StoreBaseValues(VisibilityBound visibility_bound, idx_t vect
 		copy.segment = this;
 		copy.vector_index = info.vector_index;
 		copy.column_index = info.column_index;
-		store_base_values_function(info, base_data, string_heap, copy);
+		store_base_values_function(info, base_data, base_sel, string_heap, copy);
 		copy.Verify();
 
 		// replace the original in the chain, pinning both neighbours before modifying either as Pin can throw

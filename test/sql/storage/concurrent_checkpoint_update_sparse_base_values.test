@@ -1,0 +1,77 @@
+# name: test/sql/storage/concurrent_checkpoint_update_sparse_base_values.test
+# description: A checkpoint keeps the old values of updated rows apart in a vector for an older transaction
+# group: [storage]
+
+load {TEST_DIR}/concurrent_checkpoint_update_sparse_base_values.db
+
+# the test runner checkpoints at every commit otherwise
+statement ok
+SET checkpoint_threshold='1TB'
+
+# s has NULLs, v has none
+statement ok
+CREATE TABLE t AS SELECT i, CASE WHEN i % 3 = 0 THEN NULL ELSE 'string ' || i END AS s, i * 2 AS v FROM range(5000) r(i);
+
+statement ok
+CHECKPOINT
+
+statement ok con2
+BEGIN
+
+query III con2
+SELECT count(*), count(s), sum(v) FROM t
+----
+5000	3333	24995000
+
+statement ok
+UPDATE t SET s = 'new', v = -1 WHERE i IN (5, 6, 700, 1500, 2047, 2048, 4999)
+
+statement ok
+UPDATE t SET s = NULL WHERE i = 701
+
+statement ok
+CHECKPOINT
+
+query III con2
+SELECT i, s, v FROM t WHERE i IN (4, 5, 6, 700, 701, 1500, 2047, 2048, 4999) ORDER BY i
+----
+4	string 4	8
+5	string 5	10
+6	NULL	12
+700	string 700	1400
+701	string 701	1402
+1500	NULL	3000
+2047	string 2047	4094
+2048	string 2048	4096
+4999	string 4999	9998
+
+query III con2
+SELECT count(*), count(s), sum(v) FROM t
+----
+5000	3333	24995000
+
+statement ok con2
+COMMIT
+
+query III
+SELECT i, s, v FROM t WHERE i IN (4, 5, 6, 700, 701, 1500, 2047, 2048, 4999) ORDER BY i
+----
+4	string 4	8
+5	new	-1
+6	new	-1
+700	new	-1
+701	NULL	1402
+1500	new	-1
+2047	new	-1
+2048	new	-1
+4999	new	-1
+
+statement ok
+CHECKPOINT
+
+restart
+
+query III
+SELECT count(*), count(s), sum(v) FROM t
+----
+5000	3334	24972383

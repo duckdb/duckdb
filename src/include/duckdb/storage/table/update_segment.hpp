@@ -52,10 +52,11 @@ public:
 	//! Drops the contents unless the column still needs them, but keeps the segment that undo entries point to
 	void ClearIfUnused(VisibilityBound base_bound);
 	void MarkCommitted(transaction_t commit_id);
-	//! The vectors with updates committed below the bound that take some of their old values from the base data
-	vector<idx_t> GetVectorsReadingBase(VisibilityBound visibility_bound);
-	//! Copies those updates with the old values from the base data, which a rewrite replaces
-	void StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data);
+	//! Per vector, the rows whose updates committed below the bound take their old values from the base data
+	vector<pair<idx_t, vector<sel_t>>> GetRowsReadingBase(VisibilityBound visibility_bound);
+	//! Copies those updates with their old values, which base_sel maps to positions in the fetched base data
+	void StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data,
+	                     const SelectionVector &base_sel);
 
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result);
 	//! Fetch the latest values for the tuples of an UpdateInfo, written densely into result
@@ -114,7 +115,7 @@ public:
 	                                             UnifiedVectorFormat &update, idx_t count);
 	typedef idx_t (*get_effective_updates_t)(UnifiedVectorFormat &update_format, idx_t count, SelectionVector &sel,
 	                                         const Vector &base_data);
-	typedef void (*store_base_values_function_t)(UpdateInfo &source, Vector &base_data,
+	typedef void (*store_base_values_function_t)(UpdateInfo &source, Vector &base_data, const SelectionVector &base_sel,
 	                                             optional_ptr<UpdateStringHeap> heap, UpdateInfo &target);
 
 private:
