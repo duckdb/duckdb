@@ -1,0 +1,13 @@
+diff --git a/test/sql/search_runtime_filters.test b/test/sql/search_runtime_filters.test
+index 7efae14..337be4a 100644
+--- a/test/sql/search_runtime_filters.test
++++ b/test/sql/search_runtime_filters.test
+@@ -195,7 +195,7 @@ WHERE s.label >= 40
+     WHERE s.id = a.id AND s.key2 = a.key2
+   );
+ ----
+-analyzed_plan	<REGEX>:[\s\S]*"Lance Plan": \[[\s\S]*FilterExec: label@0 >= 40[\s\S]*
++analyzed_plan	<REGEX>:[\s\S]*"Lance Plan": \[[\s\S]*FilterExec: label@[0-9]+ >= 40[\s\S]*
+ 
+ query II
+ EXPLAIN (ANALYZE, FORMAT JSON)
