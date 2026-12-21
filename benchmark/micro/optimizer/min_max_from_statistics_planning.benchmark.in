@@ -1,0 +1,19 @@
+name ${BENCHMARK_NAME}
+group micro
+subgroup optimizer
+
+load
+ATTACH '${BENCHMARK_DIR}/min_max_from_statistics_planning.duckdb' AS stats_db (ROW_GROUP_SIZE 2048);
+SET VARIABLE create_sql = (
+	SELECT 'SELECT range AS id, ' || string_agg(format('range % {} AS c{}', i + 7, i), ', ' ORDER BY i) || ' FROM range(2048000)'
+	FROM range(1, 30) t(i)
+);
+CREATE OR REPLACE TABLE stats_db.t AS FROM query(getvariable('create_sql'));
+CHECKPOINT stats_db;
+SELECT sum(COLUMNS(*)) FROM stats_db.t;
+
+run
+SELECT min(id), max(id) FROM stats_db.t WHERE id >= ${LOWER_BOUND};
+
+result II
+${LOWER_BOUND}	2047999

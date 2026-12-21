@@ -162,6 +162,28 @@ void BoundFunctionExpression::Verify() const {
 	D_ASSERT(function.GetDefinition());
 }
 
+namespace {
+
+//! Versions before v2.1.0 expect the captures of a lambda as the trailing children of its function
+void WriteChildrenWithTrailingCaptures(Serializer &serializer, const vector<unique_ptr<Expression>> &children) {
+	vector<const_reference<unique_ptr<Expression>>> legacy_children;
+	for (auto &child : children) {
+		legacy_children.push_back(child);
+	}
+	for (auto &child : children) {
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		for (auto &capture : child->Cast<BoundLambdaExpression>().Captures()) {
+			legacy_children.push_back(capture);
+		}
+	}
+	serializer.WriteList(201, "children", legacy_children.size(),
+	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(legacy_children[i].get()); });
+}
+
+} // namespace
+
 void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0) && function.HasLegacySerializeCallback()) {
 		// serialize legacy expression for backwards compatibility
@@ -176,7 +198,11 @@ void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 
 	Expression::Serialize(serializer);
 	serializer.WriteProperty(200, "return_type", return_type);
-	serializer.WriteProperty(201, "children", children);
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0) && function.HasBindLambdaCallback()) {
+		WriteChildrenWithTrailingCaptures(serializer, children);
+	} else {
+		serializer.WriteProperty(201, "children", children);
+	}
 	FunctionSerializer::Serialize(serializer, function, bind_info.get());
 	serializer.WriteProperty(202, "is_operator", is_operator);
 }
@@ -207,6 +233,26 @@ void RestoreErasedLambdaChild(const BoundScalarFunction &function, optional_ptr<
 	}
 }
 
+//! Plans serialized for a version before v2.1.0 hold the captures of a lambda as the trailing children of its
+//! function. Move them back into the lambda, so that the children line up with the function's arguments
+void RestoreTrailingCaptures(const BoundScalarFunction &function, vector<unique_ptr<Expression>> &children) {
+	const auto argument_count = function.GetArguments().size();
+	if (!function.HasBindLambdaCallback() || children.size() <= argument_count) {
+		return;
+	}
+	for (idx_t i = 0; i < argument_count; i++) {
+		if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		auto &captures = children[i]->Cast<BoundLambdaExpression>().CapturesMutable();
+		for (idx_t capture_idx = argument_count; capture_idx < children.size(); capture_idx++) {
+			captures.push_back(std::move(children[capture_idx]));
+		}
+		children.erase(children.begin() + NumericCast<int64_t>(argument_count), children.end());
+		return;
+	}
+}
+
 } // namespace
 
 unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -219,6 +265,7 @@ unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deseri
 	auto is_operator = deserializer.ReadProperty<bool>(202, "is_operator");
 
 	RestoreErasedLambdaChild(entry.first, entry.second.get(), children);
+	RestoreTrailingCaptures(entry.first, children);
 
 	if (entry.first.HasBindExpressionCallback()) {
 		// bind the function expression

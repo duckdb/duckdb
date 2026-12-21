@@ -70,6 +70,7 @@ public:
 	                    Identifier name,
 	                    SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence = SemiAntiJoinDomainEvidence());
 	optional<CardinalityValue> GetSupportedSemiAntiDomainSize() const;
+	void MarkNullExtended();
 
 public:
 	ColumnBinding binding;

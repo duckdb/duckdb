@@ -128,7 +128,7 @@ static bool TryGetBuiltinPhysicalType(LogicalTypeId id, PhysicalType &result) no
 		result = PhysicalType::BIT;
 		return true;
 	case LogicalTypeId::LAMBDA:
-		// a lambda has no value of its own - it occupies an argument slot that holds a constant placeholder
+		// a lambda has no value of its own - its argument slot holds a TUPLE of the captures instead
 		result = PhysicalType::UINT8;
 		return true;
 	case LogicalTypeId::DECIMAL:
@@ -2204,12 +2204,7 @@ bool IntegerLiteral::FitsInType(const LogicalType &type, const LogicalType &targ
 	auto &info = type.GetTypeInfo();
 	D_ASSERT(info.type == LogicalTypeInfoType::INTEGER_LITERAL_TYPE_INFO);
 	auto &value = info.Cast<IntegerLiteralTypeInfo>().constant_value;
-	D_ASSERT(!value.IsNull());
-	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
-	if (value.type().IsSigned() && value.GetValue<hugeint_t>() < hugeint_t(0)) {
-		return Value::MinimumValue(target).GetValue<hugeint_t>() <= value.GetValue<hugeint_t>();
-	}
-	return value.GetValue<uhugeint_t>() <= Value::MaximumValue(target).GetValue<uhugeint_t>();
+	return value.FitsInIntegralType(target);
 }
 
 LogicalType LogicalType::INTEGER_LITERAL(const Value &constant) { // NOLINT
