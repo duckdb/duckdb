@@ -57,6 +57,9 @@ public:
 			return TransformResult(client->Get(
 			    info.path, headers,
 			    [&](const duckdb_httplib::Response &response) {
+				    if (!info.response_handler) {
+					    return true;
+				    }
 				    auto http_response = TransformResponse(response);
 				    return info.response_handler(*http_response);
 			    },

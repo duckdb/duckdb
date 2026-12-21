@@ -40,6 +40,7 @@
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group.hpp"
+#include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -122,6 +123,24 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
 	parent.version = DataTableVersion::ALTERED;
+}
+
+void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
+	const auto end = GetNextRowId();
+	if (!end) {
+		return;
+	}
+	// Appends are serialized in commit order, so checking the last vector is sufficient.
+	auto group = row_groups->GetRowGroups()->GetSegment(end - 1)->ReferenceNode();
+	auto versions = group->GetVersionInfoIfLoaded();
+	const auto last_row = group->count - 1;
+	const auto vector_count = last_row % STANDARD_VECTOR_SIZE + 1;
+	ScanOptions options(DuckTransaction::Get(context, db));
+	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	if (versions && versions->GetRowCount(options, last_row / STANDARD_VECTOR_SIZE, vector_count) != vector_count) {
+		throw TransactionException("Transaction conflict: concurrent insert into table %s during ADD COLUMN",
+		                           GetTableName());
+	}
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
