@@ -11,7 +11,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 
@@ -150,6 +151,8 @@ static void LoadExtensionForRemotePath(DatabaseInstance &db, optional_ptr<Client
 		}
 		try {
 			ExtensionHelper::AutoLoadExtension(*context, required_extension);
+		} catch (InterruptException &) {
+			throw;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			throw MissingExtensionException(StringUtil::Format(
@@ -184,6 +187,8 @@ vector<string> ExtensionRepositoryManager::FetchPublicKeys(DatabaseInstance &db,
 	string contents;
 	try {
 		contents = ReadSmallRemoteFile(db, context, metadata_path);
+	} catch (InterruptException &) {
+		throw;
 	} catch (MissingExtensionException &) {
 		throw;
 	} catch (std::exception &ex) {

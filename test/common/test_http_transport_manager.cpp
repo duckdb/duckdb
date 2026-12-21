@@ -1,5 +1,4 @@
 #include "catch.hpp"
-#include "test_exception_matcher.hpp"
 
 #include "test_config.hpp"
 #include "test_exception_matcher.hpp"
@@ -1395,6 +1394,30 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		CHECK(provider->state->live == 1);
 	}
 
+	SECTION("autoload installs and loads from the same directory with a session home") {
+		auto global_home = TestCreatePath("http_global_home");
+		auto session_home = TestCreatePath("http_session_home");
+		TestDeleteDirectory(global_home);
+		TestDeleteDirectory(session_home);
+		LocalFileSystem fs;
+		fs.CreateDirectory(HTTPTestContext(), global_home);
+		fs.CreateDirectory(HTTPTestContext(), session_home);
+		DBConfig local_config;
+		local_config.SetOptionByName("allow_unsigned_extensions", true);
+		local_config.SetOptionByName("home_directory", global_home);
+		DuckDB local_db(nullptr, &local_config);
+		Connection local_connection(local_db);
+		auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
+		provider->state->response_body = extension_body;
+		local_db.instance->config.SetHTTPUtil(provider);
+		REQUIRE_NO_FAIL(local_connection.Query("SET home_directory = '" + session_home + "'"));
+		REQUIRE_NO_FAIL(local_connection.Query("SET autoinstall_extension_repository = 'http://mock.test'"));
+		REQUIRE_NO_FAIL(local_connection.Query("SET autoinstall_known_extensions = true"));
+		ExtensionHelper::AutoLoadExtension(*local_connection.context, "loadable_extension_demo");
+		CHECK(local_db.instance->ExtensionIsLoaded("loadable_extension_demo"));
+		CHECK(provider->state->response_attempt == 1);
+	}
+
 	SECTION("an interrupted httpfs auto-install preserves cancellation") {
 		if (db.instance->ExtensionIsLoaded("httpfs")) {
 			return;
@@ -1409,6 +1432,11 @@ TEST_CASE("Core extension downloads use managed HTTP transports", "[http_transpo
 		REQUIRE_NO_FAIL(connection.Query("SET autoinstall_extension_repository = 'http://mock.test'"));
 		REQUIRE_NO_FAIL(connection.Query("SET autoinstall_known_extensions = true"));
 		REQUIRE_NO_FAIL(connection.Query("SET autoload_known_extensions = true"));
+		SECTION("repository discovery preserves an interrupted httpfs autoload") {
+			auto result = connection.Query("SELECT extension_repository_url('example.com')");
+			REQUIRE(result->HasError());
+			CHECK(result->GetErrorType() == ExceptionType::INTERRUPT);
+		}
 		SECTION("ATTACH checks for interruption after a failed autoload") {
 			auto result = connection.Query("ATTACH 'http://mock.test/remote.duckdb' AS remote_db (TYPE duckdb)");
 			REQUIRE(result->HasError());

@@ -14,7 +14,8 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
@@ -223,7 +224,8 @@ static void VerifyCanDownloadExtension(DatabaseInstance &db, const string &url) 
 
 //! Perform the GET request for an extension against a single url
 static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_ptr<ClientContext> context,
-                                                 const string &url, const HTTPHeaders &headers) {
+                                                 const string &url, const HTTPHeaders &headers,
+                                                 optional_ptr<ClientContext> interrupt_context) {
 	// the official repositories are reachable even when external access is disabled, any other url must be allowed
 	// through allowed_directories or allowed_paths
 	VerifyCanDownloadExtension(db, url);
@@ -240,7 +242,7 @@ static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_
 
 	GetRequestInfo get_request(url, headers, params, nullptr, nullptr);
 	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-	get_request.interrupt_context = context;
+	get_request.interrupt_context = interrupt_context ? interrupt_context : context;
 
 	return session.Request(get_request);
 }
@@ -281,11 +283,11 @@ InstallFromHttpUrl(DatabaseInstance &db, const string &url, const string &extens
 	}
 
 	string download_url = url;
-	auto response = RequestExtension(db, context, url, headers);
+	auto response = RequestExtension(db, context, url, headers, options.interrupt_context);
 	if (!response->Success() && !backup_url.empty() && ServerUnavailable(*response)) {
 		// the server is unavailable - retry against the backup server. If that fails as well we report the error of
 		// the primary server, as that is the one the user asked for
-		auto backup_response = RequestExtension(db, context, backup_url, headers);
+		auto backup_response = RequestExtension(db, context, backup_url, headers, options.interrupt_context);
 		if (backup_response->Success()) {
 			download_url = backup_url;
 			response = std::move(backup_response);

@@ -11,7 +11,7 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/http.hpp"
 
 namespace duckdb {
 
@@ -263,7 +263,6 @@ BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders 
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
 // loadable side-module extensions (e.g. the aws/httpfs extensions) can link against them at load time.
 BaseRequest::~BaseRequest() = default;
-
 GetRequestInfo::~GetRequestInfo() = default;
 PutRequestInfo::~PutRequestInfo() = default;
 HeadRequestInfo::~HeadRequestInfo() = default;

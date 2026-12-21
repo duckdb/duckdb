@@ -30,7 +30,7 @@ Out of Memory
 
 # DISTINCT with many values: builds a hash table.
 statement error
-SELECT DISTINCT i FROM range(10000000) t(i);
+SELECT DISTINCT i % 5000000 FROM range(10000000) t(i);
 ----
 Out of Memory
 

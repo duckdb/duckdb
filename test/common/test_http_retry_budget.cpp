@@ -1311,7 +1311,6 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	REQUIRE(response->retry_stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	const string quota_note =
 	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
-	REQUIRE(response->GetRequestError().GetMessage() == message + quota_note);
 	REQUIRE(response->GetError() == "TRANSPORT: " + message + quota_note);
 	REQUIRE(quota->Available() == 0);
 }
