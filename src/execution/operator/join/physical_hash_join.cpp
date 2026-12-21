@@ -1981,8 +1981,8 @@ void HashJoinGlobalSourceState::PrepareBuild(HashJoinGlobalSinkState &sink) {
 		// Dictionary rows point into the hash table and may still be cached by a later operator
 		if (ht.GetMaterializedDictionarySize() == 0) {
 			ht.Reset();
+			sink.temporary_memory_state->SetZero();
 		}
-		sink.temporary_memory_state->SetZero();
 		return;
 	}
 

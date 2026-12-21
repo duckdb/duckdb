@@ -1,7 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
-#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/query_result_stream.hpp"
 
 using namespace duckdb;
@@ -20,12 +19,15 @@ TEST_CASE("A finished hash join releases its hash table while the query still ru
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT range * 2 AS k, range AS v FROM range(2000000)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT range * 3 AS k, range AS w FROM range(1000000)"));
 
-	// FULL and RIGHT joins scan their hash table after the probe, INNER joins do not
-	for (auto join_type : {"INNER", "RIGHT", "FULL OUTER"}) {
-		INFO(join_type);
+	// INNER joins free their table in GetData, the others after scanning it
+	for (auto query : {"SELECT a.v, b.w FROM a INNER JOIN b ON a.k = b.k ORDER BY b.w, a.v",
+	                   "SELECT a.v, b.w FROM a RIGHT JOIN b ON a.k = b.k ORDER BY b.w, a.v",
+	                   "SELECT a.v, b.w FROM a FULL OUTER JOIN b ON a.k = b.k ORDER BY b.w, a.v",
+	                   "SELECT b.w FROM b SEMI JOIN a ON a.k = b.k ORDER BY b.w",
+	                   "SELECT b.w FROM b ANTI JOIN a ON a.k = b.k ORDER BY b.w"}) {
+		INFO(query);
 		// The ORDER BY consumes the whole join output before it returns its first row
-		auto stream = OpenStream(
-		    con, StringUtil::Format("SELECT a.v, b.w FROM a %s JOIN b ON a.k = b.k ORDER BY b.w, a.v", join_type));
+		auto stream = OpenStream(con, query);
 		auto chunk = stream->Fetch();
 		REQUIRE(chunk);
 		REQUIRE(HashTableMemory(monitor) == 0);
@@ -55,4 +57,12 @@ TEST_CASE("Rows emitted from a scanned hash join's dictionary outlive the scan",
 	REQUIRE(CHECK_COLUMN(result, 1, {1284}));
 	REQUIRE(CHECK_COLUMN(result, 2, {"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0"}));
 	REQUIRE(CHECK_COLUMN(result, 3, {"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx902"}));
+
+	// the table with the dictionary is kept until the query ends
+	Connection monitor(db);
+	auto stream = OpenStream(con, "SELECT s.payload FROM (SELECT b.k2, b.payload FROM a RIGHT JOIN b ON a.k = b.k) s "
+	                              "JOIN c ON s.k2 = c.k2 ORDER BY 1");
+	auto chunk = stream->Fetch();
+	REQUIRE(chunk);
+	REQUIRE(HashTableMemory(monitor) > 0);
 }
