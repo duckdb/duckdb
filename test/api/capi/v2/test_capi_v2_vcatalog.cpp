@@ -1,8 +1,12 @@
 #include "test_capi_v2.hpp"
 
 #include <cctype>
+#include <chrono>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -115,6 +119,12 @@ struct VCatRecorder {
 	bool skip_create_report = false;
 	//! Whether a view could not be built without a query, or from SQL that is not what a view is made of
 	bool invalid_views_rejected = false;
+	//! Keep what the drop callbacks drop until DETACH, rather than destroying it right away
+	bool keep_dropped = false;
+	//! Give created tables the scan and the state of the tables of "main", and scan them as "t1"
+	bool scan_created_tables = false;
+	//! Invoked once by the next scan bind callback, before it binds, without holding the lock
+	std::function<void()> before_scan_bind;
 };
 
 using RecorderLock = std::unique_lock<std::recursive_mutex>;
@@ -150,7 +160,7 @@ struct CatalogState {
 	std::vector<CreatedSchema> created_schemas;
 	std::vector<CreatedEntry<duckdb_v2_vcatalog_entry_handle>> created_tables;
 	std::vector<CreatedEntry<duckdb_v2_vcatalog_entry_handle>> created_views;
-	//! What DROP statements removed, kept until DETACH: the transaction dropping an entry may still be using it
+	//! What DROP statements removed, if the recorder asks to keep it until DETACH
 	std::vector<duckdb_v2_vcatalog_schema_handle> dropped_schemas;
 	std::vector<duckdb_v2_vcatalog_entry_handle> dropped_tables;
 	std::vector<duckdb_v2_vcatalog_entry_handle> dropped_views;
@@ -162,7 +172,20 @@ void DestroyCatalogState(void *ptr) {
 	auto guard = LockRecorder(recorder);
 	recorder.catalog_states_destroyed++;
 	duckdb_v2_vcatalog_scan_destroy(&state->scan);
-	// Tables and views before the schemas they were created in
+	// Schemas before the tables and views built in them, which keep them alive
+	for (auto &created : state->created_schemas) {
+		duckdb_v2_vcatalog_schema_destroy(&created.schema);
+	}
+	for (auto &schema : state->dropped_schemas) {
+		duckdb_v2_vcatalog_schema_destroy(&schema);
+	}
+	for (auto &schema : state->schemas) {
+		if (recorder.first_schema == schema) {
+			recorder.first_schema = nullptr;
+		}
+		duckdb_v2_vcatalog_schema_destroy(&schema);
+		recorder.schemas_destroyed++;
+	}
 	for (auto &table : state->tables) {
 		duckdb_v2_vcatalog_entry_destroy(&table);
 		recorder.tables_destroyed++;
@@ -182,19 +205,6 @@ void DestroyCatalogState(void *ptr) {
 	}
 	for (auto &view : state->dropped_views) {
 		duckdb_v2_vcatalog_entry_destroy(&view);
-	}
-	for (auto &created : state->created_schemas) {
-		duckdb_v2_vcatalog_schema_destroy(&created.schema);
-	}
-	for (auto &schema : state->dropped_schemas) {
-		duckdb_v2_vcatalog_schema_destroy(&schema);
-	}
-	for (auto &schema : state->schemas) {
-		if (recorder.first_schema == schema) {
-			recorder.first_schema = nullptr;
-		}
-		duckdb_v2_vcatalog_schema_destroy(&schema);
-		recorder.schemas_destroyed++;
 	}
 	delete state;
 }
@@ -622,6 +632,13 @@ void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vca
 	    duckdb_v2_vcatalog_transaction_get_state(transaction, &transaction_state, err) != DUCKDB_V2_ERROR_NONE) {
 		return;
 	}
+	if (recorder->before_scan_bind) {
+		auto before_scan_bind = std::move(recorder->before_scan_bind);
+		recorder->before_scan_bind = nullptr;
+		guard.unlock();
+		before_scan_bind();
+		guard.lock();
+	}
 	recorder->scan_binds++;
 	if (!context) {
 		recorder->contexts_seen = false;
@@ -634,9 +651,16 @@ void ScanBind(duckdb_v2_vcatalog_table_scan_bind_info_handle info, duckdb_v2_vca
 		table_index++;
 	}
 	if (table_index == state->tables.size()) {
-		// Not a table the find and list callbacks hand out
-		recorder->states_seen = false;
-		return;
+		// A created table may have been dropped, and destroyed, since it was found: DuckDB still keeps it alive
+		idx_t column_count = 0;
+		if (!recorder->scan_created_tables ||
+		    duckdb_v2_vcatalog_entry_get_column_count(table, &column_count, nullptr) != DUCKDB_V2_ERROR_NONE ||
+		    column_count != MainTables()[0].columns.size()) {
+			// Not a table the find and list callbacks hand out
+			recorder->states_seen = false;
+			return;
+		}
+		table_index = 0;
 	}
 	// Set before failing, so a failed bind still has bind data to destroy
 	duckdb_v2_opaque bind_data = {new ScanBindData {recorder, table_index}, DestroyScanBindData, nullptr};
@@ -1239,8 +1263,13 @@ void SchemaDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatal
 	for (auto entry = state->created_schemas.begin(); entry != state->created_schemas.end(); entry++) {
 		if (entry->schema == schema) {
 			recorder->schema_drops++;
-			state->dropped_schemas.push_back(schema);
 			state->created_schemas.erase(entry);
+			// Destroyed right away: the transactions still using it keep it alive
+			if (recorder->keep_dropped) {
+				state->dropped_schemas.push_back(schema);
+			} else {
+				duckdb_v2_vcatalog_schema_destroy(&schema);
+			}
 			return;
 		}
 	}
@@ -1378,6 +1407,16 @@ void TableCreate(duckdb_v2_vcatalog_entry_create_info_handle info,
 			rc = duckdb_v2_vcatalog_table_builder_add_constraint(builder, sql, sql_length, err);
 		}
 	}
+	if (rc == DUCKDB_V2_ERROR_NONE && recorder->scan_created_tables) {
+		duckdb_v2_opaque table_state = {state, DestroyEntryState, nullptr};
+		rc = EnsureTables(database, context, *state, err) ? DUCKDB_V2_ERROR_NONE : DUCKDB_V2_ERROR_INPUT_INVALID;
+		if (rc == DUCKDB_V2_ERROR_NONE) {
+			rc = duckdb_v2_vcatalog_table_builder_set_scan(builder, state->scan, err);
+		}
+		if (rc == DUCKDB_V2_ERROR_NONE) {
+			rc = duckdb_v2_vcatalog_table_builder_set_state(builder, &table_state, err);
+		}
+	}
 	duckdb_v2_vcatalog_entry_handle table = nullptr;
 	if (rc == DUCKDB_V2_ERROR_NONE) {
 		rc = duckdb_v2_vcatalog_table_builder_build(&builder, &table, err);
@@ -1406,8 +1445,12 @@ void TableDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalo
 	for (auto entry = state->created_tables.begin(); entry != state->created_tables.end(); entry++) {
 		if (entry->entry == table) {
 			recorder->table_drops++;
-			state->dropped_tables.push_back(table);
 			state->created_tables.erase(entry);
+			if (recorder->keep_dropped) {
+				state->dropped_tables.push_back(table);
+			} else {
+				duckdb_v2_vcatalog_entry_destroy(&table);
+			}
 			return;
 		}
 	}
@@ -1470,8 +1513,12 @@ void ViewDrop(duckdb_v2_vcatalog_entry_drop_info_handle info, duckdb_v2_vcatalog
 	for (auto entry = state->created_views.begin(); entry != state->created_views.end(); entry++) {
 		if (entry->entry == view) {
 			recorder->view_drops++;
-			state->dropped_views.push_back(view);
 			state->created_views.erase(entry);
+			if (recorder->keep_dropped) {
+				state->dropped_views.push_back(view);
+			} else {
+				duckdb_v2_vcatalog_entry_destroy(&view);
+			}
 			return;
 		}
 	}
@@ -2298,6 +2345,13 @@ TEST_CASE("V2 vcatalog: tables are created and dropped through their callbacks",
 		REQUIRE(RunSql(conn, "DROP TABLE IF EXISTS v.main.c1") == DUCKDB_V2_ERROR_NONE);
 		REQUIRE(recorder.table_drops == 1);
 	}
+	SECTION("a dropped table may also be kept until DETACH") {
+		recorder.keep_dropped = true;
+		REQUIRE(RunSql(conn, "DROP TABLE v.main.c1") == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(recorder.table_drops == 1);
+		REQUIRE(CountRows(conn, "SELECT table_name FROM duckdb_tables() WHERE database_name = 'v'") == 2);
+		REQUIRE(RunSql(conn, "DETACH v") == DUCKDB_V2_ERROR_NONE);
+	}
 	SECTION("a table is not dropped as a view") {
 		REQUIRE(Contains(ErrorText(conn, "DROP VIEW v.main.c1"), "trying to drop"));
 		REQUIRE(recorder.table_drops == 0);
@@ -2310,6 +2364,57 @@ TEST_CASE("V2 vcatalog: tables are created and dropped through their callbacks",
 	}
 	REQUIRE(recorder.states_seen);
 	REQUIRE(recorder.contexts_seen);
+}
+
+TEST_CASE("V2 vcatalog: a table destroyed by its drop callback stays alive while another transaction uses it",
+          "[capi_v2][vcatalog]") {
+	VCatalogFixture vfx;
+	auto &recorder = vfx.recorder;
+	auto conn = vfx.fx.conn;
+	recorder.scan_created_tables = true;
+	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "CREATE TABLE v.main.c (id INTEGER, name VARCHAR)") == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_connection_handle dropper = nullptr;
+	REQUIRE(duckdb_v2_connection_create(vfx.fx.instance, &dropper, nullptr) == DUCKDB_V2_ERROR_NONE);
+	idx_t states_destroyed_before = 0;
+	{
+		auto guard = LockRecorder(recorder);
+		states_destroyed_before = recorder.entry_states_destroyed;
+	}
+
+	// The scan bind of `conn` waits while `dropper` drops the table it found, whose drop callback destroys it
+	std::promise<void> binding;
+	std::promise<void> dropped;
+	auto dropped_future = dropped.get_future();
+	recorder.before_scan_bind = [&]() {
+		binding.set_value();
+		dropped_future.wait();
+	};
+	auto scan_rc = DUCKDB_V2_ERROR_NONE;
+	std::thread scanner(
+	    [&]() { scan_rc = RunSql(conn, "CREATE TEMP TABLE scanned AS SELECT * FROM v.main.c WHERE id >= 0"); });
+	auto bound = binding.get_future().wait_for(std::chrono::seconds(60)) == std::future_status::ready;
+	auto drop_rc = bound ? RunSql(dropper, "DROP TABLE v.main.c") : DUCKDB_V2_ERROR_INPUT_INVALID;
+	idx_t states_destroyed_after_drop = 0;
+	{
+		auto guard = LockRecorder(recorder);
+		states_destroyed_after_drop = recorder.entry_states_destroyed;
+	}
+	dropped.set_value();
+	scanner.join();
+	duckdb_v2_connection_destroy(&dropper);
+
+	REQUIRE(bound);
+	REQUIRE(drop_rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(recorder.table_drops == 1);
+	// The transaction scanning the table still kept it once the drop had committed
+	REQUIRE(states_destroyed_after_drop == states_destroyed_before);
+	REQUIRE(scan_rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountRows(conn, "SELECT * FROM scanned") == TABLE_ROWS);
+	// And released it when it ended
+	REQUIRE(recorder.entry_states_destroyed == states_destroyed_before + 1);
+	REQUIRE(recorder.states_seen);
+	REQUIRE(Contains(ErrorText(conn, "SELECT * FROM v.main.c"), "does not exist"));
 }
 
 TEST_CASE("V2 vcatalog: views are created and dropped through their callbacks", "[capi_v2][vcatalog]") {

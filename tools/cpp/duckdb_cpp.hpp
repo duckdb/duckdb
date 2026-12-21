@@ -8844,8 +8844,9 @@ public:
 // transaction has `GetTransaction()` and `GetContext()`.
 //
 // An entry handed to DuckDB must stay alive until every transaction it was handed out in has ended, also when it
-// was dropped in the meantime. DuckDB recognizes an entry by its address, so hand out the same object for the same
-// table for as long as it is the same table.
+// was dropped in the meantime. The C API keeps its own entries alive for as long as DuckDB uses them, but DuckDB calls
+// back into the object of the implementation, so the object must live as long. DuckDB recognizes an entry by its
+// address, so hand out the same object for the same table for as long as it is the same table.
 
 class VirtualCatalogTransaction;
 class VirtualDatabase;
