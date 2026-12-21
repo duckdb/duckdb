@@ -15,7 +15,7 @@
 
 namespace duckdb {
 
-static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 64 * 1024;
+static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 65536;
 
 HTTPParams::~HTTPParams() {
 }
