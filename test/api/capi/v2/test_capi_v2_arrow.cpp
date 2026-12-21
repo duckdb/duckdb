@@ -2060,4 +2060,43 @@ TEST_CASE("V2 arrow result: functions guard null arguments", "[capi_v2][arrow]")
 	REQUIRE(duckdb_v2_arrow_result_destroy(&out) == DUCKDB_V2_ERROR_NONE);
 }
 
+TEST_CASE("V2 arrow: an interval whose nanoseconds exceed int64 is refused", "[capi_v2][arrow]") {
+	EnvFixture fx;
+	RegisterArrowRoundtrip(fx);
+
+	// The in-range extremes still round-trip: |micros| up to INT64_MAX / 1000.
+	REQUIRE(ArrowQueryBool(fx.conn, "SELECT bool_and(arrow_roundtrip(v) IS NOT DISTINCT FROM v) FROM (VALUES "
+	                                "(to_microseconds(9223372036854775)), "
+	                                "(to_microseconds(-9223372036854775))) t(v)"));
+
+	// Beyond them the Arrow interval's nanosecond field cannot hold the value, so the export must
+	// error rather than wrap around.
+	for (auto sql : {"SELECT arrow_roundtrip(to_microseconds(-9223372036854775807 - 1))",
+	                 "SELECT arrow_roundtrip(to_microseconds(9223372036854776))"}) {
+		duckdb_v2_result_handle r = nullptr;
+		duckdb_v2_error_info_handle err = nullptr;
+		auto rc = Query(fx.conn, sql, &r, &err);
+		auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
+		while (rc == DUCKDB_V2_ERROR_NONE) {
+			duckdb_v2_data_chunk_handle chunk = nullptr;
+			rc = duckdb_v2_result_step(r, &chunk, &status, &err);
+			if (chunk) {
+				duckdb_v2_data_chunk_destroy(&chunk);
+			}
+			if (status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED || status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
+				break;
+			}
+			if (rc == DUCKDB_V2_ERROR_NONE && status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
+				rc = duckdb_v2_result_wait(r, &err);
+			}
+		}
+		INFO(sql);
+		REQUIRE(rc != DUCKDB_V2_ERROR_NONE);
+		REQUIRE(err != nullptr);
+		REQUIRE(ErrorText(err).find("exceeds the range of the Arrow interval") != std::string::npos);
+		duckdb_v2_error_info_destroy(&err);
+		duckdb_v2_result_destroy(&r);
+	}
+}
+
 } // namespace test_capi_v2
