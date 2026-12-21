@@ -128,6 +128,33 @@
         "struct": "NFCNormalizeFun"
     },
     {
+        "name": "nfd_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFD normalized string.",
+        "example": "nfd_normalize('siéntate')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFDNormalizeFun"
+    },
+    {
+        "name": "nfkc_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFKC normalized string.",
+        "example": "nfkc_normalize('¿Qué número es este? ①')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFKCNormalizeFun"
+    },
+    {
+        "name": "nfkd_normalize",
+        "parameters": "string",
+        "description": "Converts `string` to Unicode NFKD normalized string.",
+        "example": "nfkd_normalize('¿Qué número es este? ①')",
+        "categories": ["string"],
+        "type": "scalar_function",
+        "struct": "NFKDNormalizeFun"
+    },
+    {
         "name": "length",
         "variants": [
             {

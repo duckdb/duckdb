@@ -162,10 +162,28 @@ void Utf8Proc::MakeValid(char *s, size_t len, char special_flag) {
 	D_ASSERT(Utf8Proc::IsValid(s, len));
 }
 
-char *Utf8Proc::Normalize(const char *s, size_t len) {
+char *Utf8Proc::NFCNormalize(const char *s, size_t len) {
 	assert(s);
 	assert(Utf8Proc::Analyze(s, len) != UnicodeType::INVALID);
 	return (char *)utf8proc_NFC((const utf8proc_uint8_t *)s, len);
+}
+
+char *Utf8Proc::NFDNormalize(const char *s, size_t len) {
+	assert(s);
+	assert(Utf8Proc::Analyze(s, len) != UnicodeType::INVALID);
+	return (char *)utf8proc_NFD((const utf8proc_uint8_t *)s, len);
+}
+
+char *Utf8Proc::NFKCNormalize(const char *s, size_t len) {
+	assert(s);
+	assert(Utf8Proc::Analyze(s, len) != UnicodeType::INVALID);
+	return (char *)utf8proc_NFKC((const utf8proc_uint8_t *)s, len);
+}
+
+char *Utf8Proc::NFKDNormalize(const char *s, size_t len) {
+	assert(s);
+	assert(Utf8Proc::Analyze(s, len) != UnicodeType::INVALID);
+	return (char *)utf8proc_NFKD((const utf8proc_uint8_t *)s, len);
 }
 
 bool Utf8Proc::IsValid(const char *s, size_t len) {

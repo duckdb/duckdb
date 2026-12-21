@@ -1,4 +1,4 @@
-# name: test/sql/function/string/nfc_normalize.test
+# name: test/sql/function/string/normalize.test
 # description: Hangul syllable composition in nfc_normalize, COLLATE NFC and strip_accents
 # group: [string]
 
@@ -90,3 +90,27 @@ query I
 SELECT id FROM hangul WHERE s COLLATE NOACCENT = chr(44032) ORDER BY id
 ----
 2
+
+query IIII
+SELECT hex(nfd_normalize(chr(233))),
+       hex(nfd_normalize('e' || chr(769))),
+       hex(nfd_normalize('a' || chr(779) || chr(800))),
+       hex(nfd_normalize('①'))
+----
+65CC81	65CC81	61CCA0CC8B	E291A0
+
+query IIII
+SELECT hex(nfkd_normalize(chr(233))),
+       hex(nfkd_normalize('e' || chr(769))),
+       hex(nfkd_normalize('a' || chr(779) || chr(800))),
+       hex(nfkd_normalize('①'))
+----
+65CC81	65CC81	61CCA0CC8B	31
+
+query IIII
+SELECT hex(nfkc_normalize(chr(233))),
+       hex(nfkc_normalize('e' || chr(769))),
+       hex(nfkc_normalize('a' || chr(779) || chr(800))),
+       hex(nfkc_normalize('①'))
+----
+C3A9	C3A9	61CCA0CC8B	31

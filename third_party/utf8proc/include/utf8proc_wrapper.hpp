@@ -24,7 +24,13 @@ public:
 	//! Distinguishes ASCII, Valid UTF8 and Invalid UTF8 strings
 	static UnicodeType Analyze(const char *s, size_t len, UnicodeInvalidReason *invalid_reason = nullptr, size_t *invalid_pos = nullptr);
 	//! Performs UTF NFC normalization of string, return value needs to be free'd
-	static char* Normalize(const char* s, size_t len);
+	static char* NFCNormalize(const char* s, size_t len);
+	//! Performs UTF NFD normalization of string, return value needs to be free'd
+	static char* NFDNormalize(const char* s, size_t len);
+	//! Performs UTF NFKC normalization of string, return value needs to be free'd
+	static char* NFKCNormalize(const char* s, size_t len);
+	//! Performs UTF NFKD normalization of string, return value needs to be free'd
+	static char* NFKDNormalize(const char* s, size_t len);
 	//! Returns whether or not the UTF8 string is valid
 	static bool IsValid(const char *s, size_t len);
 	//! Makes Invalid Unicode valid by replacing invalid parts with a given character
