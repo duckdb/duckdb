@@ -7,6 +7,7 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

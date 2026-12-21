@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

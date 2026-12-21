@@ -9,6 +9,7 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <thread>
 

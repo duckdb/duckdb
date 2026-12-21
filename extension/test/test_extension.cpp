@@ -18,6 +18,7 @@
 #include "test_environment.hpp"
 #include "test_helpers.hpp"
 #include "test_reporter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <cstdio>

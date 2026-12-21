@@ -6,6 +6,7 @@
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

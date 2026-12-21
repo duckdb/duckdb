@@ -33,6 +33,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

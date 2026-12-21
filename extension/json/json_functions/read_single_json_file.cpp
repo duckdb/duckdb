@@ -4,6 +4,7 @@
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

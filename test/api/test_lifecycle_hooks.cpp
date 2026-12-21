@@ -7,6 +7,7 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <functional>
 #include <thread>

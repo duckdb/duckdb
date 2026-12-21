@@ -1,6 +1,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

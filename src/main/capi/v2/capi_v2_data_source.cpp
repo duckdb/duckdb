@@ -19,6 +19,7 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb::capiv2 {
 

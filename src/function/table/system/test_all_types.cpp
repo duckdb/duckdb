@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "duckdb/common/types/bignum.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -5,6 +5,7 @@
 #include "duckdb/main/extension_manager.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

@@ -33,6 +33,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include "logical_plan_sql_export_test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

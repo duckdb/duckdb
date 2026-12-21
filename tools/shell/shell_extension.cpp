@@ -10,6 +10,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "shell_state.hpp"
 #include "duckdb/parser/tableref/column_data_ref.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "shell_renderer.hpp"
 #ifdef HAVE_LINENOISE
 #include "history.hpp"

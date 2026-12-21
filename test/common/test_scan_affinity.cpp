@@ -7,6 +7,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #ifndef DUCKDB_NO_THREADS
 #include <array>
