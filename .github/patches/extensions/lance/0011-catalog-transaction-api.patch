@@ -24,7 +24,7 @@ index 1b5f96e..d1010d5 100644
  }
  
 diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
-index ea3a1e9..07cf238 100644
+index ea3a1e9..248ce44 100644
 --- a/src/lance_storage.cpp
 +++ b/src/lance_storage.cpp
 @@ -7,6 +7,7 @@
@@ -35,16 +35,19 @@ index ea3a1e9..07cf238 100644
  #include "duckdb/common/arrow/arrow_converter.hpp"
  #include "duckdb/common/exception/catalog_exception.hpp"
  #include "duckdb/common/exception/transaction_exception.hpp"
-@@ -2099,7 +2100,7 @@ public:
+@@ -2099,7 +2100,10 @@ public:
        // An unsupported discovery operation can still expose known native
        // entries without marking the default generator complete. Named child
        // lookup continues to report the capability error.
 -      DuckCatalog::ScanSchemas(std::move(callback));
-+      DuckCatalog::ScanSchemas(context, std::move(callback));
++      DuckCatalog::ScanSchemas(VisibilityBound::AllCommitted(),
++                               [&](DuckSchemaEntry &entry) {
++                                 callback(entry.Cast<SchemaCatalogEntry>());
++                               });
        return;
      }
      DuckCatalog::ScanSchemas(context, std::move(callback));
-@@ -2910,7 +2911,7 @@ public:
+@@ -2910,7 +2914,7 @@ public:
              " Previously published writes: " + to_string(published) + ".";
        }
        try {
@@ -53,7 +56,7 @@ index ea3a1e9..07cf238 100644
        } catch (const std::exception &rollback_error) {
          failure += " Local rollback failed: " + capture(rollback_error);
        }
-@@ -2920,7 +2921,8 @@ public:
+@@ -2920,7 +2924,8 @@ public:
      return DuckTransactionManager::CommitTransaction(context, transaction_p);
    }
  
@@ -63,7 +66,7 @@ index ea3a1e9..07cf238 100644
      auto &transaction = transaction_p.Cast<DuckTransaction>();
      vector<LancePendingAppend> appends;
      {
-@@ -2931,7 +2933,7 @@ public:
+@@ -2931,7 +2936,7 @@ public:
          pending_appends.erase(it);
        }
      }
