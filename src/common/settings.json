@@ -231,7 +231,7 @@
     {
         "name": "auto_checkpoint_skip_wal_threshold",
         "section": "storage",
-        "description": "The estimated WAL write size at which point we will skip writing to the WAL and only checkpoint. Skipping writing to the WAL means concurrent commits are blocked while the checkpoint is happening.",
+        "description": "The estimated WAL write size at which point we will skip writing to the WAL and only checkpoint. Skipping writing to the WAL means new transactions and concurrent commits wait while the checkpoint is happening.",
         "type": "UBIGINT",
         "default_scope": "global",
         "default_value": "100000",

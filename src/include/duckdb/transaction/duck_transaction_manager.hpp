@@ -78,6 +78,10 @@ public:
 	bool IsDuckTransactionManager() override {
 		return true;
 	}
+	//! Returns the pre-opened internal connection context for a WAL-skipping commit's checkpoint, if any
+	optional_ptr<ClientContext> GetPreopenedCheckpointContext();
+	//! Waits until at least min_waiters transactions are parked on the WAL-skipping checkpoint stall (or timeout)
+	DUCKDB_API bool WaitForCheckpointStallWaiters(idx_t min_waiters, idx_t timeout_ms = 60000);
 
 	//! Obtains a shared lock to the checkpoint lock
 	StorageLockKey SharedCheckpointLock();
@@ -141,6 +145,10 @@ private:
 	//! The most recent snapshot that contains only durable commits; unbounded when none is pending
 	DurableSnapshot GetDurableSnapshot();
 
+	void BeginAwaitingCheckpoint(optional_ptr<ClientContext> preopened_ctx) noexcept;
+	void ClearAwaitingCheckpointLocked() noexcept;
+	void FinishAwaitingCheckpoint(bool checkpoint_succeeded, const string &failure_reason);
+
 private:
 	//! The current start timestamp used by transactions
 	transaction_t current_start_timestamp;
@@ -179,7 +187,13 @@ private:
 	//! active_transactions until its commit is durable, so new snapshots are bounded below commits
 	//! that are not yet durable
 	VisibilityBound durable_bound;
-	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync
+	//! Internal checkpoint connection opened before publishing a WAL-skipping commit and closed after the stall ends
+	optional_ptr<ClientContext> preopened_checkpoint_context;
+	//! Number of transactions currently parked on durability_cv waiting for a WAL-skipping checkpoint
+	idx_t checkpoint_stall_waiters = 0;
+	//! True while a published WAL-skipping commit's automatic checkpoint has not yet completed
+	bool awaiting_checkpoint_commit = false;
+	//! Signalled (under transaction_lock) when no active transaction awaits its WAL sync or WAL-skipping checkpoint
 	std::condition_variable durability_cv;
 
 	atomic<idx_t> last_uncommitted_catalog_version = {TRANSACTION_ID_START};

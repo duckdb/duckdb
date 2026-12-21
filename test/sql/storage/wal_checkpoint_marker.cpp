@@ -62,7 +62,7 @@ static idx_t WriteCheckpointMarkers(DuckDB &db, Connection &con, idx_t count) {
 	for (idx_t marker_idx = 0; marker_idx < count; marker_idx++) {
 		// These deliberately do not match the current database root, which models an unsuccessful checkpoint.
 		wal->WriteCheckpoint(MetaBlockPointer(1000000 + marker_idx, 0));
-		marker_end = wal->GetFileSize();
+		marker_end = wal->Initialize().GetFileSize();
 		wal->Flush();
 	}
 	return marker_end;

@@ -61,6 +61,8 @@ public:
 	virtual void StatementEnd(ClientContext &context, optional_ptr<ErrorData> error) {
 		StatementEnd(context);
 	}
+	//! Invoked on transaction begin/commit/rollback. When invoked on an internal checkpoint connection during a
+	//! WAL-skipping commit, hooks must not wait for new transactions on the same database.
 	virtual void TransactionBegin(MetaTransaction &transaction, ClientContext &context) {
 	}
 	virtual void TransactionCommit(MetaTransaction &transaction, ClientContext &context) {

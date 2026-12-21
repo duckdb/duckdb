@@ -1266,7 +1266,9 @@ idx_t SingleFileStorageCommitState::FlushCommit(transaction_t commit_id, bool sy
 	if (wal.GetTotalWritten() > initial_written) {
 		auto abort_mode = Settings::Get<DebugCheckpointAbortSetting>(storage.GetDatabase());
 		if (abort_mode == CheckpointAbort::DEBUG_ABORT_BEFORE_WAL_FLUSH) {
-			wal.Sync();
+			auto &writer = wal.Initialize();
+			writer.Sync();
+			storage.SetWALSize(writer.GetFileSize());
 			storage.GetAttached().Invalidate("of a simulated crash", "Simulated crash before WAL_FLUSH write");
 			// Prevent `RevertCommit` from truncating the WAL so the torn records are kept for crash recovery
 			state = WALCommitState::FLUSHED;
@@ -1489,9 +1491,10 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	auto should_checkpoint = wal_size > 0 || Settings::Get<DebugForceCheckpointSetting>(config) ||
 	                         options.action == CheckpointAction::ALWAYS_CHECKPOINT;
 	// Shared by the index binds before the checkpoint and by the checkpoint transaction.
+	auto &duck_tm = GetAttached().GetTransactionManager().Cast<DuckTransactionManager>();
 	unique_ptr<Connection> checkpoint_connection;
-	optional_ptr<ClientContext> checkpoint_context;
-	if (should_checkpoint && context.IsClient()) {
+	optional_ptr<ClientContext> checkpoint_context = duck_tm.GetPreopenedCheckpointContext();
+	if (should_checkpoint && context.IsClient() && !checkpoint_context) {
 		checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
 		checkpoint_context = checkpoint_connection->context.get();
 	}
