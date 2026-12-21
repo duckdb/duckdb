@@ -5,7 +5,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_map.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/binder.hpp"

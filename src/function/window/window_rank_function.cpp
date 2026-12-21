@@ -5,7 +5,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/function/window/ranking_functions.hpp"
 #include "duckdb/function/window_function.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 
 namespace duckdb {
 
