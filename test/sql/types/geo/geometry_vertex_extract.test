@@ -21,6 +21,12 @@ SELECT vertex_extract('POINT(1 2)'::GEOMETRY, 'X'), vertex_extract('POINT(1 2)':
 ----
 1	2
 
+# The example of vertex_extract in functions.json (issue #30598)
+query I
+SELECT vertex_extract('POINT Z(1 2 3)', 'Z');
+----
+3
+
 # ------------------------------------------------------------------------------
 # The .x / .y / .z / .m dot syntax
 # ------------------------------------------------------------------------------
