@@ -2204,3 +2204,30 @@ TEST_CASE("A ready scan predicate filters the input to the next column filter", 
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Filters on one column form one flat conjunction", "[optimizer][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE and_chain AS SELECT range::INTEGER AS c FROM range(10)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT c FROM and_chain WHERE c <> 1 AND c <> 2 AND c <> 3 AND c <> 4");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	auto plan = optimizer.Optimize(std::move(planner.plan));
+	reference<LogicalOperator> op = *plan;
+	while (op.get().type != LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(op.get().children.size() == 1);
+		op = *op.get().children[0];
+	}
+	auto &get = op.get().Cast<LogicalGet>();
+	auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+	REQUIRE(filter.expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND);
+	auto &children = filter.expr->Cast<BoundConjunctionExpression>().GetChildren();
+	REQUIRE(children.size() == 4);
+	for (auto &child : children) {
+		REQUIRE(child->GetExpressionType() == ExpressionType::COMPARE_NOTEQUAL);
+	}
+	con.Rollback();
+}
