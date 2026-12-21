@@ -255,7 +255,7 @@ TEST_CASE("Union and plain parent thread estimates with overrides", "[api]") {
 		idx_t left, right, union_expected, cross_expected;
 		bool union_saturates, cross_saturates;
 	};
-	// {3, 1} is the interesting one: the union's 4 keeps all 4 threads busy and the cross product's 3 doesn't
+	// {3, 1} is the interesting one. The union's 4 keeps all 4 threads busy and the cross product's 3 doesn't
 	const Estimates cases[] = {{3, 1, 4, 3, true, false},        {3, 4, 7, 4, true, true},
 	                           {max, 1, max, max, true, true},   {1, max, max, max, true, true},
 	                           {max, max, max, max, true, true}, {max - 1, 1, max, max - 1, true, true}};
