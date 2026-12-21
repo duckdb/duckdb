@@ -34,9 +34,12 @@ set(TEST_COMMON_FILES
 set_source_files_properties(${TEST_COMMON_FILES} PROPERTIES UNITY_GROUP files)
 
 set(TEST_COMMON_HTTP
-    test_http_patch_request.cpp test_http_transport_manager.cpp
-    test_http_retry_budget.cpp test_httplib_download.cpp
-    test_httplib_header_length.cpp test_httplib_redirect_timeout.cpp
+    test_http_patch_request.cpp
+    test_http_transport_manager.cpp
+    test_http_retry_budget.cpp
+    test_httplib_download.cpp
+    test_httplib_header_length.cpp
+    test_httplib_redirect_timeout.cpp
     test_httplib_sigpipe.cpp)
 set_source_files_properties(${TEST_COMMON_HTTP} PROPERTIES UNITY_GROUP http)
 
