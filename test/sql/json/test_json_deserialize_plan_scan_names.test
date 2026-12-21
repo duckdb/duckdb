@@ -165,3 +165,39 @@ statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
 Serialization Error: Table function deserialization failure in function "read_parquet" - column 1 was serialized with name "h", but now has name "g"
+
+# a file that lost a column the scan reads
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEMP_DIR}/shrink.csv' (HEADER);
+
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEMP_DIR}/shrink.parquet';
+
+statement ok
+CREATE TABLE shrunk AS SELECT * FROM (VALUES
+	('csv', json_serialize_plan('SELECT b FROM read_csv(''{TEMP_DIR}/shrink.csv'')', resolve_bindings := false)),
+	('parquet', json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/shrink.parquet'')', resolve_bindings := false)),
+	('parquet first column', json_serialize_plan('SELECT a FROM read_parquet(''{TEMP_DIR}/shrink.parquet'')', resolve_bindings := false))
+) v(name, doc);
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEMP_DIR}/shrink.csv' (HEADER);
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEMP_DIR}/shrink.parquet';
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'csv';
+----
+Serialization Error: Table function deserialization failure in function "read_csv" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'parquet';
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+
+# the error leaves the database usable, and a scan of the remaining column reads back
+query I
+SELECT json_deserialize_plan(doc).sql IS NOT NULL FROM shrunk WHERE name = 'parquet first column';
+----
+true

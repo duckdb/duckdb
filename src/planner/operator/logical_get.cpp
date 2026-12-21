@@ -676,6 +676,12 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 				auto idx = col_id.GetPrimaryIndex();
 				auto &ret_type = result->returned_types[idx];
 				auto &col_name = result->names[idx];
+				if (idx >= bind_return_types.size()) {
+					throw SerializationException("Table function deserialization failure in function %s - column with "
+					                             "name %s at position %llu is no longer returned, the function now "
+					                             "returns %llu columns",
+					                             function.GetName(), col_name, idx, bind_return_types.size());
+				}
 				if (bind_return_types[idx] != ret_type) {
 					throw SerializationException("Table function deserialization failure in function %s - column with "
 					                             "name %s was serialized with type %s, but now has type %s",
