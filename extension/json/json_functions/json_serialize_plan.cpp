@@ -1,3 +1,5 @@
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -276,6 +278,69 @@ static bool HasResolvedBindings(const LogicalOperator &op) {
 	return resolved;
 }
 
+//! The operator types LogicalPlanSQLExporter renders, which are the ones that implement ToSQL
+static bool OperatorTypeHasSQLForm(const char *type_name) {
+	static constexpr LogicalOperatorType RENDERED_TYPES[] = {LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                         LogicalOperatorType::LOGICAL_FILTER,
+	                                                         LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                         LogicalOperatorType::LOGICAL_WINDOW,
+	                                                         LogicalOperatorType::LOGICAL_UNNEST,
+	                                                         LogicalOperatorType::LOGICAL_LIMIT,
+	                                                         LogicalOperatorType::LOGICAL_ORDER_BY,
+	                                                         LogicalOperatorType::LOGICAL_TOP_N,
+	                                                         LogicalOperatorType::LOGICAL_DISTINCT,
+	                                                         LogicalOperatorType::LOGICAL_SAMPLE,
+	                                                         LogicalOperatorType::LOGICAL_PIVOT,
+	                                                         LogicalOperatorType::LOGICAL_SECURE_VIEW,
+	                                                         LogicalOperatorType::LOGICAL_GET,
+	                                                         LogicalOperatorType::LOGICAL_CHUNK_GET,
+	                                                         LogicalOperatorType::LOGICAL_EXPRESSION_GET,
+	                                                         LogicalOperatorType::LOGICAL_DUMMY_SCAN,
+	                                                         LogicalOperatorType::LOGICAL_EMPTY_RESULT,
+	                                                         LogicalOperatorType::LOGICAL_CTE_REF,
+	                                                         LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
+	                                                         LogicalOperatorType::LOGICAL_ANY_JOIN,
+	                                                         LogicalOperatorType::LOGICAL_ASOF_JOIN,
+	                                                         LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
+	                                                         LogicalOperatorType::LOGICAL_POSITIONAL_JOIN,
+	                                                         LogicalOperatorType::LOGICAL_UNION,
+	                                                         LogicalOperatorType::LOGICAL_EXCEPT,
+	                                                         LogicalOperatorType::LOGICAL_INTERSECT,
+	                                                         LogicalOperatorType::LOGICAL_RECURSIVE_CTE,
+	                                                         LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
+	                                                         LogicalOperatorType::LOGICAL_INSERT,
+	                                                         LogicalOperatorType::LOGICAL_DELETE,
+	                                                         LogicalOperatorType::LOGICAL_UPDATE,
+	                                                         LogicalOperatorType::LOGICAL_MERGE_INTO,
+	                                                         LogicalOperatorType::LOGICAL_CREATE_TABLE,
+	                                                         LogicalOperatorType::LOGICAL_COPY_TO_FILE};
+	for (auto type : RENDERED_TYPES) {
+		if (StringUtil::Equals(EnumUtil::ToChars(type), type_name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Refuses operators without a SQL form before any of them is deserialized
+static void CheckOperatorTypes(yyjson_val *op) {
+	auto type = yyjson_obj_get(op, "type");
+	if (yyjson_is_str(type) && !OperatorTypeHasSQLForm(yyjson_get_str(type))) {
+		throw InvalidInputException("json_deserialize_plan: operator type %s has no SQL form", yyjson_get_str(type));
+	}
+	auto children = yyjson_obj_get(op, "children");
+	if (!yyjson_is_arr(children)) {
+		return;
+	}
+	size_t idx, max;
+	yyjson_val *child;
+	yyjson_arr_foreach(children, idx, max, child) {
+		if (yyjson_is_obj(child)) {
+			CheckOperatorTypes(child);
+		}
+	}
+}
+
 static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson_alc *alc) {
 	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
 	if (!doc) {
@@ -290,6 +355,8 @@ static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson
 	if (!yyjson_is_obj(plan_json)) {
 		throw ParserException("Error parsing json: the plan is not an object");
 	}
+
+	CheckOperatorTypes(plan_json);
 
 	auto policy = JSONFunctions::GetSerializedDocumentPolicy();
 
