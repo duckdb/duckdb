@@ -137,6 +137,7 @@ void JSONScan::TableFunctionDefaults(TableFunction &table_function) {
 
 	table_function.serialize = Serialize;
 	table_function.deserialize = Deserialize;
+	table_function.serialize_as_call = true;
 
 	table_function.projection_pushdown = true;
 	table_function.filter_pushdown = false;

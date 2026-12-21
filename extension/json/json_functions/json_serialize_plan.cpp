@@ -1,5 +1,3 @@
-#include "duckdb/common/serializer/binary_serializer.hpp"
-#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -124,38 +122,16 @@ static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_
 	return supported;
 }
 
-//! Whether the serialize callback of a scan is a stub that refuses its bind data
-static bool SerializeCallbackIsNotImplemented(ClientContext &context, const LogicalGet &get,
-                                              const SerializationOptions &options) {
-	MemoryStream stream(Allocator::Get(context));
-	BinarySerializer serializer(stream, options);
-	try {
-		serializer.Begin();
-		serializer.WriteObject(0, "function_data", [&](Serializer &object) {
-			get.function.GetSerializeCallback()(object, get.bind_data.get(), get.function);
-		});
-		serializer.End();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		if (error.Type() != ExceptionType::NOT_IMPLEMENTED) {
-			throw;
-		}
-		return true;
-	}
-	return false;
-}
-
-//! A scan without usable callbacks is written as its call, the reader of the document binds it again
-static void WriteScansByCall(ClientContext &context, LogicalOperator &op, const SerializationOptions &options) {
+//! A scan whose function asks for it is written as its call, the reader of the document binds it again
+static void WriteScansByCall(LogicalOperator &op) {
 	for (auto &child : op.children) {
-		WriteScansByCall(context, *child, options);
+		WriteScansByCall(*child);
 	}
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
 		return;
 	}
 	auto &get = op.Cast<LogicalGet>();
-	if (get.function.HasSerializationCallbacks() && get.function.HasBindCallback() &&
-	    SerializeCallbackIsNotImplemented(context, get, options)) {
+	if (get.function.serialize_as_call && get.function.HasBindCallback()) {
 		get.function.SetSerializeCallback(nullptr);
 		get.function.SetDeserializeCallback(nullptr);
 	}
@@ -218,7 +194,7 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 				// storage compatibility
 				SerializationOptions serialization_options;
 				serialization_options.storage_compatibility = StorageCompatibility::Latest();
-				WriteScansByCall(context, *plan, serialization_options);
+				WriteScansByCall(*plan);
 				auto plan_json = JsonSerializer::Serialize(*plan, doc, info.skip_if_null, info.skip_if_empty,
 				                                           info.skip_if_default, std::move(serialization_options));
 				yyjson_mut_arr_append(plans_arr, plan_json);

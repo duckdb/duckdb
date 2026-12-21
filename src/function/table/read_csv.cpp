@@ -202,6 +202,7 @@ TableFunction ReadCSVTableFunction::GetFunction() {
 	auto read_csv = ReadCSVTableFunction::GetMultiFileFunction("read_csv");
 	read_csv.serialize = CSVReaderSerialize;
 	read_csv.deserialize = CSVReaderDeserialize;
+	read_csv.serialize_as_call = true;
 	read_csv.projection_expression_pushdown = PushdownProjectionExpressionMultiFile;
 	return read_csv;
 }
