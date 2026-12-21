@@ -174,6 +174,7 @@ private:
 	//! Marks the expressions of the UNNEST that cannot be removed without changing its row count as referenced
 	void MarkRequiredUnnestExpressions(LogicalUnnest &unnest);
 	void CheckPushdownExtract(LogicalOperator &op);
+	bool EnableExtractForBinding(ColumnBinding binding, const LogicalType &type);
 	bool TryPushdownUnionExtracts(LogicalSetOperation &setop);
 	void RewriteExpressions(LogicalProjection &proj, idx_t expression_count);
 	void GatherRecursiveDependencies(unique_ptr<LogicalOperator> &bottom, TableIndex cte_index,

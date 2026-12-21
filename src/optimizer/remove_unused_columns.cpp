@@ -1313,9 +1313,31 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 	proj.expressions = std::move(expressions);
 }
 
+bool RemoveUnusedColumns::EnableExtractForBinding(ColumnBinding binding, const LogicalType &type) {
+	if (type.id() != LogicalTypeId::STRUCT && type.id() != LogicalTypeId::VARIANT) {
+		return false;
+	}
+	auto entry = column_references.find(binding);
+	if (entry == column_references.end() || entry->second.child_columns.empty() ||
+	    entry->second.supports_pushdown_extract == PushdownExtractSupport::DISABLED) {
+		return false;
+	}
+	entry->second.supports_pushdown_extract = PushdownExtractSupport::ENABLED;
+	return true;
+}
+
 bool RemoveUnusedColumns::TryPushdownUnionExtracts(LogicalSetOperation &setop) {
 	D_ASSERT(setop.setop_all && !everything_referenced && mode == RemoveUnusedColumnsMode::APPLY);
 	setop.ResolveOperatorTypes();
+	bool has_extracts = false;
+	for (auto idx : ProjectionIndex::GetIndexes(setop.column_count)) {
+		if (EnableExtractForBinding(ColumnBinding(setop.table_index, idx), setop.types[idx])) {
+			has_extracts = true;
+		}
+	}
+	if (!has_extracts) {
+		return false;
+	}
 	auto original_bindings = setop.children[0]->GetColumnBindings();
 	vector<unique_ptr<Expression>> expressions;
 	for (idx_t i = 0; i < setop.column_count; i++) {
@@ -1323,19 +1345,6 @@ bool RemoveUnusedColumns::TryPushdownUnionExtracts(LogicalSetOperation &setop) {
 	}
 	// Build one output layout, then apply the same extracts to every branch.
 	LogicalProjection projection(setop.table_index, std::move(expressions));
-	CheckPushdownExtract(projection);
-	bool has_extracts = false;
-	for (idx_t i = 0; i < setop.column_count; i++) {
-		auto entry = column_references.find(ColumnBinding(setop.table_index, ProjectionIndex(i)));
-		if (entry != column_references.end() &&
-		    entry->second.supports_pushdown_extract == PushdownExtractSupport::ENABLED) {
-			has_extracts = true;
-			break;
-		}
-	}
-	if (!has_extracts) {
-		return false;
-	}
 	ClearUnusedExpressions(projection.expressions, setop.table_index);
 	RewriteExpressions(projection, setop.column_count);
 	ApplySecureViewReplacements();
@@ -1408,31 +1417,9 @@ void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
 		auto &proj = op.Cast<LogicalProjection>();
 		for (auto proj_idx : ProjectionIndex::GetIndexes(proj.expressions.size())) {
 			auto &expr = *proj.expressions[proj_idx];
-			auto record = column_references.find(ColumnBinding(proj.table_index, proj_idx));
-			if (record == column_references.end()) {
-				//! Not referenced, skip
-				continue;
+			if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+				EnableExtractForBinding(ColumnBinding(proj.table_index, proj_idx), expr.GetReturnType());
 			}
-			auto &col = record->second;
-			auto &child_columns = col.child_columns;
-			if (child_columns.empty()) {
-				//! No children of this column are referenced, skip
-				continue;
-			}
-			if (expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-				//! Not a column reference, can't pull up the extract
-				continue;
-			}
-			if (expr.GetReturnType().id() != LogicalTypeId::STRUCT &&
-			    expr.GetReturnType().id() != LogicalTypeId::VARIANT) {
-				//! Only nested column references support extract pushdown
-				continue;
-			}
-			if (col.supports_pushdown_extract == PushdownExtractSupport::DISABLED) {
-				//! Already explicitly disabled, don't need to check
-				continue;
-			}
-			col.supports_pushdown_extract = PushdownExtractSupport::ENABLED;
 		}
 		return;
 	}
