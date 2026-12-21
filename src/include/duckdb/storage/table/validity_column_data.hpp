@@ -35,9 +35,18 @@ public:
 	                                                        PartialBlockManager &partial_block_manager) override;
 
 	void Verify(RowGroup &parent) override;
+	void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index, Vector &update_vector,
+	            row_t *row_ids, idx_t update_count, idx_t row_group_start) override;
 	void UpdateWithBase(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, ColumnData &base,
 	                    idx_t row_group_start);
+
+private:
+	//! Returns true if no base segment covering the given vector can contain NULLs.
+	bool BaseVectorAllValid(idx_t vector_index) const;
+	//! Returns true if the target vector and update values are all non-NULL and no validity updates exist for it.
+	bool CanSkipUpdate(const Vector &update_vector, idx_t update_count, const row_t *row_ids,
+	                   idx_t row_group_start) const;
 };
 
 } // namespace duckdb

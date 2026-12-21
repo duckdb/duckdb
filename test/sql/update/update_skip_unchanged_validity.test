@@ -1,0 +1,266 @@
+# name: test/sql/update/update_skip_unchanged_validity.test
+# description: Skip validity updates when base vector has no NULLs, no validity updates exist, and updated values are all valid
+# group: [update]
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+# 1. Repeated non-NULL updates on scalar and STRUCT columns keep VALIDITY free of updates
+statement ok
+CREATE TABLE t (id BIGINT, v BIGINT, s VARCHAR, st STRUCT(a INTEGER, b VARCHAR));
+
+statement ok
+INSERT INTO t
+SELECT i, i * 10, 'str_' || i::VARCHAR, {'a': i::INTEGER, 'b': 'field_' || i::VARCHAR}
+FROM range(5000) r(i);
+
+statement ok
+UPDATE t SET v = v + 1, s = 'updated_1', st = {'a': st.a + 1, 'b': 'st_updated_1'} WHERE id = 1;
+
+statement ok
+UPDATE t SET v = v + 2, s = 'updated_2', st = {'a': st.a + 2, 'b': 'st_updated_2'} WHERE id = 1;
+
+statement ok
+UPDATE t SET v = v + 5, s = 'updated_vec2', st = {'a': st.a + 5, 'b': 'st_updated_vec2'} WHERE id = 4100;
+
+query III
+SELECT column_name, segment_type, bool_or(has_updates)
+FROM pragma_storage_info('t')
+WHERE column_name IN ('v', 's', 'st')
+GROUP BY ALL
+ORDER BY ALL;
+----
+s	VALIDITY	false
+s	VARCHAR	true
+st	INTEGER	true
+st	VALIDITY	false
+st	VARCHAR	true
+v	BIGINT	true
+v	VALIDITY	false
+
+query IIIII
+SELECT id, v, s, st.a, st.b FROM t WHERE id IN (0, 1, 4100) ORDER BY id;
+----
+0	0	str_0	0	field_0
+1	13	updated_2	4	st_updated_2
+4100	41005	updated_vec2	4105	st_updated_vec2
+
+query IIII
+SELECT count(v), sum(v), count(s), count(st) FROM t;
+----
+5000	124975008	5000	5000
+
+# 2. Transition non-NULL -> NULL -> non-NULL preserves MVCC snapshot visibility and rollback behavior
+statement ok con2
+BEGIN;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE t SET v = NULL, s = NULL, st = NULL WHERE id = 1;
+
+query IIII con1
+SELECT id, v, s, st IS NULL FROM t WHERE id = 1;
+----
+1	NULL	NULL	true
+
+query IIIII con2
+SELECT id, v, s, st.a, st.b FROM t WHERE id = 1;
+----
+1	13	updated_2	4	st_updated_2
+
+statement ok con1
+COMMIT;
+
+query IIIII con2
+SELECT id, v, s, st.a, st.b FROM t WHERE id = 1;
+----
+1	13	updated_2	4	st_updated_2
+
+statement ok con2
+COMMIT;
+
+query III
+SELECT column_name, segment_type, bool_or(has_updates)
+FROM pragma_storage_info('t')
+WHERE column_name IN ('v', 's', 'st') AND segment_type = 'VALIDITY'
+GROUP BY ALL
+ORDER BY ALL;
+----
+s	VALIDITY	true
+st	VALIDITY	true
+v	VALIDITY	true
+
+statement ok
+UPDATE t SET v = 0, s = '', st = {'a': 0, 'b': ''} WHERE id = 1;
+
+query IIIII
+SELECT id, v, s, st.a, st.b FROM t WHERE id = 1;
+----
+1	0	(empty)	0	(empty)
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t SET v = NULL WHERE id = 2;
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT v FROM t WHERE id = 2;
+----
+20
+
+statement ok
+UPDATE t SET v = 25 WHERE id = 2;
+
+query I
+SELECT v FROM t WHERE id = 2;
+----
+25
+
+# 3. Base rows with NULLs transition NULL -> non-NULL accurately (including 0 and empty string)
+statement ok
+CREATE TABLE t_null (id INTEGER, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t_null VALUES (0, NULL, NULL), (1, 10, 'a'), (2, NULL, NULL);
+
+statement ok
+UPDATE t_null SET v = 0, s = '' WHERE id = 0;
+
+statement ok
+UPDATE t_null SET v = 20, s = 'b' WHERE id = 2;
+
+query III
+SELECT id, v, s FROM t_null ORDER BY id;
+----
+0	0	(empty)
+1	10	a
+2	20	b
+
+# 4. Per-vector independence, 0 -> NULL -> 0 on a fresh vector, mixed NULL/non-NULL batch, and UPDATE FROM
+statement ok
+CREATE TABLE t_edge (id INTEGER, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t_edge SELECT i, i, 's_' || i::VARCHAR FROM range(5000) r(i);
+
+# Vector 0 gets a NULL update while vector 1 has no validity updates yet; update back to original base value (0 -> NULL -> 0)
+statement ok
+UPDATE t_edge SET v = NULL, s = NULL WHERE id = 0;
+
+statement ok
+UPDATE t_edge SET v = 0, s = 's_0' WHERE id = 0;
+
+# Vector 1 (id = 3000) still handles repeated non-NULL updates and subsequent NULL -> non-NULL transition
+statement ok
+UPDATE t_edge SET v = 3001, s = 'vec1_a' WHERE id = 3000;
+
+statement ok
+UPDATE t_edge SET v = 3002, s = 'vec1_b' WHERE id = 3000;
+
+statement ok
+UPDATE t_edge SET v = NULL, s = NULL WHERE id = 3000;
+
+statement ok
+UPDATE t_edge SET v = 3000, s = 's_3000' WHERE id = 3000;
+
+# Mixed NULL and non-NULL values within a single update batch on vector 2 (id = 4500..4502)
+statement ok
+UPDATE t_edge
+SET v = CASE WHEN id = 4501 THEN NULL ELSE v + 10 END,
+    s = CASE WHEN id = 4501 THEN NULL ELSE 'mixed_' || id::VARCHAR END
+WHERE id IN (4500, 4501, 4502);
+
+# Unsorted / duplicate row_ids via UPDATE ... FROM (identical value for duplicate target_id keeps result deterministic)
+statement ok
+UPDATE t_edge
+SET v = src.new_v
+FROM (VALUES (4502, 999), (4500, 888), (4502, 999)) AS src(target_id, new_v)
+WHERE t_edge.id = src.target_id;
+
+query III
+SELECT id, v, s FROM t_edge WHERE id IN (0, 3000, 4500, 4501, 4502) ORDER BY id;
+----
+0	0	s_0
+3000	3000	s_3000
+4500	888	mixed_4500
+4501	NULL	NULL
+4502	999	mixed_4502
+
+# 5. Checkpointed dict_fsst repeated non-NULL updates + mixed segment with appended NULL in same vector
+statement ok
+ATTACH '{TEST_DIR}/update_skip_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+SET force_compression = 'dict_fsst';
+
+statement ok
+CREATE TABLE ckpt_db.t_comp (id INTEGER PRIMARY KEY, s VARCHAR);
+
+statement ok
+INSERT INTO ckpt_db.t_comp SELECT i, 'value_' || (i % 10)::VARCHAR FROM range(50) r(i);
+
+statement ok
+CHECKPOINT ckpt_db;
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'first_update' WHERE id = 1;
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'second_update' WHERE id = 1;
+
+query II
+SELECT segment_type, bool_or(has_updates)
+FROM pragma_storage_info('ckpt_db.t_comp')
+WHERE column_name = 's'
+GROUP BY ALL
+ORDER BY ALL;
+----
+VALIDITY	false
+VARCHAR	true
+
+# With v1.4.0 + PRIMARY KEY, the appended NULL row lands in the same row group as a second segment
+statement ok
+INSERT INTO ckpt_db.t_comp VALUES (50, NULL);
+
+query III
+SELECT row_group_id, compression, persistent
+FROM pragma_storage_info('ckpt_db.t_comp')
+WHERE column_name = 's' AND segment_type = 'VALIDITY'
+ORDER BY start;
+----
+0	Constant	true
+0	Uncompressed	false
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'both_updated' WHERE id IN (1, 50);
+
+query II
+SELECT id, s FROM ckpt_db.t_comp WHERE id IN (0, 1, 50) ORDER BY id;
+----
+0	value_0
+1	both_updated
+50	both_updated
+
+statement ok
+SET force_compression = 'auto';
+
+statement ok
+DETACH ckpt_db;
+
+statement ok
+ATTACH '{TEST_DIR}/update_skip_validity_ckpt.db' AS ckpt_db;
+
+query II
+SELECT id, s FROM ckpt_db.t_comp WHERE id IN (0, 1, 50) ORDER BY id;
+----
+0	value_0
+1	both_updated
+50	both_updated
