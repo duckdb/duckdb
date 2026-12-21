@@ -11,7 +11,7 @@ static inline yyjson_mut_val *MergePatch(yyjson_mut_doc *doc, yyjson_mut_val *or
 		return patch;
 	}
 
-	// Both are object, do the merge
+	// Patch is an object, a non-object orig counts as empty
 	auto root_builder = yyjson_mut_obj(doc);
 
 	struct stack_item {
