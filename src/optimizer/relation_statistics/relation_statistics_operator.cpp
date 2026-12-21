@@ -113,9 +113,15 @@ static CardinalityValue EstimateFullJoinCardinality(LogicalComparisonJoin &join,
 	}
 	// A filtered input can retain its source bounds even after it loses the keys in the overlap.
 	if (lstats.CanHaveNull() || rstats.CanHaveNull() || !lhs->current_domain.IsObserved() ||
-	    !rhs->current_domain.IsObserved() ||
-	    !ColumnOriginHelper::GetTableColumnOrigin(*join.children[0], condition.GetLHS()) ||
-	    !ColumnOriginHelper::GetTableColumnOrigin(*join.children[1], condition.GetRHS())) {
+	    !rhs->current_domain.IsObserved()) {
+		return fallback;
+	}
+	auto left_origin = ColumnOriginHelper::GetTableColumnOrigin(*join.children[0], condition.GetLHS());
+	if (!left_origin) {
+		return fallback;
+	}
+	auto right_origin = ColumnOriginHelper::GetTableColumnOrigin(*join.children[1], condition.GetRHS());
+	if (!right_origin) {
 		return fallback;
 	}
 	auto left_domain = MinValue(lhs->current_domain.distinct_count, CardinalityValue(left_width.GetIndex()));
@@ -126,14 +132,16 @@ static CardinalityValue EstimateFullJoinCardinality(LogicalComparisonJoin &join,
 	auto left_frequency = left_rows / left_domain;
 	auto right_frequency = right_rows / right_domain;
 	auto overlap_width = CardinalityValue(Hugeint::Cast<double>(upper - lower + 1));
-	// Missing values on either side can remove keys from the intersection.
-	auto least_shared = overlap_width - (CardinalityValue(left_width.GetIndex()) - left_domain) -
-	                    (CardinalityValue(right_width.GetIndex()) - right_domain);
-	auto most_shared = MinValue(overlap_width, MinValue(left_domain, right_domain));
 	// A shared key replaces its unmatched rows on both sides with their matching pairs.
-	// Choose the conservative end of the possible overlap under uniform key frequencies.
 	auto pair_frequency = left_frequency * right_frequency;
-	auto shared = pair_frequency > left_frequency + right_frequency ? least_shared : most_shared;
+	auto shared = MinValue(overlap_width, MinValue(left_domain, right_domain));
+	// Choose the conservative end of the possible overlap under uniform key frequencies.
+	if (pair_frequency > left_frequency + right_frequency &&
+	    !ColumnOriginHelper::SameOrigin(*left_origin, *right_origin)) {
+		// Different columns can have gaps on opposite sides. Two complete scans of one column share every key.
+		shared = overlap_width - (CardinalityValue(left_width.GetIndex()) - left_domain) -
+		         (CardinalityValue(right_width.GetIndex()) - right_domain);
+	}
 	return MaxValue(fallback, shared * pair_frequency + (left_domain - shared) * left_frequency +
 	                              (right_domain - shared) * right_frequency);
 }

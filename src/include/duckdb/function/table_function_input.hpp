@@ -78,6 +78,9 @@ struct TableFunctionBindInput {
 	optional_ptr<unique_ptr<LogicalOperator>> input_plan;
 	//! (Optional) Set when a multi-file scan binds this function to read one of its files
 	optional_ptr<const TableFunctionFileBindInput> multi_file_input;
+	//! (Optional) The columns the caller wants the function to produce, e.g. the columns of the target of a COPY FROM
+	optional_ptr<const vector<Identifier>> expected_names;
+	optional_ptr<const vector<LogicalType>> expected_types;
 };
 
 struct TableFunctionInitInput {

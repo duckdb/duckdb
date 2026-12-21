@@ -551,7 +551,9 @@ public:
 	}
 
 	bool Match(Expression &expr, vector<reference<Expression>> &bindings) override {
-		if (!expr.Equals(bindings[binding_idx])) {
+		const auto &binding = bindings[binding_idx].get();
+		// list_sort sorts by the collation of the element type, so the key must have the same collation
+		if (!expr.Equals(binding) || !expr.GetReturnType().EqualsIncludingCollation(binding.GetReturnType())) {
 			return false;
 		}
 		bindings.push_back(expr);

@@ -82,7 +82,9 @@ physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "10
 # The width of each input range is five, but only four keys occur on each side.
 # At least one key is shared. It produces 50 pairs. The other keys contribute 81 unmatched rows.
 statement ok
-CREATE TABLE holes_left AS SELECT CASE WHEN i%4=3 THEN 4 ELSE i%4 END k FROM range(100) t(i);
+CREATE TABLE holes_left AS SELECT CASE WHEN i%4=3 THEN 4 ELSE i%4 END k,
+                                  CASE WHEN i%4=0 THEN 0 ELSE i%4+1 END other_k
+FROM range(100) t(i);
 
 statement ok
 CREATE TABLE holes_right AS SELECT CASE WHEN i%4>=2 THEN i%4+3 ELSE i%4+2 END k FROM range(8) t(i);
@@ -102,6 +104,17 @@ query I
 SELECT count(*) FROM holes_left FULL JOIN holes_right USING (k);
 ----
 131
+
+# Two unfiltered reads of k share all four keys. A different column of the same table shares three.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM holes_left l FULL JOIN holes_left r ON l.k = r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "2500".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM holes_left l FULL JOIN holes_left r ON l.k = r.other_k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "FULL"[^}]*"Estimated Cardinality": "1925".*
 
 # With one row per key, sharing a key reduces the total by one. At most two keys can be shared.
 statement ok
