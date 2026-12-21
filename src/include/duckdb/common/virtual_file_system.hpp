@@ -58,6 +58,9 @@ public:
 	DUCKDB_API FileCompressionType ParseCompression(const string &compression);
 	DUCKDB_API void UnregisterSubSystem(const string &name);
 	DUCKDB_API unique_ptr<BaseFileSystem> ExtractSubSystem(const string &name);
+	//! Destroys the sub-systems registered by extensions without allocating. Edits the registry in place, so only
+	//! call it while the database shuts down and nothing else can read the registry.
+	DUCKDB_API void ReleaseExtensionSubSystems();
 	DUCKDB_API vector<string> ListSubSystems();
 	//! The default file system and the registered sub-file-systems, with the extension that registered each one
 	DUCKDB_API vector<RegisteredFileSystem> ListRegisteredSubSystems();

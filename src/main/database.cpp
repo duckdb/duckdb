@@ -92,11 +92,7 @@ void DBConfig::ReleaseExtensionState() {
 	callback_manager.reset();
 	secret_manager.reset();
 	encryption_util.reset();
-	for (auto &sub_system : file_system->ListRegisteredSubSystems()) {
-		if (!sub_system.extension_name.empty()) {
-			file_system->ExtractSubSystem(sub_system.name);
-		}
-	}
+	file_system->ReleaseExtensionSubSystems();
 }
 
 DatabaseInstance::DatabaseInstance() : db_validity(*this) {
