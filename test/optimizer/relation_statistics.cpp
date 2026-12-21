@@ -2945,6 +2945,56 @@ TEST_CASE("Mixed equivalence classes apply subset-scoped filter bounds to suppor
 			REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetDouble() == Approx(expected));
 		}
 	}
+
+	SECTION("A loose subset bound keeps the smaller domain") {
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a}, {10}, 200);
+		auto u_stats = CreateStats({u}, {3}, 20);
+		auto c_stats = CreateStats({c}, {3}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		u_stats.columns[0].total_domain = DistinctCount(3, DistinctCountSource::HLL);
+		c_stats.columns[0].total_domain = DistinctCount(3, DistinctCountSource::HLL);
+		u_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(7);
+		c_stats.columns[0].semi_anti_join_domain_evidence.TightenDomainBound(9);
+
+		estimator.Initialize({a_stats, u_stats, c_stats});
+		// Bounds above the selected domain leave it unchanged: 2000 / 3, not 2000 / 9.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetDouble() == Approx(2000.0 / 3));
+	}
+
+	SECTION("Two mixed classes between the same pair are clamped independently") {
+		const auto a_extra = ColumnBinding(TableIndex(0), ProjectionIndex(1));
+		const auto u_extra = ColumnBinding(TableIndex(1), ProjectionIndex(1));
+		const auto c_extra = ColumnBinding(TableIndex(2), ProjectionIndex(1));
+		EqualityGraphFixture fixture;
+		fixture.AddEqualityEdge(a, u);
+		fixture.AddEqualityEdge(u, c);
+		fixture.AddEqualityEdge(a_extra, u_extra);
+		fixture.AddEqualityEdge(u_extra, c_extra);
+		fixture.model.BuildEqualityClosure();
+		CardinalityEstimator estimator(fixture.sets, fixture.model);
+
+		auto a_stats = CreateStats({a, a_extra}, {10, 10}, 200);
+		auto u_stats = CreateStats({u, u_extra}, {1, 2}, 20);
+		auto c_stats = CreateStats({c, c_extra}, {1, 2}, 100);
+		a_stats.columns[0].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		a_stats.columns[1].total_domain = DistinctCount(10, DistinctCountSource::CARDINALITY);
+		for (auto stats : {&u_stats, &c_stats}) {
+			stats->columns[0].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			stats->columns[1].total_domain = DistinctCount(10, DistinctCountSource::HLL);
+			stats->columns[0].semi_anti_join_domain_evidence.TightenDomainBound(1);
+			stats->columns[1].semi_anti_join_domain_evidence.TightenDomainBound(2);
+		}
+
+		estimator.Initialize({a_stats, u_stats, c_stats});
+		// Both keys are clamped, to 1 and 2: 2000 / 2.
+		REQUIRE(estimator.EstimateCardinality(fixture.Union({1, 2})).GetIndex() == 1000);
+	}
 }
 
 TEST_CASE("Large cardinality estimates saturate and preserve integer bounds", "[optimizer][relation_statistics]") {
