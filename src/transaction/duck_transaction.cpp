@@ -142,13 +142,14 @@ void DuckTransaction::PushSequenceUsage(SequenceCatalogEntry &sequence, const Se
 	lock_guard<mutex> l(sequence_lock);
 	auto entry = sequence_usage.find(sequence);
 	if (entry != sequence_usage.end()) {
-		entry->second = value;
+		*entry->second = value;
 		return;
 	}
 	// the undo block can be evicted, so the undo entry points to the value kept in sequence_usage
 	auto undo_entry = undo_buffer.CreateEntry(UndoFlags::SEQUENCE_VALUE, sizeof(SequenceValue *));
-	entry = sequence_usage.emplace(sequence, value).first;
-	Store<SequenceValue *>(&entry->second, undo_entry.GetDataMutable());
+	auto stored_value = make_uniq<SequenceValue>(value);
+	Store<SequenceValue *>(stored_value.get(), undo_entry.GetDataMutable());
+	sequence_usage.emplace(sequence, std::move(stored_value));
 }
 
 bool DuckTransaction::ChangesMade() {
