@@ -4,6 +4,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
@@ -279,6 +280,32 @@ TEST_CASE("Prepare statements while CONNECT-ed", "[api][connect]") {
 	REQUIRE(StringUtil::Contains(result->GetError(), "has been detached"));
 	REQUIRE(routed_queries.size() == 9);
 	REQUIRE_NO_FAIL(con.Query("DISCONNECT"));
+}
+
+TEST_CASE("V2: a statement prepared while CONNECT-ed reports PASSTHROUGH", "[api][connect][capi_v2]") {
+	DBConfig config;
+	StorageExtension::Register(config, "connect_routing_test", make_shared_ptr<RoutingStorageExtension>());
+	DuckDB db(nullptr, &config);
+	capiv2::CV2Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'routed' AS remote (TYPE connect_routing_test)"));
+	REQUIRE_NO_FAIL(con.Query("CONNECT remote"));
+
+	// ADBC runs a routed statement to its end because it does not report a SELECT
+	for (auto sql : {"SELECT 42", "INSERT INTO t VALUES (1)"}) {
+		INFO(sql);
+		auto statements = con.ExtractStatements(sql);
+		duckdb_v2_prepared_statement_handle prepared = nullptr;
+		REQUIRE(duckdb_v2_prepared_statement_create(capiv2::Convert(&con), capiv2::Convert(statements[0].get()), false,
+		                                            &prepared, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_result_handle result = nullptr;
+		REQUIRE(duckdb_v2_prepared_statement_execute(prepared, nullptr, nullptr, nullptr, 0, &result, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		auto type = DUCKDB_V2_STATEMENT_TYPE_INVALID;
+		REQUIRE(duckdb_v2_result_get_statement_type(result, &type, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(type == DUCKDB_V2_STATEMENT_TYPE_PASSTHROUGH);
+		duckdb_v2_result_destroy(&result);
+		duckdb_v2_prepared_statement_destroy(&prepared);
+	}
 }
 
 TEST_CASE("A syntax error names no grammar extension while CONNECT-ed", "[api][connect][grammar_extension]") {
