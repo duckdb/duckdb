@@ -84,6 +84,21 @@ DBConfig::DBConfig(const identifier_map_t<Value> &config_dict, bool read_only) :
 DBConfig::~DBConfig() {
 }
 
+void DBConfig::ReleaseExtensionState() {
+	replacement_scans = ReplacementScanList();
+	user_settings.ClearExtensionOptions();
+	type_manager.reset();
+	index_types.reset();
+	callback_manager.reset();
+	secret_manager.reset();
+	encryption_util.reset();
+	for (auto &sub_system : file_system->ListRegisteredSubSystems()) {
+		if (!sub_system.extension_name.empty()) {
+			file_system->ExtractSubSystem(sub_system.name);
+		}
+	}
+}
+
 DatabaseInstance::DatabaseInstance() : db_validity(*this) {
 	config.is_user_config = false;
 	create_api_v1 = nullptr;
@@ -118,6 +133,8 @@ DatabaseInstance::~DatabaseInstance() {
 	external_file_cache.reset();
 	result_set_manager.reset();
 
+	// extension state may still hold memory reserved from the buffer manager, and has to give it back first
+	config.ReleaseExtensionState();
 	buffer_manager.reset();
 
 	// Flush allocations and disable the background thread.

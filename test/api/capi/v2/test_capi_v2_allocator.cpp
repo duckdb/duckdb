@@ -764,12 +764,16 @@ TEST_CASE("V2: database allocators reserve only from their database and outlive 
 
 namespace {
 
-//! A database allocator and a block from it, owned by the user data of a scalar function.
+//! A database allocator and a block from it, owned by user data the database keeps.
 struct HeldBlock {
 	duckdb_v2_allocator_handle allocator = nullptr;
 	void *block = nullptr;
 };
 
+//! What the extension hands the user data owning the block to.
+enum class HeldBlockOwner { SCALAR_FUNCTION, CAST_FUNCTION, REPLACEMENT_SCAN, CUSTOM_OPTION };
+
+HeldBlockOwner held_block_owner = HeldBlockOwner::SCALAR_FUNCTION;
 bool held_block_released = false;
 
 void ReleaseHeldBlock(void *data) {
@@ -780,35 +784,117 @@ void ReleaseHeldBlock(void *data) {
 	delete held;
 }
 
-void HoldBlockInit(duckdb_v2_extension_input *input) {
-	auto held = new HeldBlock();
-	REQUIRE(duckdb_v2_allocator_create_with_context(input->context, &held->allocator, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_allocator_alloc(held->allocator, MIB, 8, &held->block, nullptr) == DUCKDB_V2_ERROR_NONE);
-
-	duckdb_v2_factory_handle factory = nullptr;
-	REQUIRE(duckdb_v2_context_get_factory(input->context, &factory, nullptr) == DUCKDB_V2_ERROR_NONE);
+duckdb_v2_scalar_function_handle MakeHeldScalarFunction(duckdb_v2_factory_handle factory, std::string_view name,
+                                                        DUCKDB_V2_LOGICAL_TYPE_ID parameter,
+                                                        DUCKDB_V2_LOGICAL_TYPE_ID result, duckdb_v2_opaque *user_data) {
 	duckdb_v2_scalar_function_handle function = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_create(factory, &function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	std::string_view name = "capi_v2_held_block";
 	REQUIRE(duckdb_v2_scalar_function_set_name(function, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_function_signature_handle signature = nullptr;
 	REQUIRE(duckdb_v2_scalar_function_get_signature(function, &signature, nullptr) == DUCKDB_V2_ERROR_NONE);
-	auto integer = MakeType(factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
-	REQUIRE(duckdb_v2_function_signature_set_return_type(signature, integer, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_logical_type_destroy(&integer);
+	if (parameter != DUCKDB_V2_LOGICAL_TYPE_ID_INVALID) {
+		auto type = MakeType(factory, parameter);
+		std::string_view parameter_name = "input";
+		REQUIRE(duckdb_v2_function_signature_add_parameter(signature, parameter_name.data(), parameter_name.size(),
+		                                                   type, nullptr, DUCKDB_V2_FUNCTION_PARAMETER_KIND_STANDARD,
+		                                                   nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_logical_type_destroy(&type);
+	}
+	auto type = MakeType(factory, result);
+	REQUIRE(duckdb_v2_function_signature_set_return_type(signature, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&type);
 	auto exec = [](duckdb_v2_scalar_function_exec_info_handle, duckdb_v2_context_handle,
 	               duckdb_v2_error_info_handle *) {
 	};
 	REQUIRE(duckdb_v2_scalar_function_set_exec_callback(function, exec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	if (user_data) {
+		REQUIRE(duckdb_v2_scalar_function_set_user_data(function, user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	}
+	return function;
+}
+
+void HoldBlockInit(duckdb_v2_extension_input *input) {
+	auto held = new HeldBlock();
+	REQUIRE(duckdb_v2_allocator_create_with_context(input->context, &held->allocator, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_allocator_alloc(held->allocator, MIB, 8, &held->block, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_opaque user_data = {held, ReleaseHeldBlock, nullptr};
-	REQUIRE(duckdb_v2_scalar_function_set_user_data(function, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(duckdb_v2_extension_register_scalar_function(input->extension, function, nullptr) == DUCKDB_V2_ERROR_NONE);
-	duckdb_v2_scalar_function_destroy(&function);
+
+	duckdb_v2_factory_handle factory = nullptr;
+	REQUIRE(duckdb_v2_context_get_factory(input->context, &factory, nullptr) == DUCKDB_V2_ERROR_NONE);
+	switch (held_block_owner) {
+	case HeldBlockOwner::SCALAR_FUNCTION: {
+		auto function = MakeHeldScalarFunction(factory, "capi_v2_held_block", DUCKDB_V2_LOGICAL_TYPE_ID_INVALID,
+		                                       DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, &user_data);
+		REQUIRE(duckdb_v2_extension_register_scalar_function(input->extension, function, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_scalar_function_destroy(&function);
+		break;
+	}
+	case HeldBlockOwner::CAST_FUNCTION: {
+		duckdb_v2_cast_function_handle cast = nullptr;
+		REQUIRE(duckdb_v2_cast_function_create(factory, &cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+		auto source = MakeType(factory, DUCKDB_V2_LOGICAL_TYPE_ID_BLOB);
+		auto target = MakeType(factory, DUCKDB_V2_LOGICAL_TYPE_ID_UUID);
+		REQUIRE(duckdb_v2_cast_function_set_source_type(cast, source, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_target_type(cast, target, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_logical_type_destroy(&source);
+		duckdb_v2_logical_type_destroy(&target);
+		auto function = MakeHeldScalarFunction(factory, "capi_v2_held_block_cast", DUCKDB_V2_LOGICAL_TYPE_ID_BLOB,
+		                                       DUCKDB_V2_LOGICAL_TYPE_ID_UUID, &user_data);
+		auto try_function =
+		    MakeHeldScalarFunction(factory, "capi_v2_held_block_try_cast", DUCKDB_V2_LOGICAL_TYPE_ID_BLOB,
+		                           DUCKDB_V2_LOGICAL_TYPE_ID_UUID, nullptr);
+		REQUIRE(duckdb_v2_cast_function_set_function(cast, function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_cast_function_set_try_function(cast, try_function, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_scalar_function_destroy(&function);
+		duckdb_v2_scalar_function_destroy(&try_function);
+		REQUIRE(duckdb_v2_extension_register_cast_function(input->extension, cast, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_cast_function_destroy(&cast);
+		break;
+	}
+	case HeldBlockOwner::REPLACEMENT_SCAN: {
+		duckdb_v2_replacement_scan_handle scan = nullptr;
+		REQUIRE(duckdb_v2_replacement_scan_create(factory, &scan, nullptr) == DUCKDB_V2_ERROR_NONE);
+		auto callback = [](duckdb_v2_replacement_scan_info_handle, duckdb_v2_context_handle,
+		                   duckdb_v2_error_info_handle *) {
+		};
+		REQUIRE(duckdb_v2_replacement_scan_set_callback(scan, callback, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_replacement_scan_set_user_data(scan, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_extension_register_replacement_scan(input->extension, scan, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_replacement_scan_destroy(&scan);
+		break;
+	}
+	case HeldBlockOwner::CUSTOM_OPTION: {
+		duckdb_v2_custom_option_handle option = nullptr;
+		REQUIRE(duckdb_v2_custom_option_create(factory, &option, nullptr) == DUCKDB_V2_ERROR_NONE);
+		std::string_view name = "capi_v2_held_block_option";
+		REQUIRE(duckdb_v2_custom_option_set_name(option, name.data(), name.size(), nullptr) == DUCKDB_V2_ERROR_NONE);
+		auto bigint = MakeType(factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+		REQUIRE(duckdb_v2_custom_option_set_type(option, bigint, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_logical_type_destroy(&bigint);
+		REQUIRE(duckdb_v2_custom_option_set_user_data(option, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_extension_register_custom_option(input->extension, option, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_custom_option_destroy(&option);
+		break;
+	}
+	}
 }
 
 } // namespace
 
 TEST_CASE("V2: a database allocator owned by the database lets it close", "[capi_v2][allocator]") {
+	SECTION("scalar function") {
+		held_block_owner = HeldBlockOwner::SCALAR_FUNCTION;
+	}
+	SECTION("cast function") {
+		held_block_owner = HeldBlockOwner::CAST_FUNCTION;
+	}
+	SECTION("replacement scan") {
+		held_block_owner = HeldBlockOwner::REPLACEMENT_SCAN;
+	}
+	SECTION("custom option") {
+		held_block_owner = HeldBlockOwner::CUSTOM_OPTION;
+	}
 	duckdb::weak_ptr<duckdb::DatabaseInstance> lifetime;
 	held_block_released = false;
 	{

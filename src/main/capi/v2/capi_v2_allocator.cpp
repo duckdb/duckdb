@@ -1,7 +1,9 @@
 #include "duckdb/main/capi_v2/capi_v2_internal.hpp"
 
 #include "duckdb/main/extension/capi_allocator.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/extension_manager.hpp"
 
 #include <cstddef>
 #include <cstring>
@@ -19,10 +21,20 @@ duckdb_v2_allocator_handle Convert(unique_ptr<Allocator> allocator) {
 
 namespace {
 
+// The original name of the loading extension: the allocator outlives the load, and every alias of it shares the name.
+string OriginalExtensionName(ExtensionLoader &loader) {
+	auto &manager = ExtensionManager::Get(loader.GetDatabaseInstance());
+	auto &name = loader.GetRegisteredExtensionName().GetIdentifierName();
+	auto info = manager.GetRegisteredExtensionInfo(name);
+	if (!info) {
+		// a statically linked extension is handed its name as given, not as registered
+		info = manager.GetExtensionInfo(name);
+	}
+	return info ? info->orig_ext_name : ExtensionHelper::GetExtensionName(name);
+}
+
 void RegisterExtensionAllocator(Allocator &allocator, duckdb_v2_extension_handle extension) {
-	// Keyed by the original name: the allocator outlives the load, and every alias of the extension shares it.
-	auto &name = GetExtensionLoader(extension).GetExtensionName();
-	CApiAllocator::Register(allocator, ExtensionHelper::GetExtensionName(name.GetIdentifierName()));
+	CApiAllocator::Register(allocator, OriginalExtensionName(GetExtensionLoader(extension)));
 }
 
 void CheckAlignment(idx_t align) {

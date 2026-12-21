@@ -33,7 +33,7 @@ static unique_ptr<GlobalTableFunctionState> DuckDBExtensionMemoryInit(ClientCont
 	// Allocators are attributed to the original extension name, so aliases of one extension share a single row.
 	unordered_set<string> seen;
 	for (auto &name : manager.GetExtensions()) {
-		auto info = manager.GetExtensionInfo(name);
+		auto info = manager.GetRegisteredExtensionInfo(name);
 		if (!info || !info->is_loaded || !seen.insert(info->orig_ext_name).second) {
 			continue;
 		}

@@ -921,8 +921,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_allocator_register_extension(duckdb_v2_al
  * Creates an allocator charged to the connection's database under the EXTENSION tag of `duckdb_memory()`. Allocations
  * respect that database's memory limit.
  *
- * The handle borrows the database, not the connection: destroy it before the database closes. It may live in state the
- * database owns, such as function user data, which is destroyed while the database can still take its memory back.
+ * The handle borrows the database, not the connection: destroy it before the database closes. It may live in the user
+ * data of anything an extension registers, such as a function, cast or replacement scan: the database destroys that
+ * user data while it can still take the memory back.
  *
  * history:
  * - unstable: v2.0.0

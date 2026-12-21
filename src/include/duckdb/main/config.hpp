@@ -380,6 +380,10 @@ public:
 	DUCKDB_API const HTTPTransportManager &GetHTTPTransportManager() const;
 
 private:
+	//! Releases what extensions registered, whose state may hold memory reserved from the buffer manager
+	void ReleaseExtensionState();
+
+private:
 	mutable std::recursive_mutex config_lock;
 	//! Guards allowed_paths and allowed_directories, which a running instance can extend while files are being opened
 	mutable mutex allowed_paths_lock;
