@@ -563,6 +563,20 @@ struct AsofLoopJoinThresholdSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct AsofProbeThresholdSetting {
+	using RETURN_TYPE = idx_t;
+	static constexpr const char *Name = "asof_probe_threshold";
+	static constexpr const char *Description =
+	    "The maximum number of rows on the right side of an ASOF join for which it probes the right side instead of "
+	    "sorting the left side. 0 disables the probe.";
+	static constexpr const char *InputType = "UBIGINT";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "10000";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct AsyncThreadsSetting {
 	using RETURN_TYPE = int64_t;
 	static constexpr const char *Name = "async_threads";

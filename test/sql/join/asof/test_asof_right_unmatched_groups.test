@@ -17,6 +17,11 @@ CREATE TABLE probe AS SELECT i AS id, 1 AS k, (i * 37) % 500 AS t FROM range(400
 statement ok
 CREATE TABLE quotes AS SELECT i AS id, i % 9 AS k, (i * 53) % 400 + 50 AS t FROM range(2500) r(i);
 
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 foreach threads 1 2 4
 
 statement ok
@@ -82,5 +87,7 @@ SELECT count(*), count(DISTINCT b.id), count(p.id)
 FROM probe p ASOF RIGHT JOIN quotes b ON p.k = b.k AND p.t >= b.t;
 ----
 2634	2500	359
+
+endloop
 
 endloop

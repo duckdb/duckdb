@@ -38,6 +38,11 @@ create table large_build as from values
 (1, '1992-03-22 01:02:20'::TIMESTAMP) t(lb_const, b);
 
 # Compare NLJ optimisation to operator
+foreach probe_threshold 0 1000000
+
+statement ok
+SET asof_probe_threshold = {probe_threshold};
+
 foreach threshold 0 32
 
 statement ok
@@ -116,5 +121,7 @@ ORDER BY
 ----
 ID1	fqn1	fqn1	2021-01-01 00:00:00
 ID1	fqn2	fqn2	2021-03-03 00:00:00
+
+endloop
 
 endloop
