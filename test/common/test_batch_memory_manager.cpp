@@ -131,3 +131,21 @@ TEST_CASE("Batch sinks release their reservation before the query ends", "[stora
 	REQUIRE(small_insert.max_reservation > 0);
 	REQUIRE(small_insert.last_reservation == 0);
 }
+
+TEST_CASE("Batch copy reserves memory when its pipeline can't run in parallel", "[storage][batch_memory_manager]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET external_threads=2"));
+	// the scan's read-ahead and the async file writer reserve memory too, and that'd hide a copy that reserved none
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+	// batch copy needs a table scan, range() gets a plain copy
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src AS SELECT i, i::VARCHAR AS s FROM range(150000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
+
+	// nextval() keeps the pipeline on one thread, but the copy still needs memory to prepare batches in parallel
+	auto copy = TraceReservation(con, "COPY (SELECT nextval('seq') AS ordinal, i, s FROM src) TO '" +
+	                                      TestCreatePath("batch_serial.parquet") + "' (FORMAT parquet)");
+	REQUIRE(copy.max_reservation > 0);
+	REQUIRE(copy.last_reservation == 0);
+}
