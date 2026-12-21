@@ -330,3 +330,33 @@ query I
 SELECT quantile_disc(x, 0.25 ORDER BY quantile_order.x DESC) FROM quantile_order
 ----
 4
+
+# Equivalent ways of writing the input still reverse the fraction
+statement ok
+CREATE TABLE qr(x INTEGER, y INTEGER)
+
+statement ok
+INSERT INTO qr VALUES (1, 10), (2, 40), (3, 20), (4, 30)
+
+statement ok
+CREATE MACRO ident(v) AS v
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY CAST(x AS INTEGER) DESC) FROM qr
+----
+4
+
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY ident(x) DESC) FROM qr
+----
+4
+
+query I
+SELECT (SELECT quantile_disc(x, 0.25 ORDER BY qr.x DESC)) FROM qr
+----
+4
+
+query I
+SELECT quantile_disc(s, 0.25 ORDER BY s COLLATE nocase DESC) FROM (VALUES ('a'), ('b'), ('c'), ('d')) t(s)
+----
+d

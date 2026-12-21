@@ -177,9 +177,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			auto &config = DBConfig::GetConfig(context);
 			const auto &order = aggr.OrderBy()->orders[0];
 			const auto sense = config.ResolveOrder(context, order.type);
-			const bool orders_argument = aggr.GetArguments().size() < ordered_set_agg ||
-			                             aggr.GetArguments()[0].GetExpression().Equals(*order.expression);
-			negate_fractions = (sense == OrderType::DESCENDING) && orders_argument;
+			negate_fractions = (sense == OrderType::DESCENDING);
 		}
 	}
 
@@ -192,10 +190,6 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			auto &child = aggr.GetArguments()[i];
 			// arguments are aliased by their name, if any (see BindFunction for the rationale)
 			bound_arguments.push_back(BindChild(child.GetExpression(), 0, error, child.GetName()));
-			// We have to negate the fractions for PERCENTILE_XXXX DESC
-			if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
-				NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
-			}
 		}
 	}
 
@@ -219,6 +213,14 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			}
 			bound_orders.push_back(BindChild(*order.expression, 0, error));
 		}
+	}
+
+	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it
+	if (!error.HasError() && ordered_set_agg && !bound_arguments.empty()) {
+		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
+			negate_fractions = bound_arguments[0]->Equals(*bound_orders[0]);
+		}
+		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
 	}
 
 	inside_aggregate = false;
