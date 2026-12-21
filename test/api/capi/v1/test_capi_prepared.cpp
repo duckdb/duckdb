@@ -582,6 +582,14 @@ TEST_CASE("A prepared statement result reports the type of the prepared statemen
 	auto executed = tester.Query("EXECUTE ins(5)");
 	REQUIRE_NO_FAIL(*executed);
 	REQUIRE(duckdb_result_statement_type(executed->InternalResult()) == DUCKDB_STATEMENT_TYPE_INSERT);
+
+	// an EXECUTE prepared through the API reports its own type, like duckdb_prepared_statement_type
+	CAPIPrepared prepared_execute;
+	REQUIRE(prepared_execute.Prepare(tester, "EXECUTE ins(6)"));
+	REQUIRE(duckdb_prepared_statement_type(prepared_execute.prepared) == DUCKDB_STATEMENT_TYPE_EXECUTE);
+	auto executed_execute = tester.QueryPrepared(prepared_execute.prepared);
+	REQUIRE_NO_FAIL(*executed_execute);
+	REQUIRE(duckdb_result_statement_type(executed_execute->InternalResult()) == DUCKDB_STATEMENT_TYPE_EXECUTE);
 }
 
 TEST_CASE("Test duckdb_parameter_name", "[capi]") {
