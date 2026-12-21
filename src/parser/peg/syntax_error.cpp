@@ -11,7 +11,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"

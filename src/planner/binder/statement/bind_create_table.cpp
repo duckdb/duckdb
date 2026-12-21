@@ -1,7 +1,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/common/types/numeric_type.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"

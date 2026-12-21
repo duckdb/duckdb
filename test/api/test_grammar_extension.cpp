@@ -10,7 +10,7 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
@@ -5989,7 +5989,8 @@ TEST_CASE("Generated list finalization validates its tree before consuming child
 			return *results.Make<ListParseResult>(children(input), nullptr, optional_idx());
 		};
 		IdentifierParseResult first("alpha", optional_idx()), second("beta", optional_idx());
-		KeywordParseResult punctuation(",", optional_idx());
+		const string comma = ",";
+		KeywordParseResult punctuation(comma, optional_idx());
 		OptionalParseResult absent;
 		auto &pair = shape == 3 ? list({punctuation}) : list({punctuation, second});
 		auto repeated_child = shape == 2 ? reference<ParseResult>(second) : reference<ParseResult>(pair);
