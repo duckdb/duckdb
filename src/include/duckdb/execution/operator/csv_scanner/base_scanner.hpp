@@ -235,6 +235,21 @@ protected:
 	//! Skips the content bytes of the current buffer, mutable because the line finder is const
 	mutable CSVByteSkipper skipper;
 
+	//! Where the current record starts in the current buffer, and whether its earlier bytes were more than spaces
+	idx_t record_start = 0;
+	idx_t record_start_buffer_idx = DConstants::INVALID_INDEX;
+	bool record_has_data = false;
+
+	//! Whether the bytes [from, to) of the current buffer hold more than spaces
+	bool HasDataBytes(const idx_t from, const idx_t to) const {
+		for (idx_t i = from; i < to; i++) {
+			if (buffer_handle_ptr[i] != ' ') {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	//! Whether ProcessBlocks may drive this state machine, and the bytes it stops at
 	const bool block_scan;
 	const uint8_t block_delimiter;
@@ -671,6 +686,11 @@ protected:
 			to_pos = cur_buffer_handle->actual_size;
 		}
 		skipper.SetBuffer(*cur_buffer_handle);
+		if (record_start_buffer_idx != iterator.pos.buffer_idx) {
+			// a new buffer, the record's bytes of the previous buffer were inspected when that buffer ended
+			record_start_buffer_idx = iterator.pos.buffer_idx;
+			record_start = iterator.pos.buffer_pos;
+		}
 		while (iterator.pos.buffer_pos < to_pos) {
 			if (T::BLOCK_SCAN && block_scan && BlockScanPossible(result)) {
 				const bool full = T::TracksAscii(result) ? ProcessBlocksOfDialect<T, true>(result, to_pos)
@@ -691,6 +711,9 @@ protected:
 				bytes_read = iterator.pos.buffer_pos - start_pos;
 				return;
 			case CSVState::RECORD_SEPARATOR:
+				// the next record starts behind this byte
+				record_start = iterator.pos.buffer_pos + 1;
+				record_has_data = false;
 				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
 					if (T::EmptyLine(result, iterator.pos.buffer_pos)) {
 						iterator.pos.buffer_pos++;
@@ -721,6 +744,8 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::CARRIAGE_RETURN:
+				record_start = iterator.pos.buffer_pos + 1;
+				record_has_data = false;
 				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
 					if (T::EmptyLine(result, iterator.pos.buffer_pos)) {
 						iterator.pos.buffer_pos++;
@@ -751,6 +776,7 @@ protected:
 			case CSVState::DELIMITER:
 				T::AddValue(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
+				record_has_data = true;
 				break;
 			case CSVState::QUOTED: {
 				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::MAYBE_QUOTED) &&
@@ -802,6 +828,11 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::COMMENT:
+				if (!T::IsCommentSet(result)) {
+					// a comment-only line has nothing but spaces before its first comment byte
+					result.cur_line_starts_as_comment =
+					    !record_has_data && !HasDataBytes(record_start, iterator.pos.buffer_pos);
+				}
 				T::SetComment(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				skipper.SkipToStop(state_machine->transition_array.skip_comment, to_pos, iterator.pos.buffer_pos);
@@ -810,6 +841,10 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			}
+		}
+		if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size && !T::IsCommentSet(result)) {
+			// the record continues in the next buffer, remember whether its bytes here were more than spaces
+			record_has_data = record_has_data || HasDataBytes(record_start, cur_buffer_handle->actual_size);
 		}
 		bytes_read = iterator.pos.buffer_pos - start_pos;
 	}
