@@ -544,8 +544,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!error.HasError() && context.GetContext().IsClient() && MaySkipWALForCheckpoint(db, context, transaction)) {
 		try {
 			preopened_checkpoint_connection = make_uniq<Connection>(Connection::CreateInternal(db.GetDatabase()));
-		} catch (std::exception &ex) {
-			error = ErrorData(ex);
+		} catch (std::exception &) { // NOLINT
+			                         // without the connection, the commit writes the WAL below instead of skipping it
 		}
 	}
 	unique_lock<mutex> t_lock(transaction_lock);
@@ -582,13 +582,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		    !db.GetStorageManager().HasBufferedIndexReplays()) {
 			skip_wal_write_due_to_checkpoint = true;
 		}
-		if (skip_wal_write_due_to_checkpoint && context.GetContext().IsClient() && !preopened_checkpoint_connection) {
-			// No internal connection was opened before the locks were taken, so write the WAL.
-			skip_wal_write_due_to_checkpoint = false;
-		}
 	}
 	bool has_changes = !error.HasError() && transaction.ChangesMade() && db.HasStorageManager();
 	bool should_write_to_wal = has_changes && transaction.ShouldWriteToWAL(db);
+	if (skip_wal_write_due_to_checkpoint && should_write_to_wal && context.GetContext().IsClient() &&
+	    !preopened_checkpoint_connection) {
+		// No internal connection was opened before the locks were taken, so write the WAL.
+		skip_wal_write_due_to_checkpoint = false;
+	}
 	if (has_changes) {
 		// appending the local storage and writing the WAL can take long: other transactions run meanwhile
 		// the appended rows stay invisible until the commit below

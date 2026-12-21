@@ -799,17 +799,24 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1KB'"));
 		REQUIRE_NO_FAIL(con.Query("SET auto_checkpoint_skip_wal_threshold=1024"));
 
-		// 1) Failure opening internal checkpoint connection happens before AppendLocalStorage so a teardown's
-		// committed WAL entry is not truncated on unwind. Close immediately without a checkpoint and verify WAL replay.
+		// 1) Failure opening the pre-opened internal checkpoint connection falls back to writing the WAL so both
+		// a direct commit and commits that never skip the WAL (held reader / UPDATE) succeed and survive WAL replay.
 		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE survive_seq"));
 		REQUIRE_NO_FAIL(
 		    con.Query("CREATE MACRO fail_open_teardown(h) AS TABLE SELECT nextval('survive_seq') AS status"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 		callback->instance = db.instance.get();
 		callback->fail_open = true;
-		REQUIRE_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
-		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 1);
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
+		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 5001);
 		REQUIRE(ScalarValue(cb_con, "SELECT currval('survive_seq')") == 1);
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE i = 1"));
+		Connection open_reader(db);
+		REQUIRE_NO_FAIL(open_reader.Query("BEGIN"));
+		REQUIRE(ScalarValue(open_reader, "SELECT count(*) FROM t") == 1);
+		callback->fail_open = true;
+		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = 42 WHERE i = 42"));
+		REQUIRE_NO_FAIL(open_reader.Query("COMMIT"));
 	}
 
 	{
