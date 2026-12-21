@@ -323,16 +323,8 @@ void Planner::CreatePlan(SQLStatement &statement) {
 		// The bind only mode skips these passes, so they must not change what the signature reads
 		BindSignatureState bind_state(*binder, bound_parameters);
 #endif
-		auto max_tree_depth = Settings::Get<MaxExpressionDepthSetting>(context);
-		CheckTreeDepth(*plan, max_tree_depth);
-
 		// A LogicalPlanStatement carries an already planned (and possibly optimized) plan
-		if (statement.type != StatementType::LOGICAL_PLAN_STATEMENT) {
-			DecorrelateBoundPlan();
-		}
-		D_ASSERT(!ContainsDependentJoin(*this->plan));
-		D_ASSERT(VerifyPlannedExpressions(*this->plan));
-		D_ASSERT(VerifyCanonicalComparisonJoins(*this->plan));
+		PlanBoundStatement(*plan, statement.type != StatementType::LOGICAL_PLAN_STATEMENT);
 		D_ASSERT(BindSignatureState(*binder, bound_parameters) == bind_state);
 	}
 	this->properties = binder->GetStatementProperties();
@@ -357,10 +349,16 @@ void Planner::CreatePlan(SQLStatement &statement) {
 	}
 }
 
-void Planner::DecorrelateBoundPlan() {
-	RewriteTriggersToDependent(*binder, *plan);
-	RecursiveDependentJoinPlanner::Plan(*binder, plan);
-	plan = FlattenDependentJoins::DecorrelateIndependent(*binder, std::move(plan));
+void Planner::PlanBoundStatement(const LogicalOperator &statement_root, bool decorrelate) {
+	CheckTreeDepth(statement_root, Settings::Get<MaxExpressionDepthSetting>(context));
+	if (decorrelate) {
+		RewriteTriggersToDependent(*binder, *plan);
+		RecursiveDependentJoinPlanner::Plan(*binder, plan);
+		plan = FlattenDependentJoins::DecorrelateIndependent(*binder, std::move(plan));
+	}
+	D_ASSERT(!ContainsDependentJoin(*plan));
+	D_ASSERT(VerifyPlannedExpressions(*plan));
+	D_ASSERT(VerifyCanonicalComparisonJoins(*plan));
 }
 
 shared_ptr<PreparedStatementData> Planner::PrepareSQLStatement(unique_ptr<SQLStatement> statement) {
@@ -430,9 +428,9 @@ unique_ptr<PreparedStatementReplacement> Planner::PrepareAgain(const Identifier 
 			// planned as the PREPARE is, which leaves its plan in the prepared statement for this execution
 			prepare.serves_execution = true;
 			// the hooks may have changed the statement, which gets the passes a PREPARE gives it after them
-			CheckTreeDepth(*prepare.children[0], Settings::Get<MaxExpressionDepthSetting>(context));
+			auto &statement_root = *prepare.children[0];
 			planner.plan = std::move(plan);
-			planner.DecorrelateBoundPlan();
+			planner.PlanBoundStatement(statement_root, true);
 			Planner::VerifyPlan(context, planner.plan);
 		}
 	} catch (std::exception &ex) {

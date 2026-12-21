@@ -65,8 +65,8 @@ public:
 
 private:
 	void CreatePlan(SQLStatement &statement);
-	//! Decorrelate the bound plan, also what the post-bind hooks added to it
-	void DecorrelateBoundPlan();
+	//! The passes a bound plan gets before optimization, which check the depth of statement_root
+	void PlanBoundStatement(const LogicalOperator &statement_root, bool decorrelate);
 	void CreateExecutePlan(ExecuteStatement &statement);
 	shared_ptr<PreparedStatementData> PrepareSQLStatement(unique_ptr<SQLStatement> statement);
 	unique_ptr<PreparedStatementReplacement> PrepareAgain(const Identifier &name, PreparedExecution &execution);
