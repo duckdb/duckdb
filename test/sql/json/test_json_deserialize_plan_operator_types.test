@@ -85,7 +85,7 @@ CREATE TABLE rendered AS SELECT * FROM (VALUES ('SELECT g, count(*), sum(a) FROM
 foreach optimize false true
 
 query I
-SELECT statement FROM rendered WHERE json_deserialize_plan(json_serialize_plan(statement, optimize := ${optimize}, resolve_bindings := false)).sql IS NULL;
+SELECT statement FROM rendered WHERE json_deserialize_plan(json_serialize_plan(statement, optimize := {optimize}, resolve_bindings := false)).sql IS NULL;
 ----
 
 endloop
