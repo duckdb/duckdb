@@ -12,7 +12,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/extension_repository_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "mbedtls_wrapper.hpp"
 

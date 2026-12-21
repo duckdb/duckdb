@@ -11,7 +11,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//

@@ -11,7 +11,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 
