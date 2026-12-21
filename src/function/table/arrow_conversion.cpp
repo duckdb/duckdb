@@ -180,8 +180,11 @@ static ArrowListOffsetData ConvertArrowListOffsetsTemplated(Vector &vector, Arro
 	start_offset = offsets[0];
 	auto list_data = FlatVector::Writer<list_entry_t>(vector, size);
 	for (idx_t i = 0; i < size; i++) {
-		if (offsets[i + 1] < offsets[i] || offsets[i + 1] > child_length) {
-			throw ConversionException("Arrow list offsets must be non-decreasing and within the child array");
+		if (offsets[i + 1] < offsets[i]) {
+			throw ConversionException("Arrow list offsets must be non-decreasing");
+		}
+		if (offsets[i + 1] > child_length) {
+			throw ConversionException("Arrow list offsets must lie within the child array");
 		}
 		list_entry_t le;
 		le.offset = cur_offset;
