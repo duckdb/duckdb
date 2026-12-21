@@ -1,48 +1,58 @@
-From f770105c4f6e4b0af29f78b690525bd0e8681716 Mon Sep 17 00:00:00 2001
-From: Copilot <copilot@localhost>
-Date: Fri, 28 Aug 2026 13:12:33 +0200
-Subject: [PATCH 5/8] Support pre-Windows 10 file mapping APIs
-
-
 diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
-index ad9322a..de9f340 100644
+index 0ce8e8a65123..444010d7a1ea 100644
 --- a/third_party/httplib/httplib.hpp
 +++ b/third_party/httplib/httplib.hpp
-@@ -17,13 +17,6 @@
+@@ -16,13 +16,6 @@
+ #include "duckdb/common/re2_regex.hpp"
  #include "duckdb/common/string.hpp"
  #include "duckdb/original/std/memory.hpp"
- 
+-
 -#ifdef _WIN32
 -#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0A00
 -#error                                                                         \
 -    "cpp-httplib doesn't support Windows 8 or lower. Please use Windows 10 or later."
 -#endif
 -#endif
--
- /*
-  * Configuration
-  */
-@@ -6001,9 +5994,15 @@ inline bool mmap::open(const char *path) {
+ 
+ #if defined(__SANITIZE_THREAD__)
+ #define CPPHTTPLIB_THREAD_SANITIZER
+@@ -6495,12 +6488,18 @@
    auto wpath = u8string_to_wstring(path);
    if (wpath.empty()) { return false; }
  
--  hFile_ =
--      ::CreateFile2(wpath.c_str(), GENERIC_READ,
--                    FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, NULL);
++#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0A00
++  auto h = ::CreateFileW(wpath.c_str(), 0,
++                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
++#else
+   CREATEFILE2_EXTENDED_PARAMETERS params{};
+   params.dwSize = sizeof(params);
+   params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS; // Needed to open a directory
+   auto h = ::CreateFile2(wpath.c_str(), 0,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          OPEN_EXISTING, &params);
++#endif
+   if (h == INVALID_HANDLE_VALUE) { return false; }
+   auto guard = scope_exit([&]() { ::CloseHandle(h); });
+ 
+@@ -7072,9 +7071,15 @@
+   auto wpath = u8string_to_wstring(path);
+   if (wpath.empty()) { return false; }
+ 
 +#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0A00
 +  hFile_ = ::CreateFileW(wpath.c_str(), GENERIC_READ,
 +                         FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
 +                         FILE_ATTRIBUTE_NORMAL, NULL);
 +#else
-+  hFile_ = ::CreateFile2(wpath.c_str(), GENERIC_READ,
-+                         FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING,
-+                         NULL);
+   hFile_ =
+       ::CreateFile2(wpath.c_str(), GENERIC_READ,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING, NULL);
 +#endif
  
    if (hFile_ == INVALID_HANDLE_VALUE) { return false; }
  
-@@ -6019,8 +6018,12 @@ inline bool mmap::open(const char *path) {
-   }
+@@ -7086,8 +7091,12 @@
+   if (!fits_in_size_t(static_cast<uint64_t>(size.QuadPart))) { return false; }
    size_ = static_cast<size_t>(size.QuadPart);
  
 +#if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0A00
@@ -54,7 +64,7 @@ index ad9322a..de9f340 100644
  
    // Special treatment for an empty file...
    if (hMapping_ == NULL && size_ == 0) {
-@@ -6034,7 +6037,11 @@ inline bool mmap::open(const char *path) {
+@@ -7101,7 +7110,11 @@
      return false;
    }
  
