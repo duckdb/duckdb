@@ -187,7 +187,7 @@
       ]
     },
     {
-      "reason": "External resource TYPES are registered in an instance-scoped in-memory registry, which a restart between statements discards, so the recipe is gone before it is used.",
+      "reason": "External resource TYPES and RECORDS live in instance-scoped in-memory registries, which a restart between statements discards: a registered recipe, or a record REGISTER made, is gone before the next statement uses it.",
       "paths": [
         "test/sql/attach/external_resource_lifecycle.test",
         "test/sql/attach/attach_to_external_resource.test",

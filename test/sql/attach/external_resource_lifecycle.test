@@ -50,7 +50,7 @@ DESTROY EXTERNAL RESOURCE beefy;
 ----
 <REGEX>:.*not registered.*
 
-# REGISTER registers an already-provisioned resource from its handle (skips create, resolves via status).
+# REGISTER records an already-provisioned resource from its handle; the type is resolved when the record is used.
 statement ok
 REGISTER EXTERNAL RESOURCE 'quack@local' AS adopted FROM MAP {'id': 'q1'};
 
