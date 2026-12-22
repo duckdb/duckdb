@@ -51,7 +51,7 @@ Invalid Input Error: json_deserialize_plan: operator type LOGICAL_TRANSACTION ha
 statement error
 SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"LOGICAL_NOPE"}]}');
 ----
-unrecognized value "LOGICAL_NOPE" for enum "LogicalOperatorType"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Enum value: unrecognized value "LOGICAL_NOPE" for enum "LogicalOperatorType"
 
 # the other statements without a SQL form are read, the exporter refuses them
 statement ok
@@ -132,7 +132,7 @@ endloop
 statement error
 SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 300) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 300) || ']}')::JSON) AS result;
 ----
-Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
+Invalid Input Error: json_deserialize_plan: invalid plan document: Serialized JSON exceeds the maximum nesting depth of 256
 
 # stored in a table, so that statement verification does not format the document as a constant
 statement ok
@@ -141,7 +141,7 @@ CREATE TABLE deep AS SELECT ('{"error":false,"plans":[' || repeat('{"type":"LOGI
 statement error
 SELECT json_deserialize_plan(plan) AS result FROM deep;
 ----
-Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
+Invalid Input Error: json_deserialize_plan: invalid plan document: Serialized JSON exceeds the maximum nesting depth of 256
 
 # a refused type below that depth is still found first
 statement error

@@ -78,7 +78,7 @@ SELECT count(*) FROM docs WHERE (plan IS NULL) <> (json_deserialize_plan(plan) I
 statement error
 SELECT json_deserialize_plan(json_serialize_plan('SELECT 1; SELECT 2', resolve_bindings := false));
 ----
-Parser Error: Error parsing json: expected one plan, found 2
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: expected one plan, found 2
 
 # resolved bindings are positions in the child's output and have no SQL form
 statement error
@@ -107,53 +107,58 @@ true
 statement error
 SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist'));
 ----
-Parser Error: Error parsing json: catalog: Table with name does_not_exist does not exist!
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: catalog: Table with name does_not_exist does not exist!
 
-# TRY does not catch an error in the envelope of the document
-statement error
-SELECT TRY(json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist')));
+# TRY catches an error in the envelope of the document
+query I
+SELECT TRY(json_deserialize_plan(json_serialize_plan('SELECT * FROM does_not_exist'))) IS NULL;
 ----
-Parser Error: Error parsing json: catalog
+true
 
 # the stored error has to be text
 statement error
 SELECT json_deserialize_plan('{"error":true,"error_type":1,"error_message":"m"}');
 ----
-Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json, expected error property to contain 'error_type' and 'error_message'
 
 statement error
 SELECT json_deserialize_plan('{"error":true,"error_type":"t"}');
 ----
-Parser Error: Error parsing json, expected error property to contain 'error_type' and 'error_message'
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json, expected error property to contain 'error_type' and 'error_message'
 
 statement error
 SELECT json_deserialize_plan('{"error":false,"plans":[]}');
 ----
-Parser Error: Error parsing json: expected one plan, found 0
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: expected one plan, found 0
 
 statement error
 SELECT json_deserialize_plan('{"error":false}');
 ----
-Parser Error: Error parsing json: no plans array
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: no plans array
 
 statement error
 SELECT json_deserialize_plan('[1]');
 ----
-Parser Error: Error parsing json: no plans array
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: no plans array
 
 # a plan is an object
 statement error
 SELECT json_deserialize_plan('{"error":false,"plans":[0]}');
 ----
-Parser Error: Error parsing json: the plan is not an object
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: the plan is not an object
 
 statement ok
 CREATE TABLE null_plan AS SELECT '{"plans":[null]}'::JSON AS plan;
 
 statement error
-SELECT TRY(json_deserialize_plan(plan)) FROM null_plan;
+SELECT json_deserialize_plan(plan) FROM null_plan;
 ----
-Parser Error: Error parsing json: the plan is not an object
+Invalid Input Error: json_deserialize_plan: invalid plan document: Error parsing json: the plan is not an object
+
+query I
+SELECT TRY(json_deserialize_plan(plan)) IS NULL FROM null_plan;
+----
+true
 
 # the error leaves the database usable
 query I

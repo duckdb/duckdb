@@ -323,7 +323,7 @@ static void CheckOperatorTypes(yyjson_val *op, idx_t depth = 0) {
 	}
 }
 
-static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson_alc *alc) {
+static Value DeserializePlanDocument(ClientContext &context, string_t input, yyjson_alc *alc) {
 	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
 	if (!doc) {
 		throw ParserException("Could not parse json");
@@ -375,6 +375,45 @@ static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson
 	result.emplace_back("sql", Value(relation.query->ToString()));
 	result.emplace_back("fields", Value::LIST(DeserializePlanFieldType(), std::move(fields)));
 	return Value::STRUCT(std::move(result));
+}
+
+//! Whether an error comes from the environment the document is read in and not from the document
+static bool IsEnvironmentError(ExceptionType type) {
+	switch (type) {
+	case ExceptionType::OUT_OF_MEMORY:
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::CATALOG:
+	case ExceptionType::IO:
+	case ExceptionType::FILE_NOT_FOUND:
+	case ExceptionType::PERMISSION:
+	case ExceptionType::HTTP:
+	case ExceptionType::NETWORK:
+	case ExceptionType::CONNECTION:
+	case ExceptionType::TRANSACTION:
+	case ExceptionType::DEPENDENCY:
+	case ExceptionType::MISSING_EXTENSION:
+	case ExceptionType::AUTOLOAD:
+	case ExceptionType::SETTINGS:
+	case ExceptionType::INVALID_CONFIGURATION:
+	case ExceptionType::RESOURCE_IN_USE:
+	case ExceptionType::DATA_CORRUPTION:
+		return true;
+	default:
+		return Exception::InvalidatesDatabase(type);
+	}
+}
+
+static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson_alc *alc) {
+	try {
+		return DeserializePlanDocument(context, input, alc);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		// internal errors are not rethrown here: the operator readers report a malformed document as one
+		if (IsEnvironmentError(error.Type()) || Exception::IsExecutionError(error.Type())) {
+			throw;
+		}
+		throw InvalidInputException("json_deserialize_plan: invalid plan document: %s", error.RawMessage());
+	}
 }
 
 static void JsonDeserializePlanFunction(DataChunk &args, ExpressionState &state, Vector &result) {
