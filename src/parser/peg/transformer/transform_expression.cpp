@@ -1403,6 +1403,10 @@ PEGTransformerFactory::TransformLikeClause(PEGTransformer &transformer, const st
 			like_variation = "like_escape";
 		} else if (like_variation == "~~*") {
 			like_variation = "ilike_escape";
+		} else if (like_variation == "!~~") {
+			like_variation = "not_like_escape";
+		} else if (like_variation == "!~~*") {
+			like_variation = "not_ilike_escape";
 		}
 		like_children.push_back(std::move(*escape_clause));
 	}

@@ -1,0 +1,56 @@
+# name: test/sql/function/string/test_not_like_operator_escape.test
+# description: The !~~ and !~~* operators accept an ESCAPE clause, like NOT LIKE and NOT ILIKE
+# group: [string]
+
+query IIII
+SELECT 'prefix_x' !~~ 'prefix%' ESCAPE '!', 'prefix_x' NOT LIKE 'prefix%' ESCAPE '!', 'prefix_x' !~~* 'PREFIX%' ESCAPE '!', 'prefix_x' NOT ILIKE 'PREFIX%' ESCAPE '!';
+----
+false	false	false	false
+
+# the escape character is applied: '*%' only matches a literal '%'
+query IIII
+SELECT '%++' !~~ '*%++' ESCAPE '*', 'a++' !~~ '*%++' ESCAPE '*', '%++' !~~* '*%++' ESCAPE '*', 'a++' !~~* '*%++' ESCAPE '*';
+----
+false	true	false	true
+
+# !~~ is case sensitive, !~~* is not
+query II
+SELECT 'A%C' !~~ 'a$%c' ESCAPE '$', 'A%C' !~~* 'a$%c' ESCAPE '$';
+----
+true	false
+
+# NULL in any argument
+query IIIIII
+SELECT NULL !~~ 'a' ESCAPE '$', 'a' !~~ NULL ESCAPE '$', 'a' !~~ 'a' ESCAPE NULL, NULL !~~* 'a' ESCAPE '$', 'a' !~~* NULL ESCAPE '$', 'a' !~~* 'a' ESCAPE NULL;
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+# NOT in front of the negated operator
+query II
+SELECT 'abc' NOT !~~ 'a*bc' ESCAPE '*', 'ABC' NOT !~~* 'a*bc' ESCAPE '*';
+----
+true	true
+
+# same errors as NOT LIKE ... ESCAPE
+statement error
+SELECT 'a' !~~ 'a*' ESCAPE '*';
+----
+Like pattern must not end with escape character
+
+statement error
+SELECT 'a' !~~* 'a' ESCAPE '**';
+----
+Invalid escape string
+
+# matches NOT LIKE / NOT ILIKE over a table
+statement ok
+CREATE TABLE strings AS SELECT * FROM (VALUES ('a%c'), ('A%C'), ('abc'), ('a_c'), (NULL)) t(s);
+
+query IIIII
+SELECT s, s !~~ 'a#%c' ESCAPE '#', s NOT LIKE 'a#%c' ESCAPE '#', s !~~* 'a#%c' ESCAPE '#', s NOT ILIKE 'a#%c' ESCAPE '#' FROM strings ORDER BY s;
+----
+A%C	true	true	false	false
+a%c	false	false	false	false
+a_c	true	true	true	true
+abc	true	true	true	true
+NULL	NULL	NULL	NULL	NULL
