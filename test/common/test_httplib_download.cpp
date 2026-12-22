@@ -174,6 +174,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	REQUIRE(client);
 	auto response = http_util.Request(request, client);
 	REQUIRE(response);
+	CHECK_FALSE(response->stopped_by_callback);
 	auto logs = connection.Query("SELECT response.status, response.reason FROM duckdb_logs_parsed('HTTP')");
 	REQUIRE_NO_FAIL(*logs);
 	if (retry_truncated) {
@@ -292,6 +293,7 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 		auto response = http_util.Request(request);
 		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
 		CHECK_FALSE(response->Success());
+		CHECK(response->stopped_by_callback);
 		CHECK_FALSE(response->HasRequestError());
 		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 		CHECK(response->GetHeaderValue("Content-Length") == "13");
@@ -305,6 +307,7 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	auto response = http_util.Request(request);
 	CHECK(sends.load() == 2);
 	CHECK(response->Success());
+	CHECK_FALSE(response->stopped_by_callback);
 	CHECK(response->body == "response body");
 }
 
@@ -340,7 +343,7 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 	duckdb_httplib::Server server;
 	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
 		const auto first_send = ++sends == 1;
-		response.status = first_send ? 503 : 200;
+		response.status = 200;
 		response.set_content(first_send ? "first body" : "second body", "text/plain");
 	});
 	auto port = server.bind_to_any_port("127.0.0.1");
@@ -368,7 +371,9 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 		REQUIRE_THROWS_WITH(client->Request(request), Catch::Contains("consumer callback failed"));
 	} else {
 		auto response = client->Request(request);
-		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+		CHECK(response->status == HTTPStatusCode::OK_200);
+		CHECK(response->Success());
+		CHECK(response->stopped_by_callback == (action == HTTPResponseAction::STOP));
 		CHECK(response->body == (action == HTTPResponseAction::STOP ? "" : "first body"));
 	}
 	CHECK(sends.load() == 1);
@@ -382,6 +387,7 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 	auto response = client->Request(request);
 	CHECK(sends.load() == 2);
 	CHECK(response->Success());
+	CHECK_FALSE(response->stopped_by_callback);
 	CHECK(content == "second body");
 	CHECK(response->body.empty());
 }

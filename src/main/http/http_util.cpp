@@ -363,6 +363,7 @@ unique_ptr<HTTPResponse> BaseRequest::ResponseDelivery::Finalize(HTTPRequestErro
 		delivery_response->url = url;
 	}
 	delivery_response->request_error = std::move(error);
+	delivery_response->stopped_by_callback = callback_stopped;
 	return std::move(delivery_response);
 }
 

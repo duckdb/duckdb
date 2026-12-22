@@ -819,6 +819,7 @@ TEST_CASE("HTTP delivery buffering is response-local and preserves callbacks", "
 		}
 		auto response = request.FinalizeResponse();
 		CHECK(delivered_response.get() == response.get());
+		CHECK_FALSE(response->stopped_by_callback);
 		CHECK(response->body_truncated == (select_buffer && buffer_action == HTTPResponseAction::BUFFER_BOUNDED));
 		if (select_buffer) {
 			CHECK(body_calls == (buffer_in_headers ? 0 : 2));
@@ -891,6 +892,8 @@ TEST_CASE("HTTP delivery stops retain transport failures and defer callback exce
 		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::TIMEOUT);
 		CHECK(response->GetRequestError().GetMessage() == "independent transport failure");
+		CHECK(response->stopped_by_callback);
+		CHECK_FALSE(response->Success());
 		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
 	}
 	CHECK(provider_completed);
