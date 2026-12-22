@@ -150,7 +150,7 @@ NULL	0	0	NULL	NULL	NULL	0
 query IIII
 SELECT month_name, c + 1, coalesce(s, -1), l FROM (SELECT 'apr' AS month_name, count(*) AS c, sum(amount) AS s, count_if(amount > 5) AS l FROM sales WHERE month = 4 UNION ALL SELECT 'may', count(*), sum(amount), count_if(amount > 5) FROM sales WHERE month = 5 UNION ALL SELECT 'jun', count(*), sum(amount), count_if(amount > 5) FROM sales WHERE month = 6) ORDER BY ALL;
 ----
-apr	1	-1	NULL
+apr	1	-1	0
 jun	251	12750	240
 may	251	10000	190
 
