@@ -226,27 +226,38 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 
 void Binder::AddBoundView(ViewCatalogEntry &view) {
 	// check if the view is already bound
-	auto current = this;
+	optional_ptr<Binder> current = this;
 	while (current) {
 		if (current->bound_views.find(view) != current->bound_views.end()) {
 			throw BinderException("infinite recursion detected: attempting to recursively bind view %s", view.name);
 		}
-		current = current->parent.get();
+		current = current->parent ? current->parent.get() : current->expansion_scope;
 	}
 	bound_views.insert(view);
 }
 
 void Binder::AddBoundTableMacro(CatalogEntry &table_macro) {
 	// check if the table macro is already being expanded
-	auto current = this;
+	optional_ptr<Binder> current = this;
 	while (current) {
 		if (current->bound_table_macros.find(table_macro) != current->bound_table_macros.end()) {
 			throw BinderException("infinite recursion detected: attempting to recursively expand table macro %s",
 			                      table_macro.name);
 		}
-		current = current->parent.get();
+		current = current->parent ? current->parent.get() : current->expansion_scope;
 	}
 	bound_table_macros.insert(table_macro);
+}
+
+//! The binder levels a nested statement counts as: binding it stacks the preparation of a whole statement, which
+//! takes about the stack of this many binders
+static constexpr idx_t NESTED_STATEMENT_DEPTH = 8;
+
+void Binder::InheritExpansions(Binder &scope) {
+	D_ASSERT(!parent);
+	expansion_scope = &scope;
+	depth = scope.GetBinderDepth() + NESTED_STATEMENT_DEPTH - 1;
+	IncreaseDepth();
 }
 
 TableIndex Binder::GenerateTableIndex() {

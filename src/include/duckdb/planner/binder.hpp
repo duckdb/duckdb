@@ -393,6 +393,9 @@ public:
 	//! Add the view to the set of currently bound views - used for detecting recursive view definitions
 	void AddBoundView(ViewCatalogEntry &view);
 	void AddBoundTableMacro(CatalogEntry &table_macro);
+	//! Let a binder without a parent bind a statement nested in the statement of the given binder: the views and
+	//! table macros being expanded there count as being expanded here, and the binder depth continues from there
+	void InheritExpansions(Binder &scope);
 
 	//! Register the macros defined in a WITH clause for this binder and the binders created below it
 	void AddScopedMacros(const CommonTableExpressionMap &cte_map);
@@ -548,6 +551,8 @@ private:
 	reference_set_t<ViewCatalogEntry> bound_views;
 	//! The table macros that are being expanded by this binder
 	reference_set_t<CatalogEntry> bound_table_macros;
+	//! The binder whose expanded views and table macros a binder without a parent continues
+	optional_ptr<Binder> expansion_scope;
 	//! Macros defined in the WITH clause this binder binds (WITH MACRO f(x) AS ...)
 	vector<unique_ptr<MacroCatalogEntry>> scoped_macros;
 	//! The binder whose visible scoped macros a binder without a parent sees
