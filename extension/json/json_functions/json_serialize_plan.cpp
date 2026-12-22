@@ -380,6 +380,7 @@ static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson
 	}
 	auto &relation = exported.GetValue();
 	vector<Value> fields;
+	fields.reserve(relation.fields.size());
 	for (auto &field : relation.fields) {
 		child_list_t<Value> entry;
 		entry.emplace_back("table_index", Value::UBIGINT(field.source_binding.table_index.index));
