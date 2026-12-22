@@ -892,7 +892,7 @@ private:
 
 	//! One row of one column of a cursor, read where it lies rather than copied out. The row is a
 	//! dictionary over the chunk the cursor holds, so stepping to another row of that chunk writes a
-	//! single index; seeking can replace the chunk, and a view whose chunk has moved is built again.
+	//! single index. A view is built again when seeking moved its chunk, and put back when a reader replaced it.
 	struct CursorRow {
 		explicit CursorRow(const LogicalType &type) : view(type, 1U), flat(type, 1U) {
 			// the view is built over a chunk before it selects a row, so it starts on a row it has
@@ -907,7 +907,10 @@ private:
 				auto &dictionary = source.GetVectorType() == VectorType::FLAT_VECTOR ? source : Flatten(source);
 				view.Dictionary(dictionary, dictionary.size(), one, 1);
 				base = cursor.state.current_row_index;
+				slice = view.GetBufferRef();
 				sel = &DictionaryVector::SelVector(view);
+			} else if (view.GetBufferRef() != slice) {
+				view.SetBuffer(slice);
 			}
 			sel->set_index(0, UnsafeNumericCast<sel_t>(index));
 			return view;
@@ -926,6 +929,8 @@ private:
 		//! The entry the view selects, which the view holds its own copy of once it is built
 		SelectionVector one {1};
 		optional_ptr<SelectionVector> sel;
+		//! The dictionary the view was built as, owned so that a view a reader replaced is noticed and put back
+		buffer_ptr<VectorBuffer> slice;
 		//! The chunk the view was built over, so that a cursor moving off it is noticed
 		idx_t base = DConstants::INVALID_INDEX;
 	};
