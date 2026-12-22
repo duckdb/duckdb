@@ -5,6 +5,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/storage/data_table.hpp"
