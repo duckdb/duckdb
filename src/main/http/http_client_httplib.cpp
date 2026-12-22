@@ -25,9 +25,6 @@ DUCKDB_ALLOW_STATIC_LIFETIME_END
 namespace duckdb {
 
 class HTTPLibClient : public HTTPClient {
-private:
-	enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
-
 public:
 	HTTPLibClient(HTTPParams &http_params, const string &proto_host_port) : HTTPClient(proto_host_port) {
 		client = make_uniq<duckdb_httplib::Client>(proto_host_port);
@@ -56,22 +53,19 @@ public:
 
 	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
 		duckdb_httplib::Headers headers(info.headers.begin(), info.headers.end());
-		auto delivery_state = DeliveryState::AWAITING_HEADERS;
+		bool delivery_stopped = false;
 		auto result = client->Get(
 		    info.path, headers,
 		    [&](const duckdb_httplib::Response &response) {
-			    delivery_state =
-			        info.OnResponseHeaders(TransformResponse(response)) ? DeliveryState::BODY : DeliveryState::STOPPED;
-			    return delivery_state != DeliveryState::STOPPED;
+			    delivery_stopped = !info.OnResponseHeaders(TransformResponse(response));
+			    return !delivery_stopped;
 		    },
 		    [&](const char *data, size_t data_length) {
-			    delivery_state = info.OnResponseContent(const_data_ptr_cast(data), data_length)
-			                         ? DeliveryState::BODY
-			                         : DeliveryState::STOPPED;
-			    return delivery_state != DeliveryState::STOPPED;
+			    delivery_stopped = !info.OnResponseContent(const_data_ptr_cast(data), data_length);
+			    return !delivery_stopped;
 		    });
 		auto error = result.error();
-		if (delivery_state == DeliveryState::STOPPED && error == duckdb_httplib::Error::Canceled) {
+		if (delivery_stopped && error == duckdb_httplib::Error::Canceled) {
 			// Only cancellation caused by our delivery stop is not a transport failure.
 			error = duckdb_httplib::Error::Success;
 		}
