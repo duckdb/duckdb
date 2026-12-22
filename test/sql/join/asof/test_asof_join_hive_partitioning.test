@@ -244,6 +244,16 @@ ASOF JOIN read_parquet('{TEST_DIR}/null_rhs/**/*.parquet', hive_partitioning=tru
 ----
 20
 
+# Numeric Hive keys default to BIGINT; verify explicit INTEGER keys via hive_types
+query TTI
+SELECT typeof(l.p1), typeof(l.p2), count(*) AS cnt
+FROM read_parquet('{TEST_DIR}/repro_lhs/**/*.parquet', hive_partitioning=true, hive_types={'p1': 'INTEGER', 'p2': 'INTEGER'}) l
+ASOF JOIN read_parquet('{TEST_DIR}/repro_rhs/**/*.parquet', hive_partitioning=true, hive_types={'p1': 'INTEGER', 'p2': 'INTEGER'}) r
+  ON l.p1 = r.p1 AND l.p2 = r.p2 AND l.t >= r.t
+GROUP BY ALL;
+----
+INTEGER	INTEGER	100
+
 # Non-Parquet constant-vector inputs with 2 equality keys remain consistent
 query I
 SELECT count(*)

@@ -166,14 +166,11 @@ SinkCombineResultType PartitionedSort::Combine(ExecutionContext &context, Operat
 //===--------------------------------------------------------------------===//
 SinkFinalizeType PartitionedSort::Finalize(ClientContext &client, OperatorSinkFinalizeInput &finalize) const {
 	auto &gsink = finalize.global_state.Cast<PartitionedSortGlobalSinkState>();
-	SinkFinalizeType result = SinkFinalizeType::NO_OUTPUT_POSSIBLE;
+	SinkFinalizeType result = SinkFinalizeType::READY;
 	lock_guard<mutex> sinks_guard(gsink.lock);
 	for (auto &strategy_sink : gsink.strategy_sinks) {
 		OperatorSinkFinalizeInput hfinalize {*strategy_sink.second, finalize.interrupt_state};
-		auto child_result = child_strategy->Finalize(client, hfinalize);
-		if (child_result != SinkFinalizeType::NO_OUTPUT_POSSIBLE) {
-			result = child_result;
-		}
+		result = child_strategy->Finalize(client, hfinalize);
 	}
 	return result;
 }
