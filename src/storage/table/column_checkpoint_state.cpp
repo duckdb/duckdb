@@ -15,10 +15,6 @@ ColumnCheckpointState::ColumnCheckpointState(const RowGroup &row_group, ColumnDa
 }
 
 ColumnCheckpointState::~ColumnCheckpointState() {
-	if (Exception::UncaughtException()) {
-		// a failed checkpoint or optimistic write discards all output, so this drops every pending block
-		partial_block_manager.ClearBlocks();
-	}
 }
 
 unique_ptr<BaseStatistics> ColumnCheckpointState::GetStatistics() {
@@ -67,6 +63,7 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 	// the result column owns the segment before a pending partial block can refer to it
 	auto &result_segment = *segment;
 	GetResultColumn().GetSegmentTree().AppendSegment(std::move(segment));
+	D_ASSERT(result_column);
 	result_segment.SetByteSize(byte_size);
 
 	// Merge the segment statistics into the global statistics.
@@ -83,7 +80,10 @@ void ColumnCheckpointState::FlushSegmentInternal(unique_ptr<ColumnSegment> segme
 		auto &buffer_manager = BufferManager::GetBufferManager(db);
 		auto source = buffer_manager.Pin(result_segment.GetBlockHandle());
 
-		if (auto new_block_ptr = partial_block_manager.Write(context, result_segment, std::move(source), byte_size)) {
+		// The pending block shares ownership of the result column, so the segment outlives the pending block.
+		shared_ptr<BlockPackable> packable(result_column, &result_segment);
+		if (auto new_block_ptr =
+		        partial_block_manager.Write(context, std::move(packable), std::move(source), byte_size)) {
 			block_ptr = *new_block_ptr;
 		};
 	} else {

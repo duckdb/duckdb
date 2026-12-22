@@ -1,0 +1,53 @@
+# name: test/sql/timezone/icu_offset_trailing_colon.test
+# description: A UTC offset that ends in a colon is not a valid offset in the ICU casts
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC';
+
+# the string is followed by a space in the underlying buffer
+query II
+SELECT TRY_CAST(rtrim(s) AS TIMESTAMPTZ), TRY_CAST(rtrim(replace(s, '+05:', '+05:30:')) AS TIMESTAMPTZ)
+FROM (SELECT '2020-01-01 12:30:45+05:      ' AS s);
+----
+NULL	NULL
+
+# and by a time zone
+query I
+SELECT TRY_CAST(s[:23] AS TIMESTAMPTZ) FROM (SELECT '2020-01-01 12:30:45+05: Europe/Amsterdam' AS s);
+----
+NULL
+
+# the rows around the one that fails are converted
+query I
+SELECT TRY_CAST(rtrim(s) AS TIMESTAMPTZ)
+FROM (VALUES ('2020-01-01 12:30:45+05   '), ('2020-01-01 12:30:45+05:      '), ('2020-01-01 12:30:45+05:30   ')) t(s);
+----
+2020-01-01 07:30:45+00
+NULL
+2020-01-01 07:00:45+00
+
+statement error
+SELECT rtrim(s)::TIMESTAMPTZ FROM (SELECT '2020-01-01 12:30:45+05:      ' AS s);
+----
+<REGEX>:Conversion Error.*invalid timestamp field format.*
+
+query II
+SELECT TRY_CAST(rtrim(s) AS TIMETZ), TRY_CAST(rtrim(replace(s, '+05:', '+05:30:')) AS TIMETZ)
+FROM (SELECT '12:30:45+05:      ' AS s);
+----
+NULL	NULL
+
+query II
+SELECT try_strptime(rtrim(s), '%Y-%m-%d %H:%M:%S%z'), try_strptime(rtrim(replace(s, '+05:', '+05:30:')), '%Y-%m-%d %H:%M:%S%z')
+FROM (SELECT '2020-01-01 12:30:45+05:      ' AS s);
+----
+NULL	NULL
+
+# valid offsets still work
+query III
+SELECT '2020-01-01 12:30:45+05'::TIMESTAMPTZ, '2020-01-01 12:30:45+05:30'::TIMESTAMPTZ, '2020-01-01 12:30:45+05:30:15'::TIMESTAMPTZ;
+----
+2020-01-01 07:30:45+00	2020-01-01 07:00:45+00	2020-01-01 07:00:30+00

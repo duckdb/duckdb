@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 #include "duckdb/common/checksum.hpp"

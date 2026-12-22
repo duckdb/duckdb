@@ -1,7 +1,25 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/planner/planner_extension.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_data.hpp"
+#include "duckdb/main/query_profiler.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/statement/prepare_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 
 using namespace duckdb;
 
@@ -764,6 +782,506 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 	REQUIRE(execute_pre_binds == 1);
 	REQUIRE(post_binds == 2);
+}
+
+class RetryOnceState : public ClientContextState {
+public:
+	bool CanRequestRebind() override {
+		return true;
+	}
+	RebindQueryInfo OnFinalizePrepare(ClientContext &context, PreparedStatementData &prepared_statement,
+	                                  PreparedStatementMode mode) override {
+		if (!retry) {
+			return RebindQueryInfo::DO_NOT_REBIND;
+		}
+		retry = false;
+		post_binds = 0;
+		return RebindQueryInfo::ATTEMPT_TO_REBIND;
+	}
+
+public:
+	//! Rejects the next planning attempt once
+	bool retry = false;
+};
+
+TEST_CASE("Prepared statements rebind only when the search path changes", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = CountPostBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 0 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.v AS SELECT 1 AS i"));
+	auto prepared = con.Prepare("SELECT i FROM v");
+
+	// a replaced search path object is compared by its paths
+	auto &client_data = ClientData::Get(*con.context);
+	duckdb::vector<CatalogSearchEntry> s1_path {CatalogSearchEntry("memory", "s1")};
+	client_data.catalog_search_path = make_uniq<CatalogSearchPath>(*con.context, s1_path);
+	auto result = prepared->Execute();
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	// going back to the path it was prepared with before the next execution does not rebind
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	prepared = con.Prepare("SELECT i FROM v");
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	post_binds = 0;
+	result = prepared->Execute();
+	REQUIRE(post_binds == 0);
+
+	// after a search path change, the statement is prepared again and later executions reuse that plan
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s2.v AS SELECT 2 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 3 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s3"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s3.v AS SELECT i FROM main.t"));
+	prepared = con.Prepare("SELECT i + $1::INTEGER FROM v");
+	struct SchemaView {
+		string schema;
+		int32_t view_value;
+	};
+	duckdb::vector<SchemaView> schema_views {{"s2", 2}, {"s1", 1}};
+	for (const auto &schema_view : schema_views) {
+		REQUIRE_NO_FAIL(con.Query("SET schema = '" + schema_view.schema + "'"));
+		result = prepared->Execute(10);
+		REQUIRE(CHECK_COLUMN(result, 0, {schema_view.view_value + 10}));
+		post_binds = 0;
+		result = prepared->Execute(20);
+		REQUIRE(CHECK_COLUMN(result, 0, {schema_view.view_value + 20}));
+		REQUIRE(post_binds == 0);
+	}
+
+	// a binding that reads a table has no plan to keep, but going back to s1 reuses a plan again
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's3'"));
+	result = prepared->Execute(10);
+	REQUIRE(CHECK_COLUMN(result, 0, {13}));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(prepared->Execute(10));
+	post_binds = 0;
+	REQUIRE_NO_FAIL(prepared->Execute(20));
+	REQUIRE(post_binds == 0);
+
+	// an execution on the statement prepared again has its result names and types
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.w AS SELECT 1 AS a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s2.w AS SELECT 'x' AS b"));
+	prepared = con.Prepare("SELECT * FROM w WHERE $1::INTEGER IS NOT NULL");
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's2'"));
+	result = prepared->Execute(1);
+	REQUIRE(result->ColumnName(0) == "b");
+	REQUIRE(result->GetTypes()[0] == LogicalType::VARCHAR);
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+
+	// a path that would type a parameter differently binds it with its type once, so going back reuses a plan
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s1.t (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s2.t (i VARCHAR)"));
+	auto insert = con.Prepare("INSERT INTO t VALUES ($1)");
+	REQUIRE_NO_FAIL(insert->Execute(1));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's2'"));
+	post_binds = 0;
+	REQUIRE_NO_FAIL(insert->Execute(2));
+	REQUIRE(post_binds == 2);
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(insert->Execute(3));
+	post_binds = 0;
+	REQUIRE_NO_FAIL(insert->Execute(4));
+	REQUIRE(post_binds == 0);
+
+	// a planning attempt that a client context state rejects leaves the prepared statement for the next attempt
+	auto retry_state = make_shared_ptr<RetryOnceState>();
+	con.context->GetContext().GetRegisteredState().Insert("retry_once", retry_state);
+	prepared = con.Prepare("SELECT i + $1::INTEGER FROM v");
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's2'"));
+	retry_state->retry = true;
+	REQUIRE_NO_FAIL(prepared->Execute(10));
+	REQUIRE(post_binds == 2);
+}
+
+TEST_CASE("An EXECUTE after a search path change binds the statement once", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the PREPARE consumes a sequence value at bind time, which needs an explicit transaction
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA other"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.s START 1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT count(*) FROM main.t CROSS JOIN range(nextval('main.s'))"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'other'"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+
+	// a function that needs a constant argument gets the value of the execution
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.make_type(x) AS 's1-' || x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.one_row AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT make_type($1::VARCHAR) FROM main.one_row"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	result = con.Query("EXECUTE q('INTEGER')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"INTEGER"}));
+
+	// the statement kept for later executions has the type of a parameter, but not the value of this execution
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.one AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.one AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_value AS SELECT length($1::VARCHAR) + i FROM one"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_value('abc')"));
+	auto &stored = ClientData::Get(*con.context).prepared_statements[Identifier("q_value")];
+	auto &slot = *stored->value_map[Identifier("1")];
+	REQUIRE(slot.GetValue().IsNull());
+
+	// after filter pushdown invalidated its parameter the statement keeps no plan and no value either
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.duckdb_tables() AS TABLE SELECT 'x' AS table_name"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE q_pushed AS SELECT count(*) FROM duckdb_tables() WHERE table_name = $1::VARCHAR"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_pushed('x')"));
+	auto &pushed = ClientData::Get(*con.context).prepared_statements[Identifier("q_pushed")];
+	REQUIRE(!pushed->physical_plan);
+	REQUIRE(pushed->value_map[Identifier("1")]->GetValue().IsNull());
+}
+
+TEST_CASE("An EXECUTE after a search path change prunes the scan by its values", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.t AS SELECT 1::BIGINT AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT range AS i FROM range(3 * 122880)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT count(*) FROM t WHERE i = $1::BIGINT"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling = 'no_output'"));
+	auto result = con.Query("EXECUTE q(300000::BIGINT)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(StringUtil::Contains(QueryProfiler::Get(*con.context).ToString(), "Row Groups Scanned: 1 / 3"));
+
+	// a filter without a column keeps its parameter, so the volatile predicate in front of it still runs
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(
+	    con.Query("PREPARE q_volatile AS SELECT count(*) FROM t WHERE error('expected')::BOOLEAN AND $1::BOOLEAN"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	result = con.Query("EXECUTE q_volatile(false)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "expected"));
+}
+
+static atomic<idx_t> needs_constant_binds {0};
+
+static unique_ptr<FunctionData> NeedsConstantBind(BindScalarFunctionInput &input) {
+	needs_constant_binds++;
+	if (!input.GetArguments()[0]->IsFoldable()) {
+		throw InvalidInputException("needs_constant requires a constant");
+	}
+	return nullptr;
+}
+
+static unique_ptr<FunctionData> NeedsConstantFatalBind(BindScalarFunctionInput &input) {
+	if (!input.GetArguments()[0]->IsFoldable()) {
+		throw FatalException("needs_constant_fatal requires a constant");
+	}
+	return nullptr;
+}
+
+static unique_ptr<FunctionData> NeedsConstantInternalBind(BindScalarFunctionInput &input) {
+	if (!input.GetArguments()[0]->IsFoldable()) {
+		throw InternalException("needs_constant_internal requires a constant");
+	}
+	return nullptr;
+}
+
+static atomic<bool> interrupt_prepares {false};
+static atomic<idx_t> optimized_prepares {0};
+
+static void InspectPrepare(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	if (plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return;
+	}
+	optimized_prepares++;
+	if (interrupt_prepares) {
+		throw InterruptException();
+	}
+}
+
+TEST_CASE("An EXECUTE after a search path change keeps the statement it cannot prepare again", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScalarFunction needs_constant("needs_constant", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                              ScalarFunction::NopFunction, NeedsConstantBind);
+	ScalarFunction needs_constant_fatal("needs_constant_fatal", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                                    ScalarFunction::NopFunction, NeedsConstantFatalBind);
+	ScalarFunction needs_constant_internal("needs_constant_internal", {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                                       ScalarFunction::NopFunction, NeedsConstantInternalBind);
+	for (auto &function : {needs_constant, needs_constant_fatal, needs_constant_internal}) {
+		CreateScalarFunctionInfo info(function);
+		con.context->RunFunctionInTransaction(
+		    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.needs_constant(x) AS 's1-' || x"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT needs_constant($1::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	auto result = con.Query("EXECUTE q('a')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"a"}));
+	// later executions bind the statement once with their values, as a direct query does
+	needs_constant_binds = 0;
+	REQUIRE_NO_FAIL(con.Query("SELECT needs_constant('b')"));
+	auto direct_binds = needs_constant_binds.load();
+	needs_constant_binds = 0;
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q('b')"));
+	REQUIRE(needs_constant_binds == direct_binds);
+	// the statement kept for that path records it, so going back to the path of the PREPARE prepares it there again
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_back AS SELECT needs_constant($1::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_back('a')"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_back('b')"));
+	result = con.Query("SELECT result_types::VARCHAR FROM duckdb_prepared_statements() WHERE name = 'q_back'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"[VARCHAR]"}));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	// the kept statement does not need the databases of its old binding
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS db1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO db1.needs_constant(x) AS 'db1-' || x"));
+	REQUIRE_NO_FAIL(con.Query("USE db1"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_db AS SELECT needs_constant($1::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_db('a')"));
+	REQUIRE_NO_FAIL(con.Query("DETACH db1"));
+	result = con.Query("EXECUTE q_db('b')");
+	REQUIRE(CHECK_COLUMN(result, 0, {"b"}));
+	// without arguments, binding on the new path is the bind of the execution, so its error is not retried
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_none AS SELECT needs_constant(random()::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	needs_constant_binds = 0;
+	REQUIRE_FAIL(con.Query("SELECT needs_constant(random()::VARCHAR)"));
+	auto failing_binds = needs_constant_binds.load();
+	needs_constant_binds = 0;
+	result = con.Query("EXECUTE q_none");
+	REQUIRE(StringUtil::Contains(result->GetError(), "needs_constant requires a constant"));
+	REQUIRE(needs_constant_binds == failing_binds);
+	// a statement that cannot be planned with parameter slots on the new path runs with its values
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.t AS SELECT 'x' AS s"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.v_sample AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s1.v_cross AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v_sample AS SELECT 2 AS i USING SAMPLE bernoulli(1 ROWS)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v_cross AS SELECT 2 AS i FROM (SELECT 1) x, (SELECT 2) y"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_sample AS SELECT i FROM v_sample LIMIT $1::INTEGER"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_cross AS SELECT i FROM v_cross LIMIT $1::INTEGER"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_sample(0)"));
+	result = con.Query("EXECUTE q_sample(1)");
+	REQUIRE(StringUtil::Contains(result->GetError(), "cannot be used with a discrete sample count"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_force_no_cross_product = true"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_cross(0)"));
+	REQUIRE_NO_FAIL(con.Query("RESET debug_force_no_cross_product"));
+	result = con.Query("EXECUTE q_cross(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	// an interrupt while binding or optimizing with parameter slots ends the execution
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_optimize AS SELECT $1::VARCHAR"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	OptimizerExtension inspect_prepare;
+	inspect_prepare.optimize_function = InspectPrepare;
+	OptimizerExtension::Register(DBConfig::GetConfig(*con.context), std::move(inspect_prepare));
+	interrupt_prepares = true;
+	result = con.Query("EXECUTE q_optimize('a')");
+	interrupt_prepares = false;
+	REQUIRE(result->GetErrorType() == ExceptionType::INTERRUPT);
+	// a binding that binds again at every execution is optimized for the execution it runs
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.current_name() AS 's1'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO main.current_name() AS current_schema()"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_schema AS SELECT current_name() || $1::VARCHAR"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	optimized_prepares = 0;
+	REQUIRE_NO_FAIL(con.Query("EXECUTE q_schema('!')"));
+	REQUIRE(optimized_prepares == 1);
+#ifndef DUCKDB_CRASH_ON_ASSERT
+	// an internal error is not hidden by binding with the values, InternalException aborts in crash-on-assert builds
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.needs_constant_internal(x) AS 's1-' || x"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_internal AS SELECT needs_constant_internal($1::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	result = con.Query("EXECUTE q_internal('a')");
+	REQUIRE(StringUtil::Contains(result->GetError(), "needs_constant_internal requires a constant"));
+#endif
+	// an error that invalidates the database is not hidden
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s1.needs_constant_fatal(x) AS 's1-' || x"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's1'"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q_fatal AS SELECT needs_constant_fatal($1::VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
+	result = con.Query("EXECUTE q_fatal('a')");
+	REQUIRE(StringUtil::Contains(result->GetError(), "needs_constant_fatal requires a constant"));
+}
+
+static void AddColumn(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (input.binder.GetStatementProperties().return_type != StatementReturnType::QUERY_RESULT) {
+		return;
+	}
+	auto projection = LogicalProjection::CreateIdentity(input.binder.GenerateTableIndex(), std::move(statement.plan));
+	projection->expressions.push_back(make_uniq<BoundConstantExpression>(Value("added")));
+	projection->ResolveOperatorTypes();
+	statement.plan = std::move(projection);
+	statement.names.push_back("added");
+	statement.types.push_back(LogicalType::VARCHAR);
+}
+
+class RequestRebindState : public ClientContextState {
+public:
+	RebindQueryInfo OnRebindPreparedStatement(ClientContext &context, BindPreparedStatementCallbackInfo &info,
+	                                          RebindQueryInfo current_rebind) override {
+		return RebindQueryInfo::ATTEMPT_TO_REBIND;
+	}
+};
+
+TEST_CASE("An EXECUTE after a search path change caches the plan a PREPARE creates", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = AddColumn;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA c"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 41 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW c.v AS SELECT 42 AS i"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT i FROM v"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'c'"));
+	// this execution runs on the statement prepared again, which has the hook's column once
+	REQUIRE_NO_FAIL(con.Query("EXECUTE p"));
+	auto result = con.Query("SELECT result_types::VARCHAR FROM duckdb_prepared_statements() WHERE name = 'p'");
+	REQUIRE(CHECK_COLUMN(result, 0, {"[INTEGER, VARCHAR]"}));
+
+	// an execution that a client context state asks to plan again binds with its values and runs the hook
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA d"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW d.v AS SELECT 43 AS i"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE q AS SELECT i FROM v"));
+	con.context->GetContext().GetRegisteredState().Insert("request_rebind", make_shared_ptr<RequestRebindState>());
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'd'"));
+	result = con.Query("EXECUTE q");
+	REQUIRE(result->ColumnCount() == 3);
+	// such an execution binds once and leaves preparing the statement again to a later execution
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE main.seq"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE r AS SELECT count(*) AS n FROM range(nextval('main.seq'))"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'c'"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE r"));
+	result = con.Query("SELECT currval('main.seq')");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+}
+
+static void ReplacePreparedPlan(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return;
+	}
+	if (!input.binder.GetParameters()) {
+		throw InvalidInputException("a PREPARE binds with a parameter map");
+	}
+	// replaces the bound prepare with a new one whose plan returns no rows
+	auto &prepare = statement.plan->Cast<LogicalPrepare>();
+	PrepareStatement copy;
+	copy.name = prepare.name;
+	copy.statement = prepare.prepared->unbound_statement->Copy();
+	auto replacement = input.binder.Bind(static_cast<SQLStatement &>(copy));
+	auto &child = replacement.plan->children[0];
+	child = make_uniq<LogicalEmptyResult>(std::move(child));
+	statement = std::move(replacement);
+}
+
+static void WrapPrepare(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_PREPARE) {
+		return;
+	}
+	auto wrapper = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(1), BoundLimitNode());
+	wrapper->children.push_back(std::move(statement.plan));
+	statement.plan = std::move(wrapper);
+}
+
+static void AddConstantToPrepare(PlannerExtensionInput &input, SQLStatement &statement) {
+	if (statement.type != StatementType::PREPARE_STATEMENT) {
+		return;
+	}
+	auto &select = statement.Cast<PrepareStatement>().statement->Cast<SelectStatement>();
+	select.node->Cast<SelectNode>().select_list.push_back(ConstantExpression::Integer(7));
+}
+
+TEST_CASE("An EXECUTE after a search path change runs the planner extensions of a PREPARE", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.pre_bind_function = AddConstantToPrepare;
+	extension.post_bind_function = ReplacePreparedPlan;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 42"));
+	// the pre-bind rewrite is part of the stored statement and is not applied again
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's'"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(result->RowCount() == 0);
+	REQUIRE(result->ColumnCount() == 2);
+
+	// a hook that wraps the prepare leaves no plan to keep, so the execution binds with its values
+	DBConfig wrap_config;
+	PlannerExtension wrap_extension;
+	wrap_extension.post_bind_function = WrapPrepare;
+	PlannerExtension::Register(wrap_config, wrap_extension);
+	DuckDB wrap_db(nullptr, &wrap_config);
+	Connection wrap_con(wrap_db);
+	REQUIRE_NO_FAIL(wrap_con.Query("CREATE SCHEMA s"));
+	REQUIRE_NO_FAIL(wrap_con.Query("CREATE VIEW main.v AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(wrap_con.Query("CREATE VIEW s.v AS SELECT 2 AS i"));
+	REQUIRE_NO_FAIL(wrap_con.Query("PREPARE p AS SELECT i FROM v"));
+	REQUIRE_NO_FAIL(wrap_con.Query("SET schema = 's'"));
+	result = wrap_con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
+static void InstallCorrelatedChild(PlannerExtensionInput &input, BoundStatement &statement) {
+	if (!statement.plan || statement.plan->type != LogicalOperatorType::LOGICAL_PREPARE ||
+	    statement.plan->children.empty()) {
+		return;
+	}
+	Parser parser(input.context);
+	parser.ParseQuery("SELECT (SELECT v.i) FROM (VALUES (7)) v(i)");
+	statement.plan->children[0] = input.binder.Bind(*parser.statements[0]).plan;
+}
+
+TEST_CASE("An EXECUTE after a search path change plans the output of the planner extensions as a PREPARE", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = InstallCorrelatedChild;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT 42"));
+	// the hook's subquery is decorrelated as after the hooks of a PREPARE
+	REQUIRE_NO_FAIL(con.Query("SET schema = 's'"));
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {7}));
+}
+
+TEST_CASE("An EXECUTE after a search path change checks the depth of the statement it prepares again", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA b"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW main.v AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW b.v AS SELECT DISTINCT i FROM (VALUES (2)) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth = 7"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE p AS SELECT * FROM v"));
+	REQUIRE_NO_FAIL(con.Query("SET schema = 'b'"));
+	// the statement is as deep as the limit allows, which the prepare around it must not count
+	auto result = con.Query("EXECUTE p");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 }
 
 TEST_CASE("Test PhysicalExpressionScan chunk sizing with VALUES", "[api]") {
