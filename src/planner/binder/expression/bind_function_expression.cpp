@@ -379,7 +379,18 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	// a scope that owns the aggregate but fails to bind it is passed over, and the next owner out is tried
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveAggregateOwner(aggregate, scope.GetIndex() + 1)) {
-		auto result = DispatchToScope(scope.GetIndex(), aggregate, depth);
+		// The aggregate belongs to the outer query, but alias expansion belongs to this entry.
+		BindResult result;
+		if (aggregate_scope) {
+			AggregateScope entry(ScopeAt(scope.GetIndex()), aggregate_scope->state, aggregate_scope->index);
+			entry.position = aggregate_scope->position;
+			result = DispatchToScope(scope.GetIndex(), aggregate, depth);
+			if (!result.HasError()) {
+				aggregate_scope->position = entry.position;
+			}
+		} else {
+			result = DispatchToScope(scope.GetIndex(), aggregate, depth);
+		}
 		if (!result.HasError()) {
 			return result;
 		}

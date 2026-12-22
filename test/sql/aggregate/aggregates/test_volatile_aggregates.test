@@ -180,3 +180,73 @@ statement error
 SELECT count(*) + nextval('s_outer') AS k FROM range(3) HAVING k = 4
 ----
 side effects
+
+# The inner query owns the alias, but the outer query owns its aggregate.
+statement ok
+CREATE SEQUENCE s_correlated_having
+
+query I
+SELECT (SELECT sum(t.i + nextval('s_correlated_having')) AS a HAVING a = a) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_correlated_having')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_correlated_order
+
+query I
+SELECT (SELECT sum(t.i + nextval('s_correlated_order')) AS a ORDER BY a + 0) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_correlated_order')
+----
+1
+
+# QUALIFY resolves k to the outer column. SELECT resolves it to the preceding alias.
+statement ok
+CREATE SEQUENCE s_qualify_outer
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_outer')) AS a, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0) x
+----
+1	7	1
+
+# ORDER BY should reuse the SELECT aggregate, not evaluate a third copy.
+statement ok
+CREATE SEQUENCE s_qualify_order
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_order')) AS a, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0 ORDER BY a + 0) x
+----
+1	7	1
+
+query I
+SELECT currval('s_qualify_order')
+----
+6
+
+# A later SELECT alias must point at the new resolution after QUALIFY.
+statement ok
+CREATE SEQUENCE s_qualify_alias
+
+query IIII
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_qualify_alias')) AS a, a + 0 AS b, count(*) OVER () AS c
+         FROM range(3) QUALIFY a > 0) x
+----
+1	7	7	1
+
+query I
+SELECT currval('s_qualify_alias')
+----
+6

@@ -122,6 +122,33 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 }
 
+static ProjectionIndex BindVolatileAggregate(BoundSelectNode &node,
+                                             optional_ptr<ExpressionBinder::AggregateScope> scope,
+                                             unique_ptr<Expression> aggregate) {
+	if (!scope) {
+		return ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+	}
+	auto &bindings = scope->state.volatile_aggregates[scope->index];
+	auto position = scope->position++;
+	if (position < bindings.size()) {
+		// QUALIFY and SELECT can resolve the same name to different columns.
+		auto &binding = bindings[position];
+		if (binding.table_index == node.aggregate_index &&
+		    Expression::Equals(node.aggregates[binding.column_index], aggregate)) {
+			return binding.column_index;
+		}
+		// Record the new resolution so later aliases (e.g. ORDER BY) reuse it.
+		auto index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+		binding = ColumnBinding(node.aggregate_index, index);
+		return index;
+	}
+	// When an entire subquery is rebound, its enclosing entry can already own this occurrence.
+	auto outer = &scope->state != &node.bind_state ? scope->previous : nullptr;
+	auto index = BindVolatileAggregate(node, outer, std::move(aggregate));
+	bindings.emplace_back(node.aggregate_index, index);
+	return index;
+}
+
 BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
                                            idx_t depth) {
 	unique_ptr<Expression> presence;
@@ -351,7 +378,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	ProjectionIndex aggr_index;
 	if (aggregate->IsVolatile()) {
 		// Only references to the same select entry may share a volatile aggregate.
-		aggr_index = node.bind_state.BindVolatileAggregate(node.aggregates, std::move(aggregate));
+		aggr_index = BindVolatileAggregate(node, aggregate_scope, std::move(aggregate));
 	} else {
 		auto entry = node.aggregate_map.find(*aggregate);
 		if (entry == node.aggregate_map.end()) {

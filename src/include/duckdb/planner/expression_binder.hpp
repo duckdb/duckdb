@@ -118,6 +118,25 @@ public:
 	//! be added. Defaults to INVALID.
 	LogicalType target_type;
 
+	//! Keep the originating SELECT entry while an aggregate is bound by an enclosing query.
+	struct AggregateScope {
+		AggregateScope(ExpressionBinder &binder, SelectBindState &state, idx_t index)
+		    : binder(binder), previous(binder.aggregate_scope), state(state), index(index) {
+			binder.aggregate_scope = this;
+		}
+		~AggregateScope() {
+			binder.aggregate_scope = previous;
+		}
+		AggregateScope(const AggregateScope &) = delete;
+		AggregateScope &operator=(const AggregateScope &) = delete;
+
+		ExpressionBinder &binder;
+		optional_ptr<AggregateScope> previous;
+		SelectBindState &state;
+		idx_t index;
+		idx_t position = 0;
+	};
+
 	optional_ptr<DummyBinding> macro_binding;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
@@ -384,6 +403,7 @@ protected:
 	bool bind_try_subquery = false;
 	//! Set while binding the select item of a TRY subquery, see SetTransportTryErrors
 	bool transport_try_errors = false;
+	optional_ptr<AggregateScope> aggregate_scope;
 
 	BindResult TryBindLambdaOrJson(const FunctionExpression &function, idx_t depth, CatalogEntry &func,
 	                               const LambdaSyntaxType syntax_type);

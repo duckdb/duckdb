@@ -788,7 +788,7 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
 			expr = select_binder.BindGroupReference(*statement.select_list[i], group_entry->second, &result_type);
 		} else {
-			SelectBindState::AggregateScope aggregate_scope(bind_state, i);
+			ExpressionBinder::AggregateScope entry_scope(select_binder, bind_state, i);
 			expr = select_binder.Bind(*statement.select_list[i], &result_type, true);
 		}
 		select_binder.SetTransportTryErrors(false);

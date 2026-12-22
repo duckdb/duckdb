@@ -45,21 +45,6 @@ void SelectBindState::RegisterCaseGroup(const ParsedExpression &parsed, const Ex
 	}
 }
 
-ProjectionIndex SelectBindState::BindVolatileAggregate(vector<unique_ptr<Expression>> &aggregates,
-                                                       unique_ptr<Expression> aggregate) {
-	if (!active_scope) {
-		return ColumnBinding::PushExpression(aggregates, std::move(aggregate));
-	}
-	auto &indices = volatile_aggregates[active_scope->index];
-	auto position = active_scope->position++;
-	if (position < indices.size()) {
-		return indices[position];
-	}
-	auto index = ColumnBinding::PushExpression(aggregates, std::move(aggregate));
-	indices.push_back(index);
-	return index;
-}
-
 unique_ptr<ParsedExpression> SelectBindState::BindAlias(idx_t index) {
 	if (volatile_expressions.find(index) != volatile_expressions.end()) {
 		throw BinderException("Alias %s referenced - but the expression has side "
