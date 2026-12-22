@@ -1323,7 +1323,8 @@ PEGTransformerFactory::TransformBetweenLikeOp(PEGTransformer &transformer, const
                                               unique_ptr<ParsedExpression> between_like_op_expression) {
 	if (has_result && between_like_op_expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function_name = between_like_op_expression->Cast<FunctionExpression>().FunctionName();
-		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!")) {
+		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!") || function_name == "not_like_escape" ||
+		    function_name == "not_ilike_escape") {
 			throw ParserException("NOT cannot precede an operator that is already negated (!~~, !~~*, !~ or !~*)");
 		}
 	}

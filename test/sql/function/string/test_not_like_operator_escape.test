@@ -7,7 +7,7 @@ SELECT 'prefix_x' !~~ 'prefix%' ESCAPE '!', 'prefix_x' NOT LIKE 'prefix%' ESCAPE
 ----
 false	false	false	false
 
-# the escape character is applied: '*%' only matches a literal '%'
+# the escape character is applied, so '*%' only matches a literal '%'
 query IIII
 SELECT '%++' !~~ '*%++' ESCAPE '*', 'a++' !~~ '*%++' ESCAPE '*', '%++' !~~* '*%++' ESCAPE '*', 'a++' !~~* '*%++' ESCAPE '*';
 ----
@@ -25,11 +25,16 @@ SELECT NULL !~~ 'a' ESCAPE '$', 'a' !~~ NULL ESCAPE '$', 'a' !~~ 'a' ESCAPE NULL
 ----
 NULL	NULL	NULL	NULL	NULL	NULL
 
-# NOT in front of the negated operator
-query II
-SELECT 'abc' NOT !~~ 'a*bc' ESCAPE '*', 'ABC' NOT !~~* 'a*bc' ESCAPE '*';
+# NOT in front of an operator that is already negated is rejected, as without ESCAPE
+statement error
+SELECT 'abc' NOT !~~ 'a*bc' ESCAPE '*';
 ----
-true	true
+already negated
+
+statement error
+SELECT 'ABC' NOT !~~* 'a*bc' ESCAPE '*';
+----
+already negated
 
 # same errors as NOT LIKE ... ESCAPE
 statement error
