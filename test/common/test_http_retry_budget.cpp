@@ -5,9 +5,11 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
+#include <future>
 #include <tuple>
 
 using namespace duckdb;
@@ -27,8 +29,9 @@ TEST_CASE("HTTP response success is derived from status and request errors", "[h
 	}));
 	HTTPResponse response(status);
 	CHECK(response.retry_stop_reason == HTTPRetryStopReason::NONE);
-	response.retry_stop_reason = GENERATE(HTTPRetryStopReason::NONE, HTTPRetryStopReason::RETRY_LIMIT,
-	                                      HTTPRetryStopReason::HOST_QUOTA, HTTPRetryStopReason::CORRECTION_LIMIT);
+	response.retry_stop_reason =
+	    GENERATE(HTTPRetryStopReason::NONE, HTTPRetryStopReason::RETRY_LIMIT, HTTPRetryStopReason::HOST_QUOTA,
+	             HTTPRetryStopReason::CORRECTION_LIMIT, HTTPRetryStopReason::DEADLINE);
 	CHECK(response.Success() == success);
 	const auto error_type =
 	    GENERATE(HTTPRequestErrorType::UNKNOWN, HTTPRequestErrorType::TIMEOUT, HTTPRequestErrorType::CONNECT,
@@ -470,6 +473,154 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
                                      "Please try again.</Message></Error>";
 
 } // namespace
+
+TEST_CASE("HTTP deadlines stop retries without spending quota", "[http]") {
+	HTTPFailureTestUtil http;
+	HTTPParams params(http);
+	params.retries = 1;
+	HeadRequestInfo request("http://example.com/", HTTPHeaders(), params);
+	idx_t sends = 0;
+	http.on_request = [&]() {
+		sends++;
+		auto response = MakeResponse(HTTPStatusCode::ServiceUnavailable_503);
+		response->headers.InsertIfAbsent("Retry-After", "5");
+		return response;
+	};
+	CHECK_FALSE(HTTPInterruptState::RemainingTimeMs(request.deadline).IsValid());
+	SECTION("expired before sending") {
+		request.deadline = 0;
+		CHECK(HTTPInterruptState::RemainingTimeMs(request.deadline) == 0);
+		REQUIRE_THROWS_MATCHES(http.Request(request), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("deadline")));
+		CHECK(sends == 0);
+	}
+#ifndef DUCKDB_NO_THREADS
+	SECTION("backoff exceeds the remaining time") {
+		request.deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 1000);
+		request.error_policy = GENERATE(HTTPErrorPolicy::RETURN_ERRORS, HTTPErrorPolicy::THROW_ALL_ERRORS);
+		if (request.error_policy == HTTPErrorPolicy::RETURN_ERRORS) {
+			auto response = http.Request(request);
+			CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+			CHECK(response->retry_stop_reason == HTTPRetryStopReason::DEADLINE);
+			CHECK(StringUtil::Contains(response->reason, "deadline"));
+		} else {
+			REQUIRE_THROWS_MATCHES(http.Request(request), std::exception,
+			                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("deadline")));
+		}
+		CHECK(sends == 1);
+	}
+	SECTION("a short retry still fits") {
+		request.deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 60000);
+		params.retry_wait_ms = 1;
+		http.on_request = [&]() {
+			return MakeResponse(++sends == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200);
+		};
+		CHECK(http.Request(request)->Success());
+		CHECK(sends == 2);
+	}
+#endif
+	CHECK(http.GetRetryQuota(request.proto_host_port)->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+}
+
+TEST_CASE("HTTP requests preserve caller cancellation before sending and on failures", "[http]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto internal = Connection::CreateInternal(*con.context);
+	HTTPFailureTestUtil http;
+	HTTPParams params(http);
+	PostRequestInfo request("http://example.com/", HTTPHeaders(), params, nullptr, 0);
+	request.interrupt_context = internal.context.get();
+	request.error_policy = GENERATE(HTTPErrorPolicy::RETURN_ERRORS, HTTPErrorPolicy::THROW_ALL_ERRORS);
+	idx_t sends = 0;
+	http.on_request = [&]() {
+		sends++;
+		con.Interrupt();
+		auto response = MakeResponse(HTTPStatusCode::INVALID);
+		response->request_error = {HTTPRequestErrorType::TIMEOUT, "Timeout"};
+		return response;
+	};
+	bool before_send = true;
+	SECTION("interrupted parent") {
+		con.Interrupt();
+	}
+	SECTION("parent query deadline") {
+		con.context->query_deadline = 0;
+	}
+	SECTION("interruption during a non-replayable POST") {
+		before_send = false;
+	}
+	REQUIRE_THROWS_MATCHES(http.Request(request), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+	CHECK(sends == (before_send ? 0 : 1));
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("HTTP retry waits observe the caller in transport and coordinator loops", "[http][intraquery]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	HTTPFailureTestUtil http;
+	HTTPParams params(http);
+	params.retries = 1;
+	const auto coordinator = GENERATE(false, true);
+	HTTPRetryBudget budget(params, coordinator ? HTTPRetryOutcomeOwner::COORDINATOR : HTTPRetryOutcomeOwner::STATUS);
+	HeadRequestInfo request("http://example.com/", HTTPHeaders(), params);
+	request.interrupt_context = con.context.get();
+	request.retry_budget = budget;
+	idx_t sends = 0;
+	std::promise<void> attempted;
+	bool cancel = true;
+	SECTION("interrupted during backoff") {
+	}
+	SECTION("query deadline during backoff") {
+		cancel = false;
+	}
+	SECTION("independent deadline cannot fit backoff") {
+		request.deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 1000);
+		request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	}
+	http.on_request = [&]() {
+		if (++sends == 1) {
+			if (!cancel) {
+				con.context->query_deadline = NumericCast<idx_t>(TimePoint::GetTickMs() + 200);
+			}
+			attempted.set_value();
+		}
+		if (coordinator) {
+			return MakeResponse(HTTPStatusCode::OK_200, S3_INTERNAL_ERROR_BODY);
+		}
+		auto response = MakeResponse(HTTPStatusCode::ServiceUnavailable_503);
+		response->headers.InsertIfAbsent("Retry-After", "5");
+		return response;
+	};
+	auto result = std::async(std::launch::async, [&]() {
+		if (!coordinator) {
+			return http.Request(request)->retry_stop_reason;
+		}
+		return budget.Run(
+		    [&]() {
+			    auto response = http.Request(request);
+			    return ErrorDocumentRetryPolicy::ErrorCode(response->body) == "InternalError"
+			               ? HTTPRetryDecision::Throttled("5")
+			               : HTTPRetryDecision::Success();
+		    },
+		    request);
+	});
+	CHECK(attempted.get_future().wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+	if (request.deadline.IsValid()) {
+		CHECK(result.get() == HTTPRetryStopReason::DEADLINE);
+		CHECK(http.GetRetryQuota(request.proto_host_port)->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
+	} else {
+		if (cancel) {
+			result.wait_for(std::chrono::milliseconds(100));
+			con.Interrupt();
+		}
+		CHECK(result.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+		CHECK_THROWS_MATCHES(result.get(), std::exception,
+		                     ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+	}
+	CHECK(sends == 1);
+}
+#endif
 
 TEST_CASE("HTTP request failures respect the error policy", "[http]") {
 	const bool use_patch = GENERATE(false, true);

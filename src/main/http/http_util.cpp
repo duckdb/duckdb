@@ -220,6 +220,7 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTP
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) {
+	request.InterruptCheck();
 	if (request.params.db && !request.params.skip_external_access_check) {
 		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
@@ -491,9 +492,13 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
+		    if (response->HasRequestError()) {
+			    // A non-replayable request can also have been interrupted in the transport.
+			    request.InterruptCheck();
+		    }
 		    return GetRetryDecision(request, *response);
 	    },
-	    retry_cb);
+	    retry_cb, request);
 
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
@@ -511,6 +516,8 @@ static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_
 	case HTTPRetryStopReason::HOST_QUOTA:
 		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
 		                          request.proto_host_port);
+	case HTTPRetryStopReason::DEADLINE:
+		return " (retry would exceed the request deadline)";
 	case HTTPRetryStopReason::CORRECTION_LIMIT:
 		return " (request correction limit reached)";
 	default:
@@ -518,8 +525,9 @@ static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_
 	}
 }
 
-static void AppendRetryQuotaNote(const BaseRequest &request, HTTPResponse &response) {
-	if (response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA) {
+static void AppendRetryNote(const BaseRequest &request, HTTPResponse &response) {
+	if (response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA &&
+	    response.retry_stop_reason != HTTPRetryStopReason::DEADLINE) {
 		return;
 	}
 	const auto note = GetRetryNote(request, response.retry_stop_reason);
@@ -552,7 +560,7 @@ void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &respon
 		throw InternalException("Invalid HTTP error policy");
 	}
 	if (return_error) {
-		AppendRetryQuotaNote(request, response);
+		AppendRetryNote(request, response);
 		return;
 	}
 	const auto retry_note = GetRetryNote(request, response.retry_stop_reason);

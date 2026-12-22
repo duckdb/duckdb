@@ -459,11 +459,8 @@ ExtensionUpdateResult ExtensionHelper::UpdateExtension(ClientContext &context, c
 	return std::move(results[0]);
 }
 
-void ExtensionHelper::AutoLoadExtension(ClientContext &context, const string &extension_name) {
-	return ExtensionHelper::AutoLoadExtension(*context.db, extension_name);
-}
-
-void ExtensionHelper::AutoLoadExtension(DatabaseInstance &db, const string &extension_name) {
+static void AutoLoadExtensionInternal(DatabaseInstance &db, optional_ptr<ClientContext> context,
+                                      const string &extension_name) {
 	if (db.ExtensionIsLoaded(extension_name)) {
 		// Avoid downloading again
 		return;
@@ -472,18 +469,30 @@ void ExtensionHelper::AutoLoadExtension(DatabaseInstance &db, const string &exte
 		auto &fs = FileSystem::GetLocal(db);
 #ifndef DUCKDB_WASM
 		if (Settings::Get<AutoinstallKnownExtensionsSetting>(db)) {
-			auto autoinstall_repo = GetAutoinstallRepository(db);
+			auto autoinstall_repo = ExtensionHelper::GetAutoinstallRepository(db);
 			ExtensionInstallOptions options;
 			options.repository = autoinstall_repo;
+			// Install and load with the same local filesystem, even with a session home directory.
+			options.interrupt_context = context;
 			ExtensionHelper::InstallExtension(db, fs, extension_name, options);
 		}
 #endif
 		ExtensionHelper::LoadExternalExtension(db, fs, AutoLoadOptions(extension_name));
 		DUCKDB_LOG_INFO(db, "Loaded extension '%s'", extension_name);
+	} catch (InterruptException &) {
+		throw;
 	} catch (std::exception &e) {
 		ErrorData error(e);
 		throw AutoloadException(extension_name, error.RawMessage());
 	}
+}
+
+void ExtensionHelper::AutoLoadExtension(ClientContext &context, const string &extension_name) {
+	AutoLoadExtensionInternal(*context.db, context, extension_name);
+}
+
+void ExtensionHelper::AutoLoadExtension(DatabaseInstance &db, const string &extension_name) {
+	AutoLoadExtensionInternal(db, nullptr, extension_name);
 }
 
 void ExtensionHelper::AutoLoadExtensionForPath(DatabaseInstance &db, const string &path, const string &path_kind) {

@@ -10,6 +10,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/built_in_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
@@ -133,8 +134,12 @@ optional_ptr<ScalarFunctionCatalogEntry> EncodingFunction::Find(ClientContext &c
 		return &entry->Cast<ScalarFunctionCatalogEntry>();
 	};
 	auto entry = lookup();
-	if (!entry && Catalog::TryAutoLoad(context, "encodings")) {
-		entry = lookup();
+	if (!entry) {
+		if (Catalog::TryAutoLoad(context, "encodings")) {
+			entry = lookup();
+		} else {
+			context.InterruptCheck();
+		}
 	}
 	return entry;
 }

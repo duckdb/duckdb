@@ -106,6 +106,8 @@ struct ExtensionInstallOptions {
 	bool throw_on_origin_mismatch = false;
 	//! Install into this extension directory instead of the primary one
 	string extension_directory;
+	//! Caller borrowed for HTTP cancellation during an otherwise database-scoped autoinstall.
+	optional_ptr<ClientContext> interrupt_context;
 };
 
 //! An installed extension that needs a download to be updated, prepared by PrepareExtensionUpdates

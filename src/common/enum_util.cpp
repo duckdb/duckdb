@@ -3487,13 +3487,14 @@ namespace {
 template <>
 struct EnumStringInfo<HTTPRetryStopReason> {
 	static constexpr const char *NAME = "HTTPRetryStopReason";
-	static constexpr uint32_t COUNT = 4;
+	static constexpr uint32_t COUNT = 5;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(HTTPRetryStopReason::NONE), "NONE" },
 		{ static_cast<uint32_t>(HTTPRetryStopReason::RETRY_LIMIT), "RETRY_LIMIT" },
 		{ static_cast<uint32_t>(HTTPRetryStopReason::HOST_QUOTA), "HOST_QUOTA" },
-		{ static_cast<uint32_t>(HTTPRetryStopReason::CORRECTION_LIMIT), "CORRECTION_LIMIT" }
+		{ static_cast<uint32_t>(HTTPRetryStopReason::CORRECTION_LIMIT), "CORRECTION_LIMIT" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::DEADLINE), "DEADLINE" }
 	};
 	return values;
 	}

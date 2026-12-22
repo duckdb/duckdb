@@ -253,7 +253,7 @@ enum class HTTPErrorPolicy : uint8_t {
 	RETURN_ERRORS
 };
 
-struct BaseRequest {
+struct BaseRequest : public HTTPInterruptState {
 	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
 	// Non-virtual on purpose: these types carry no vtable and are only destroyed as their concrete

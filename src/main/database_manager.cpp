@@ -201,6 +201,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	}
 	if (!extension.empty()) {
 		if (!ExtensionHelper::TryAutoLoadExtension(context, extension)) {
+			context.InterruptCheck();
 			throw MissingExtensionException("Attaching path '%s' requires extension '%s' to be loaded", info.path,
 			                                extension);
 		}
@@ -513,6 +514,7 @@ void DatabaseManager::GetDatabaseType(ClientContext &context, AttachInfo &info, 
 
 	// If we are loading a database type from an extension, then we need to check if that extension is loaded.
 	if (!Catalog::TryAutoLoad(context, extension_name)) {
+		context.InterruptCheck();
 		// FIXME: Here it might be preferable to use an AutoLoadOrThrow kind of function
 		// so that either there will be success or a message to throw, and load will be
 		// attempted only once respecting the auto-loading options
