@@ -479,13 +479,17 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	params.RequireServerCertificateVerification();
 	params.keep_alive = false;
 
-	// the body is received through a handler so that the transfer stops as soon as it exceeds the cap, or before it
-	// starts when the announced length does: the cap is on what is downloaded, not on what is kept afterwards
+	// successful metadata stops downloading at the cap, or before the body when its announced length exceeds it
+	// HTTP errors retain a bounded body prefix and drain the rest, preserving status diagnostics and retries
 	string body;
 	bool too_large = false;
 	auto response_headers_handler = [&](const HTTPResponse &response) {
-		// called once per response (a redirect or a retry starts another one): begin afresh
+		// Reset consumer-owned state for this attempt.
 		body.clear();
+		too_large = false;
+		if (response.status < HTTPStatusCode::OK_200 || response.status >= HTTPStatusCode::MultipleChoices_300) {
+			return HTTPResponseAction::BUFFER_BOUNDED;
+		}
 		if (response.HasHeader("Content-Length")) {
 			idx_t content_length;
 			if (TryCast::Operation<string_t, idx_t>(string_t(response.GetHeaderValue("Content-Length")), content_length,
