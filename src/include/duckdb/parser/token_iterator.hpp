@@ -47,6 +47,10 @@ public:
 		return tokens.size();
 	}
 	DUCKDB_API idx_t EndOffset() const;
+	//! Whether the tokens end at an autocomplete cursor, which is always the last token
+	bool EndsAtAutocompleteCursor() const {
+		return !tokens.empty() && tokens[tokens.size() - 1].type == TokenType::END_OF_INPUT_AUTOCOMPLETE;
+	}
 	//! Byte offset just past the last consumed token, or 0 if no token has been consumed yet
 	DUCKDB_API idx_t ConsumedEndOffset() const;
 	//! The text the tokens were cut from (token offsets index into it), when built from a TokenizerBehavior
