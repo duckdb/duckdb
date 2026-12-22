@@ -250,3 +250,62 @@ query I
 SELECT currval('s_qualify_alias')
 ----
 6
+
+statement ok
+CREATE SEQUENCE s_middle_alias
+
+query I
+SELECT (SELECT (SELECT sum(t.i + nextval('s_middle_alias'))) AS a HAVING a = a) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_middle_alias')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_collated_all
+
+query T
+SELECT (SELECT (x || (SELECT CAST(max(t.i + nextval('s_collated_all')) AS VARCHAR))) COLLATE nocase AS a
+        FROM (VALUES ('')) v(x) GROUP BY ALL) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_collated_all')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_collated_position
+
+query T
+SELECT (SELECT (x || (SELECT CAST(max(t.i + nextval('s_collated_position')) AS VARCHAR))) COLLATE nocase AS a
+        FROM (VALUES ('')) v(x) GROUP BY 1) AS r
+FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_collated_position')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_having_qualify
+
+query III
+SELECT x.* FROM (VALUES (100)) t(k),
+LATERAL (SELECT 1 AS k, max(k + nextval('s_having_qualify')) AS a, count(*) OVER () AS c
+         FROM range(3) HAVING a = 103 QUALIFY a = 103) x
+----
+1	7	1
+
+query I
+SELECT currval('s_having_qualify')
+----
+6

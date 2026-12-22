@@ -130,22 +130,19 @@ static ProjectionIndex BindVolatileAggregate(BoundSelectNode &node,
 	}
 	auto &bindings = scope->state.volatile_aggregates[scope->index];
 	auto position = scope->position++;
-	if (position < bindings.size()) {
-		// QUALIFY and SELECT can resolve the same name to different columns.
-		auto &binding = bindings[position];
+	if (position == bindings.size()) {
+		bindings.emplace_back();
+	}
+	for (auto &binding : bindings[position]) {
 		if (binding.table_index == node.aggregate_index &&
 		    Expression::Equals(node.aggregates[binding.column_index], aggregate)) {
 			return binding.column_index;
 		}
-		// Record the new resolution so later aliases (e.g. ORDER BY) reuse it.
-		auto index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-		binding = ColumnBinding(node.aggregate_index, index);
-		return index;
 	}
-	// When an entire subquery is rebound, its enclosing entry can already own this occurrence.
+	// A rebound subquery can find the occurrence in an enclosing entry.
 	auto outer = &scope->state != &node.bind_state ? scope->previous : nullptr;
 	auto index = BindVolatileAggregate(node, outer, std::move(aggregate));
-	bindings.emplace_back(node.aggregate_index, index);
+	bindings[position].emplace_back(node.aggregate_index, index);
 	return index;
 }
 

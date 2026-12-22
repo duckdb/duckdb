@@ -379,18 +379,25 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	// a scope that owns the aggregate but fails to bind it is passed over, and the next owner out is tried
 	ErrorData bind_error;
 	for (optional_idx scope = owner; scope.IsValid(); scope = ResolveAggregateOwner(aggregate, scope.GetIndex() + 1)) {
-		// The aggregate belongs to the outer query, but alias expansion belongs to this entry.
-		BindResult result;
-		if (aggregate_scope) {
-			AggregateScope entry(ScopeAt(scope.GetIndex()), aggregate_scope->state, aggregate_scope->index);
-			entry.position = aggregate_scope->position;
-			result = DispatchToScope(scope.GetIndex(), aggregate, depth);
-			if (!result.HasError()) {
-				aggregate_scope->position = entry.position;
+		// Carry each intervening entry to the owner, with the innermost entry on top.
+		auto &target = ScopeAt(scope.GetIndex());
+		auto bind = [&](auto &self, idx_t level) -> BindResult {
+			if (level == 0) {
+				return DispatchToScope(scope.GetIndex(), aggregate, depth);
 			}
-		} else {
-			result = DispatchToScope(scope.GetIndex(), aggregate, depth);
-		}
+			auto source = ScopeAt(level - 1).aggregate_scope;
+			if (!source) {
+				return self(self, level - 1);
+			}
+			AggregateScope entry(target, source->state, source->index);
+			entry.position = source->position;
+			auto result = self(self, level - 1);
+			if (!result.HasError()) {
+				source->position = entry.position;
+			}
+			return result;
+		};
+		auto result = bind(bind, scope.GetIndex());
 		if (!result.HasError()) {
 			return result;
 		}

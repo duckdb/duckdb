@@ -40,7 +40,8 @@ struct SelectBindState {
 public:
 	//! Each select entry can have multiple independent occurrences, including aggregates
 	//! owned by an enclosing query. Store the owner along with the projection index.
-	unordered_map<idx_t, vector<ColumnBinding>> volatile_aggregates;
+	//! The same occurrence can resolve differently in QUALIFY and the SELECT list.
+	unordered_map<idx_t, vector<vector<ColumnBinding>>> volatile_aggregates;
 
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);
 	static unique_ptr<ParsedExpression> SearchedCaseGroupKey(const ParsedExpression &expr);
