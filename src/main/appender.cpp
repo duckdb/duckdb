@@ -1,4 +1,5 @@
 #include "duckdb/main/appender.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"

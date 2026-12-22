@@ -1,4 +1,5 @@
 #include "test_config.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/string_util.hpp"

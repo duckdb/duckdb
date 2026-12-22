@@ -1,4 +1,5 @@
 #include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/static_string_table.hpp"
 
 #include "duckdb/common/exception.hpp"
