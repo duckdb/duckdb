@@ -99,7 +99,7 @@ static ExternalResource DestroyExternalResource(ClientContext &client, const Bou
 	// that may itself be refused. A stranded resource costs money; a dangling attachment costs nothing.
 	auto &db = DatabaseInstance::GetDatabase(client);
 	ResourceDeleter(db, deleter_function, instance->deleter_payload, instance->type, instance->name).Delete();
-	manager.Remove(data.name, instance->handle);
+	manager.Remove(instance->name, instance->type, instance->handle);
 	// Then clean up after it: the borrowing attachments now point at nothing, so detach them best-effort.
 	// Runs only after a successful teardown, so the scan never sits in front of the remote call.
 	DatabaseManager::Get(client).DetachResourceBorrowers(client, instance->name);

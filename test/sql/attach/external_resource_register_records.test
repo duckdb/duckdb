@@ -48,13 +48,14 @@ REGISTER EXTERNAL RESOURCE 'later@rr' AS r1 FROM MAP {'id': 'other'};
 ----
 registered	r1	later@rr	{id=other}
 
+# The error lists one deregister call per record, quoted so it can be run as given.
 statement error
 ATTACH TO EXTERNAL RESOURCE r1 AS r1;
 ----
-<REGEX>:.*external resource "r1" has 2 registrations: 'later@rr' \{id=a\}, 'later@rr' \{id=other\}.*
+<REGEX>:.*external resource "r1" has 2 registrations. Deregister the ones not meant: deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'a'\}::MAP\(VARCHAR, VARCHAR\)\); deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
 
 statement ok
-CALL deregister_external_resource('r1', handle := MAP {'id': 'other'});
+CALL deregister_external_resource('r1', type := 'later@rr', handle := MAP {'id': 'other'}::MAP(VARCHAR, VARCHAR));
 
 # Using a record resolves its type, and that is where an unknown type is reported. The record stays.
 statement error
@@ -145,3 +146,33 @@ query TTT
 SELECT name, type, handle FROM saved;
 ----
 r2	later@rr	{id=b, region=eu}
+
+# Two types can record the same handle under one name; the handle alone does not say which record is meant.
+statement ok
+REGISTER EXTERNAL RESOURCE 'web@rr' AS shared FROM MAP {'id': 's1'};
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'db@rr' AS shared FROM MAP {'id': 's1'};
+
+statement error
+CALL deregister_external_resource('shared', handle := MAP {'id': 's1'});
+----
+<REGEX>:.*external resource "shared" has 2 registrations.*
+
+# The type narrows the selector to one record; the other type's registration stays.
+statement ok
+CALL deregister_external_resource('shared', type := 'web@rr', handle := MAP {'id': 's1'});
+
+query T
+SELECT type FROM duckdb_external_resources() WHERE name = 'shared';
+----
+db@rr
+
+# A type nothing under the name matches is its own error, naming the selector.
+statement error
+CALL deregister_external_resource('shared', type := 'web@rr');
+----
+<REGEX>:.*"shared" is not registered with type 'web@rr'.*
+
+statement ok
+CALL deregister_external_resource('shared', type := 'db@rr');

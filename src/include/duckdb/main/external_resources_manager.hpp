@@ -92,11 +92,10 @@ public:
 	//! Record an instance: a no-op for an identical (name, type, handle) record, returning false; otherwise it is
 	//! added, also under a name other records use, and true is returned.
 	bool Record(ExternalResource instance);
-	//! Remove the instance with the given name. Returns it if present, nullptr otherwise; throws if several
-	//! records share the name.
-	unique_ptr<ExternalResource> Remove(const string &name);
-	//! Remove the record with the given name and handle. Returns it if present, nullptr otherwise.
-	unique_ptr<ExternalResource> Remove(const string &name, const Value &handle);
+	//! Remove the single record matching the selector: the name, narrowed by the type (when non-empty) and the
+	//! handle (when non-NULL). Returns it if exactly one matches, nullptr if none; throws if several match,
+	//! listing the deregister call for each.
+	unique_ptr<ExternalResource> Remove(const string &name, const string &type, const Value &handle);
 	//! The registered instance with the given name, or nullptr if none. Throws if several records share the
 	//! name: a use needs exactly one.
 	unique_ptr<ExternalResource> Lookup(const string &name) const;

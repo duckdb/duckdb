@@ -61,7 +61,7 @@ one	{id=other}
 statement error
 DESTROY EXTERNAL RESOURCE one;
 ----
-<REGEX>:.*external resource "one" has 2 registrations: 'a@rf' \{id=a1\}, 'a@rf' \{id=other\}. Deregister the ones not meant with deregister_external_resource\('one', handle := <handle>\).*
+<REGEX>:.*external resource "one" has 2 registrations. Deregister the ones not meant: deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'a1'\}::MAP\(VARCHAR, VARCHAR\)\); deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
 
 statement error
 ATTACH TO EXTERNAL RESOURCE one AS one_db;
