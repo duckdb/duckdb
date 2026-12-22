@@ -2101,8 +2101,8 @@ static bool ReadsReplacedBase(UpdateInfo &info, VisibilityBound visibility_bound
 	return info.version_number.load() < visibility_bound && !info.GetValueMask().CheckAllValid(info.N);
 }
 
-vector<pair<idx_t, vector<sel_t>>> UpdateSegment::GetRowsReadingBase(VisibilityBound visibility_bound) {
-	vector<pair<idx_t, vector<sel_t>>> result;
+vector<RowsReadingBase> UpdateSegment::GetRowsReadingBase(VisibilityBound visibility_bound) {
+	vector<RowsReadingBase> result;
 	auto read_lock = lock.GetSharedLock();
 	if (!root) {
 		return result;
@@ -2135,14 +2135,15 @@ vector<pair<idx_t, vector<sel_t>>> UpdateSegment::GetRowsReadingBase(VisibilityB
 		if (row_count == 0) {
 			continue;
 		}
-		vector<sel_t> rows;
-		rows.reserve(row_count);
+		RowsReadingBase vector_rows;
+		vector_rows.vector_index = vector_idx;
+		vector_rows.rows.reserve(row_count);
 		for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
 			if (reads_base[row]) {
-				rows.push_back(UnsafeNumericCast<sel_t>(row));
+				vector_rows.rows.push_back(UnsafeNumericCast<sel_t>(row));
 			}
 		}
-		result.emplace_back(vector_idx, std::move(rows));
+		result.push_back(std::move(vector_rows));
 	}
 	return result;
 }

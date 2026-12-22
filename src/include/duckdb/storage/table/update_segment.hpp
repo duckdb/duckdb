@@ -26,6 +26,12 @@ struct UpdateNode;
 struct UpdateStringHeap;
 struct UndoBufferAllocator;
 
+//! The rows of a vector whose updates take their old values from the base data
+struct RowsReadingBase {
+	idx_t vector_index;
+	vector<sel_t> rows;
+};
+
 //! The updates to one column of a row group
 //! Per vector, a root holds the newest values and a chain holds the older ones
 class UpdateSegment {
@@ -53,7 +59,7 @@ public:
 	void ClearIfUnused(VisibilityBound base_bound);
 	void MarkCommitted(transaction_t commit_id);
 	//! Per vector, the rows whose updates committed below the bound take their old values from the base data
-	vector<pair<idx_t, vector<sel_t>>> GetRowsReadingBase(VisibilityBound visibility_bound);
+	vector<RowsReadingBase> GetRowsReadingBase(VisibilityBound visibility_bound);
 	//! Copies those updates with their old values, which base_sel maps to positions in the fetched base data
 	void StoreBaseValues(VisibilityBound visibility_bound, idx_t vector_index, Vector &base_data,
 	                     const SelectionVector &base_sel);

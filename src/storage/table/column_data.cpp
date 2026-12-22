@@ -142,19 +142,17 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 	auto update_segment = GetUpdates();
 	if (update_segment && &target != this) {
 		// updates that read their old values from the base keep this column's, as the target's base is newer
-		for (auto &vector_rows : update_segment->GetRowsReadingBase(visibility_bound)) {
-			auto vector_index = vector_rows.first;
-			auto &rows = vector_rows.second;
-			auto vector_start = vector_index * STANDARD_VECTOR_SIZE;
+		for (auto &entry : update_segment->GetRowsReadingBase(visibility_bound)) {
+			auto vector_start = entry.vector_index * STANDARD_VECTOR_SIZE;
 			// fetch only those rows, and map each to its position in the fetched data
-			vector<idx_t> offsets(rows.size());
+			vector<idx_t> offsets(entry.rows.size());
 			SelectionVector base_sel(STANDARD_VECTOR_SIZE);
 			for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
 				base_sel.set_index(row, STANDARD_VECTOR_SIZE);
 			}
-			for (idx_t i = 0; i < rows.size(); i++) {
-				offsets[i] = vector_start + rows[i];
-				base_sel.set_index(rows[i], i);
+			for (idx_t i = 0; i < entry.rows.size(); i++) {
+				offsets[i] = vector_start + entry.rows[i];
+				base_sel.set_index(entry.rows[i], i);
 			}
 			auto &sel = *FlatVector::IncrementalSelectionVector();
 			// as in ValidityColumnData::UpdateWithBase, the parent's data holds the validity of an empty segment
@@ -165,7 +163,7 @@ void ColumnData::CheckpointUpdates(ColumnData &target, VisibilityBound visibilit
 				parent->FetchBaseRows(GetDatabase().GetContext(), offsets.data(), sel, offsets.size(), base_data, 0);
 			}
 			FetchBaseRows(GetDatabase().GetContext(), offsets.data(), sel, offsets.size(), base_data, 0);
-			update_segment->StoreBaseValues(visibility_bound, vector_index, base_data, base_sel);
+			update_segment->StoreBaseValues(visibility_bound, entry.vector_index, base_data, base_sel);
 		}
 	}
 	unique_lock<mutex> guard(updates->lock);
