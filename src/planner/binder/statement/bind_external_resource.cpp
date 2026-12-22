@@ -71,7 +71,7 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 	data.operation = ExternalResourceOperation::REGISTER;
 	BoundStatement result;
 	SetRecordResult(result);
-	result.plan = make_uniq<LogicalExternalResource>(std::move(data));
+	result.plan = make_uniq<LogicalExternalResource>(std::move(data), GenerateTableIndex());
 	result.plan->children.push_back(std::move(source.plan));
 
 	auto &properties = GetStatementProperties();
@@ -116,7 +116,7 @@ BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
 		}
 	}
 
-	result.plan = make_uniq<LogicalExternalResource>(std::move(data));
+	result.plan = make_uniq<LogicalExternalResource>(std::move(data), GenerateTableIndex());
 
 	auto &properties = GetStatementProperties();
 	properties.return_type = StatementReturnType::QUERY_RESULT;

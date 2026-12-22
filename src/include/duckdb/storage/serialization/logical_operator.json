@@ -1336,10 +1336,16 @@
         "id": 200,
         "name": "data",
         "type": "BoundExternalResource"
+      },
+      {
+        "id": 201,
+        "name": "table_index",
+        "type": "TableIndex"
       }
     ],
     "constructor": [
-      "data"
+      "data",
+      "table_index"
     ]
   },
   {
