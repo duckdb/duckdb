@@ -32,6 +32,8 @@ struct MatchStackFrame : public MatchProcess {
 	MatchState &state;
 	ArenaAllocator::Position mark;
 	PackratMatchState packrat;
+	//! The frame that waits for this one's result
+	optional_ptr<MatchStackFrame> parent;
 };
 namespace {
 
@@ -735,61 +737,56 @@ optional<MatcherResult> MatchStack::PushFrame(MatchInput input) {
 	}
 	auto &arena = input.state.context.process_allocator;
 	auto mark = arena.GetPosition();
-	arena_ptr<MatchStackFrame> owned;
-	try {
-		auto kind = input.matcher.IsStructural() ? input.matcher.Type() : MatcherType::CUSTOM;
-		switch (kind) {
-		case MatcherType::LIST: {
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<ListMatchFrame>(input.matcher.Cast<ListMatcher>(), input.state, mark, packrat));
-			auto &list_frame = static_cast<ListMatchFrame &>(*owned);
-			list_frame.InitializeListChain<DRIVER>(true);
-			list_frame.InitializeFirstChoice<DRIVER>();
-			break;
-		}
-
-		case MatcherType::CHOICE:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<ChoiceMatchFrame>(input.matcher.Cast<ChoiceMatcher>(), input.state, mark, packrat));
-			break;
-
-		case MatcherType::OPTIONAL: {
-			auto &optional = input.matcher.Cast<OptionalMatcher>();
-			auto &child = optional.GetChildMatcher();
-			if (child.IsStructural() && child.Type() == MatcherType::REPEAT && !child.IsPackratMemoized() &&
-			    !child.GetRule() && !optional.GetRule()) {
-				owned = arena_ptr<MatchStackFrame>(
-				    arena.Make<RepeatMatchFrame>(optional, child.Cast<RepeatMatcher>(), input.state, mark, packrat));
-			} else {
-				owned =
-				    arena_ptr<MatchStackFrame>(arena.Make<OptionalMatchFrame>(optional, input.state, mark, packrat));
-			}
-			break;
-		}
-
-		case MatcherType::REPEAT:
-			owned = arena_ptr<MatchStackFrame>(
-			    arena.Make<RepeatMatchFrame>(input.matcher.Cast<RepeatMatcher>(), input.state, mark, packrat));
-			break;
-		default:
-			owned = arena_ptr<MatchStackFrame>(arena.Make<OpaqueMatchFrame>(input, mark, packrat));
-			break;
-		}
-		frames.push_back(std::move(owned));
-	} catch (...) {
-		owned.reset();
-		arena.Rewind(mark);
-		throw;
+	arena_ptr<MatchStackFrame> frame;
+	auto kind = input.matcher.IsStructural() ? input.matcher.Type() : MatcherType::CUSTOM;
+	switch (kind) {
+	case MatcherType::LIST: {
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<ListMatchFrame>(input.matcher.Cast<ListMatcher>(), input.state, mark, packrat));
+		auto &list_frame = static_cast<ListMatchFrame &>(*frame);
+		list_frame.InitializeListChain<DRIVER>(true);
+		list_frame.InitializeFirstChoice<DRIVER>();
+		break;
 	}
+
+	case MatcherType::CHOICE:
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<ChoiceMatchFrame>(input.matcher.Cast<ChoiceMatcher>(), input.state, mark, packrat));
+		break;
+
+	case MatcherType::OPTIONAL: {
+		auto &optional = input.matcher.Cast<OptionalMatcher>();
+		auto &child = optional.GetChildMatcher();
+		if (child.IsStructural() && child.Type() == MatcherType::REPEAT && !child.IsPackratMemoized() &&
+		    !child.GetRule() && !optional.GetRule()) {
+			frame = arena_ptr<MatchStackFrame>(
+			    arena.Make<RepeatMatchFrame>(optional, child.Cast<RepeatMatcher>(), input.state, mark, packrat));
+		} else {
+			frame = arena_ptr<MatchStackFrame>(arena.Make<OptionalMatchFrame>(optional, input.state, mark, packrat));
+		}
+		break;
+	}
+
+	case MatcherType::REPEAT:
+		frame = arena_ptr<MatchStackFrame>(
+		    arena.Make<RepeatMatchFrame>(input.matcher.Cast<RepeatMatcher>(), input.state, mark, packrat));
+		break;
+	default:
+		frame = arena_ptr<MatchStackFrame>(arena.Make<OpaqueMatchFrame>(input, mark, packrat));
+		break;
+	}
+	frame->parent = top;
+	top = frame.release();
 	return nullopt;
 }
 
 void MatchStack::DestroyTopFrame() {
-	D_ASSERT(!frames.empty());
-	auto &frame = *frames.back();
-	auto &arena = frame.state.context.process_allocator;
-	auto mark = frame.mark;
-	frames.pop_back();
+	D_ASSERT(top);
+	arena_ptr<MatchStackFrame> frame(top.get());
+	auto &arena = frame->state.context.process_allocator;
+	auto mark = frame->mark;
+	top = frame->parent;
+	frame.reset();
 	arena.Rewind(mark);
 }
 
@@ -945,7 +942,7 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 			}
 			// PushFrame returns the cached result when the packrat cache already holds it
 			child_result = stack->PushFrame<DRIVER>(child);
-			current_frame = *stack->frames.back();
+			current_frame = *stack->top;
 			continue;
 		}
 		if (DRIVER == MatchDriver::SINGLE_STEP) {
@@ -953,11 +950,11 @@ MatchStep MatchStack::ExecuteInternal(optional_ptr<MatchStack> stack, MatchStack
 		}
 		frame.packrat.StoreResult(frame.input_matcher, frame.state, completed);
 		stack->DestroyTopFrame();
-		if (stack->frames.empty()) {
+		if (!stack->top) {
 			return MatchStep::Complete(completed);
 		}
 		child_result = completed;
-		current_frame = *stack->frames.back();
+		current_frame = *stack->top;
 	}
 }
 
@@ -975,13 +972,13 @@ MatchStack::~MatchStack() {
 
 void MatchStack::Clear() {
 	// Child processes can reference state owned by their parents.
-	while (!frames.empty()) {
+	while (top) {
 		DestroyTopFrame();
 	}
 }
 
 MatcherResult MatchStack::Execute(MatchInput input) {
-	D_ASSERT(frames.empty());
+	D_ASSERT(!top);
 	if (input.matcher.IsAtomic()) {
 		return ExecuteAtomicMatcher(input);
 	}
@@ -993,13 +990,12 @@ MatcherResult MatchStack::Execute(MatchInput input) {
 
 template <MatchDriver DRIVER>
 MatcherResult MatchStack::ExecuteFrames(MatchInput input) {
-	frames.reserve(INITIAL_FRAME_CAPACITY);
-	auto immediate = PushFrame<DRIVER>(input);
-	if (immediate) {
-		return *immediate;
-	}
 	try {
-		return ExecuteInternal<DRIVER>(this, *frames.back(), nullopt).GetResult();
+		auto immediate = PushFrame<DRIVER>(input);
+		if (immediate) {
+			return *immediate;
+		}
+		return ExecuteInternal<DRIVER>(this, *top, nullopt).GetResult();
 	} catch (...) {
 		Clear();
 		throw;

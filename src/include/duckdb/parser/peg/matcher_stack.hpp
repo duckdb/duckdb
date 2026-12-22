@@ -34,7 +34,6 @@ public:
 
 private:
 	friend struct MatchStackFrame;
-	static constexpr idx_t INITIAL_FRAME_CAPACITY = 64;
 
 	template <MatchDriver DRIVER>
 	MatcherResult ExecuteFrames(MatchInput input);
@@ -48,7 +47,8 @@ private:
 	void Clear();
 
 private:
-	vector<arena_ptr<MatchStackFrame>> frames;
+	//! The frame being run. Frames live in the process arena and are destroyed by the stack when they complete.
+	optional_ptr<MatchStackFrame> top;
 };
 
 } // namespace duckdb
