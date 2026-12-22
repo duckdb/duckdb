@@ -631,16 +631,10 @@ string PlanSignature::SerializedValue(const Value &value) {
 	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 }
 
-static void ClearNames(Expression &expr) {
-	expr.SetAlias(Identifier());
-	expr.SetQueryLocation(optional_idx());
-	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { ClearNames(child); });
-}
-
 string PlanSignature::SerializedExpression(const Expression &expr) {
 	try {
 		auto copy = expr.Copy();
-		ClearNames(*copy);
+		ClearPrivatePredicateMetadata(*copy);
 		MemoryStream stream;
 		BinarySerializer::Serialize(*copy, stream, SignatureOptions());
 		return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
