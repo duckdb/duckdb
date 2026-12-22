@@ -107,6 +107,11 @@ jobs:
           echo "EXTRA_CMAKE_VARIABLES=${EXTRA_CMAKE_VARIABLES:-} -DENABLE_SANITIZER=FALSE" >> "$GITHUB_ENV"
         fi
 
+    - name: Set native platform
+      env:
+        NATIVE_PLATFORM: ${{ runner.arch == 'ARM64' && 'osx_arm64' || 'osx_amd64' }}
+      run: echo "DUCKDB_PLATFORM=$NATIVE_PLATFORM" >> "$GITHUB_ENV"
+
     - name: Build
       timeout-minutes: 60
       run: python3 scripts/ci/retry.py -- make
