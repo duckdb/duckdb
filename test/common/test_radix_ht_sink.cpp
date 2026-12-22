@@ -1541,6 +1541,35 @@ TEST_CASE("An exported chunk of wide states holds one export batch", "[radix_ht_
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }
 
+TEST_CASE("A thread's size changes reach the sink-wide totals", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 1);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	// New groups with NULL payloads grow the rows but not the arena, at most 1M rows at every vector size
+	fixture.Keys(0, NumericLimits<idx_t>::Maximum());
+	fixture.Sink();
+	const auto row_size = global.total_row_size.load();
+	idx_t offset = STANDARD_VECTOR_SIZE;
+	for (; offset < 1024 * 1024 && global.total_row_size.load() == row_size; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+	}
+	REQUIRE(global.total_row_size.load() > row_size);
+	REQUIRE(global.total_row_size.load() == local.counted_row_size);
+	// A chunk that grows the arena by more than its block step raises the step, a chunk without growth lowers it
+	fixture.SetPayload(Value(string(2 * ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY / STANDARD_VECTOR_SIZE + 1, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto arena_step = global.total_arena_step.load();
+	fixture.SetPayload(Value(LogicalType::VARCHAR));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	REQUIRE(global.total_arena_step.load() < arena_step);
+	REQUIRE(global.total_arena_step.load() == local.counted_arena_step);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == offset);
+}
+
 TEST_CASE("A reduced reservation does not prevent external aggregation", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("128MB");
 	auto &global = fixture.Global();

@@ -286,17 +286,22 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	return arena_size + MaxValue(step, lstate.last_arena_delta);
 }
 
-// Add the change in this thread's arena size to the sink-wide total
+// Add the changes in this thread's row and arena sizes to the sink-wide totals
 static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
 	const auto total_size = lstate.GetSizeInBytes();
 	const auto row_size = total_size - MinValue(total_size, arena_size);
-	gstate.total_row_size += row_size - lstate.counted_row_size;
-	lstate.counted_row_size = row_size;
 	lstate.last_arena_delta = arena_size - MinValue(arena_size, lstate.counted_arena_size);
 	const auto arena_step = MaxValue(MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
 	                                                 ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY),
 	                                 lstate.last_arena_delta);
+	if (row_size == lstate.counted_row_size && arena_size == lstate.counted_arena_size &&
+	    arena_step == lstate.counted_arena_step) {
+		// Few-group aggregates stop growing, so skip the shared updates
+		return;
+	}
+	gstate.total_row_size += row_size - lstate.counted_row_size;
+	lstate.counted_row_size = row_size;
 	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
 	gstate.total_arena_step += arena_step - lstate.counted_arena_step;
 	lstate.counted_arena_size = arena_size;
