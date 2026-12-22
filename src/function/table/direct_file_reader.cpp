@@ -1,8 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/function/table/direct_file_reader.hpp"
 
+#include "duckdb/function/table/direct_file_reader.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/function/table/read_file.hpp"
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"

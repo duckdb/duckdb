@@ -17,6 +17,7 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
+#include <exception>
 #include <functional>
 
 namespace duckdb {
@@ -224,6 +225,10 @@ struct HTTPResponse {
 	HTTPStatusCode status;
 	string url;
 	string body;
+	//! True if BUFFER_BOUNDED discarded body bytes.
+	bool body_truncated = false;
+	//! True if a response callback requested STOP.
+	bool stopped_by_callback = false;
 	HTTPRequestError request_error;
 	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
 	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
@@ -235,6 +240,7 @@ public:
 	string GetHeaderValue(const string &key) const;
 
 	//! True for 2xx or 304 responses without a request error.
+	//! The body may be incomplete if delivery was stopped.
 	bool Success() const;
 
 	bool HasRequestError() const;
@@ -253,8 +259,22 @@ enum class HTTPErrorPolicy : uint8_t {
 	RETURN_ERRORS
 };
 
+enum class HTTPResponseAction : uint8_t {
+	//! Continue delivery through the registered callbacks, buffering the full body if no content callback is set.
+	CONTINUE,
+	//! Buffer the entire current chunk and remaining body in HTTPResponse::body without further content callbacks.
+	BUFFER,
+	//! Stop delivery without retrying this response.
+	STOP,
+	//! Like BUFFER, but discard bytes beyond the first 64 KiB of the buffered portion.
+	BUFFER_BOUNDED
+};
+
 struct BaseRequest {
-	BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params);
+	BaseRequest(
+	    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+	    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler = nullptr,
+	    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler = nullptr);
 	// Out-of-line so the symbol is emitted/exported for loadable (WASM side-module) extensions.
 	// Non-virtual on purpose: these types carry no vtable and are only destroyed as their concrete
 	// stack type, so keeping the dtor non-virtual preserves object layout / ABI.
@@ -270,6 +290,12 @@ struct BaseRequest {
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
+	//! Callback support depends on the provider and request method.
+	//! Optional callback invoked with response headers before body delivery.
+	//! The response is borrowed until the callback returns.
+	std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler;
+	//! Optional body callback. The bytes are borrowed until the callback returns.
+	std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler;
 
 	//! Requests will optionally contain their timings
 	bool have_request_timing = false;
@@ -295,6 +321,13 @@ struct BaseRequest {
 		return reinterpret_cast<const TARGET &>(*this);
 	}
 
+	//! Deliver final response headers before body bytes. Returns false to stop delivery.
+	DUCKDB_API bool OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept;
+	//! Deliver content chunks according to the response-local routing. Returns false to stop delivery.
+	DUCKDB_API bool OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept;
+	//! Finish after the transport returns, rethrowing any callback exception.
+	DUCKDB_API unique_ptr<HTTPResponse> FinalizeResponse(HTTPRequestError error = {});
+
 	static HTTPHeaders MergeHeaders(const HTTPHeaders &headers, HTTPParams &params) {
 		HTTPHeaders result = headers;
 		for (const auto &header : params.extra_headers) {
@@ -302,20 +335,50 @@ struct BaseRequest {
 		}
 		return result;
 	}
+
+private:
+	friend class HTTPUtil;
+	friend class HTTPClient;
+
+	struct ResponseDelivery {
+		bool
+		OnHeaders(unique_ptr<HTTPResponse> response, const string &url,
+		          const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept;
+		bool
+		OnContent(const_data_ptr_t data, idx_t data_length,
+		          const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept;
+		void Reset();
+		unique_ptr<HTTPResponse> Finalize(HTTPRequestError error, const string &url);
+
+		bool CallbackStopped() const {
+			return callback_stopped;
+		}
+
+	private:
+		void ApplyAction(HTTPResponseAction action);
+
+	private:
+		unique_ptr<HTTPResponse> delivery_response;
+		//! Once selected, core buffering lasts until the next attempt, without changing callback registration.
+		HTTPResponseAction buffer_action = HTTPResponseAction::CONTINUE;
+		bool callback_stopped = false;
+		std::exception_ptr callback_exception;
+	};
+
+	//! Per-attempt delivery state, sends on the same request must not overlap.
+	ResponseDelivery response_delivery;
 };
 
 struct GetRequestInfo : public BaseRequest {
 	GetRequestInfo(const string &url, const HTTPHeaders &headers, HTTPParams &params,
-	               std::function<bool(const HTTPResponse &response)> response_handler_p,
-	               std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler_p)
-	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params), content_handler(std::move(content_handler_p)),
-	      response_handler(std::move(response_handler_p)) {
+	               std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler_p = nullptr,
+	               std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)>
+	                   response_content_handler_p = nullptr)
+	    : BaseRequest(RequestType::GET_REQUEST, url, headers, params, std::move(response_headers_handler_p),
+	                  std::move(response_content_handler_p)) {
 	}
 
 	DUCKDB_API ~GetRequestInfo();
-
-	std::function<bool(const_data_ptr_t data, idx_t data_length)> content_handler;
-	std::function<bool(const HTTPResponse &response)> response_handler;
 };
 
 struct PutRequestInfo : public BaseRequest {
@@ -364,7 +427,6 @@ struct PostRequestInfo : public BaseRequest {
 
 	const_data_ptr_t buffer_in;
 	idx_t buffer_in_len;
-	string buffer_out;
 	//! Used to send a GET request with a body (non-standard but supported by some servers)
 	bool send_post_as_get_request = false;
 };
@@ -395,8 +457,12 @@ public:
 	//! Must account for connection-affecting state not represented by HTTPTransportConfig.
 	DUCKDB_API virtual bool CanReuse(const HTTPParams &http_params) const;
 
+protected:
 	//! Request methods must return a response or throw, never null.
 	//! Report transport failures through HTTPResponse::request_error.
+	//! Providers using OnResponseHeaders/OnResponseContent must stop when either returns false.
+	//! Complete event delivery with FinalizeResponse after the transport returns.
+	//! Only cancellation caused by that stop may be omitted from the returned request error.
 	virtual unique_ptr<HTTPResponse> Get(GetRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Put(PutRequestInfo &info) = 0;
 	virtual unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) = 0;
@@ -405,10 +471,13 @@ public:
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
 	//! Defaults to NotImplemented so providers that predate PATCH keep compiling.
 	DUCKDB_API virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info);
+
+public:
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
 
+	//! Reset response delivery and dispatch one attempt to the provider.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 
 	const string &GetBaseUrl() const {

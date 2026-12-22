@@ -1,4 +1,7 @@
 #include "catch.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
