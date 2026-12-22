@@ -1,0 +1,205 @@
+# name: test/sql/function/list/lambdas/nested_lambda_references.test
+# description: Test lambda bodies that refer to their own parameters, to those of enclosing lambdas and to columns
+# group: [lambdas]
+
+statement ok
+CREATE TABLE t (i INT, j INT, l INT[]);
+
+statement ok
+INSERT INTO t VALUES (1, 10, [1, 2, 3]), (2, 20, [4, 5]), (3, 30, []), (4, 40, NULL);
+
+# the inner lambda refers to the parameter of the enclosing lambda more than once, and to a column
+query II
+SELECT i, list_transform(l, lambda a: list_transform([a, j], lambda b: a + b + i + a)) FROM t ORDER BY i;
+----
+1	[[4, 13], [7, 15], [10, 17]]
+2	[[14, 30], [17, 32]]
+3	[]
+4	NULL
+
+# the column comes first, and both are referenced again
+query II
+SELECT i, list_transform(l, lambda a: list_transform([i], lambda b: i + b + a + j + a + i)) FROM t ORDER BY i;
+----
+1	[[15], [17], [19]]
+2	[[34], [36]]
+3	[]
+4	NULL
+
+# three levels: the innermost lambda refers to the parameters of both enclosing lambdas, and to their indexes
+query II
+SELECT i, list_transform(l, lambda a, ai: list_transform([a], lambda b, bi: list_transform([b + j], lambda c: c + a + ai + bi + i + a))) FROM t ORDER BY i;
+----
+1	[[[16]], [[20]], [[24]]]
+2	[[[36]], [[40]]]
+3	[]
+4	NULL
+
+# the lambda in between does not refer to the parameter of the outermost lambda itself
+query I
+SELECT list_transform(l, lambda a: list_transform([1, 2], lambda b: list_transform([10, 20], lambda c: a * 100 + c))) FROM t WHERE i = 2;
+----
+[[[410, 420], [410, 420]], [[510, 520], [510, 520]]]
+
+# four levels
+query I
+SELECT list_transform([1, 2], lambda a: list_transform([10], lambda b: list_transform([100], lambda c: list_transform([1000], lambda d: a + b + c + d + a))));
+----
+[[[[1112]]], [[[1114]]]]
+
+# the parameter of the enclosing lambda is the list of the inner function
+query I
+SELECT list_transform([[1, 2], [3]], lambda a: list_transform(a, lambda b: b + len(a)));
+----
+[[3, 4], [4]]
+
+# an inner parameter hides the parameter of the enclosing lambda
+query I
+SELECT list_transform([1, 2], lambda x: list_transform([x, 10], lambda x: x + 1));
+----
+[[2, 11], [3, 11]]
+
+# a lambda in the list of the inner function, which the body of the outer lambda evaluates
+query II
+SELECT i, list_transform(l, lambda a: list_transform(list_filter([a, i, j], lambda q: q >= a), lambda b: b - a + i)) FROM t ORDER BY i;
+----
+1	[[1, 1, 10], [1, 9], [1, 8]]
+2	[[2, 18], [2, 17]]
+3	[]
+4	NULL
+
+# two lambdas next to each other in the body of a lambda
+query II
+SELECT i, list_transform(l, lambda a: list_concat(list_transform([a], lambda b: b + j + a), list_transform([i], lambda c: c + a + i))) FROM t ORDER BY i;
+----
+1	[[12, 3], [14, 4], [16, 5]]
+2	[[28, 8], [30, 9]]
+3	[]
+4	NULL
+
+# an index parameter, alone and next to the parameters of an enclosing lambda
+query III
+SELECT i, list_filter(l, lambda x, idx: x + idx > i + 3), list_transform(l, lambda x, idx: list_transform([idx], lambda y: y + x + idx + j)) FROM t ORDER BY i;
+----
+1	[3]	[[13], [16], [19]]
+2	[5]	[[26], [29]]
+3	[]	[]
+4	NULL	NULL
+
+# list_reduce: a nested lambda captures the accumulator
+query II
+SELECT i, list_reduce(l, lambda acc, x: acc + list_sum(list_transform([x, i], lambda y: y + acc))) FROM t WHERE len(l) > 0 ORDER BY i;
+----
+1	22
+2	19
+
+# with an initial value and an index
+query II
+SELECT i, list_reduce(l, lambda acc, x, idx: acc + list_sum(list_transform([x, idx], lambda y: y * acc + j)), i) FROM t ORDER BY i;
+----
+1	965
+2	456
+3	3
+4	NULL
+
+# the accumulator is the initial value of a nested list_reduce, which also captures it
+query II
+SELECT i, list_reduce(l, lambda acc, x: list_reduce([x, i], lambda acc2, y: acc2 + y + acc, acc)) FROM t WHERE len(l) > 0 ORDER BY i;
+----
+1	22
+2	19
+
+# invoke
+query II
+SELECT i, invoke(lambda x, y: list_transform(l, lambda e: invoke(lambda z: z + x + e + y, j)), i, i * 2) FROM t ORDER BY i;
+----
+1	[14, 15, 16]
+2	[30, 31]
+3	[]
+4	NULL
+
+# prepared statement parameters, next to the parameter of an enclosing lambda and a column
+statement ok
+PREPARE nested_parameters AS SELECT i, list_transform(l, lambda a: list_transform([a, $1], lambda b: a + b + i + $2 + a + $1)) FROM t ORDER BY i;
+
+query II
+EXECUTE nested_parameters(100, 1000);
+----
+1	[[1104, 1203], [1107, 1205], [1110, 1207]]
+2	[[1114, 1210], [1117, 1212]]
+3	[]
+4	NULL
+
+query II
+EXECUTE nested_parameters(0, -1);
+----
+1	[[3, 2], [6, 4], [9, 6]]
+2	[[13, 9], [16, 11]]
+3	[]
+4	NULL
+
+statement ok
+PREPARE reduce_parameters AS SELECT i, list_reduce(l, lambda acc, x: acc + x + ?::INT + list_sum(list_transform([i], lambda y: y + acc + ?::INT))::INT, ?::INT) FROM t ORDER BY i;
+
+query II
+EXECUTE reduce_parameters(1, 2, 3);
+----
+1	63
+2	40
+3	3
+4	NULL
+
+# lambdas in the arguments of a table function are evaluated while binding
+query I
+SELECT * FROM generate_series(1, len(list_filter([1, 2, 3, 4], lambda x: len(list_filter([1, 2, 3], lambda y: y < x)) >= 2)));
+----
+1
+2
+
+query I
+SELECT count(*) FROM range(list_reduce([1, 2, 3], lambda acc, x: acc + list_reduce([x, acc], lambda acc2, y: acc2 + y + acc)));
+----
+18
+
+query I
+SELECT count(*) FROM range(len(list_transform([1, 2, 3], lambda x, idx: list_transform([x], lambda y: y + x + idx))));
+----
+3
+
+# a lambda in a correlated subquery captures the columns of both queries
+query II
+SELECT i, (SELECT list_transform(l, lambda x: list_transform([x], lambda y: y + x + i + t2.j)) FROM t t2 WHERE t2.i = t.i) FROM t ORDER BY i;
+----
+1	[[13], [15], [17]]
+2	[[30], [32]]
+3	[]
+4	NULL
+
+# a subquery in the body of a lambda cannot refer to its parameters
+statement error
+SELECT list_transform(l, lambda x: (SELECT x + 1)) FROM t;
+----
+subqueries in lambda expressions are not supported
+
+statement error
+SELECT list_transform(l, lambda x: (SELECT list_transform([1], lambda y: y + x))) FROM t;
+----
+subqueries in lambda expressions are not supported
+
+# the arguments of a macro with nested lambdas are parameters of an enclosing lambda
+statement ok
+CREATE MACRO nested_macro(a, b) AS list_transform(a, lambda p: list_transform([b], lambda q: p + q + b + p));
+
+query II
+SELECT i, list_transform(l, lambda x: nested_macro([x, i], x)) FROM t ORDER BY i;
+----
+1	[[[4], [4]], [[8], [6]], [[12], [8]]]
+2	[[[16], [12]], [[20], [14]]]
+3	[]
+4	NULL
+
+# the body prints the names of the parameters and of the columns
+query II
+EXPLAIN SELECT list_transform(l, lambda a: list_transform([a], lambda b: a + b + i)) FROM t;
+----
+physical_plan	<REGEX>:.*lambda a: list_transform\(list_value\(a\), lambda b: \(\(a \+ b\) \+ i\)\).*

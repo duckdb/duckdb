@@ -250,7 +250,7 @@ struct ScopedScope {
 
 //! Whether an enclosing lambda binds this name. A pattern variable and a lambda parameter can be
 //! spelled the same way, and the lambda's is the one in scope.
-static bool BoundByLambda(optional_ptr<vector<DummyBinding>> lambda_bindings, const Identifier &name) {
+static bool BoundByLambda(optional_ptr<vector<LambdaBinding>> lambda_bindings, const Identifier &name) {
 	if (!lambda_bindings) {
 		return false;
 	}

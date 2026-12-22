@@ -28,6 +28,10 @@ FunctionStatisticsInput::TryPropagateLambdaStats(ClientContext &context, idx_t l
 	}
 	auto &lambda = children[lambda_arg_idx]->Cast<BoundLambdaExpression>();
 	D_ASSERT(capture_stats.empty() || capture_stats.size() == lambda.Captures().size());
+	if (arg_stats.size() != lambda.ParameterCount()) {
+		// the body finds its parameters and captures by the number of parameters
+		return nullptr;
+	}
 	// the input of the lambda body is the arguments of the lambda followed by its captures
 	auto &body_input_stats = arg_stats;
 	for (auto &stats : capture_stats) {
@@ -41,14 +45,14 @@ FunctionStatisticsInput::TryPropagateLambdaStats(ClientContext &context, idx_t l
 	}
 	if (propagator) {
 		// rewrites the body of the lambda, which is the one that the function executes
-		return propagator->PropagateLambdaStatistics(lambda.LambdaExprMutable(), body_input_stats);
+		return propagator->PropagateLambdaStatistics(lambda, body_input_stats);
 	}
 	// another caller, whose statistics need not hold for every row: derive those of the body without rewriting it
 	vector<optional_ptr<const BaseStatistics>> borrowed_stats;
 	for (auto &stats : body_input_stats) {
 		borrowed_stats.push_back(stats.get());
 	}
-	return ExpressionFilter::TryGetExpressionStatistics(context, *lambda.LambdaExpr(), borrowed_stats);
+	return ExpressionFilter::TryGetLambdaStatistics(context, lambda, borrowed_stats);
 }
 
 } // namespace duckdb

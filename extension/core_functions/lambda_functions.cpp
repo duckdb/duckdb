@@ -24,11 +24,11 @@ namespace duckdb {
 //! LambdaExecuteInfo holds information for executing the lambda expression on an input chunk and
 //! a resulting lambda chunk.
 struct LambdaExecuteInfo {
-	LambdaExecuteInfo(Context &context, const Expression &lambda_expr,
+	LambdaExecuteInfo(Context &context, const BoundLambdaExpression &lambda,
 	                  const vector<LambdaFunctions::ColumnInfo> &column_infos, const bool has_index,
 	                  const Vector &child_vector)
 	    : has_index(has_index) {
-		expr_executor = make_uniq<ExpressionExecutor>(context, lambda_expr);
+		expr_executor = make_uniq<ExpressionExecutor>(context, lambda);
 
 		// get the input types for the input chunk
 		vector<LogicalType> input_types;
@@ -41,7 +41,7 @@ struct LambdaExecuteInfo {
 		}
 
 		// get the result types
-		vector<LogicalType> result_types {lambda_expr.GetReturnType()};
+		vector<LogicalType> result_types {lambda.LambdaExpr()->GetReturnType()};
 
 		// initialize the data chunks
 		input_chunk.InitializeEmpty(input_types);
@@ -238,14 +238,16 @@ void ListLambdaBindData::Serialize(Serializer &serializer, const optional_ptr<co
 		// versions before v2.1.0 execute the lambda body that they read from the bind data
 		auto lambda = LegacyLambda::Get(serializer.GetSerializationData()).serialized;
 		optional_ptr<const Expression> lambda_expr = lambda ? lambda->LambdaExpr().get() : nullptr;
+		LegacyLambdaBody body(serializer.GetSerializationData(), lambda ? lambda->ParameterCount() : 0);
 		serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", lambda_expr);
 	}
 	serializer.WriteProperty(102, "has_index", bind_data.has_index);
 	serializer.WritePropertyWithDefault<bool>(103, "has_initial", bind_data.has_initial, false);
 }
 
-unique_ptr<FunctionData> ListLambdaBindData::Deserialize(Deserializer &deserializer,
-                                                         BoundScalarFunction &bound_function) {
+static unique_ptr<FunctionData> DeserializeListLambdaBindData(Deserializer &deserializer,
+                                                              BoundScalarFunction &bound_function,
+                                                              const idx_t accumulator_count) {
 	auto return_type = deserializer.ReadProperty<LogicalType>(100, "return_type");
 	auto legacy_lambda_expr = deserializer.ReadPropertyWithExplicitDefault<unique_ptr<Expression>>(
 	    101, "lambda_expr", unique_ptr<Expression>());
@@ -256,8 +258,8 @@ unique_ptr<FunctionData> ListLambdaBindData::Deserialize(Deserializer &deseriali
 	if (legacy_lambda_expr) {
 		// written for a version before v2.1.0: this is the body to execute, which belongs to the lambda child
 		lambda_expr = legacy_lambda_expr.get();
-		// the parameter count is only read while binding, so recovering it approximately is good enough here
-		const idx_t parameter_count = has_index ? 2 : 1;
+		// the parameters of the lambda are the element, an accumulator for list_reduce, and optionally the index
+		const idx_t parameter_count = 1 + accumulator_count + (has_index ? 1 : 0);
 		LegacyLambda::Get(deserializer.GetSerializationData()).deserialized = make_uniq<BoundLambdaExpression>(
 		    ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(legacy_lambda_expr), parameter_count);
 	} else if (!LambdaFunctions::IsNullList(bound_function)) {
@@ -268,6 +270,16 @@ unique_ptr<FunctionData> ListLambdaBindData::Deserialize(Deserializer &deseriali
 		bound_function.SetVolatile();
 	}
 	return make_uniq<ListLambdaBindData>(return_type, has_index, has_initial);
+}
+
+unique_ptr<FunctionData> ListLambdaBindData::Deserialize(Deserializer &deserializer,
+                                                         BoundScalarFunction &bound_function) {
+	return DeserializeListLambdaBindData(deserializer, bound_function, 0);
+}
+
+unique_ptr<FunctionData> ListLambdaBindData::DeserializeReduce(Deserializer &deserializer,
+                                                               BoundScalarFunction &bound_function) {
+	return DeserializeListLambdaBindData(deserializer, bound_function, 1);
 }
 
 //===--------------------------------------------------------------------===//
@@ -316,7 +328,7 @@ static void ExecuteLambda(DataChunk &args, ExpressionState &state, Vector &resul
 	info.child_vector->ToUnifiedFormat(child_info.format);
 
 	// get the expression executor
-	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda_expr, info.column_infos, info.has_index,
+	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda, info.column_infos, info.has_index,
 	                               *info.child_vector);
 
 	// get list_filter specific info

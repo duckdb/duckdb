@@ -38,7 +38,7 @@ static LogicalType ListTransformBindLambda(ClientContext &context, const vector<
 
 //! Whether the expression is the element, or a monotone function of it whose bounds come only from those of the element
 static bool IsMonotoneInElement(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA_REF) {
 		return true;
 	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
@@ -77,8 +77,10 @@ static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, Fun
 	// statistics can let the optimizer skip the call, which must not hide errors or side effects of the list or lambda
 	auto &list_expr = *input.expr.GetChildren()[0];
 	// only the list of a scan column in a table filter: the statistics of any other list can stem from a producer
-	// with side effects that the optimizer removes once the statistics fold its use
-	if (list_expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+	// with side effects that the optimizer removes once the statistics fold its use. The same holds for a list that
+	// the body of an enclosing lambda reads from its input
+	if (list_expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+	    list_expr.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA_REF) {
 		return nullptr;
 	}
 	if (list_expr.IsVolatile() || list_expr.CanThrow() || lambda_expr.IsVolatile() || lambda_expr.CanThrow()) {
@@ -89,9 +91,8 @@ static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, Fun
 	if (!IsMonotoneInElement(lambda_expr)) {
 		return nullptr;
 	}
-	auto &element_stats = ListStats::GetChildStats(list_stats);
-	auto lambda_stats = ExpressionFilter::TryGetExpressionStatistics(
-	    context, lambda_expr, array_ptr<const BaseStatistics>(&element_stats, 1));
+	vector<optional_ptr<const BaseStatistics>> element_stats {&ListStats::GetChildStats(list_stats)};
+	auto lambda_stats = ExpressionFilter::TryGetLambdaStatistics(context, *lambda, element_stats);
 	if (!lambda_stats) {
 		return nullptr;
 	}

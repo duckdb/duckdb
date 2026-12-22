@@ -82,7 +82,7 @@ struct LambdaInvokeState final : public FunctionLocalState {
 			input_types.push_back(capture->GetReturnType());
 		}
 
-		auto executor = make_uniq<ExpressionExecutor>(state.GetContext(), *bound_lambda_expr.LambdaExpr());
+		auto executor = make_uniq<ExpressionExecutor>(state.GetContext(), bound_lambda_expr);
 		return make_uniq<LambdaInvokeState>(std::move(executor), input_types, parameter_count);
 	}
 };

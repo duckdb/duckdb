@@ -38,6 +38,10 @@ public:
 	DUCKDB_API explicit ExpressionExecutor(DatabaseInstance &db);
 	DUCKDB_API ExpressionExecutor(DatabaseInstance &db, const Expression &expression);
 	DUCKDB_API ExpressionExecutor(DatabaseInstance &db, const vector<unique_ptr<Expression>> &expressions);
+	//! Creates the executor of the body of a lambda, for the function that the lambda is passed to. The chunk that it
+	//! executes on is the input chunk of the body, which holds the parameters in reverse order, followed by the
+	//! captures
+	DUCKDB_API ExpressionExecutor(Context &context, const BoundLambdaExpression &lambda);
 	ExpressionExecutor(ExpressionExecutor &&) = delete;
 
 	//! The expressions of the executor
@@ -116,6 +120,8 @@ protected:
 
 	static unique_ptr<ExpressionState> InitializeState(const BoundReferenceExpression &expr,
 	                                                   ExpressionExecutorState &state);
+	static unique_ptr<ExpressionState> InitializeState(const BoundLambdaRefExpression &expr,
+	                                                   ExpressionExecutorState &state);
 	static unique_ptr<ExpressionState> InitializeState(const BoundCaseExpression &expr, ExpressionExecutorState &state);
 	static unique_ptr<ExpressionState> InitializeState(const BoundConjunctionExpression &expr,
 	                                                   ExpressionExecutorState &state);
@@ -156,6 +162,8 @@ protected:
 	                         idx_t count, Vector &values, optional_ptr<Vector> error_flags);
 	void Execute(const BoundReferenceExpression &expr, ExpressionState *state, const SelectionVector *sel, idx_t count,
 	             Vector &result);
+	void Execute(const BoundLambdaRefExpression &expr, ExpressionState *state, const SelectionVector *sel, idx_t count,
+	             Vector &result);
 
 	//! Execute the (boolean-returning) expression and generate a selection vector with all entries that are "true" in
 	//! the result
@@ -182,5 +190,7 @@ private:
 	vector<unique_ptr<ExpressionExecutorState>> states;
 	//! The vector verification (debug setting)
 	DebugVectorVerification debug_vector_verification = DebugVectorVerification::NONE;
+	//! The number of parameters of the lambda, if this executes the body of one
+	optional_idx lambda_parameter_count;
 };
 } // namespace duckdb

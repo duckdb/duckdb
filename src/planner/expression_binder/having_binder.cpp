@@ -18,8 +18,7 @@ HavingBinder::HavingBinder(Binder &binder, ClientContext &context, BoundSelectNo
 
 BindResult HavingBinder::BindLambdaReference(const LambdaRefExpression &expr, idx_t depth) {
 	D_ASSERT(lambda_bindings && expr.LambdaIndex() < lambda_bindings->size());
-	auto &lambda_ref = expr.Cast<LambdaRefExpression>();
-	return (*lambda_bindings)[expr.LambdaIndex()].Bind(lambda_ref, depth);
+	return LambdaBinding::Bind(*lambda_bindings, expr);
 }
 
 BindResult HavingBinder::BindColumnRef(const ParsedExpression &expr_p, idx_t depth, bool root_expression) {

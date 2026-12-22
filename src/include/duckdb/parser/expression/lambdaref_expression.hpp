@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-struct DummyBinding;
+struct LambdaBinding;
 
 //! Represents a reference to a lambda parameter
 class LambdaRefExpression : public ParsedExpression {
@@ -47,7 +47,7 @@ public:
 	unique_ptr<ParsedExpression> Copy() const override;
 
 	//! Traverses the lambda_bindings to find a matching binding for the column_name
-	static unique_ptr<ParsedExpression> FindMatchingBinding(optional_ptr<vector<DummyBinding>> &lambda_bindings,
+	static unique_ptr<ParsedExpression> FindMatchingBinding(optional_ptr<vector<LambdaBinding>> &lambda_bindings,
 	                                                        const Identifier &parameter_name);
 
 	void Serialize(Serializer &serializer) const override;

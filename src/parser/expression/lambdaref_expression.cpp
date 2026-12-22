@@ -24,7 +24,7 @@ string LambdaRefExpression::ToString() const {
 }
 
 unique_ptr<ParsedExpression>
-LambdaRefExpression::FindMatchingBinding(optional_ptr<vector<DummyBinding>> &lambda_bindings,
+LambdaRefExpression::FindMatchingBinding(optional_ptr<vector<LambdaBinding>> &lambda_bindings,
                                          const Identifier &column_name) {
 	// if this is a lambda parameter, then we temporarily add a BoundLambdaRef,
 	// which we capture and remove later

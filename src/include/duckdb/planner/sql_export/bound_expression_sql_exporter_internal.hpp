@@ -23,8 +23,8 @@ class BoundConjunctionExpression;
 class BoundConstantExpression;
 class BoundFunctionExpression;
 class BoundLambdaExpression;
+class BoundLambdaRefExpression;
 class BoundOperatorExpression;
-class BoundReferenceExpression;
 class BoundUnnestExpression;
 class BoundWindowExpression;
 
@@ -126,8 +126,8 @@ private:
 	                                                            const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportConstant(const BoundConstantExpression &expression,
 	                                              const LogicalPlanVerificationPath &path);
-	BoundExpressionSQLExportResult ExportReference(const BoundReferenceExpression &expression,
-	                                               const LogicalPlanVerificationPath &path);
+	BoundExpressionSQLExportResult ExportLambdaReference(const BoundLambdaRefExpression &expression,
+	                                                     const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportLambda(const BoundLambdaExpression &lambda,
 	                                            const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportColumnRef(const BoundColumnRefExpression &expression,
@@ -170,7 +170,12 @@ private:
 	void ExportChildren(const vector<ChildExpression> &source, const LogicalPlanVerificationPath &path,
 	                    vector<unique_ptr<ParsedExpression>> &result, vector<LogicalPlanVerificationIssue> &issues);
 	const BoundExpressionSQLExportContext &context;
-	vector<vector<unique_ptr<ParsedExpression>>> lambda_reference_scopes;
+	//! What the references in the body of a lambda export as
+	struct LambdaReferenceScope {
+		vector<unique_ptr<ParsedExpression>> parameters;
+		vector<unique_ptr<ParsedExpression>> captures;
+	};
+	vector<LambdaReferenceScope> lambda_reference_scopes;
 };
 
 } // namespace duckdb

@@ -55,6 +55,36 @@ private:
 	SerializationData &data;
 };
 
+//! Versions before v2.1.0 refer to the parameters and captures of a lambda by their position in the input chunk of its
+//! body, which depends on the number of parameters. This carries that number while a lambda body is serialized
+struct LegacyLambdaBody final : public SerializationData::CustomData {
+public:
+	LegacyLambdaBody(SerializationData &data_p, idx_t parameter_count_p)
+	    : parameter_count(parameter_count_p), data(data_p) {
+		data.SetCustom(*this);
+	}
+	~LegacyLambdaBody() override { // NOLINT(bugprone-exception-escape): only throws if the stack invariant is broken
+		data.UnsetCustom<LegacyLambdaBody>();
+	}
+	LegacyLambdaBody(const LegacyLambdaBody &) = delete;
+	LegacyLambdaBody &operator=(const LegacyLambdaBody &) = delete;
+
+	static string GetType() {
+		return "legacy_lambda_body";
+	}
+	//! The innermost lambda body that is being serialized
+	static LegacyLambdaBody &Get(SerializationData &data) {
+		return data.GetCustom<LegacyLambdaBody>();
+	}
+
+public:
+	//! The number of parameters of the lambda
+	const idx_t parameter_count;
+
+private:
+	SerializationData &data;
+};
+
 //! The bind data of list_transform, list_filter and list_reduce. The lambda is a child of the function, not part of
 //! the bind data. All virtual functions are defined inline, so that every translation unit that uses this class emits
 //! its vtable - it is constructed both in core and in the core_functions extension
@@ -85,6 +115,8 @@ public:
 	                      const BoundScalarFunction &function);
 	//! Deserializes a lambda function's bind data
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &function);
+	//! Like Deserialize, for list_reduce, whose lambda also takes the accumulator
+	static unique_ptr<FunctionData> DeserializeReduce(Deserializer &deserializer, BoundScalarFunction &function);
 };
 
 class LambdaFunctions {
@@ -223,7 +255,7 @@ public:
 			// get the lambda expression
 			auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 			auto &bind_info = func_expr.BindInfo()->Cast<ListLambdaBindData>();
-			auto lambda = GetLambda(func_expr);
+			lambda = GetLambda(func_expr);
 			if (!lambda) {
 				throw InternalException("Function %s is missing its lambda", func_expr.Function().GetName());
 			}
@@ -247,6 +279,9 @@ public:
 		Vector &result;
 		optional_ptr<ValidityMask> result_validity;
 		vector<ColumnInfo> column_infos;
+		//! The lambda, which the executor of the body is created from
+		optional_ptr<const BoundLambdaExpression> lambda;
+		//! The body of the lambda
 		optional_ptr<const Expression> lambda_expr;
 
 		const idx_t row_count;

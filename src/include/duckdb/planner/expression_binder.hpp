@@ -49,6 +49,7 @@ class LogicalAggregate;
 
 struct TrySubqueryPlanIndexes;
 struct DummyBinding;
+struct LambdaBinding;
 struct SelectBindState;
 
 struct BoundColumnReferenceInfo {
@@ -119,7 +120,7 @@ public:
 	LogicalType target_type;
 
 	optional_ptr<DummyBinding> macro_binding;
-	optional_ptr<vector<DummyBinding>> lambda_bindings;
+	optional_ptr<vector<LambdaBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
 	idx_t inaccessible_lambda_binding_count = 0;
 	//! Whether it is a window function that makes them inaccessible
@@ -326,13 +327,14 @@ protected:
 	                       const vector<idx_t> &aggregate_positions, bool strict, unique_ptr<Expression> &gate);
 	BindResult BindPositionalReference(const PositionalReferenceExpression &ref, idx_t depth, bool root_expression);
 
-	void TransformCapturedLambdaColumn(unique_ptr<Expression> &original, unique_ptr<Expression> &replacement,
-	                                   BoundLambdaExpression &bound_lambda_expr,
-	                                   const optional_ptr<bind_lambda_function_t> bind_lambda_function,
-	                                   const optional_ptr<BindLambdaContext> bind_lambda_context,
-	                                   const vector<LogicalType> &function_child_types);
-
-	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr, unique_ptr<Expression> &expr,
+	//! Captures the columns and parameters that the body of a lambda refers to. The references of the body to the
+	//! parameters of the lambda get the types of the given bind callback.
+	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr,
+	                          const optional_ptr<bind_lambda_function_t> bind_lambda_function,
+	                          const optional_ptr<BindLambdaContext> bind_lambda_context,
+	                          const vector<LogicalType> &function_child_types);
+	void CaptureLambdaColumns(BoundLambdaExpression &bound_lambda_expr,
+	                          const vector<unique_ptr<Expression>> &enclosing_captures, unique_ptr<Expression> &expr,
 	                          const optional_ptr<bind_lambda_function_t> bind_lambda_function,
 	                          const optional_ptr<BindLambdaContext> bind_lambda_context,
 	                          const vector<LogicalType> &function_child_types);

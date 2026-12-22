@@ -63,7 +63,7 @@ struct ReduceExecuteInfo {
 		}
 
 		accumulator_cast = make_uniq<Vector>(info.lambda_expr->GetReturnType(), info.row_count);
-		expr_executor = make_uniq<ExpressionExecutor>(context, *info.lambda_expr);
+		expr_executor = make_uniq<ExpressionExecutor>(context, *info.lambda);
 	};
 
 	ValidityMask active_rows;
@@ -348,7 +348,7 @@ ScalarFunctionSet ListReduceFun::GetFunctions() {
 
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetSerializeCallback(ListLambdaBindData::Serialize);
-	fun.SetDeserializeCallback(ListLambdaBindData::Deserialize);
+	fun.SetDeserializeCallback(ListLambdaBindData::DeserializeReduce);
 	fun.SetBindLambdaCallback(ListReduceBindLambda);
 	fun.SetFallible();
 

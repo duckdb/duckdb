@@ -12,7 +12,7 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
@@ -54,12 +54,21 @@ optional_ptr<const Expression> FindStructPackChildByName(const BoundFunctionExpr
 	return nullptr;
 }
 
+//! The parameters of the lambda of a list function are the element, optionally followed by its index
+constexpr idx_t ELEMENT_PARAMETER = 0;
+constexpr idx_t INDEX_PARAMETER = 1;
+
+bool IsParameterReference(const Expression &expr, const idx_t parameter_idx) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_LAMBDA_REF) {
+		return false;
+	}
+	auto &ref = expr.Cast<BoundLambdaRefExpression>();
+	return ref.IsParameter() && ref.Index() == parameter_idx;
+}
+
 bool UsesIndexParameter(const Expression &expr) {
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto &ref = expr.Cast<BoundReferenceExpression>();
-		if (ref.Index() == 0) {
-			return true;
-		}
+	if (IsParameterReference(expr, INDEX_PARAMETER)) {
+		return true;
 	}
 	bool uses_index = false;
 	ExpressionIterator::EnumerateChildren(
@@ -67,16 +76,13 @@ bool UsesIndexParameter(const Expression &expr) {
 	return uses_index;
 }
 
-void RemoveIndexInputSlot(unique_ptr<Expression> &expr) {
-	expr = ExpressionIterator::PreorderReplace<BoundReferenceExpression>(std::move(expr),
-	                                                                     [&](const BoundReferenceExpression &ref) {
-		                                                                     D_ASSERT(ref.Index() > 0);
-		                                                                     return ref.WithIndex(ref.Index() - 1);
-	                                                                     });
-}
-
-bool MatchesStructFieldProjection(const Expression &expr, const string &field_name, bool allow_boolean_cast = false) {
-	optional_ptr<const Expression> base = expr;
+//! Whether the lambda takes the element alone, and returns the given field of it
+bool MatchesStructFieldProjection(const BoundLambdaExpression &lambda, const string &field_name,
+                                  bool allow_boolean_cast = false) {
+	if (lambda.ParameterCount() != 1) {
+		return false;
+	}
+	optional_ptr<const Expression> base = lambda.LambdaExpr().get();
 	if (allow_boolean_cast && BoundCastExpression::IsCast(*base) && base->GetReturnType() == LogicalType::BOOLEAN) {
 		auto &cast_expr = base->Cast<BoundFunctionExpression>();
 		if (BoundCastExpression::IsTryCast(cast_expr)) {
@@ -94,11 +100,7 @@ bool MatchesStructFieldProjection(const Expression &expr, const string &field_na
 	}
 
 	auto &struct_arg = extract_expr.GetChildren()[0];
-	if (struct_arg->GetExpressionClass() != ExpressionClass::BOUND_REF) {
-		return false;
-	}
-	auto &struct_ref = struct_arg->Cast<BoundReferenceExpression>();
-	if (struct_ref.Index() != 0) {
+	if (!IsParameterReference(*struct_arg, ELEMENT_PARAMETER)) {
 		return false;
 	}
 
@@ -164,8 +166,8 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 	if (!list_filter_lambda || !root_lambda) {
 		return nullptr;
 	}
-	if (!MatchesStructFieldProjection(*list_filter_lambda->LambdaExpr(), "filter", true) ||
-	    !MatchesStructFieldProjection(*root_lambda->LambdaExpr(), "result")) {
+	if (!MatchesStructFieldProjection(*list_filter_lambda, "filter", true) ||
+	    !MatchesStructFieldProjection(*root_lambda, "result")) {
 		return nullptr;
 	}
 	if (list_filter_expr.GetChildren().empty()) {
@@ -244,11 +246,9 @@ unique_ptr<Expression> BuildListComprehensionRewrite(ClientContext &context, Lis
 
 	// Build list_apply(list_filter(...), lambda result_expr)
 	auto apply_return_type = LogicalType::LIST(result_expr.GetReturnType());
+	// The apply function may have included an index, which is not used: its lambda can do without that parameter,
+	// because the references to the element and to the captures do not depend on the number of parameters
 	auto apply_lambda = result_expr.Copy();
-	if (inner_bind.has_index) {
-		// The apply function included an index but it was not used. Adapt references to exclude index
-		RemoveIndexInputSlot(apply_lambda);
-	}
 
 	vector<unique_ptr<Expression>> apply_children;
 	apply_children.push_back(std::move(new_filter));

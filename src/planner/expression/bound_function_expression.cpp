@@ -8,6 +8,8 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/planner/expression/bound_lambdaref_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
@@ -253,6 +255,33 @@ void RestoreTrailingCaptures(const BoundScalarFunction &function, vector<unique_
 	}
 }
 
+//! Plans serialized for a version before v2.1.0 refer to the parameters and captures of a lambda by their position in
+//! the input chunk of its body. That includes the captures of the lambdas in that body, which the body evaluates
+void RestoreLambdaReferences(unique_ptr<Expression> &expr, const idx_t parameter_count) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		auto &reference = expr->Cast<BoundReferenceExpression>();
+		expr = BoundLambdaRefExpression::FromInputIndex(reference.GetAlias(), reference.GetReturnType(),
+		                                                reference.Index(), parameter_count);
+		return;
+	}
+	// this does not enumerate the bodies of the lambdas in the body, whose own functions have restored them
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { RestoreLambdaReferences(child, parameter_count); });
+}
+
+void RestoreLambdaReferences(const BoundScalarFunction &function, vector<unique_ptr<Expression>> &children) {
+	if (!function.HasBindLambdaCallback()) {
+		return;
+	}
+	for (auto &child : children) {
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		auto &lambda = child->Cast<BoundLambdaExpression>();
+		RestoreLambdaReferences(lambda.LambdaExprMutable(), lambda.ParameterCount());
+	}
+}
+
 } // namespace
 
 unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -268,6 +297,7 @@ unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deseri
 
 	RestoreLegacyLambda(entry.first, std::move(legacy_lambda.deserialized), children);
 	RestoreTrailingCaptures(entry.first, children);
+	RestoreLambdaReferences(entry.first, children);
 
 	if (entry.first.HasBindExpressionCallback()) {
 		// bind the function expression

@@ -167,11 +167,28 @@ public:
 public:
 	//! Binding macros
 	BindResult Bind(const ColumnRefExpression &col_ref, idx_t depth) override;
-	//! Binding lambdas
-	BindResult Bind(const LambdaRefExpression &lambda_ref, idx_t depth);
 
 	//! Returns a copy of the col_ref parameter as a parsed expression
 	unique_ptr<ParsedExpression> ParamToArg(const ColumnRefExpression &col_ref);
+};
+
+//! LambdaBinding binds the parameters of a lambda while the body of that lambda is bound. The lambdas whose bodies are
+//! being bound form a stack, of which the innermost lambda is the last entry.
+struct LambdaBinding : public DummyBinding {
+public:
+	LambdaBinding(vector<LogicalType> types, vector<Identifier> names, string dummy_name);
+	LambdaBinding(const LambdaBinding &) = delete;
+	LambdaBinding &operator=(const LambdaBinding &) = delete;
+	LambdaBinding(LambdaBinding &&) = default;
+
+	//! The parameters of the enclosing lambdas that the body refers to, as the references with which the body of the
+	//! next lambda out reads them. They become captures of this lambda.
+	vector<unique_ptr<Expression>> captures;
+
+public:
+	//! Binds a reference to a lambda parameter in the body of the innermost lambda. Its own parameter is referenced
+	//! directly. The parameter of an enclosing lambda is captured, by this lambda and by every lambda between them.
+	static BindResult Bind(vector<LambdaBinding> &lambda_bindings, const LambdaRefExpression &lambda_ref);
 };
 
 //! CANNOT_BE_REFERENCED_RECURSIVE is the binding of a recursive CTE outside its recursive term

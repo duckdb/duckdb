@@ -106,8 +106,8 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 	case ExpressionClass::BOUND_LAMBDA: {
 		// only the captures are evaluated in the enclosing scope.
 		// TODO: enumerate the lambda body here. That would give volatility, CanThrow and Hash for free,
-		// but the body's BoundReferenceExpressions index the lambda's own input chunk rather than the
-		// outer one, so every pass that rewrites references must first be shown to leave them alone.
+		// but the body's BoundLambdaRefExpressions are relative to this lambda, so every pass that moves
+		// expressions across it must first be shown to leave them in place.
 		auto &lambda_expr = expr.Cast<BoundLambdaExpression>();
 		for (auto &capture : lambda_expr.CapturesMutable()) {
 			callback(capture);

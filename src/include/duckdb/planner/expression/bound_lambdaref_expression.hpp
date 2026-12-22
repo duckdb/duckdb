@@ -8,34 +8,49 @@
 
 #pragma once
 
-#include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
-//! A BoundLambdaRef expression represents a LambdaRef expression that was bound to an lambda parameter
-//! in the lambda bindings vector. When capturing lambdas, the BoundLambdaRef becomes a
-//! BoundReferenceExpression, indexing the corresponding lambda parameter in the lambda bindings vector,
-//! which refers to the physical chunk of the lambda parameter during execution.
+enum class LambdaRefKind : uint8_t {
+	//! A parameter of the lambda
+	PARAMETER = 0,
+	//! A capture of the lambda, i.e. an entry of BoundLambdaExpression::Captures()
+	CAPTURE = 1
+};
+
+//! A BoundLambdaRefExpression is a reference in the body of a lambda to a parameter or to a capture of that lambda. It
+//! is relative to the innermost lambda around it: the body reaches a parameter of an enclosing lambda as a capture.
+//! The function that executes the body provides both in the input chunk of the body, which holds the parameters in
+//! reverse order, followed by the captures.
 class BoundLambdaRefExpression : public Expression {
 public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_LAMBDA_REF;
 
 public:
-	BoundLambdaRefExpression(LogicalType type, ColumnBinding binding, idx_t lambda_idx, idx_t depth = 0);
-	BoundLambdaRefExpression(Identifier alias, LogicalType type, ColumnBinding binding, idx_t lambda_idx,
-	                         idx_t depth = 0);
+	BoundLambdaRefExpression(LogicalType type, LambdaRefKind kind, idx_t index);
+	BoundLambdaRefExpression(Identifier alias, LogicalType type, LambdaRefKind kind, idx_t index);
 
 public:
-	const ColumnBinding &Binding() const {
-		return binding;
+	LambdaRefKind Kind() const {
+		return kind;
 	}
-	idx_t LambdaIndex() const {
-		return lambda_idx;
+	//! The index of the parameter among the parameters of the lambda, or of the capture among its captures
+	idx_t Index() const {
+		return index;
 	}
-	idx_t Depth() const {
-		return depth;
+	bool IsParameter() const {
+		return kind == LambdaRefKind::PARAMETER;
 	}
+	bool IsCapture() const {
+		return kind == LambdaRefKind::CAPTURE;
+	}
+	//! The position of the referenced vector in the input chunk of the body of a lambda with that many parameters
+	idx_t InputIndex(idx_t parameter_count) const;
+	//! The reference to a position in the input chunk of the body of a lambda with that many parameters
+	static unique_ptr<Expression> FromInputIndex(Identifier alias, LogicalType type, idx_t input_index,
+	                                             idx_t parameter_count);
+
 	bool IsScalar() const override {
 		return false;
 	}
@@ -54,12 +69,9 @@ public:
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
 
 private:
-	//! Column index set by the binder, used to generate the final BoundReferenceExpression
-	ColumnBinding binding;
-	//! The index of the lambda parameter in the lambda bindings vector
-	idx_t lambda_idx;
-	//! The subquery depth (i.e. depth 0 = current query, depth 1 = parent query, depth 2 = parent of parent, etc...).
-	//! This is only non-zero for correlated expressions inside subqueries.
-	idx_t depth;
+	//! Whether this refers to a parameter or to a capture
+	LambdaRefKind kind;
+	//! The index of the parameter or of the capture
+	idx_t index;
 };
 } // namespace duckdb

@@ -237,70 +237,13 @@
     "class": "BoundLambdaExpression",
     "base": "Expression",
     "enum": "BOUND_LAMBDA",
-    "members": [
-      {
-        "id": 200,
-        "name": "return_type",
-        "type": "LogicalType"
-      },
-      {
-        "id": 201,
-        "name": "lambda_expr",
-        "type": "Expression*"
-      },
-      {
-        "id": 202,
-        "name": "deprecated_captures",
-        "type": "vector<Expression*>",
-        "status": "deleted"
-      },
-      {
-        "id": 203,
-        "name": "parameter_count",
-        "type": "idx_t"
-      },
-      {
-        "id": 204,
-        "name": "parameter_names",
-        "type": "vector<Identifier>"
-      },
-      {
-        "id": 205,
-        "name": "captures",
-        "type": "vector<Expression*>",
-        "version": "v2.1.0"
-      }
-    ],
-    "constructor": ["type", "return_type", "lambda_expr", "parameter_count"]
+    "custom_implementation": true
   },
   {
     "class": "BoundLambdaRefExpression",
     "base": "Expression",
     "enum": "BOUND_LAMBDA_REF",
-    "members": [
-      {
-        "id": 200,
-        "name": "return_type",
-        "type": "LogicalType"
-      },
-      {
-        "id": 201,
-        "name": "binding",
-        "type": "ColumnBinding"
-      },
-      {
-        "id": 202,
-        "name": "lambda_index",
-        "type": "idx_t",
-        "property": "lambda_idx"
-      },
-      {
-        "id": 203,
-        "name": "depth",
-        "type": "idx_t"
-      }
-    ],
-    "constructor": ["return_type", "binding", "lambda_index", "depth"]
+    "custom_implementation": true
   },
   {
     "class": "BoundOperatorExpression",

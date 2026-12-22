@@ -375,8 +375,7 @@ TEST_CASE("Bound expression SQL export rejects deferred expression kinds",
 	deferred.push_back(make_uniq<BoundUnnestExpression>(LogicalType::INTEGER));
 	deferred.push_back(
 	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::INTEGER, Constant(Value::INTEGER(1)), 1));
-	deferred.push_back(
-	    make_uniq<BoundLambdaRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)), 0));
+	deferred.push_back(make_uniq<BoundLambdaRefExpression>(LogicalType::INTEGER, LambdaRefKind::PARAMETER, 0));
 	deferred.push_back(make_uniq<LegacyBoundCastExpression>(Constant(Value::INTEGER(1)), LogicalType::BIGINT, false));
 	deferred.push_back(make_uniq<LegacyBoundComparisonExpression>(
 	    ExpressionType::COMPARE_EQUAL, Constant(Value::INTEGER(1)), Constant(Value::INTEGER(1))));

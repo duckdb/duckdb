@@ -67,7 +67,7 @@ BindResult ExpressionBinder::BindExpression(const LambdaRefExpression &lambda_re
 		throw BinderException(lambda_ref, "%s functions cannot reference lambda parameters",
 		                      lambda_bindings_inaccessible_in_window ? "window" : "aggregate");
 	}
-	return (*lambda_bindings)[lambda_ref.LambdaIndex()].Bind(lambda_ref, depth);
+	return LambdaBinding::Bind(*lambda_bindings, lambda_ref);
 }
 
 unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRefExpression &col_ref, ErrorData &error) {
