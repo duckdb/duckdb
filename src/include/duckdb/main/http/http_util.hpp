@@ -232,6 +232,7 @@ struct HTTPResponse {
 	HTTPRequestError request_error;
 	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
 	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
+	//! Server reason phrase or a provider-supplied HTTP status description.
 	string reason;
 	HTTPHeaders headers;
 
