@@ -300,3 +300,44 @@ query I
 SELECT nextval('seq');
 ----
 54
+
+# an aggregate keeps an argument and a filter with side effects that the statistics of an invoke decide
+query I
+SELECT count(CASE WHEN nextval('seq') > 0 THEN invoke(lambda x: x, d) ELSE 2::DOUBLE END) FROM doubles;
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+58
+
+query I
+SELECT count(*) FILTER (WHERE CASE WHEN nextval('seq') > 0 THEN invoke(lambda x: x > 0, d) ELSE true END) FROM doubles;
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+62
+
+query I
+SELECT count(CASE WHEN nextval('seq') > 0 THEN d ELSE 2::DOUBLE END) FROM doubles;
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+66
+
+query I
+SELECT count(*) FILTER (WHERE CASE WHEN nextval('seq') > 0 THEN d > 0 ELSE true END) FROM doubles;
+----
+3
+
+query I
+SELECT nextval('seq');
+----
+70
