@@ -35,3 +35,38 @@ query I
 SELECT count(*) FROM t;
 ----
 100
+
+# a set operation with more columns than its children, and expressions without children that a function folds when it is bound again
+statement ok
+CREATE TABLE docs AS SELECT * FROM (VALUES
+	('columns', replace(json_serialize_plan('SELECT a FROM t UNION ALL SELECT g FROM t', resolve_bindings := false)::VARCHAR, '"column_count":1', '"column_count":2147483648')),
+	('conjunction', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT"', '"expression_class":"BOUND_CONJUNCTION"')),
+	('coalesce', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT","type":"VALUE_CONSTANT"', '"expression_class":"BOUND_OPERATOR","type":"OPERATOR_COALESCE","return_type":{"id":"BIGINT","type_info":null},"children":[]'))
+) v(name, plan);
+
+query IT
+SELECT name, TRY(json_deserialize_plan(plan)) IS NULL FROM docs ORDER BY name;
+----
+coalesce	true
+columns	true
+conjunction	true
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'columns';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Set operation with 2147483648 columns over a child with 1 columns
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'conjunction';
+----
+Conjunction without children
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'coalesce';
+----
+COALESCE without children
+
+query I
+SELECT count(*) FROM t;
+----
+100
