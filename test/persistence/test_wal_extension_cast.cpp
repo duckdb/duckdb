@@ -85,6 +85,9 @@ TEST_CASE("Replay a macro from the main database WAL after a linked extension at
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (v INTEGER)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl VALUES (1)"));
 		REQUIRE_NO_FAIL(con.Query("ALTER TABLE tbl ALTER COLUMN v TYPE BIGINT USING startup_inc(v)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE replay_default (v VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO replay_default VALUES ('x')"));
+		REQUIRE_NO_FAIL(con.Query("ALTER TABLE replay_default ALTER COLUMN v TYPE VARCHAR USING current_database()"));
 	}
 	DBConfig config;
 	LinkedExtension probe;
@@ -98,4 +101,18 @@ TEST_CASE("Replay a macro from the main database WAL after a linked extension at
 	Connection con(db);
 	auto result = con.Query("SELECT v FROM tbl");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	result = con.Query("SELECT v FROM replay_default");
+	REQUIRE(CHECK_COLUMN(result, 0, {"linked_extension_attach_macro"}));
+}
+
+TEST_CASE("A database detached in the transaction that modified it is not the default database", "[persistence]") {
+	auto db = DuckDB::CreateEmpty();
+	Connection con(*db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS a"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS b"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.t (i INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("DETACH a"));
+	REQUIRE_NO_FAIL(con.Query("DETACH IF EXISTS a"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
