@@ -128,6 +128,17 @@ REGISTER EXTERNAL RESOURCES FROM (SELECT 'a@rf' AS type, MAP {'id': 'x'} AS hand
 ----
 <REGEX>:.*the source needs the columns type, handle and name.*name.*
 
+# An error of the source's own is not about the key columns and passes through unchanged.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'a@rf' AS type, MAP {'id': 'x'} AS handle, no_such_column AS name);
+----
+<!REGEX>:.*the source needs the columns.*
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'a@rf' AS type, MAP {'id': 'x'} AS handle, no_such_column AS name);
+----
+<REGEX>:.*no_such_column.*
+
 # Other columns are ignored, so a saved listing feeds back in unchanged: SHOW EXTERNAL RESOURCES has eight columns.
 statement ok
 CREATE TABLE saved AS FROM (SHOW EXTERNAL RESOURCES);

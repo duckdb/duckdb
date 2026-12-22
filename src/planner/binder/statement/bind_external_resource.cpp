@@ -36,7 +36,9 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 	auto select_node = make_uniq<SelectNode>();
 	auto add_column = [&](const string &name, const LogicalType &type) {
 		auto column = make_uniq<CastExpression>(type, make_uniq<ColumnRefExpression>(Identifier(name)));
-		column->SetAlias(Identifier(name));
+		// Not the column's own name: a source missing it would then find the alias as a lateral column
+		// alias and report a self-reference instead of the missing column.
+		column->SetAlias(Identifier("__register_" + name));
 		select_node->select_list.push_back(std::move(column));
 	};
 	add_column("type", LogicalType::VARCHAR);
@@ -48,9 +50,16 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 	try {
 		source = Bind(*select_node);
 	} catch (std::exception &ex) {
-		// A binder error on the source most likely means a missing key column: say what the source needs
+		// Only a key column the source misses gets the explanatory error; anything else (a bad WHERE
+		// reference, say) is the source's own binder error and passes through unchanged.
 		ErrorData error(ex);
-		if (error.Type() != ExceptionType::BINDER) {
+		auto &extra_info = error.ExtraInfo();
+		auto subtype = extra_info.find("error_subtype");
+		auto column = extra_info.find("name");
+		bool missing_key_column = error.Type() == ExceptionType::BINDER && subtype != extra_info.end() &&
+		                          subtype->second == "COLUMN_NOT_FOUND" && column != extra_info.end() &&
+		                          (column->second == "type" || column->second == "handle" || column->second == "name");
+		if (!missing_key_column) {
 			throw;
 		}
 		throw BinderException("REGISTER EXTERNAL RESOURCES FROM: the source needs the columns type, handle and name "
