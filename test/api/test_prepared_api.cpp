@@ -181,6 +181,32 @@ TEST_CASE("Writes to temporary objects register a modification of the temp catal
 	}
 }
 
+// SQL shows what a SELECT modifies through the check of a filter query, see csv_rejects_statement_properties.test. It
+// has no reading of the properties of a COPY
+TEST_CASE("A COPY FROM that stores rejects registers a modification of the temp catalog", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("copy_rejects_properties.csv");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO '" + path + "'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+
+	auto copy = con.Prepare("COPY t FROM '" + path + "' (IGNORE_ERRORS true)");
+	REQUIRE(!copy->HasError());
+	REQUIRE(copy->GetStatementProperties().modified_databases.size() == 1);
+	REQUIRE(copy->GetStatementProperties().modified_databases.count(Identifier::TempCatalog()) == 0);
+
+	for (auto &option : {"STORE_REJECTS true", "REJECTS_TABLE 'errors'", "REJECTS_SCAN 'scans'"}) {
+		INFO(option);
+		auto prepared = con.Prepare("COPY t FROM '" + path + "' (" + option + ")");
+		REQUIRE(!prepared->HasError());
+		auto &modified = prepared->GetStatementProperties().modified_databases;
+		REQUIRE(modified.size() == 2);
+		REQUIRE(modified.count(Identifier::TempCatalog()) == 1);
+		// the rows that are copied are the write that has to complete
+		REQUIRE(prepared->GetStatementProperties().RequiresCompletion());
+	}
+}
+
 TEST_CASE("Dropping connection with prepared statement resets dependencies", "[api]") {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);

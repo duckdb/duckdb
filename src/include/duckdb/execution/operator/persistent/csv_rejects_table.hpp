@@ -23,6 +23,7 @@ struct ReadCSVData;
 class TableCatalogEntry;
 class ClientContext;
 class PhysicalOperator;
+struct StatementProperties;
 
 class CSVRejectsTable : public ObjectCacheEntry {
 public:
@@ -42,6 +43,9 @@ public:
 
 	static shared_ptr<CSVRejectsTable> GetOrCreate(ClientContext &context, const string &rejects_scan,
 	                                               const string &rejects_error);
+
+	//! Registers what a scan that stores its rejects writes: the rejects tables are temporary tables
+	static void RegisterDBModify(ClientContext &context, StatementProperties &properties);
 
 	void InitializeTable(ClientContext &context, const ReadCSVData &options);
 	//! Allocate query-wide file indexes on demand, preserving file order within each scan

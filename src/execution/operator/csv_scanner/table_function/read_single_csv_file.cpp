@@ -553,6 +553,30 @@ static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &co
 	return make_uniq<NodeStatistics>(per_file_cardinality);
 }
 
+static void ReadSingleCSVFileModifiedDatabases(ClientContext &context, TableFunctionModifiedDatabasesInput &input) {
+	auto &csv_data = input.bind_data->Cast<ReadSingleCSVFileData>();
+	if (csv_data.options.StoresRejects()) {
+		CSVRejectsTable::RegisterDBModify(context, input.properties);
+	}
+}
+
+//! The same for the multi-file scan, whose files are bound with the named parameters of the scan: also the files
+//! that are only bound once the scan runs
+static void ReadCSVModifiedDatabases(ClientContext &context, TableFunctionModifiedDatabasesInput &input) {
+	auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
+	auto &named_parameters = bind_data.bind_data->Cast<TableFunctionMultiFileData>().options.named_parameters;
+	CSVReaderOptions options;
+	for (auto &name : {"store_rejects", "rejects_table", "rejects_scan"}) {
+		auto entry = named_parameters.find(Identifier(name));
+		if (entry != named_parameters.end()) {
+			options.ParseOption(context, entry->first, entry->second);
+		}
+	}
+	if (options.StoresRejects()) {
+		CSVRejectsTable::RegisterDBModify(context, input.properties);
+	}
+}
+
 TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
 	TableFunction read_csv("read_single_csv_file", FunctionSignature().AddPositionalOnly("file", LogicalType::ANY),
 	                       ReadSingleCSVFileFunction, ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal,
@@ -560,6 +584,7 @@ TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
 	read_csv.table_scan_progress = ReadSingleCSVFileProgress;
 	read_csv.cardinality = ReadSingleCSVFileCardinality;
 	read_csv.get_metrics = ReadSingleCSVFileGetMetrics;
+	read_csv.get_modified_databases = ReadSingleCSVFileModifiedDatabases;
 	read_csv.projection_pushdown = true;
 	ReadCSVAddNamedParameters(read_csv);
 	return read_csv;
@@ -585,6 +610,7 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	settings.reports_bytes_scanned = true;
 	auto result =
 	    TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	result.get_modified_databases = ReadCSVModifiedDatabases;
 	// deprecated alias of "maximum_sample_files", only accepted by the CSV reader
 	result.GetSignature().ExtendTypedKwargs(
 	    [](TypedKwargs &options) { options.Add("files_to_sniff", LogicalType::BIGINT); });
