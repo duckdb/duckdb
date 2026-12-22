@@ -332,6 +332,7 @@ struct BaseRequest {
 
 private:
 	friend class HTTPUtil;
+	friend class HTTPClient;
 
 	struct ResponseDelivery {
 		bool
@@ -450,6 +451,7 @@ public:
 	//! Must account for connection-affecting state not represented by HTTPTransportConfig.
 	DUCKDB_API virtual bool CanReuse(const HTTPParams &http_params) const;
 
+protected:
 	//! Request methods must return a response or throw, never null.
 	//! Report transport failures through HTTPResponse::request_error.
 	//! Providers using OnResponseHeaders/OnResponseContent must stop when either returns false.
@@ -463,10 +465,13 @@ public:
 	virtual unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) = 0;
 	//! Defaults to NotImplemented so providers that predate PATCH keep compiling.
 	DUCKDB_API virtual unique_ptr<HTTPResponse> Patch(PatchRequestInfo &info);
+
+public:
 	//! Remove request-local credentials, headers, callbacks and borrowed state before pooling.
 	//! Throw if cleanup cannot make the client reusable; the manager will destroy it.
 	virtual void Cleanup() {};
 
+	//! Reset response delivery and dispatch one attempt to the provider.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 
 	const string &GetBaseUrl() const {

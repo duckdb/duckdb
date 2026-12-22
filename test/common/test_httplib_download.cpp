@@ -283,4 +283,82 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	CHECK(response->body == "response body");
 }
 
+TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[httplib]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	bool linked = false;
+	for (auto &entry : db.instance->config.linked_extensions) {
+		linked = linked || entry.name == "httplib";
+	}
+	if (!linked) {
+		return;
+	}
+	auto &http_util = HTTPUtil::Get(*db.instance);
+	REQUIRE(http_util.GetName() == "Built-In");
+
+	auto action = HTTPResponseAction::STOP;
+	bool throw_in_callback = false;
+	SECTION("STOP") {
+	}
+	SECTION("Callback exception") {
+		throw_in_callback = true;
+	}
+	SECTION("BUFFER") {
+		action = HTTPResponseAction::BUFFER;
+	}
+	SECTION("BUFFER_BOUNDED") {
+		action = HTTPResponseAction::BUFFER_BOUNDED;
+	}
+
+	std::atomic<idx_t> sends {0};
+	duckdb_httplib::Server server;
+	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		const auto first_send = ++sends == 1;
+		response.status = first_send ? 503 : 200;
+		response.set_content(first_send ? "first body" : "second body", "text/plain");
+	});
+	auto port = server.bind_to_any_port("127.0.0.1");
+	REQUIRE(port > 0);
+	std::thread listener([&]() { server.listen_after_bind(); });
+	duckdb_httplib::detail::scope_exit cleanup([&]() {
+		server.stop();
+		listener.join();
+	});
+	server.wait_until_ready();
+
+	HTTPParams params(http_util);
+	params.keep_alive = false;
+	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	GetRequestInfo request(url, HTTPHeaders(), params);
+	auto client = http_util.InitializeClient(params, request.proto_host_port);
+	REQUIRE(client);
+	request.response_headers_handler = [&](const HTTPResponse &) -> HTTPResponseAction {
+		if (throw_in_callback) {
+			throw std::runtime_error("consumer callback failed");
+		}
+		return action;
+	};
+	if (throw_in_callback) {
+		REQUIRE_THROWS_WITH(client->Request(request), Catch::Contains("consumer callback failed"));
+	} else {
+		auto response = client->Request(request);
+		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+		CHECK(response->body == (action == HTTPResponseAction::STOP ? "" : "first body"));
+	}
+	CHECK(sends.load() == 1);
+
+	request.response_headers_handler = nullptr;
+	string content;
+	request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
+		content.append(const_char_ptr_cast(data), size);
+		return HTTPResponseAction::CONTINUE;
+	};
+	auto response = client->Request(request);
+	CHECK(sends.load() == 2);
+	CHECK(response->Success());
+	CHECK(content == "second body");
+	CHECK(response->body.empty());
+}
+
 } // namespace duckdb

@@ -705,6 +705,8 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
+	// Direct sends can reuse a request without entering the retry loop.
+	request.response_delivery.Reset();
 	switch (request.type) {
 	case RequestType::GET_REQUEST:
 		return Get(request.Cast<GetRequestInfo>());
