@@ -7,17 +7,17 @@ require json
 statement ok
 CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
 
-# utility statements whose deserializer does not check the info it reads are refused by their operator type
+# utility statements whose deserializer uses the info it reads without a check are refused by their operator type
 statement ok
-CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''{TEST_DIR}/plan_export''')) v(statement);
+CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''{TEST_DIR}/plan_export'''), ('CREATE VIEW w AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')')) v(statement);
 
 query III
 SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM refused;
 ----
-9	9	0
+14	14	0
 
 # every refused type, including the ones json_serialize_plan does not produce
-foreach type LOGICAL_ALTER LOGICAL_ATTACH LOGICAL_CONNECT LOGICAL_COPY_DATABASE LOGICAL_CREATE_INDEX LOGICAL_DETACH LOGICAL_DISCONNECT LOGICAL_DROP LOGICAL_EXPORT LOGICAL_LOAD LOGICAL_TRANSACTION LOGICAL_VACUUM
+foreach type LOGICAL_ALTER LOGICAL_ATTACH LOGICAL_CONNECT LOGICAL_COPY_DATABASE LOGICAL_CREATE_INDEX LOGICAL_CREATE_MACRO LOGICAL_CREATE_SCHEMA LOGICAL_CREATE_SEQUENCE LOGICAL_CREATE_TRIGGER LOGICAL_CREATE_TYPE LOGICAL_CREATE_VIEW LOGICAL_DETACH LOGICAL_DISCONNECT LOGICAL_DROP LOGICAL_EXPORT LOGICAL_LOAD LOGICAL_TRANSACTION LOGICAL_VACUUM
 
 statement error
 SELECT json_deserialize_plan('{"error":false,"plans":[{"type":"{type}"}]}');
@@ -55,15 +55,15 @@ unrecognized value "LOGICAL_NOPE" for enum "LogicalOperatorType"
 
 # the other statements without a SQL form are read, the exporter refuses them
 statement ok
-CREATE TABLE unrendered AS SELECT * FROM (VALUES ('SET threads = 2'), ('RESET threads'), ('CREATE VIEW w AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')')) v(statement);
+CREATE TABLE unrendered AS SELECT * FROM (VALUES ('SET threads = 2'), ('RESET threads')) v(statement);
 
 query III
 SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM unrendered;
 ----
-7	7	0
+2	2	0
 
 statement error
-SELECT json_deserialize_plan(json_serialize_plan('CREATE VIEW w AS SELECT 1', resolve_bindings := false));
+SELECT json_deserialize_plan(json_serialize_plan('SET threads = 2', resolve_bindings := false));
 ----
 Invalid Input Error: json_deserialize_plan: The logical operator does not have a SQL AST representation in this exporter
 
@@ -93,6 +93,20 @@ statement error
 SELECT json_deserialize_plan(plan) FROM docs;
 ----
 has no SQL form
+
+query I
+SELECT count(*) FROM t;
+----
+100
+
+# a CREATE VIEW document without its info is refused per row and leaves the database usable
+statement ok
+CREATE TABLE no_info AS SELECT json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('CREATE VIEW w AS SELECT 1', resolve_bindings := false), '$.plans[0]'), '{"info":null}'::JSON))) AS plan;
+
+query I
+SELECT TRY(json_deserialize_plan(plan)) IS NULL FROM no_info;
+----
+true
 
 query I
 SELECT count(*) FROM t;
