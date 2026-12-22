@@ -213,6 +213,13 @@ EXPLAIN (SQL) SELECT w.v, o.v FROM words w LEFT JOIN other o ON w.s BETWEEN o.s 
 ----
 sql	<REGEX>:[\s\S]*LEFT\s+JOIN[\s\S]*nocase\(r0\.column0\) COLLATE "binary" BETWEEN "system"\.collations\.nocase\(r2\.column0\) COLLATE "binary" AND CAST\('b' COLLATE "binary" AS VARCHAR\)[\s\S]*
 
+# The inequality of an ASOF join keeps its collation: the physical operator is chosen from the type of that key, and
+# the text has to be planned as the statement is. An equality of the same join is stated as any other.
+query II
+EXPLAIN (SQL) SELECT w.v, o.v FROM words w ASOF JOIN other o ON w.a = o.a AND w.s >= o.s;
+----
+sql	<REGEX>:[\s\S]*ASOF[\s\S]*noaccent\(r0\.column1\) COLLATE "binary" = "system"\.collations\.noaccent\(r2\.column1\) COLLATE "binary"[\s\S]*nocase\(r0\.column0\) COLLATE nocase >= "system"\.collations\.nocase\(r2\.column0\) COLLATE nocase[\s\S]*
+
 # the join an IN over a subquery is planned as, and the join of an INTERSECT
 query II
 EXPLAIN (SQL) SELECT v FROM words WHERE s IN (SELECT s FROM other);

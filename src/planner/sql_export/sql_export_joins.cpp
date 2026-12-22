@@ -68,6 +68,26 @@ static bool RequiresMarkGroupMetadata(const LogicalComparisonJoin &join) {
 	return (comparison_count > 1 || tuple_comparison) && all_equal;
 }
 
+//! Whether the condition is the inequality of an ASOF join. The physical plan of an ASOF join is chosen from the type
+//! of that key: the loop join orders its matches with an aggregate, which takes no key whose type names a collation
+//! (PlanAsOfLoopJoin). Stated under the binary collation, the text of a collated inequality would be planned as that
+//! loop join where the plan it was written from is not, and the two pick different rows among equal keys. The
+//! inequality is written under the type it has: its text binds to the key of the key, and to the same operator.
+static bool IsAsOfInequality(const LogicalJoin &op, const JoinCondition &condition) {
+	if (op.type != LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+		return false;
+	}
+	switch (condition.GetComparisonType()) {
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
 ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
                     const BoundExpressionSQLExportContext &expression_context,
@@ -105,7 +125,7 @@ ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
 		BoundExpressionSQLExportState state(expression_context);
 		idx_t ordinal = 0;
 		for (auto &condition : comparison.conditions) {
-			if (condition.IsComparison()) {
+			if (condition.IsComparison() && !IsAsOfInequality(op, condition)) {
 				// The two sides of a condition are the operands of one comparison: where binding it again would
 				// collate them once more, they are stated as the operands of any other comparison are.
 				state.StateComparison(expressions[ordinal], expressions[ordinal + 1]);

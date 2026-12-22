@@ -14,6 +14,19 @@ CREATE TABLE other(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, p VARCH
 statement ok
 INSERT INTO other VALUES ('A', 'E', 'A', 10), ('c', 'é', 'c', 20), (NULL, NULL, NULL, 30), ('B', 'e', 'b', 40);
 
+# equal keys under the collation on both sides of an ASOF join
+statement ok
+CREATE TABLE asof_probe(s VARCHAR COLLATE nocase, v INTEGER);
+
+statement ok
+INSERT INTO asof_probe VALUES ('a', 1), ('A', 2), ('b', 3), ('B', 4), (NULL, 5);
+
+statement ok
+CREATE TABLE asof_build(s VARCHAR COLLATE nocase, w INTEGER);
+
+statement ok
+INSERT INTO asof_build VALUES ('A', 10), ('b', 20), ('B', 30), (NULL, 40);
+
 statement ok
 SET debug_verify_statement='explain_sql_strict';
 
@@ -370,6 +383,16 @@ SELECT w.v, o.v FROM words w ASOF JOIN other o ON w.s >= o.s ORDER BY ALL;
 3	40
 4	40
 6	40
+
+# Among build rows whose keys are equal under the collation, the text picks the row the statement picks: it is
+# planned as the same ASOF operator
+query II
+SELECT p.v, b.w FROM asof_probe p ASOF JOIN asof_build b ON p.s >= b.s ORDER BY p.v;
+----
+1	10
+2	10
+3	30
+4	30
 
 # subqueries
 query I
