@@ -31,6 +31,8 @@ using BlockLock = unique_lock<mutex>;
 
 enum class CanUnloadResult : uint8_t { CAN_UNLOAD, ALREADY_UNLOADED, PINNED, NO_TEMP_DIRECTORY };
 
+enum class TemporaryFileLocation : uint8_t { NONE, SHARED_POOL, STANDALONE_FILE };
+
 class BlockMemory : public enable_shared_from_this<BlockMemory> {
 public:
 	BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, MemoryTag tag_p, idx_t block_alloc_size);
@@ -151,6 +153,14 @@ public:
 		VerifyMutex(l);
 		has_queue_entry = has_queue_entry_p;
 	}
+	//! Returns where this temporary block is currently spilled on disk, if anywhere.
+	TemporaryFileLocation GetTemporaryFileLocation() const {
+		return temp_file_location;
+	}
+	//! Sets where this temporary block is currently spilled on disk.
+	void SetTemporaryFileLocation(TemporaryFileLocation location) {
+		temp_file_location = location;
+	}
 	//! Get the LRU timestamp.
 	int64_t GetLRUTimestamp() const {
 		return lru_timestamp_msec;
@@ -255,6 +265,9 @@ private:
 	//! number matches eviction_seq_num and which has not been counted as a dead node.
 	//! Guarded by the block lock (read without it only by the destructor, which has exclusive ownership).
 	bool has_queue_entry;
+	//! Where this temporary block is currently spilled on disk, if anywhere.
+	//! Guarded by the block lock (accessed without it only by the destructor, which has exclusive ownership).
+	TemporaryFileLocation temp_file_location;
 	//! The LRU timestamp for age-based eviction.
 	atomic<int64_t> lru_timestamp_msec;
 	//! When to destroy the data buffer.

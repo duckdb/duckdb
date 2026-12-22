@@ -7521,6 +7521,25 @@ template TemporaryCompressionLevel EnumUtil::FromString<TemporaryCompressionLeve
 
 namespace {
 template <>
+struct EnumStringInfo<TemporaryFileLocation> {
+	static constexpr const char *NAME = "TemporaryFileLocation";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(TemporaryFileLocation::NONE), "NONE" },
+		{ static_cast<uint32_t>(TemporaryFileLocation::SHARED_POOL), "SHARED_POOL" },
+		{ static_cast<uint32_t>(TemporaryFileLocation::STANDALONE_FILE), "STANDALONE_FILE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<TemporaryFileLocation>(TemporaryFileLocation value);
+template TemporaryFileLocation EnumUtil::FromString<TemporaryFileLocation>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<ThreadPinMode> {
 	static constexpr const char *NAME = "ThreadPinMode";
 	static constexpr uint32_t COUNT = 3;
