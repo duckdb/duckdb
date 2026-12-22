@@ -29,6 +29,7 @@
 #include <queue>
 #include <sys/stat.h>
 #include <type_traits>
+#include <typeinfo>
 
 #ifndef _WIN32
 #include <dirent.h>
@@ -2156,13 +2157,17 @@ string LocalFileSystem::CanonicalFileName(Context &context, const string &input)
 	// directory. This is what the path of every file that is about to be created looks like.
 	// An empty, "." or ".." component is dropped or resolved by CanonicalizePath, and a path for which lstat fails
 	// with anything other than ENOENT is left to it as well.
-	auto path = FileSystem::ExpandPath(context, input);
-	auto sep = path.rfind('/');
-	auto name = sep == string::npos ? path : path.substr(sep + 1);
-	if (!name.empty() && name != "." && name != "..") {
-		struct stat status;
-		if (lstat(path.c_str(), &status) != 0 && errno == ENOENT) {
-			return name;
+	// A derived file system can canonicalize a path differently, or look for it somewhere else than under the path
+	// as written, so this holds for the local file system itself only.
+	if (typeid(*this) == typeid(LocalFileSystem)) {
+		auto path = FileSystem::ExpandPath(context, input);
+		auto sep = path.rfind('/');
+		auto name = sep == string::npos ? path : path.substr(sep + 1);
+		if (!name.empty() && name != "." && name != "..") {
+			struct stat status;
+			if (lstat(path.c_str(), &status) != 0 && errno == ENOENT) {
+				return name;
+			}
 		}
 	}
 #endif

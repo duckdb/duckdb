@@ -330,8 +330,9 @@ public:
 
 	//! Canonicalize a path
 	DUCKDB_API virtual string CanonicalizePath(Context &context, const string &path);
-	//! The file name of the canonical path, i.e. ExtractName(CanonicalizePath(path)). A file system can override this
-	//! when it knows the name without canonicalizing the directories of the path
+	//! The file name of the canonical path. FileSystem::IsDuckDBExtensionName decides on this name whether a file is
+	//! reserved for extensions, so an override has to return exactly ExtractName(CanonicalizePath(path)) for every
+	//! path. A file system can override this when it knows that name without canonicalizing the directories
 	DUCKDB_API virtual string CanonicalFileName(Context &context, const string &path);
 	//! Canonicalizes a path without consulting the file system: removes "." and ".." segments
 	DUCKDB_API string GenericCanonicalizePath(const string &path);

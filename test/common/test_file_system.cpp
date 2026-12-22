@@ -1129,6 +1129,61 @@ TEST_CASE("Test the extension name check on paths that resolve to another file n
 	REQUIRE_NOTHROW(fs.OpenFile(path("real.duckdb_extension"), FileFlags::FILE_FLAGS_READ));
 	REQUIRE_NOTHROW(fs.OpenFile(path("to_ext.txt"), FileFlags::FILE_FLAGS_READ));
 }
+
+// SQL cannot register a file system, so the name a derived file system resolves is tested here
+TEST_CASE("Test the extension name check of a file system derived from the local file system", "[file_system]") {
+	// reaches the files of a directory under another prefix, which does not exist in the local file system
+	class AliasFileSystem : public LocalFileSystem {
+	public:
+		AliasFileSystem(string alias_p, string target_p) : alias(std::move(alias_p)), target(std::move(target_p)) {
+		}
+
+		string CanonicalizePath(Context &context, const string &path) override {
+			if (StringUtil::StartsWith(path, alias)) {
+				return LocalFileSystem::CanonicalizePath(context, target + path.substr(alias.size()));
+			}
+			return LocalFileSystem::CanonicalizePath(context, path);
+		}
+
+		string alias;
+		string target;
+	};
+
+	auto &context = FsTestContext();
+	LocalFileSystem raw_fs;
+	TestCreateDirectory(TestCreatePath("extension_name_alias"));
+	auto dir = raw_fs.CanonicalizePath(context, TestCreatePath("extension_name_alias"));
+	auto write_flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE;
+	raw_fs.CreateDirectory(context, dir + "/target");
+	raw_fs.OpenFile(context, dir + "/target/real.duckdb_extension", write_flags);
+	TestCreateSymlink(dir + "/target/to_ext.txt", dir + "/target/real.duckdb_extension", false);
+	TestCreateSymlink(dir + "/target/to_missing_ext.txt", dir + "/target/missing.duckdb_extension", false);
+
+	AliasFileSystem alias_fs(dir + "/alias", dir + "/target");
+	BoundFileSystem fs(alias_fs, FsTestContext());
+	auto reserved_error =
+	    ExceptionMatches(ExceptionType::PERMISSION, Catch::Contains("reserved for DuckDB extensions"));
+
+	// nothing exists under the path as written, the file system resolves it to a link to an extension
+	REQUIRE(!raw_fs.FileExists(context, dir + "/alias"));
+	REQUIRE(raw_fs.CanonicalFileName(context, dir + "/alias/to_ext.txt") == "to_ext.txt");
+	REQUIRE(alias_fs.CanonicalFileName(context, dir + "/alias/to_ext.txt") == "real.duckdb_extension");
+	REQUIRE(alias_fs.CanonicalFileName(context, dir + "/alias/to_missing_ext.txt") == "missing.duckdb_extension");
+	for (auto &name : {"to_ext.txt", "to_missing_ext.txt", "real.duckdb_extension", "missing.duckdb_extension"}) {
+		INFO(name);
+		auto path = dir + "/alias/" + name;
+		REQUIRE(fs.IsDuckDBExtensionName(path));
+		REQUIRE_THROWS_MATCHES(fs.OpenFile(path, write_flags), std::exception, reserved_error);
+	}
+	REQUIRE(!raw_fs.FileExists(context, dir + "/target/missing.duckdb_extension"));
+
+	REQUIRE(alias_fs.CanonicalFileName(context, dir + "/alias/missing.txt") == "missing.txt");
+	REQUIRE(!fs.IsDuckDBExtensionName(dir + "/alias/missing.txt"));
+	// a path outside the prefix is resolved as the local file system resolves it
+	REQUIRE(fs.IsDuckDBExtensionName(dir + "/target/to_ext.txt"));
+	REQUIRE(fs.IsDuckDBExtensionName(dir + "/target/missing.duckdb_extension"));
+	REQUIRE(!fs.IsDuckDBExtensionName(dir + "/target/missing.txt"));
+}
 #endif
 
 TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {

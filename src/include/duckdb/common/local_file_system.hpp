@@ -119,6 +119,9 @@ public:
 	string CanonicalizePath(Context &context, const string &path_p) override;
 	//! Canonicalizes a path, expanding "~" with the given home directory
 	string CanonicalizePathWithHome(const string &path_p, const string &home_directory);
+	//! Takes the name of a path that does not exist from the path as written, without resolving its directories.
+	//! Only for the local file system itself: a file system derived from it gets ExtractName(CanonicalizePath(path))
+	//! from its own CanonicalizePath
 	string CanonicalFileName(Context &context, const string &path_p) override;
 
 protected:
