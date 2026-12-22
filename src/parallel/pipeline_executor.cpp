@@ -33,7 +33,13 @@ bool PipelineExecutor::TryDebugBlock(int &debug_counter, const InterruptState &i
 PipelineExecutor::PipelineExecutor(ClientContext &context_p, Pipeline &pipeline_p, optional_idx reserved_batch_index)
     : pipeline(pipeline_p), thread(context_p), context(context_p, thread, &pipeline_p) {
 	if (pipeline.sink) {
-		local_sink_state = pipeline.sink->GetLocalSinkState(context);
+		shared_local_sink_state = pipeline.SharesLocalSinkStates();
+		if (shared_local_sink_state) {
+			local_sink_state = pipeline.sink->sink_state->TakeParkedLocalState();
+		}
+		if (!local_sink_state) {
+			local_sink_state = pipeline.sink->GetLocalSinkState(context);
+		}
 		required_partition_info = pipeline.sink->RequiredPartitionInfo();
 		if (required_partition_info.AnyRequired()) {
 			D_ASSERT(pipeline.source->SupportsPartitioning(required_partition_info));
@@ -102,6 +108,7 @@ void PipelineExecutor::Reset() {
 
 	// Recreate local sink state (destroyed by PushFinalize)
 	if (pipeline.sink) {
+		shared_local_sink_state = false;
 		if (!allow_reuse || !local_sink_state || !local_sink_state->SupportsReuse()) {
 			local_sink_state = pipeline.sink->GetLocalSinkState(context);
 		} else {
@@ -714,10 +721,15 @@ PipelineExecuteResult PipelineExecutor::PushFinalize() {
 		return PipelineExecuteResult::INTERRUPTED;
 	}
 #endif
-	auto result = pipeline.sink->Combine(context, combine_input);
+	if (shared_local_sink_state) {
+		// Another pipeline of this sink continues with the state: it is combined once they have all finished
+		pipeline.sink->sink_state->ParkLocalState(std::move(local_sink_state));
+	} else {
+		auto result = pipeline.sink->Combine(context, combine_input);
 
-	if (result == SinkCombineResultType::BLOCKED) {
-		return PipelineExecuteResult::INTERRUPTED;
+		if (result == SinkCombineResultType::BLOCKED) {
+			return PipelineExecuteResult::INTERRUPTED;
+		}
 	}
 
 	finalized = true;

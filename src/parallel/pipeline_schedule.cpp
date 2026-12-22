@@ -176,7 +176,7 @@ static bool RequiresInitializeOnSchedule(Pipeline &pipeline) {
 }
 
 static void AddMetaPipeline(PipelineSchedule &result, MetaPipeline &meta_pipeline,
-                            pipeline_schedule_stage_map_t &stage_map) {
+                            pipeline_schedule_stage_map_t &stage_map, PipelineScheduleMode mode) {
 	vector<shared_ptr<Pipeline>> pipelines;
 	meta_pipeline.GetPipelines(pipelines, false);
 	D_ASSERT(!pipelines.empty());
@@ -213,6 +213,11 @@ static void AddMetaPipeline(PipelineSchedule &result, MetaPipeline &meta_pipelin
 			                                                        finish, base_stack.complete));
 		} else {
 			// No additional finish event: execute after base initialization and join the base finish chain.
+			// These pipelines all finish executing before the sink finalizes, so they can share LocalSinkStates.
+			// Recursive CTEs execute their pipelines repeatedly, with their own scheduling.
+			const auto shares_sink = mode == PipelineScheduleMode::COMPLETE && !meta_pipeline.HasRecursiveCTE();
+			pipelines[0]->SetSharesSink(shares_sink);
+			pipeline->SetSharesSink(shares_sink);
 			AddDependency(result, execute, base_stack.initialize);
 			AddDependency(result, base_stack.prepare_finish, execute);
 			stage_map.emplace(*pipeline,
@@ -237,7 +242,7 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 	const bool allow_missing_meta_pipelines = mode == PipelineScheduleMode::ACTIVE_SUBSET;
 
 	for (auto &meta_pipeline : meta_pipelines) {
-		AddMetaPipeline(*result, *meta_pipeline, stage_map);
+		AddMetaPipeline(*result, *meta_pipeline, stage_map, mode);
 	}
 
 	for (auto &entry : stage_map) {

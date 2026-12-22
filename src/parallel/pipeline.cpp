@@ -19,6 +19,7 @@
 #include "duckdb/parallel/pipeline_schedule.hpp"
 #include "duckdb/parallel/progress_verifier.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -441,6 +442,38 @@ void Pipeline::PrepareFinalize() {
 		}
 		sink->PrepareFinalize(GetClientContext(), *sink->sink_state);
 	}
+}
+
+void Pipeline::SetSharesSink(bool shares_sink_p) {
+	shares_sink = shares_sink_p;
+}
+
+bool Pipeline::SharesLocalSinkStates() const {
+	return shares_sink && sink && sink->SupportsSharedLocalSinkStates() && !sink->RequiredPartitionInfo().AnyRequired();
+}
+
+idx_t Pipeline::ParkedLocalSinkStateCount() {
+	if (!sink || !sink->sink_state) {
+		return 0;
+	}
+	return sink->sink_state->ParkedLocalStateCount();
+}
+
+bool Pipeline::CombineParkedLocalSinkState() {
+	auto local_state = sink->sink_state->TakeParkedLocalState();
+	if (!local_state) {
+		return false;
+	}
+	auto &client = GetClientContext();
+	ThreadContext thread(client);
+	ExecutionContext context(client, thread, this);
+	InterruptState interrupt_state;
+	OperatorSinkCombineInput combine_input {*sink->sink_state, *local_state, interrupt_state};
+	if (sink->Combine(context, combine_input) == SinkCombineResultType::BLOCKED) {
+		throw InternalException("Combine of a shared LocalSinkState cannot block");
+	}
+	executor.Flush(thread);
+	return true;
 }
 
 void Pipeline::ResetSinkAndOperators() {

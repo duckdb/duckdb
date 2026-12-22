@@ -19,6 +19,32 @@
 
 namespace duckdb {
 
+GlobalSinkState::GlobalSinkState() : state(SinkFinalizeType::READY) {
+}
+
+GlobalSinkState::~GlobalSinkState() {
+}
+
+void GlobalSinkState::ParkLocalState(unique_ptr<LocalSinkState> local_state) {
+	lock_guard<mutex> guard(parked_local_states_lock);
+	parked_local_states.push_back(std::move(local_state));
+}
+
+unique_ptr<LocalSinkState> GlobalSinkState::TakeParkedLocalState() {
+	lock_guard<mutex> guard(parked_local_states_lock);
+	if (parked_local_states.empty()) {
+		return nullptr;
+	}
+	auto result = std::move(parked_local_states.back());
+	parked_local_states.pop_back();
+	return result;
+}
+
+idx_t GlobalSinkState::ParkedLocalStateCount() {
+	lock_guard<mutex> guard(parked_local_states_lock);
+	return parked_local_states.size();
+}
+
 PhysicalOperator::PhysicalOperator(PhysicalPlan &physical_plan, PhysicalOperatorType type, vector<LogicalType> types,
                                    idx_t estimated_cardinality)
     : children(physical_plan.ArenaRef()), type(type), types(std::move(types)),

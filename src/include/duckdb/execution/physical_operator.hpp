@@ -254,6 +254,12 @@ public:
 		return false;
 	}
 
+	//! Whether pipelines that write to this sink can hand their LocalSinkState to one another instead of each
+	//! combining its own: the state is then combined once, after all of these pipelines have finished executing
+	virtual bool SupportsSharedLocalSinkStates() const {
+		return false;
+	}
+
 	virtual OperatorPartitionInfo RequiredPartitionInfo() const {
 		return OperatorPartitionInfo::NoPartitionInfo();
 	}

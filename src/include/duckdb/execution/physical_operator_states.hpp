@@ -74,18 +74,25 @@ public:
 	}
 };
 
+class LocalSinkState;
+
 class GlobalSinkState : public StateWithBlockableTasks {
 public:
-	GlobalSinkState() : state(SinkFinalizeType::READY) {
-	}
-	virtual ~GlobalSinkState() {
-	}
+	GlobalSinkState();
+	virtual ~GlobalSinkState();
 
 	SinkFinalizeType state;
 	//! Upper bound on the workers the next rescheduled execution runs with, set before Reset is called
 	optional_idx reschedule_worker_limit;
 	//! Whether exactly one producer pipeline feeds this sink in the rescheduled execution
 	bool reschedule_single_producer = false;
+
+	//! Parks a LocalSinkState that has not been combined yet, for the next pipeline that writes to this sink
+	void ParkLocalState(unique_ptr<LocalSinkState> local_state);
+	//! Takes a parked LocalSinkState (nullptr if there is none)
+	unique_ptr<LocalSinkState> TakeParkedLocalState();
+	//! The number of parked LocalSinkStates
+	idx_t ParkedLocalStateCount();
 
 	virtual bool SupportsReuse() const {
 		return false;
@@ -116,6 +123,10 @@ public:
 	virtual idx_t MaxThreads(idx_t source_max_threads) {
 		return source_max_threads;
 	}
+
+private:
+	mutex parked_local_states_lock;
+	vector<unique_ptr<LocalSinkState>> parked_local_states;
 };
 
 class LocalSinkState {
