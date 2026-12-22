@@ -14,6 +14,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
 #define TEST_HAVE_SYMLINK
@@ -968,6 +969,167 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	}
 #endif
 }
+
+#ifdef TEST_HAVE_SYMLINK
+// SQL cannot create a symlink, so the paths whose file name changes when they are resolved are tested here
+TEST_CASE("Test the extension name check on paths that resolve to another file name", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto &context = FsTestContext();
+	// the bound file system refuses to write the reserved names, the files with such a name are created through this
+	LocalFileSystem raw_fs;
+
+	TestCreateDirectory(TestCreatePath("extension_name_check"));
+	auto dir = fs.CanonicalizePath(TestCreatePath("extension_name_check"));
+	auto path = [&](const string &name) {
+		return dir + "/" + name;
+	};
+	auto write_flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE;
+	auto create_file = [&](const string &name) {
+		raw_fs.OpenFile(context, path(name), write_flags);
+	};
+	auto reserved_error =
+	    ExceptionMatches(ExceptionType::PERMISSION, Catch::Contains("reserved for DuckDB extensions"));
+
+	fs.CreateDirectory(path("real_dir"));
+	fs.CreateDirectory(path("real_dir/sub"));
+	fs.CreateDirectory(path("dir.duckdb_extension"));
+	create_file("plain.txt");
+	create_file("real.duckdb_extension");
+	create_file("Mixed.Duckdb_Extension.Info");
+	create_file("real_dir/inner.duckdb_extension");
+	create_file("dir.duckdb_extension/inside.txt");
+
+	// links to an extension: the file exists, does not exist, is reached through a chain, a relative target, a link
+	// to a directory
+	TestCreateSymlink(path("to_ext.txt"), path("real.duckdb_extension"), false);
+	TestCreateSymlink(path("to_mixed.txt"), path("Mixed.Duckdb_Extension.Info"), false);
+	TestCreateSymlink(path("to_missing_ext.txt"), path("missing.duckdb_extension"), false);
+	TestCreateSymlink(path("to_missing_mixed.txt"), path("missing.DUCKDB_EXTENSION"), false);
+	TestCreateSymlink(path("chain.txt"), path("to_missing_ext.txt"), false);
+	TestCreateSymlink(path("relative.txt"), "real_dir/inner.duckdb_extension", false);
+	TestCreateSymlink(path("relative_missing.txt"), "real_dir/../missing.duckdb_extension", false);
+	TestCreateSymlink(path("link_dir"), path("real_dir"), true);
+	TestCreateSymlink(path("real_dir/sub/up"), path("real_dir"), true);
+	TestCreateSymlink(path("missing_dir_link"), path("no_such_dir"), true);
+	// links that are named like an extension and point to a file that is not one
+	TestCreateSymlink(path("link.duckdb_extension"), path("plain.txt"), false);
+	TestCreateSymlink(path("dangling.duckdb_extension"), path("missing.txt"), false);
+
+	vector<string> reserved {
+	    // the name as written
+	    "real.duckdb_extension",
+	    "missing.duckdb_extension",
+	    "missing.DUCKDB_EXTENSION",
+	    "missing.Duckdb_Extension.Info",
+	    "missing.duckdb_extension.",
+	    "no_such_dir/missing.duckdb_extension",
+	    "no_such_dir/deeper/missing.duckdb_extension",
+	    "dir.duckdb_extension",
+	    // a link to an extension
+	    "to_ext.txt",
+	    "to_mixed.txt",
+	    "to_missing_ext.txt",
+	    "to_missing_mixed.txt",
+	    "chain.txt",
+	    "relative.txt",
+	    "relative_missing.txt",
+	    // below a link to a directory
+	    "link_dir/inner.duckdb_extension",
+	    "link_dir/missing.duckdb_extension",
+	    "link_dir/sub/up/missing.duckdb_extension",
+	    "missing_dir_link/missing.duckdb_extension",
+	    // the name is not the last component as written
+	    "real.duckdb_extension/",
+	    "real.duckdb_extension/.",
+	    "missing.duckdb_extension/",
+	    "missing.duckdb_extension//",
+	    "missing.duckdb_extension/.",
+	    "missing.duckdb_extension/./",
+	    "missing.duckdb_extension/no_such_dir/..",
+	    "real_dir/inner.duckdb_extension/no_such_dir/..",
+	    "to_missing_ext.txt/.",
+	    "real_dir/sub/../inner.duckdb_extension",
+	    "real_dir/sub/up/inner.duckdb_extension",
+	    "real_dir/sub/up/../missing.duckdb_extension",
+	    "no_such_dir/../missing.duckdb_extension",
+	    "./missing.duckdb_extension",
+	    "real_dir/.//./missing.duckdb_extension",
+	};
+	vector<string> not_reserved {
+	    "plain.txt",
+	    "missing.txt",
+	    "missing.duckdb_extensionz",
+	    "missing_duckdb_extension",
+	    "duckdb_extension",
+	    "no_such_dir/missing.txt",
+	    // a directory with the marker does not reserve the files in it
+	    "dir.duckdb_extension/inside.txt",
+	    "dir.duckdb_extension/missing.txt",
+	    "missing_dir.duckdb_extension/missing.txt",
+	    "link_dir/missing.txt",
+	    "missing_dir_link/missing.txt",
+	    // the name that is resolved decides, also when the name as written has the marker
+	    "link.duckdb_extension",
+	    "dangling.duckdb_extension",
+	    "real.duckdb_extension/..",
+	    "missing.duckdb_extension/..",
+	    "real.duckdb_extension/../plain.txt",
+	    "missing.duckdb_extension/../missing.txt",
+	    "real_dir/sub/up/..",
+	};
+
+	// the file name is the name of the canonical path, however it is found
+	auto all_paths = reserved;
+	all_paths.insert(all_paths.end(), not_reserved.begin(), not_reserved.end());
+	for (auto &name : all_paths) {
+		INFO(name);
+		REQUIRE(raw_fs.CanonicalFileName(context, path(name)) ==
+		        raw_fs.ExtractName(raw_fs.CanonicalizePath(context, path(name))));
+		// also as a relative path
+		auto relative = TestCreatePath("extension_name_check") + "/" + name;
+		REQUIRE(raw_fs.CanonicalFileName(context, relative) ==
+		        raw_fs.ExtractName(raw_fs.CanonicalizePath(context, relative)));
+	}
+
+	for (auto &name : reserved) {
+		INFO(name);
+		REQUIRE(fs.IsDuckDBExtensionName(path(name)));
+		REQUIRE_THROWS_MATCHES(fs.OpenFile(path(name), write_flags), std::exception, reserved_error);
+		// a file can be moved to an extension only if it is one
+		REQUIRE_THROWS_MATCHES(fs.MoveFile(path("plain.txt"), path(name)), std::exception, reserved_error);
+	}
+	for (auto &name : not_reserved) {
+		INFO(name);
+		REQUIRE(!fs.IsDuckDBExtensionName(path(name)));
+	}
+	// nothing was written through any of the reserved paths
+	REQUIRE(!fs.FileExists(path("missing.duckdb_extension")));
+	REQUIRE(!fs.FileExists(path("missing.DUCKDB_EXTENSION")));
+	REQUIRE(!fs.FileExists(path("real_dir/missing.duckdb_extension")));
+	REQUIRE(fs.FileExists(path("plain.txt")));
+
+	// a file that is created through a path that is not reserved: the check does not get in the way
+	fs.OpenFile(path("missing.txt"), write_flags);
+	REQUIRE(fs.FileExists(path("missing.txt")));
+	fs.OpenFile(path("link_dir/missing.txt"), write_flags);
+	REQUIRE(fs.FileExists(path("real_dir/missing.txt")));
+	fs.OpenFile(path("dir.duckdb_extension/missing.txt"), write_flags);
+	REQUIRE(fs.FileExists(path("dir.duckdb_extension/missing.txt")));
+	// the link that is named like an extension writes the file it points to
+	fs.OpenFile(path("link.duckdb_extension"), write_flags);
+
+	// a link that is created after a path was found missing is resolved by the next check
+	REQUIRE(!fs.IsDuckDBExtensionName(path("late_link.txt")));
+	TestCreateSymlink(path("late_link.txt"), path("late.duckdb_extension"), false);
+	REQUIRE(fs.IsDuckDBExtensionName(path("late_link.txt")));
+	REQUIRE_THROWS_MATCHES(fs.OpenFile(path("late_link.txt"), write_flags), std::exception, reserved_error);
+	REQUIRE(!fs.FileExists(path("late.duckdb_extension")));
+
+	// reading is not restricted
+	REQUIRE_NOTHROW(fs.OpenFile(path("real.duckdb_extension"), FileFlags::FILE_FLAGS_READ));
+	REQUIRE_NOTHROW(fs.OpenFile(path("to_ext.txt"), FileFlags::FILE_FLAGS_READ));
+}
+#endif
 
 TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
 	auto &fs = TestLocalFileSystem();

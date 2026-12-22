@@ -119,6 +119,7 @@ public:
 	string CanonicalizePath(Context &context, const string &path_p) override;
 	//! Canonicalizes a path, expanding "~" with the given home directory
 	string CanonicalizePathWithHome(const string &path_p, const string &home_directory);
+	string CanonicalFileName(Context &context, const string &path_p) override;
 
 protected:
 	bool ListFilesExtended(Context &context, const string &directory,
