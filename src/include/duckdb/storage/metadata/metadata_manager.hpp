@@ -12,6 +12,7 @@
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 
 namespace duckdb {
@@ -109,6 +110,8 @@ protected:
 	BufferManager &buffer_manager;
 	mutable mutex block_lock;
 	unordered_map<block_id_t, MetadataBlock> blocks;
+	//! Transient blocks with at least one free sub-block
+	unordered_set<block_id_t> free_transient_blocks;
 	unordered_map<block_id_t, idx_t> modified_blocks;
 	//! Readers before v1.4.2 resolve the next pointer of a block when they enter it, so for files they can open the
 	//! block a kept block points to must stay a metadata block

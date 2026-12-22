@@ -51,6 +51,10 @@ string MetadataBlock::ToString() const {
 	return "block_id: " + to_string(block_id) + " [" + result + "]";
 }
 
+static bool IsFreeTransientBlock(const MetadataBlock &block) {
+	return block.block && block.block->BlockId() >= MAXIMUM_BLOCK && !block.free_blocks.empty();
+}
+
 MetadataManager::MetadataManager(BlockManager &block_manager, BufferManager &buffer_manager)
     : block_manager(block_manager), buffer_manager(buffer_manager) {
 }
@@ -65,15 +69,9 @@ MetadataHandle MetadataManager::AllocateHandle() {
 	MetadataPointer pointer;
 	unique_lock<mutex> guard(block_lock);
 	block_id_t free_block = INVALID_BLOCK;
-	for (auto &kv : blocks) {
-		auto &block = kv.second;
-		D_ASSERT(kv.first == block.block_id);
-		if (!block.free_blocks.empty() && block.block->BlockId() >= MAXIMUM_BLOCK) {
-			free_block = kv.first;
-			break;
-		}
-	}
-	if (free_block == INVALID_BLOCK) {
+	if (!free_transient_blocks.empty()) {
+		free_block = *free_transient_blocks.begin();
+	} else {
 		guard.unlock();
 		free_block = AllocateNewBlock(guard);
 	}
@@ -82,7 +80,10 @@ MetadataHandle MetadataManager::AllocateHandle() {
 
 	// select the first free metadata block we can find
 	pointer.block_index = UnsafeNumericCast<idx_t>(free_block);
-	auto &block = blocks[free_block];
+	auto entry = blocks.find(free_block);
+	D_ASSERT(entry != blocks.end());
+	auto &block = entry->second;
+	D_ASSERT(block.block_id == free_block);
 	D_ASSERT(block.block->BlockId() >= MAXIMUM_BLOCK);
 	// the block is now dirty
 	block.dirty = true;
@@ -90,6 +91,9 @@ MetadataHandle MetadataManager::AllocateHandle() {
 	pointer.index = block.free_blocks.back();
 	// mark the block as used
 	block.free_blocks.pop_back();
+	if (block.free_blocks.empty()) {
+		free_transient_blocks.erase(free_block);
+	}
 	D_ASSERT(pointer.index < METADATA_BLOCK_COUNT);
 	guard.unlock();
 	// pin the block
@@ -160,7 +164,12 @@ void MetadataManager::AddBlock(unique_lock<mutex> &block_lock, MetadataBlock new
 		}
 		throw InternalException("Block id with id %llu already exists", new_block.block_id);
 	}
-	blocks[new_block.block_id] = std::move(new_block);
+	auto block_id = new_block.block_id;
+	auto inserted = blocks.emplace(block_id, std::move(new_block));
+	D_ASSERT(inserted.second);
+	if (IsFreeTransientBlock(inserted.first->second)) {
+		free_transient_blocks.insert(block_id);
+	}
 }
 
 void MetadataManager::AddAndRegisterBlock(unique_lock<mutex> &block_lock, MetadataBlock block) {
@@ -287,10 +296,16 @@ void MetadataManager::Flush(Context &context) {
 
 		guard.lock();
 		block.block = std::move(new_block);
+		free_transient_blocks.erase(kv.first);
 		guard.unlock();
 		// the block is no longer dirty
 		block.dirty = false;
 	}
+#ifdef D_ASSERT_IS_ENABLED
+	guard.lock();
+	D_ASSERT(free_transient_blocks.empty());
+	guard.unlock();
+#endif
 }
 
 void MetadataManager::Write(WriteStream &sink) {
@@ -316,6 +331,7 @@ void MetadataManager::Read(ReadStream &source) {
 			AddAndRegisterBlock(guard, std::move(block));
 		} else {
 			// block was already created - only copy over the free list
+			D_ASSERT(entry->second.block->BlockId() < MAXIMUM_BLOCK);
 			entry->second.free_blocks = std::move(block.free_blocks);
 		}
 	}
@@ -390,6 +406,7 @@ unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_
 		idx_t new_free_blocks = current_free_blocks | modified_list;
 		if (new_free_blocks == NumericLimits<idx_t>::Maximum()) {
 			// if new free_blocks is all blocks - mark entire block as modified
+			free_transient_blocks.erase(block_id);
 			blocks.erase(entry);
 
 			guard.unlock();
@@ -398,6 +415,9 @@ unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_
 		} else {
 			// set the new set of free blocks
 			block.FreeBlocksFromInteger(new_free_blocks);
+			if (IsFreeTransientBlock(block)) {
+				free_transient_blocks.insert(block_id);
+			}
 		}
 	}
 
@@ -409,6 +429,17 @@ unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_
 		idx_t occupied_list = ~free_list;
 		modified_blocks[block.block_id] = occupied_list;
 	}
+#ifdef D_ASSERT_IS_ENABLED
+	idx_t expected_free_transient = 0;
+	for (auto &kv : blocks) {
+		bool is_free_transient = IsFreeTransientBlock(kv.second);
+		D_ASSERT(is_free_transient == (free_transient_blocks.count(kv.first) == 1));
+		if (is_free_transient) {
+			expected_free_transient++;
+		}
+	}
+	D_ASSERT(free_transient_blocks.size() == expected_free_transient);
+#endif
 	return freed_blocks;
 }
 
@@ -422,6 +453,9 @@ void MetadataManager::ReuseFreedBlocks(const unordered_map<block_id_t, idx_t> &f
 		auto &block = entry->second;
 		block.FreeBlocksFromInteger(block.FreeBlocksToInteger() | freed.second);
 		block.pending_reuse &= ~freed.second;
+		if (IsFreeTransientBlock(block)) {
+			free_transient_blocks.insert(block.block_id);
+		}
 	}
 }
 
