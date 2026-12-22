@@ -411,6 +411,107 @@ EXPLAIN SELECT mad(i), mad(i) FROM t;
 ----
 physical_plan	<REGEX>:.*Aggregates: mad\(#0\) .*
 
+# a DECIMAL fraction of at most two fractional digits and the DOUBLE nearest to it rank the same rows
+query II
+EXPLAIN SELECT quantile_disc(i, 0.5), quantile_disc(i, 0.5::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query II
+EXPLAIN SELECT quantile_disc(i, 0.5::DOUBLE), quantile_disc(i, 0.50000) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query III
+SELECT quantile_disc(i, 0.5), quantile_disc(i, 0.5::DOUBLE), quantile_disc(i, 0.50000) FROM t;
+----
+15	15	15
+
+query II
+EXPLAIN SELECT quantile_disc(i, 1), quantile_disc(i, 1.0) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query II
+EXPLAIN SELECT quantile_disc(i, 0), quantile_disc(i, 0.0) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query IIII
+SELECT quantile_disc(i, 1), quantile_disc(i, 1.0), quantile_disc(i, 0), quantile_disc(i, 0.0) FROM t;
+----
+35	35	0	0
+
+query II
+EXPLAIN SELECT quantile_disc(i, 0.99), quantile_disc(i, 0.99::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query II
+EXPLAIN SELECT quantile_disc(i, [0.25, 0.5]), quantile_disc(i, [0.25::DOUBLE, 0.5::DOUBLE]) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+query II
+SELECT quantile_disc(i, [0.25, 0.5]), quantile_disc(i, [0.25::DOUBLE, 0.5::DOUBLE]) FROM t;
+----
+[5, 15]	[5, 15]
+
+query II
+EXPLAIN SELECT quantile_disc(i, -0.25), quantile_disc(i, -0.25::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\) .*
+
+# each of the two alone picks row ceil(n * q) for every row count n from 1 to 300: group n holds the values 0 to n - 1
+statement ok
+CREATE TABLE ranks AS SELECT n, v FROM range(1, 301) n(n), range(n) v(v);
+
+foreach percent 1 7 10 29 30 50 57 58 70 90 95 99 100
+
+query I
+SELECT count(*) FROM (
+	SELECT n, quantile_disc(v, {percent} * 0.01) AS q FROM ranks GROUP BY n
+) WHERE q IS DISTINCT FROM greatest((n * {percent} + 99) // 100 - 1, 0);
+----
+0
+
+query I
+SELECT count(*) FROM (
+	SELECT n, quantile_disc(v, ({percent} * 0.01)::DOUBLE) AS q FROM ranks GROUP BY n
+) WHERE q IS DISTINCT FROM greatest((n * {percent} + 99) // 100 - 1, 0);
+----
+0
+
+endloop
+
+# a FLOAT is not the DOUBLE nearest to the DECIMAL
+query II
+EXPLAIN SELECT quantile_disc(i, 0.9), quantile_disc(i, 0.9::FLOAT) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\),.*quantile_disc\(#0, #2\) .*
+
+# three fractional digits and more stay apart
+query II
+EXPLAIN SELECT quantile_disc(i, 0.125), quantile_disc(i, 0.125::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\),.*quantile_disc\(#0, #1\) .*
+
+query II
+SELECT quantile_disc(i, 0.125), quantile_disc(i, 0.125::DOUBLE) FROM t;
+----
+0	0
+
+query II
+EXPLAIN SELECT quantile_disc(i, [0.25, 0.5000000000000001]), quantile_disc(i, [0.25::DOUBLE, 0.5000000000000001::DOUBLE]) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\),.*quantile_disc\(#0, #1\) .*
+
+# and so does a scale whose integer arithmetic can overflow
+query II
+EXPLAIN SELECT quantile_disc(i, 0.5::DECIMAL(30,25)), quantile_disc(i, 0.5::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_disc\(#0, #1\),.*quantile_disc\(#0, #1\) .*
+
 # different values, signs and lists stay apart
 query II
 EXPLAIN SELECT quantile_disc(i, 0.5), quantile_disc(i, -0.5) FROM t;
