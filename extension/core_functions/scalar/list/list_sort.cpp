@@ -20,7 +20,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parallel/thread_context.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -262,8 +263,9 @@ static void CSVSniffFunction(ClientContext &context, TableFunctionInput &data_p,
 		         << "'" << FormatOptions(sniffer_options.dialect_options.state_machine_options.escape.GetValue()) << "'"
 		         << separator;
 	}
-	// 11.4. NewLine Delimiter
-	if (!sniffer_options.dialect_options.state_machine_options.new_line.IsSetByUser()) {
+	// 11.4. NewLine Delimiter, where a user-set terminator list is a user-set new_line
+	if (!sniffer_options.dialect_options.state_machine_options.new_line.IsSetByUser() &&
+	    !sniffer_options.dialect_options.state_machine_options.new_line_terminators.IsSetByUser()) {
 		if (new_line_identifier != "mix") {
 			csv_read << "new_line="
 			         << "'" << new_line_identifier << "'" << separator;

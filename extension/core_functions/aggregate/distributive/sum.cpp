@@ -239,6 +239,51 @@ struct IntegerSumOperation
 	}
 };
 
+//! Counts TRUE values with count semantics: a plain counter state, like count, so that an empty or
+//! all-NULL group holds (and exports) a non-NULL zero state that finalizes to 0 rather than NULL
+struct CountIfOperation : public ClusteredStateCopy {
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input) {
+		local += input;
+	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
+		if (input) {
+			local += UnsafeNumericCast<STATE>(count);
+		}
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input);
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void ConstantOperation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &, idx_t count) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input, count);
+	}
+
+	template <class STATE, class OP>
+	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
+		target += source;
+	}
+
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
+		RepeatedStateValue::Add(target, RepeatedStateValue::Multiply(source, count));
+	}
+
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &) {
+		target = Hugeint::Convert(state);
+	}
+
+	static bool IgnoreNull() {
+		return true;
+	}
+};
+
 //! Adds to an int64 accumulator, throwing instead of wrapping when the sum does not fit
 struct CheckedInt64Add {
 	static void Add(int64_t &target, int64_t input) {
@@ -573,6 +618,20 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 	auto result = NumericStats::CreateEmpty(expr.GetReturnType()).ToUnique();
 	NumericStats::SetMin(*result, Value::HUGEINT(bounds->min));
 	NumericStats::SetMax(*result, Value::HUGEINT(bounds->max));
+	result->Set(StatsInfo::CAN_HAVE_NULL_AND_VALID_VALUES);
+	return result;
+}
+
+unique_ptr<BaseStatistics> CountIfPropagateStats(ClientContext &context, BoundAggregateExpression &expr,
+                                                 AggregateStatisticsInput &input) {
+	auto bounds = SumAccumulatorBounds::TryGet(input);
+	if (!bounds) {
+		return nullptr;
+	}
+	// a count: empty, all-NULL and all-FALSE groups count 0, so the lower bound is always 0
+	auto result = NumericStats::CreateEmpty(expr.GetReturnType()).ToUnique();
+	NumericStats::SetMin(*result, Value::HUGEINT(0));
+	NumericStats::SetMax(*result, Value::HUGEINT(MaxValue(bounds->max, hugeint_t(0))));
 	result->Set(StatsInfo::CAN_HAVE_NULL_AND_VALID_VALUES);
 	return result;
 }
@@ -940,7 +999,14 @@ AggregateFunctionSet SumFun::GetFunctions() {
 }
 
 AggregateFunction CountIfFun::GetFunction() {
-	return GetSumAggregate(PhysicalType::BOOL);
+	auto function = AggregateFunction::UnaryAggregate<int64_t, bool, hugeint_t, CountIfOperation>(LogicalType::BOOLEAN,
+	                                                                                              LogicalType::HUGEINT);
+	function.GetSignature().GetParameter(0).SetName("arg");
+	function.SetStatisticsCallback(CountIfPropagateStats);
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	// like count, the result on empty input is 0 rather than NULL
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 AggregateFunctionSet SumNoOverflowFun::GetFunctions() {
