@@ -39,6 +39,24 @@ TEST_CASE("HTTP response success is derived from status and request errors", "[h
 	CHECK(response.Success() == success);
 }
 
+TEST_CASE("HTTP response diagnostics fall back without changing success or retry decisions", "[http]") {
+	HTTPResponse response(HTTPStatusCode::OK_200);
+	CHECK(response.GetDiagnostic() == "OK");
+	response.reason = "custom server diagnostic";
+	CHECK(response.GetDiagnostic() == "custom server diagnostic");
+	CHECK(response.Success());
+	CHECK_FALSE(response.ShouldRetry());
+
+	response.request_error = {HTTPRequestErrorType::TRANSPORT, "incomplete response"};
+	CHECK(response.GetDiagnostic() == "TRANSPORT: incomplete response");
+	response.request_error = {HTTPRequestErrorType::TRANSPORT, ""};
+	CHECK(response.GetDiagnostic() == "TRANSPORT");
+	CHECK(response.HasRequestError());
+	CHECK_FALSE(response.Success());
+	CHECK(response.ShouldRetry());
+	CHECK(response.reason == "custom server diagnostic");
+}
+
 TEST_CASE("HTTP retry back-off uses full jitter with a cap", "[http]") {
 	// Retry 1 sleeps anywhere in [0, wait]
 	REQUIRE(HTTPRetryBudget::BackoffMs(100, 4, 1, 0, 0) == 0);
@@ -1319,7 +1337,7 @@ TEST_CASE("A returned transport error carries the quota exhaustion note where Ge
 	REQUIRE(response->retry_stop_reason == HTTPRetryStopReason::HOST_QUOTA);
 	const string quota_note =
 	    " (retry quota for 'http://flaky.example.com' exhausted: requests to this host keep failing)";
-	REQUIRE(response->GetError() == "TRANSPORT: " + message + quota_note);
+	REQUIRE(response->GetDiagnostic() == "TRANSPORT: " + message + quota_note);
 	REQUIRE(quota->Available() == 0);
 }
 
@@ -1354,7 +1372,7 @@ TEST_CASE("A received HTTP error retains its details when the retry quota is exh
 	REQUIRE(response->body == throttled.body);
 	REQUIRE(response->reason == "Too Many Requests (retry quota for 'http://throttled.example.com' exhausted: requests "
 	                            "to this host keep failing)");
-	REQUIRE(response->GetError() == response->reason);
+	REQUIRE(response->GetDiagnostic() == response->reason);
 	REQUIRE(quota->Available() == 0);
 }
 

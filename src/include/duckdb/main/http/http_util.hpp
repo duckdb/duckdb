@@ -245,7 +245,8 @@ public:
 
 	bool HasRequestError() const;
 	const HTTPRequestError &GetRequestError() const;
-	string GetError() const;
+	//! Format the request error or status message, falling back to the HTTP status description.
+	string GetDiagnostic() const;
 
 	bool ShouldRetry() const;
 };

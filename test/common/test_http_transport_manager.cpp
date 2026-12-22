@@ -1645,6 +1645,7 @@ TEST_CASE("HTTP final error reporting preserves response metadata", "[http_trans
 	auto message = CaptureExceptionMessage([&]() { http.Request(request, client); });
 	CHECK(StringUtil::Contains(message, "\"exception_type\":\"HTTP\""));
 	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
+	CHECK(StringUtil::Contains(message, "\"reason\":\"Not Found\""));
 	CHECK(StringUtil::Contains(message, "\"header_ETag\":\"mock-etag\""));
 
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
@@ -1690,8 +1691,15 @@ TEST_CASE("HTTP request exceptions and null responses are terminal", "[http_tran
 	SECTION("non-retryable HTTP errors retain their response details") {
 		HTTPResponse response(HTTPStatusCode::NotFound_404);
 		response.body = "missing object";
+		response.reason = "custom missing object diagnostic";
 		response.headers.InsertIfAbsent("test-header", "test-value");
-		set_error(HTTPException(response, "HTTP failure"));
+		auto http_error = HTTPException(response, "HTTP failure");
+		ErrorData error_data(http_error);
+		CHECK(error_data.ExtraInfo().at("reason") == response.reason);
+		CHECK(error_data.ExtraInfo().at("response_body") == response.body);
+		CHECK(error_data.ExtraInfo().at("status_code") == "404");
+		CHECK(error_data.ExtraInfo().at("header_test-header") == "test-value");
+		set_error(http_error);
 	}
 	SECTION("permission errors are terminal") {
 		set_error(PermissionException("permission failure"));

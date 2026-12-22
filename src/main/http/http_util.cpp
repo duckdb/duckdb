@@ -133,8 +133,11 @@ const HTTPRequestError &HTTPResponse::GetRequestError() const {
 	return request_error;
 }
 
-string HTTPResponse::GetError() const {
-	return HasRequestError() ? request_error.ToString() : reason;
+string HTTPResponse::GetDiagnostic() const {
+	if (HasRequestError()) {
+		return request_error.ToString();
+	}
+	return reason.empty() ? HTTPUtil::GetStatusMessage(status) : reason;
 }
 
 HTTPUtil::HTTPUtil() {
@@ -630,7 +633,7 @@ static void AppendRetryQuotaNote(const BaseRequest &request, HTTPResponse &respo
 		return;
 	}
 	const auto note = GetRetryNote(request, response.retry_stop_reason);
-	// A received error keeps its status, the note goes to the field GetError() reports.
+	// A received error keeps its status, the note goes to the field GetDiagnostic() reports.
 	if (response.HasRequestError()) {
 		auto &error = response.request_error;
 		error = {error.GetType(), error.GetMessage() + note};
@@ -668,7 +671,7 @@ void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &respon
 		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
 		                    static_cast<int>(response.status), method, request.url, retry_note);
 	}
-	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, retry_note);
+	throw IOException("%s error for HTTP %s to '%s'%s", response.GetDiagnostic(), method, request.url, retry_note);
 }
 
 void HTTPParams::Initialize(Context &context) {

@@ -1,5 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/http/http_util.hpp"
@@ -200,7 +202,9 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	if (truncated) {
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->GetError() == "UNKNOWN: Failed to read connection");
+		CHECK(response->GetDiagnostic() == "UNKNOWN: Failed to read connection");
+		ErrorData error(HTTPException(*response, "download failed"));
+		CHECK(error.ExtraInfo().at("reason") == response->GetDiagnostic());
 		CHECK(response->status == HTTPStatusCode::OK_200);
 		CHECK(response->GetHeaderValue("Content-Length") == to_string(response_length));
 		CHECK(response->body == string(16, 'x'));
@@ -215,6 +219,19 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 			CHECK(content_calls == 0);
 		}
 	}
+}
+
+TEST_CASE("HTTP exceptions retain native httplib response metadata", "[httplib]") {
+	duckdb_httplib::Response response;
+	response.status = 404;
+	response.reason = "Custom missing object";
+	response.body = "missing object";
+	response.headers.emplace("ETag", "missing-etag");
+	ErrorData error(HTTPException(response, "download failed"));
+	CHECK(error.ExtraInfo().at("status_code") == "404");
+	CHECK(error.ExtraInfo().at("reason") == response.reason);
+	CHECK(error.ExtraInfo().at("response_body") == response.body);
+	CHECK(error.ExtraInfo().at("header_ETag") == "missing-etag");
 }
 
 TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests can be reused", "[httplib]") {
