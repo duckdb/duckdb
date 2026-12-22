@@ -923,8 +923,6 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 
 	ConflictManager global_conflict_manager(verify_type, count, &empty_conflict_info);
 	global_conflict_manager.SetMode(ConflictManagerMode::SCAN);
-	ConflictManager local_conflict_manager(verify_type, count, &empty_conflict_info);
-	local_conflict_manager.SetMode(ConflictManagerMode::SCAN);
 
 	// Global constraint verification.
 	auto &data_table = table_entry.GetStorage();
@@ -943,47 +941,47 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	}
 
 	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
-
-	// Check if we can insert the chunk into the local storage.
-	bool local_error = false;
-	auto local_verification = sibling_storage != nullptr;
-	if (local_verification) {
-		// a deferred key has no transaction-local index, as its rows are verified when committing
-		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
-	}
-
-	// Local constraint verification.
-	if (local_verification) {
-		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, local_conflict_manager);
-		local_error = IsForeignKeyConstraintError(local_conflict_manager, is_append, count);
-	}
-	// Global constraint verification.
 	auto global_error = IsForeignKeyConstraintError(global_conflict_manager, is_append, count);
 
-	// No constraint violation.
-	if (!global_error && !local_error) {
+	// For appends, every row already matched a committed (non-deleted) parent key.
+	if (is_append && !global_error) {
 		return;
 	}
-
-	// Either a global or local error occurred.
-	// We construct the error message and throw.
-	shared_ptr<IndexEntry> index_entry;
-	shared_ptr<IndexEntry> transaction_index_entry;
-
-	// Check whether we can insert into the foreign key table, or delete from the reference table.
-	index_entry = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-	if (!local_verification) {
-		auto conflict = LocateErrorIndex(global_conflict_manager, is_append, count);
-		auto message = ConstructForeignKeyError(conflict, is_append, index_entry, dst_chunk);
+	// For deletes, a committed (non-deleted) child row already references a deleted parent key.
+	if (!is_append && global_error) {
+		auto conflict = LocateErrorIndex(global_conflict_manager, false, count);
+		auto message = ConstructForeignKeyError(conflict, false, fk_index, dst_chunk);
 		throw ConstraintException(message);
 	}
 
-	auto &transact_index = local_storage.GetIndexes(context.GetContext(), data_table);
-	transaction_index_entry = transact_index.FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	// Check if there is a transaction-local index to verify against.
+	shared_ptr<IndexEntry> transaction_index_entry;
+	if (sibling_storage) {
+		// a deferred key has no transaction-local index, as its rows are verified when committing
+		transaction_index_entry = sibling_storage->GetAppendIndexes().FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	}
 
-	if (local_error && global_error && is_append) {
+	if (!transaction_index_entry) {
+		if (!global_error) {
+			return;
+		}
+		auto conflict = LocateErrorIndex(global_conflict_manager, is_append, count);
+		auto message = ConstructForeignKeyError(conflict, is_append, fk_index, dst_chunk);
+		throw ConstraintException(message);
+	}
+
+	// Local constraint verification.
+	ConflictManager local_conflict_manager(verify_type, count, &empty_conflict_info);
+	local_conflict_manager.SetMode(ConflictManagerMode::SCAN);
+	sibling_storage->GetAppendIndexes().VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk,
+	                                                     local_conflict_manager);
+	auto local_error = IsForeignKeyConstraintError(local_conflict_manager, is_append, count);
+
+	if (!local_error) {
+		return;
+	}
+
+	if (is_append) {
 		// For appends, we throw if the foreign key neither exists in the transaction nor the local storage.
 		optional_idx conflict;
 		auto global_conflicts = global_conflict_manager.HasConflicts();
@@ -1011,22 +1009,14 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 			// We don't throw, every value was present in either regular or transaction storage
 			return;
 		}
-		auto message = ConstructForeignKeyError(conflict, true, index_entry, dst_chunk);
+		auto message = ConstructForeignKeyError(conflict, true, fk_index, dst_chunk);
 		throw ConstraintException(message);
 	}
 
-	if (!is_append) {
-		if (global_error) {
-			auto conflict = LocateErrorIndex(global_conflict_manager, false, count);
-			auto message = ConstructForeignKeyError(conflict, false, index_entry, dst_chunk);
-			throw ConstraintException(message);
-		}
-
-		D_ASSERT(local_conflict_manager.HasConflicts());
-		auto conflict = LocateErrorIndex(local_conflict_manager, false, count);
-		auto message = ConstructForeignKeyError(conflict, false, transaction_index_entry, dst_chunk);
-		throw ConstraintException(message);
-	}
+	D_ASSERT(local_conflict_manager.HasConflicts());
+	auto conflict = LocateErrorIndex(local_conflict_manager, false, count);
+	auto message = ConstructForeignKeyError(conflict, false, transaction_index_entry, dst_chunk);
+	throw ConstraintException(message);
 }
 
 void DataTable::VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
