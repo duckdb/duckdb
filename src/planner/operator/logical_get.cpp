@@ -505,6 +505,8 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	// a scan that is bound again is checked against the names of its first binding
 	serializer.WritePropertyWithDefault(220, "bound_names",
 	                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_names);
+	serializer.WritePropertyWithDefault(221, "bound_aliases",
+	                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_aliases);
 }
 
 //! A scan bound again from its call arguments has the full file list. File predicates the first binding consumed
@@ -606,6 +608,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
 	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
 	deserializer.ReadPropertyWithDefault(220, "bound_names", result->bound_names);
+	deserializer.ReadPropertyWithDefault(221, "bound_aliases", result->bound_aliases);
 	if (!legacy_column_ids.empty()) {
 		if (!result->column_ids.empty()) {
 			throw SerializationException(
@@ -623,6 +626,8 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	virtual_column_map_t virtual_columns;
 	if (!has_serialize) {
 		TableFunctionRef empty_ref;
+		// a function can bind differently under an alias list
+		empty_ref.column_name_alias = result->bound_aliases;
 		TableFunctionBindInput input(result->parameters, result->named_parameters, result->input_table_types,
 		                             result->input_table_names, function.function_info.get(), nullptr, result->function,
 		                             empty_ref, nullptr);

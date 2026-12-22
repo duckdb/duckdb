@@ -29,6 +29,12 @@ EXPLAIN WITH c AS (SELECT a FROM read_parquet('{TEST_DIR}/scan_plan.parquet') WH
 ----
 physical_plan	<!REGEX>:.*CTE.*
 
+# so is the scan with an alias list over duplicate names
+query II
+EXPLAIN WITH c AS (SELECT x, y FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1 AS a, 2 AS a')) AS r(x, y)) SELECT * FROM c, c AS d LIMIT 5;
+----
+physical_plan	<!REGEX>:.*CTE.*
+
 # the scans whose file filters cannot be pushed again keep their CTE
 query II
 EXPLAIN WITH c AS (SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);

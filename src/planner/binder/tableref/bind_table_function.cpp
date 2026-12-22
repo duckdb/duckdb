@@ -391,6 +391,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	                                 virtual_columns);
 	get->bind_info = ref.bind_info;
 	get->bound_names = std::move(bound_names);
+	get->bound_aliases = ref.column_name_alias;
 	get->parameters = std::move(parameters);
 	get->named_parameters = std::move(named_parameters);
 	get->source_ordinality = ref.with_ordinality;

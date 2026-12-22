@@ -50,6 +50,8 @@ public:
 	vector<Identifier> names;
 	//! The column names the bind of a table function call returned, before aliases
 	vector<Identifier> bound_names;
+	//! The column alias list of the table function call
+	vector<Identifier> bound_aliases;
 	//! A mapping of column index -> type/name for all virtual columns
 	virtual_column_map_t virtual_columns;
 	//! Columns that are used outside the scan

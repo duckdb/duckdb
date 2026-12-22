@@ -10,6 +10,12 @@ WITH c AS (SELECT x, y FROM json_execute_serialized_sql(json_serialize_sql('SELE
 ----
 1	2	1	2
 
+# the document of that scan binds again under its alias list
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT y FROM json_execute_serialized_sql(json_serialize_sql(''SELECT 1 AS a, 2 AS a'')) AS r(x, y)', resolve_bindings := false)).sql LIKE '%json_execute_serialized_sql%';
+----
+true
+
 # a predicate that is consumed only after a kept predicate pruned a file
 statement ok
 COPY (SELECT 10 AS a, 1 AS h, '1' AS g, '1' AS k) TO '{TEST_DIR}/scan_copy_q' (FORMAT json, PARTITION_BY (h, g, k));
