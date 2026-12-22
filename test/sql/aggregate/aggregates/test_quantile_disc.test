@@ -360,3 +360,8 @@ query I
 SELECT quantile_disc(s, 0.25 ORDER BY s COLLATE nocase DESC) FROM (VALUES ('a'), ('b'), ('c'), ('d')) t(s)
 ----
 d
+
+query I
+SELECT quantile_disc((SELECT x), 0.25 ORDER BY (SELECT x) DESC) FROM qr
+----
+4

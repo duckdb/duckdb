@@ -218,7 +218,10 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it
 	if (!error.HasError() && ordered_set_agg && !bound_arguments.empty()) {
 		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
-			negate_fractions = bound_arguments[0]->Equals(*bound_orders[0]);
+			// a bound subquery never equals another one, so equal parsed expressions count as well
+			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
+			negate_fractions = aggr.GetArguments()[0].GetExpression().Equals(order_expr) ||
+			                   bound_arguments[0]->Equals(*bound_orders[0]);
 		}
 		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
 	}
