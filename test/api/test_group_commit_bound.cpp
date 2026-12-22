@@ -810,13 +810,15 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT 1 FROM range(5000)"));
 		REQUIRE(ScalarValue(cb_con, "SELECT count(*) FROM t") == 5001);
 		REQUIRE(ScalarValue(cb_con, "SELECT currval('survive_seq')") == 1);
-		REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE i = 1"));
 		Connection open_reader(db);
 		REQUIRE_NO_FAIL(open_reader.Query("BEGIN"));
-		REQUIRE(ScalarValue(open_reader, "SELECT count(*) FROM t") == 1);
+		REQUIRE(ScalarValue(open_reader, "SELECT count(*) FROM t") == 5001);
 		callback->fail_open = true;
-		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = 42 WHERE i = 42"));
+		REQUIRE_NO_FAIL(con.Query("UPDATE t SET i = 2 WHERE i = 1"));
+		REQUIRE(!callback->fail_open);
+		REQUIRE(ScalarValue(cb_con, "SELECT currval('survive_seq')") == 2);
 		REQUIRE_NO_FAIL(open_reader.Query("COMMIT"));
+		REQUIRE_NO_FAIL(con.Query("DELETE FROM t WHERE i = 2"));
 	}
 
 	{
@@ -830,7 +832,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 
 		REQUIRE_NO_FAIL(con.Query("PRAGMA disable_checkpoint_on_shutdown"));
 		REQUIRE(ScalarValue(con, "SELECT count(*) FROM t") == 1);
-		REQUIRE(ScalarValue(con, "SELECT nextval('survive_seq')") == 2);
+		REQUIRE(ScalarValue(con, "SELECT nextval('survive_seq')") == 3);
 
 		// 2) Internal connection callbacks querying the database during open & close finish without self-blocking
 		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1KB'"));
@@ -869,7 +871,7 @@ TEST_CASE("Internal checkpoint connection callbacks and setup failures do not de
 		Connection verify(reopened);
 		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM t") == 10001);
 		REQUIRE(ScalarValue(verify, "SELECT count(*) FROM close_log") == 3);
-		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 3);
+		REQUIRE(ScalarValue(verify, "SELECT nextval('survive_seq')") == 4);
 	}
 	DeleteDatabase(path);
 
