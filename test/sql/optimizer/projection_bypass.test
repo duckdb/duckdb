@@ -112,12 +112,12 @@ SELECT sum(k & m), sum(k | m), sum(xor(k, m)), sum(~k), sum(k >> m + 2), sum(-k)
 ----
 79985960	119998992	40013032	-200004849	77479057	-199984950	23878
 
-# narrow lanes are promoted to int before the operation: products of two negatives, and of filtered-out USMALLINT rows
 query IIII
 SELECT sum((d > e)::INT), sum((k = m)::INT), sum((m <= 0)::INT), sum((d <> e)::INT) FROM tf WHERE k > 100;
 ----
 19899	0	11939	19899
 
+# narrow lanes are promoted to int before the operation: products of two negatives, and of filtered-out USMALLINT rows
 query III
 SELECT (-1)::TINYINT * (-1)::TINYINT, (-3)::SMALLINT * (-4)::SMALLINT, (-1.5)::DECIMAL(2,1) * (-1.5)::DECIMAL(2,1);
 ----
@@ -145,12 +145,12 @@ SELECT count(*), max(-x), max(abs(x)), min(-x) FROM tmin WHERE x > -100;
 ----
 4096	50	50	-48
 
-# a NULL the filter removes is computed densely into the reused result dictionary; the next vector has none
+# a NULL on a kept row stays NULL in the reused result dictionary; the next vector has none
 statement ok
-CREATE TABLE tn AS SELECT (CASE WHEN i = 5 THEN NULL ELSE (i % 5) - 2 END)::INTEGER AS m FROM range(4096) t(i);
+CREATE TABLE tn AS SELECT i::INTEGER AS k, (CASE WHEN i = 5 THEN NULL ELSE (i % 5) - 2 END)::INTEGER AS m FROM range(4096) t(i);
 
-query III
-SELECT count(*), count(-m), count(abs(m)) FROM tn WHERE m <> 2;
+query IIIII
+SELECT count(*), count(k + m), count(m < k), count(-m), count(abs(m)) FROM tn WHERE k % 5 <> 4;
 ----
-3276	3276	3276
+3277	3276	3276	3276	3276
 

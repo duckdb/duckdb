@@ -121,21 +121,6 @@ struct AutoVec {
 		return result;
 	}
 
-	//! Visit one mask per eight booleans in complete 32-row blocks. Return the number of rows consumed.
-	template <class T, class OP>
-	static idx_t ForEachPackedBooleanMask(T matches, idx_t count, OP &&op) {
-		idx_t i = 0;
-		if constexpr (DUCKDB_AUTOVEC && std::is_same<T, const bool *>::value) {
-			for (; i + 32 <= count; i += 32) {
-				const auto masks = PackBooleanMasks(matches + i);
-				for (idx_t j = 0; j < masks.size(); ++j) {
-					op(i + 8 * j, masks[j]);
-				}
-			}
-		}
-		return i;
-	}
-
 	//! Inclusive prefix sum. The unsigned carry wraps at the width of the stored values.
 	template <class T>
 	static T PrefixSum(T *values, idx_t count, T carry) {
