@@ -82,3 +82,5 @@ benchmark/micro/arithmetic/float_division_statistics.benchmark
 benchmark/micro/filter/native_filter_only_column.benchmark
 benchmark/micro/variant/variant_extract_typed_field_partially_shredded.benchmark
 benchmark/micro/map/set_variable_map_constant.benchmark
+benchmark/micro/lambdas/list_transform_substring_capture.benchmark
+benchmark/micro/lambdas/list_transform_subscript_capture.benchmark
