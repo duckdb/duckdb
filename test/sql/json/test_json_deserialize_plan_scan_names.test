@@ -77,33 +77,33 @@ COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift.csv' (HEADER);
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet';
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
 
 # the optimizer decides which column the scan reads first
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet optimized';
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column
 
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet alias';
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
 
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet partial alias';
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
 
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv';
 ----
-Serialization Error: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
 
 statement error
 SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv alias';
 ----
-Serialization Error: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
 
 # the error leaves the database usable
 query I
@@ -164,7 +164,7 @@ COPY (SELECT * FROM (VALUES (10, 2, 1), (11, 2, 1), (20, 1, 2), (21, 1, 2)) AS r
 statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column 1 was serialized with name "h", but now has name "g"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 1 was serialized with name "h", but now has name "g"
 
 # a file that lost a column the scan reads
 statement ok
@@ -189,12 +189,12 @@ COPY (SELECT 1 AS a) TO '{TEMP_DIR}/shrink.parquet';
 statement error
 SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'csv';
 ----
-Serialization Error: Table function deserialization failure in function "read_csv" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
 
 statement error
 SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'parquet';
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
 
 # the error leaves the database usable, and a scan of the remaining column reads back
 query I
@@ -223,4 +223,4 @@ COPY (SELECT k, b, a FROM (VALUES (1, 10, 100), (2, 20, 200)) t(k, a, b)) TO '{T
 statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
-Serialization Error: Table function deserialization failure in function "read_parquet" - column 2 was serialized with name "b", but now has name "a"
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 2 was serialized with name "b", but now has name "a"

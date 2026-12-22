@@ -70,4 +70,4 @@ COPY (SELECT 30 AS a, 1 AS h, 'y' AS g) TO '{TEMP_DIR}/hive_two_pass' (FORMAT js
 statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
-Serialization Error: Table function "read_json" no longer consumes the file filter (CAST(g AS INTEGER) = 1)
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function "read_json" no longer consumes the file filter (CAST(g AS INTEGER) = 1)

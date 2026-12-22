@@ -55,7 +55,7 @@ COPY (SELECT 1 AS a, 1 AS g, 'abc' AS h) TO '{TEST_DIR}/plan_scan_hive' (FORMAT 
 statement error
 SELECT json_deserialize_plan(getvariable('hive_plan'));
 ----
-Serialization Error: Table function "read_parquet" no longer consumes the file filter (h = 2)
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function "read_parquet" no longer consumes the file filter (h = 2)
 
 # a cast pushed into the reader changes the column types of the binding, the call arguments do not hold it
 statement error
