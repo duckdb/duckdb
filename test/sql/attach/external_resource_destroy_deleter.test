@@ -1,0 +1,72 @@
+# name: test/sql/attach/external_resource_destroy_deleter.test
+# description: DESTROY derives a deleter for lazy REGISTER records only; a record registered without one has no teardown
+# group: [attach]
+
+# The type's callbacks live in a non-default schema; registering the type captures the search path, and the
+# derived deleter must resolve through it on the deleter's own connection.
+statement ok
+CREATE SCHEMA cb;
+
+statement ok
+CREATE SEQUENCE cb.destroy_calls;
+
+statement ok
+CREATE MACRO cb.lz_destroy(h) AS TABLE SELECT nextval('cb.destroy_calls') AS n;
+
+statement ok
+SET search_path = 'cb';
+
+statement ok
+CALL register_external_resource_type('lz@dd', kind := 'catalog', create_function := 'noop_create',
+    destroy_function := 'lz_destroy');
+
+statement ok
+RESET search_path;
+
+# A lazy record carries no deleter; DESTROY derives the type's destroy callback and runs it.
+statement ok
+REGISTER EXTERNAL RESOURCE 'lz@dd' AS lazy_one FROM MAP {'id': 'a'};
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_one;
+----
+destroyed	lazy_one	lz@dd	{id=a}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+1
+
+# register_external_resource without deleter_function says there is no teardown: DESTROY only removes the record.
+statement ok
+CALL register_external_resource('lz@dd', 'adopted', MAP {'id': 'b'});
+
+query TTTT
+DESTROY EXTERNAL RESOURCE adopted;
+----
+destroyed	adopted	lz@dd	{id=b}
+
+# The destroy callback did not run again.
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+1
+
+# With an explicit deleter_function it does.
+statement ok
+CALL register_external_resource('lz@dd', 'with_deleter', MAP {'id': 'c'}, deleter_function := 'cb.lz_destroy');
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_deleter;
+----
+destroyed	with_deleter	lz@dd	{id=c}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+2
+
+query I
+SELECT count(*) FROM duckdb_external_resources();
+----
+0

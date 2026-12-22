@@ -217,6 +217,8 @@ void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
 // Registry write: record an already-provisioned resource in this instance's ExternalResourcesManager under
 // `name`, so it shows up in duckdb_external_resources() and can be torn down later. Pure — it provisions
 // nothing; feed it the result of create_external_resource(). The durable identity is (type, handle).
+// The caller says what teardown is: without deleter_function the record has none, and DESTROY only removes
+// it (unlike a lazy REGISTER record, whose deleter DESTROY derives from the type).
 //===--------------------------------------------------------------------===//
 
 struct RegisterExternalResourceBindData : public TableFunctionData {

@@ -44,6 +44,9 @@ struct ExternalResource {
 	//! Stored fully qualified where possible, see QualifyTableCallback.
 	string deleter_function;
 	Value deleter_payload;
+	//! True for a record REGISTER made without resolving its type. DESTROY derives the deleter of such a
+	//! record from the type; a record registered with an empty deleter on purpose has no teardown.
+	bool lazy = false;
 };
 
 //! Resolve a table-producing callback (a table function or table macro) to its fully-qualified
