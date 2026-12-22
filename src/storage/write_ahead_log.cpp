@@ -1,4 +1,5 @@
 #include "duckdb/storage/write_ahead_log.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
