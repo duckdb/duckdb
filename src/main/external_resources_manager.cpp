@@ -11,6 +11,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
@@ -72,6 +73,30 @@ void ResourceDeleter::TryDelete() {
 	} catch (std::exception &ex) {
 		DUCKDB_LOG_WARNING(db, ErrorData(ex).Message());
 	}
+}
+
+void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, const string &caller) {
+	if (type.search_path.empty()) {
+		return;
+	}
+	auto set_res = con.Query("SET search_path = " + Value(type.search_path).ToSQLString());
+	if (set_res->HasError()) {
+		throw InvalidInputException("%s: could not apply resource type \"%s\" registered search path (%s): %s", caller,
+		                            type.name, type.search_path, set_res->GetError());
+	}
+}
+
+string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> caller_context,
+                              const ExternalResourceType &type, const string &caller) {
+	if (type.destroy_function.empty() || type.search_path.empty()) {
+		return type.destroy_function;
+	}
+	auto con = CreateExternalResourceCallbackConnection(db, caller_context);
+	ApplyTypeSearchPath(*con, type, caller);
+	con->BeginTransaction();
+	auto qualified = QualifyTableCallback(*con->context, type.destroy_function);
+	con->Commit();
+	return qualified.empty() ? type.destroy_function : qualified;
 }
 
 string QualifyTableCallback(ClientContext &context, const string &name) {

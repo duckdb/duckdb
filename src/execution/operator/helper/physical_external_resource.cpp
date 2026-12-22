@@ -69,19 +69,7 @@ static ExternalResource CreateExternalResource(ClientContext &client, const Boun
 static string DeriveDeleterFunction(ClientContext &client, const ExternalResource &instance) {
 	auto &db = DatabaseInstance::GetDatabase(client);
 	auto type = ExternalResourceTypeRegistry::Require(db, instance.type, "DESTROY EXTERNAL RESOURCE");
-	if (type->destroy_function.empty() || type->search_path.empty()) {
-		return type->destroy_function;
-	}
-	auto con = CreateExternalResourceCallbackConnection(db, &client);
-	auto set_res = con->Query("SET search_path = " + Value(type->search_path).ToSQLString());
-	if (set_res->HasError()) {
-		throw InvalidInputException("external resource type \"%s\": could not apply its search path '%s': %s",
-		                            instance.type, type->search_path, set_res->GetError());
-	}
-	con->BeginTransaction();
-	auto qualified = QualifyTableCallback(*con->context, type->destroy_function);
-	con->Commit();
-	return qualified.empty() ? type->destroy_function : qualified;
+	return ResolveDestroyFunction(db, &client, *type, "DESTROY EXTERNAL RESOURCE");
 }
 
 //! Tear down and deregister a registered resource. Teardown-first: on a failed teardown the resource
