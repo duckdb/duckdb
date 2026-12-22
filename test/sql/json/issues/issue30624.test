@@ -91,6 +91,26 @@ SELECT a.y, a.x FROM read_json('{TEST_DIR}/issue30624_missing.json', schema = MA
 NULL	10
 
 statement ok
+COPY (SELECT {'x': 'not-an-integer', 'z': 7} AS a) TO '{TEST_DIR}/issue30624_missing_only.json' (FORMAT JSON);
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_missing_only.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+});
+----
+NULL
+
+statement ok
+COPY (SELECT {'c': 1, 'b': {'x': 'oops', 'z': 7}} AS a) TO '{TEST_DIR}/issue30624_nested_missing.json' (FORMAT JSON);
+
+query II
+SELECT a.b.y, a.c FROM read_json('{TEST_DIR}/issue30624_nested_missing.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(b STRUCT(x BIGINT, y BIGINT), c BIGINT)', default_value: NULL}
+});
+----
+NULL	1
+
+statement ok
 COPY (SELECT {'y': 20, 'x': 10} AS a) TO '{TEST_DIR}/issue30624_multi_1.json' (FORMAT JSON);
 
 statement ok
@@ -103,3 +123,25 @@ SELECT a.y FROM read_json('{TEST_DIR}/issue30624_multi_*.json', schema = MAP {
 ----
 20
 21
+
+statement ok
+COPY (SELECT {'x': 10, 'y': 20} AS a) TO '{TEST_DIR}/issue30624_multi_missing_1.json' (FORMAT JSON);
+
+statement ok
+COPY (SELECT {'x': 11} AS a) TO '{TEST_DIR}/issue30624_multi_missing_2.json' (FORMAT JSON);
+
+query II
+SELECT a.x, a.y FROM read_json('{TEST_DIR}/issue30624_multi_missing_*.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) ORDER BY a.x;
+----
+10	20
+11	NULL
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_multi_missing_*.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y IS NULL OR a.y > 0 ORDER BY a.x;
+----
+20
+NULL
