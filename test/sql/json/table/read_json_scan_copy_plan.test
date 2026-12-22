@@ -1,0 +1,36 @@
+# name: test/sql/json/table/read_json_scan_copy_plan.test
+# description: CTE inlining copies a file scan it can bind again and keeps the CTE for one it cannot
+# group: [table]
+
+require json
+
+require parquet
+
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g, '1' AS k) TO '{TEST_DIR}/scan_plan_q' (FORMAT json, PARTITION_BY (h, g, k));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g, '1' AS k) TO '{TEST_DIR}/scan_plan_q' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+COPY (SELECT 30 AS a, 1 AS h, '2' AS g, 'z' AS k) TO '{TEST_DIR}/scan_plan_q' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+COPY (SELECT i AS a, i % 3 AS b FROM range(10) r(i)) TO '{TEST_DIR}/scan_plan.parquet';
+
+# a twice-referenced CTE over a plain scan is inlined
+query II
+EXPLAIN WITH c AS (SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE h = 1) SELECT * FROM c, c AS d LIMIT 5;
+----
+physical_plan	<!REGEX>:.*CTE.*
+
+query II
+EXPLAIN WITH c AS (SELECT a FROM read_parquet('{TEST_DIR}/scan_plan.parquet') WHERE b = 1) SELECT * FROM c, c AS d LIMIT 5;
+----
+physical_plan	<!REGEX>:.*CTE.*
+
+# the scans whose file filters cannot be pushed again keep their CTE
+query II
+EXPLAIN WITH c AS (SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_plan_q/*/*/*/*.json') WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
+----
+physical_plan	<REGEX>:.*CTE.*

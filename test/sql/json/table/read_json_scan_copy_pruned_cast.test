@@ -1,0 +1,25 @@
+# name: test/sql/json/table/read_json_scan_copy_pruned_cast.test
+# description: A scan whose kept cast only runs because a file was pruned is not copied, the query runs on the plan it has
+# group: [table]
+
+require json
+
+# a file that ends empty, so the kept cast never runs on its rows
+statement ok
+COPY (SELECT * FROM (VALUES (10, '1'), (0, '0'), (99, 'x')) v(a, h)) TO '{TEST_DIR}/scan_copy_nc' (FORMAT json, PARTITION_BY (h), FILENAME_PATTERN 'f{i}');
+
+statement ok
+COPY (SELECT 99 AS a WHERE false) TO '{TEST_DIR}/scan_copy_nc/h=x/f0.json' (FORMAT json);
+
+statement ok
+CREATE TABLE nc AS SELECT * FROM (VALUES (10, '1'), (0, '0')) v(a, h);
+
+query II
+WITH c AS (SELECT a FROM read_json('{TEST_DIR}/scan_copy_nc/*/*.json', hive_partitioning := true) WHERE CAST(h AS INTEGER) > 0 AND CAST(CASE WHEN h = '0' THEN 'bad' ELSE '1' END AS INTEGER) = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_copy_nc/*/*.json', hive_partitioning := true) WHERE CAST(h AS INTEGER) > 0 AND CAST(CASE WHEN h = '0' THEN 'bad' ELSE '1' END AS INTEGER) = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_copy_nc/*/*.json', hive_partitioning := true) WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
+----
+80	8
+
+query II
+WITH c AS (SELECT a FROM nc WHERE TRY_CAST(h AS INTEGER) > 0 UNION ALL SELECT a FROM nc WHERE TRY_CAST(h AS INTEGER) > 0 UNION ALL SELECT a FROM nc WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
+----
+80	8

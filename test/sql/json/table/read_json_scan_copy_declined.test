@@ -1,0 +1,44 @@
+# name: test/sql/json/table/read_json_scan_copy_declined.test
+# description: A scan that cannot be bound again as it was is not copied, the query runs on the plan it has
+# group: [table]
+
+require json
+
+# an alias list over duplicate names: the function leaves the names alone when the call has one
+query IIII
+WITH c AS (SELECT x, y FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1 AS a, 2 AS a')) AS r(x, y)) SELECT * FROM c, c AS d LIMIT 5;
+----
+1	2	1	2
+
+# a predicate that is consumed only after a kept predicate pruned a file
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g, '1' AS k) TO '{TEST_DIR}/scan_copy_q' (FORMAT json, PARTITION_BY (h, g, k));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g, '1' AS k) TO '{TEST_DIR}/scan_copy_q' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+COPY (SELECT 30 AS a, 1 AS h, '2' AS g, 'z' AS k) TO '{TEST_DIR}/scan_copy_q' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+CREATE TABLE q AS SELECT * FROM (VALUES (10, 1, '1', '1'), (20, 2, 'x', '1'), (30, 1, '2', 'z')) v(a, h, g, k);
+
+statement ok
+CREATE TABLE queries AS SELECT 'WITH c AS (SELECT a FROM read_json(''{TEST_DIR}/scan_copy_q/*/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json(''{TEST_DIR}/scan_copy_q/*/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json(''{TEST_DIR}/scan_copy_q/*/*/*/*.json'') WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100)' AS query;
+
+query II
+WITH c AS (SELECT a FROM read_json('{TEST_DIR}/scan_copy_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_copy_q/*/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1 UNION ALL SELECT a FROM read_json('{TEST_DIR}/scan_copy_q/*/*/*/*.json') WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
+----
+80	8
+
+# the same query over a table of the same rows
+query II
+WITH c AS (SELECT a FROM q WHERE h = 1 AND TRY_CAST(g AS INTEGER) = 1 AND TRY_CAST(k AS INTEGER) = 1 UNION ALL SELECT a FROM q WHERE h = 1 AND TRY_CAST(g AS INTEGER) = 1 AND TRY_CAST(k AS INTEGER) = 1 UNION ALL SELECT a FROM q WHERE a > 5 AND a < 3) SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
+----
+80	8
+
+# the document of the optimized query holds the scans that cannot be bound again, it is refused
+statement error
+SELECT json_deserialize_plan(json_serialize_plan(query, optimize := true, resolve_bindings := false)).sql FROM queries;
+----
+no longer consumes the file filter (CAST(k AS INTEGER) = 1)

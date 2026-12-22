@@ -558,8 +558,9 @@ static void ReapplyFileFilters(ClientContext &context, LogicalGet &get) {
 		get.function.pushdown_complex_filter(context, get, get.bind_data.get(), pushed);
 		if (!pushed.empty()) {
 			get.SetColumnIds(std::move(projected_ids));
-			throw SerializationException("Table function %s no longer consumes the file filter %s",
-			                             get.function.GetName(), pushed[0]->ToString());
+			// optimizer passes keep the plan when a copy is not implemented
+			throw NotImplementedException("Table function %s no longer consumes the file filter %s",
+			                              get.function.GetName(), pushed[0]->ToString());
 		}
 	}
 	get.SetColumnIds(std::move(projected_ids));
@@ -638,10 +639,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		result->bound_names = bind_names;
 		if (result->ordinality_idx.IsValid()) {
 			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {
-				throw SerializationException("Table function deserialization failure in function %s - ordinality "
-				                             "column at position %llu, but the function returns %llu columns",
-				                             function.GetName(), result->ordinality_idx.GetIndex(),
-				                             bind_return_types.size());
+				throw NotImplementedException("Table function deserialization failure in function %s - ordinality "
+				                              "column at position %llu, but the function returns %llu columns",
+				                              function.GetName(), result->ordinality_idx.GetIndex(),
+				                              bind_return_types.size());
 			}
 			auto ordinality_pos = bind_return_types.begin() + NumericCast<int64_t>(result->ordinality_idx.GetIndex());
 			bind_return_types.emplace(ordinality_pos, LogicalType::BIGINT);
@@ -665,9 +666,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 				                             function.GetName(), idx);
 			}
 			if (!(saved_names[idx] == bind_names[idx])) {
-				throw SerializationException("Table function deserialization failure in function %s - column "
-				                             "%llu was serialized with name %s, but now has name %s",
-				                             function.GetName(), idx, saved_names[idx], bind_names[idx]);
+				throw NotImplementedException("Table function deserialization failure in function %s - column "
+				                              "%llu was serialized with name %s, but now has name %s",
+				                              function.GetName(), idx, saved_names[idx], bind_names[idx]);
 			}
 		};
 		for (auto &col_id : result->column_ids) {
@@ -683,10 +684,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 				auto &ret_type = result->returned_types[idx];
 				auto &col_name = result->names[idx];
 				if (idx >= bind_return_types.size()) {
-					throw SerializationException("Table function deserialization failure in function %s - column with "
-					                             "name %s at position %llu is no longer returned, the function now "
-					                             "returns %llu columns",
-					                             function.GetName(), col_name, idx, bind_return_types.size());
+					throw NotImplementedException("Table function deserialization failure in function %s - column "
+					                              "with name %s at position %llu is no longer returned, the function "
+					                              "now returns %llu columns",
+					                              function.GetName(), col_name, idx, bind_return_types.size());
 				}
 				if (bind_return_types[idx] != ret_type) {
 					throw SerializationException("Table function deserialization failure in function %s - column with "
