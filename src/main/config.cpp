@@ -842,10 +842,13 @@ void DBConfig::AddAllowedPath(Context &context, const string &path) {
 }
 
 void DBConfig::AddAllowedDatabasePath(Context &context, const string &database_path) {
+	if (DBConfig::IsInMemoryDatabase(database_path.c_str())) {
+		return;
+	}
 	AddAllowedPath(context, database_path);
-	AddAllowedPath(context, database_path + ".wal");
-	AddAllowedPath(context, database_path + ".wal.checkpoint");
-	AddAllowedPath(context, database_path + ".wal.recovery");
+	AddAllowedPath(context, Path::AddSuffixToPath(database_path, ".wal"));
+	AddAllowedPath(context, Path::AddSuffixToPath(database_path, ".wal.checkpoint"));
+	AddAllowedPath(context, Path::AddSuffixToPath(database_path, ".wal.recovery"));
 }
 
 vector<string> DBConfig::GetAllowedDirectories() const {
