@@ -366,3 +366,15 @@ query II
 SELECT count(*), sum(length(s)) FROM (SELECT g, string_agg(md5(i::VARCHAR), ',') s FROM (SELECT (i % 1)::VARCHAR g, i FROM range(1300000) t(i)) GROUP BY g);
 ----
 1	42899999
+
+# the finalize split keeps a child's pins only while they fit the bytes its task budget charges
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='80MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT i // 125000 g, string_agg(md5(i::VARCHAR), ',') s FROM range(32000000) t(i) GROUP BY g);
+----
+256	1055999744

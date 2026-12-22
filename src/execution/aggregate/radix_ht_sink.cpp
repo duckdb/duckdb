@@ -252,7 +252,7 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	const auto bytes_per_row = MaxValue<idx_t>(arena_size / count + (arena_size % count != 0), 1);
 	const auto partition_budget = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
 	const auto batch_size = MaxValue<idx_t>(MinValue<idx_t>(STANDARD_VECTOR_SIZE, partition_budget / bytes_per_row), 1);
-	// Pick the exported width from the bytes this export adds, so the batch is not repartitioned later
+	// Pick the sink-wide width from the bytes this export adds
 	const auto estimated = data.exported_bytes + arena_size + data.NativeSizeInBytes();
 	auto bits = gstate.exported_radix_bits.load();
 	auto target = MaxValue<idx_t>(bits, gstate.config.GetRadixBits());
@@ -261,7 +261,12 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	}
 	while (bits < target && !gstate.exported_radix_bits.compare_exchange_weak(bits, target)) {
 	}
-	data.Export(context, *gstate.spill_plan, batch_size, gstate.exported_radix_bits.load());
+	// Route to the sink's partition width, whose partition tails memory holds. Wider routing reloads a tail block at
+	// almost every append, and pays only for one more bit that reaches the sink-wide width and spares the finalize a
+	// split.
+	const auto sink_bits = gstate.config.GetRadixBits();
+	const auto wide_bits = gstate.exported_radix_bits.load();
+	data.Export(context, *gstate.spill_plan, batch_size, wide_bits <= sink_bits + 1 ? wide_bits : sink_bits);
 }
 
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,

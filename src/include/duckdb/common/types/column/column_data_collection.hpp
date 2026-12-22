@@ -93,6 +93,11 @@ public:
 	void EnableSharedListChildren();
 	//! Sets the partition index of this ColumnDataCollection
 	void SetPartitionIndex(idx_t index);
+	//! Limits the rows that later appends put into one chunk, at most STANDARD_VECTOR_SIZE
+	void SetChunkCapacity(idx_t capacity);
+	idx_t GetChunkCapacity() const {
+		return chunk_capacity;
+	}
 
 	//! Get the allocator
 	DUCKDB_API Allocator &GetAllocator() const;
@@ -250,6 +255,8 @@ private:
 	bool finished_append;
 	//! Partition index (optional, if partitioned)
 	optional_idx partition_index;
+	//! Appends start a new chunk once the current one holds this many rows
+	idx_t chunk_capacity = STANDARD_VECTOR_SIZE;
 };
 
 //! One collection's share of ColumnDataCollection::AppendBatch

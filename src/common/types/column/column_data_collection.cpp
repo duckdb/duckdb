@@ -380,6 +380,11 @@ const ColumnDataRow &ColumnDataRowIterationHelper::ColumnDataRowIterator::operat
 //===--------------------------------------------------------------------===//
 // Append
 //===--------------------------------------------------------------------===//
+void ColumnDataCollection::SetChunkCapacity(idx_t capacity) {
+	D_ASSERT(capacity > 0 && capacity <= STANDARD_VECTOR_SIZE);
+	chunk_capacity = capacity;
+}
+
 void ColumnDataCollection::InitializeAppend(ColumnDataAppendState &state) {
 	D_ASSERT(!finished_append);
 	state.current_chunk_state.handles.clear();
@@ -1798,7 +1803,8 @@ void ColumnDataCollection::AppendRows(ColumnDataAppendState &state, const vector
 	idx_t remaining = append_count;
 	while (remaining > 0) {
 		auto &chunk_data = segment.chunk_data.back();
-		idx_t append_amount = MinValue<idx_t>(remaining, STANDARD_VECTOR_SIZE - chunk_data.count);
+		idx_t append_amount =
+		    MinValue<idx_t>(remaining, chunk_capacity - MinValue<idx_t>(chunk_capacity, chunk_data.count));
 		if (append_amount > 0) {
 			const idx_t offset = input_offset + append_count - remaining;
 			for (idx_t vector_idx = 0; vector_idx < types.size(); vector_idx++) {

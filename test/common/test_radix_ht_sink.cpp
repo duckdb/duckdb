@@ -1466,28 +1466,77 @@ TEST_CASE("Radix aggregation keeps states that fit with one more arena block", "
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
-TEST_CASE("A first export routes its batch to the sink-wide target width", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("250MB", true, LogicalType::VARCHAR, 1);
+TEST_CASE("A first export routes its batch to the sink's partition width", "[radix_ht_sink]") {
+	// At 64MB the sink-wide width is more than one bit wider and left to the finalize, at 250MB it is one bit wider
+	for (const auto memory_limit : {"64MB", "250MB"}) {
+		RadixSinkFixture fixture(memory_limit, true, LogicalType::VARCHAR, 1);
+		auto &global = fixture.Global();
+		auto &local = fixture.Local();
+		// Another thread's export already raised the sink-wide width
+		global.exported_radix_bits = RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS;
+		fixture.SetPayload(Value(string(2048, 'p')));
+		idx_t offset = 0;
+		// At most 1GB of payload, four times the limit, at every vector size
+		const idx_t max_rounds = 1024 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
+		for (idx_t round = 0; round < max_rounds && local.contribution->exported_bytes == 0; round++) {
+			fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
+			fixture.Sink();
+			offset += STANDARD_VECTOR_SIZE;
+		}
+		REQUIRE(local.contribution->exported_bytes > 0);
+		const auto sink_bits = global.config.GetRadixBits();
+		const auto wide_bits = global.exported_radix_bits.load();
+		const auto one_bit = string(memory_limit) == "250MB";
+		REQUIRE(sink_bits > 0);
+		REQUIRE((wide_bits == sink_bits + 1) == one_bit);
+		REQUIRE(wide_bits > sink_bits);
+		const auto bits = one_bit ? wide_bits : sink_bits;
+		for (idx_t b = 0; b < local.contribution->exported.size(); b++) {
+			REQUIRE(local.contribution->exported[b].empty() == (b != bits));
+		}
+		fixture.Combine(0);
+		REQUIRE(fixture.ScanGroupCount() == offset);
+	}
+}
+
+TEST_CASE("An exported chunk of wide states holds one export batch", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("64MB", true, LogicalType::VARCHAR, 1);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
-	// Sink until the first export
-	fixture.SetPayload(Value(string(2048, 'p')));
+	// Half a chunk of these states already fills any export batch
+	const idx_t payload_size =
+	    2 * (global.memory_limit / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR / STANDARD_VECTOR_SIZE) + 1;
+	fixture.SetPayload(Value(string(payload_size, 'p')));
+	const auto largest_collection = [&]() {
+		idx_t count = 0;
+		for (auto &bucket : local.contribution->exported) {
+			for (auto &slot : bucket) {
+				for (auto &collection : slot) {
+					count = MaxValue(count, collection->Count());
+				}
+			}
+		}
+		return count;
+	};
+	// Export until a collection holds more than a full chunk of rows, at most 2GB of payload
 	idx_t offset = 0;
-	// At most 1GB of payload, four times the limit, at every vector size
-	const idx_t max_rounds = 1024 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 2048) + 1;
-	for (idx_t round = 0; round < max_rounds && local.contribution->exported_bytes == 0; round++) {
+	const idx_t max_rounds = 2ULL * 1024 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * payload_size) + 1;
+	for (idx_t round = 0; round < max_rounds && largest_collection() <= STANDARD_VECTOR_SIZE; round++) {
 		fixture.Keys(offset, NumericLimits<idx_t>::Maximum());
 		fixture.Sink();
 		offset += STANDARD_VECTOR_SIZE;
 	}
-	REQUIRE(local.contribution->exported_bytes > 0);
-	// All exported states are at the target width
-	const auto bits = global.exported_radix_bits.load();
-	REQUIRE(bits > 0);
-	for (idx_t b = 0; b < bits; b++) {
-		REQUIRE(local.contribution->exported[b].empty());
+	REQUIRE(largest_collection() > STANDARD_VECTOR_SIZE);
+	for (auto &bucket : local.contribution->exported) {
+		for (auto &slot : bucket) {
+			for (auto &collection : slot) {
+				ColumnDataChunkCursor cursor(*collection);
+				while (cursor.Next()) {
+					REQUIRE(cursor.Count() <= STANDARD_VECTOR_SIZE / 2);
+				}
+			}
+		}
 	}
-	REQUIRE_FALSE(local.contribution->exported[bits].empty());
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }

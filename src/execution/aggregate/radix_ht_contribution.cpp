@@ -101,6 +101,8 @@ void RadixHTContribution::Export(ClientContext &context, const AggregateStateSpi
 					slot.push_back(
 					    make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), plan.exported_types));
 				}
+				// An append pins its destination's whole chunk, so a chunk holds one export batch at most
+				slot.front()->SetChunkCapacity(batch_size);
 			}
 			idx_t previous_size = 0;
 			for (idx_t child = 0; child < fanout; child++) {
