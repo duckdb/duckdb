@@ -43,8 +43,10 @@ struct QuantileValue {
 	hugeint_t integral;
 	hugeint_t scaling;
 
+	//! Value equality casts both sides to a common type, so a DECIMAL equals the DOUBLE nearest to it. The two are
+	//! different quantiles: discrete quantiles rank a DECIMAL in integer arithmetic and anything else in DOUBLE.
 	inline bool operator==(const QuantileValue &other) const {
-		return val == other.val;
+		return val.type().id() == other.val.type().id() && val == other.val;
 	}
 };
 
