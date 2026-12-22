@@ -264,7 +264,7 @@ static unique_ptr<FunctionData> RegisterExternalResourceBind(ClientContext &cont
 		}
 	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
-	names.emplace_back("Success");
+	names.emplace_back("registered");
 	return std::move(result);
 }
 
@@ -279,9 +279,10 @@ static void RegisterExternalResourceFunction(ClientContext &context, TableFuncti
 		return;
 	}
 	auto &bind_data = data_p.bind_data->Cast<RegisterExternalResourceBindData>();
-	// Add() validates name/type are non-empty and rejects a duplicate name.
-	ExternalResourcesManager::Get(context).Add(bind_data.resource);
-	output.data[0].Append(Value::BOOLEAN(true));
+	// Record() validates name/type are non-empty. One rule for a taken name, shared with REGISTER: another
+	// registration stacks under it, an identical record is a no-op (registered = false).
+	auto recorded = ExternalResourcesManager::Get(context).Record(bind_data.resource);
+	output.data[0].Append(Value::BOOLEAN(recorded));
 	state.done = true;
 }
 

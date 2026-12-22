@@ -27,11 +27,25 @@ SELECT name, uri, attached_db_type, handle FROM duckdb_external_resources() WHER
 ----
 r2	NULL	NULL	{id=def}
 
-# A name is claimed by its first registration.
-statement error
-CALL register_external_resource('mock@local', 'r1', MAP {'id': 'other'});
+# One rule for a taken name, shared with REGISTER: an identical (name, type, handle) record is a no-op.
+query I
+SELECT registered FROM register_external_resource('mock@local', 'r1', MAP {'id': 'abc'});
 ----
-<REGEX>:.*already registered.*
+false
+
+# A different handle under the name is a second record; a use of the name fails until one is deregistered.
+query I
+SELECT registered FROM register_external_resource('mock@local', 'r1', MAP {'id': 'other'});
+----
+true
+
+statement error
+CALL deregister_external_resource('r1');
+----
+<REGEX>:.*external resource "r1" has 2 registrations.*
+
+statement ok
+CALL deregister_external_resource('r1', handle := MAP {'id': 'other'});
 
 # name and type are both required.
 statement error
