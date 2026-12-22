@@ -1,6 +1,6 @@
 #include "duckdb/common/enums/implicit_lateral_subqueries.hpp"
 #include "duckdb/logging/logger.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 
