@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
@@ -98,10 +99,10 @@ public:
 		position = position_p;
 	}
 	void SetPosition(const TokenIterator &other) {
-		if (&tokens != &other.tokens) {
+		if (tokens.data() != other.tokens.data()) {
 			ThrowCollectionError();
 		}
-		SetPosition(other.position);
+		position = other.position;
 	}
 	void SetPreviousTokenType(TokenType type) {
 		if (position == 0) {
@@ -120,7 +121,8 @@ public:
 
 private:
 	unique_ptr<vector<MatcherToken>> owned_tokens;
-	vector<MatcherToken> &tokens;
+	//! The token collection, which does not change size while it is iterated
+	unsafe_array_ptr<MatcherToken> tokens;
 	optional_ptr<const string> source;
 	idx_t position = 0;
 };
