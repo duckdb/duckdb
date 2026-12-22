@@ -306,3 +306,25 @@ FROM (
 JOIN build_nested_cast b USING (k)
 ----
 <REGEX>:Conversion Error:.*out of range.*
+
+# A narrowing cast in a chain that ends in the storage type must still raise its error.
+statement ok
+CREATE TABLE probe_dropped_cast AS SELECT 1099511627776::BIGINT k;
+
+statement ok
+CREATE TABLE build_dropped_cast AS SELECT 0::BIGINT k;
+
+statement error
+SELECT count(*)
+FROM probe_dropped_cast p
+JOIN build_dropped_cast b ON p.k::INTEGER::BIGINT = b.k
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+# The inner CAST of a TRY_CAST(CAST(...)) chain must still raise its error.
+statement error
+SELECT count(*)
+FROM probe_dropped_cast p
+JOIN build_dropped_cast b ON TRY_CAST(p.k::INTEGER AS BIGINT) = b.k
+----
+<REGEX>:Conversion Error:.*out of range.*

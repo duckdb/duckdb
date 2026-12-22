@@ -1096,6 +1096,16 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	    cast_functions.CanOverrideDefaultCast(column.storage_type, column.input_expression->GetReturnType())) {
 		return;
 	}
+	// Without a proof that every cast succeeds, a cast that can fail must stay to retain the rows it fails on.
+	if (!column.value_preserving_input) {
+		for (auto &cast : casts) {
+			if (BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
+			                                      cast.get().GetReturnType(),
+			                                      BoundCastExpression::IsTryCast(cast.get()))) {
+				return;
+			}
+		}
+	}
 	// Successful integer casts preserve the value; extra filter matches are harmless.
 	auto target_type = column.input_expression->GetReturnType();
 	column.input_expression = make_uniq<BoundReferenceExpression>(column.storage_type, idx_t(0));
