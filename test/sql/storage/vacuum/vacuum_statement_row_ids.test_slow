@@ -78,3 +78,9 @@ SELECT i, k, s FROM test ORDER BY k LIMIT 3
 0	0	row_0
 573590	10	row_573590
 532780	20	row_532780
+
+# with the row ids the merge gave the rows
+query I
+SELECT rowid FROM test WHERE i = 614390
+----
+61439

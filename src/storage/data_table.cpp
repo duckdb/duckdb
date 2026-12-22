@@ -360,10 +360,11 @@ CollectionScanSnapshot DataTable::GetScanSnapshot(ClientContext &context) {
 }
 
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
-                                       const vector<ColumnIndex> &column_indexes,
-                                       optional_ptr<const CollectionScanSnapshot> snapshot) {
+                                       const vector<ColumnIndex> &column_indexes) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	row_groups->InitializeParallelScan(state.scan_state, snapshot);
+	// the scans of a statement all read the same version of the table's row ids
+	const auto scan_snapshot = GetScanSnapshot(context);
+	row_groups->InitializeParallelScan(state.scan_state, scan_snapshot);
 
 	local_storage.InitializeParallelScan(*this, state.local_state);
 }
