@@ -1099,7 +1099,9 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	// Without a proof that every cast succeeds, a cast that can fail must stay to retain the rows it fails on.
 	if (!column.value_preserving_input) {
 		for (auto &cast : casts) {
-			if (BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
+			// compressed materialization casts cannot fail on the rows that reach them
+			if (CMUtils::GetExpressionType(cast.get()) != CMExpressionType::CAST &&
+			    BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
 			                                      cast.get().GetReturnType(),
 			                                      BoundCastExpression::IsTryCast(cast.get()))) {
 				return;
