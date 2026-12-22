@@ -551,12 +551,18 @@ static void ReapplyFileFilters(ClientContext &context, LogicalGet &get) {
 			    return column.WithBinding(ColumnBinding(get.table_index, binding.column_index));
 		    });
 	}
-	get.function.pushdown_complex_filter(context, get, get.bind_data.get(), filters);
-	get.SetColumnIds(std::move(projected_ids));
-	if (!filters.empty()) {
-		throw SerializationException("Table function %s no longer consumes the file filter %s", get.function.GetName(),
-		                             filters[0]->ToString());
+	// a filter is consumed against the files its predecessors left, which is how the first binding recorded them
+	for (auto &filter : filters) {
+		vector<unique_ptr<Expression>> pushed;
+		pushed.push_back(std::move(filter));
+		get.function.pushdown_complex_filter(context, get, get.bind_data.get(), pushed);
+		if (!pushed.empty()) {
+			get.SetColumnIds(std::move(projected_ids));
+			throw SerializationException("Table function %s no longer consumes the file filter %s",
+			                             get.function.GetName(), pushed[0]->ToString());
+		}
 	}
+	get.SetColumnIds(std::move(projected_ids));
 }
 
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
