@@ -92,6 +92,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	statistics = function.statistics;
 	statistics_extended = function.statistics_extended;
 	dependency = function.dependency;
+	unique_column = function.unique_column;
 	cardinality = function.cardinality;
 	get_metrics = function.get_metrics;
 	pushdown_complex_filter = function.pushdown_complex_filter;
@@ -184,7 +185,7 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       projection_pushdown == rhs.projection_pushdown && filter_pushdown == rhs.filter_pushdown &&
 	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
 	       late_materialization == rhs.late_materialization && return_type == rhs.return_type &&
-	       global_initialization == rhs.global_initialization;
+	       global_initialization == rhs.global_initialization && unique_column == rhs.unique_column;
 }
 
 bool TableFunction::operator==(const TableFunction &rhs) const {

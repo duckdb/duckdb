@@ -13,6 +13,10 @@ Each manifest has its own regression decision. Both manifests in a job run even
 when the first fails. Sampling and thresholds come from the existing regression
 runner.
 
+The runner alternates the base and PR binaries in batches of five timed runs.
+`pr_parser.csv` uses `--batch-size 1`: runner speed on CI drifts by 2–3x over
+a few seconds, and parser benchmarks start fast enough to alternate every run.
+
 Select workloads with baseline medians around 50–300 ms on the CI runner,
 preferably 100–200 ms. The current selection contains 17 benchmarks, based on CI
 run 46877846703. Revalidate timing and variance when changing runner hardware.

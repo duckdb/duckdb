@@ -15,9 +15,7 @@ unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFl
 
 unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags) {
 	VerifyCanAccessFile(file.path);
-	if (IsDuckDBExtensionName(file.path)) {
-		VerifyCanAccessExtension(file.path, flags);
-	}
+	VerifyCanAccessExtension(file.path, flags);
 	auto fixed_fs = GetFixedFileSystem();
 	if (fixed_fs) {
 		return fixed_fs->OpenFile(GetContext(), file, flags);
@@ -47,9 +45,7 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
                                                        const MMapOptions &options) {
 	VerifyCanAccessFile(path.path);
-	if (IsDuckDBExtensionName(path.path)) {
-		VerifyCanAccessExtension(path.path, flags);
-	}
+	VerifyCanAccessExtension(path.path, flags);
 	return FindFileSystem(path.path).MemoryMapFile(GetContext(), path, flags, options);
 }
 

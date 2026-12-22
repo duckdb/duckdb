@@ -126,6 +126,8 @@ static constexpr RecoveryRuleCase RECOVERY_RULE_CASES[] = {
     {"CteWithoutStatement", RecoveryRuleCaseKind::VALID, "WITH c AS (SELECT 1) SELECT * FROM c"},
     {"CteBeforeOtherStatement", RecoveryRuleCaseKind::FIRES, "WITH c AS (SELECT 1) EXPLAIN SELECT * FROM c"},
     {"CteBeforeOtherStatement", RecoveryRuleCaseKind::VALID, "EXPLAIN WITH c AS (SELECT 1) SELECT * FROM c"},
+    {"CreateUnlogged", RecoveryRuleCaseKind::FIRES, "CREATE UNLOGGED TABLE x (a INT)"},
+    {"CreateUnlogged", RecoveryRuleCaseKind::VALID, "CREATE TABLE x (a INT) -- instead: there are no unlogged tables"},
     {"CreateTableAsColumns", RecoveryRuleCaseKind::FIRES, "CREATE TABLE x AS (a INT, b INT)"},
     {"CreateTableAsColumns", RecoveryRuleCaseKind::VALID, "CREATE TABLE x (a INT, b INT)"},
     {"IfNotExistsAfterName", RecoveryRuleCaseKind::FIRES, "CREATE TABLE x IF NOT EXISTS (a INT)"},
