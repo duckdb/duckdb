@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/partition_stats.hpp"

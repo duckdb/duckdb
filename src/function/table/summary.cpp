@@ -1,4 +1,5 @@
 #include "duckdb/function/table/summary.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/file_system.hpp"

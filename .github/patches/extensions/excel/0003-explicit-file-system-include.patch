@@ -1,0 +1,11 @@
+diff --git a/src/excel/xlsx/read_xlsx.cpp b/src/excel/xlsx/read_xlsx.cpp
+index e2432b2..2294a35 100644
+--- a/src/excel/xlsx/read_xlsx.cpp
++++ b/src/excel/xlsx/read_xlsx.cpp
+@@ -1,5 +1,6 @@
+ #include "xlsx/read_xlsx.hpp"
+
++#include "duckdb/common/file_system.hpp"
+ #include "duckdb/common/helper.hpp"
+ #include "duckdb/common/types/time.hpp"
+ #include "duckdb/function/replacement_scan.hpp"
