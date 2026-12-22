@@ -930,7 +930,8 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	REQUIRE_NO_FAIL(con.Query("PREPARE q_value AS SELECT length($1::VARCHAR) + i FROM one"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE q_value('abc')"));
-	auto &stored = ClientData::Get(*con.context).prepared_statements[Identifier("q_value")];
+	auto stored = ClientData::Get(*con.context).prepared_statements.Find(Identifier("q_value"));
+	REQUIRE(stored);
 	auto &slot = *stored->value_map[Identifier("1")];
 	REQUIRE(slot.GetValue().IsNull());
 
@@ -941,7 +942,8 @@ TEST_CASE("An EXECUTE after a search path change binds the statement once", "[ap
 	    con.Query("PREPARE q_pushed AS SELECT count(*) FROM duckdb_tables() WHERE table_name = $1::VARCHAR"));
 	REQUIRE_NO_FAIL(con.Query("SET schema = 'main'"));
 	REQUIRE_NO_FAIL(con.Query("EXECUTE q_pushed('x')"));
-	auto &pushed = ClientData::Get(*con.context).prepared_statements[Identifier("q_pushed")];
+	auto pushed = ClientData::Get(*con.context).prepared_statements.Find(Identifier("q_pushed"));
+	REQUIRE(pushed);
 	REQUIRE(!pushed->physical_plan);
 	REQUIRE(pushed->value_map[Identifier("1")]->GetValue().IsNull());
 }
