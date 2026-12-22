@@ -132,30 +132,53 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 	return true;
 }
 
-//! The index of the single record with the given name; -1 if none. Several records under the name are an
-//! error naming them: the user has to say which one is meant (deregister_external_resource by handle).
-static int64_t FindUnique(const vector<ExternalResource> &instances, const string &name) {
+//! Whether the record matches the selector: the name, and when given, the type and the handle.
+static bool MatchesSelector(const ExternalResource &record, const string &name, const string &type,
+                            const Value &handle) {
+	if (record.name != name) {
+		return false;
+	}
+	if (!type.empty() && record.type != type) {
+		return false;
+	}
+	if (!handle.IsNull() && !Value::NotDistinctFrom(record.handle, handle)) {
+		return false;
+	}
+	return true;
+}
+
+//! The deregister call that removes exactly this record, quoted so it can be run as given.
+static string DeregisterCall(const ExternalResource &record) {
+	return StringUtil::Format("deregister_external_resource(%s, type := %s, handle := %s)",
+	                          Value(record.name).ToSQLString(), Value(record.type).ToSQLString(),
+	                          record.handle.ToSQLString());
+}
+
+//! The index of the single record matching the selector; -1 if none. Several matches are an error listing
+//! the deregister call for each: the caller has to say which record is meant.
+static int64_t FindUnique(const vector<ExternalResource> &instances, const string &name, const string &type,
+                          const Value &handle) {
 	int64_t found = -1;
 	vector<string> candidates;
 	for (idx_t i = 0; i < instances.size(); i++) {
-		if (instances[i].name != name) {
+		if (!MatchesSelector(instances[i], name, type, handle)) {
 			continue;
 		}
 		found = static_cast<int64_t>(i);
-		candidates.push_back(StringUtil::Format("'%s' %s", instances[i].type, instances[i].handle.ToString()));
+		candidates.push_back(DeregisterCall(instances[i]));
 	}
 	if (candidates.size() > 1) {
-		throw InvalidInputException(
-		    "external resource \"%s\" has %llu registrations: %s. Deregister the ones not meant "
-		    "with deregister_external_resource(%s, handle := <handle>)",
-		    name, candidates.size(), StringUtil::Join(candidates, ", "), Value(name).ToSQLString());
+		throw InvalidInputException("external resource \"%s\" has %llu registrations. Deregister the ones not "
+		                            "meant: %s",
+		                            name, candidates.size(), StringUtil::Join(candidates, "; "));
 	}
 	return found;
 }
 
-unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name) {
+unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name, const string &type,
+                                                              const Value &handle) {
 	lock_guard<mutex> guard(lock);
-	auto index = FindUnique(instances, name);
+	auto index = FindUnique(instances, name, type, handle);
 	if (index < 0) {
 		return nullptr;
 	}
@@ -164,21 +187,9 @@ unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name
 	return result;
 }
 
-unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name, const Value &handle) {
-	lock_guard<mutex> guard(lock);
-	for (idx_t i = 0; i < instances.size(); i++) {
-		if (instances[i].name == name && Value::NotDistinctFrom(instances[i].handle, handle)) {
-			auto result = make_uniq<ExternalResource>(std::move(instances[i]));
-			instances.erase(instances.begin() + static_cast<int64_t>(i));
-			return result;
-		}
-	}
-	return nullptr;
-}
-
 unique_ptr<ExternalResource> ExternalResourcesManager::Lookup(const string &name) const {
 	lock_guard<mutex> guard(lock);
-	auto index = FindUnique(instances, name);
+	auto index = FindUnique(instances, name, string(), Value());
 	if (index < 0) {
 		return nullptr;
 	}

@@ -301,15 +301,16 @@ void RegisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 }
 
 //===--------------------------------------------------------------------===//
-// deregister_external_resource(name [, handle := MAP])
+// deregister_external_resource(name [, type := VARCHAR] [, handle := MAP])
 //
 // Registry write: forget a locally registered resource (ExternalResourcesManager::Remove). Does NOT tear
 // the resource down — that is destroy_external_resource's job. Throws if `name` is not registered. When
-// several records share the name, `handle` says which one.
+// several records share the name, `type` and `handle` say which one: the durable identity is (type, handle).
 //===--------------------------------------------------------------------===//
 
 struct DeregisterExternalResourceBindData : public TableFunctionData {
 	string name;
+	string type;
 	Value handle;
 };
 
@@ -326,8 +327,14 @@ static unique_ptr<FunctionData> DeregisterExternalResourceBind(ClientContext &co
 	}
 	result->name = StringValue::Get(input.inputs[0]);
 	for (auto &np : input.named_parameters) {
-		if (StringUtil::Lower(np.first.GetIdentifierName()) == "handle") {
+		auto key = StringUtil::Lower(np.first.GetIdentifierName());
+		if (np.second.IsNull()) {
+			continue;
+		}
+		if (key == "handle") {
 			result->handle = np.second;
+		} else if (key == "type") {
+			result->type = StringValue::Get(np.second);
 		}
 	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
@@ -347,14 +354,18 @@ static void DeregisterExternalResourceFunction(ClientContext &context, TableFunc
 	}
 	auto &bind_data = data_p.bind_data->Cast<DeregisterExternalResourceBindData>();
 	auto &manager = ExternalResourcesManager::Get(context);
-	auto removed =
-	    bind_data.handle.IsNull() ? manager.Remove(bind_data.name) : manager.Remove(bind_data.name, bind_data.handle);
+	auto removed = manager.Remove(bind_data.name, bind_data.type, bind_data.handle);
 	if (!removed) {
-		if (bind_data.handle.IsNull()) {
-			throw InvalidInputException("deregister_external_resource: \"%s\" is not registered", bind_data.name);
+		string selector;
+		if (!bind_data.type.empty()) {
+			selector += StringUtil::Format(" with type '%s'", bind_data.type);
 		}
-		throw InvalidInputException("deregister_external_resource: \"%s\" is not registered with handle %s",
-		                            bind_data.name, bind_data.handle.ToString());
+		if (!bind_data.handle.IsNull()) {
+			selector +=
+			    StringUtil::Format("%s handle %s", selector.empty() ? " with" : " and", bind_data.handle.ToString());
+		}
+		throw InvalidInputException("deregister_external_resource: \"%s\" is not registered%s", bind_data.name,
+		                            selector);
 	}
 	output.data[0].Append(Value::BOOLEAN(true));
 	state.done = true;
@@ -365,7 +376,8 @@ void DeregisterExternalResourceFun::RegisterFunction(BuiltinFunctions &set) {
 	    "deregister_external_resource", FunctionSignature().AddPositionalOnly("name", LogicalType::VARCHAR),
 	    DeregisterExternalResourceFunction, DeregisterExternalResourceBind, DeregisterExternalResourceInit);
 	deregister_fun.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
-		options.Add("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
+		options.Add("type", LogicalType::VARCHAR)
+		    .Add("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	});
 	// writes the external resource registry per execution
 	deregister_fun.stability = FunctionStability::VOLATILE;
