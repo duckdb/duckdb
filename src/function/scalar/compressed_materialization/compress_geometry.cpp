@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
