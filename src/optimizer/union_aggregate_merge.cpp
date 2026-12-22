@@ -845,17 +845,18 @@ private:
 
 	//! The most rows that a scan of the varying table fetches through an index on the compared column instead of
 	//! reading its row groups. The table scan probes the indexes that can answer its filters in a fixed order and
-	//! uses the first one whose rows stay within the limit that its scan sets (IndexScan::TryCandidates). An index
-	//! fetches the rows of its own keys, so one on another column, which answers a filter that the branches share,
-	//! fetches the same rows for every branch and is passed over, and the limit of the first index whose keys are
-	//! the compared column is taken for every branch and for the merged scan, which compares the same column. False
-	//! without such an index, and where the branches compare several columns, as the merged scan then checks an OR
-	//! of their conjunctions, which no index answers
-	bool IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
+	//! uses the first one whose rows stay within the limit that its scan sets, which the index types tell without a
+	//! scan being started (IndexScan::PlanCandidates); UNKNOWN where only a scan would tell. An index fetches the
+	//! rows of its own keys, so one on another column, which answers a filter that the branches share, fetches the
+	//! same rows for every branch and is passed over, and the limit of the first index whose keys are the compared
+	//! column is taken for every branch and for the merged scan, which compares the same column. NONE without such
+	//! an index, and where the branches compare several columns, as the merged scan then checks an OR of their
+	//! conjunctions, which no index answers
+	IndexScanPlan IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
 		auto &context = optimizer.context;
 		auto table = get.GetTable();
 		if (key_columns.size() != 1 || !table || !table->IsDuckTable()) {
-			return false;
+			return IndexScanPlan::NONE;
 		}
 		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
 		auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
@@ -868,8 +869,8 @@ private:
 		                                 transaction.view.visibility_bound};
 		const auto key_column = get.GetColumnIds()[key_columns[0]].ToLogical();
 		optional_idx limit;
-		const bool indexed =
-		    IndexScan::TryCandidates(input, *storage.GetDataTableInfo(), [&](IndexScanCandidate &candidate) {
+		const auto plan =
+		    IndexScan::PlanCandidates(input, *storage.GetDataTableInfo(), [&](IndexScanCandidate &candidate) {
 			    auto &index = *candidate.handle;
 			    auto &column_ids = index.GetColumnIds();
 			    for (auto &scan_key : candidate.scan_keys) {
@@ -887,11 +888,10 @@ private:
 			    limit = candidate.row_limit;
 			    return true;
 		    });
-		if (!indexed) {
-			return false;
+		if (plan == IndexScanPlan::ACCEPTED) {
+			row_limit = limit.IsValid() ? double(limit.GetIndex()) : NumericLimits<double>::Maximum();
 		}
-		row_limit = limit.IsValid() ? double(limit.GetIndex()) : NumericLimits<double>::Maximum();
-		return true;
+		return plan;
 	}
 
 	//! The column that a join compares, where the join reads it from a scan directly or through a cast between
@@ -1302,7 +1302,8 @@ private:
 	//! on the compared column lets a scan fetch the rows of its constant instead of reading its row groups
 	//! (IndexScanRowLimit), the scan of a branch costs the rows that it fetches (INDEX_ROW_COST each), and so does
 	//! the merged scan where the rows of all constants stay within the limit of an index scan, which they exceed
-	//! sooner than those of one constant.
+	//! sooner than those of one constant. Where only a scan of an index would tell whether it fetches the rows, the
+	//! branches are kept.
 	//!
 	//! The branches also run next to each other, where the merged plan is one pipeline. That is the same as long as
 	//! one scan has work for all threads, but the branches over a small table that few threads can share use more
@@ -1346,8 +1347,11 @@ private:
 		// limit, and reads its row groups otherwise
 		double index_limit = 0;
 		double key_rows = 0;
-		if (IndexScanRowLimit(get, key_columns, index_limit) &&
-		    EstimateKeyRows(merged, varying_scan, key_columns[0], key_rows)) {
+		const auto index_plan = IndexScanRowLimit(get, key_columns, index_limit);
+		if (index_plan == IndexScanPlan::UNKNOWN) {
+			return false;
+		}
+		if (index_plan == IndexScanPlan::ACCEPTED && EstimateKeyRows(merged, varying_scan, key_columns[0], key_rows)) {
 			if (key_rows / branch_count <= index_limit) {
 				branch_rows = INDEX_ROW_COST * key_rows;
 				branch_tasks = branch_count * IndexScanTasks(key_rows / branch_count);

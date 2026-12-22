@@ -1472,6 +1472,50 @@ TEST_CASE("V2 index type: scan callback errors fail the query", "[capi_v2][index
 	REQUIRE(record.scan_destroys == 3);
 }
 
+TEST_CASE("V2 index type: planning starts no index scan", "[capi_v2][index_type]") {
+	LookupRecord record;
+	EnvFixture fx;
+	CreateLookupTables(fx, record);
+	// The planner weighs the branches of the UNION ALL against one aggregate without asking the index for a scan.
+	record.fail_init = true;
+	std::string error_text;
+	auto rc = RunIndexSql(fx.conn,
+	                      "EXPLAIN SELECT 'a' AS n, count(v) AS c FROM tbl WHERE k = 1 UNION ALL "
+	                      "SELECT 'b', count(v) FROM tbl WHERE k = 2",
+	                      error_text);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(record.scan_states == 0);
+}
+
+TEST_CASE("V2 index type: a UNION ALL starts no scan of an index its scans do not use", "[capi_v2][index_type]") {
+	LookupRecord shared_record;
+	LookupRecord key_record;
+	EnvFixture fx;
+	auto register_type = [&](const char *name, LookupRecord &record) {
+		auto type = MakeScanIndexType(fx, name, record);
+		AddFilterStrategy(type, LOOKUP_EQUAL, "=", 0);
+		AddFilterStrategy(type, LOOKUP_EQUAL_FLIPPED, "=", 1);
+		REQUIRE(duckdb_v2_instance_register_index_type(fx.instance, type, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_index_type_destroy(&type);
+	};
+	register_type("lookup_shared", shared_record);
+	register_type("lookup_key", key_record);
+	ExecSQL(fx.conn, "CREATE TABLE t2 AS SELECT (i % 50)::INTEGER AS k, (i % 2)::INTEGER AS s, i::INTEGER AS v "
+	                 "FROM range(4000) t(i)");
+	// The table scan probes t2_s first and uses it, so it never starts a scan of t2_k.
+	ExecSQL(fx.conn, "CREATE INDEX t2_s ON t2 USING lookup_shared (s)");
+	ExecSQL(fx.conn, "CREATE INDEX t2_k ON t2 USING lookup_key (k)");
+	key_record.fail_init = true;
+	std::string error_text;
+	auto rc = RunIndexSql(fx.conn,
+	                      "SELECT 'a' AS n, count(v) AS c FROM t2 WHERE s = 0 AND k = 2 UNION ALL "
+	                      "SELECT 'b', count(v) FROM t2 WHERE s = 0 AND k = 4 UNION ALL "
+	                      "SELECT 'c', count(v) FROM t2 WHERE s = 0 AND k = 6",
+	                      error_text);
+	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(key_record.scan_states == 0);
+}
+
 TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[capi_v2][index_type]") {
 	LookupRecord record;
 	EnvFixture fx;

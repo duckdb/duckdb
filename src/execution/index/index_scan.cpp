@@ -591,6 +591,72 @@ bool ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, co
 	}
 }
 
+//! Whether the index type is asked at scan time (scan callbacks) or at planning time (plan callback as well)
+bool IsAsked(const IndexType &index_type, bool planning) {
+	return IndexScan::HasScanCallbacks(index_type) && (!planning || index_type.scan_plan);
+}
+
+//! Offers the callback the indexes of the table that a scan with the filters probes, in order, each with its scan
+//! keys and no state, until the callback accepts one. Binds the unbound indexes of the types that are asked first.
+//! An index the table scan probes whose type is not asked ends the walk as UNKNOWN.
+IndexScanPlan WalkCandidates(const IndexScanTableInput &input, DataTableInfo &info, bool planning,
+                             const std::function<bool(IndexScanCandidate &)> &callback) {
+	// a row fetch can produce row ids, but not other virtual columns such as row_number
+	for (const auto &column : input.scan_columns) {
+		if (column.IsVirtualColumn() && !column.IsRowIdColumn()) {
+			return IndexScanPlan::NONE;
+		}
+	}
+
+	// a read does not need an index whose stored keys do not match, so it is left unbound and the scan does without it
+	auto &indexes = info.GetIndexes();
+	auto &index_types = DBConfig::GetConfig(input.context).GetIndexTypes();
+	if (indexes.HasUnbound()) {
+		for (auto &registered_type : index_types.GetIndexTypes()) {
+			auto index_type = index_types.FindByName(registered_type.name);
+			if (index_type && IsAsked(*index_type, planning)) {
+				info.BindIndexes(input.context, registered_type.name, true);
+			}
+		}
+	}
+
+	for (auto entry : indexes.BuiltIndexEntries()) {
+		if (!entry->AddedBefore(input.visibility_bound)) {
+			continue;
+		}
+		auto index_type = index_types.FindByName(entry->GetIndexType());
+		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
+			continue;
+		}
+		const bool asked = IsAsked(*index_type, planning);
+		if (entry->GetBindState() != IndexBindState::BOUND) {
+			if (asked) {
+				continue;
+			}
+			// the table scan binds and probes it
+			return IndexScanPlan::UNKNOWN;
+		}
+		// writers are excluded while the handle is held, but other scans are not
+		IndexScanCandidate candidate(*index_type, entry->GetReadHandle<BoundIndex>());
+		auto &index = *candidate.handle;
+		if (!index.SupportsDeltaIndexes() && !entry->RemovalsVisibleTo(input.visibility_bound)) {
+			// a commit this transaction does not see removed rows from the index
+			continue;
+		}
+		candidate.scan_keys = GetScanKeys(input, *index_type, index);
+		if (candidate.scan_keys.empty()) {
+			continue;
+		}
+		if (!asked) {
+			return IndexScanPlan::UNKNOWN;
+		}
+		if (callback(candidate)) {
+			return IndexScanPlan::ACCEPTED;
+		}
+	}
+	return IndexScanPlan::NONE;
+}
+
 } // namespace
 
 IndexScanCandidate::IndexScanCandidate(const IndexType &index_type, IndexReadHandle<BoundIndex> handle)
@@ -606,56 +672,27 @@ bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
 
 bool IndexScan::TryCandidates(const IndexScanTableInput &input, DataTableInfo &info,
                               const std::function<bool(IndexScanCandidate &)> &callback) {
-	// a row fetch can produce row ids, but not other virtual columns such as row_number
-	for (const auto &column : input.scan_columns) {
-		if (column.IsVirtualColumn() && !column.IsRowIdColumn()) {
+	const auto plan = WalkCandidates(input, info, false, [&](IndexScanCandidate &candidate) {
+		candidate.state =
+		    InitializeScan(input, candidate.index_type, *candidate.handle, candidate.scan_keys, candidate.row_limit);
+		return candidate.state && callback(candidate);
+	});
+	D_ASSERT(plan != IndexScanPlan::UNKNOWN);
+	return plan == IndexScanPlan::ACCEPTED;
+}
+
+IndexScanPlan IndexScan::PlanCandidates(const IndexScanTableInput &input, DataTableInfo &info,
+                                        const std::function<bool(IndexScanCandidate &)> &callback) {
+	return WalkCandidates(input, info, true, [&](IndexScanCandidate &candidate) {
+		auto &index_type = candidate.index_type;
+		IndexScanInitInput plan_input {input.context,       *candidate.handle, index_type.index_info.get(),
+		                               candidate.scan_keys, input.table_rows,  optional_idx()};
+		if (!index_type.scan_plan(plan_input)) {
 			return false;
 		}
-	}
-
-	// a read does not need an index whose stored keys do not match, so it is left unbound and the scan does without it
-	auto &indexes = info.GetIndexes();
-	auto &index_types = DBConfig::GetConfig(input.context).GetIndexTypes();
-	if (indexes.HasUnbound()) {
-		for (auto &registered_type : index_types.GetIndexTypes()) {
-			auto index_type = index_types.FindByName(registered_type.name);
-			if (index_type && HasScanCallbacks(*index_type)) {
-				info.BindIndexes(input.context, registered_type.name, true);
-			}
-		}
-	}
-
-	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND) {
-			continue;
-		}
-		if (!entry->AddedBefore(input.visibility_bound)) {
-			continue;
-		}
-		auto index_type = index_types.FindByName(entry->GetIndexType());
-		if (!index_type || !HasScanCallbacks(*index_type)) {
-			continue;
-		}
-		// writers are excluded while the handle is held, but other scans are not
-		IndexScanCandidate candidate(*index_type, entry->GetReadHandle<BoundIndex>());
-		auto &index = *candidate.handle;
-		if (!index.SupportsDeltaIndexes() && !entry->RemovalsVisibleTo(input.visibility_bound)) {
-			// a commit this transaction does not see removed rows from the index
-			continue;
-		}
-		candidate.scan_keys = GetScanKeys(input, *index_type, index);
-		if (candidate.scan_keys.empty()) {
-			continue;
-		}
-		candidate.state = InitializeScan(input, *index_type, index, candidate.scan_keys, candidate.row_limit);
-		if (!candidate.state) {
-			continue;
-		}
-		if (callback(candidate)) {
-			return true;
-		}
-	}
-	return false;
+		candidate.row_limit = plan_input.row_limit;
+		return callback(candidate);
+	});
 }
 
 bool IndexScan::Scan(const IndexScanTableInput &input, IndexScanCandidate &candidate, unsafe_vector<row_t> &row_ids) {
