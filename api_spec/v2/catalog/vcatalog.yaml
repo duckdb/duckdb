@@ -36,6 +36,9 @@ module: vcatalog
 #     the entry, and with it its state, is destroyed once neither holds it any more. The destructor of the state may
 #     therefore run on any thread, as a transaction ends; DuckDB releases the entries it holds before it destroys the
 #     catalog state. A table or view keeps the schema it was built in alive, as does a builder created for the schema.
+#     The state of a table or view is therefore destroyed before the state of its schema. Keep the handles of tables
+#     and views out of the state of their schema, e.g. in the catalog state: the schema's state is destroyed only with
+#     the schema, which those tables and views keep alive, so neither would ever be destroyed.
 #   - DuckDB recognizes an entry by its handle. Hand out the same handle for the same entry, at least within a
 #     transaction: two handles are two entries to DuckDB, e.g. two scans of one table are then not recognized as
 #     scanning the same table.
@@ -1488,6 +1491,10 @@ functions:
       module notes. So a schema may be destroyed at any time, e.g. from the schema drop callback. Null-safe: passing a
       null pointer or null handle is a no-op. The handle is set to null on return to prevent double-destruction, and
       must not be used afterwards.
+
+      The destructor of the state may therefore run later, on any thread, as the last transaction using the schema ends,
+      and always after the states of the tables and views built in it. Do not keep the handles of those tables and views
+      in the state of the schema: they keep the schema alive, so neither would ever be destroyed.
     parameters:
       schema:
         type: vcatalog_schema
@@ -1979,6 +1986,9 @@ functions:
       handed out in is still running, see the module notes. So an entry may be destroyed at any time, e.g. from the drop
       callback of its kind. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
       return to prevent double-destruction, and must not be used afterwards.
+
+      The destructor of the state may therefore run later, on any thread, as the last transaction using the entry ends,
+      and always before the state of its schema.
     parameters:
       table:
         type: vcatalog_entry

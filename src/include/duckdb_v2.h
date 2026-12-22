@@ -23526,6 +23526,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_build(duckdb_v2_v
  * pointer or null handle is a no-op. The handle is set to null on return to prevent double-destruction, and must not be
  * used afterwards.
  *
+ * The destructor of the state may therefore run later, on any thread, as the last transaction using the schema ends,
+ * and always after the states of the tables and views built in it. Do not keep the handles of those tables and views in
+ * the state of the schema: they keep the schema alive, so neither would ever be destroyed.
+ *
  * history:
  * - unstable: v2.1.0
  *
@@ -23924,6 +23928,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_build(duckdb_v2_vc
  * handed out in is still running, see the module notes. So an entry may be destroyed at any time, e.g. from the drop
  * callback of its kind. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
  * return to prevent double-destruction, and must not be used afterwards.
+ *
+ * The destructor of the state may therefore run later, on any thread, as the last transaction using the entry ends, and
+ * always before the state of its schema.
  *
  * history:
  * - unstable: v2.1.0

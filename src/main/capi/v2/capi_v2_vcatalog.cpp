@@ -190,8 +190,8 @@ class CV2VCatalogTable final : public TableCatalogEntry, public CV2VCatalogObjec
 public:
 	CV2VCatalogTable(CV2VCatalogSchema &schema, CreateTableInfo &info, shared_ptr<CV2UserData> state_p,
 	                 shared_ptr<const CV2VCatalogScan> scan_p)
-	    : TableCatalogEntry(schema.ParentCatalog(), schema, info), state(std::move(state_p)), scan(std::move(scan_p)),
-	      schema_reference(schema.GetReference()), columns(std::move(info.columns)) {
+	    : TableCatalogEntry(schema.ParentCatalog(), schema, info), schema_reference(schema.GetReference()),
+	      state(std::move(state_p)), scan(std::move(scan_p)), columns(std::move(info.columns)) {
 	}
 
 	const ColumnList &GetColumns() const override {
@@ -243,12 +243,14 @@ public:
 		}
 	}
 
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
+
 public:
 	const shared_ptr<CV2UserData> state;
 	const shared_ptr<const CV2VCatalogScan> scan;
 
 private:
-	const shared_ptr<CatalogEntry> schema_reference;
 	const ColumnList columns;
 };
 
@@ -259,8 +261,8 @@ private:
 class CV2VCatalogView final : public ViewCatalogEntry, public CV2VCatalogObject {
 public:
 	CV2VCatalogView(CV2VCatalogSchema &schema, CreateViewInfo &info, shared_ptr<CV2UserData> state_p)
-	    : ViewCatalogEntry(schema.ParentCatalog(), schema, info), state(std::move(state_p)),
-	      schema_reference(schema.GetReference()) {
+	    : ViewCatalogEntry(schema.ParentCatalog(), schema, info), schema_reference(schema.GetReference()),
+	      state(std::move(state_p)) {
 	}
 
 	//! Throws unless the view can be handed to DuckDB as a view of `schema`.
@@ -270,11 +272,11 @@ public:
 		}
 	}
 
-public:
-	const shared_ptr<CV2UserData> state;
-
 private:
 	const shared_ptr<CatalogEntry> schema_reference;
+
+public:
+	const shared_ptr<CV2UserData> state;
 };
 
 static auto GetVCatalogObject(CatalogEntry &entry) -> CV2VCatalogObject & {
@@ -618,6 +620,9 @@ public:
 		return make_shared_ptr<CV2VCatalogTable>(schema, *table_info, std::move(state), std::move(scan));
 	}
 
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
+
 public:
 	shared_ptr<CV2UserData> state;
 	shared_ptr<const CV2VCatalogScan> scan;
@@ -657,7 +662,6 @@ private:
 	}
 
 private:
-	const shared_ptr<CatalogEntry> schema_reference;
 	CV2VCatalogSchema &schema;
 	CreateTableInfo info;
 };
@@ -721,11 +725,13 @@ public:
 		return make_shared_ptr<CV2VCatalogView>(schema, *view_info, std::move(state));
 	}
 
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
+
 public:
 	shared_ptr<CV2UserData> state;
 
 private:
-	const shared_ptr<CatalogEntry> schema_reference;
 	CV2VCatalogSchema &schema;
 	unique_ptr<CreateViewInfo> info;
 };

@@ -2585,4 +2585,102 @@ TEST_CASE("V2 vcatalog: create and drop arguments are checked", "[capi_v2][vcata
 	REQUIRE(duckdb_v2_vcatalog_entry_drop_is_cascade(nullptr, &flag, nullptr) != DUCKDB_V2_ERROR_NONE);
 }
 
+namespace {
+
+//! The order in which the states of a schema and of one dependent of it are destroyed
+struct DestroyOrder {
+	std::string dependent;
+	std::vector<std::string> destroyed;
+	bool built = false;
+};
+
+struct OrderedState {
+	DestroyOrder *order;
+	std::string name;
+};
+
+void DestroyOrderedState(void *ptr) {
+	auto state = static_cast<OrderedState *>(ptr);
+	state->order->destroyed.push_back(state->name);
+	delete state;
+}
+
+bool Succeeded(DUCKDB_V2_ERROR rc) {
+	return rc == DUCKDB_V2_ERROR_NONE;
+}
+
+// Builds a schema and one dependent of it, then destroys the handle of the schema before the dependent.
+void DestroyOrderAttach(duckdb_v2_vcatalog_attach_info_handle info, duckdb_v2_vcatalog_database_handle database,
+                        duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+	void *user_data = nullptr;
+	duckdb_v2_factory_handle factory = nullptr;
+	if (!Succeeded(duckdb_v2_vcatalog_database_get_user_data(database, &user_data, err)) ||
+	    !Succeeded(duckdb_v2_context_get_factory(context, &factory, err))) {
+		return;
+	}
+	auto &order = *static_cast<DestroyOrder *>(user_data);
+	duckdb_v2_opaque schema_state = {new OrderedState {&order, "schema"}, DestroyOrderedState, nullptr};
+	duckdb_v2_opaque dependent_state = {new OrderedState {&order, order.dependent}, DestroyOrderedState, nullptr};
+	duckdb_v2_vcatalog_schema_builder_handle schema_builder = nullptr;
+	duckdb_v2_vcatalog_schema_handle schema = nullptr;
+	duckdb_v2_vcatalog_table_builder_handle table_builder = nullptr;
+	duckdb_v2_vcatalog_view_builder_handle view_builder = nullptr;
+	duckdb_v2_vcatalog_entry_handle entry = nullptr;
+	duckdb_v2_logical_type_handle type = nullptr;
+	auto is_table = order.dependent == "table" || order.dependent == "table builder";
+	auto is_built = order.dependent == "table" || order.dependent == "view";
+	order.built = Succeeded(duckdb_v2_vcatalog_schema_builder_create(database, "s", 1, &schema_builder, err)) &&
+	              Succeeded(duckdb_v2_vcatalog_schema_builder_set_state(schema_builder, &schema_state, err)) &&
+	              Succeeded(duckdb_v2_vcatalog_schema_builder_build(&schema_builder, &schema, err));
+	if (order.built && is_table) {
+		order.built = Succeeded(duckdb_v2_vcatalog_table_builder_create(schema, "t", 1, &table_builder, err)) &&
+		              Succeeded(duckdb_v2_vcatalog_table_builder_set_state(table_builder, &dependent_state, err)) &&
+		              Succeeded(duckdb_v2_factory_create_type_from_id(factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER,
+		                                                              nullptr, nullptr, nullptr, 0, &type, err)) &&
+		              Succeeded(duckdb_v2_vcatalog_table_builder_add_column(table_builder, "i", 1, type, err)) &&
+		              (!is_built || Succeeded(duckdb_v2_vcatalog_table_builder_build(&table_builder, &entry, err)));
+	} else if (order.built) {
+		order.built = Succeeded(duckdb_v2_vcatalog_view_builder_create(schema, "w", 1, &view_builder, err)) &&
+		              Succeeded(duckdb_v2_vcatalog_view_builder_set_query(view_builder, "SELECT 42", 9, err)) &&
+		              Succeeded(duckdb_v2_vcatalog_view_builder_set_state(view_builder, &dependent_state, err)) &&
+		              (!is_built || Succeeded(duckdb_v2_vcatalog_view_builder_build(&view_builder, &entry, err)));
+	}
+	// What was built in the schema keeps it alive
+	duckdb_v2_vcatalog_schema_destroy(&schema);
+	duckdb_v2_logical_type_destroy(&type);
+	duckdb_v2_vcatalog_entry_destroy(&entry);
+	duckdb_v2_vcatalog_table_builder_destroy(&table_builder);
+	duckdb_v2_vcatalog_view_builder_destroy(&view_builder);
+}
+
+} // namespace
+
+TEST_CASE("V2 vcatalog: the state of a schema is destroyed after the states of what was built in it",
+          "[capi_v2][vcatalog]") {
+	DestroyOrder order;
+	SECTION("a table") {
+		order.dependent = "table";
+	}
+	SECTION("a view") {
+		order.dependent = "view";
+	}
+	SECTION("an unbuilt table builder") {
+		order.dependent = "table builder";
+	}
+	SECTION("an unbuilt view builder") {
+		order.dependent = "view builder";
+	}
+	EnvFixture fx;
+	duckdb_v2_vcatalog_handle vcatalog = nullptr;
+	REQUIRE(duckdb_v2_vcatalog_create(fx.factory, &vcatalog, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_set_name(vcatalog, "vorder", 6, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_vcatalog_set_attach_callback(vcatalog, DestroyOrderAttach, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_opaque data = {&order, nullptr, nullptr};
+	REQUIRE(duckdb_v2_vcatalog_set_user_data(vcatalog, &data, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RegisterVCatalog(fx.conn, vcatalog) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "ATTACH 'p' AS v (TYPE vorder)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(order.built);
+	REQUIRE(order.destroyed == std::vector<std::string> {order.dependent, "schema"});
+}
+
 } // namespace test_capi_v2
