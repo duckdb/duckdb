@@ -25,11 +25,9 @@ void Binder::BindExternalResourceParams(case_insensitive_map_t<unique_ptr<Parsed
 	}
 }
 
-//! The result columns of CREATE / REGISTER / DESTROY: what happened, and the record it happened to.
 static void SetRecordResult(BoundStatement &result) {
-	result.types = {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
-	                LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR)};
-	result.names = {"status", "name", "type", "handle"};
+	result.types = BoundExternalResource::GetResultTypes();
+	result.names = BoundExternalResource::GetResultNames();
 }
 
 //! REGISTER EXTERNAL RESOURCES FROM <source>: bind `SELECT type, handle, name FROM <source>` as the child of the
