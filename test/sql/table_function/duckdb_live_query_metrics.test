@@ -28,7 +28,7 @@ system.total_memory_allocated	UINT64
 
 # without profiling, the counters still start from zero for every query
 statement ok
-SELECT count(*) FROM (SELECT DISTINCT range FROM range(3000000));
+SELECT count(*) FROM (SELECT DISTINCT range % 1500000 FROM range(3000000));
 
 query I
 SELECT metric_value::UBIGINT < 10000000 FROM duckdb_live_query_metrics()

@@ -3,7 +3,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
