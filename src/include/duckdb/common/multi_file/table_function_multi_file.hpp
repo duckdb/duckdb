@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/mutex.hpp"

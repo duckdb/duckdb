@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
@@ -16,7 +17,7 @@
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/enums/order_type.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include <new>
 

@@ -10,7 +10,7 @@
 
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/function/function.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/common/enums/copy_option_mode.hpp"
@@ -18,6 +18,7 @@
 #include "duckdb/common/optional_ptr.hpp"
 
 namespace duckdb {
+class PhysicalOperator;
 
 struct BoundStatement;
 struct CopyFunctionFileStatistics;

@@ -14,7 +14,7 @@
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/common/vector_operations/aggregate_executor.hpp"
-#include "duckdb/function/window_function.hpp"
+#include "duckdb/function/window_function_decl.hpp"
 
 namespace duckdb {
 

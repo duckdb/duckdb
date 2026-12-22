@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/types/variant_writer.hpp"

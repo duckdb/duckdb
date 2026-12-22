@@ -8,7 +8,7 @@
 #pragma once
 
 #include "duckdb/common/enums/optimizer_type.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/planner/expression.hpp"
 
 namespace duckdb {

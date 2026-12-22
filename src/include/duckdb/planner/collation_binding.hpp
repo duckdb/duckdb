@@ -10,7 +10,7 @@
 
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/common/enums/collation_type.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 
 namespace duckdb {
 struct MapCastInfo;

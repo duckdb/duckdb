@@ -8,9 +8,10 @@
 
 #pragma once
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
-#include "duckdb/function/function_set.hpp"
-#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/function/built_in_functions.hpp"
