@@ -182,6 +182,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	if (retry_truncated) {
 		CHECK(CHECK_COLUMN(logs, 0, {"OK_200", "OK_200"}));
 		CHECK(CHECK_COLUMN(logs, 1, {"UNKNOWN: Failed to read connection", "OK"}));
+		CHECK(response->GetDiagnostic() == "OK");
 	} else {
 		CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
 		CHECK(CHECK_COLUMN(logs, 1,

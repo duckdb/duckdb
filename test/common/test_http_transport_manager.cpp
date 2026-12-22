@@ -1538,9 +1538,12 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 		CHECK(response->retry_stop_reason == stop_reason);
 		CHECK_FALSE(response->HasRequestError());
 		CHECK_FALSE(response->Success());
+		CHECK(StringUtil::Contains(response->GetDiagnostic(), "retry limit reached") == (attempts > 1));
 	} else {
-		REQUIRE_THROWS_MATCHES(session.Request(request), std::exception,
-		                       ExceptionMatches(ExceptionType::HTTP, Catch::Contains("Request returned HTTP")));
+		REQUIRE_THROWS_MATCHES(
+		    session.Request(request), std::exception,
+		    ExceptionMatches(ExceptionType::HTTP,
+		                     Catch::Contains(attempts > 1 ? "retry limit reached" : "Request returned HTTP")));
 	}
 	CHECK(provider->state->requests_started == attempts);
 	CHECK(provider->state->live == 1);
@@ -1647,6 +1650,15 @@ TEST_CASE("HTTP final error reporting preserves response metadata", "[http_trans
 	CHECK(StringUtil::Contains(message, "\"status_code\":\"404\""));
 	CHECK(StringUtil::Contains(message, "\"reason\":\"Not Found\""));
 	CHECK(StringUtil::Contains(message, "\"header_ETag\":\"mock-etag\""));
+
+	http.state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	ErrorData retry_error(CaptureExceptionMessage([&]() { http.Request(request, client); }));
+	CHECK(retry_error.ExtraInfo().at("reason") == "Internal Server Error (retry limit reached)");
+	CHECK(retry_error.RawMessage() ==
+	      "Request returned HTTP 500 for HTTP GET to 'http://mock.test/final_error' (retry limit reached)");
+	params.retries = 0;
 
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
