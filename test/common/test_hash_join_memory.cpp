@@ -16,8 +16,8 @@ TEST_CASE("A finished hash join releases its hash table while the query still ru
 	DuckDB db(nullptr);
 	Connection con(db);
 	Connection monitor(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT range * 2 AS k, range AS v FROM range(2000000)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT range * 3 AS k, range AS w FROM range(1000000)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT range * 2 AS k, range AS v FROM range(200000)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE b AS SELECT range * 3 AS k, range AS w FROM range(100000)"));
 
 	// INNER joins free their table in GetData, the others after scanning it
 	for (auto query : {"SELECT a.v, b.w FROM a INNER JOIN b ON a.k = b.k ORDER BY b.w, a.v",

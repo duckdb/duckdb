@@ -1969,9 +1969,11 @@ void HashJoinGlobalSourceState::PrepareBuild(HashJoinGlobalSinkState &sink) {
 	D_ASSERT(global_stage != HashJoinSourceStage::BUILD);
 	auto &ht = *sink.hash_table;
 
-	// Update remaining size
-	sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
-	    sink.context.GetContext(), ht.GetRemainingSize() + sink.probe_side_requirement);
+	// Only an external join has another round to reserve for
+	if (sink.external) {
+		sink.temporary_memory_state->SetRemainingSizeAndUpdateReservation(
+		    sink.context.GetContext(), ht.GetRemainingSize() + sink.probe_side_requirement);
+	}
 
 	// Try to put the next partitions in the block collection of the HT
 	if (!sink.external || !ht.PrepareExternalFinalize(sink.GetMaxExternalHTSize())) {
