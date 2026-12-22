@@ -85,9 +85,9 @@ public:
 	void RecordDatabases(const StatementProperties &properties) {
 		MergeDatabases(properties, databases);
 	}
-	//! Whether a statement of the query that started modifies a database
+	//! Whether a statement of the query that started modifies a database beyond the diagnostics of its scans
 	bool Wrote() const {
-		return !databases.IsReadOnly();
+		return databases.RequiresCompletion();
 	}
 	//! The properties of the statement that produces the result, describing the databases of the whole query
 	StatementProperties QueryProperties(StatementProperties properties) const {

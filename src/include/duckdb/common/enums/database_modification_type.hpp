@@ -25,6 +25,9 @@ public:
 	static constexpr idx_t DROP_CATALOG_ENTRY = 1ULL << 5ULL;
 	static constexpr idx_t SEQUENCE = 1ULL << 6ULL;
 	static constexpr idx_t CREATE_INDEX = 1ULL << 7ULL;
+	//! What a scan records about itself in tables of its own, e.g. the rejects of a CSV scan. It is not the effect of
+	//! the statement: a scan that stops early, below a LIMIT or abandoned by its reader, has recorded the part it read
+	static constexpr idx_t SCAN_DIAGNOSTICS = 1ULL << 8ULL;
 
 	constexpr DatabaseModificationType() : value(0) {
 	}
@@ -66,6 +69,10 @@ public:
 	}
 	bool CreateIndex() const {
 		return value & CREATE_INDEX;
+	}
+	//! Whether the diagnostics of a scan are all that is modified
+	bool OnlyScanDiagnostics() const {
+		return value == SCAN_DIAGNOSTICS;
 	}
 
 private:
