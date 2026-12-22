@@ -75,6 +75,29 @@ SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statemen
 ----
 2
 
+# a statement that only binds the scan states the write as well, as one that only binds nextval does
+statement ok
+CREATE SEQUENCE bound_sequence
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT nextval(''bound_sequence''))'}])
+----
+The filter query must not modify a database
+
+statement error
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT * FROM rejects_view)'}])
+----
+The filter query must not modify a database
+
+query I
+SELECT count(*) FROM read_parquet([{'filename': '{TEST_DIR}/csv_rejects_statement_properties.parquet', 'filter_query':
+    'SELECT 0::BIGINT, count(*)::BIGINT, NULL::BIT FROM (DESCRIBE SELECT * FROM read_csv(''{DATA_DIR}/csv/error/mismatch/bad.csv'',
+        columns = {''col0'': ''INTEGER'', ''col1'': ''INTEGER'', ''col2'': ''VARCHAR''}, auto_detect = true, ignore_errors = true))'}])
+----
+3
+
 # none of the refused filter queries left a table behind
 query I
 SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('reject_errors', 'reject_scans', 'filter_errors', 'filter_scans')
@@ -139,18 +162,23 @@ Current transaction is aborted
 statement ok
 ROLLBACK
 
-# a scan that ends below a LIMIT has stored the rejects of what it read, and the transaction goes on
+# the rejects of a file are stored when the file is finished. A scan that ends below a LIMIT before that has created the
+# tables and stored nothing, not even the line it read and rejected, and the transaction goes on
+statement ok
+COPY (SELECT CASE WHEN i = 0 THEN 'x' ELSE i::VARCHAR END FROM range(10000) t(i))
+TO '{TEST_DIR}/csv_rejects_first_line.csv' (HEADER false)
+
 statement ok
 BEGIN
 
 statement ok
 CREATE TABLE in_transaction(i INTEGER)
 
-query III
-SELECT * FROM read_csv('{DATA_DIR}/csv/error/mismatch/bad.csv',
-    columns = {'col0': 'INTEGER', 'col1': 'INTEGER', 'col2': 'VARCHAR'}, auto_detect = true, store_rejects = true) LIMIT 1
+query I
+SELECT a FROM read_csv('{TEST_DIR}/csv_rejects_first_line.csv', columns = {'a': 'BIGINT'}, auto_detect = false, header = false,
+    store_rejects = true) LIMIT 1
 ----
-1	2	AAA
+1
 
 statement ok
 INSERT INTO in_transaction VALUES (1)
@@ -163,10 +191,67 @@ SELECT count(*) FROM in_transaction
 ----
 1
 
-query I
-SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('reject_errors', 'reject_scans')
+query II
+SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)
 ----
-2
+0	0
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# of several files, the one the scan finished has stored its rejects and the one it did not finish has not
+statement ok
+COPY (SELECT * FROM (VALUES ('1'), ('x'), ('3')) t(a)) TO '{TEST_DIR}/csv_rejects_finished.csv' (HEADER false)
+
+statement ok
+SET threads = 1
+
+query I
+SELECT a FROM read_csv(['{TEST_DIR}/csv_rejects_finished.csv', '{TEST_DIR}/csv_rejects_first_line.csv'],
+    columns = {'a': 'BIGINT'}, auto_detect = false, header = false, store_rejects = true) LIMIT 3
+----
+1
+3
+1
+
+statement ok
+RESET threads
+
+query III
+SELECT file_id, line, column_name FROM reject_errors
+----
+0	2	a
+
+query I
+SELECT count(*) FROM reject_scans
+----
+1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# the scan that reads the file to its end stores the line
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/csv_rejects_first_line.csv', columns = {'a': 'BIGINT'}, auto_detect = false, header = false,
+    store_rejects = true)
+----
+9999
+
+query II
+SELECT line, column_name FROM reject_errors
+----
+1	a
+
+query I
+SELECT count(*) FROM reject_scans
+----
+1
 
 statement ok
 DROP TABLE reject_errors

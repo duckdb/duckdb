@@ -256,8 +256,8 @@ void ClientContext::AbortInternal(ClientContextLock &lock) {
 	auto &prepared = active_query->prepared;
 	// No savepoint isolates a single statement, so partial writes can only be dropped with the whole transaction. A
 	// statement that expands into several and is abandoned with statements left would leave them unapplied, and those
-	// are not bound, so they count as writing. The diagnostics of a scan are no partial write: they describe the part
-	// of the scan that ran
+	// are not bound, so they count as writing. The diagnostics of a scan are not the effect of the statement: a scan
+	// that is abandoned leaves what it recorded until then, as a scan that ends below a LIMIT does
 	const bool may_write = !prepared || prepared->properties.RequiresCompletion() || active_query->HasNextStatement();
 	CleanupInternal(lock, nullptr, may_write);
 }

@@ -390,12 +390,17 @@ TEST_CASE("Closing a stream of a scan that stores its rejects before its end kee
 	stream->Close();
 	REQUIRE(!stream->HasError());
 
-	// the rejects tables describe the part of the scan that ran, as they do below a LIMIT
-	REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM reject_errors"));
+	// the scan created the rejects tables and did not finish the file, so it stored nothing: not the first line
+	// either, which it read. A scan that ends below a LIMIT leaves the same
+	auto rejects = con.Query("SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)");
+	REQUIRE(CHECK_COLUMN(rejects, 0, {0}));
+	REQUIRE(CHECK_COLUMN(rejects, 1, {0}));
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 	auto count = con.Query("SELECT count(*) FROM t");
 	REQUIRE(CHECK_COLUMN(count, 0, {1}));
-	REQUIRE_NO_FAIL(con.Query("SELECT count(*) FROM reject_errors"));
+	rejects = con.Query("SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)");
+	REQUIRE(CHECK_COLUMN(rejects, 0, {0}));
+	REQUIRE(CHECK_COLUMN(rejects, 1, {0}));
 }
 
 TEST_CASE("A scan that stores its rejects is streamed to a reader that may stop reading",
