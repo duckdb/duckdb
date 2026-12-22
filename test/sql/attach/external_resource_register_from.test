@@ -139,6 +139,22 @@ REGISTER EXTERNAL RESOURCES FROM (SELECT 'a@rf' AS type, MAP {'id': 'x'} AS hand
 ----
 <REGEX>:.*no_such_column.*
 
+# A missing column merely named like a key column inside the source's own subquery is the source's error too:
+# the source provides type, handle and name, so its error passes through without the key-columns preamble.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'a@rf' AS type, MAP {'id': 'x'} AS handle, 'n1' AS name
+    FROM (SELECT 1 AS i) sub WHERE sub.name = 'x');
+----
+<!REGEX>:.*the source needs the columns.*
+
+statement error
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'a@rf' AS type, MAP {'id': 'x'} AS handle, 'n1' AS name
+    FROM (SELECT 1 AS i) sub WHERE sub.name = 'x');
+----
+<REGEX>:.*sub.*does not have a column named.*name.*
+
 # Other columns are ignored, so a saved listing feeds back in unchanged: SHOW EXTERNAL RESOURCES has eight columns.
 statement ok
 CREATE TABLE saved AS FROM (SHOW EXTERNAL RESOURCES);
