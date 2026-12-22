@@ -13,6 +13,7 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/storage/block.hpp"
@@ -58,12 +59,14 @@ public:
 
 	//! Consume a valid source pin and pack its first byte_size bytes; 0 < byte_size <= block size.
 	//! Returns a fixed destination only in FULL_CHECKPOINT mode, otherwise nullopt; may flush before returning.
-	//! The packable must outlive its pending allocation, until flushed or discarded.
+	//! Keeps the packable alive until flush or discard.
+	//! Its destructor can run under the manager lock and must not re-enter the manager.
 	//! The caller must permit adoption and modification of the source's backing storage.
-	optional<BlockPointer> Write(Context &context, BlockPackable &packable, BufferHandle &&source, uint32_t byte_size);
+	optional<BlockPointer> Write(Context &context, shared_ptr<BlockPackable> packable, BufferHandle &&source,
+	                             uint32_t byte_size);
 	//! Borrow a valid source pin and copy its first byte_size bytes synchronously without adopting its storage.
 	//! The source is neither modified nor retained; destination and packable lifetime rules are as above.
-	optional<BlockPointer> Write(Context &context, BlockPackable &packable, const BufferHandle &source,
+	optional<BlockPointer> Write(Context &context, shared_ptr<BlockPackable> packable, const BufferHandle &source,
 	                             uint32_t byte_size);
 
 	//! Reserve a disk block ID, using checkpoint accounting in FULL_CHECKPOINT mode; not for in-memory storage.
@@ -88,7 +91,7 @@ private:
 	//! Consume the block, retaining it if reusable or flushing it otherwise; also flush any pruned map entry.
 	void RetainOrFlush(Context &context, unique_ptr<PartialBlock> partial_block);
 	//! Store a copy of the source in a block and retain or flush it.
-	optional<BlockPointer> WriteCopy(Context &context, BlockPackable &packable, const BufferHandle &source,
+	optional<BlockPointer> WriteCopy(Context &context, shared_ptr<BlockPackable> packable, const BufferHandle &source,
 	                                 uint32_t byte_size);
 
 private:

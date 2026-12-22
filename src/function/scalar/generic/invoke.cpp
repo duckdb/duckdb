@@ -4,7 +4,9 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
 
 namespace duckdb {
 
@@ -68,6 +70,10 @@ struct LambdaInvokeData final : public LambdaFunctionData {
 		}
 		auto &bound_lambda_expr = lambda_expr->Cast<BoundLambdaExpression>();
 		return bound_lambda_expr.LambdaExpr().get();
+	}
+
+	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
+		lambda_expr.write().Cast<BoundLambdaExpression>().LambdaExprMutable() = std::move(lambda_expr_p);
 	}
 };
 
@@ -144,6 +150,23 @@ unique_ptr<FunctionData> LambdaInvokeBind(BindScalarFunctionInput &input) {
 	return make_uniq<LambdaInvokeData>(std::move(lambda_copy));
 }
 
+//! The statistics of an invoke are those of the body of its lambda
+unique_ptr<BaseStatistics> LambdaInvokeStats(ClientContext &context, FunctionStatisticsInput &input) {
+	auto &children = input.expr.GetChildren();
+	// the lambda body refers to its parameters in reverse order
+	vector<unique_ptr<BaseStatistics>> arg_stats;
+	for (idx_t i = children.size() - 1; i > 0; i--) {
+		arg_stats.push_back(input.child_stats[i].ToUnique());
+	}
+	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[0]);
+	auto body_stats = input.TryPropagateLambdaStats(context, 0, std::move(arg_stats), std::move(capture_stats));
+	if (input.expr.IsVolatile()) {
+		// statistics can let the optimizer skip the call, which must not remove its side effects
+		return nullptr;
+	}
+	return body_stats;
+}
+
 LogicalType LambdaInvokeBindParameters(ClientContext &context, const vector<LogicalType> &function_child_types,
                                        const idx_t parameter_idx, optional_ptr<BindLambdaContext> bind_lambda_context) {
 	// The first parameter is always the lambda
@@ -165,6 +188,7 @@ ScalarFunction InvokeFun::GetFunction() {
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetBindLambdaCallback(LambdaInvokeBindParameters);
+	fun.SetStatisticsCallback(LambdaInvokeStats);
 	fun.SetInitStateCallback(LambdaInvokeState::Init);
 	fun.SetSerializeCallback(LambdaInvokeData::Serialize);
 	fun.SetDeserializeCallback(LambdaInvokeData::Deserialize);

@@ -6,6 +6,7 @@
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/main/user_settings.hpp"
+#include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
 
 #include <set>
@@ -14,6 +15,19 @@
 #include <cmath>
 
 using namespace duckdb;
+
+TEST_CASE("Generic setting indexes are unique and in range", "[api][settings]") {
+	std::set<idx_t> indexes;
+	for (const auto &option : DBConfig::GetOptions()) {
+		if (!option.setting_idx.IsValid()) {
+			continue;
+		}
+		auto index = option.setting_idx.GetIndex();
+		INFO(option.name);
+		REQUIRE(index < GeneratedSettingInfo::MaxSettingIndex);
+		REQUIRE(indexes.insert(index).second);
+	}
+}
 
 TEST_CASE("User settings report changes without treating unset values as NULL", "[api][settings]") {
 	UserSettingsMap settings;

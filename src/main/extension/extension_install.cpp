@@ -14,7 +14,7 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>

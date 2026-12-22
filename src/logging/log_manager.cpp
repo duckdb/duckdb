@@ -6,7 +6,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/logging.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 namespace duckdb {
