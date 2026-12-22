@@ -176,3 +176,21 @@ CALL deregister_external_resource('shared', type := 'web@rr');
 
 statement ok
 CALL deregister_external_resource('shared', type := 'db@rr');
+
+# CREATE reports its row the same way: what it did, and the record it registered.
+statement ok
+CREATE MACRO cr_create(p) AS TABLE SELECT MAP {'id': 'made'} AS handle;
+
+statement ok
+CALL register_external_resource_type('made@rr', kind := 'catalog', create_function := 'cr_create',
+    status_function := 'rr_status', destroy_function := 'rr_destroy');
+
+query TTTT
+CREATE EXTERNAL RESOURCE 'made@rr' AS created_one;
+----
+created	created_one	made@rr	{id=made}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE created_one;
+----
+destroyed	created_one	made@rr	{id=made}
