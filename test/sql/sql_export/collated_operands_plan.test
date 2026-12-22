@@ -299,6 +299,30 @@ EXPLAIN (SQL) SELECT v, upper(s) AS x FROM words;
 ----
 sql	<REGEX>:[\s\S]*"system"\.main\.upper\(r0\.column0\) COLLATE nocase AS x[\s\S]*
 
+# The collation a function or a CASE propagates into its result is stated on the select item, beside operands that are
+# stated as binary. The type of an output is read from the exported text: typeof() in the statement itself is folded
+# when the statement is bound. A comparison with the output binds under its collation: a and A are equal to 'A'.
+query II
+EXPLAIN (SQL) SELECT v, upper(s) AS x, concat(a, 'x') AS y, CASE WHEN s = 'A' THEN s ELSE 'x' END AS z FROM words;
+----
+sql	<REGEX>:SELECT\s+r0\.column4 AS v,\s+"system"\.main\.upper\(r0\.column0\) COLLATE nocase AS x,\s+CAST\("system"\.main\.concat\(r0\.column1, CAST\('x' AS VARCHAR\)\) AS VARCHAR\) COLLATE noaccent AS y,\s+CASE\s+WHEN \(\("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)\) THEN \(r0\.column0\)\s+ELSE CAST\('x' COLLATE nocase AS VARCHAR\)\s+END COLLATE nocase AS z\s+FROM \S+\.main\.words AS r0\(column0, column1, column2, column3, column4\)
+
+query TTTI
+SELECT typeof(x), typeof(y), typeof(z), count(*) FILTER (WHERE z = 'A') FROM (SELECT r0.column4 AS v, "system".main.upper(r0.column0) COLLATE nocase AS x, CAST("system".main.concat(r0.column1, CAST('x' AS VARCHAR)) AS VARCHAR) COLLATE noaccent AS y, CASE WHEN (("system".collations.nocase(r0.column0) COLLATE "binary" = CAST('a' COLLATE "binary" AS VARCHAR))) THEN (r0.column0) ELSE CAST('x' COLLATE nocase AS VARCHAR) END COLLATE nocase AS z FROM words AS r0(column0, column1, column2, column3, column4)) GROUP BY ALL;
+----
+VARCHAR('nocase')	VARCHAR('noaccent')	VARCHAR('nocase')	2
+
+# The output of a correlated subquery whose duplicate elimination and join back are stated as binary
+query II
+EXPLAIN (SQL) SELECT (SELECT s) AS k, v FROM words;
+----
+sql	<REGEX>:SELECT r13\.c1 AS k, r13\.c0 AS v\s+FROM \(\s*WITH __duckdb_delim_\d+\(c0, c1\) AS MATERIALIZED \(\s*SELECT r0\.column0 AS c0, r0\.column4 AS c1\s+FROM \S+\.main\.words AS r0\(column0, column1, column2, column3, column4\)\s*\)\s*SELECT r12\.c0 AS c0, r12\.c1 AS c1\s+FROM \(\s*SELECT r2\.c1 AS c0, r9\.c0 AS c1\s+FROM \(__duckdb_delim_\d+ AS r2\(c0, c1\)\s+JOIN\s+BY \(TYPE SINGLE\)\s*\(\s*SELECT r4\.c0 COLLATE C COLLATE nocase COLLATE nocase AS c0\s+FROM __duckdb_delim_\d+ AS r4\(c0, c1\)\s+GROUP BY r4\.c0 COLLATE C\s*\) AS r9\(c0\) ON \(\(r2\.c0 COLLATE "binary" IS NOT DISTINCT\s+FROM r9\.c0 COLLATE "binary"\s*\)\)\s*\)\s*\) AS r12\(c0, c1\)\s*\) AS r13\(c0, c1\)
+
+query TI
+SELECT typeof(k), count(*) FILTER (WHERE k = 'A') FROM (SELECT r13.c1 AS k, r13.c0 AS v FROM (WITH __duckdb_delim_17(c0, c1) AS MATERIALIZED (SELECT r0.column0 AS c0, r0.column4 AS c1 FROM words AS r0(column0, column1, column2, column3, column4)) SELECT r12.c0 AS c0, r12.c1 AS c1 FROM (SELECT r2.c1 AS c0, r9.c0 AS c1 FROM (__duckdb_delim_17 AS r2(c0, c1) JOIN BY (TYPE SINGLE) (SELECT r4.c0 COLLATE C COLLATE nocase COLLATE nocase AS c0 FROM __duckdb_delim_17 AS r4(c0, c1) GROUP BY r4.c0 COLLATE C) AS r9(c0) ON ((r2.c0 COLLATE "binary" IS NOT DISTINCT FROM r9.c0 COLLATE "binary")))) AS r12(c0, c1)) AS r13(c0, c1)) GROUP BY ALL;
+----
+VARCHAR('nocase')	2
+
 # a filter pushed into the scan is stated as before
 query II
 EXPLAIN (SQL) SELECT v FROM words WHERE s = 'A';

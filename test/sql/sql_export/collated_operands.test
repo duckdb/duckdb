@@ -214,10 +214,17 @@ SELECT v FROM words WHERE hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) = h
 6
 
 # the collation a function or a CASE propagates into its result
+# (the type of these outputs is checked on the exported text, in collated_operands_plan.test: typeof() of the
+# statement is folded when the statement is bound)
 query ITTT
-SELECT v, typeof(upper(s)) AS x, typeof(concat(a, 'x')) AS y, typeof(CASE WHEN s = 'A' THEN s ELSE 'x' END) AS z FROM words WHERE v = 1;
+SELECT v, upper(s) AS x, concat(a, 'x') AS y, CASE WHEN s = 'A' THEN s ELSE 'x' END AS z FROM words ORDER BY v;
 ----
-1	VARCHAR('nocase')	VARCHAR('noaccent')	VARCHAR('nocase')
+1	A	ex	a
+2	A	éx	A
+3	B	Ex	x
+4	B	ex	x
+5	NULL	x	x
+6	B	éx	x
 
 # filters that are not pushed into a scan
 query T
@@ -397,16 +404,6 @@ SELECT w.v, o.v FROM words w ASOF JOIN other o ON w.s >= o.s ORDER BY ALL;
 4	40
 6	40
 
-# Among build rows whose keys are equal under the collation, the text picks the row the statement picks: it is
-# planned as the same ASOF operator
-query II
-SELECT p.v, b.w FROM asof_probe p ASOF JOIN asof_build b ON p.s >= b.s ORDER BY p.v;
-----
-1	10
-2	10
-3	30
-4	30
-
 # A join by value over collated columns whose keys the optimizer compresses. The plan compares integers, and the text
 # names the columns: they are stated under the binary collation.
 query T
@@ -492,6 +489,44 @@ SELECT v FROM words WHERE s = (SELECT max(s) FROM other WHERE v <> 20) ORDER BY 
 4
 6
 
+# One side by value and one side under the collation: the comparison takes the collation of the subquery. Both
+# sides by value compare the spellings.
+query I
+SELECT v FROM words WHERE s COLLATE "C" IN (SELECT s FROM other) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words WHERE s IN (SELECT s COLLATE "C" FROM other) ORDER BY v;
+----
+2
+4
+
+query I
+SELECT v FROM words WHERE s COLLATE "C" IN (SELECT s COLLATE "C" FROM other) ORDER BY v;
+----
+2
+4
+
+query I
+SELECT v FROM words WHERE s COLLATE "C" = ANY (SELECT s FROM other) ORDER BY v;
+----
+1
+2
+3
+4
+6
+
+query I
+SELECT v FROM words WHERE s = ANY (SELECT s COLLATE "C" FROM other) ORDER BY v;
+----
+2
+4
+
 # correlated subqueries: the duplicates of the correlated column are eliminated and joined back by value
 query I
 SELECT v FROM words w WHERE EXISTS (SELECT 1 FROM other o WHERE o.s = w.s) ORDER BY v;
@@ -548,15 +583,15 @@ B	4
 NULL	5
 b	6
 
-query TTI
-SELECT (SELECT s) || 'x' AS k, typeof((SELECT s)) AS t, v FROM words ORDER BY v;
+query TI
+SELECT (SELECT s) || 'x' AS k, v FROM words ORDER BY v;
 ----
-ax	VARCHAR('nocase')	1
-Ax	VARCHAR('nocase')	2
-bx	VARCHAR('nocase')	3
-Bx	VARCHAR('nocase')	4
-NULL	VARCHAR('nocase')	5
-bx	VARCHAR('nocase')	6
+ax	1
+Ax	2
+bx	3
+Bx	4
+NULL	5
+bx	6
 
 query TI
 SELECT lower(k) AS k, n FROM (SELECT (SELECT s) AS k, count(*) AS n FROM words GROUP BY ALL) ORDER BY ALL;
@@ -602,6 +637,57 @@ a
 b
 c
 NULL
+
+# a side by value and a side under the collation
+query T
+SELECT s COLLATE "C" AS x FROM words INTERSECT SELECT s FROM other ORDER BY x;
+----
+a
+b
+NULL
+
+query T
+SELECT s AS x FROM words INTERSECT SELECT s COLLATE "C" FROM other ORDER BY x;
+----
+A
+B
+NULL
+
+query T
+SELECT s COLLATE "C" AS x FROM words INTERSECT SELECT s COLLATE "C" FROM other ORDER BY x;
+----
+A
+B
+NULL
+
+query T
+SELECT s COLLATE "C" AS x FROM words INTERSECT ALL SELECT s FROM other ORDER BY x;
+----
+a
+b
+NULL
+
+# The spellings a correlated subquery returns, against a side by value: the duplicate elimination below the set
+# operation keeps a and A apart
+query T
+SELECT (SELECT s) AS k FROM words INTERSECT SELECT p COLLATE "C" FROM other ORDER BY k;
+----
+A
+b
+NULL
+
+query T
+SELECT (SELECT s) AS k FROM words INTERSECT ALL SELECT p COLLATE "C" FROM other ORDER BY k;
+----
+A
+b
+NULL
+
+query T
+SELECT (SELECT s) AS k FROM words EXCEPT SELECT p COLLATE "C" FROM other ORDER BY k;
+----
+B
+a
 
 # keys of a collated type that are no key function are grouped by value
 query I
@@ -659,12 +745,31 @@ b	0	3
 NULL	0	1
 NULL	1	6
 
+# a volatile group of GROUP BY ALL is grouped by value: the spellings stay apart
 query TI
-SELECT upper(s) || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL ORDER BY ALL;
+SELECT k, n FROM (SELECT s || CAST(floor(random()) AS INTEGER) AS k, count(*) AS n FROM words GROUP BY ALL) ORDER BY k COLLATE "C";
 ----
-A0	2
-B0	3
+A0	1
+B0	1
+a0	1
+b0	2
 NULL	1
+
+# a window partition and a DISTINCT aggregate over a key by value
+query II
+SELECT v, count(*) OVER (PARTITION BY s COLLATE "C") AS n FROM words ORDER BY v;
+----
+1	1
+2	1
+3	2
+4	1
+5	1
+6	2
+
+query I
+SELECT count(DISTINCT s COLLATE "C") AS n FROM words;
+----
+4
 
 # aggregates whose ordering argument is collated
 query TTI
@@ -771,3 +876,17 @@ query T
 SELECT round(entropy(s), 3) AS e FROM words;
 ----
 1.922
+
+# Among build rows whose keys are equal under the collation, the text picks the row the statement picks: it is
+# planned as the same ASOF operator. The loop join an inequality stated as binary would take picks another row. A
+# plan that went through serialization is not planned as that loop join, so the text is run without it.
+statement ok
+SET debug_verify_serializer=false;
+
+query II
+SELECT p.v, b.w FROM asof_probe p ASOF JOIN asof_build b ON p.s >= b.s ORDER BY p.v;
+----
+1	10
+2	10
+3	30
+4	30
