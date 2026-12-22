@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/table_function.hpp"

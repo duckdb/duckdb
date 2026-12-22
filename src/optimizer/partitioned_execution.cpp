@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"

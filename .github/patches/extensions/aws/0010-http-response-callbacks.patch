@@ -1,0 +1,57 @@
+diff --git a/src/aws_http_client.cpp b/src/aws_http_client.cpp
+index dbdf1f066f9bca1e84ff62d66dadee023d21d238..3d74928cdbb9018e894c091d6916e5c9e84f1cd2 100644
+--- a/src/aws_http_client.cpp
++++ b/src/aws_http_client.cpp
+@@ -232,25 +232,14 @@ public:
+ 
+ 			unique_ptr<HTTPClient> client;
+ 			unique_ptr<HTTPResponse> response;
+-			string body_buffer;   // request body storage, kept alive across the call
+-			string response_body; // collected once, then written to the SDK response below
++			string body_buffer; // request body storage, kept alive across the call
+ 
+ 			// Going through HTTPUtil::Request (rather than calling client->Get/Post/... directly)
+ 			// applies the error policy, retry backoff and LogRequest, and it
+ 			// initializes the client for us, including the null-transport check.
+ 			switch (request_type) {
+ 			case RequestType::GET_REQUEST: {
+-				GetRequestInfo info(
+-				    url, headers, *params,
+-				    [&](const HTTPResponse &) {
+-					    // Reset per attempt: a retry replays the content handler from the start.
+-					    response_body.clear();
+-					    return true;
+-				    },
+-				    [&](const_data_ptr_t data, idx_t len) {
+-					    response_body.append(const_char_ptr_cast(data), len);
+-					    return true;
+-				    });
++				GetRequestInfo info(url, headers, *params, nullptr, nullptr);
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+ 				break;
+@@ -261,9 +250,6 @@ public:
+ 				                     body_buffer.size());
+ 				info.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 				response = http_util.Request(info, client);
+-				// POST is the one method that buffers into buffer_out; the transports fill both
+-				// this and response->body, so take exactly one of them.
+-				response_body = std::move(info.buffer_out);
+ 				break;
+ 			}
+ 			case RequestType::PUT_REQUEST: {
+@@ -316,11 +302,9 @@ public:
+ 			for (const auto &header : response->headers) {
+ 				aws_response->AddHeader(header.first.c_str(), header.second.c_str());
+ 			}
+-			if (response_body.empty()) {
+-				response_body = std::move(response->body);
+-			}
+-			if (!response_body.empty()) {
+-				aws_response->GetResponseBody().write(response_body.data(), NumericCast<int64_t>(response_body.size()));
++			if (!response->body.empty()) {
++				aws_response->GetResponseBody().write(response->body.data(),
++				                                      NumericCast<int64_t>(response->body.size()));
+ 			}
+ 		} catch (std::exception &ex) {
+ 			aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);

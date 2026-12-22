@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include <stdint.h>
 #include <functional>
 #include <memory>

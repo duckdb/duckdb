@@ -1,4 +1,5 @@
 #include "duckdb/function/table/simple_table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/client_context.hpp"
