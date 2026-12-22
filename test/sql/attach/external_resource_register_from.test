@@ -201,6 +201,24 @@ SELECT name FROM duckdb_external_resources() WHERE type = 'c@rf';
 bucket-two
 prod_bucket-one
 
+# A filtered source keeps its order: the first surviving row is row 1 in errors, however the scan batches it.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'o@rf' AS type, MAP {'id': range::VARCHAR} AS handle, NULL AS name
+    FROM range(4096) WHERE range = 0 OR range >= 2048);
+----
+<REGEX>:.*row 1 \('o@rf' \{id=0\}\) has no name.*
+
+# And the result rows come back in source order.
+query TTTT
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'o@rf' AS type, MAP {'id': range::VARCHAR} AS handle, 'o' || range AS name
+    FROM range(4096) WHERE range = 0 OR range >= 4094);
+----
+registered	o0	o@rf	{id=0}
+registered	o4094	o@rf	{id=4094}
+registered	o4095	o@rf	{id=4095}
+
 # The grammar needs a source.
 statement error
 REGISTER EXTERNAL RESOURCES;

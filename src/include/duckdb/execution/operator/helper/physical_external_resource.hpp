@@ -49,6 +49,11 @@ public:
 	bool IsSink() const override {
 		return !children.empty();
 	}
+
+	//! Rows are recorded, numbered in errors and returned in source order.
+	bool SinkOrderDependent() const override {
+		return true;
+	}
 };
 
 } // namespace duckdb
