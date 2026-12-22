@@ -37,11 +37,12 @@ SELECT count(*) FROM t;
 ----
 100
 
-# a set operation and a recursive CTE with more columns than their children, and expressions without children that a function folds when it is bound again
+# a set operation and a recursive CTE with more columns than their children, and function arguments of another type than the function states
 statement ok
 CREATE TABLE docs AS SELECT * FROM (VALUES
 	('columns', replace(json_serialize_plan('SELECT a FROM t UNION ALL SELECT g FROM t', resolve_bindings := false)::VARCHAR, '"column_count":1', '"column_count":2147483648')),
 	('recursive', replace(json_serialize_plan('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3) SELECT i FROM r', resolve_bindings := false)::VARCHAR, '"column_count":1,"key_targets"', '"column_count":2147483648,"key_targets"')),
+	('argument', replace(json_serialize_plan('SELECT regexp_matches(''abc'', 1::VARCHAR)', resolve_bindings := false)::VARCHAR, '"arguments":[{"id":"INTEGER","type_info":null}]', '"arguments":[{"id":"STRUCT","type_info":{"type":"STRUCT_TYPE_INFO","child_types":[{"first":"a","second":{"id":"INTEGER"}}]}}]')),
 	('conjunction', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT"', '"expression_class":"BOUND_CONJUNCTION"')),
 	('coalesce', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT","type":"VALUE_CONSTANT"', '"expression_class":"BOUND_OPERATOR","type":"OPERATOR_COALESCE","return_type":{"id":"BIGINT","type_info":null},"children":[]'))
 ) v(name, plan);
@@ -49,6 +50,7 @@ CREATE TABLE docs AS SELECT * FROM (VALUES
 query IT
 SELECT name, TRY(json_deserialize_plan(plan)) IS NULL FROM docs ORDER BY name;
 ----
+argument	true
 coalesce	true
 columns	true
 conjunction	true
@@ -64,15 +66,22 @@ SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'recursive';
 ----
 Invalid Input Error: json_deserialize_plan: invalid plan document: Recursive CTE with 2147483648 columns over a child with 1 columns
 
+# a function is bound again with the argument types the document states
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'argument';
+----
+states type STRUCT(a INTEGER) for argument 1, which has type INTEGER
+
+# the conjunction and the COALESCE have another type than the constant they replace
 statement error
 SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'conjunction';
 ----
-Conjunction without children
+states type INTEGER for argument 1, which has type BOOLEAN
 
 statement error
 SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'coalesce';
 ----
-COALESCE without children
+states type INTEGER for argument 1, which has type BIGINT
 
 query I
 SELECT count(*) FROM t;
