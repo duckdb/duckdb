@@ -218,8 +218,7 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 	if (inner_bind.has_index && UsesIndexParameter(*result_expr)) {
 		return nullptr;
 	}
-	// Filtering first skips evaluation of the result for rejected elements.
-	if (result_expr->IsVolatile() || result_expr->CanThrow()) {
+	if (result_expr->IsVolatile()) {
 		return nullptr;
 	}
 
