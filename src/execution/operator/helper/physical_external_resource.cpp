@@ -27,6 +27,7 @@ static const char *RecordExternalResource(ClientContext &client, const string &n
 	resource.type = type;
 	resource.handle = handle;
 	resource.deleter_payload = handle;
+	resource.lazy = true;
 	return ExternalResourcesManager::Get(client).Record(std::move(resource)) ? STATUS_REGISTERED : STATUS_PRE_EXISTING;
 }
 
@@ -62,9 +63,9 @@ static ExternalResource CreateExternalResource(ClientContext &client, const Boun
 	return resource;
 }
 
-//! The deleter of a registration that recorded none: the type's destroy function, qualified against the type's
-//! search path so it resolves on the deleter's own connection. Resolving the type autoloads its extension, and
-//! an unknown type is an error: the resource cannot be torn down without it.
+//! The deleter of a lazy registration, which recorded the handle without resolving its type: the type's destroy
+//! function, qualified against the type's search path so it resolves on the deleter's own connection. Resolving
+//! the type autoloads its extension, and an unknown type is an error: the resource cannot be torn down without it.
 static string DeriveDeleterFunction(ClientContext &client, const ExternalResource &instance) {
 	auto &db = DatabaseInstance::GetDatabase(client);
 	auto type = ExternalResourceTypeRegistry::Require(db, instance.type, "DESTROY EXTERNAL RESOURCE");
@@ -91,8 +92,10 @@ static ExternalResource DestroyExternalResource(ClientContext &client, const Bou
 	if (!instance) {
 		throw InvalidInputException("external resource \"%s\" is not registered", data.name);
 	}
+	// A lazy record carries no deleter: derive it from the type. A record registered with an empty deleter on
+	// purpose (register_external_resource without deleter_function) has no teardown and is only removed.
 	auto deleter_function = instance->deleter_function;
-	if (deleter_function.empty()) {
+	if (deleter_function.empty() && instance->lazy) {
 		deleter_function = DeriveDeleterFunction(client, *instance);
 	}
 	// Never blocked by a borrower: DESTROY is what stops the meter, so it cannot depend on a DETACH
