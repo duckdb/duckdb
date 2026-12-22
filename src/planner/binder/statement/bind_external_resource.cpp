@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/external_resource_statement.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -59,6 +60,19 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 		bool missing_key_column = error.Type() == ExceptionType::BINDER && subtype != extra_info.end() &&
 		                          subtype->second == "COLUMN_NOT_FOUND" && column != extra_info.end() &&
 		                          (column->second == "type" || column->second == "handle" || column->second == "name");
+		if (missing_key_column) {
+			// The missing column could still be the source's own: a subquery inside it may reference a
+			// missing column that merely shares a key column's name. Bind the bare source to tell the two
+			// apart - only on this error path, so the happy path binds once.
+			auto probe = make_uniq<SelectNode>();
+			probe->select_list.push_back(make_uniq<StarExpression>());
+			probe->from_table = stmt.source->Copy();
+			try {
+				Binder::CreateBinder(context)->Bind(*probe);
+			} catch (std::exception &) {
+				missing_key_column = false;
+			}
+		}
 		if (!missing_key_column) {
 			throw;
 		}
