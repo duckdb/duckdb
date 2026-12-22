@@ -4680,7 +4680,10 @@ TEST_CASE("Tail checks skip sequences whose later element cannot follow the pref
 	auto &identifier =
 	    matcher_allocator.Allocate(make_uniq<IdentifierMatcher>(SuggestionState::SUGGEST_COLUMN_NAME, helper));
 	auto &string_literal = matcher_allocator.Allocate(make_uniq<StringLiteralMatcher>());
+	identifier.SetBuiltIn();
+	string_literal.SetBuiltIn();
 	auto &number = matcher_allocator.Allocate(make_uniq<NumberLiteralMatcher>());
+	number.SetBuiltIn();
 	auto Structural = [&](unique_ptr<Matcher> matcher) -> Matcher & {
 		matcher->SetStructural();
 		return matcher_allocator.Allocate(std::move(matcher));
@@ -4819,6 +4822,8 @@ TEST_CASE("Tail checks only need balanced brackets from what a bracket pair encl
 	auto &identifier =
 	    matcher_allocator.Allocate(make_uniq<IdentifierMatcher>(SuggestionState::SUGGEST_COLUMN_NAME, helper));
 	auto &string_literal = matcher_allocator.Allocate(make_uniq<StringLiteralMatcher>());
+	identifier.SetBuiltIn();
+	string_literal.SetBuiltIn();
 	auto &no_brackets = matcher_allocator.Allocate(make_uniq<UnknownTokensMatcher>(false));
 	auto &maybe_brackets = matcher_allocator.Allocate(make_uniq<UnknownTokensMatcher>(true));
 	auto Structural = [&](unique_ptr<Matcher> matcher) -> Matcher & {
@@ -6426,6 +6431,70 @@ public:
 	}
 };
 
+//! Consumes the tokens the predicates accept, one each
+template <class... PREDICATES>
+MatcherResult MatchProbeTokens(MatchState &state, PREDICATES... predicates) {
+	const vector<std::function<bool(const MatcherToken &)>> accepts {predicates...};
+	auto start_offset = state.token_iterator.Current() ? state.token_iterator.Current()->offset : 0;
+	idx_t end_offset = start_offset;
+	for (idx_t i = 0; i < accepts.size(); i++) {
+		auto token = state.token_iterator.Peek(i);
+		if (!token || !accepts[i](*token)) {
+			return MatcherResult::Failure();
+		}
+		end_offset = token->offset + token->length;
+	}
+	state.token_iterator.Advance(accepts.size());
+	state.UpdateMaxTokenIndex();
+	return state.AllocateParseResult<IdentifierParseResult>(string("probe"), optional_idx(start_offset),
+	                                                        optional_idx(end_offset - start_offset));
+}
+
+std::function<bool(const MatcherToken &)> HasProbeClass(uint8_t token_class) {
+	return [=](const MatcherToken &token) {
+		return (token.token_class & token_class) != 0;
+	};
+}
+
+std::function<bool(const MatcherToken &)> HasProbeText(const string &text) {
+	return [=](const MatcherToken &token) {
+		return token.text == text;
+	};
+}
+
+//! Derived from a built-in matcher, consumes an identifier, '.' and a number
+class DerivedIdentifierMatcher final : public IdentifierMatcher {
+public:
+	explicit DerivedIdentifierMatcher(const PEGKeywordHelper &helper)
+	    : IdentifierMatcher(SuggestionState::SUGGEST_COLUMN_NAME, helper) {
+	}
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		return MatchProbeTokens(state, HasProbeClass(MatcherTokenClass::IDENTIFIER), HasProbeText("."),
+		                        HasProbeClass(MatcherTokenClass::NUMBER));
+	}
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
+		first_set.class_mask = MatcherTokenClass::IDENTIFIER;
+		first_set.second.AddLiteral(table.Lookup(".").LiteralId());
+	}
+};
+
+//! Derived from a built-in matcher, keeps its sets and consumes two strings and a number
+class DerivedStringMatcher final : public StringLiteralMatcher {
+public:
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		return MatchProbeTokens(state, HasProbeClass(MatcherTokenClass::STRING),
+		                        HasProbeClass(MatcherTokenClass::STRING), HasProbeClass(MatcherTokenClass::NUMBER));
+	}
+};
+
+//! Derived from a built-in matcher, keeps its sets and consumes an identifier and ')'
+class DerivedDottedNameMatcher final : public DottedNameMatcher {
+public:
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		return MatchProbeTokens(state, HasProbeClass(MatcherTokenClass::IDENTIFIER), HasProbeText(")"));
+	}
+};
+
 enum class ProbeToken { OPEN_BRACKET, OPTIONAL_PARENTHESIS, WORD };
 
 //! Consumes one token: '(' or '[', a '(' when there is one, or a token with the WORD class, which string literals
@@ -6526,6 +6595,18 @@ private:
 
 unique_ptr<Matcher> CreateTripleMatcher(const PEGKeywordHelper &) {
 	return make_uniq<IdentifierDotNumberMatcher>();
+}
+
+unique_ptr<Matcher> CreateDerivedIdentifierMatcher(const PEGKeywordHelper &helper) {
+	return make_uniq<DerivedIdentifierMatcher>(helper);
+}
+
+unique_ptr<Matcher> CreateDerivedStringMatcher(const PEGKeywordHelper &) {
+	return make_uniq<DerivedStringMatcher>();
+}
+
+unique_ptr<Matcher> CreateDerivedDottedNameMatcher(const PEGKeywordHelper &) {
+	return make_uniq<DerivedDottedNameMatcher>();
 }
 
 unique_ptr<Matcher> CreateOpenBracketMatcher(const PEGKeywordHelper &) {
@@ -6659,4 +6740,55 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 		                                    "PROBESTR foo bar 1 'x' PROBEEND"),
 		    Catch::Contains("syntax error at or near \"bar\""));
 	}
+}
+
+TEST_CASE("A matcher derived from a built-in one can consume tokens the built-in one does not",
+          "[api][grammar_extension]") {
+	CHECK(QueryWithSequenceCheckTestRules(
+	          {"ProbeTriple <- 'PROBETRIPLE'", "ProbeAtDecoy <- 'PROBEAT' Identifier '.' NumberLiteral EndOfInput",
+	           "ProbeAtSeq <- 'PROBEAT' ProbeTriple StringLiteral", "ProbeAtChoice <- ProbeAtDecoy / ProbeAtSeq"},
+	          "PROBEAT a . 42 'x'", CreateDerivedIdentifierMatcher) == "42");
+	CHECK(QueryWithSequenceCheckTestRules(
+	          {"ProbeDStr <- 'PROBEDSTR'", "ProbeDDecoy <- 'PROBEDERIVED' StringLiteral StringLiteral EndOfInput",
+	           "ProbeDSeq <- 'PROBEDERIVED' ProbeDStr 'PROBEEND'", "ProbeDChoice <- ProbeDDecoy / ProbeDSeq"},
+	          "PROBEDERIVED 'a' 'b' 42 PROBEEND", CreateDerivedStringMatcher) == "42");
+	CHECK(QueryWithSequenceCheckTestRules(
+	          {"ProbeDP <- 'PROBEDPRULE'", "ProbeDPDecoy <- 'PROBEDP' '(' Identifier ')' ')' EndOfInput",
+	           "ProbeDPSeq <- 'PROBEDP' '(' ProbeDP ')' 'PROBEX'", "ProbeDPChoice <- ProbeDPDecoy / ProbeDPSeq"},
+	          "PROBEDP ( a ) ) PROBEX", CreateDerivedDottedNameMatcher) == "42");
+}
+
+TEST_CASE("Nested leading choices that share alternatives", "[api][grammar_extension]") {
+	auto NestedRules = [](idx_t levels) {
+		vector<string> rules {"ProbeR0 <- 'PROBEX' 'PROBEY' 'PROBEV'"};
+		for (idx_t level = 1; level <= levels; level++) {
+			auto below = "ProbeR" + to_string(level - 1);
+			rules.push_back("ProbeR" + to_string(level) + " <- (" + below + " / " + below + ") 'PROBEZ'");
+		}
+		auto top = "ProbeR" + to_string(levels);
+		rules.push_back("ProbeDagAtom <- (" + top + " / 'PROBEX' 'PROBEQ' / 'PROBEX' 'PROBEY') 'PROBEW'");
+		return rules;
+	};
+	// one evaluation per path through the levels would never finish
+	REQUIRE(QueryWithSequenceCheckTestRules(NestedRules(40), "PROBEX PROBEQ PROBEW") == "42");
+	// the third token rejects the shared alternative, at more levels than one check evaluates
+	REQUIRE(QueryWithSequenceCheckTestRules(NestedRules(8), "PROBEX PROBEY PROBEW") == "42");
+	REQUIRE(QueryWithSequenceCheckTestRules(NestedRules(2), "PROBEX PROBEY PROBEV PROBEZ PROBEZ PROBEW") == "42");
+}
+
+TEST_CASE("A name that a failed alternative matched is still a part of a dotted name", "[api][grammar_extension]") {
+	REQUIRE(QueryWithSequenceCheckTestRules(
+	            {"ProbeB1 <- 'PROBEK' ColumnName EndOfInput 'PROBEX'", "ProbeB2 <- 'PROBEK' Identifier 'PROBEX'",
+	             "ProbeB3 <- 'PROBEK' DottedName", "ProbeBAtom <- ProbeB1 / ProbeB2 / ProbeB3"},
+	            "PROBEK foo.bar") == "42");
+	REQUIRE(QueryWithSequenceCheckTestRules({"ProbeKTry <- 'PROBEK' ColumnName EndOfInput",
+	                                         "ProbeKDot <- 'PROBEK' DottedName", "ProbeKAtom <- ProbeKTry / ProbeKDot"},
+	                                        "PROBEK foo.bar") == "42");
+}
+
+TEST_CASE("A string that a failed alternative matched as a name continues a string", "[api][grammar_extension]") {
+	REQUIRE(QueryWithSequenceCheckTestRules({"ProbeCTry <- 'PROBEC' TableName TableName EndOfInput",
+	                                         "ProbeCStr <- 'PROBEC' StringLiteral 'PROBEEND'",
+	                                         "ProbeCAtom <- ProbeCTry / ProbeCStr"},
+	                                        "PROBEC 'a'\n'b' PROBEEND") == "42");
 }

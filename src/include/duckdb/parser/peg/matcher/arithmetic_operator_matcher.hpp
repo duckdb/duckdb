@@ -42,7 +42,7 @@ public:
 	}
 
 	bool FirstSetsListAllTokens() const override {
-		return true;
+		return IsBuiltIn();
 	}
 
 private:

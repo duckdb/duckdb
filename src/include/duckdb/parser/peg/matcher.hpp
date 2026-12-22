@@ -519,6 +519,13 @@ public:
 	bool IsStructural() const {
 		return structural;
 	}
+	//! The matcher is one of the grammar's own terminal matchers, never one of an extension that derives from them
+	void SetBuiltIn() {
+		built_in = true;
+	}
+	bool IsBuiltIn() const {
+		return built_in;
+	}
 
 public:
 	template <class TARGET>
@@ -544,6 +551,7 @@ protected:
 	bool packrat_memoized = false;
 	bool collapsible = false;
 	bool structural = false;
+	bool built_in = false;
 	optional_idx packrat_id;
 	optional_ptr<const CompiledGrammarRule> rule;
 	string name;
@@ -573,7 +581,8 @@ public:
 		first_set.SetAny();
 	}
 	//! Whether the FIRST and SECOND sets list every token the matcher consumes, a string literal through the STRING
-	//! class. The sequence checks assume nothing about the tokens of a matcher that does not state this
+	//! class. The sequence checks assume nothing about the tokens of a matcher that does not state this. The built-in
+	//! matchers state it through IsBuiltIn: a matcher derived from one can consume other tokens
 	virtual bool FirstSetsListAllTokens() const {
 		return false;
 	}

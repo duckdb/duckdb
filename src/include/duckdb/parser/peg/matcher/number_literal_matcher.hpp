@@ -48,7 +48,7 @@ public:
 	}
 
 	bool FirstSetsListAllTokens() const override {
-		return true;
+		return IsBuiltIn();
 	}
 
 	//! Whether the matcher accepts the token text; the tokenizer uses this to classify number tokens

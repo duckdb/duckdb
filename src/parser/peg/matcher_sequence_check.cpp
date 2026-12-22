@@ -96,17 +96,16 @@ bool MatcherSequenceCheck::MightMatchLeadingChoice(MatchState &state) const {
 		if (!first.Contains(*token, current_literal)) {
 			continue;
 		}
-		// an alternative that is a checked sequence itself cannot match when its own check rejects it
-		auto alternative_check = alternative_checks[i];
-		if (alternative_check && !alternative_check->MightMatch(state)) {
+		// a one-token alternative is followed by the rest of the sequence
+		const bool continues =
+		    first.second.Contains(*next, next_literal) || (first.one.Contains(*token, current_literal) &&
+		                                                   (rest_nullable || rest_first.Contains(*next, next_literal)));
+		if (!continues) {
 			continue;
 		}
-		if (first.second.Contains(*next, next_literal)) {
-			return true;
-		}
-		// a one-token alternative is followed by the rest of the sequence
-		if (first.one.Contains(*token, current_literal) &&
-		    (rest_nullable || rest_first.Contains(*next, next_literal))) {
+		// an alternative that is a checked sequence itself cannot match when its own check rejects it
+		auto alternative_check = alternative_checks[i];
+		if (!alternative_check || alternative_check->MightMatch(state)) {
 			return true;
 		}
 	}
@@ -1006,12 +1005,16 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 	return sequence_checks;
 }
 
+//! How many checks the evaluation of one check can run, itself included
+constexpr idx_t MAX_CHECK_EVALUATIONS = 64;
+
 //! Clears the alternative checks (one-based indexes per check, zero for none) that lead back to a check they are
-//! reached from: evaluating a check would never return from them
-void RemoveAlternativeCycles(vector<vector<uint16_t>> &alternative_indexes) {
+//! reached from, or that take the evaluation of a check over the limit: shared alternatives run once per path to them
+void LimitAlternativeChecks(vector<vector<uint16_t>> &alternative_indexes) {
 	enum class Visit : uint8_t { NOT_VISITED, ON_PATH, DONE };
 	vector<Visit> visits(alternative_indexes.size(), Visit::NOT_VISITED);
 	vector<idx_t> next_alternative(alternative_indexes.size(), 0);
+	vector<idx_t> evaluations(alternative_indexes.size(), 1);
 	vector<idx_t> path;
 	for (idx_t root = 0; root < alternative_indexes.size(); root++) {
 		if (visits[root] != Visit::NOT_VISITED) {
@@ -1027,17 +1030,23 @@ void RemoveAlternativeCycles(vector<vector<uint16_t>> &alternative_indexes) {
 				path.pop_back();
 				continue;
 			}
-			auto &alternative = alternatives[next_alternative[current]++];
-			if (!alternative) {
-				continue;
+			auto &alternative = alternatives[next_alternative[current]];
+			if (alternative) {
+				auto target = alternative - 1U;
+				if (visits[target] == Visit::NOT_VISITED) {
+					// come back to this alternative when its own evaluations are known
+					visits[target] = Visit::ON_PATH;
+					path.push_back(target);
+					continue;
+				}
+				if (visits[target] == Visit::ON_PATH ||
+				    evaluations[current] + evaluations[target] > MAX_CHECK_EVALUATIONS) {
+					alternative = 0;
+				} else {
+					evaluations[current] += evaluations[target];
+				}
 			}
-			auto target = alternative - 1U;
-			if (visits[target] == Visit::ON_PATH) {
-				alternative = 0;
-			} else if (visits[target] == Visit::NOT_VISITED) {
-				visits[target] = Visit::ON_PATH;
-				path.push_back(target);
-			}
+			next_alternative[current]++;
 		}
 	}
 }
@@ -1094,7 +1103,7 @@ void MatcherAllocator::InitializeSequenceChecks(const GrammarLiteralTable &table
 			alternative_indexes[check_idx].push_back(sequence.get().first_set.sequence_check_index);
 		}
 	}
-	RemoveAlternativeCycles(alternative_indexes);
+	LimitAlternativeChecks(alternative_indexes);
 	for (idx_t check_idx = 0; check_idx < sequence_checks.size(); check_idx++) {
 		if (alternative_indexes[check_idx].empty()) {
 			continue;

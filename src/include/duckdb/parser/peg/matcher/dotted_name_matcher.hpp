@@ -66,7 +66,7 @@ public:
 
 	bool ConsumesBrackets() const override {
 		// words, numbers, '.' and '-' only, see IsNamePart
-		return false;
+		return !IsBuiltIn();
 	}
 
 	//! A dotted name: two or more labels separated by single dots, each label one or more words joined by single
@@ -104,7 +104,7 @@ private:
 		if (token.text.empty()) {
 			return false;
 		}
-		switch (token.type) {
+		switch (token.tokenizer_type) {
 		case TokenType::KEYWORD:
 		case TokenType::IDENTIFIER:
 		case TokenType::NUMBER_LITERAL:

@@ -140,6 +140,9 @@ terminal_rule_overrides_t ParsedGrammar::BuildTerminalRuleOverrides(const PEGKey
 	//===--------------------------------------------------------------------===//
 
 	AddTerminalRuleOverride(overrides, "EndOfInput", make_uniq<EndOfInputMatcher>());
+	for (auto &entry : overrides) {
+		entry.second->SetBuiltIn();
+	}
 	for (auto &callback : terminal_rule_override_callbacks) {
 		callback(keyword_helper, overrides);
 	}

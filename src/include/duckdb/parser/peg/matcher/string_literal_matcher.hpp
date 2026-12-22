@@ -77,7 +77,7 @@ public:
 
 	bool FirstSetsListAllTokens() const override {
 		// every continuation is a string literal
-		return true;
+		return IsBuiltIn();
 	}
 
 private:
@@ -146,7 +146,7 @@ private:
 		if (token->preceded_by_block_comment) {
 			return false;
 		}
-		if (token->type != TokenType::STRING_LITERAL) {
+		if (token->tokenizer_type != TokenType::STRING_LITERAL) {
 			return false;
 		}
 		auto string_info = GetSpecialStringInfo(token->text);
