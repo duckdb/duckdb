@@ -12,7 +12,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/math_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
@@ -1678,7 +1678,7 @@ static unique_ptr<BaseStatistics> PropagateIsNanStats(ClientContext &, FunctionS
 	NumericStats::SetMin(result, false);
 	NumericStats::SetMax(result, false);
 	result.CopyValidity(child_stats);
-	if (!child_stats.CanHaveNull()) {
+	if (!child_stats.CanHaveNull() && !input.expr.IsVolatile()) {
 		*input.expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 	}
 	return result.ToUnique();

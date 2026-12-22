@@ -3,6 +3,7 @@
 #define DUCKDB_V2_API_ALLOW_UNSTABLE 1
 #endif
 #include "duckdb_v2.h"
+#include "duckdb/common/file_system.hpp"
 
 #include "arrow/arrow_test_helper.hpp"
 #include "catch.hpp"

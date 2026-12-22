@@ -1,4 +1,5 @@
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
@@ -14,7 +15,8 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
