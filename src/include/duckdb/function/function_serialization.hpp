@@ -482,6 +482,21 @@ public:
 			    qualified_name.ToString(), arguments.size(), children.size(), positional_count, named_arguments.size());
 		}
 
+		// a document can state argument types that its arguments do not have
+		if (deserializer.HasPolicy()) {
+			if (children.size() != arguments.size()) {
+				throw SerializationException("Function %s states %llu argument types for %llu arguments",
+				                             qualified_name.ToString(), arguments.size(), children.size());
+			}
+			for (idx_t arg_idx = 0; arg_idx < arguments.size(); arg_idx++) {
+				if (arguments[arg_idx].IsComplete() && children[arg_idx]->GetReturnType() != arguments[arg_idx]) {
+					throw SerializationException("Function %s states type %s for argument %llu, which has type %s",
+					                             qualified_name.ToString(), arguments[arg_idx].ToString(), arg_idx + 1,
+					                             children[arg_idx]->GetReturnType().ToString());
+				}
+			}
+		}
+
 		// Split types by positional and keyword arguments
 		vector<LogicalType> positional_types;
 		vector<pair<Identifier, LogicalType>> keyword_types;

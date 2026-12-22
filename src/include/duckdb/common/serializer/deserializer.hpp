@@ -67,6 +67,11 @@ public:
 		policy = policy_p;
 	}
 
+	//! Whether the input is a document that is checked against a policy
+	bool HasPolicy() const {
+		return policy.has_value();
+	}
+
 	//! Reject identifiers disallowed by the active policy.
 	template <class T>
 	void CheckAllowed(T value) const {
