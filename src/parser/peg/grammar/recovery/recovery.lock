@@ -34,7 +34,7 @@ CaseWhenWithoutThen: Expression=3628388a21
 CaseWithoutWhen: Expression=3628388a21
 CastTypeInParentheses: Expression=3628388a21 Type=4021beb03d
 CastWithComma: Expression=3628388a21 Type=4021beb03d
-ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+ColumnPrimaryKeyWithColumnList: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 CommaJoinWithOn: List=575cabf866 TableRef=8fa029bc6e
 ConstraintWithoutName: -
 CopyOptionWithEquals: Identifier=de5e09028c StringLiteral=14130fce25
@@ -43,8 +43,9 @@ CopyQueryWithoutParentheses: -
 CopyTableInto: BaseTableName=a6eaa179a5
 CopyWithoutDirection: BaseTableName=a6eaa179a5 StringLiteral=14130fce25
 CreateCompositeType: Identifier=de5e09028c Type=4021beb03d
-CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
-CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=57e83b7691
+CreateTableAsColumns: Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
+CreateUnlogged: OrReplace=80b8e89aa0
+CreateViewWithoutAs: IfNotExists=1a95b221ba QualifiedName=1fe01d1dab
 CrossJoinWithCondition: InnerTableRef=d50044263d
 CteBeforeOtherStatement: WithClause=ea837620dc
 CteRecursiveAfterName: ColIdOrString=680c93c451
@@ -54,7 +55,7 @@ CteWithEquals: ColIdOrString=680c93c451
 CteWithoutAs: ColIdOrString=680c93c451
 CteWithoutParentheses: ColIdOrString=680c93c451 ColumnAliases=822680f2bc Materialized=308a62dcf9
 CteWithoutStatement: WithClause=ea837620dc
-DefaultWithEquals: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+DefaultWithEquals: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 DeleteColumnList: Identifier=de5e09028c
 DeleteLimit: DeleteUsingClause=5f21d0fabb TargetOptAlias=2ee3122e3f WhereClause=8ca0753fd9
 DeleteStar: -
@@ -81,8 +82,8 @@ FrameUnboundedWithoutDirectionAtEnd: BaseWindowName=a1a9e39323 FrameBound=5e7a3f
 FrameWithoutUnit: OrderByClause=131e6f54a5 OtherOperatorExpression=943cf9f1ff WindowPartition=7c149602a0
 GroupByAllWithExpressions: Identifier=de5e09028c
 GroupByWithAlias: GroupByExpressions=949716a336 ReservedIdentifier=9e28f86f4d
-IfExistsAfterName: QualifiedName=57e83b7691
-IfNotExistsAfterName: QualifiedName=57e83b7691
+IfExistsAfterName: QualifiedName=1fe01d1dab
+IfNotExistsAfterName: QualifiedName=1fe01d1dab
 InWithoutParentheses: LogicalNotExpression=d5fbfa5f9c NumberLiteral=634a601f8d OtherOperatorExpression=943cf9f1ff StringLiteral=14130fce25
 InsertColumnListAfterValues: Identifier=de5e09028c List=575cabf866 Parens=2181f672fa ValuesExpressions=b0d9de6147
 InsertInOrTo: -
@@ -108,12 +109,12 @@ ListLiteralWithArray: NumberLiteral=634a601f8d StringLiteral=14130fce25
 ListLiteralWithBraces: NumberLiteral=634a601f8d StringLiteral=14130fce25
 MinusSetOperation: DistinctOrAll=1ae3a4191d
 MisplacedWhereAfterGroupBy: Expression=3628388a21 GroupByClause=1cd9d1f81e HavingClause=03acf7038d
-MissingSemicolon: AlterStatement=b0af287a01 AttachStatement=af84d361c0 CopyStatement=40c0cb69be CreateStatement=5622c2c092 DeleteStatement=33df5482c6 DistinctClause=b800444cdf DropStatement=99a6af2dc3 ExplainStatement=31d7bea9e6 FromClause=a79400eaf1 GroupByClause=1cd9d1f81e HavingClause=03acf7038d InsertStatement=6cd184dc73 PragmaStatement=7a74182c7c QualifyClause=7ee2bf2fa3 ResultModifiers=e91c2023d8 SelectAtom=90621c4233 SelectSampleClause=2f785d82b7 SetIntersectClause=bc162deda4 SetStatement=aafc1a4023 SetopClause=edf235aac7 SimpleSelect=9cf0487ca6 Statement=7db2a015fc TargetList=b98bcc2148 UpdateStatement=95451cff68 UseStatement=2e8cf7f12e WhereClause=8ca0753fd9 WindowClause=1c8b368ce5
+MissingSemicolon: AlterStatement=b0af287a01 AttachStatement=af84d361c0 CopyStatement=40c0cb69be CreateStatement=6d61c7c034 DeleteStatement=33df5482c6 DistinctClause=b800444cdf DropStatement=99a6af2dc3 ExplainStatement=31d7bea9e6 FromClause=a79400eaf1 GroupByClause=1cd9d1f81e HavingClause=03acf7038d InsertStatement=6cd184dc73 PragmaStatement=7a74182c7c QualifyClause=7ee2bf2fa3 ResultModifiers=1e186212e0 SelectAtom=90621c4233 SelectSampleClause=2f785d82b7 SetIntersectClause=bc162deda4 SetStatement=aafc1a4023 SetopClause=edf235aac7 SimpleSelect=9cf0487ca6 Statement=7db2a015fc TargetList=b98bcc2148 UpdateStatement=95451cff68 UseStatement=2e8cf7f12e WhereClause=8ca0753fd9 WindowClause=1c8b368ce5
 NamedBindParameter: Identifier=de5e09028c NumberLiteral=634a601f8d StringLiteral=14130fce25
 NearestJoinWithoutBy: ApproxOrExact=9a76182305 InnerTableRef=d50044263d JoinClause=7a5c9fa5cf JoinType=b63a21ce7d NearestBareTableRef=3aabb527e1 NumberLiteral=634a601f8d
 NotBeforeComparison: -
 NotBeforeIs: -
-NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+NotNullAsOneWord: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 OrderByInsideSetOperation: LimitOffset=97be0abd8b OrderByExpressions=01dc54c0e5
 OrderedCallWithoutKeyword: ExportClause=024f357bc6 FilterClause=46103ad620 FunctionExpressionArguments=1c7e268a13 FunctionIdentifier=667552ba00 OrderByClause=131e6f54a5
 OuterAndInnerJoin: -
@@ -133,7 +134,6 @@ SelectTopPercent: DistinctClause=b800444cdf NumberLiteral=634a601f8d
 SelectTopWithTies: DistinctClause=b800444cdf NumberLiteral=634a601f8d
 SetDottedName: Identifier=de5e09028c
 SetOnOff: Identifier=de5e09028c
-SettingValueOn: Identifier=de5e09028c
 SortDescending: Expression=3628388a21 OrderByExpression=c8dcbd4544
 StarAfterFunctionCall: -
 StatementStartsWithClause: -
@@ -141,10 +141,10 @@ StructFieldWithEquals: ColIdOrString=680c93c451
 SubqueryWithoutParentheses: -
 SubstringFromTo: Expression=3628388a21
 TransactionAbbreviation: -
-TypeAfterNotNull: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+TypeAfterNotNull: ColumnDefinition=d57e257954 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 UniqueKey: -
 UnpivotWithoutInto: Identifier=de5e09028c
-UnsignedModifier: ColumnDefinition=d57e257954 Expression=3628388a21 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=57e83b7691 Type=4021beb03d
+UnsignedModifier: ColumnDefinition=d57e257954 Expression=3628388a21 Identifier=de5e09028c IfNotExists=1a95b221ba QualifiedName=1fe01d1dab Type=4021beb03d
 UpdateFromBeforeSet: BaseTableName=a6eaa179a5 UpdateAlias=6690fb7035
 UpdateOrderByOrLimit: FromClause=a79400eaf1 UpdateSetClauseList=9a8dfd0df9 UpdateTarget=db120afe59 WhereClause=8ca0753fd9
 UpdateRepeatedSet: Identifier=de5e09028c UpdateSetClauseList=9a8dfd0df9 UpdateTarget=db120afe59
@@ -190,7 +190,7 @@ FunctionIdentifier (3): OrderedCallWithoutKeyword PartitionByWithoutOver WindowW
 GroupByClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
 GroupByExpressions (1): GroupByWithAlias
 HavingClause (2): MisplacedWhereAfterGroupBy MissingSemicolon
-Identifier (41): AliasMissingAfterAs AngleBracketList AngleBracketMap AngleBracketStruct AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctBeforeParentheses DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter NotNullAsOneWord ParenthesizedArrayType PivotForWithoutIn PrepareFrom SelectTopParentheses SetDottedName SetOnOff SettingValueOn TypeAfterNotNull UnpivotWithoutInto UnsignedModifier UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
+Identifier (40): AliasMissingAfterAs AngleBracketList AngleBracketMap AngleBracketStruct AttachWithoutAs CallWithoutParentheses ColumnPrimaryKeyWithColumnList CopyOptionWithEquals CreateCompositeType CreateTableAsColumns DefaultWithEquals DeleteColumnList DeleteTableFrom DistinctBeforeParentheses DistinctOnWithoutParentheses DropIndexOnTable ExecuteUsing ExplainFormatEquals ExtractWithComma GroupByAllWithExpressions InsertColumnListAfterValues IsWithValue KeyColumnsWithoutParentheses LambdaWithoutColon ListComprehensionWhere NamedBindParameter NotNullAsOneWord ParenthesizedArrayType PivotForWithoutIn PrepareFrom SelectTopParentheses SetDottedName SetOnOff TypeAfterNotNull UnpivotWithoutInto UnsignedModifier UpdateRepeatedSet UpdateSetInParentheses UseObjectKind UsingWithoutParentheses
 IfExists (3): AlterAddInParentheses AlterRenameAs DropIndexOnTable
 IfNotExists (8): AttachOptionWithoutParentheses ColumnPrimaryKeyWithColumnList CreateTableAsColumns CreateViewWithoutAs DefaultWithEquals NotNullAsOneWord TypeAfterNotNull UnsignedModifier
 InnerTableRef (6): CrossJoinWithCondition JoinWithoutCondition NearestJoinWithoutBy OuterJoinWithoutSide PositionalJoinWithCondition UsingWithoutParentheses
@@ -207,7 +207,7 @@ Materialized (1): CteWithoutParentheses
 NearestBareTableRef (1): NearestJoinWithoutBy
 NumberLiteral (15): InWithoutParentheses InsertValuesWithoutKeyword InsertWithoutTable IsWithValue LimitOffsetComma ListLiteralWithArray ListLiteralWithBraces NamedBindParameter NearestJoinWithoutBy SelectTop SelectTopParentheses SelectTopPercent SelectTopWithTies ValuesStatementWithoutParentheses ValuesWithoutParentheses
 OffsetClause (1): LimitInsideSetOperation
-OrReplace (1): AttachOptionWithoutParentheses
+OrReplace (2): AttachOptionWithoutParentheses CreateUnlogged
 OrderByClause (6): FrameCurrentWithoutRow FrameUnboundedWithoutDirection FrameUnboundedWithoutDirectionAtEnd FrameWithoutUnit OrderedCallWithoutKeyword WindowWithoutOver
 OrderByExpression (1): SortDescending
 OrderByExpressions (1): OrderByInsideSetOperation

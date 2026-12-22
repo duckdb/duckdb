@@ -11,14 +11,17 @@
 
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/subtract.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -43,6 +46,12 @@ static_assert(MAX_NUM_SECTORS <= (1ULL << SECTOR_HASH_SHIFT) && N_BITS * 8 <= SE
 //! A filter is sized from a cardinality estimate, so never let it claim more than this share of the memory budget
 static constexpr idx_t MAX_MEMORY_FRACTION = 64;
 
+idx_t BloomFilter::GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes) {
+	const auto min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
+	const auto budget_sectors = MaxValue(PreviousPowerOfTwo(max_bitmap_bytes / sizeof(uint64_t)), min_sectors);
+	return 64 + MinValue(GetNumberOfSectors(number_of_rows), budget_sectors) * sizeof(uint64_t);
+}
+
 void BloomFilter::Initialize(ClientContext &context_p, idx_t number_of_rows, idx_t max_bitmap_bytes,
                              Initialization initialization_p) {
 	// a published filter is shared with probe-side consumers and must stay immutable
@@ -52,14 +61,12 @@ void BloomFilter::Initialize(ClientContext &context_p, idx_t number_of_rows, idx
 
 	// a capped filter stays complete - fewer sectors only raise the false positive rate, and Seal drops a
 	// filter that ended up too dense to reject anything
-	const idx_t min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
 	const idx_t budget_bytes = MinValue(buffer_manager.GetMaxMemory() / MAX_MEMORY_FRACTION, max_bitmap_bytes);
 	memory_budget = budget_bytes;
-	const idx_t budget_sectors = MaxValue(PreviousPowerOfTwo(budget_bytes / sizeof(uint64_t)), min_sectors);
-	num_sectors = MinValue(GetNumberOfSectors(number_of_rows), budget_sectors);
+	const auto allocation_size = GetRequiredAllocationSize(number_of_rows, budget_bytes);
+	num_sectors = (allocation_size - 64) / sizeof(uint64_t);
 	bitmask = num_sectors - 1;
 
-	const auto allocation_size = 64 + GetBitmapSize();
 	if (buf_.GetSize() < allocation_size) {
 		buf_ = buffer_manager.GetBufferAllocator().AllocateHuge(allocation_size);
 	}
@@ -94,12 +101,13 @@ void BloomFilter::Fold(idx_t new_num_sectors) {
 	D_ASSERT(!sealed);
 	D_ASSERT(IsPowerOfTwo(new_num_sectors));
 	D_ASSERT(new_num_sectors <= num_sectors);
-	const uint64_t new_bitmask = new_num_sectors - 1;
-	for (idx_t i = new_num_sectors; i < num_sectors; i++) {
-		bf[i & new_bitmask] |= bf[i];
+	for (idx_t block = new_num_sectors; block < num_sectors; block += new_num_sectors) {
+		for (idx_t sector = 0; sector < new_num_sectors; ++sector) {
+			bf[sector] |= bf[block + sector];
+		}
 	}
 	num_sectors = new_num_sectors;
-	bitmask = new_bitmask;
+	bitmask = new_num_sectors - 1;
 }
 
 double BloomFilter::Density() const {
@@ -252,13 +260,17 @@ void BloomFilter::InsertHashes(const Vector &hashes_v) {
 	}
 }
 
+bool BloomFilter::ReadView::ShouldPrefetch(idx_t count) const {
+	return count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+}
+
 idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, SelectionVector &result_sel,
                                           const idx_t count) const {
 	D_ASSERT(hashes_v.GetVectorType() == VectorType::FLAT_VECTOR);
 	D_ASSERT(hashes_v.GetType() == LogicalType::HASH);
 
 	const auto hashes = FlatVector::GetData<uint64_t>(hashes_v);
-	const bool prefetch = count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+	const bool prefetch = ShouldPrefetch(count);
 	idx_t found_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		result_sel.set_index(found_count, i);
@@ -277,7 +289,7 @@ idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, const Selectio
 	D_ASSERT(hashes_v.GetType() == LogicalType::HASH);
 
 	const auto hashes = FlatVector::GetData<uint64_t>(hashes_v);
-	const bool prefetch = count >= 128 && (bitmask + 1) * sizeof(uint64_t) >= 1024ULL * 1024ULL;
+	const bool prefetch = ShouldPrefetch(count);
 	idx_t found_count = 0;
 	for (idx_t i = 0; i < count; i++) {
 		result_sel.set_index(found_count, i);
@@ -289,6 +301,33 @@ idx_t BloomFilter::ReadView::LookupHashes(const Vector &hashes_v, const Selectio
 		}
 	}
 	return found_count;
+}
+
+idx_t BloomFilter::ReadView::LookupDisjunction(const ReadView &other, const Vector &hashes, SelectionVector &matches,
+                                               idx_t count, idx_t &first_hits) const {
+	D_ASSERT(hashes.GetVectorType() == VectorType::FLAT_VECTOR && hashes.GetType() == LogicalType::HASH);
+	const auto values = FlatVector::GetData<hash_t>(hashes);
+	const bool prefetch_first = ShouldPrefetch(count);
+	const bool prefetch_second = other.ShouldPrefetch(count);
+	first_hits = 0;
+	idx_t hits = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto hash = values[i];
+		auto left = LookupOne(hash);
+		auto right = other.LookupOne(hash);
+		matches.set_index(hits, i);
+		first_hits += left;
+		hits += left | right;
+		if (prefetch_first) {
+			PrefetchHashTableEntry(i, count,
+			                       [&](idx_t next) { return &buffer[GetBloomSectorIndex(values[next], bitmask)]; });
+		}
+		if (prefetch_second) {
+			PrefetchHashTableEntry(
+			    i, count, [&](idx_t next) { return &other.buffer[GetBloomSectorIndex(values[next], other.bitmask)]; });
+		}
+	}
+	return hits;
 }
 
 inline void BloomFilter::InsertOne(const hash_t hash) {
@@ -425,6 +464,20 @@ static unique_ptr<FunctionLocalState> BloomFilterInitLocalState(ExpressionState 
 	return make_uniq<BloomFilterLocalState>(data.n_vectors_to_check, data.selectivity_threshold);
 }
 
+static idx_t SelectCompositeBloomFilter(DataChunk &args, const BloomFilterFunctionData &data,
+                                        BloomFilterLocalState &state, SelectionVector &selection) {
+	const auto count = args.size();
+	state.Prepare(count);
+	auto &hashes = state.hashes;
+	ChunkHasher::HashColumns(args, hashes);
+	const auto view = GetBloomFilterReadView(*data.filter, data.locality);
+	if (hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		return view.LookupOne(hashes.Values<hash_t>()[0].GetValue()) ? SetAllTrueSelection(count, &selection, nullptr)
+		                                                             : 0;
+	}
+	return view.LookupHashes(hashes, selection, count);
+}
+
 static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
                                optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
@@ -442,7 +495,9 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 	}
 
 	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, local_state.result_sel);
-	auto approved_count = SelectBloomFilter(args.data[0], func_data, local_state, result_true_sel, count);
+	auto approved_count = args.ColumnCount() == 1
+	                          ? SelectBloomFilter(args.data[0], func_data, local_state, result_true_sel, count)
+	                          : SelectCompositeBloomFilter(args, func_data, local_state, result_true_sel);
 	approved_count = TranslateSelection(count, sel, result_true_sel, approved_count, true_sel, false_sel);
 	if (func_data.n_vectors_to_check != 0) {
 		local_state.Update(approved_count, count);
@@ -450,47 +505,274 @@ static idx_t BloomFilterSelect(DataChunk &args, ExpressionState &state, optional
 	return approved_count;
 }
 
+bool BloomFilterScalarFun::CanShareProbeHashes(const BoundConjunctionExpression &expr) {
+	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		return false;
+	}
+	const auto &arms = expr.GetChildren();
+	if (arms.size() != 2) {
+		return false;
+	}
+	for (const auto &arm : arms) {
+		if (arm->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		const auto &function = arm->Cast<BoundFunctionExpression>();
+		if (function.Function().GetSelectCallback() != BloomFilterSelect || !function.BindInfo() ||
+		    !function.BindInfo()->Cast<BloomFilterFunctionData>().filter || function.GetChildren().size() < 2) {
+			return false;
+		}
+		for (const auto &key : function.GetChildren()) {
+			if (key->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+				return false;
+			}
+		}
+	}
+	return Expression::ListEquals(arms[0]->Cast<BoundFunctionExpression>().GetChildren(),
+	                              arms[1]->Cast<BoundFunctionExpression>().GetChildren());
+}
+
+optional_idx BloomFilterScalarFun::TrySelectDisjunction(const DataChunk &keys, ExecuteFunctionState &first,
+                                                        ExecuteFunctionState &second,
+                                                        optional_ptr<const SelectionVector> sel,
+                                                        SelectionVector &true_sel,
+                                                        optional_ptr<SelectionVector> false_sel) {
+	if (!first.local_state || !second.local_state || keys.AllConstant()) {
+		return optional_idx();
+	}
+	auto &first_state = first.local_state->Cast<BloomFilterLocalState>();
+	auto &second_state = second.local_state->Cast<BloomFilterLocalState>();
+	if (!first_state.IsActive() || !second_state.IsActive()) {
+		return optional_idx();
+	}
+	const auto count = keys.size();
+	const auto &first_data = first.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<BloomFilterFunctionData>();
+	const auto &second_data = second.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<BloomFilterFunctionData>();
+	first_state.Prepare(count);
+	ChunkHasher::HashColumns(keys, first_state.hashes);
+	if (first_state.hashes.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		return optional_idx();
+	}
+	auto &matches = GetFilterResultSelection(count, sel, true_sel, first_state.result_sel);
+	const auto left = GetBloomFilterReadView(*first_data.filter, first_data.locality);
+	const auto right = GetBloomFilterReadView(*second_data.filter, second_data.locality);
+	idx_t first_hits;
+	auto hits = left.LookupDisjunction(right, first_state.hashes, matches, count, first_hits);
+	if (first_data.n_vectors_to_check) {
+		first_state.Update(first_hits, count);
+	}
+	// Ordinary OR evaluates the second arm only on the first arm's misses.
+	if (second_data.n_vectors_to_check && first_hits < count) {
+		second_state.Update(hits - first_hits, count - first_hits);
+	}
+	return TranslateSelection(count, sel, matches, hits, true_sel, false_sel);
+}
+
+// Zero means the inclusive range is inverted or exceeds the budget.
 template <class T>
-static FilterPropagateResult TemplatedBloomFilterPrune(const BloomFilter::ReadView &bf, const BaseStatistics &stats) {
-	if (!NumericStats::HasMinMax(stats)) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-
-	const auto min = NumericStats::GetMin<T>(stats);
-	const auto max = NumericStats::GetMax<T>(stats);
+static idx_t BoundedWidth(T min, T max, idx_t budget) {
 	if (min > max) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		return 0;
 	}
-	T range_typed;
-	idx_t range;
-	if (!TrySubtractOperator::Operation(max, min, range_typed) || !TryCast::Operation(range_typed, range) ||
-	    range >= DEFAULT_STANDARD_VECTOR_SIZE) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	uint64_t distance;
+	if constexpr (std::is_integral<T>::value) {
+		// Unsigned subtraction also works for signed ranges that cross zero.
+		distance = static_cast<uint64_t>(max) - static_cast<uint64_t>(min);
+	} else {
+		T difference;
+		if (!TrySubtractOperator::Operation(max, min, difference) || !TryCast::Operation(difference, distance)) {
+			return 0;
+		}
+	}
+	return distance < budget ? distance + 1 : 0;
+}
+
+struct BloomKeyRange {
+	Value min;
+	idx_t width = 0;
+
+	template <class VISITOR>
+	auto WithMinimum(VISITOR visit) const -> decltype(visit(int8_t(0))) {
+		switch (min.type().InternalType()) {
+		case PhysicalType::UINT8:
+			return visit(min.GetValueUnsafe<uint8_t>());
+		case PhysicalType::UINT16:
+			return visit(min.GetValueUnsafe<uint16_t>());
+		case PhysicalType::UINT32:
+			return visit(min.GetValueUnsafe<uint32_t>());
+		case PhysicalType::UINT64:
+			return visit(min.GetValueUnsafe<uint64_t>());
+		case PhysicalType::UINT128:
+			return visit(min.GetValueUnsafe<uhugeint_t>());
+		case PhysicalType::INT8:
+			return visit(min.GetValueUnsafe<int8_t>());
+		case PhysicalType::INT16:
+			return visit(min.GetValueUnsafe<int16_t>());
+		case PhysicalType::INT32:
+			return visit(min.GetValueUnsafe<int32_t>());
+		case PhysicalType::INT64:
+			return visit(min.GetValueUnsafe<int64_t>());
+		case PhysicalType::INT128:
+			return visit(min.GetValueUnsafe<hugeint_t>());
+		default:
+			throw InternalException("Expected an integral Bloom filter key");
+		}
 	}
 
-	T val = min;
-	idx_t hits = 0;
-	for (idx_t i = 0; i <= range; i++) {
-		hits += bf.LookupOne(Hash(val));
-		val += i < range;
+	bool Initialize(const BaseStatistics &stats, idx_t budget) {
+		if (!TypeIsIntegral(stats.GetType().InternalType()) || !NumericStats::HasMin(stats) ||
+		    !NumericStats::HasMax(stats)) {
+			return false;
+		}
+		min = NumericStats::Min(stats);
+		const auto max = NumericStats::Max(stats);
+		width =
+		    WithMinimum([&](auto first) { return BoundedWidth(first, max.GetValueUnsafe<decltype(first)>(), budget); });
+		return width != 0;
+	}
+};
+
+struct BloomKeyCursor : BloomKeyRange {
+	bool has_null = false;
+	idx_t offset = 0;
+	hash_t hash;
+
+	idx_t Count() const {
+		return width + has_null;
 	}
 
-	if (hits == 0) {
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	bool Initialize(const BaseStatistics &stats, idx_t budget) {
+		// Tuple probes hash NULL keys too. Outer joins can retain those hashes on the build side.
+		has_null = stats.CanHaveNull();
+		if (!stats.CanHaveNoNull()) {
+			return has_null;
+		}
+		return BloomKeyRange::Initialize(stats, budget - has_null);
 	}
-	if (hits == range + 1) {
-		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+
+	template <class VISITOR>
+	bool AnyHash(VISITOR matches) const {
+		if (has_null && matches(VectorOperations::NULL_HASH)) {
+			return true;
+		}
+		if (!width) {
+			return false;
+		}
+		return WithMinimum([&](auto value) {
+			if (matches(Hash(value))) {
+				return true;
+			}
+			// Try both ends first. A match at the upper bound can keep the group without probing its interior.
+			if (width > 1 && matches(Hash(static_cast<decltype(value)>(value + static_cast<int32_t>(width - 1))))) {
+				return true;
+			}
+			for (idx_t i = 1; i + 1 < width; i++) {
+				value += 1;
+				if (matches(Hash(value))) {
+					return true;
+				}
+			}
+			return false;
+		});
 	}
-	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+
+	void UpdateHash() {
+		if (offset == width) {
+			hash = VectorOperations::NULL_HASH;
+			return;
+		}
+		// Visit the lower bound, the upper bound, then the interior in ascending order.
+		const auto value_offset = offset == 0 ? 0 : (offset == 1 ? width - 1 : offset - 1);
+		hash = WithMinimum(
+		    [&](auto first) { return Hash(static_cast<decltype(first)>(first + static_cast<int32_t>(value_offset))); });
+	}
+
+	bool Advance() {
+		if (++offset == Count()) {
+			offset = 0;
+		}
+		UpdateHash();
+		return offset != 0;
+	}
+};
+
+static bool TupleRangeMayMatch(const BloomFilter::ReadView &view, array_ptr<BloomKeyCursor> keys, idx_t widest) {
+	// Vary the widest key in the inner loop so the other column hashes can be reused.
+	// Always combine them in join-key order, even when the first column has the widest range.
+	for (idx_t i = 0; i < keys.size(); i++) {
+		if (i != widest) {
+			keys[i].UpdateHash();
+		}
+	}
+	for (;;) {
+		hash_t prefix = 0;
+		for (idx_t i = 0; i < widest; i++) {
+			prefix = i == 0 ? keys[i].hash : CombineHashScalar(prefix, keys[i].hash);
+		}
+		if (keys[widest].AnyHash([&](hash_t hash) {
+			    if (widest != 0) {
+				    hash = CombineHashScalar(prefix, hash);
+			    }
+			    for (idx_t i = widest + 1; i < keys.size(); i++) {
+				    hash = CombineHashScalar(hash, keys[i].hash);
+			    }
+			    return view.LookupOne(hash);
+		    })) {
+			return true;
+		}
+		idx_t i = 0;
+		for (; i < keys.size(); i++) {
+			if (i != widest && keys[i].Count() > 1 && keys[i].Advance()) {
+				break;
+			}
+		}
+		if (i == keys.size()) {
+			return false;
+		}
+	}
+}
+
+static FilterPropagateResult PruneCompositeBloom(const BloomFilter::ReadView &view,
+                                                 const FunctionStatisticsPruneInput &input) {
+	const auto &children = input.function.GetChildren();
+	constexpr idx_t INLINE_KEYS = 2;
+	BloomKeyCursor local[INLINE_KEYS];
+	vector<BloomKeyCursor> extra;
+	if (children.size() > INLINE_KEYS) {
+		extra.resize(children.size());
+	}
+	array_ptr<BloomKeyCursor> keys(extra.empty() ? local : extra.data(), children.size());
+	idx_t remaining = DEFAULT_STANDARD_VECTOR_SIZE;
+	idx_t widest = 0;
+	for (idx_t i = 0; i < keys.size(); i++) {
+		auto stats = input.ChildStats(i);
+		if (!stats || stats->GetType() != children[i]->GetReturnType() || !stats->GetType().IsIntegral() ||
+		    !keys[i].Initialize(*stats, remaining)) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+		remaining /= keys[i].Count();
+		if (keys[i].Count() >= keys[widest].Count()) {
+			widest = i;
+		}
+	}
+	return TupleRangeMayMatch(view, keys, widest) ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+	                                              : FilterPropagateResult::FILTER_ALWAYS_FALSE;
 }
 
 ScalarFunction BloomFilterScalarFun::GetFunction(const LogicalType &input_type) {
-	ScalarFunction func(NAME, {input_type}, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
+	return GetFunction(vector<LogicalType> {input_type});
+}
+
+ScalarFunction BloomFilterScalarFun::GetFunction(const vector<LogicalType> &input_types) {
+	ScalarFunction func(NAME, input_types, LogicalType::BOOLEAN, nullptr, TableFilterFunctions::Bind);
 	func.GetSignature().GetParameter(0).SetName("col");
 	func.SetInitStateCallback(BloomFilterInitLocalState);
 	func.SetSelectCallback(BloomFilterSelect);
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	func.SetFilterPruneCallback(BloomFilterScalarFun::FilterPrune);
+	if (input_types.size() == 1 || std::all_of(input_types.begin(), input_types.end(),
+	                                           [](const LogicalType &type) { return type.IsIntegral(); })) {
+		func.SetFilterPruneCallback(BloomFilterScalarFun::FilterPrune);
+	}
 	func.SetSerializeCallback(TableFilterFunctionSerialize);
 	func.SetDeserializeCallback(TableFilterFunctionDeserialize);
 	return func;
@@ -505,43 +787,40 @@ FilterPropagateResult BloomFilterScalarFun::FilterPrune(const FunctionStatistics
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &data = input.bind_data->Cast<BloomFilterFunctionData>();
-	if (!data.filter || !data.filter->IsInitialized()) {
+	if (!data.filter || !data.filter->IsInitialized() || !data.filter->IsSealed()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (!data.filters_null_values) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
-	auto &stats = *column_stats;
 	const auto view = GetBloomFilterReadView(*data.filter, data.locality);
-
-	switch (data.key_type.InternalType()) {
-	case PhysicalType::UINT8:
-		return TemplatedBloomFilterPrune<uint8_t>(view, stats);
-	case PhysicalType::UINT16:
-		return TemplatedBloomFilterPrune<uint16_t>(view, stats);
-	case PhysicalType::UINT32:
-		return TemplatedBloomFilterPrune<uint32_t>(view, stats);
-	case PhysicalType::UINT64:
-		return TemplatedBloomFilterPrune<uint64_t>(view, stats);
-	case PhysicalType::UINT128:
-		return TemplatedBloomFilterPrune<uhugeint_t>(view, stats);
-	case PhysicalType::INT8:
-		return TemplatedBloomFilterPrune<int8_t>(view, stats);
-	case PhysicalType::INT16:
-		return TemplatedBloomFilterPrune<int16_t>(view, stats);
-	case PhysicalType::INT32:
-		return TemplatedBloomFilterPrune<int32_t>(view, stats);
-	case PhysicalType::INT64:
-		return TemplatedBloomFilterPrune<int64_t>(view, stats);
-	case PhysicalType::INT128:
-		return TemplatedBloomFilterPrune<hugeint_t>(view, stats);
-	default:
+	if (input.function.GetChildren().size() > 1) {
+		return PruneCompositeBloom(view, input);
+	}
+	auto stats = input.ChildStats(0);
+	if (!stats || stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	if (!stats->CanHaveNoNull()) {
+		return data.filters_null_values ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+		                                : FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	}
+	BloomKeyRange range;
+	if (!range.Initialize(*stats, DEFAULT_STANDARD_VECTOR_SIZE)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	const auto hits = range.WithMinimum([&](auto value) {
+		idx_t count = 0;
+		for (idx_t i = 0; i < range.width; i++) {
+			count += view.LookupOne(Hash(value));
+			value += i + 1 < range.width;
+		}
+		return count;
+	});
+	if (hits == 0 && (data.filters_null_values || !stats->CanHaveNull())) {
+		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
+	}
+	if (hits == range.width && (!data.filters_null_values || !stats->CanHaveNull())) {
+		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+	}
+	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
 ScalarFunction TableFilterBloomFilterFun::GetFunction() {

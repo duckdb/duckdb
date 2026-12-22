@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -22,6 +23,22 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+
+unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
+	switch (string_type) {
+	case SpecialStringCharacter::STANDARD:
+	case SpecialStringCharacter::ESCAPE_STRING:
+		return ConstantExpression::String(result);
+	case SpecialStringCharacter::NATIONAL_STRING:
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
+	case SpecialStringCharacter::HEXADECIMAL_STRING:
+		// result contains raw hex digits (e.g. "FF" for X'FF')
+		return ConstantExpression::Hex(result);
+	case SpecialStringCharacter::BIT_STRING:
+		return ConstantExpression::Bit(result);
+	}
+	return ConstantExpression::String(result);
+}
 
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
@@ -478,17 +495,47 @@ PEGTransformerFactory::TransformFilterClauseContents(PEGTransformer &transformer
 	return expression;
 }
 
-unique_ptr<ParsedExpression>
-PEGTransformerFactory::TransformParenthesisExpression(PEGTransformer &transformer,
-                                                      optional<vector<unique_ptr<ParsedExpression>>> expression) {
-	// ParenthesisExpression <- Parens(List(Expression)?)
-	// Python-style tuples: (), (x,) and (a, b, ...) all build an (unnamed) row/TUPLE.
-	// A single (x) without a trailing comma is grouping and is handled earlier by ParensExpression.
+// A row, or with an OVERLAPS tail the call overlaps(start, end, start, end) over the two rows
+static unique_ptr<ParsedExpression>
+TransformRowOrOverlaps(optional<vector<unique_ptr<ParsedExpression>>> expression,
+                       optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
 	vector<unique_ptr<ParsedExpression>> children;
 	if (expression) {
 		children = std::move(*expression);
 	}
-	return make_uniq<FunctionExpression>("row", std::move(children));
+	if (!overlaps_tail) {
+		return make_uniq<FunctionExpression>("row", std::move(children));
+	}
+	if (children.size() != 2) {
+		throw ParserException("wrong number of parameters on left side of OVERLAPS expression");
+	}
+	if (overlaps_tail->size() != 2) {
+		throw ParserException("wrong number of parameters on right side of OVERLAPS expression");
+	}
+	for (auto &child : *overlaps_tail) {
+		children.push_back(std::move(child));
+	}
+	return make_uniq<FunctionExpression>("overlaps", std::move(children));
+}
+
+unique_ptr<ParsedExpression>
+PEGTransformerFactory::TransformParenthesisExpression(PEGTransformer &transformer,
+                                                      optional<vector<unique_ptr<ParsedExpression>>> expression,
+                                                      optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
+	// ParenthesisExpression <- Parens(List(Expression)?) OverlapsTail?
+	// Python-style tuples: (), (x,) and (a, b, ...) all build an (unnamed) row/TUPLE.
+	// A single (x) without a trailing comma is grouping and is handled earlier by ParensExpression.
+	return TransformRowOrOverlaps(std::move(expression), std::move(overlaps_tail));
+}
+
+// OverlapsRow <- 'ROW'? Parens(List(Expression)?)
+vector<unique_ptr<ParsedExpression>>
+PEGTransformerFactory::TransformOverlapsRow(PEGTransformer &transformer, const bool &,
+                                            optional<vector<unique_ptr<ParsedExpression>>> expression) {
+	if (!expression) {
+		return vector<unique_ptr<ParsedExpression>>();
+	}
+	return std::move(*expression);
 }
 
 void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
@@ -499,6 +546,66 @@ void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedE
 			    col_names = vector<Identifier> {col_names.back()};
 		    }
 	    });
+}
+
+// whether a sort key or a DISTINCT ON / LIMIT BY target is a position other than the first column
+static bool IsPositionAfterFirstColumn(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLLATE:
+		return IsPositionAfterFirstColumn(expr.Cast<CollateExpression>().Child());
+	case ExpressionClass::POSITIONAL_REFERENCE:
+		return expr.Cast<PositionalReferenceExpression>().Index() != 1;
+	case ExpressionClass::CONSTANT: {
+		int64_t position;
+		return expr.Cast<ConstantExpression>().GetLiteral().TryGetInt64(position) && position != 1;
+	}
+	default:
+		return false;
+	}
+}
+
+// a position in an ARRAY subquery is a column of the subquery, not a sort key that is pushed into its select list
+static void CheckArraySubqueryPositions(const SelectNode &select) {
+	auto &column = *select.select_list[0];
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(column, [&](const StarExpression &) { has_star = true; });
+	if (has_star) {
+		// the number of columns is only known after binding
+		return;
+	}
+	if (column.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function_name = column.Cast<FunctionExpression>().FunctionName();
+		if (function_name == "unnest" || function_name == "unlist") {
+			// an UNNEST of a struct expands to several columns
+			return;
+		}
+	}
+	auto check_position = [](const ParsedExpression &expr) {
+		if (IsPositionAfterFirstColumn(expr)) {
+			throw BinderException(expr, "ORDER term out of range - should be between 1 and 1");
+		}
+	};
+	for (auto &modifier : select.modifiers) {
+		switch (modifier->type) {
+		case ResultModifierType::ORDER_MODIFIER:
+			for (auto &order : modifier->Cast<OrderModifier>().orders) {
+				check_position(*order.expression);
+			}
+			break;
+		case ResultModifierType::DISTINCT_MODIFIER:
+			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
+				check_position(*target);
+			}
+			break;
+		case ResultModifierType::LIMIT_BY_MODIFIER:
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				check_position(*target);
+			}
+			break;
+		default:
+			break;
+		}
+	}
 }
 
 unique_ptr<ParsedExpression>
@@ -519,6 +626,7 @@ PEGTransformerFactory::TransformArrayParensSelect(PEGTransformer &transformer,
 			throw BinderException(*subquery_expr, "Subquery returns %zu columns - expected 1",
 			                      sub_select->select_list.size());
 		}
+		CheckArraySubqueryPositions(*sub_select);
 		array_agg_child = make_uniq<PositionalReferenceExpression>(1ULL);
 	} else {
 		// subquery is not a SELECT but a UNION or CTE
@@ -2677,12 +2785,9 @@ PEGTransformerFactory::TransformNullIfArguments(PEGTransformer &transformer, uni
 
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformRowExpression(PEGTransformer &transformer,
-                                              optional<vector<unique_ptr<ParsedExpression>>> expression) {
-	if (!expression) {
-		return make_uniq<FunctionExpression>("row", vector<unique_ptr<ParsedExpression>>());
-	}
-	auto func_expr = make_uniq<FunctionExpression>("row", std::move(*expression));
-	return std::move(func_expr);
+                                              optional<vector<unique_ptr<ParsedExpression>>> expression,
+                                              optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
+	return TransformRowOrOverlaps(std::move(expression), std::move(overlaps_tail));
 }
 
 unique_ptr<ParsedExpression>

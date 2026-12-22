@@ -1,6 +1,6 @@
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
+#include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -14,7 +14,8 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
@@ -174,8 +175,8 @@ static unique_ptr<ExtensionInstallInfo> DirectInstallExtension(DatabaseInstance 
 	void *extension_decompressed;
 	idx_t extension_decompressed_size;
 
-	if (GZipFileSystem::CheckIsZip(const_char_ptr_cast(in_buffer.get()), file_size)) {
-		decompressed_data = GZipFileSystem::UncompressGZIPString(const_char_ptr_cast(in_buffer.get()), file_size);
+	if (GZipStream::IsGZip(const_char_ptr_cast(in_buffer.get()), file_size)) {
+		decompressed_data = GZipStream::DecompressString(const_char_ptr_cast(in_buffer.get()), file_size);
 		extension_decompressed = (void *)decompressed_data.data();
 		extension_decompressed_size = decompressed_data.size();
 	} else {
@@ -239,7 +240,7 @@ static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_
 	params.skip_external_access_check = true;
 
 	GetRequestInfo get_request(url, headers, params, nullptr, nullptr);
-	get_request.try_request = true;
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 
 	return session.Request(get_request);
 }
@@ -316,8 +317,8 @@ InstallFromHttpUrl(DatabaseInstance &db, const string &url, const string &extens
 	void *extension_data;
 	idx_t extension_size;
 
-	if (GZipFileSystem::CheckIsZip(response->body.data(), response->body.size())) {
-		decompressed_body = GZipFileSystem::UncompressGZIPString(response->body);
+	if (GZipStream::IsGZip(response->body.data(), response->body.size())) {
+		decompressed_body = GZipStream::DecompressString(response->body);
 		extension_data = (void *)decompressed_body.data();
 		extension_size = decompressed_body.size();
 	} else {
