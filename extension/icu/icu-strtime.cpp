@@ -519,8 +519,12 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 		curpos++;
 	}
 	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+		if (colons_used) {
+			// a trailing colon is not an offset, so the position stays where it was for the caller
+			return false;
+		}
 		pos = curpos;
-		return !colons_used;
+		return true;
 	}
 	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {
 		return false;
@@ -536,7 +540,6 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	}
 	curpos++;
 	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
-		pos = curpos;
 		return false;
 	}
 	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {

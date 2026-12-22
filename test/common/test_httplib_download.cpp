@@ -9,7 +9,7 @@
 
 namespace duckdb {
 
-TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[httplib]") {
+TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	DBConfig config;
 	config.options.load_extensions = false;
 	DuckDB db(nullptr, &config);
@@ -26,6 +26,8 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
+	bool content_only = false;
+	auto expected_status = HTTPStatusCode::OK_200;
 	SECTION("Content-Length") {
 	}
 	SECTION("Chunked") {
@@ -35,10 +37,23 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 		response_length = 128;
 		truncated = true;
 	}
+	SECTION("Content-only callback, 200 OK") {
+		response_length = 128;
+		content_only = true;
+	}
+	SECTION("Content-only callback, 204 No Content") {
+		response_length = 0;
+		content_only = true;
+		expected_status = HTTPStatusCode::NoContent_204;
+	}
 
 	const string block(64 * 1024, 'x');
 	duckdb_httplib::Server server;
 	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		if (expected_status == HTTPStatusCode::NoContent_204) {
+			response.status = static_cast<int32_t>(expected_status);
+			return;
+		}
 		if (chunked) {
 			response.set_chunked_content_provider(
 			    "application/octet-stream", [&](idx_t offset, duckdb_httplib::DataSink &sink) {
@@ -76,7 +91,16 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 	params.keep_alive = false;
 	params.follow_location = false;
 	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	string content;
+	idx_t content_calls = 0;
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
+	if (content_only) {
+		request.content_handler = [&](const_data_ptr_t data, idx_t length) {
+			content_calls++;
+			content.append(reinterpret_cast<const char *>(data), length);
+			return true;
+		};
+	}
 	auto client = http_util.InitializeClient(params, request.proto_host_port);
 	REQUIRE(client);
 	auto response = client->Get(request);
@@ -87,9 +111,14 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 		CHECK(response->GetError() == "UNKNOWN: Failed to read connection");
 	} else {
 		REQUIRE(!response->HasRequestError());
-		CHECK(response->status == HTTPStatusCode::OK_200);
-		CHECK(response->body.size() == response_length);
-		CHECK(response->body.find_first_not_of('x') == string::npos);
+		CHECK(response->status == expected_status);
+		const auto &body = content_only ? content : response->body;
+		CHECK(body.size() == response_length);
+		CHECK(body.find_first_not_of('x') == string::npos);
+		if (expected_status == HTTPStatusCode::NoContent_204) {
+			CHECK(response->body.empty());
+			CHECK(content_calls == 0);
+		}
 	}
 }
 
