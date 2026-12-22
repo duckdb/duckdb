@@ -1,5 +1,6 @@
 #include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -36,17 +37,14 @@ BoundExpressionSQLExportState::RestoreResultType(const LogicalType &type, unique
 	return BoundExpressionSQLExportResult::Success(BoundExpressionSQLExportState::SQLCast(type, std::move(result)));
 }
 
-//! Whether the value holds a value of a list registered under a name that is too long for an array. A shorter one is
-//! written as an array cast to the name. This one has the list constructor alone, and the binder elides the cast of
-//! that constructor to the name: the text binds to the list without its name.
-static bool HoldsLongNamedListValue(const Value &value) {
+//! Whether the value holds a value of a list registered under a name, not NULL, for which the predicate holds
+static bool HoldsNamedListValue(const Value &value, const std::function<bool(const Value &)> &predicate) {
 	auto &type = value.type();
 	// an aggregate state is written through its own function, not through a constructor
 	if (value.IsNull() || type.IsAggregateState()) {
 		return false;
 	}
-	if (type.id() == LogicalTypeId::LIST && type.HasAlias() &&
-	    ListValue::GetChildren(value).size() > ArrayType::MAX_ARRAY_SIZE) {
+	if (type.id() == LogicalTypeId::LIST && type.HasAlias() && predicate(value)) {
 		return true;
 	}
 	optional_ptr<const vector<Value>> children;
@@ -65,12 +63,12 @@ static bool HoldsLongNamedListValue(const Value &value) {
 		children = MapValue::GetChildren(value);
 		break;
 	case LogicalTypeId::UNION:
-		return HoldsLongNamedListValue(UnionValue::GetValue(value));
+		return HoldsNamedListValue(UnionValue::GetValue(value), predicate);
 	default:
 		return false;
 	}
 	for (auto &child : *children) {
-		if (HoldsLongNamedListValue(child)) {
+		if (HoldsNamedListValue(child, predicate)) {
 			return true;
 		}
 	}
@@ -87,11 +85,30 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportConstant(con
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::InternalExpressionInvariant(
 		    path, expression, "Bound constant has an unexportable type")});
 	}
-	if (RequiresConstantConstructor(return_type) && HoldsLongNamedListValue(value)) {
+	// A value of a named list is written as an array cast to the name. A longer one has the list constructor alone,
+	// and the binder elides the cast of that constructor to the name: the text binds to the list without its name.
+	if (RequiresConstantConstructor(return_type) && HoldsNamedListValue(value, [](const Value &list) {
+		    return ListValue::GetChildren(list).size() > ArrayType::MAX_ARRAY_SIZE;
+	    })) {
 		// a typed NULL of the type binds to the name, so the two would differ where the binder elides a cast
 		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
 		    path, "constant_value",
 		    "A constant of a named list type longer than an array requires a SQL representation")});
+	}
+	// The plan holds the value and no cast. The binder runs the cast of the array, so a cast registered from the
+	// array to the name would compute another value.
+	if (HoldsNamedListValue(value, [&](const Value &list) {
+		    auto size = ListValue::GetChildren(list).size();
+		    if (size == 0 || size > ArrayType::MAX_ARRAY_SIZE) {
+			    return false;
+		    }
+		    auto array_type = LogicalType::ARRAY(ListType::GetChildType(list.type()), size);
+		    return !context.client_context ||
+		           CastFunctionSet::Get(*context.client_context).CanOverrideDefaultCast(array_type, list.type());
+	    })) {
+		return BoundExpressionSQLExportResult::Failure({BoundExpressionSQLExportState::UnsupportedFeature(
+		    path, "constant_value",
+		    "A constant of a named list type with a custom cast from its array requires a SQL representation")});
 	}
 	unique_ptr<ParsedExpression> result;
 	try {

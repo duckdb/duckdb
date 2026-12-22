@@ -500,6 +500,71 @@ TEST_CASE("The typed NULL of a named nested type binds to the name", "[sql_expor
 	REQUIRE(CHECK_COLUMN(text_defaults, 3, {Value::BOOLEAN(true)}));
 }
 
+static bool CastToListOfNinetyNine(Vector &, Vector &result, idx_t count, CastParameters &) {
+	auto value = Value::LIST(LogicalType::INTEGER, {Value::INTEGER(99)});
+	result.Reference(value.WithType(result.GetType()), count_t(count));
+	return true;
+}
+
+static BoundCastInfo DefaultCastBinding(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
+	return DefaultCasts::GetDefaultCastFunction(input, source, target);
+}
+
+// No statement registers a type name or a cast function. The constant of a named list is written as an array cast to
+// the name. The plan holds the value and no cast, so a cast registered from the array to the name runs in the text
+// alone.
+TEST_CASE("A constant of a named list is refused under a registered cast from its array",
+          "[sql_export][bound_expression_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	const string message =
+	    "A constant of a named list type with a custom cast from its array requires a SQL representation";
+	RegisterNamedType(db, "int_list", LogicalType::LIST(LogicalType::INTEGER));
+	RegisterNamedType(db, "other_list", LogicalType::LIST(LogicalType::INTEGER));
+	// a cast from INTEGER[1] to int_list that does not keep the values
+	CastFunctionSet::Get(*db.instance)
+	    .RegisterCastFunction(LogicalType::ARRAY(LogicalType::INTEGER, 1),
+	                          LogicalType::LIST(LogicalType::INTEGER).WithAlias("int_list"),
+	                          BoundCastInfo(CastToListOfNinetyNine));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE numbers(k INTEGER, il int_list, ol other_list)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO numbers VALUES (1, '[1]', '[1]'), (2, '[2]', '[2]')"));
+	// the text would answer false: its array of one value goes through the registered cast
+	for (auto &expression :
+	     {"il = CAST('[1]' AS int_list)", "{'a': CAST('[1]' AS int_list)}", "[CAST('[1]' AS int_list)]",
+	      "MAP {k: CAST('[1]' AS int_list)}", "CASE WHEN k > 0 THEN CAST('[1]' AS int_list) END"}) {
+		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM numbers ORDER BY k", expression),
+		                        message);
+	}
+	// an array of another size, a value without an array and another name do not reach the registered cast
+	for (auto &entry : vector<std::pair<string, string>> {{"il = CAST('[1, 1]' AS int_list)", "false"},
+	                                                      {"il = CAST('[]' AS int_list)", "false"},
+	                                                      {"il = CAST(NULL AS int_list)", "NULL"},
+	                                                      {"coalesce(il, CAST('[7, 8]' AS int_list))", "[1]"},
+	                                                      {"ol = CAST('[1]' AS other_list)", "true"},
+	                                                      {"{'a': CAST('[1]' AS other_list)}", "{'a': [1]}"}}) {
+		RequireStatementRoundTrip(connection, StringUtil::Format("SELECT k, %s FROM numbers ORDER BY k", entry.first),
+		                          entry.second);
+	}
+
+	// A cast registered for an array of any child type and size covers every array. This one is the default cast:
+	// the refusal reads the registration, not the values.
+	RegisterNamedType(db, "ci_list", LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TEMP TABLE named(k INTEGER, v ci_list)"));
+	REQUIRE_NO_FAIL(connection.Query("INSERT INTO named VALUES (1, '[a]'), (2, '[A, b]')"));
+	RequireStatementRoundTrip(connection, "SELECT k, v = CAST('[a]' AS ci_list) FROM named ORDER BY k", "true");
+	CastFunctionSet::Get(*db.instance)
+	    .RegisterCastFunction(LogicalType::ARRAY(LogicalType::ANY, optional_idx()),
+	                          LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase")).WithAlias("ci_list"),
+	                          DefaultCastBinding);
+	for (auto &expression : {"v = CAST('[a]' AS ci_list)", "v = CAST('[a, b]' AS ci_list)",
+	                         "CASE WHEN k > 0 THEN {'a': CAST('[z]' AS ci_list)} END"}) {
+		RequireStatementRefused(connection, StringUtil::Format("SELECT k, %s FROM named ORDER BY k", expression),
+		                        message);
+	}
+	RequireStatementRoundTrip(connection, "SELECT k, coalesce(v, CAST('[]' AS ci_list)) FROM named ORDER BY k", "[a]");
+	RequireStatementRoundTrip(connection, "SELECT k, CASE WHEN k > 0 THEN v END FROM named ORDER BY k", "[a]");
+}
+
 static BoundCastInfo CastThatReadsTargetCollation(BindCastInput &input, const LogicalType &source,
                                                   const LogicalType &target) {
 	if (StringType::GetCollation(target).empty()) {
