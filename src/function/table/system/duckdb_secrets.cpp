@@ -1,8 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 
 namespace duckdb {

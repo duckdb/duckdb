@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "test_config.hpp"
 #include "test_exception_matcher.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_transport_manager_state.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -155,6 +157,7 @@ struct MockTransportState {
 	vector<string> initialized_paths;
 	vector<bool> initialized_with_context;
 	idx_t retries = 0;
+	uint64_t retry_wait_ms = HTTPParams::DEFAULT_RETRY_WAIT_MS;
 	bool can_reuse = true;
 	bool return_null = false;
 	bool return_null_after_first = false;
@@ -168,6 +171,7 @@ struct MockTransportState {
 	std::function<void()> reuse_callback;
 	std::function<void()> cleanup_callback;
 	std::function<void()> request_callback;
+	std::function<unique_ptr<HTTPResponse>(GetRequestInfo &)> get_callback;
 	std::function<void()> destroy_callback;
 	mutex request_lock;
 	condition_variable request_cv;
@@ -262,6 +266,9 @@ public:
 			state->request_cv.wait(guard, [&]() { return request_index < state->requests_allowed; });
 		}
 		auto attempt = state->response_attempt++;
+		if (state->get_callback) {
+			return state->get_callback(info);
+		}
 		auto mode = state->response_sequence.empty()
 		                ? state->response_mode
 		                : state->response_sequence[MinValue<idx_t>(attempt, state->response_sequence.size() - 1)];
@@ -349,6 +356,7 @@ public:
 		auto result = make_uniq<MockHTTPParams>(*this);
 		result->Initialize(context);
 		result->retries = state->retries;
+		result->retry_wait_ms = state->retry_wait_ms;
 		return unique_ptr<HTTPParams>(std::move(result));
 	}
 
@@ -401,6 +409,138 @@ public:
 	string name;
 	shared_ptr<MockTransportState> state;
 };
+
+// The metadata reader requires httpfs to be loaded, but uses only its HTTP provider, not its file system.
+class MetadataHTTPTestExtension : public Extension {
+public:
+	void Load(ExtensionLoader &loader) override {
+		loader.GetDatabaseInstance().config.SetHTTPUtil(
+		    make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED));
+	}
+	string Name() override {
+		return "httpfs";
+	}
+};
+
+TEST_CASE("Repository metadata downloads stop at the size cap without retrying",
+          "[http_transport_manager][http_metadata_size]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoload_known_extensions", false);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	db.LoadStaticExtension<MetadataHTTPTestExtension>();
+	Connection connection(db);
+	auto &provider = static_cast<MockHTTPUtil &>(HTTPUtil::Get(*db.instance));
+	provider.state->retries = 3;
+
+	string content_length;
+	// Invalid JSON makes the size diagnostic distinguish a stopped download from a later parsing failure.
+	vector<string> chunks {string(32768, 'x'), string(32768, 'x'), "x", "not delivered"};
+	SECTION("announced length stops before body delivery") {
+		content_length = "65537";
+	}
+	SECTION("streamed content without Content-Length stops on overflow") {
+	}
+
+	vector<bool> chunks_accepted;
+	provider.state->get_callback = [&](GetRequestInfo &request) {
+		CHECK(request.params.retries == 3);
+		auto response = make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+		if (!content_length.empty()) {
+			response->headers.InsertIfAbsent("Content-Length", content_length);
+		}
+		if (request.OnResponseHeaders(std::move(response))) {
+			for (auto &chunk : chunks) {
+				auto accepted = request.OnResponseContent(const_data_ptr_cast(chunk.data()), chunk.size());
+				chunks_accepted.push_back(accepted);
+				if (!accepted) {
+					break;
+				}
+			}
+		}
+		// A transport can report an aborted transfer after the consumer stops it.
+		return request.FinalizeResponse(HTTPRequestError(HTTPRequestErrorType::TRANSPORT, "transfer stopped"));
+	};
+
+	auto result = connection.Query("SELECT extension_repository_url('metadata.test')");
+	REQUIRE(result->HasError());
+	CHECK(result->GetErrorType() == ExceptionType::IO);
+	CHECK(StringUtil::Contains(result->GetError(), "larger than the 65536 bytes a repository metadata file can take"));
+	if (content_length.empty()) {
+		CHECK(chunks_accepted == vector<bool> {true, true, false});
+	} else {
+		CHECK(chunks_accepted.empty());
+	}
+	CHECK(provider.state->requests_started == 1);
+}
+
+TEST_CASE("Repository metadata HTTP errors drain with bounded retention and preserve retries",
+          "[http_transport_manager][http_metadata_size][http_metadata_errors]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoload_known_extensions", false);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	DuckDB db(nullptr, &config);
+	db.LoadStaticExtension<MetadataHTTPTestExtension>();
+	Connection connection(db);
+	auto &provider = static_cast<MockHTTPUtil &>(HTTPUtil::Get(*db.instance));
+	provider.state->retries = 1;
+	provider.state->retry_wait_ms = 0;
+
+	auto status = HTTPStatusCode::NotFound_404;
+	bool announce_length = false;
+	SECTION("404 without Content-Length retains the status diagnostic without retrying") {
+	}
+	SECTION("503 without Content-Length retries with uncontaminated metadata") {
+		status = HTTPStatusCode::ServiceUnavailable_503;
+	}
+	SECTION("404 with oversized Content-Length still drains the error body") {
+		announce_length = true;
+	}
+
+	const vector<string> error_chunks {string(32768, 'x'), string(32768, 'y'), "overflow", "drained"};
+	const string metadata = R"({"version":1,"repository_url":"https://resolved.test/extensions"})";
+	provider.state->get_callback = [&](GetRequestInfo &request) {
+		const bool first_attempt = provider.state->requests_started == 1;
+		auto response = make_uniq<HTTPResponse>(first_attempt ? status : HTTPStatusCode::OK_200);
+		response->reason = HTTPUtil::GetStatusMessage(response->status);
+		if (first_attempt && announce_length) {
+			response->headers.InsertIfAbsent("Content-Length", "65550");
+		}
+		if (request.OnResponseHeaders(std::move(response))) {
+			if (first_attempt) {
+				for (auto &chunk : error_chunks) {
+					auto accepted = request.OnResponseContent(const_data_ptr_cast(chunk.data()), chunk.size());
+					CHECK(accepted);
+					if (!accepted) {
+						break;
+					}
+				}
+			} else {
+				CHECK(request.OnResponseContent(const_data_ptr_cast(metadata.data()), metadata.size()));
+			}
+		}
+		auto result = request.FinalizeResponse();
+		if (first_attempt) {
+			CHECK((result->body == error_chunks[0] + error_chunks[1]));
+		}
+		return result;
+	};
+
+	auto result = connection.Query("SELECT extension_repository_url('metadata.test')");
+	INFO((result->HasError() ? result->GetError() : string()));
+	if (status == HTTPStatusCode::NotFound_404) {
+		REQUIRE(result->HasError());
+		CHECK(result->GetErrorType() == ExceptionType::IO);
+		CHECK(StringUtil::Contains(result->GetError(), "HTTP 404 Not Found"));
+		CHECK(provider.state->requests_started == 1);
+	} else {
+		CHECK(provider.state->requests_started == 2);
+		REQUIRE_NO_FAIL(*result);
+		CHECK(CHECK_COLUMN(result, 0, {"https://resolved.test/extensions"}));
+	}
+}
 
 TEST_CASE("HTTP transport manager capacity and provider contracts", "[http_transport_manager]") {
 	SECTION("database configuration sets the initial capacity") {

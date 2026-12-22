@@ -16,6 +16,22 @@ loadable_extensions_sources = [
 ]
 
 
+def unity_sources_from_cmake(text):
+    """Read literal sources and local set() lists used by add_library_unity()."""
+    text = re.sub(r'#[^\n]*', '', text)
+    variables = {}
+    sources = set()
+    for command, arguments in re.findall(r'\b(set|add_library_unity)\s*\(([^)]*)\)', text, re.IGNORECASE):
+        arguments = re.sub(r'\$\{([^}]+)\}', lambda match: variables.get(match.group(1), ''), arguments)
+        if command.lower() == 'set':
+            parts = arguments.split(None, 1)
+            if parts:
+                variables[parts[0]] = parts[1] if len(parts) > 1 else ''
+        else:
+            sources.update(re.findall(r'\b[a-zA-Z0-9_]+\.(?:cpp|cxx|cc|c)\b', arguments))
+    return sources
+
+
 def third_party_includes():
     includes = []
     includes += [os.path.join('third_party', 'concurrentqueue')]
@@ -497,21 +513,9 @@ def build_package(
             if os.path.isfile(cmake_file) and len(current_files) > 1:
                 with open(cmake_file, 'r') as f:
                     text = f.read()
-                    # Find the unity files in groups
-                    pos = 0
-                    end = len(text)
-                    while pos < end:
-                        lib = text.find('add_library_unity', pos)
-                        if lib == -1:
-                            break
-                        pos = text.find(')', lib)
-                        if pos == -1:
-                            break
-                        filenames = [x[0] for x in re.findall('([a-zA-Z0-9_]+[.](cpp|cc|c|cxx))', text[lib:pos])]
-                        # Remove the unity files from the CMake list
-                        unity_set = set(filenames)
-                        unity_files += [x for x in current_files if os.path.basename(x) in unity_set]
-                        current_files = [x for x in current_files if os.path.basename(x) not in unity_set]
+                    unity_set = unity_sources_from_cmake(text)
+                    unity_files += [x for x in current_files if os.path.basename(x) in unity_set]
+                    current_files = [x for x in current_files if os.path.basename(x) not in unity_set]
             if current_files:
                 if short_paths:
                     # replace source files with "__"
