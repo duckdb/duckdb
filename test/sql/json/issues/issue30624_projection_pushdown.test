@@ -26,3 +26,30 @@ SELECT a.b.y, a.c FROM read_json('{TEST_DIR}/issue30624_nested_missing.json', sc
 });
 ----
 NULL	1
+
+# The file has none of the projected fields, so the column is read as a typed NULL; filters are pushed into the scan
+
+statement ok
+ATTACH '{TEST_DIR}/issue30624_missing_only.db' AS missing_only;
+
+statement ok
+CREATE TABLE missing_only.t AS SELECT 1 AS id, {'x': 'not-an-integer', 'z': 7} AS a;
+
+statement ok
+DETACH missing_only;
+
+query II
+SELECT id, a.y FROM read_duckdb('{TEST_DIR}/issue30624_missing_only.db', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y IS NULL;
+----
+1	NULL
+
+query I
+SELECT count(*) FROM read_duckdb('{TEST_DIR}/issue30624_missing_only.db', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y > 0;
+----
+0
