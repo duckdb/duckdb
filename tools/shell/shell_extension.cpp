@@ -4,7 +4,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/os_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
