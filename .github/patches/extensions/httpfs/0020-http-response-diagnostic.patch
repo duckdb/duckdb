@@ -1,5 +1,5 @@
 diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
-index 640dc04..e4fbbab 100644
+index 640dc04e86e..e4fbbabe113 100644
 --- a/src/http/http_request.cpp
 +++ b/src/http/http_request.cpp
 @@ -299,8 +299,7 @@ void HTTPFSUtil::ThrowIfRequestError(const HTTPResponse &response, RequestType r
@@ -24,10 +24,18 @@ index 640dc04..e4fbbab 100644
  
  HTTPException HTTPFileSystem::GetHTTPError(const HTTPRequestResult &result, RequestType request_type) {
 diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
-index e23e5d0..182ea37 100644
+index e23e5d0b5ed..54f8602acb1 100644
 --- a/test/unittest/http/connection_reuse_test.cpp
 +++ b/test/unittest/http/connection_reuse_test.cpp
-@@ -463,12 +463,16 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
+@@ -428,6 +428,7 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 	CHECK(response->HasRequestError() == failed_transfer);
+ 	CHECK(response->status == (retried ? HTTPStatusCode::OK_200 : HTTPStatusCode::BadRequest_400));
+ 	CHECK(response->Success() == retried);
++	CHECK(response->retry_note.empty());
+ 	CHECK(response_calls == (retried ? 2 : 1));
+ 	CHECK(content == (retried ? object_data : string()));
+ 	CHECK(server.Observations().size() == (retried ? 2 : 1));
+@@ -463,12 +464,16 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
  	HTTPHeaders headers;
  	headers.Set("Range", "bytes=0-3");
  	idx_t response_calls = 0;
@@ -44,56 +52,92 @@ index e23e5d0..182ea37 100644
  		    CHECK(response.GetHeaderValue("Content-Range") == "bytes 0-3/" + to_string(server.ObjectData().size()));
  		    CHECK(content.empty());
  		    CHECK(response.body.empty());
-@@ -485,6 +489,9 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
+@@ -485,6 +490,10 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
  	CHECK(response_calls == 1);
  	CHECK(content == server.ObjectData().substr(0, 4));
  	CHECK(response->body.empty());
 +	CHECK(delivered_response.get() == response.get());
 +	CHECK(diagnostic == "Partial Content");
 +	CHECK(response->GetDiagnostic() == diagnostic);
++	CHECK(response->retry_note.empty());
  
  	GetRequestInfo buffered(server.HTTPPath(), HTTPHeaders(), params, nullptr, nullptr);
  	response = http_util.Request(buffered, client);
 diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
-index 0f5fe52..3d8f76e 100644
+index 0f5fe52de2b..66a9c05fc79 100644
 --- a/test/unittest/http/range_read_test.cpp
 +++ b/test/unittest/http/range_read_test.cpp
-@@ -588,6 +588,7 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
+@@ -588,12 +588,25 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
  	}
  	SECTION("plain request errors take precedence over a successful status") {
  		response.url = "https://endpoint.invalid/object?private-parameter";
 +		response.reason = "OK";
++		response.retry_note = GENERATE("", " (retry limit reached)");
  		response.request_error = {HTTPRequestErrorType::UNKNOWN, "connection closed"};
  		REQUIRE_THROWS_MATCHES(
  		    HTTPFSUtil::ThrowIfRequestError(response, RequestType::DELETE_REQUEST, display_url), std::exception,
-@@ -595,6 +596,13 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
- 		        ExceptionType::IO,
- 		        Catch::Equals("UNKNOWN: connection closed error for HTTP DELETE to 's3://bucket/object'")));
- 	}
+-		    ExceptionMatches(
+-		        ExceptionType::IO,
+-		        Catch::Equals("UNKNOWN: connection closed error for HTTP DELETE to 's3://bucket/object'")));
++		    ExceptionMatches(ExceptionType::IO, Catch::Equals("UNKNOWN: connection closed" + response.retry_note +
++		                                                      " error for HTTP DELETE to 's3://bucket/object'")));
++		CHECK(response.reason == "OK");
++		CHECK(response.GetRequestError().GetMessage() == "connection closed");
++	}
 +	SECTION("empty request diagnostics retain their error category") {
 +		response.reason = "OK";
++		response.retry_note = GENERATE("", " (retry limit reached)");
 +		response.request_error = {HTTPRequestErrorType::TRANSPORT, ""};
 +		REQUIRE_THROWS_MATCHES(
 +		    HTTPFSUtil::ThrowIfRequestError(response, RequestType::GET_REQUEST, display_url), std::exception,
-+		    ExceptionMatches(ExceptionType::IO, Catch::Equals("TRANSPORT error for HTTP GET to 's3://bucket/object'")));
-+	}
++		    ExceptionMatches(ExceptionType::IO, Catch::Equals("TRANSPORT" + response.retry_note +
++		                                                      " error for HTTP GET to 's3://bucket/object'")));
++		CHECK(response.GetRequestError().GetMessage().empty());
+ 	}
  	SECTION("exception-shaped request errors are reported as plain text") {
  		const auto type = GENERATE(ExceptionType::IO, ExceptionType::HTTP, ExceptionType::INVALID_INPUT);
- 		const unordered_map<string, string> extra_info = {
 diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
-index a21c922..324597a 100644
+index a21c922ffd9..24b7a755989 100644
 --- a/test/unittest/s3/s3_request_test.cpp
 +++ b/test/unittest/s3/s3_request_test.cpp
-@@ -2199,7 +2199,7 @@ TEST_CASE("S3 HTTP errors preserve metadata and provider-specific context", "[ht
+@@ -2172,6 +2172,9 @@ TEST_CASE("S3 rejects configured header conflicts before request dispatch", "[ht
+ 
+ TEST_CASE("S3 HTTP errors preserve metadata and provider-specific context", "[httpfs][s3][error]") {
+ 	HTTPResponse response(HTTPStatusCode::Forbidden_403);
++	response.retry_note =
++	    GENERATE("", " (retry limit reached)",
++	             " (retry quota for 'https://endpoint.invalid' exhausted: requests to this host keep failing)");
+ 	response.reason = "Forbidden by test";
+ 	response.body = "<Error><Code>InvalidAccessKeyId</Code><Message>bad credentials</Message>"
+ 	                "<AWSAccessKeyId>test-key</AWSAccessKeyId></Error>";
+@@ -2186,11 +2189,12 @@ TEST_CASE("S3 HTTP errors preserve metadata and provider-specific context", "[ht
+ 
+ 	CHECK(error.Type() == ExceptionType::HTTP);
+ 	CHECK(error.ExtraInfo().at("status_code") == "403");
+-	CHECK(error.ExtraInfo().at("reason") == response.reason);
++	CHECK(response.reason == "Forbidden by test");
++	CHECK(error.ExtraInfo().at("reason") == response.reason + response.retry_note);
+ 	CHECK(error.ExtraInfo().at("response_body") == response.body);
+ 	CHECK(error.ExtraInfo().at("header_x-test-request-id") == "request-42");
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "HTTP GET error reading 's3://bucket/key'"));
+-	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden by test)"));
++	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden by test" + response.retry_note + ")"));
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "InvalidAccessKeyId: bad credentials"));
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "Invalid Access Key: \"test-key\""));
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "Authentication Failure"));
+@@ -2198,8 +2202,9 @@ TEST_CASE("S3 HTTP errors preserve metadata and provider-specific context", "[ht
+ 
  	response.reason.clear();
  	error = ErrorData(S3RequestUtil::GetError(auth_params, response, RequestType::GET_REQUEST, "reading", display_url));
- 	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden)"));
+-	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden)"));
 -	CHECK(error.ExtraInfo().at("reason").empty());
-+	CHECK(error.ExtraInfo().at("reason") == "Forbidden");
++	CHECK(response.reason.empty());
++	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden" + response.retry_note + ")"));
++	CHECK(error.ExtraInfo().at("reason") == "Forbidden" + response.retry_note);
  }
  
  TEST_CASE("S3 HTTP diagnostics stay within their provider", "[httpfs][s3][provider][error]") {
-@@ -2434,6 +2434,22 @@ TEST_CASE("S3 request retry refusal survives the outer loop finishing", "[httpfs
+@@ -2434,6 +2439,24 @@ TEST_CASE("S3 request retry refusal survives the outer loop finishing", "[httpfs
  	CHECK(result.response->retry_stop_reason ==
  	      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
  	CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::NONE);
@@ -102,12 +146,14 @@ index a21c922..324597a 100644
 +	      (client == "curl" ? HTTPRequestErrorType::TRANSPORT : HTTPRequestErrorType::UNKNOWN));
 +	CHECK_FALSE(request_error.GetMessage().empty());
 +	const string category = client == "curl" ? "TRANSPORT" : "UNKNOWN";
-+	CHECK(result.response->GetDiagnostic() == category + ": " + request_error.GetMessage());
 +	const string quota_note =
 +	    " (retry quota for 'http://" + server.Endpoint() + "' exhausted: requests to this host keep failing)";
-+	CHECK(StringUtil::Contains(request_error.GetMessage(), quota_note) == empty_quota);
-+	CHECK(request_error.GetMessage().find(quota_note) == request_error.GetMessage().rfind(quota_note));
-+	CHECK_FALSE(StringUtil::Contains(result.response->GetDiagnostic(), "retry limit reached"));
++	const string limit_note = " (retry limit reached)";
++	CHECK_FALSE(StringUtil::Contains(request_error.GetMessage(), "retry quota"));
++	CHECK_FALSE(StringUtil::Contains(request_error.GetMessage(), "retry limit"));
++	CHECK(result.response->retry_note == (empty_quota ? quota_note : limit_note));
++	CHECK(result.response->GetDiagnostic() ==
++	      category + ": " + request_error.GetMessage() + result.response->retry_note);
 +	REQUIRE_THROWS_MATCHES(
 +	    HTTPFSUtil::ThrowIfRequestError(*result.response, RequestType::GET_REQUEST, result.context.display_url),
 +	    std::exception,
@@ -116,3 +162,28 @@ index a21c922..324597a 100644
  	CHECK(outer_attempts == 1);
  	auto observations = server.Observations();
  	CHECK(observations.size() == (empty_quota ? 1 : 3));
+@@ -2490,6 +2513,7 @@ TEST_CASE("S3 malformed response cleanup does not require retry admission", "[ht
+ 			CHECK_FALSE(result.response->HasRequestError());
+ 			CHECK(result.response->Success() == !transient_response);
+ 			CHECK(result.response->retry_stop_reason == HTTPRetryStopReason::NONE);
++			CHECK(result.response->retry_note.empty());
+ 			CHECK(result.context.retry_stop_reason ==
+ 			      (empty_quota && retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+ 
+diff --git a/test/unittest/s3/s3_retry_test.cpp b/test/unittest/s3/s3_retry_test.cpp
+index 4deae97b39e..9e66c433ac3 100644
+--- a/test/unittest/s3/s3_retry_test.cpp
++++ b/test/unittest/s3/s3_retry_test.cpp
+@@ -1868,9 +1868,10 @@ TEST_CASE("S3 parallel glob reports request-error text without extra listing ret
+ 			throw;
+ 		}
+ 	};
++	const auto expected_message =
++	    "UNKNOWN: " + provider->request_error + " (retry limit reached) error for HTTP GET to '";
+ 	REQUIRE_THROWS_MATCHES(list(), std::exception,
+-	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith("UNKNOWN: " + provider->request_error +
+-	                                                                             " error for HTTP GET to '")));
++	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith(expected_message)));
+ 	// One initial send and two core retries, with no additional listing-level reissue.
+ 	CHECK(provider->prefix_attempts.load() == 3);
+ 	con.Rollback();
