@@ -5,7 +5,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/grammar_change.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 

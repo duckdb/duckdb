@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/value_map.hpp"
@@ -394,6 +395,19 @@ shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression 
 	}
 	vector<BaseStatistics> callback_child_stats;
 	for (auto &function_child : bound_function.GetChildren()) {
+		if (function_child->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+			// the statistics of a lambda are those of its captures
+			auto &lambda = function_child->Cast<BoundLambdaExpression>();
+			vector<unique_ptr<BaseStatistics>> capture_stats;
+			for (auto &capture : lambda.CapturesMutable()) {
+				auto capture_stat = DeriveListStats(*capture, columns, context);
+				capture_stats.push_back(capture_stat ? capture_stat->ToUnique() : nullptr);
+			}
+			auto lambda_stats = LambdaFunctions::CreateCaptureStats(lambda, std::move(capture_stats));
+			callback_child_stats.push_back(lambda_stats ? lambda_stats->Copy()
+			                                            : BaseStatistics::CreateUnknown(lambda.GetReturnType()));
+			continue;
+		}
 		auto child_stats = DeriveListStats(*function_child, columns, context);
 		callback_child_stats.push_back(child_stats ? child_stats->Copy()
 		                                           : BaseStatistics::CreateUnknown(function_child->GetReturnType()));

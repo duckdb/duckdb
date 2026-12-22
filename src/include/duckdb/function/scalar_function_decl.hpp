@@ -52,6 +52,7 @@ class BoundFunctionExpression;
 class BoundScalarFunction;
 class ParsedExpression;
 class ScalarFunctionCatalogEntry;
+class StatisticsPropagator;
 
 struct StatementProperties;
 

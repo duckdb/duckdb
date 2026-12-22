@@ -1,4 +1,4 @@
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings_base.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
