@@ -1,0 +1,30 @@
+diff --git a/src/excel/include/xlsx/parsers/worksheet_parser.hpp b/src/excel/include/xlsx/parsers/worksheet_parser.hpp
+--- a/src/excel/include/xlsx/parsers/worksheet_parser.hpp
++++ b/src/excel/include/xlsx/parsers/worksheet_parser.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+
+ #include "xlsx/xml_parser.hpp"
++#include "duckdb/common/vector/string_vector.hpp"
+
+ namespace duckdb {
+diff --git a/src/excel/xlsx/copy_xlsx.cpp b/src/excel/xlsx/copy_xlsx.cpp
+--- a/src/excel/xlsx/copy_xlsx.cpp
++++ b/src/excel/xlsx/copy_xlsx.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/common/exception/conversion_exception.hpp"
++#include "duckdb/common/vector_operations/unary_executor.hpp"
+ #include "duckdb/common/file_system.hpp"
+ #include "duckdb/execution/expression_executor.hpp"
+ #include "duckdb/function/copy_function.hpp"
+diff --git a/src/excel/xlsx/read_xlsx.cpp b/src/excel/xlsx/read_xlsx.cpp
+--- a/src/excel/xlsx/read_xlsx.cpp
++++ b/src/excel/xlsx/read_xlsx.cpp
+@@ -1,5 +1,7 @@
+ #include "xlsx/read_xlsx.hpp"
++#include "duckdb/common/vector_operations/unary_executor.hpp"
++#include "duckdb/common/vector_operations/vector_operations.hpp"
+
+ #include "duckdb/common/file_system.hpp"
+ #include "duckdb/common/helper.hpp"
+ #include "duckdb/common/types/time.hpp"
