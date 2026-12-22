@@ -1,0 +1,89 @@
+diff --git a/src/quack_active_connections.cpp b/src/quack_active_connections.cpp
+index 0bf9793..2324280 100644
+--- a/src/quack_active_connections.cpp
++++ b/src/quack_active_connections.cpp
+@@ -1,5 +1,6 @@
+ #include "quack_active_connections.hpp"
+ #include "duckdb.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ 
+ #include "quack_storage.hpp"
+diff --git a/src/quack_cancel.cpp b/src/quack_cancel.cpp
+index 7e732fe..edb852b 100644
+--- a/src/quack_cancel.cpp
++++ b/src/quack_cancel.cpp
+@@ -1,5 +1,6 @@
+ #include "quack_cancel.hpp"
+ #include "duckdb.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "quack_client.hpp"
+ #include "quack_message.hpp"
+ #include "storage/quack_catalog.hpp"
+diff --git a/src/quack_clear_cache.cpp b/src/quack_clear_cache.cpp
+index 48847e7..df6ff37 100644
+--- a/src/quack_clear_cache.cpp
++++ b/src/quack_clear_cache.cpp
+@@ -1,6 +1,7 @@
+ #include "quack_clear_cache.hpp"
+ 
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/attached_database.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/database_manager.hpp"
+diff --git a/src/quack_extension.cpp b/src/quack_extension.cpp
+index af40b3e..e4ea13c 100644
+--- a/src/quack_extension.cpp
++++ b/src/quack_extension.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "duckdb/catalog/default/default_table_functions.hpp"
+ #include "duckdb/common/types/uuid.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/logging/log_manager.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/connection.hpp"
+diff --git a/src/quack_fetch_ahead.cpp b/src/quack_fetch_ahead.cpp
+index af14c3f..92d66d3 100644
+--- a/src/quack_fetch_ahead.cpp
++++ b/src/quack_fetch_ahead.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/random_engine.hpp"
+ #include "duckdb/common/thread.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/parallel/async_result.hpp"
+ #include "duckdb/parallel/scan_read_ahead.hpp"
+diff --git a/src/quack_scan.cpp b/src/quack_scan.cpp
+index cb3d76a..19c2993 100644
+--- a/src/quack_scan.cpp
++++ b/src/quack_scan.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/query_result.hpp"
+ #include "duckdb/main/extension_helper.hpp"
+diff --git a/src/quack_scan_from_client.cpp b/src/quack_scan_from_client.cpp
+index 03293b8..2aed58c 100644
+--- a/src/quack_scan_from_client.cpp
++++ b/src/quack_scan_from_client.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/enums/task_scheduler_type.hpp"
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/execution/partition_info.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/parallel/async_result.hpp"
+ #include "duckdb/parallel/task_scheduler.hpp"
+diff --git a/src/quack_start_stop.cpp b/src/quack_start_stop.cpp
+index 97576b9..6c091a8 100644
+--- a/src/quack_start_stop.cpp
++++ b/src/quack_start_stop.cpp
+@@ -1,3 +1,4 @@
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/main/client_data.hpp"

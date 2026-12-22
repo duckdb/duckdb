@@ -5,5 +5,6 @@ if (NOT MINGW AND NOT ${WASM_ENABLED})
             GIT_URL https://github.com/duckdb/duckdb-postgres
             GIT_TAG a179fcad0e5278b44ea314bcb298134f0541a393
             SUBMODULES database-connector
+            APPLY_PATCHES
             )
  endif()

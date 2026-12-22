@@ -4,4 +4,5 @@ duckdb_extension_load(sqlite_scanner
         GIT_URL https://github.com/duckdb/duckdb-sqlite
         GIT_TAG fe7d285096a101f0e2a57c1be5146460191aa6f9
         SUBMODULES database-connector
+        APPLY_PATCHES
         )
