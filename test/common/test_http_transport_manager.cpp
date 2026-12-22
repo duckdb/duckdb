@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "test_config.hpp"
 #include "test_exception_matcher.hpp"
