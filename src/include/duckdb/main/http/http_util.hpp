@@ -236,6 +236,7 @@ public:
 	string GetHeaderValue(const string &key) const;
 
 	//! True for 2xx or 304 responses without a request error.
+	//! The body may be incomplete if delivery was stopped.
 	bool Success() const;
 
 	bool HasRequestError() const;
@@ -285,6 +286,7 @@ struct BaseRequest {
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
+	//! Callback support depends on the provider and request method.
 	//! Optional callback invoked with response headers before body delivery.
 	//! The response is borrowed until the callback returns.
 	std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler;
