@@ -311,6 +311,9 @@ public:
 	//! Whether or not the table function supports sampling pushdown. If not supported a sample will be taken after the
 	//! table function.
 	bool sampling_pushdown;
+	//! Whether the table function acts on the row-limit hint (TableFunctionInitInput::row_limit). When not set,
+	//! a LIMIT above the scan is not pushed into it, so EXPLAIN only shows a Row Limit on scans that use one.
+	bool row_limit_pushdown = false;
 	//! Whether or not the table function supports late materialization
 	bool late_materialization;
 	TableFunctionReturnType return_type;

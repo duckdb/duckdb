@@ -17,6 +17,13 @@
       ]
     },
     {
+      "reason": "Checks the row-limit hint the limit_pushdown_scan optimizer sets on scans.",
+      "paths": [
+        "test/optimizer/limit_pushdown_scan.test",
+        "test/parquet/limit_pushdown_scan_parquet.test"
+      ]
+    },
+    {
       "reason": "Relies on the optimizer folding a BETWEEN on a constant NULL input before its bounds overflow.",
       "paths": [
         "test/optimizer/between_null_input.test"

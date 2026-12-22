@@ -73,6 +73,10 @@ public:
 	vector<MultiFileGlobalIndex> filter_global_indices;
 	//! Counts the file against the open file budget of read-ahead until the reader closes it
 	shared_ptr<ReadAheadOpenFile> read_ahead_open_file;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit). Only set when
+	//! every row the reader emits reaches the scan output: a reader whose rows can still be dropped above it
+	//! (a filter that runs on the mapped output) never receives the hint.
+	optional_idx row_limit;
 
 public:
 	const vector<MultiFileColumnDefinition> &GetColumns() const {

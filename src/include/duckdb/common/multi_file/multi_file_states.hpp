@@ -206,6 +206,8 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	vector<LogicalType> scanned_types;
 	vector<ColumnIndex> column_indexes;
 	optional_ptr<TableFilterSet> filters;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
+	optional_idx row_limit;
 
 	unique_ptr<GlobalTableFunctionState> global_state;
 

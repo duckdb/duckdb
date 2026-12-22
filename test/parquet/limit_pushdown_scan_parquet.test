@@ -1,0 +1,288 @@
+# name: test/parquet/limit_pushdown_scan_parquet.test
+# description: LIMIT over a parquet scan caps the row groups the scan claims
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT i, i % 2 AS j FROM range(20000) t(i))
+TO '{TEST_DIR}/limit_scan.parquet' (ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT i, i % 2 AS j FROM range(20000, 40000) t(i))
+TO '{TEST_DIR}/limit_scan_2.parquet' (ROW_GROUP_SIZE 2048);
+
+# the hint reaches the parquet scan
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10
+----
+physical_plan	<REGEX>:.*Row Limit: 10.*
+
+# without filters the scan claims only the row groups that cover the limit
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 1.*
+
+# a limit beyond the first row group claims just enough row groups
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 5000
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 3 / 3.*
+
+# with a pushed filter the cap does not apply: the limit counts emitted rows
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') WHERE j = 0 LIMIT 6000)
+----
+6000
+
+# results stay exact and are real rows
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10) l
+WHERE l.i BETWEEN 0 AND 19999
+----
+10
+
+# the rows a limit returns do not change with the hint
+query I nosort parquet_limit
+SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10 OFFSET 4000
+----
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query I nosort parquet_limit
+SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10 OFFSET 4000
+----
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMIT 10
+----
+analyzed_plan	<!REGEX>:.*Row Limit.*
+
+statement ok
+SET disabled_optimizers = '';
+
+# a glob over several files: each file claims at most the row groups that cover the limit
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan*.parquet') LIMIT 25000)
+----
+25000
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan*.parquet') LIMIT 10) l
+WHERE l.i BETWEEN 0 AND 39999
+----
+10
+
+# ---- several small files: the limit stays exact across file boundaries ----
+
+# 5 files of 2000 rows each, 4 row groups per file
+loop i 0 5
+
+statement ok
+COPY (SELECT r + {i} * 2000 AS i, (r + {i} * 2000) % 2 AS j FROM range(2000) t(r))
+TO '{TEST_DIR}/limit_many_{i}.parquet' (ROW_GROUP_SIZE 500);
+
+endloop
+
+# the rows come from the front of the file list
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 5
+----
+0
+1
+2
+3
+4
+
+# an offset crossing the first file boundary
+query I nosort many_offset
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10 OFFSET 1995
+----
+
+# with a filter the cap is off: the limit is satisfied from the last file of the glob
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') WHERE i >= 8000 LIMIT 10)
+----
+10
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 0)
+----
+0
+
+# the same rows with the rule off
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query I nosort many_offset
+SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10 OFFSET 1995
+----
+
+statement ok
+SET disabled_optimizers = '';
+
+# without insertion order any rows satisfy the limit, but the count and membership must hold
+statement ok
+SET preserve_insertion_order=false;
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10) l
+WHERE l.i BETWEEN 0 AND 9999
+----
+10
+
+statement ok
+SET preserve_insertion_order=true;
+
+# ---- empty leading files: the scan reads on until the limit is satisfied ----
+
+loop i 0 3
+
+statement ok
+COPY (SELECT r AS i FROM range(0) t(r)) TO '{TEST_DIR}/limit_prefix_{i}.parquet';
+
+endloop
+
+statement ok
+COPY (SELECT r + 100 AS i FROM range(2000) t(r)) TO '{TEST_DIR}/limit_prefix_3.parquet';
+
+statement ok
+COPY (SELECT r + 2100 AS i FROM range(2000) t(r)) TO '{TEST_DIR}/limit_prefix_4.parquet';
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 3
+----
+100
+101
+102
+
+query I
+SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 3000) l
+WHERE l.i BETWEEN 100 AND 4099
+----
+3000
+
+# ---- a footer whose num_rows disagrees with its row groups must not cut the limit short ----
+
+# the fixture holds 10 rows (i = 0..9) in one row group, but its footer-level num_rows was patched to claim 63;
+# the file reads cleanly - only the row groups' own counts describe what a scan emits
+query II
+SELECT num_rows, (SELECT count(*) FROM 'data/parquet-testing/broken/footer_num_rows_mismatch.parquet')
+FROM parquet_file_metadata('data/parquet-testing/broken/footer_num_rows_mismatch.parquet')
+----
+63	10
+
+statement ok
+COPY (SELECT r + 10 AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_mismatch_tail.parquet';
+
+# the overstated footer must not make the first file "cover" the limit: 10 real rows + 40 from the next file
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+        '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50)
+----
+50	0	49
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+        '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50)
+----
+50	0	49
+
+statement ok
+SET disabled_optimizers = '';
+
+# ---- a file with a deletion filter emits an unknown number of rows - the cap must not cut the limit short ----
+
+# the first file keeps 1000 of its 2000 rows, so LIMIT 1500 must read 500 rows from the second file
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_many_0.parquet', 'filter_query': 'SELECT 0::BIGINT, 1000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_1.parquet', 'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT'}]) LIMIT 1500)
+----
+1500	0	2499
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_many_0.parquet', 'filter_query': 'SELECT 0::BIGINT, 1000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_1.parquet', 'filter_query': 'SELECT NULL::BIGINT, NULL::BIGINT, NULL::BIT'}]) LIMIT 1500)
+----
+1500	0	2499
+
+statement ok
+SET disabled_optimizers = '';
+
+# ---- filters that run after mapping drop rows above the reader: its row groups must not be capped ----
+
+# union_by_name with a per-file cast: the first file stores j as INTEGER while the union type is BIGINT, so the
+# two-column filter runs on the mapped output; the matching rows sit at the end of the file, past the row groups
+# that cover the limit
+statement ok
+COPY (SELECT i::BIGINT AS i, (CASE WHEN i >= 19990 THEN i ELSE i + 1 END)::INTEGER AS j FROM range(20000) t(i))
+TO '{TEST_DIR}/limit_mapped_cast.parquet' (ROW_GROUP_SIZE 2048);
+
+statement ok
+COPY (SELECT 0::BIGINT AS i, 1::BIGINT AS j) TO '{TEST_DIR}/limit_mapped_cast_2.parquet';
+
+query III nosort mapped_cast
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet(
+        ['{TEST_DIR}/limit_mapped_cast.parquet', '{TEST_DIR}/limit_mapped_cast_2.parquet'],
+        union_by_name = true)
+    WHERE i = j LIMIT 10)
+----
+10	19990	19999
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III nosort mapped_cast
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet(
+        ['{TEST_DIR}/limit_mapped_cast.parquet', '{TEST_DIR}/limit_mapped_cast_2.parquet'],
+        union_by_name = true)
+    WHERE i = j LIMIT 10)
+----
+10	19990	19999
+
+statement ok
+SET disabled_optimizers = '';
+
+# a two-column filter on a hive partition column also runs on the mapped output; each file holds one
+# matching row at its end, past the row groups that cover the limit
+statement ok
+COPY (SELECT (i % 20000)::BIGINT AS i, (19998 + i // 20000)::BIGINT AS part FROM range(40000) t(i))
+TO '{TEST_DIR}/limit_hive' (FORMAT parquet, PARTITION_BY (part), ROW_GROUP_SIZE 2048);
+
+query III nosort mapped_hive
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet('{TEST_DIR}/limit_hive/*/*.parquet', hive_partitioning = true)
+    WHERE i = part LIMIT 2)
+----
+2	19998	19999
+
+statement ok
+SET disabled_optimizers = 'limit_pushdown_scan';
+
+query III nosort mapped_hive
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet('{TEST_DIR}/limit_hive/*/*.parquet', hive_partitioning = true)
+    WHERE i = part LIMIT 2)
+----
+2	19998	19999
+
+statement ok
+SET disabled_optimizers = '';

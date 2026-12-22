@@ -45,6 +45,7 @@ public:
 			auto filters = table_filters ? *table_filters : GetTableFilters(op);
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids, filters,
 			                             op.extra_info.sample_options, &op);
+			input.row_limit = op.scan_row_limit;
 
 			global_state = op.function.init_global(context, input);
 			if (global_state) {
@@ -394,6 +395,9 @@ InsertionOrderPreservingMap<string> PhysicalTableScan::ParamsToString() const {
 		result["Sample Method"] = "System: " + extra_info.sample_options->sample_size.ToString() +
 		                          (extra_info.sample_options->is_percentage ? "%" : " rows");
 	}
+	if (scan_row_limit.IsValid()) {
+		result["Row Limit"] = to_string(scan_row_limit.GetIndex());
+	}
 	if (!extra_info.file_filters.empty()) {
 		result["File Filters"] = extra_info.file_filters;
 		if (extra_info.filtered_files.IsValid() && extra_info.total_files.IsValid()) {
@@ -418,6 +422,9 @@ bool PhysicalTableScan::Equals(const PhysicalOperator &other_p) const {
 		return false;
 	}
 	if (!FunctionData::Equals(bind_data.get(), other.bind_data.get())) {
+		return false;
+	}
+	if (scan_row_limit != other.scan_row_limit) {
 		return false;
 	}
 	return true;

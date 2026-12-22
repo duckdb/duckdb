@@ -262,6 +262,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleParquetFileInitGlobal(Clie
 		// by the caller, which outlives this scan
 		reader.deletion_filter = make_uniq<BorrowedDeleteFilter>(*file_input.deletion_filter);
 	}
+	// our caller only sets the row-limit hint when every row this reader emits reaches the scan output
+	reader.row_limit = input.row_limit;
 	result->max_threads = MaxValue<idx_t>(reader.NumRowGroups(), 1);
 	return std::move(result);
 }
@@ -592,6 +594,8 @@ TableFunction ParquetScanFunction::GetSingleFileFunction() {
 	read_parquet.late_materialization = true;
 	read_parquet.get_row_id_columns = ReadSingleParquetFileRowIdColumns;
 	read_parquet.filter_pushdown = true;
+	// the scan stops claiming row groups once the claimed ones cover the row-limit hint
+	read_parquet.row_limit_pushdown = true;
 	// the scan emits every column it reads: the columns that are only used in filters are not pruned here
 	read_parquet.filter_prune = false;
 	ParquetScanFunction::AddNamedParameters(read_parquet);

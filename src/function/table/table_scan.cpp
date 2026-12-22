@@ -422,6 +422,19 @@ public:
 public:
 	ParallelTableScanState state;
 	unique_ptr<ScanReadAhead> read_ahead;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
+	optional_idx row_limit;
+
+private:
+	//! Rows emitted by all executors, maintained only when a row limit is set
+	atomic<idx_t> returned_rows {0};
+
+	//! Whether enough rows were emitted to stop claiming assignments. Only the claim of new assignments checks
+	//! this: an executor always completes the assignment it holds, so the parallel over-read is bounded by the
+	//! assignments in flight (one row group per executor, plus any read-ahead jobs already produced).
+	bool ScanLimitReached() const {
+		return row_limit.IsValid() && returned_rows.load(std::memory_order_relaxed) >= row_limit.GetIndex();
+	}
 
 private:
 	const TableScanBindData &bind_data;
@@ -516,6 +529,9 @@ public:
 	unique_ptr<ScanReadAheadJob> ProduceAffinityJob(ClientContext &context, TableScanLocalState &l_state,
 	                                                AsyncResult &io) {
 		context.InterruptCheck();
+		if (ScanLimitReached()) {
+			return nullptr;
+		}
 		if (!l_state.prepare_state) {
 			l_state.prepare_state = make_uniq<TableScanState>();
 			InitializeScanState(context, *l_state.prepare_state);
@@ -569,6 +585,9 @@ public:
 	//! Claims the next assignment into the thread's own scan state, returns false when none are left
 	bool ClaimAssignment(ClientContext &context, TableScanLocalState &l_state) {
 		AddProgress(l_state, l_state.assignment_progress.Finish());
+		if (ScanLimitReached()) {
+			return false;
+		}
 		auto rows = storage.NextParallelScan(context, state, l_state.scan_state);
 		if (!rows.IsValid()) {
 			return false;
@@ -631,6 +650,9 @@ public:
 
 	//! Claims the next assignment as a job and registers its I/O, returns null when there are no more assignments
 	unique_ptr<TableScanJob> ProduceJob(ClientContext &context, AsyncResult &io) {
+		if (ScanLimitReached()) {
+			return nullptr;
+		}
 		auto job = make_uniq<TableScanJob>();
 		// jobs recycle finished scan states, create a fresh one when none was available
 		job->scan_state = state_pool.TryPop();
@@ -732,6 +754,14 @@ public:
 	}
 
 	void TableScanFunc(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) override {
+		TableScanFuncInternal(context, data_p, output);
+		// the limit counts rows the scan emits, after any pushed filters dropped rows
+		if (row_limit.IsValid() && output.size() != 0) {
+			returned_rows.fetch_add(output.size(), std::memory_order_relaxed);
+		}
+	}
+
+	void TableScanFuncInternal(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 		auto &l_state = data_p.local_state->Cast<TableScanLocalState>();
 
 #ifdef DUCKDB_DEBUG_ASYNC_SINK_SOURCE
@@ -855,6 +885,7 @@ static unique_ptr<LocalTableFunctionState> TableScanInitLocal(ExecutionContext &
 unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &context, TableFunctionInitInput &input,
                                                              DataTable &storage, const TableScanBindData &bind_data) {
 	auto g_state = make_uniq<DuckTableScanState>(context, input.bind_data.get());
+	g_state->row_limit = input.row_limit;
 	if (bind_data.order_options) {
 		auto transaction = TransactionData(DuckTransaction::Get(context, storage.GetAttached()));
 		g_state->state.scan_state.reorderer = make_uniq<RowGroupReorderer>(*bind_data.order_options, transaction);
@@ -1264,6 +1295,7 @@ TableFunction TableScanFunction::GetFunction() {
 	scan_function.filter_pushdown = true;
 	scan_function.filter_prune = true;
 	scan_function.sampling_pushdown = true;
+	scan_function.row_limit_pushdown = true;
 	scan_function.late_materialization = true;
 	scan_function.serialize = TableScanSerialize;
 	scan_function.deserialize = TableScanDeserialize;

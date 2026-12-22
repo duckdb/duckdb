@@ -57,6 +57,8 @@ public:
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	//! Virtual columns
 	virtual_column_map_t virtual_columns;
+	//! A hint that the plan needs at most this many rows from the scan (see LogicalGet::scan_row_limit)
+	optional_idx scan_row_limit;
 
 public:
 	string GetName() const override;

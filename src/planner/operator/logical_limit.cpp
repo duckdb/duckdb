@@ -44,6 +44,21 @@ idx_t LogicalLimit::EstimateCardinality(ClientContext &context) {
 	return child_cardinality;
 }
 
+optional_idx LogicalLimit::GetTotalRowsNeeded() const {
+	if (limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
+		return optional_idx();
+	}
+	if (offset_val.Type() != LimitNodeType::CONSTANT_VALUE && offset_val.Type() != LimitNodeType::UNSET) {
+		return optional_idx();
+	}
+	idx_t total = limit_val.GetConstantValue();
+	if (offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+	    !TryAddOperator::Operation(total, offset_val.GetConstantValue(), total)) {
+		return optional_idx();
+	}
+	return optional_idx(total);
+}
+
 void LogicalLimit::WarnUnorderedOffset(ClientContext &context) {
 	DUCKDB_LOG_WARNING(context,
 	                   "OFFSET is applied to a query whose row order is not guaranteed - the result may "

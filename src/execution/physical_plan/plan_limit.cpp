@@ -1,4 +1,3 @@
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/aggregate/physical_perfecthash_aggregate.hpp"
@@ -57,22 +56,6 @@ bool UseBatchLimit(PhysicalOperator &child_node, BoundLimitNode &limit_val, Boun
 	}
 	return total_offset <= BATCH_LIMIT_THRESHOLD;
 #endif
-}
-
-static optional_idx GetLimit(BoundLimitNode &limit_val, BoundLimitNode &offset_val) {
-	if (limit_val.Type() != LimitNodeType::CONSTANT_VALUE) {
-		return optional_idx();
-	}
-	if (offset_val.Type() != LimitNodeType::CONSTANT_VALUE && offset_val.Type() != LimitNodeType::UNSET) {
-		return optional_idx();
-	}
-
-	idx_t total = limit_val.GetConstantValue();
-	if (offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
-	    !TryAddOperator::Operation(total, offset_val.GetConstantValue(), total)) {
-		return optional_idx();
-	}
-	return optional_idx(total);
 }
 
 static bool CanUseLimitedDistinct(const PhysicalHashAggregate &hash_aggregate) {
@@ -173,7 +156,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalLimit &op) {
 	D_ASSERT(op.children.size() == 1);
 	auto &plan = CreatePlanRecursive(*op.children[0]);
 	auto *limit_child = &plan;
-	auto total_limit = GetLimit(op.limit_val, op.offset_val);
+	auto total_limit = op.GetTotalRowsNeeded();
 	bool zero_offset = op.offset_val.Type() == LimitNodeType::CONSTANT_VALUE && op.offset_val.GetConstantValue() == 0;
 	if (op.offset_val.Type() != LimitNodeType::UNSET && !zero_offset && !PreserveInsertionOrder(plan)) {
 		LogicalLimit::WarnUnorderedOffset(context);

@@ -247,6 +247,62 @@ struct DeclinedStructScan {
 	}
 };
 
+//! The row-limit hint the last LimitHintScan init received, or INVALID_INDEX
+idx_t last_init_row_limit = DConstants::INVALID_INDEX;
+
+//! One BIGINT column i with rows 0..99. Declines every filter, records the row-limit hint and honors it by
+//! emitting at most that many rows.
+struct LimitHintScan {
+	static const idx_t SCAN_ROW_COUNT = 100;
+
+	struct ScanState : public DeclinedFilterScanState {
+		ScanState(const TableFunctionInitInput &input, idx_t total) : DeclinedFilterScanState(input), total(total) {
+		}
+
+		//! The number of rows the scan emits, capped by the row-limit hint
+		idx_t total;
+	};
+
+	static unique_ptr<FunctionData> Bind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
+	                                     vector<Identifier> &names) {
+		return_types.push_back(LogicalType::BIGINT);
+		names.emplace_back("i");
+		return make_uniq<TableFunctionData>();
+	}
+
+	static unique_ptr<GlobalTableFunctionState> Init(ClientContext &, TableFunctionInitInput &input) {
+		last_init_row_limit = input.row_limit.IsValid() ? input.row_limit.GetIndex() : DConstants::INVALID_INDEX;
+		auto total =
+		    input.row_limit.IsValid() ? MinValue<idx_t>(SCAN_ROW_COUNT, input.row_limit.GetIndex()) : SCAN_ROW_COUNT;
+		return make_uniq<ScanState>(input, total);
+	}
+
+	static void Scan(ClientContext &, TableFunctionInput &data, DataChunk &output) {
+		auto &state = data.global_state->Cast<ScanState>();
+		auto count = MinValue<idx_t>(state.total - state.offset, STANDARD_VECTOR_SIZE);
+		for (idx_t col_idx = 0; col_idx < state.output_columns.size(); col_idx++) {
+			auto writer = FlatVector::Writer<int64_t>(output.data[col_idx], count);
+			for (idx_t row = state.offset; row < state.offset + count; row++) {
+				writer.WriteValue(NumericCast<int64_t>(row));
+			}
+		}
+		state.offset += count;
+		output.SetChildCardinality(count);
+	}
+
+	static void Register(Connection &con, const char *name, bool projection_pushdown) {
+		con.BeginTransaction();
+		TableFunction function(Identifier(name), {}, Scan, Bind, Init);
+		function.projection_pushdown = projection_pushdown;
+		function.filter_pushdown = true;
+		function.row_limit_pushdown = true;
+		function.supports_pushdown_type = DeclineFilter;
+		CreateTableFunctionInfo info(function);
+		Catalog::GetSystemCatalog(*con.context).CreateTableFunction(*con.context, info);
+		con.Commit();
+	}
+};
+
 void RequireColumns(Connection &con, const string &query, const vector<vector<Value>> &columns) {
 	auto result = con.Query(query);
 	REQUIRE_NO_FAIL(*result);
@@ -284,4 +340,24 @@ TEST_CASE("Declined filters on pushed-down struct fields", "[tablefunction]") {
 	RequireColumns(con, "SELECT s.b FROM declined_struct_scan() WHERE s.a = 2", {{Value("x2")}});
 	RequireColumns(con, "SELECT s.a, s.b FROM declined_struct_scan() WHERE s.b = 'x3'",
 	               {{Value::INTEGER(3)}, {Value("x3")}});
+}
+
+TEST_CASE("Declined filters above a scan clear its row-limit hint", "[tablefunction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	LimitHintScan::Register(con, "limit_hint_scan", true);
+	LimitHintScan::Register(con, "limit_hint_scan_no_projection", false);
+
+	for (string fn : {"limit_hint_scan()", "limit_hint_scan_no_projection()"}) {
+		// without a filter the hint reaches the scan, which stops after that many rows
+		last_init_row_limit = DConstants::INVALID_INDEX;
+		RequireColumns(con, "SELECT i FROM " + fn + " LIMIT 3",
+		               {{Value::BIGINT(0), Value::BIGINT(1), Value::BIGINT(2)}});
+		REQUIRE(last_init_row_limit == 3);
+
+		// a declined filter re-created above the scan drops rows, so the hint must not reach the scan
+		last_init_row_limit = DConstants::INVALID_INDEX;
+		RequireColumns(con, "SELECT i FROM " + fn + " WHERE i >= 97 LIMIT 2", {{Value::BIGINT(97), Value::BIGINT(98)}});
+		REQUIRE(last_init_row_limit == DConstants::INVALID_INDEX);
+	}
 }
