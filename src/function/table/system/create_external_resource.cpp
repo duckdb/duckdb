@@ -177,14 +177,7 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 	auto &con = *callback_con;
 	// Resolve the callbacks in the search path captured at registration, so unqualified names in a non-default
 	// schema/catalog keep resolving here (not against this fresh connection's default, nor the current path).
-	if (!type->search_path.empty()) {
-		auto set_res = con.Query("SET search_path = " + Value(type->search_path).ToSQLString());
-		if (set_res->HasError()) {
-			throw InvalidInputException(
-			    "create_external_resource: could not apply resource type \"%s\" registered search path (%s): %s",
-			    bind_data.type_name, type->search_path, set_res->GetError());
-		}
-	}
+	ApplyTypeSearchPath(con, *type, "create_external_resource");
 
 	// Provision (call `create`) or adopt (use the caller-supplied handle). A `create` returns a single
 	// 'handle' column (a MAP; opaque to us, passed back to status/destroy).
@@ -352,18 +345,11 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 		}
 	}
 
-	// If the callbacks live in a non-default search path, hand back the destroy function fully qualified so the
-	// deleter binding stays resolvable from any other connection later (e.g. when DETACH fires it). Callbacks on
-	// the default path are left as-is so the returned name is stable across catalogs/configs.
-	string deleter_function = type->destroy_function;
-	if (!deleter_function.empty() && !type->search_path.empty()) {
-		con.BeginTransaction();
-		auto qualified = QualifyTableCallback(*con.context, deleter_function);
-		con.Commit();
-		if (!qualified.empty()) {
-			deleter_function = qualified;
-		}
-	}
+	// Hand back the destroy function as a deleter binding that stays resolvable from any other connection
+	// later (e.g. when DETACH fires it). Callbacks on the default path are left as-is so the returned name is
+	// stable across catalogs/configs.
+	auto deleter_function =
+	    ResolveDestroyFunction(DatabaseInstance::GetDatabase(context), &context, *type, "create_external_resource");
 
 	// Emit: handle, uri, attached_db_type, result, deleter_function, deleter_payload.
 	output.data[0].Append(handle);

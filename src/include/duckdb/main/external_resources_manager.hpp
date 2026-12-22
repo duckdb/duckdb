@@ -18,11 +18,21 @@ namespace duckdb {
 class DatabaseInstance;
 class ClientContext;
 class Connection;
+struct ExternalResourceType;
 
 //! Creates the internal connection that external resource callbacks run on (the caller's context lock is held),
 //! one callback level deeper than the caller - throws when the callbacks are nested too deeply
 DUCKDB_API unique_ptr<Connection> CreateExternalResourceCallbackConnection(DatabaseInstance &db,
                                                                            optional_ptr<ClientContext> caller);
+
+//! Applies the type's captured search path to a callback connection, so unqualified callback names resolve as
+//! they did at registration. `caller` is the statement or function named in the error text.
+void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, const string &caller);
+
+//! Resolve the type's destroy function to a deleter binding usable from any connection: qualified on a callback
+//! connection under the type's captured search path (see QualifyTableCallback). Empty when the type has none.
+string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> caller_context,
+                              const ExternalResourceType &type, const string &caller);
 
 //! An external resource this instance tracks, registered under a local name (from CREATE/REGISTER EXTERNAL
 //! RESOURCE). `name` is the local alias and the only key enforced here: `(type, handle)` identifies the
