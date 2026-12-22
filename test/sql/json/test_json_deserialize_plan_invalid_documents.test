@@ -7,6 +7,12 @@ require json
 statement ok
 CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
 
+# the documents edited below export as they are
+query I
+SELECT count(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)).sql) FROM (VALUES ('CREATE TABLE z AS SELECT a FROM t'), ('COPY (SELECT a FROM t) TO ''{TEST_DIR}/invalid_document.csv''')) v(statement);
+----
+2
+
 # a CREATE TABLE with the info of a view, a COPY with the info of a LOAD, a COPY whose function cannot read its data
 statement ok
 CREATE TABLE docs AS SELECT * FROM (VALUES
