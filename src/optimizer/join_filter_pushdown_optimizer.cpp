@@ -1042,6 +1042,28 @@ static bool GetIntegralCastChain(ClientContext &context, const Expression &input
 	return current->GetExpressionClass() == ExpressionClass::BOUND_REF;
 }
 
+//! The statistics of the scanned column, narrowed by its table filter
+static unique_ptr<BaseStatistics> GetScanInputStatistics(ClientContext &context, LogicalGet &get,
+                                                         const JoinFilterPushdownColumn &column) {
+	auto &column_index = column.probe_column_index.column_index;
+	auto stats = StatisticsPropagator::GetColumnStatistics(context, get, get.GetColumnIndex(column_index));
+	if (!stats) {
+		return nullptr;
+	}
+	// optional filters are wrapped in a function and do not narrow the statistics
+	auto filter = get.table_filters.TryGetFilterByColumnIndex(column_index);
+	if (filter) {
+		StatisticsPropagator::UpdateFilterStatistics(*stats, *filter);
+	}
+	return stats;
+}
+
+//! Whether the target type of an integral cast can represent every value in [min, max]
+static bool CastFitsRange(const BoundFunctionExpression &cast, const Value &min, const Value &max) {
+	auto &target_type = cast.GetReturnType();
+	return min.FitsInIntegralType(target_type) && max.FitsInIntegralType(target_type);
+}
+
 //! Prove from the statistics of the scanned column that every cast of the filter input succeeds and returns its
 //! input value. A built-in integral cast returns the value of every input its target type can represent, and the
 //! represented values of an integral type are a contiguous range, so the column's min/max decide it.
@@ -1060,24 +1082,14 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	    !Value::MaximumValue(filter_type).FitsInIntegralType(column.storage_type)) {
 		return;
 	}
-	auto &column_index = column.probe_column_index.column_index;
-	auto stats = StatisticsPropagator::GetColumnStatistics(context, get, get.GetColumnIndex(column_index));
-	if (!stats) {
-		return;
-	}
-	// optional filters are wrapped in a function and do not narrow the statistics
-	auto filter = get.table_filters.TryGetFilterByColumnIndex(column_index);
-	if (filter) {
-		StatisticsPropagator::UpdateFilterStatistics(*stats, *filter);
-	}
-	if (!NumericStats::HasMinMax(*stats)) {
+	auto stats = GetScanInputStatistics(context, get, column);
+	if (!stats || !NumericStats::HasMinMax(*stats)) {
 		return;
 	}
 	const auto min = NumericStats::Min(*stats);
 	const auto max = NumericStats::Max(*stats);
 	for (idx_t i = casts.size(); i > 0; i--) {
-		auto &target_type = casts[i - 1].get().GetReturnType();
-		if (!min.FitsInIntegralType(target_type) || !max.FitsInIntegralType(target_type)) {
+		if (!CastFitsRange(casts[i - 1].get(), min, max)) {
 			return;
 		}
 	}
@@ -1085,7 +1097,7 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 }
 
 static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdownColumn &column,
-                                        ExpressionType comparison) {
+                                        ExpressionType comparison, optional_ptr<LogicalGet> get) {
 	if (comparison != ExpressionType::COMPARE_EQUAL || column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
 	    !IsJoinFilterPushdownIntegralType(column.storage_type) || !column.input_expression) {
 		return;
@@ -1096,16 +1108,24 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	    cast_functions.CanOverrideDefaultCast(column.storage_type, column.input_expression->GetReturnType())) {
 		return;
 	}
-	// Without a proof that every cast succeeds, a cast that can fail must stay to retain the rows it fails on.
-	if (!column.value_preserving_input) {
-		for (auto &cast : casts) {
-			// compressed materialization casts cannot fail on the rows that reach them
-			if (CMUtils::GetExpressionType(cast.get()) != CMExpressionType::CAST &&
-			    BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
-			                                      cast.get().GetReturnType(),
-			                                      BoundCastExpression::IsTryCast(cast.get()))) {
-				return;
-			}
+	// the range of the scan value: its statistics if known, else the range of its type
+	auto min = Value::MinimumValue(column.storage_type);
+	auto max = Value::MaximumValue(column.storage_type);
+	if (get) {
+		auto stats = GetScanInputStatistics(context, *get, column);
+		if (stats && NumericStats::HasMinMax(*stats)) {
+			min = NumericStats::Min(*stats);
+			max = NumericStats::Max(*stats);
+		}
+	}
+	// a cast that can fail on this range must stay to retain the rows it fails on
+	for (auto &cast : casts) {
+		// compressed materialization casts cannot fail on the rows that reach them
+		if (CMUtils::GetExpressionType(cast.get()) != CMExpressionType::CAST &&
+		    BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
+		                                      cast.get().GetReturnType(), BoundCastExpression::IsTryCast(cast.get())) &&
+		    !CastFitsRange(cast.get(), min, max)) {
+			return;
 		}
 	}
 	// Successful integer casts preserve the value; extra filter matches are harmless.
@@ -1430,7 +1450,8 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 			if (use_scan_statistics) {
 				ProveValuePreservingInput(optimizer.GetContext(), get, column);
 			}
-			SimplifyJoinFilterCastChain(optimizer.GetContext(), column, comparison);
+			SimplifyJoinFilterCastChain(optimizer.GetContext(), column, comparison,
+			                            use_scan_statistics ? &get : nullptr);
 			get_columns.push_back(std::move(column));
 		}
 		if (get_columns.empty()) {
@@ -1456,7 +1477,7 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 				                       condition_idx);
 				D_ASSERT(entry != pushdown_info->join_condition.end());
 				column.join_filter_idx = NumericCast<idx_t>(entry - pushdown_info->join_condition.begin());
-				SimplifyJoinFilterCastChain(optimizer.GetContext(), column, ExpressionType::COMPARE_EQUAL);
+				SimplifyJoinFilterCastChain(optimizer.GetContext(), column, ExpressionType::COMPARE_EQUAL, nullptr);
 			}
 			pushdown_info->probe_info.push_back(std::move(filter));
 		}

@@ -81,6 +81,75 @@ SELECT count(*) FROM probe p JOIN keys b ON p.k::INTEGER=b.k AND p.m::INTEGER=b.
 statement ok
 ROLLBACK;
 
+# Casts that cannot fail on the stored type or on the column's range are simplified.
+statement ok
+CREATE TABLE probe_tiny AS SELECT (i % 128)::TINYINT k FROM range(1000000) t(i);
+
+statement ok
+CREATE TABLE keys_small AS SELECT (i * 17)::SMALLINT k FROM range(7) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM probe_tiny p JOIN keys_small b ON p.k::BIGINT::SMALLINT=b.k;
+----
+54688
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT coalesce(bool_and(info.input_expression = 'TRY_CAST(#0 AS SMALLINT)'),
+                current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer'))
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter';
+----
+true
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE probe_range AS SELECT (i % 32768)::INTEGER k FROM range(262144) t(i);
+
+statement ok
+CREATE TABLE keys_wide AS SELECT (i * 13)::BIGINT k FROM range(2048) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*) FROM probe_range p JOIN keys_wide b ON p.k::SMALLINT::BIGINT=b.k;
+----
+16384
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT coalesce(bool_and(info.input_expression = 'TRY_CAST(#0 AS BIGINT)'),
+                current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer'))
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter';
+----
+true
+
+statement ok
+COMMIT;
+
 statement ok
 RESET disabled_optimizers;
 
