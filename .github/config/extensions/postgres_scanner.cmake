@@ -6,6 +6,5 @@ if (NOT MINGW AND NOT ${WASM_ENABLED})
             GIT_TAG a179fcad0e5278b44ea314bcb298134f0541a393
             APPLY_PATCHES
             SUBMODULES database-connector
-            APPLY_PATCHES
             )
  endif()
