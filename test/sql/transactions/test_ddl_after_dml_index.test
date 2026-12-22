@@ -70,6 +70,10 @@ INSERT INTO t1 VALUES (2, 7);
 ----
 <REGEX>:Constraint Error:.*Duplicate key.*
 
+# the deleted key is no longer in the index
+statement ok
+INSERT INTO t1 VALUES (1, 7);
+
 # multiple alters
 statement ok
 CREATE TABLE t2(a INT);
@@ -155,6 +159,9 @@ SELECT * FROM t4;
 ----
 5	6
 
+statement ok
+INSERT INTO t4 VALUES (2, 3);
+
 # alter type of the indexed column
 statement ok
 CREATE TABLE t5(a INT);
@@ -181,6 +188,9 @@ query I
 SELECT * FROM t5;
 ----
 2
+
+statement ok
+INSERT INTO t5 VALUES ('1');
 
 # rollback of the same sequence
 statement ok
@@ -231,10 +241,10 @@ statement ok con1
 DELETE FROM t7 WHERE a = 1;
 
 statement ok con1
-ALTER TABLE t7 ADD COLUMN e INT;
+ALTER TABLE t7 ADD COLUMN e INT DEFAULT 7;
 
 statement ok con1
-CREATE INDEX i7 ON t7(e);
+CREATE UNIQUE INDEX i7 ON t7(a, e);
 
 statement ok con1
 COMMIT;
@@ -250,24 +260,36 @@ COMMIT;
 query II con1
 SELECT * FROM t7;
 ----
-2	NULL
+2	7
+
+statement ok con1
+INSERT INTO t7 VALUES (1, 7);
 
 restart
 
 query II
-SELECT * FROM t1;
+SELECT * FROM t1 ORDER BY a;
 ----
+1	7
 2	7
 
 query II
-SELECT * FROM t4;
+SELECT * FROM t4 ORDER BY b;
 ----
+2	3
 5	6
 
 query I
-SELECT * FROM t5;
+SELECT * FROM t5 ORDER BY a;
 ----
+1
 2
+
+query II
+SELECT * FROM t7 ORDER BY a;
+----
+1	7
+2	7
 
 statement error
 INSERT INTO t4 VALUES (9, 6);
