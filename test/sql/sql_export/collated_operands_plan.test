@@ -14,6 +14,19 @@ CREATE TABLE other(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, p VARCH
 statement ok
 INSERT INTO other VALUES ('A', 'E', 'A', 10), ('c', 'é', 'c', 20), (NULL, NULL, NULL, 30), ('B', 'e', 'b', 40);
 
+# short keys and a VARIANT payload: the optimizer compresses the keys of a join over these tables
+statement ok
+CREATE TABLE short_keys(s VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO short_keys VALUES ('A'), ('a'), ('z');
+
+statement ok
+CREATE TABLE payloads(s VARCHAR COLLATE nocase, p VARCHAR, tag VARIANT);
+
+statement ok
+INSERT INTO payloads VALUES ('A', 'A', 1::VARIANT), ('a', 'a', 2::VARIANT), ('z', 'z', 3::VARIANT);
+
 statement ok
 SET explain_output='all';
 
@@ -219,6 +232,26 @@ query II
 EXPLAIN (SQL) SELECT w.v, o.v FROM words w ASOF JOIN other o ON w.a = o.a AND w.s >= o.s;
 ----
 sql	<REGEX>:[\s\S]*ASOF[\s\S]*noaccent\(r0\.column1\) COLLATE "binary" = "system"\.collations\.noaccent\(r2\.column1\) COLLATE "binary"[\s\S]*nocase\(r0\.column0\) COLLATE nocase >= "system"\.collations\.nocase\(r2\.column0\) COLLATE nocase[\s\S]*
+
+# A join by value over collated columns whose keys the optimizer compresses: the plan compares integers, which name
+# no collation. The text names the columns, whose type in SQL does, and states them under the binary collation.
+query II
+EXPLAIN SELECT r.tag FROM short_keys l JOIN payloads r ON l.s COLLATE "C" = r.s COLLATE "C";
+----
+logical_plan	<!REGEX>:[\s\S]*__internal_compress_string_utinyint[\s\S]*
+logical_opt	<REGEX>:[\s\S]*__internal_compress_string_utinyint[\s\S]*
+physical_plan	<REGEX>:[\s\S]*__internal_compress_string_utinyint[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT r.tag FROM short_keys l JOIN payloads r ON l.s COLLATE "C" = r.s COLLATE "C";
+----
+sql	<REGEX>:[\s\S]*INNER\s+JOIN[\s\S]*ON \(\(r0\.column0 COLLATE "binary" = r3\.column0 COLLATE "binary"\)\)[\s\S]*
+
+# a side that names no collation is written as it is
+query II
+EXPLAIN (SQL) SELECT r.tag FROM short_keys l JOIN payloads r ON l.s COLLATE "C" = r.p;
+----
+sql	<REGEX>:[\s\S]*INNER\s+JOIN[\s\S]*ON \(\(r0\.column1 = r3\.column0 COLLATE "binary"\)\)[\s\S]*
 
 # the join an IN over a subquery is planned as, and the join of an INTERSECT
 query II

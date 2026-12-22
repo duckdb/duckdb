@@ -248,6 +248,16 @@ void OperandCollations::RestateComparison(const Expression &left, const Expressi
 	vector<CollatedOperand> operands;
 	for (auto &side : {reference<const Expression>(left), reference<const Expression>(right)}) {
 		auto &expr = side.get();
+		if (resolve_binding && expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto resolved = resolve_binding(expr.Cast<BoundColumnRefExpression>().Binding());
+			if (resolved && resolved->optimizer_type && *resolved->optimizer_type == expr.GetReturnType()) {
+				// The plan compares the values of the type the optimizer chose (compressed materialization), which
+				// names no collation. The text names the column, and binding it compares under the collation the
+				// column has in SQL.
+				operands.push_back({expr, std::move(resolved->type)});
+				continue;
+			}
+		}
 		operands.push_back({expr, expr.GetReturnType()});
 	}
 	Restate(OperandCollationHandling::PUSHED, operands, stated);

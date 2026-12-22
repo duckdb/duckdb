@@ -58,7 +58,8 @@ public:
 	//! States the operands of an expression the caller owns, in the expression
 	void RestateOwned(Expression &expr);
 	//! Restate for the two sides of a join condition, which the plan holds apart: they are the operands of one
-	//! comparison
+	//! comparison. A side is typed as its text is: the reference to a column the optimizer compressed is written as
+	//! the column, of the type it has in SQL.
 	void RestateComparison(const Expression &left, const Expression &right, StatedOperands &stated);
 
 private:

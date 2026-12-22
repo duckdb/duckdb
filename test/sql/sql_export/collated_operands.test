@@ -27,6 +27,19 @@ CREATE TABLE asof_build(s VARCHAR COLLATE nocase, w INTEGER);
 statement ok
 INSERT INTO asof_build VALUES ('A', 10), ('b', 20), ('B', 30), (NULL, 40);
 
+# short keys and a VARIANT payload: the optimizer compresses the keys of a join over these tables
+statement ok
+CREATE TABLE short_keys(s VARCHAR COLLATE nocase);
+
+statement ok
+INSERT INTO short_keys VALUES ('A'), ('a'), ('z');
+
+statement ok
+CREATE TABLE payloads(s VARCHAR COLLATE nocase, p VARCHAR, tag VARIANT);
+
+statement ok
+INSERT INTO payloads VALUES ('A', 'A', 1::VARIANT), ('a', 'a', 2::VARIANT), ('z', 'z', 3::VARIANT);
+
 statement ok
 SET debug_verify_statement='explain_sql_strict';
 
@@ -393,6 +406,53 @@ SELECT p.v, b.w FROM asof_probe p ASOF JOIN asof_build b ON p.s >= b.s ORDER BY 
 2	10
 3	30
 4	30
+
+# A join by value over collated columns whose keys the optimizer compresses. The plan compares integers, and the text
+# names the columns: they are stated under the binary collation.
+query T
+SELECT r.tag FROM short_keys l JOIN payloads r ON l.s COLLATE "C" = r.s COLLATE "C" ORDER BY ALL;
+----
+1
+2
+3
+
+query T
+SELECT r.tag FROM short_keys l LEFT JOIN payloads r ON l.s COLLATE "C" = r.s COLLATE "C" ORDER BY ALL;
+----
+1
+2
+3
+
+query T
+SELECT r.tag FROM payloads r WHERE r.s COLLATE "C" IN (SELECT s COLLATE "C" FROM short_keys) ORDER BY ALL;
+----
+1
+2
+3
+
+query T
+SELECT r.tag FROM short_keys l JOIN payloads r ON l.s COLLATE "C" = r.p ORDER BY ALL;
+----
+1
+2
+3
+
+query TT
+SELECT l.tag, r.tag FROM payloads l JOIN payloads r ON l.s COLLATE "C" < r.s COLLATE "C" ORDER BY ALL;
+----
+1	2
+1	3
+2	3
+
+# the same join under the collation of the columns
+query T
+SELECT r.tag FROM short_keys l JOIN payloads r ON l.s = r.s ORDER BY ALL;
+----
+1
+1
+2
+2
+3
 
 # subqueries
 query I
