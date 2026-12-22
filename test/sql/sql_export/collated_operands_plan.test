@@ -265,6 +265,28 @@ EXPLAIN (SQL) SELECT v FROM words WHERE s = 'A';
 ----
 sql	<REGEX>:[\s\S]*WHERE \("system"\.collations\.nocase\(r0\.column0\) COLLATE "binary" = CAST\('a' COLLATE "binary" AS VARCHAR\)\)
 
+# A tuple constant whose fields are restated is written by the constructor of a tuple, in a select list and in a
+# filter pushed into a scan. The constructor of a struct takes no two members without a name.
+query II
+EXPLAIN (SQL) SELECT v, hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) AS h FROM words;
+----
+sql	<REGEX>:[\s\S]*"system"\.main\."row"\('x' COLLATE "binary", 'y' COLLATE "binary"\)\) AS h[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, hash(s, row('X' COLLATE nocase, 1)) AS h FROM words;
+----
+sql	<REGEX>:[\s\S]*nocase\(r0\.column0\) COLLATE "binary",\s+"system"\.main\."row"\('x' COLLATE "binary", 1\)\) AS h[\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v FROM words WHERE hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) <> 0;
+----
+sql	<REGEX>:[\s\S]*WHERE \("system"\.main\.hash\(r0\.column4, "system"\.main\."row"\('x' COLLATE "binary", 'y' COLLATE "binary"\)\) != CAST\(0 AS UBIGINT\)\)
+
+query II
+EXPLAIN (SQL) SELECT v, hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) AS h FROM words;
+----
+sql	<!REGEX>:[\s\S]*struct_pack[\s\S]*
+
 # Not restated: a nested operand, which is written under the type it was bound with
 query II
 EXPLAIN (SQL) SELECT v, [s] = ['A'] AS e FROM words;

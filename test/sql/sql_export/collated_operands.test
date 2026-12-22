@@ -156,6 +156,37 @@ SELECT v, [s] = ['A'] AS e, {'x': s} = {'x': 'A'} AS f FROM words ORDER BY v;
 5	false	false
 6	false	false
 
+# A tuple constant whose fields state collations stays a tuple: in a select list and in a filter pushed into a scan
+query IT
+SELECT v, hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) = hash(v, row('x', 'y')) AS e FROM words ORDER BY v;
+----
+1	true
+2	true
+3	true
+4	true
+5	true
+6	true
+
+query ITT
+SELECT v, hash(s, row('X' COLLATE nocase, 1)) = hash(lower(s) COLLATE "C", row('x', 1)) AS e, hash(v, row('X' COLLATE nocase, 'y')) = hash(v, row('x', 'y')) AS f FROM words ORDER BY v;
+----
+1	true	true
+2	true	true
+3	true	true
+4	true	true
+5	true	true
+6	true	true
+
+query I
+SELECT v FROM words WHERE hash(v, row('x' COLLATE "C", 'y' COLLATE "POSIX")) = hash(v, row('x', 'y')) ORDER BY v;
+----
+1
+2
+3
+4
+5
+6
+
 # the collation a function or a CASE propagates into its result
 query ITTT
 SELECT v, typeof(upper(s)) AS x, typeof(concat(a, 'x')) AS y, typeof(CASE WHEN s = 'A' THEN s ELSE 'x' END) AS z FROM words WHERE v = 1;

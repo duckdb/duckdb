@@ -132,8 +132,10 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 		for (auto &child : children) {
 			child.second = StateCollation(child.second, collation, state_default);
 		}
-		// a struct without member names is a tuple again
-		return LogicalType::STRUCT(std::move(children));
+		// a tuple stays one, as it does where the binder collates its fields: a struct is written by another
+		// constructor, which takes no two members without a name
+		return type.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children))
+		                                         : LogicalType::STRUCT(std::move(children));
 	}
 	default:
 		return type;
