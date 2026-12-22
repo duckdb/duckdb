@@ -804,7 +804,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 	ErrorData error;
 	try {
 		if (storage.IsBulkAppend() ||
-		    (append_state.row_start == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
+		    (table.GetTotalRows() == 0 && storage.deleted_rows == 0 && !storage.WritesToDisk())) {
 			// bulk append (at least one full row group, no deletes): move over the storage directly.
 			// Appends to an empty table are also merged directly if the table cannot be written to
 			// disk (temporary / in-memory / read-only, e.g. WAL replay of a read-only attach) -
