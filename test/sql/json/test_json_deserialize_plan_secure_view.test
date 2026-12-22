@@ -1,0 +1,31 @@
+# name: test/sql/json/test_json_deserialize_plan_secure_view.test
+# description: json_deserialize_plan exports a secure view whose body holds an operator without a SQL form
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
+
+statement ok
+CREATE SECURE VIEW v AS SELECT g, count(*) AS c FROM t GROUP BY g ORDER BY g LIMIT 3;
+
+statement ok
+CREATE TABLE view_plan AS SELECT json_serialize_plan('SELECT * FROM v', optimize := true, resolve_bindings := false) AS plan;
+
+query I
+SELECT plan LIKE '%LOGICAL_TOP_KEY_FILTER%' FROM view_plan;
+----
+true
+
+# the body of a secure view is not rendered, the view is referenced by name
+query I
+SELECT json_deserialize_plan(plan).sql LIKE 'SELECT r0.c0 AS c0, r0.c1 AS c1 FROM %.v AS r0(c0, c1)' FROM view_plan;
+----
+true
+
+# the same operator outside a secure view is refused by the exporter
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('SELECT g, count(*) AS c FROM t GROUP BY g ORDER BY g LIMIT 3', optimize := true, resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: The logical operator does not have a SQL AST representation in this exporter

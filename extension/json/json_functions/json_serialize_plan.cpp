@@ -278,43 +278,17 @@ static bool HasResolvedBindings(const LogicalOperator &op) {
 	return resolved;
 }
 
-//! The operator types LogicalPlanSQLExporter renders, which are the ones that implement ToSQL
-static bool OperatorTypeHasSQLForm(const char *type_name) {
-	static constexpr LogicalOperatorType RENDERED_TYPES[] = {LogicalOperatorType::LOGICAL_PROJECTION,
-	                                                         LogicalOperatorType::LOGICAL_FILTER,
-	                                                         LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
-	                                                         LogicalOperatorType::LOGICAL_WINDOW,
-	                                                         LogicalOperatorType::LOGICAL_UNNEST,
-	                                                         LogicalOperatorType::LOGICAL_LIMIT,
-	                                                         LogicalOperatorType::LOGICAL_ORDER_BY,
-	                                                         LogicalOperatorType::LOGICAL_TOP_N,
-	                                                         LogicalOperatorType::LOGICAL_DISTINCT,
-	                                                         LogicalOperatorType::LOGICAL_SAMPLE,
-	                                                         LogicalOperatorType::LOGICAL_PIVOT,
-	                                                         LogicalOperatorType::LOGICAL_SECURE_VIEW,
-	                                                         LogicalOperatorType::LOGICAL_GET,
-	                                                         LogicalOperatorType::LOGICAL_CHUNK_GET,
-	                                                         LogicalOperatorType::LOGICAL_EXPRESSION_GET,
-	                                                         LogicalOperatorType::LOGICAL_DUMMY_SCAN,
-	                                                         LogicalOperatorType::LOGICAL_EMPTY_RESULT,
-	                                                         LogicalOperatorType::LOGICAL_CTE_REF,
-	                                                         LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
-	                                                         LogicalOperatorType::LOGICAL_ANY_JOIN,
-	                                                         LogicalOperatorType::LOGICAL_ASOF_JOIN,
-	                                                         LogicalOperatorType::LOGICAL_CROSS_PRODUCT,
-	                                                         LogicalOperatorType::LOGICAL_POSITIONAL_JOIN,
-	                                                         LogicalOperatorType::LOGICAL_UNION,
-	                                                         LogicalOperatorType::LOGICAL_EXCEPT,
-	                                                         LogicalOperatorType::LOGICAL_INTERSECT,
-	                                                         LogicalOperatorType::LOGICAL_RECURSIVE_CTE,
-	                                                         LogicalOperatorType::LOGICAL_MATERIALIZED_CTE,
-	                                                         LogicalOperatorType::LOGICAL_INSERT,
-	                                                         LogicalOperatorType::LOGICAL_DELETE,
-	                                                         LogicalOperatorType::LOGICAL_UPDATE,
-	                                                         LogicalOperatorType::LOGICAL_MERGE_INTO,
-	                                                         LogicalOperatorType::LOGICAL_CREATE_TABLE,
-	                                                         LogicalOperatorType::LOGICAL_COPY_TO_FILE};
-	for (auto type : RENDERED_TYPES) {
+//! Utility statements whose deserializer casts the parse or create info it reads to its own class without a check
+static bool OperatorTypeIsRefused(const char *type_name) {
+	static constexpr LogicalOperatorType REFUSED_TYPES[] = {
+	    LogicalOperatorType::LOGICAL_ALTER,        LogicalOperatorType::LOGICAL_ATTACH,
+	    LogicalOperatorType::LOGICAL_CONNECT,      LogicalOperatorType::LOGICAL_COPY_DATABASE,
+	    LogicalOperatorType::LOGICAL_CREATE_INDEX, LogicalOperatorType::LOGICAL_DETACH,
+	    LogicalOperatorType::LOGICAL_DISCONNECT,   LogicalOperatorType::LOGICAL_DROP,
+	    LogicalOperatorType::LOGICAL_EXPORT,       LogicalOperatorType::LOGICAL_LOAD,
+	    LogicalOperatorType::LOGICAL_TRANSACTION,  LogicalOperatorType::LOGICAL_VACUUM,
+	};
+	for (auto type : REFUSED_TYPES) {
 		if (StringUtil::CIEquals(EnumUtil::ToChars(type), type_name)) {
 			return true;
 		}
@@ -322,7 +296,7 @@ static bool OperatorTypeHasSQLForm(const char *type_name) {
 	return false;
 }
 
-//! Refuses operators without a SQL form before any of them is deserialized
+//! Refuses those statements before any operator is deserialized
 static void CheckOperatorTypes(yyjson_val *op, idx_t depth = 0) {
 	// the deserializer refuses deeper documents, each operator level nests at least once
 	if (depth >= JsonDeserializer::MAX_NESTING_DEPTH) {
@@ -330,7 +304,7 @@ static void CheckOperatorTypes(yyjson_val *op, idx_t depth = 0) {
 		                             JsonDeserializer::MAX_NESTING_DEPTH);
 	}
 	auto type = yyjson_obj_get(op, "type");
-	if (yyjson_is_str(type) && !OperatorTypeHasSQLForm(yyjson_get_str(type))) {
+	if (yyjson_is_str(type) && OperatorTypeIsRefused(yyjson_get_str(type))) {
 		throw InvalidInputException("json_deserialize_plan: operator type %s has no SQL form", yyjson_get_str(type));
 	}
 	auto children = yyjson_obj_get(op, "children");
