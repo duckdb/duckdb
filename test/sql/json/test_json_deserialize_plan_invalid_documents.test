@@ -1,0 +1,71 @@
+# name: test/sql/json/test_json_deserialize_plan_invalid_documents.test
+# description: json_deserialize_plan reports a document whose operators hold the wrong info as Invalid Input
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
+
+# a CREATE TABLE with the info of a view, a COPY with the info of a LOAD, a COPY whose function cannot read its data
+statement ok
+CREATE TABLE docs AS SELECT * FROM (VALUES
+	('table info', json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('CREATE TABLE z AS SELECT a FROM t', resolve_bindings := false), '$.plans[0]'), json_object('info', json_extract(json_serialize_plan('CREATE VIEW w AS SELECT 1', resolve_bindings := false), '$.plans[0].info')))))::VARCHAR),
+	('copy info', json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('COPY (SELECT a FROM t) TO ''{TEST_DIR}/invalid_document.csv''', resolve_bindings := false), '$.plans[0]'), json_object('copy_info', json_extract(json_serialize_plan('LOAD json', resolve_bindings := false), '$.plans[0].info')))))::VARCHAR),
+	('copy data', json_object('error', false, 'plans', json_array(json_merge_patch(json_extract(json_serialize_plan('COPY (SELECT a FROM t) TO ''{TEST_DIR}/invalid_document.csv''', resolve_bindings := false), '$.plans[0]'), '{"function_has_serialize":true,"function_data":{}}'::JSON)))::VARCHAR),
+	('unknown type', '{"error":false,"plans":[{"type":"LOGICAL_NOPE"}]}'),
+	('no reader', '{"error":false,"plans":[{"type":"LOGICAL_PRAGMA"}]}'),
+	('no plans', '{"error":false}'),
+	('valid', json_serialize_plan('SELECT g FROM t WHERE a > 3', resolve_bindings := false)::VARCHAR)
+) v(name, plan);
+
+query IT
+SELECT name, TRY(json_deserialize_plan(plan)) IS NULL FROM docs ORDER BY name;
+----
+copy data	true
+copy info	true
+no plans	true
+no reader	true
+table info	true
+unknown type	true
+valid	false
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'table info';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: LogicalCreateTable::Deserialize - the info is not that of a table
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'copy info';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: LogicalCopyToFile::Deserialize - copy_info is not the info of a COPY
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'copy data';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: LogicalCopyToFile::Deserialize - copy function csv cannot deserialize its data
+
+statement error
+SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'no reader';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Unsupported type for deserialization of LogicalOperator!
+
+# a table that no longer exists is not an error of the document
+statement ok
+CREATE TABLE gone AS SELECT 1 AS a;
+
+statement ok
+CREATE TABLE stale AS SELECT json_serialize_plan('SELECT a FROM gone', resolve_bindings := false) AS plan;
+
+statement ok
+DROP TABLE gone;
+
+statement error
+SELECT TRY(json_deserialize_plan(plan)) FROM stale;
+----
+Catalog Error
+
+query I
+SELECT count(*) FROM t;
+----
+100
