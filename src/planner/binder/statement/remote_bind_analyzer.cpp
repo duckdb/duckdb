@@ -968,6 +968,10 @@ bool RemoteBindAnalyzer::TryInlineTableFunction(unique_ptr<TableRef> &ref, strin
 		return false;
 	}
 	auto &subquery = replacement->Cast<SubqueryRef>();
+	if (subquery.sample && table_function.sample) {
+		// a subquery carries a single sample, the binder applies both
+		return false;
+	}
 	// like the binder, apply the alias, column aliases and TABLESAMPLE of the call to the subquery
 	if (!table_function.alias.empty()) {
 		subquery.alias = table_function.alias;
@@ -975,7 +979,9 @@ bool RemoteBindAnalyzer::TryInlineTableFunction(unique_ptr<TableRef> &ref, strin
 	if (!table_function.column_name_alias.empty()) {
 		subquery.column_name_alias = std::move(table_function.column_name_alias);
 	}
-	subquery.sample = std::move(table_function.sample);
+	if (table_function.sample) {
+		subquery.sample = std::move(table_function.sample);
+	}
 	// the call may reference earlier FROM items, so the exported SQL must keep LATERAL. Binding treats an explicit
 	// LATERAL like a generated subquery. A sampled subquery cannot be LATERAL, and cannot be correlated either
 	if (!subquery.sample) {

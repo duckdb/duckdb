@@ -1,9 +1,11 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/function/table_function.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -56,6 +58,14 @@ struct TestQueryPushdownStorageExtension : StorageExtension {
 		};
 	}
 };
+
+//! Replaces a call with a subquery that has a TABLESAMPLE of its own
+unique_ptr<TableRef> SampledReplacement(ClientContext &context) {
+	Parser parser(context);
+	parser.ParseQuery("SELECT * FROM (SELECT * FROM sample_input) TABLESAMPLE 2 ROWS");
+	auto &statement = parser.statements[0]->Cast<SelectStatement>();
+	return std::move(statement.node->Cast<SelectNode>().from_table);
+}
 
 void RequirePushed(Connection &con, const string &sql) {
 	pushed_nodes.clear();
@@ -130,6 +140,23 @@ TEST_CASE("A query() call over a remote catalog is pushed down", "[api]") {
 	REQUIRE_THAT(pushed_nodes[0], Catch::Matchers::Contains("TABLESAMPLE"));
 	RequireNotPushed(con, "SELECT count(*) FROM query('SELECT i FROM local_tbl') TABLESAMPLE 2 ROWS", {2});
 
+	// a TABLESAMPLE of the replacement itself is kept, also when the call has one
+	TableFunction sampled("probe_sampled", vector<LogicalType> {}, nullptr, nullptr);
+	sampled.bind_replace = [](ClientContext &context, TableFunctionBindInput &) {
+		return SampledReplacement(context);
+	};
+	sampled.constant_replace = [](ClientContext &context, const vector<Value> &) {
+		return SampledReplacement(context);
+	};
+	con.context->RunFunctionInTransaction([&]() {
+		CreateTableFunctionInfo info(sampled);
+		Catalog::GetSystemCatalog(*con.context).CreateTableFunction(*con.context, info);
+	});
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE sample_input AS SELECT range AS i FROM range(5)"));
+	RequireNotPushed(con, "SELECT count(*) FROM probe_sampled()", {2});
+	RequireNotPushed(con, "SELECT count(*) FROM probe_sampled() TABLESAMPLE 1 ROWS", {1});
+	RequireNotPushed(con, "SELECT count(a) FROM probe_sampled() t(a) TABLESAMPLE 4 ROWS", {2});
+
 	// nested query() calls
 	RequirePushed(con, "FROM query('FROM query(''SELECT count(*) FROM s.tbl'')')");
 
@@ -192,6 +219,9 @@ TEST_CASE("query() calls that cannot be inlined are left to the binder", "[api]"
 	RequireNotPushed(con, "FROM query('SELECT count(*) FROM s.tbl')", {"macro"});
 	REQUIRE_NO_FAIL(con.Query("DROP MACRO TABLE query"));
 	RequirePushed(con, "FROM query('SELECT count(*) FROM s.tbl')");
+	// so does a table macro named query in a WITH clause
+	RequireNotPushed(con, "WITH MACRO query(x) AS TABLE (SELECT 'macro') FROM query('SELECT count(*) FROM s.tbl')",
+	                 {"macro"});
 
 	// a string that expands to itself reports the depth error instead of inlining without bound
 	REQUIRE_NO_FAIL(con.Query("SET max_expression_depth = 50"));
