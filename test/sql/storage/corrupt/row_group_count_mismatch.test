@@ -12,3 +12,9 @@ statement error
 SELECT * FROM t;
 ----
 Data Corruption Error: Corrupted database - loaded column with index 0, count 200 did not match count of row group 201
+
+# a retried scan must keep reporting the corruption, not read past the column's actual count
+statement error
+SELECT * FROM t;
+----
+Data Corruption Error: Corrupted database - loaded column with index 0, count 200 did not match count of row group 201

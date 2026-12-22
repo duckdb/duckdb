@@ -216,13 +216,16 @@ void RowGroup::LoadColumn(storage_t c) const {
 	auto &types = GetCollection().GetTypes();
 	auto &block_pointer = column_pointers[c];
 	MetadataReader column_data_reader(metadata_manager, block_pointer);
-	this->columns[c] = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
-	is_loaded[c] = true;
-	if (this->columns[c]->count != this->count) {
+	auto loaded_column = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
+	if (loaded_column->count != this->count) {
+		// validate before publishing: a column published as loaded is never re-checked, so a retried
+		// scan after this throw would read past the column's actual count
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
-		                              c, this->columns[c]->count.load(), this->count.load());
+		                              c, loaded_column->count.load(), this->count.load());
 	}
+	this->columns[c] = std::move(loaded_column);
+	is_loaded[c] = true;
 }
 
 void RowGroup::UnloadColumn(storage_t c) {
