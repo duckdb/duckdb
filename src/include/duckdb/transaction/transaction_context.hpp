@@ -109,8 +109,10 @@ private:
 	atomic<transaction_t> active_query_id = MAXIMUM_QUERY_ID;
 	ErrorData autocheckpoint_error;
 
-	void SetCurrentTransaction(shared_ptr<MetaTransaction> transaction);
-	shared_ptr<MetaTransaction> TakeCurrentTransaction();
+	//! Replaces current_transaction under current_transaction_lock and returns the previous one
+	shared_ptr<MetaTransaction> SetCurrentTransaction(shared_ptr<MetaTransaction> transaction);
+	//! Clears the transaction context state and returns the previous current_transaction
+	shared_ptr<MetaTransaction> TakeAndClearTransaction();
 	shared_ptr<MetaTransaction> GetCurrentTransaction();
 	void RollbackTransaction(const shared_ptr<MetaTransaction> &transaction, optional_ptr<ErrorData> error);
 	//! Joins `transaction` and continues in it, discarding the current transaction (if any)

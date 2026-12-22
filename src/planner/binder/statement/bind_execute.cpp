@@ -71,13 +71,13 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	if (prepared->RequireRebind(context, bind_values)) {
 		rebind = RebindQueryInfo::ATTEMPT_TO_REBIND;
 	}
-	for (auto &state : context.GetContext().GetRegisteredState().States()) {
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		BindPreparedStatementCallbackInfo info {*prepared, bind_values};
-		auto new_rebind = state->OnRebindPreparedStatement(context, info, rebind);
+		auto new_rebind = state.OnRebindPreparedStatement(context, info, rebind);
 		if (new_rebind == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 			rebind = RebindQueryInfo::ATTEMPT_TO_REBIND;
 		}
-	}
+	});
 	PreparedExecution result;
 	result.prepared = std::move(prepared);
 	result.bind_values = std::move(bind_values);
