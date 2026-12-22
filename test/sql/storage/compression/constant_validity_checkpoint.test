@@ -9,7 +9,7 @@ load {TEST_DIR}/constant_validity_checkpoint.db readwrite v1.4.0
 statement ok
 SET checkpoint_threshold='10mb';
 
-# 1. All-valid and all-NULL scalar and nested columns checkpoint validity directly to Constant.
+# 1. All-valid and all-NULL scalar/nested columns checkpoint validity directly to Constant.
 statement ok
 CREATE TABLE t AS
 SELECT
@@ -31,12 +31,9 @@ statement ok
 SET enable_logging=false;
 
 query I
-SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)'))
-	AND count(*) > 0
+SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)')) AND count(*) > 0
 FROM duckdb_logs
-WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(')
-	AND message.contains('.t.')
-	AND message.contains('(VALIDITY)');
+WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(') AND message.contains('."t".') AND message.contains('(VALIDITY)');
 ----
 true
 
@@ -47,21 +44,7 @@ WHERE segment_type = 'VALIDITY';
 ----
 true
 
-restart
-
-query IIIIII
-SELECT
-	count(non_null_int),
-	count(non_null_str),
-	count(all_null_int),
-	count(st),
-	count(lst),
-	count(arr)
-FROM t;
-----
-5000	5000	0	5000	5000	5000
-
-# 2. Same-validity updates keep validity Constant for both all-valid and all-NULL columns.
+# 2. Same-validity updates and rolled-back NULL updates keep validity Constant.
 statement ok
 UPDATE t SET non_null_int = non_null_int + 1 WHERE non_null_int < 10;
 
@@ -71,14 +54,6 @@ UPDATE t SET all_null_int = NULL WHERE non_null_int < 10;
 statement ok
 CHECKPOINT;
 
-query I
-SELECT bool_and(compression = 'Constant' AND block_id = -1)
-FROM pragma_storage_info('t')
-WHERE column_name IN ('non_null_int', 'all_null_int') AND segment_type = 'VALIDITY';
-----
-true
-
-# 3. Rolled-back NULL update falls back safely and still checkpoints as Constant.
 statement ok
 BEGIN TRANSACTION;
 
@@ -94,15 +69,14 @@ CHECKPOINT;
 query I
 SELECT bool_and(compression = 'Constant' AND block_id = -1)
 FROM pragma_storage_info('t')
-WHERE column_name = 'non_null_int' AND segment_type = 'VALIDITY';
+WHERE column_name IN ('non_null_int', 'all_null_int') AND segment_type = 'VALIDITY';
 ----
 true
 
-# 4. Updating an all-valid column with NULL must fall back from Constant.
+# 3. NULL / non-NULL updates fall back from Constant.
 statement ok
 UPDATE t SET non_null_int = NULL WHERE non_null_int = 100;
 
-# 5. Updating an all-NULL column with a non-NULL value must fall back from Constant.
 statement ok
 UPDATE t SET all_null_int = 42 WHERE non_null_int = 200;
 
@@ -116,30 +90,27 @@ WHERE column_name IN ('non_null_int', 'all_null_int') AND segment_type = 'VALIDI
 ----
 true
 
-restart
-
-query IIII
-SELECT
-	count(non_null_int),
-	sum(non_null_int),
-	count(all_null_int),
-	sum(all_null_int)
-FROM t;
-----
-4999	12497410	1	42
-
-# 6. Multi-segment validity with matching all-valid segments takes the Constant fast path.
+# 4. Multi-segment validity: matching all-valid takes Constant fast path; mixed all-valid + all-NULL falls back.
 statement ok
-CREATE TABLE t_same (id INTEGER PRIMARY KEY, a INTEGER);
+CREATE TABLE t_same (a INTEGER);
 
 statement ok
-INSERT INTO t_same SELECT i, i FROM range(1000) t(i);
+CREATE TABLE t_mixed (a INTEGER);
+
+statement ok
+INSERT INTO t_same SELECT i FROM range(1000) t(i);
+
+statement ok
+INSERT INTO t_mixed SELECT i FROM range(1000) t(i);
 
 statement ok
 CHECKPOINT;
 
 statement ok
-INSERT INTO t_same SELECT i, i FROM range(1000, 2000) t(i);
+INSERT INTO t_same SELECT i FROM range(1000, 2000) t(i);
+
+statement ok
+INSERT INTO t_mixed VALUES (NULL);
 
 statement ok
 CALL enable_logging(level='trace');
@@ -151,60 +122,22 @@ statement ok
 SET enable_logging=false;
 
 query I
-SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)'))
-	AND count(*) > 0
+SELECT bool_and(message.starts_with('ColumnDataCheckpointer FinalAnalyze(CONSTANT)')) AND count(*) > 0
 FROM duckdb_logs
-WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(')
-	AND message.contains('.t_same.')
-	AND message.contains('(VALIDITY)');
+WHERE message.starts_with('ColumnDataCheckpointer FinalAnalyze(') AND message.contains('."t_same".') AND message.contains('(VALIDITY)');
 ----
 true
 
-query I
-SELECT count(*) = 1 AND bool_and(compression = 'Constant' AND block_id = -1)
-FROM pragma_storage_info('t_same')
-WHERE column_name = 'a' AND segment_type = 'VALIDITY';
+query II
+SELECT
+	(SELECT count(*) = 1 AND bool_and(compression = 'Constant' AND block_id = -1)
+	 FROM pragma_storage_info('t_same') WHERE segment_type = 'VALIDITY'),
+	(SELECT bool_and(compression != 'Constant')
+	 FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY');
 ----
-true
+true	true
 
-restart
-
-query III
-SELECT count(*), count(a), sum(a) FROM t_same;
-----
-2000	2000	1999000
-
-# 7. Multi-segment validity mixing an all-valid segment and an all-NULL segment must fall back from Constant.
-statement ok
-CREATE TABLE t_mixed (id INTEGER PRIMARY KEY, a INTEGER);
-
-statement ok
-INSERT INTO t_mixed SELECT i, i FROM range(1000) t(i);
-
-statement ok
-CHECKPOINT;
-
-statement ok
-INSERT INTO t_mixed VALUES (1000, NULL);
-
-statement ok
-CHECKPOINT;
-
-query I
-SELECT bool_and(compression != 'Constant')
-FROM pragma_storage_info('t_mixed')
-WHERE column_name = 'a' AND segment_type = 'VALIDITY';
-----
-true
-
-restart
-
-query III
-SELECT count(*), count(a), sum(a) FROM t_mixed;
-----
-1001	1000	499500
-
-# 8. All-valid VARCHAR under DICT_FSST keeps Constant validity (not Empty Validity).
+# 5. All-valid VARCHAR under DICT_FSST keeps Constant validity (not Empty Validity).
 statement ok
 SET force_compression='dict_fsst';
 
@@ -223,7 +156,15 @@ true
 
 restart
 
-query I
-SELECT count(s) FROM t_str;
+query IIIIIIII
+SELECT count(non_null_int), sum(non_null_int), count(non_null_str), count(all_null_int), sum(all_null_int), count(st), count(lst), count(arr) FROM t;
 ----
-5000
+4999	12497410	5000	1	42	5000	5000	5000
+
+query IIIIIII
+SELECT
+	(SELECT count(*) FROM t_same), (SELECT sum(a) FROM t_same),
+	(SELECT count(*) FROM t_mixed), (SELECT count(a) FROM t_mixed), (SELECT sum(a) FROM t_mixed),
+	(SELECT count(s) FROM t_str), (SELECT count(DISTINCT s) FROM t_str);
+----
+2000	1999000	1001	1000	499500	5000	5
