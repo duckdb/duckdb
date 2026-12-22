@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_batch_copy_to_file.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"

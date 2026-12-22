@@ -13,7 +13,9 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -949,15 +951,6 @@ block_id_t SingleFileBlockManager::GetFreeBlockId() {
 
 block_id_t SingleFileBlockManager::GetFreeBlockIdForCheckpoint() {
 	return GetFreeBlockIdInternal(FreeBlockType::CHECKPOINTED_BLOCK);
-}
-
-block_id_t SingleFileBlockManager::PeekFreeBlockId() {
-	lock_guard<mutex> lock(single_file_block_lock);
-	if (!free_list.empty()) {
-		return *free_list.begin();
-	} else {
-		return max_block;
-	}
 }
 
 void SingleFileBlockManager::MarkBlockAsCheckpointed(block_id_t block_id) {

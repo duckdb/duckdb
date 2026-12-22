@@ -25,7 +25,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -406,9 +406,9 @@ public:
 		// add the entry first: commits up to its commit are scanned, later ones reach its deltas,
 		// and the scan range fixed after this covers every row of those commits
 		if (bind_data.index_template) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_template);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_template);
 		} else if (bind_data.index_build_info) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_build_info);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_build_info);
 		}
 	}
 

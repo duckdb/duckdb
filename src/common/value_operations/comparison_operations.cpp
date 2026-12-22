@@ -4,7 +4,8 @@
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/common/types/vector.hpp"
-#include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/common/types/variant_comparison.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 
 namespace duckdb {
 
@@ -123,22 +124,16 @@ static bool TemplatedBooleanOperation(const Value &left, const Value &right) {
 		return OP::Operation(StringValue::Get(left), StringValue::Get(right));
 	case PhysicalType::STRUCT: {
 		if (left_type.id() == LogicalTypeId::VARIANT) {
-			Vector left_vec(left.type());
-			Vector right_vec(right.type());
-			left_vec.Reference(left, count_t(1));
-			right_vec.Reference(right, count_t(1));
-
-			RecursiveUnifiedVectorFormat left_format;
-			RecursiveUnifiedVectorFormat right_format;
-			Vector::RecursiveToUnifiedFormat(left_vec, left_format);
-			Vector::RecursiveToUnifiedFormat(right_vec, right_format);
-
-			UnifiedVariantVectorData left_variant_data(left_format);
-			UnifiedVariantVectorData right_variant_data(right_format);
-
-			auto left_value = VariantUtils::ConvertVariantToValue(left_variant_data, 0, 0);
-			auto right_value = VariantUtils::ConvertVariantToValue(right_variant_data, 0, 0);
-			return TemplatedBooleanOperation<OP>(left_value, right_value);
+			// VARIANT values can have different internal representations, so they compare by their comparator keys, as
+			// they do in a vector, which orders the values of all types
+			Vector left_vec(left, count_t(1));
+			Vector right_vec(right, count_t(1));
+			Vector left_key(LogicalType::BLOB, 1);
+			Vector right_key(LogicalType::BLOB, 1);
+			CreateVariantComparatorKeys(left_vec, 1, left_key);
+			CreateVariantComparatorKeys(right_vec, 1, right_key);
+			return OP::Operation(FlatVector::GetData<string_t>(left_key)[0],
+			                     FlatVector::GetData<string_t>(right_key)[0]);
 		}
 		auto &left_children = StructValue::GetChildren(left);
 		auto &right_children = StructValue::GetChildren(right);
