@@ -12,6 +12,7 @@ unique_ptr<LogicalGet> LateMaterializationHelper::CreateLHSGet(const LogicalGet 
 	new_get->projection_ids = rhs.projection_ids;
 	new_get->parameters = rhs.parameters;
 	new_get->named_parameters = rhs.named_parameters;
+	new_get->bound_names = rhs.bound_names;
 	new_get->input_table_types = rhs.input_table_types;
 	new_get->input_table_names = rhs.input_table_names;
 	auto &column_ids = rhs.GetColumnIds();

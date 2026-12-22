@@ -201,3 +201,26 @@ query I
 SELECT json_deserialize_plan(doc).sql IS NOT NULL FROM shrunk WHERE name = 'parquet first column';
 ----
 true
+
+# late materialization reads the file with a second scan, which keeps the names as well
+statement ok
+COPY (SELECT * FROM (VALUES (1, 10, 100), (2, 20, 200)) t(k, a, b)) TO '{TEMP_DIR}/drift_late.parquet';
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/drift_late.parquet'') ORDER BY k LIMIT 1', optimize := true, resolve_bindings := false));
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported'));
+----
+100
+
+statement ok
+COPY (SELECT k, b, a FROM (VALUES (1, 10, 100), (2, 20, 200)) t(k, a, b)) TO '{TEMP_DIR}/drift_late.parquet';
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Serialization Error: Table function deserialization failure in function "read_parquet" - column 2 was serialized with name "b", but now has name "a"
