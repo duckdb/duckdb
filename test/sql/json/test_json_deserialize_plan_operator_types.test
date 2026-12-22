@@ -9,7 +9,7 @@ CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
 
 # statements the SQL exporter does not render are refused by their operator type
 statement ok
-CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('SET threads = 2'), ('RESET threads'), ('CREATE VIEW v AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''x''')) v(statement);
+CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('SET threads = 2'), ('RESET threads'), ('CREATE VIEW v AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''{TEST_DIR}/plan_export''')) v(statement);
 
 query III
 SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM refused;
@@ -96,8 +96,12 @@ SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOG
 ----
 Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
 
+# stored in a table, so that statement verification does not format the document as a constant
+statement ok
+CREATE TABLE deep AS SELECT ('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 200000) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 200000) || ']}')::JSON AS plan;
+
 statement error
-SELECT json_deserialize_plan(('{"error":false,"plans":[' || repeat('{"type":"LOGICAL_FILTER","children":[', 200000) || '{"type":"LOGICAL_DUMMY_SCAN","table_index":0}' || repeat(']}', 200000) || ']}')::JSON) AS result;
+SELECT json_deserialize_plan(plan) AS result FROM deep;
 ----
 Serialization Error: Serialized JSON exceeds the maximum nesting depth of 256
 
