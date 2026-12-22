@@ -44,14 +44,26 @@ SET GLOBAL metadata_compaction = true;
 statement ok
 INSERT INTO t0 VALUES (1);
 
+# remember the metadata blocks of the fragmented file
+statement ok
+CREATE TEMPORARY TABLE old_blocks AS SELECT DISTINCT block_id FROM pragma_metadata_info();
+
 # the compaction rewrites every chain, including the delete chains it has to load
 statement ok
 CHECKPOINT;
 
+# no pre-compaction metadata block survives the checkpoint
 query I
-SELECT count(*) <= 3 FROM pragma_metadata_info();
+SELECT count(*) FROM pragma_metadata_info() WHERE block_id IN (SELECT block_id FROM old_blocks);
 ----
-true
+0
+
+query III
+SELECT count(*), sum(i), count(*) FILTER (WHERE i % 1000 = 7) FROM d;
+----
+499500	124874996500	0
+
+restart
 
 query III
 SELECT count(*), sum(i), count(*) FILTER (WHERE i % 1000 = 7) FROM d;
