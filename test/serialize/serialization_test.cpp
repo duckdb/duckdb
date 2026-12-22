@@ -330,30 +330,37 @@ TEST_CASE("Test the empty member name STRUCT marker is only written for v2.1.0 r
 
 TEST_CASE("Test the bytes_as_text marker is only written for v2.1.0 readers", "[serialization]") {
 	// readers before v2.1.0 fail on the unknown marker, so older targets keep the raw bytes
-	auto value = Value("123456789012345678901234567890123456789012345").DefaultCastAs(LogicalType::BIGNUM);
-	auto &bytes = StringValue::Get(value);
-	for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
-		INFO(GetStorageVersionName(version, false));
-		Allocator allocator;
-		MemoryStream stream(allocator);
-		SerializationOptions options;
-		options.storage_compatibility.storage_version = version;
-		BinarySerializer::Serialize(value, stream, options);
-		stream.Rewind();
-		BinaryDeserializer deserializer(stream);
-		deserializer.Begin();
-		deserializer.ReadProperty<LogicalType>(100, "type");
-		deserializer.ReadProperty<bool>(101, "is_null");
-		auto written = deserializer.ReadProperty<string>(102, "value");
-		if (version >= StorageVersion::V2_1_0) {
-			REQUIRE(written == Blob::ToString(bytes));
-			REQUIRE(deserializer.ReadProperty<bool>(104, "bytes_as_text"));
-		} else {
-			// not decomposed: the raw bytes are no valid text for a failure message
-			REQUIRE((written == bytes));
+	const string digits = "123456789012345678901234567890123456789012345";
+	vector<Value> values;
+	values.push_back(Value(digits).DefaultCastAs(LogicalType::BIGNUM));
+	values.push_back(Value(digits).DefaultCastAs(LogicalType::DECIMAL(45, 0)));
+	values.push_back(Value("101").DefaultCastAs(LogicalType::BIT));
+	for (auto &value : values) {
+		REQUIRE(value.type().InternalType() == PhysicalType::VARCHAR);
+		auto &bytes = StringValue::Get(value);
+		for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+			INFO(value.type().ToString() << " " << GetStorageVersionName(version, false));
+			Allocator allocator;
+			MemoryStream stream(allocator);
+			SerializationOptions options;
+			options.storage_compatibility.storage_version = version;
+			BinarySerializer::Serialize(value, stream, options);
+			stream.Rewind();
+			BinaryDeserializer deserializer(stream);
+			deserializer.Begin();
+			deserializer.ReadProperty<LogicalType>(100, "type");
+			deserializer.ReadProperty<bool>(101, "is_null");
+			auto written = deserializer.ReadProperty<string>(102, "value");
+			if (version >= StorageVersion::V2_1_0) {
+				REQUIRE(written == Blob::ToString(bytes));
+				REQUIRE(deserializer.ReadProperty<bool>(104, "bytes_as_text"));
+			} else {
+				// not decomposed: the raw bytes are no valid text for a failure message
+				REQUIRE((written == bytes));
+			}
+			// fails on a field that was not read
+			REQUIRE_NOTHROW(deserializer.End());
 		}
-		// fails on a field that was not read
-		REQUIRE_NOTHROW(deserializer.End());
 	}
 }
 
