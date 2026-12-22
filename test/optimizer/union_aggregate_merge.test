@@ -129,6 +129,30 @@ apr	NULL	0
 feb	12750	250
 mar	10000	250
 
+# the same branches as a prepared statement, whose parameters reach the scans as constants at every execution
+
+statement ok
+PREPARE branches AS SELECT 'a' AS name, sum(amount), count(*) FROM sales WHERE month = $1 UNION ALL SELECT 'b', sum(amount), count(*) FROM sales WHERE month = $2 UNION ALL SELECT 'c', sum(amount), count(*) FROM sales WHERE month = $3 UNION ALL SELECT 'd', sum(amount), count(*) FROM sales WHERE month = $4;
+
+query III
+EXECUTE branches(1, 4, 2, 3);
+----
+a	10000	250
+b	NULL	0
+c	12750	250
+d	10000	250
+
+query III
+EXECUTE branches(5, 6, 7, 8);
+----
+a	10000	250
+b	12750	250
+c	10000	250
+d	12250	250
+
+statement ok
+DEALLOCATE branches;
+
 query III
 SELECT 'jan' AS name, sum(amount), count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'none', sum(amount), count(*) FROM sales WHERE month = 13 UNION ALL SELECT 'feb', sum(amount), count(*) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', sum(amount), count(*) FROM sales WHERE month = 3 UNION ALL SELECT 'apr', sum(amount), count(*) FROM sales WHERE month = 4;
 ----
