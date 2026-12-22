@@ -102,8 +102,10 @@ public:
 
 	//! Register an instance. Throws if the name is already registered.
 	void Add(ExternalResource instance);
-	//! Record an instance: a no-op for an identical (name, type, handle) record, returning false; otherwise it is
-	//! added, also under a name other records use, and true is returned.
+	//! Record an instance: a no-op for an identical record, returning false; otherwise it is added, also under
+	//! a name other records use, and true is returned. Re-registering an existing (name, type, handle) with
+	//! different metadata (uri, attached_db_type, deleter_function) throws - a record cannot be changed in
+	//! place - except for a lazy record, which carries no metadata and defers to what is stored.
 	bool Record(ExternalResource instance);
 	//! Remove the single record matching the selector: the name, narrowed by the type (when non-empty) and the
 	//! handle (when non-NULL). Returns it if exactly one matches, nullptr if none; throws if several match,

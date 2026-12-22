@@ -27,11 +27,31 @@ SELECT name, uri, attached_db_type, handle FROM duckdb_external_resources() WHER
 ----
 r2	NULL	NULL	{id=def}
 
-# One rule for a taken name, shared with REGISTER: an identical (name, type, handle) record is a no-op.
+# One rule for a taken name, shared with REGISTER: a fully identical record is a no-op.
 query I
-SELECT registered FROM register_external_resource('mock@local', 'r1', MAP {'id': 'abc'});
+SELECT registered FROM register_external_resource('mock@local', 'r1', MAP {'id': 'abc'},
+    uri := 'quack:localhost:9494', attached_db_type := 'quack', deleter_function := 'mock_destroy');
 ----
 false
+
+# Re-registering the identity with different metadata is an error, not a silent drop: the record cannot be
+# changed in place. The error names the stored values and the deregister call that frees the slot.
+statement error
+CALL register_external_resource('mock@local', 'r1', MAP {'id': 'abc'}, deleter_function := 'other_destroy');
+----
+<REGEX>:.*external resource "r1" is already registered with uri := 'quack:localhost:9494', attached_db_type := 'quack' and deleter_function := 'mock_destroy'. A record cannot be changed in place: run deregister_external_resource\('r1', type := 'mock@local', handle := MAP \{'id': 'abc'\}::MAP\(VARCHAR, VARCHAR\)\) to free it, then register again.*
+
+# Also when the stored record has no metadata and the new registration brings some.
+statement error
+CALL register_external_resource('mock@local', 'r2', MAP {'id': 'def'}, uri := 'quack:elsewhere:1');
+----
+<REGEX>:.*external resource "r2" is already registered with uri := NULL.*
+
+# A lazy REGISTER of the same identity carries no metadata of its own and defers to the stored record.
+query TTTT
+REGISTER EXTERNAL RESOURCE 'mock@local' AS r1 FROM MAP {'id': 'abc'};
+----
+pre-existing	r1	mock@local	{id=abc}
 
 # A different handle under the name is a second record; a use of the name fails until one is deregistered.
 query I
