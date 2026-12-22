@@ -1539,3 +1539,39 @@ TEST_CASE("Test clear appender data in C API", "[capi]") {
 
 	tester.Cleanup();
 }
+
+TEST_CASE("Test normalizing invalid UTF-8 appended through the C API", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE strings (id INTEGER, s VARCHAR)"));
+	{
+		CAPIAppender appender(tester, nullptr, "strings");
+		const char *rows[] = {"e\xCC\x81",
+		                      "a\xFF"
+		                      "b",
+		                      "cafe\xCC\x81", "\xC3", "plain"};
+		for (idx_t i = 0; i < 5; i++) {
+			REQUIRE(duckdb_appender_begin_row(appender) == DuckDBSuccess);
+			REQUIRE(duckdb_append_int32(appender, static_cast<int32_t>(i)) == DuckDBSuccess);
+			REQUIRE(duckdb_append_varchar_length(appender, rows[i], strlen(rows[i])) == DuckDBSuccess);
+			REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
+		}
+	}
+
+	auto result = tester.Query("SELECT hex(nfc_normalize(s)) FROM strings ORDER BY id");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<string>(0, 0) == "C3A9");
+	REQUIRE(result->Fetch<string>(0, 1) == "61FF62");
+	REQUIRE(result->Fetch<string>(0, 2) == "636166C3A9");
+	REQUIRE(result->Fetch<string>(0, 3) == "C3");
+	REQUIRE(result->Fetch<string>(0, 4) == "706C61696E");
+
+	result = tester.Query("SELECT hex(nfd_normalize(s)) FROM strings ORDER BY id");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<string>(0, 0) == "65CC81");
+	REQUIRE(result->Fetch<string>(0, 1) == "61FF62");
+	REQUIRE(result->Fetch<string>(0, 2) == "63616665CC81");
+
+	tester.Cleanup();
+}

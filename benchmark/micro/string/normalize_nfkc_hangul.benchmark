@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfkc_hangul.benchmark
+# description: NFKC normalization of Hangul text
+# group: [string]
+
+name NFKC Normalize (Hangul)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfkc_normalize(hangul))) FROM strings

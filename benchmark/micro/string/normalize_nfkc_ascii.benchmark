@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfkc_ascii.benchmark
+# description: NFKC normalization of ASCII text
+# group: [string]
+
+name NFKC Normalize (ASCII)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfkc_normalize(ascii))) FROM strings

@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfc_latin_nfc.benchmark
+# description: NFC normalization of Latin NFC text
+# group: [string]
+
+name NFC Normalize (Latin NFC)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfc_normalize(latin_nfc))) FROM strings

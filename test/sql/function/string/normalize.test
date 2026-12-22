@@ -1,0 +1,323 @@
+# name: test/sql/function/string/normalize.test
+# description: Test nfc_normalize, nfd_normalize, nfkc_normalize, nfkd_normalize, COLLATE NFC and strip_accents
+# group: [string]
+
+# The four forms on one string that composes, one that decomposes and one compatibility character
+query IIII
+SELECT hex(nfc_normalize('e' || chr(769))),
+       hex(nfd_normalize('e' || chr(769))),
+       hex(nfkc_normalize('e' || chr(769))),
+       hex(nfkd_normalize('e' || chr(769)))
+----
+C3A9	65CC81	C3A9	65CC81
+
+query IIII
+SELECT hex(nfc_normalize(chr(233))),
+       hex(nfd_normalize(chr(233))),
+       hex(nfkc_normalize(chr(233))),
+       hex(nfkd_normalize(chr(233)))
+----
+C3A9	65CC81	C3A9	65CC81
+
+# U+2460 CIRCLED DIGIT ONE and U+FB01 LATIN SMALL LIGATURE FI only change under the compatibility forms
+query IIII
+SELECT nfc_normalize(chr(9312)), nfd_normalize(chr(9312)), nfkc_normalize(chr(9312)), nfkd_normalize(chr(9312))
+----
+①	①	1	1
+
+query IIII
+SELECT nfc_normalize(chr(64257)), nfd_normalize(chr(64257)), nfkc_normalize(chr(64257)), nfkd_normalize(chr(64257))
+----
+ﬁ	ﬁ	fi	fi
+
+# NFKC composes what the compatibility decomposition leaves behind: U+1E9B U+0323 becomes U+1E69
+query IIII
+SELECT hex(nfc_normalize(chr(7835) || chr(803))),
+       hex(nfd_normalize(chr(7835) || chr(803))),
+       hex(nfkc_normalize(chr(7835) || chr(803))),
+       hex(nfkd_normalize(chr(7835) || chr(803)))
+----
+E1BA9BCCA3	C5BFCCA3CC87	E1B9A9	73CCA3CC87
+
+# Canonical ordering: U+0301 (class 230) must follow U+0328 (class 202)
+query II
+SELECT hex(nfc_normalize('a' || chr(769) || chr(808))), hex(nfd_normalize('a' || chr(769) || chr(808)))
+----
+C485CC81	61CCA8CC81
+
+# NULL and the empty string
+query IIII
+SELECT nfc_normalize(NULL), nfd_normalize(NULL), nfkc_normalize(NULL), nfkd_normalize(NULL)
+----
+NULL	NULL	NULL	NULL
+
+query IIII
+SELECT nfc_normalize(''), nfd_normalize(''), nfkc_normalize(''), nfkd_normalize('')
+----
+(empty)	(empty)	(empty)	(empty)
+
+statement ok
+CREATE TABLE strings (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO strings VALUES
+    (1, 'plain ascii'),
+    (2, 'e' || chr(769)),
+    (3, chr(233)),
+    (4, NULL),
+    (5, ''),
+    (6, chr(9312) || chr(64257)),
+    (7, chr(44032) || chr(4519)),
+    (8, 'Привет'),
+    (9, 'a' || chr(769) || chr(808))
+
+query II
+SELECT id, hex(nfc_normalize(s)) FROM strings ORDER BY id
+----
+1	706C61696E206173636969
+2	C3A9
+3	C3A9
+4	NULL
+5	(empty)
+6	E291A0EFAC81
+7	EAB080E186A7
+8	D09FD180D0B8D0B2D0B5D182
+9	C485CC81
+
+query II
+SELECT id, hex(nfd_normalize(s)) FROM strings ORDER BY id
+----
+1	706C61696E206173636969
+2	65CC81
+3	65CC81
+4	NULL
+5	(empty)
+6	E291A0EFAC81
+7	E18480E185A1E186A7
+8	D09FD180D0B8D0B2D0B5D182
+9	61CCA8CC81
+
+query II
+SELECT id, hex(nfkc_normalize(s)) FROM strings ORDER BY id
+----
+1	706C61696E206173636969
+2	C3A9
+3	C3A9
+4	NULL
+5	(empty)
+6	316669
+7	EAB080E186A7
+8	D09FD180D0B8D0B2D0B5D182
+9	C485CC81
+
+query II
+SELECT id, hex(nfkd_normalize(s)) FROM strings ORDER BY id
+----
+1	706C61696E206173636969
+2	65CC81
+3	65CC81
+4	NULL
+5	(empty)
+6	316669
+7	E18480E185A1E186A7
+8	D09FD180D0B8D0B2D0B5D182
+9	61CCA8CC81
+
+# A value may hold zero bytes of its own, which must come back whole
+statement ok
+CREATE TABLE zero_bytes AS
+SELECT i AS id, 'a' || chr(0) || 'e' || chr(769) || chr(0) || repeat('b', i % 5) AS s
+FROM range(3000) t(i)
+
+query I
+SELECT count(*) FROM zero_bytes
+WHERE nfc_normalize(s) <> 'a' || chr(0) || chr(233) || chr(0) || repeat('b', id % 5)
+----
+0
+
+query I
+SELECT count(*) FROM zero_bytes WHERE nfd_normalize(nfc_normalize(s)) <> s
+----
+0
+
+# Normalization is idempotent, and NFKC of NFC is NFKC
+statement ok
+CREATE TABLE corpus AS
+SELECT i AS id,
+    CASE WHEN i % 101 = 0 THEN NULL
+         WHEN i % 11 = 0 THEN 'cafe' || chr(769) || ' ' || i
+         WHEN i % 7 = 0 THEN chr((44032 + i % 1000)::INTEGER) || chr(9312) || i
+         WHEN i % 5 = 0 THEN 'Привет ' || i
+         ELSE 'plain ascii row ' || i END AS s
+FROM range(5000) t(i)
+
+query IIII
+SELECT count(*) FILTER (nfc_normalize(nfc_normalize(s)) IS DISTINCT FROM nfc_normalize(s)),
+       count(*) FILTER (nfd_normalize(nfd_normalize(s)) IS DISTINCT FROM nfd_normalize(s)),
+       count(*) FILTER (nfkc_normalize(nfkc_normalize(s)) IS DISTINCT FROM nfkc_normalize(s)),
+       count(*) FILTER (nfkd_normalize(nfkd_normalize(s)) IS DISTINCT FROM nfkd_normalize(s))
+FROM corpus
+----
+0	0	0	0
+
+query II
+SELECT count(*) FILTER (nfkc_normalize(nfc_normalize(s)) IS DISTINCT FROM nfkc_normalize(s)),
+       count(*) FILTER (nfc_normalize(nfd_normalize(s)) IS DISTINCT FROM nfc_normalize(s))
+FROM corpus
+----
+0	0
+
+query I
+SELECT count(*) FILTER (nfc_normalize(s) IS NULL) FROM corpus
+----
+50
+
+# Rows too long to inline go to the string heap, and must still line up with their ids
+statement ok
+CREATE TABLE wide AS
+SELECT i AS id, repeat('e' || chr(769), 100) || i AS s FROM range(4000) t(i)
+
+query I
+SELECT count(*) FROM wide WHERE nfc_normalize(s) <> repeat(chr(233), 100) || id
+----
+0
+
+query I
+SELECT count(*) FROM wide WHERE nfd_normalize(nfc_normalize(s)) <> s
+----
+0
+
+# A row whose normalization is far larger than the string heap's inline size
+query II
+SELECT length(nfc_normalize(repeat('e' || chr(769), 200000))), length(nfd_normalize(repeat(chr(233), 200000)))
+----
+200000	400000
+
+# Rows already in the requested form are written by reference, so the input must stay alive
+query I
+SELECT count(*) FROM (SELECT nfc_normalize(s) AS n FROM corpus) WHERE n LIKE 'plain%'
+----
+3086
+
+# Four-byte sequences and the code points above the BMP that do decompose
+query III
+SELECT hex(nfc_normalize('🦆')),
+       hex(nfd_normalize(chr(119134))),
+       hex(nfkc_normalize(chr(194560)))
+----
+F09FA686	F09D8597F09D85A5	E4B8BD
+
+# U+11A7, chr(4519), is the Hangul TBase, which is not a trailing consonant, so it never composes onto an LV syllable.
+query IIII
+SELECT hex(nfc_normalize(chr(4352) || chr(4469) || chr(4519))),
+       hex(nfc_normalize(chr(44592) || chr(4519))),
+       hex(nfc_normalize(chr(44032) || chr(4519) || chr(4520))),
+       hex(nfc_normalize(chr(4352) || chr(4449) || chr(4519) || chr(4520)))
+----
+EAB8B0E186A7	EAB8B0E186A7	EAB080E186A7E186A8	EAB080E186A7E186A8
+
+query IIII
+SELECT hex(nfc_normalize(chr(44033) || chr(4519))),
+       hex(nfc_normalize(chr(44032) || chr(4519) || chr(4519))),
+       hex(nfc_normalize(chr(55176) || chr(4519))),
+       hex(nfc_normalize(chr(51424) || chr(4519)))
+----
+EAB081E186A7	EAB080E186A7E186A7	ED9E88E186A7	ECA3A0E186A7
+
+query IIII
+SELECT hex(nfc_normalize(chr(4519))),
+       hex(nfc_normalize('a' || chr(4519))),
+       hex(nfc_normalize(chr(233) || chr(4519))),
+       hex(nfc_normalize('e' || chr(769) || chr(4519)))
+----
+E186A7	61E186A7	C3A9E186A7	C3A9E186A7
+
+# U+11A8 to U+11C2 compose onto an LV syllable; U+11A6 and U+11C3 lie outside that range.
+query IIIIII
+SELECT hex(nfc_normalize(chr(4352) || chr(4449))),
+       hex(nfc_normalize(chr(44032) || chr(4520))),
+       hex(nfc_normalize(chr(44032) || chr(4546))),
+       hex(nfc_normalize(chr(55176) || chr(4546))),
+       hex(nfc_normalize(chr(44032) || chr(4547))),
+       hex(nfc_normalize(chr(44032) || chr(4518)))
+----
+EAB080	EAB081	EAB09B	ED9EA3	EAB080E18783	EAB080E186A6
+
+statement ok
+CREATE TABLE hangul (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO hangul VALUES
+    (1, chr(44032) || chr(4519)),
+    (2, chr(44032)),
+    (3, NULL),
+    (4, chr(4352) || chr(4449) || chr(4519)),
+    (5, chr(44032) || chr(4519) || chr(4520)),
+    (6, chr(44033))
+
+query II
+SELECT id, hex(nfc_normalize(s)) FROM hangul ORDER BY id
+----
+1	EAB080E186A7
+2	EAB080
+3	NULL
+4	EAB080E186A7
+5	EAB080E186A7E186A8
+6	EAB081
+
+query I
+SELECT id FROM hangul WHERE s COLLATE NFC = chr(44032) ORDER BY id
+----
+2
+
+query I
+SELECT id FROM hangul WHERE s COLLATE NOCASE.NFC = chr(44032) ORDER BY id
+----
+2
+
+query I
+SELECT count(*) AS n FROM hangul WHERE s IS NOT NULL GROUP BY s COLLATE NFC ORDER BY n
+----
+1
+1
+1
+2
+
+# strip_accents composes through the same step and keeps U+11A7, which is a letter and not a mark.
+query III
+SELECT hex(strip_accents(chr(44032) || chr(4519))),
+       hex(strip_accents(chr(44032) || chr(769) || chr(4519))),
+       hex(strip_accents(chr(44032) || chr(4520)))
+----
+EAB080E186A7	EAB080E186A7	EAB081
+
+query I
+SELECT id FROM hangul WHERE s COLLATE NOACCENT = chr(44032) ORDER BY id
+----
+2
+
+# A column of one repeated short value is read back as a constant vector, which carries its logical
+# size rather than one row
+load {TEST_DIR}/normalize_constant.db
+
+statement ok
+CREATE TABLE repeated AS SELECT i AS id, 'cafe' || chr(769) AS s FROM range(20000) r(i)
+
+statement ok
+CHECKPOINT
+
+query III
+SELECT count(*), count(DISTINCT nfc_normalize(s)), any_value(hex(nfc_normalize(s))) FROM repeated
+----
+20000	1	636166C3A9
+
+statement ok
+CREATE TABLE repeated_null AS SELECT i AS id, NULL::VARCHAR AS s FROM range(20000) r(i)
+
+statement ok
+CHECKPOINT
+
+query II
+SELECT count(*), count(nfd_normalize(s)) FROM repeated_null
+----
+20000	0

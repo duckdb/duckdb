@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfkc_compat.benchmark
+# description: NFKC normalization of Compatibility text
+# group: [string]
+
+name NFKC Normalize (Compatibility)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfkc_normalize(compat))) FROM strings

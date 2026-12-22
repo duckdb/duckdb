@@ -1,0 +1,11 @@
+# name: benchmark/micro/string/normalize_nfd_ascii.benchmark
+# description: NFD normalization of ASCII text
+# group: [string]
+
+name NFD Normalize (ASCII)
+group string
+
+load benchmark/micro/string/normalize_strings.sql
+
+run
+SELECT sum(length(nfd_normalize(ascii))) FROM strings
