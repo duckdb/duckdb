@@ -155,7 +155,7 @@ void JSONStructureNode::InitializeCandidateTypes(const idx_t max_depth, const bo
 		}
 		if (description.map_variant) {
 			description.map_variant->InitializeCandidateTypes(max_depth, convert_strings_to_integers,
-			                                                user_specified_timestamp_format, depth + 1);
+			                                                  user_specified_timestamp_format, depth + 1);
 		}
 	}
 }
