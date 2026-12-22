@@ -1,5 +1,6 @@
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 
 #include "duckdb/common/csv_writer.hpp"
