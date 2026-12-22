@@ -102,6 +102,19 @@ SELECT quantile_disc(i, [0.5000000000000001::DOUBLE]), quantile_disc(i, 0.500000
 ----
 [15]	20
 
+# list_aggregate binds the same aggregates
+query II
+SELECT list_aggregate(l, 'quantile_disc', 0.5000000000000001), list_aggregate(l, 'quantile_disc', 0.5000000000000001::DOUBLE)
+FROM (SELECT list(i) l FROM t);
+----
+20	15
+
+query II
+SELECT list_aggregate(l, 'quantile_disc', 0.5000000000000001::DOUBLE), list_aggregate(l, 'quantile_disc', 0.5000000000000001)
+FROM (SELECT list(i) l FROM t);
+----
+15	20
+
 # FILTER and DISTINCT
 query II
 SELECT quantile_disc(i, 0.5000000000000001) FILTER (i >= 0), quantile_disc(i, 0.5000000000000001::DOUBLE) FILTER (i >= 0) FROM t;
@@ -275,6 +288,48 @@ query II
 SELECT quantile_cont(i, [0.25, 0.5]), quantile_cont(i, [0.25::DOUBLE, 0.5::DOUBLE]) FROM t;
 ----
 [8.75, 17.5]	[8.75, 17.5]
+
+# DECIMAL fractions that convert to the same DOUBLE are one continuous quantile as well
+query III
+SELECT quantile_cont(i, 0.1), quantile_cont(i, 0.10000000000000000001), quantile_cont(i, 0.1::DOUBLE) FROM t;
+----
+3.5000000000000004	3.5000000000000004	3.5000000000000004
+
+query I
+SELECT quantile_cont(i, 0.10000000000000000001) FROM t;
+----
+3.5000000000000004
+
+query II
+EXPLAIN SELECT quantile_cont(i, 0.1), quantile_cont(i, 0.10000000000000000001), quantile_cont(i, 0.1::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_cont\(#0, #1\) .*
+
+query II
+EXPLAIN SELECT median(i), quantile_cont(i, 0.5), quantile_cont(i, 0.5::DOUBLE), quantile_cont(i, 0.50000000000000000001) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: median\(#0\),.*quantile_cont\(#0, #1\) .*
+
+query II
+SELECT quantile_cont(i, [0.1, 0.5]), quantile_cont(i, [0.10000000000000000001, 0.5::DOUBLE]) FROM t;
+----
+[3.5000000000000004, 17.5]	[3.5000000000000004, 17.5]
+
+query III
+SELECT i, quantile_cont(i, 0.1) OVER w, quantile_cont(i, 0.10000000000000000001) OVER w
+FROM t
+WINDOW w AS (ORDER BY i ROWS 3 PRECEDING)
+ORDER BY i NULLS LAST;
+----
+0	0.0	0.0
+5	0.5	0.5
+10	1.0	1.0
+15	1.5	1.5
+20	6.5	6.5
+25	11.5	11.5
+30	16.5	16.5
+35	21.5	21.5
+NULL	26.0	26.0
 
 # continuous quantiles of other fractions, signs and lists stay apart
 query II
