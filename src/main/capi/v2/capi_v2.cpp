@@ -262,6 +262,24 @@ auto TryGetExceptionTypeFromErrorCode(DUCKDB_V2_ERROR code) -> optional<Exceptio
 	}
 }
 
+static void RenderErrorData(const ErrorData &error_data, DUCKDB_V2_ERROR &code, string &text,
+                            optional<string> &raw_message) {
+	code = GetErrorCodeFromExceptionType(error_data.Type());
+	if (code == DUCKDB_V2_ERROR_IO_GENERAL) {
+		// The local file system reports a missing path as a general IO error carrying ENOENT, on Windows too,
+		// and an existing one as a general IO error carrying EEXIST.
+		auto &extra_info = error_data.ExtraInfo();
+		auto entry = extra_info.find("errno");
+		if (entry != extra_info.end() && entry->second == std::to_string(ENOENT)) {
+			code = DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND;
+		} else if (entry != extra_info.end() && entry->second == std::to_string(EEXIST)) {
+			code = DUCKDB_V2_ERROR_IO_FILE_EXISTS;
+		}
+	}
+	text = error_data.Message();
+	raw_message = error_data.RawMessage();
+}
+
 auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &raw_message) noexcept -> void {
 	// Set the fallback code first (non-throwing), then render the detail.
 	code = DUCKDB_V2_ERROR_API;
@@ -275,26 +293,27 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 			text = error_data.Message();
 			raw_message = error_data.RawMessage();
 		} catch (const duckdb::Exception &ex) {
-			ErrorData error_data(ex);
-			code = GetErrorCodeFromExceptionType(error_data.Type());
-			if (code == DUCKDB_V2_ERROR_IO_GENERAL) {
-				// The local file system reports a missing path as a general IO error carrying ENOENT, on Windows too,
-				// and an existing one as a general IO error carrying EEXIST.
-				auto &extra_info = error_data.ExtraInfo();
-				auto entry = extra_info.find("errno");
-				if (entry != extra_info.end() && entry->second == std::to_string(ENOENT)) {
-					code = DUCKDB_V2_ERROR_IO_FILE_NOT_FOUND;
-				} else if (entry != extra_info.end() && entry->second == std::to_string(EEXIST)) {
-					code = DUCKDB_V2_ERROR_IO_FILE_EXISTS;
-				}
-			}
-			text = error_data.Message();
-			raw_message = error_data.RawMessage();
+			RenderErrorData(ErrorData(ex), code, text, raw_message);
 		} catch (const std::bad_alloc &) {
 			code = DUCKDB_V2_ERROR_RESOURCE_OUT_OF_MEMORY;
 			text = "Out of memory.";
 		} catch (const std::exception &ex) {
-			text = ex.what() ? ex.what() : "An unknown error occurred.";
+			auto message = ex.what();
+			text = message ? message : "An unknown error occurred.";
+			if (message && message[0] == '{') {
+				// A DuckDB exception thrown in another loaded image can miss the typed catch above.
+				// Its JSON message still carries the exception type.
+				try {
+					RenderErrorData(ErrorData(ex), code, text, raw_message);
+				} catch (const std::bad_alloc &) {
+					throw;
+				} catch (...) {
+					// The message is not a JSON object, so keep it as plain text
+					code = DUCKDB_V2_ERROR_API;
+					text = message;
+					raw_message.reset();
+				}
+			}
 		} catch (...) {
 			text = "An unknown error occurred.";
 		}
