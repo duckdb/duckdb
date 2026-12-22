@@ -32,6 +32,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
+	bool retry_truncated = false;
 	bool use_callbacks = false;
 	bool stream_content = false;
 	bool no_content = false;
@@ -44,6 +45,12 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	SECTION("Truncated Content-Length") {
 		response_length = 128;
 		truncated = true;
+	}
+	SECTION("Truncated Content-Length retries with a complete body") {
+		response_length = 128;
+		retry_truncated = true;
+		use_callbacks = GENERATE(false, true);
+		stream_content = use_callbacks;
 	}
 	SECTION("Completed HTTP error retains its reason in logs") {
 		response_length = 128;
@@ -74,8 +81,11 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	}
 
 	const string block(64 * 1024, 'x');
+	std::atomic<idx_t> sends {0};
 	duckdb_httplib::Server server;
 	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		const auto attempt = ++sends;
+		const bool truncate = truncated || (retry_truncated && attempt == 1);
 		if (no_content) {
 			response.status = 204;
 			return;
@@ -97,11 +107,12 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 			    });
 		} else {
 			response.set_content_provider(
-			    response_length, "application/octet-stream", [&](idx_t offset, idx_t, duckdb_httplib::DataSink &sink) {
-				    if (truncated && offset > 0) {
+			    response_length, "application/octet-stream",
+			    [&, truncate](idx_t offset, idx_t, duckdb_httplib::DataSink &sink) {
+				    if (truncate && offset > 0) {
 					    return false;
 				    }
-				    auto length = truncated ? idx_t(16) : MinValue<idx_t>(block.size(), response_length - offset);
+				    auto length = truncate ? idx_t(16) : MinValue<idx_t>(block.size(), response_length - offset);
 				    return sink.write(block.data(), length);
 			    });
 		}
@@ -118,7 +129,8 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	auto initialized_params = http_util.InitializeParameters(*connection.context, url);
 	auto &params = *initialized_params;
-	params.retries = 0;
+	params.retries = retry_truncated ? 1 : 0;
+	params.retry_wait_ms = 0;
 	params.keep_alive = false;
 	params.follow_location = false;
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
@@ -134,6 +146,12 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 		request.response_headers_handler = [&](const HTTPResponse &response) {
 			delivered_response = response;
 			response_calls++;
+			CHECK(response_calls == sends.load());
+			if (retry_truncated && response_calls == 2) {
+				CHECK(content == string(16, 'x'));
+				// The consumer owns any content already delivered by the failed attempt.
+				content.clear();
+			}
 			CHECK(response.status == expected_status);
 			CHECK(response.url == url);
 			if (!no_content) {
@@ -147,7 +165,7 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	if (stream_content) {
 		request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
 			content_calls++;
-			CHECK(response_calls == (use_callbacks ? 1 : 0));
+			CHECK(response_calls == (use_callbacks ? sends.load() : 0));
 			content.append(const_char_ptr_cast(data), size);
 			return HTTPResponseAction::CONTINUE;
 		};
@@ -158,13 +176,20 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	REQUIRE(response);
 	auto logs = connection.Query("SELECT response.status, response.reason FROM duckdb_logs_parsed('HTTP')");
 	REQUIRE_NO_FAIL(*logs);
-	CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
-	CHECK(CHECK_COLUMN(logs, 1,
-	                   {truncated    ? "UNKNOWN: Failed to read connection"
-	                    : no_content ? "No Content"
-	                    : not_found  ? "Not Found"
-	                                 : "OK"}));
-	CHECK(response_calls == (use_callbacks ? 1 : 0));
+	if (retry_truncated) {
+		CHECK(CHECK_COLUMN(logs, 0, {"OK_200", "OK_200"}));
+		CHECK(CHECK_COLUMN(logs, 1, {"UNKNOWN: Failed to read connection", "OK"}));
+	} else {
+		CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
+		CHECK(CHECK_COLUMN(logs, 1,
+		                   {truncated    ? "UNKNOWN: Failed to read connection"
+		                    : no_content ? "No Content"
+		                    : not_found  ? "Not Found"
+		                                 : "OK"}));
+	}
+	const idx_t expected_attempts = retry_truncated ? 2 : 1;
+	CHECK(sends.load() == expected_attempts);
+	CHECK(response_calls == (use_callbacks ? expected_attempts : 0));
 	if (use_callbacks) {
 		CHECK(delivered_response.get() == response.get());
 	}
