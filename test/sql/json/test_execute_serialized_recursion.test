@@ -1,8 +1,10 @@
 # name: test/sql/json/test_execute_serialized_recursion.test
-# description: A view or macro that reads itself through json_execute_serialized_sql is refused
+# description: A view or macro that reads itself through json_execute_serialized_sql is refused when the nesting reaches its bound
 # group: [json]
 
 require json
+
+set query_timeout 120
 
 statement ok
 CREATE TABLE t AS SELECT 42 AS i;
@@ -17,7 +19,7 @@ CREATE OR REPLACE VIEW v AS SELECT * FROM json_execute_serialized_sql(json_seria
 statement error
 FROM v;
 ----
-infinite recursion detected: attempting to recursively bind view "v"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -27,7 +29,12 @@ SELECT 42;
 statement error
 SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM v'));
 ----
-infinite recursion detected: attempting to recursively bind view "v"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 # the same as a plain view and through query(), for comparison
 statement ok
@@ -41,6 +48,11 @@ FROM w;
 ----
 infinite recursion detected: attempting to recursively bind view "w"
 
+query I
+SELECT 42;
+----
+42
+
 statement ok
 CREATE VIEW q AS SELECT * FROM t;
 
@@ -51,6 +63,11 @@ statement error
 FROM q;
 ----
 infinite recursion detected: attempting to recursively bind view "q"
+
+query I
+SELECT 42;
+----
+42
 
 # two views that read each other
 statement ok
@@ -70,12 +87,17 @@ CREATE OR REPLACE VIEW a2 AS SELECT * FROM json_execute_serialized_sql(json_seri
 statement error
 FROM a2;
 ----
-infinite recursion detected: attempting to recursively bind view "a2"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 FROM b2;
 ----
-infinite recursion detected: attempting to recursively bind view "b2"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -103,17 +125,27 @@ CREATE OR REPLACE VIEW a3 AS SELECT * FROM json_execute_serialized_sql(json_seri
 statement error
 FROM a3;
 ----
-infinite recursion detected: attempting to recursively bind view "a3"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 FROM b3;
 ----
-infinite recursion detected: attempting to recursively bind view "b3"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 FROM c3;
 ----
-infinite recursion detected: attempting to recursively bind view "c3"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -133,12 +165,22 @@ CREATE OR REPLACE VIEW inner_view AS SELECT * FROM json_execute_serialized_sql(j
 statement error
 FROM plain_view;
 ----
-infinite recursion detected: attempting to recursively bind view "plain_view"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 FROM inner_view;
 ----
-infinite recursion detected: attempting to recursively bind view "inner_view"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 # the nested statement in a subquery of the view
 statement ok
@@ -150,7 +192,7 @@ CREATE OR REPLACE VIEW sub_view AS SELECT (SELECT i FROM json_execute_serialized
 statement error
 FROM sub_view;
 ----
-infinite recursion detected: attempting to recursively bind view "sub_view"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -167,7 +209,7 @@ CREATE OR REPLACE MACRO m() AS TABLE SELECT * FROM json_execute_serialized_sql(j
 statement error
 FROM m();
 ----
-infinite recursion detected: attempting to recursively expand table macro "m"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -187,12 +229,22 @@ CREATE OR REPLACE VIEW macro_view AS SELECT * FROM json_execute_serialized_sql(j
 statement error
 FROM view_macro();
 ----
-infinite recursion detected: attempting to recursively expand table macro "view_macro"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 FROM macro_view;
 ----
-infinite recursion detected: attempting to recursively bind view "macro_view"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 # a statement prepared before the view read itself
 statement ok
@@ -220,12 +272,17 @@ CREATE OR REPLACE VIEW late AS SELECT * FROM json_execute_serialized_sql(json_se
 statement error
 EXECUTE read_late;
 ----
-infinite recursion detected: attempting to recursively bind view "late"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
 
 statement error
 EXECUTE read_late_view;
 ----
-infinite recursion detected: attempting to recursively bind view "late"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;
@@ -253,7 +310,7 @@ COMMIT;
 statement error
 FROM tx;
 ----
-infinite recursion detected: attempting to recursively bind view "tx"
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
 
 query I
 SELECT 42;

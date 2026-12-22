@@ -39,7 +39,7 @@ namespace duckdb {
 Planner::Planner(ClientContext &context, PlanningMode mode)
     : binder(Binder::CreateBinder(context)), context(context), mode(mode) {
 	if (context.enclosing_binder) {
-		binder->InheritExpansions(*context.enclosing_binder);
+		binder->ContinueDepth(*context.enclosing_binder);
 	}
 }
 
