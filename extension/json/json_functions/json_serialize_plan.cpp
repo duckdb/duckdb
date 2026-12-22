@@ -278,15 +278,18 @@ static bool HasResolvedBindings(const LogicalOperator &op) {
 	return resolved;
 }
 
-//! Utility statements whose deserializer casts the parse or create info it reads to its own class without a check
+//! Utility statements whose deserializer uses the parse or create info it reads without a check
 static bool OperatorTypeIsRefused(const char *type_name) {
 	static constexpr LogicalOperatorType REFUSED_TYPES[] = {
-	    LogicalOperatorType::LOGICAL_ALTER,        LogicalOperatorType::LOGICAL_ATTACH,
-	    LogicalOperatorType::LOGICAL_CONNECT,      LogicalOperatorType::LOGICAL_COPY_DATABASE,
-	    LogicalOperatorType::LOGICAL_CREATE_INDEX, LogicalOperatorType::LOGICAL_DETACH,
-	    LogicalOperatorType::LOGICAL_DISCONNECT,   LogicalOperatorType::LOGICAL_DROP,
-	    LogicalOperatorType::LOGICAL_EXPORT,       LogicalOperatorType::LOGICAL_LOAD,
-	    LogicalOperatorType::LOGICAL_TRANSACTION,  LogicalOperatorType::LOGICAL_VACUUM,
+	    LogicalOperatorType::LOGICAL_ALTER,          LogicalOperatorType::LOGICAL_ATTACH,
+	    LogicalOperatorType::LOGICAL_CONNECT,        LogicalOperatorType::LOGICAL_COPY_DATABASE,
+	    LogicalOperatorType::LOGICAL_CREATE_INDEX,   LogicalOperatorType::LOGICAL_CREATE_MACRO,
+	    LogicalOperatorType::LOGICAL_CREATE_SCHEMA,  LogicalOperatorType::LOGICAL_CREATE_SEQUENCE,
+	    LogicalOperatorType::LOGICAL_CREATE_TRIGGER, LogicalOperatorType::LOGICAL_CREATE_TYPE,
+	    LogicalOperatorType::LOGICAL_CREATE_VIEW,    LogicalOperatorType::LOGICAL_DETACH,
+	    LogicalOperatorType::LOGICAL_DISCONNECT,     LogicalOperatorType::LOGICAL_DROP,
+	    LogicalOperatorType::LOGICAL_EXPORT,         LogicalOperatorType::LOGICAL_LOAD,
+	    LogicalOperatorType::LOGICAL_TRANSACTION,    LogicalOperatorType::LOGICAL_VACUUM,
 	};
 	for (auto type : REFUSED_TYPES) {
 		if (StringUtil::CIEquals(EnumUtil::ToChars(type), type_name)) {
