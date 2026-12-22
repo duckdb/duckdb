@@ -131,7 +131,6 @@
 #include "duckdb/execution/index/art/iterator.hpp"
 #include "duckdb/execution/index/art/node.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
-#include "duckdb/execution/index/index_scan.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_option.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state.hpp"
@@ -3758,25 +3757,6 @@ struct EnumStringInfo<IndexDeltaType> {
 
 template const char *EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
 template IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
-
-namespace {
-template <>
-struct EnumStringInfo<IndexScanPlan> {
-	static constexpr const char *NAME = "IndexScanPlan";
-	static constexpr uint32_t COUNT = 3;
-	static const StringUtil::EnumStringLiteral *Values() {
-	static constexpr StringUtil::EnumStringLiteral values[] {
-		{ static_cast<uint32_t>(IndexScanPlan::NONE), "NONE" },
-		{ static_cast<uint32_t>(IndexScanPlan::ACCEPTED), "ACCEPTED" },
-		{ static_cast<uint32_t>(IndexScanPlan::UNKNOWN), "UNKNOWN" }
-	};
-	return values;
-	}
-};
-}
-
-template const char *EnumUtil::ToChars<IndexScanPlan>(IndexScanPlan value);
-template IndexScanPlan EnumUtil::FromString<IndexScanPlan>(const char *value);
 
 namespace {
 template <>

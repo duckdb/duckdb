@@ -37,18 +37,18 @@ struct IndexScanTableInput {
 };
 
 //! What planning tells of the indexes a table scan with the filters probes (IndexScan::PlanCandidates)
-enum class IndexScanPlan : uint8_t {
+enum class IndexScanPlan {
 	//! No index is accepted
 	NONE,
 	//! An index is accepted, with the row limit its scan would set
 	ACCEPTED,
-	//! Only a scan tells: the table scan probes an index whose type does not answer at planning time
+	//! Only a scan tells, as the table scan probes an index whose type does not answer at planning time
 	UNKNOWN
 };
 
-//! An index of the table that a scan with the filters of the table scan can use. At scan time the scan of the index
-//! itself is initialized (IndexScan::TryCandidates); at planning time it is not (IndexScan::PlanCandidates). The
-//! handle excludes writers while the candidate lives.
+//! An index of the table that a scan with the filters of the table scan can use. Its own scan is initialized at scan
+//! time (IndexScan::TryCandidates) but not at planning time (IndexScan::PlanCandidates). The handle excludes writers
+//! while the candidate lives.
 struct IndexScanCandidate {
 	IndexScanCandidate(const IndexType &index_type, IndexReadHandle<BoundIndex> handle);
 	~IndexScanCandidate();
@@ -74,7 +74,7 @@ public:
 	//! types first. Returns whether an index was accepted.
 	static bool TryCandidates(const IndexScanTableInput &input, DataTableInfo &info,
 	                          const std::function<bool(IndexScanCandidate &)> &callback);
-	//! Offers the callback the indexes that TryCandidates offers, in the same order, without starting a scan: a
+	//! Offers the callback the indexes that TryCandidates offers, in the same order, without starting a scan, so a
 	//! candidate has no state, and its row limit is the one the plan callback of its index type sets. Binds only the
 	//! unbound indexes of the types with a plan callback. Stops at an index the table scan probes whose type has no
 	//! plan callback, as only a scan tells whether the table scan uses it.

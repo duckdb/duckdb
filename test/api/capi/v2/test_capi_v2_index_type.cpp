@@ -1505,7 +1505,7 @@ TEST_CASE("V2 index type: a UNION ALL starts no scan of an index its scans do no
 	// The table scan probes t2_s first and uses it, so it never starts a scan of t2_k.
 	ExecSQL(fx.conn, "CREATE INDEX t2_s ON t2 USING lookup_shared (s)");
 	ExecSQL(fx.conn, "CREATE INDEX t2_k ON t2 USING lookup_key (k)");
-	// The branches scan t2 in parallel and every scan init writes to shared_record: run them on one thread.
+	// The branches scan t2 in parallel and every scan init writes to shared_record, so run them on one thread.
 	ExecSQL(fx.conn, "SET threads=1");
 	key_record.fail_init = true;
 	std::string error_text;

@@ -846,12 +846,12 @@ private:
 	//! The most rows that a scan of the varying table fetches through an index on the compared column instead of
 	//! reading its row groups. The table scan probes the indexes that can answer its filters in a fixed order and
 	//! uses the first one whose rows stay within the limit that its scan sets, which the index types tell without a
-	//! scan being started (IndexScan::PlanCandidates); UNKNOWN where only a scan would tell. An index fetches the
-	//! rows of its own keys, so one on another column, which answers a filter that the branches share, fetches the
-	//! same rows for every branch and is passed over, and the limit of the first index whose keys are the compared
-	//! column is taken for every branch and for the merged scan, which compares the same column. NONE without such
-	//! an index, and where the branches compare several columns, as the merged scan then checks an OR of their
-	//! conjunctions, which no index answers
+	//! scan being started (IndexScan::PlanCandidates), or UNKNOWN where only a scan would tell. An index fetches
+	//! the rows of its own keys, so one on another column, which answers a filter that the branches share, fetches
+	//! the same rows for every branch and is passed over, and the limit of the first index whose keys are the
+	//! compared column is taken for every branch and for the merged scan, which compares the same column. NONE
+	//! without such an index, and where the branches compare several columns, as the merged scan then checks an OR
+	//! of their conjunctions, which no index answers
 	IndexScanPlan IndexScanRowLimit(const LogicalGet &get, const vector<idx_t> &key_columns, double &row_limit) {
 		auto &context = optimizer.context;
 		auto table = get.GetTable();
