@@ -27,6 +27,11 @@ struct BoundExternalResource {
 	//! Bound handle value. Set for REGISTER.
 	Value handle;
 
+	//! The result schema of every form: what happened, and the record it happened to. One row for the single
+	//! forms, one per source row for REGISTER ... FROM <source>.
+	static vector<LogicalType> GetResultTypes();
+	static vector<Identifier> GetResultNames();
+
 	void Serialize(Serializer &serializer) const;
 	static BoundExternalResource Deserialize(Deserializer &deserializer);
 };
