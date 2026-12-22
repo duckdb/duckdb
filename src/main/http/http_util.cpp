@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 65536;
+
 HTTPParams::~HTTPParams() {
 }
 
@@ -254,9 +256,115 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_p
 	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
-BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
-    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params) {
+BaseRequest::BaseRequest(
+    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler,
+    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler)
+    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params),
+      response_headers_handler(std::move(response_headers_handler)),
+      response_content_handler(std::move(response_content_handler)) {
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
+}
+
+bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
+	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
+}
+
+bool BaseRequest::OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept {
+	return response_delivery.OnContent(data, data_length, response_content_handler);
+}
+
+unique_ptr<HTTPResponse> BaseRequest::FinalizeResponse(HTTPRequestError error) {
+	return response_delivery.Finalize(std::move(error), url);
+}
+
+void BaseRequest::ResponseDelivery::ApplyAction(HTTPResponseAction action) {
+	switch (action) {
+	case HTTPResponseAction::CONTINUE:
+		break;
+	case HTTPResponseAction::BUFFER:
+	case HTTPResponseAction::BUFFER_BOUNDED:
+		buffer_action = action;
+		break;
+	case HTTPResponseAction::STOP:
+		callback_stopped = true;
+		break;
+	}
+}
+
+bool BaseRequest::ResponseDelivery::OnHeaders(
+    unique_ptr<HTTPResponse> response, const string &url,
+    const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(response);
+		D_ASSERT(!delivery_response);
+		delivery_response = std::move(response);
+		delivery_response->url = url;
+		if (response_headers_handler) {
+			ApplyAction(response_headers_handler(*delivery_response));
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+bool BaseRequest::ResponseDelivery::OnContent(
+    const_data_ptr_t data, idx_t data_length,
+    const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(delivery_response);
+		if (buffer_action == HTTPResponseAction::CONTINUE && response_content_handler) {
+			auto action = response_content_handler(data, data_length);
+			ApplyAction(action);
+			if (callback_stopped) {
+				return false;
+			}
+			if (action == HTTPResponseAction::CONTINUE) {
+				return true;
+			}
+		}
+		auto &body = delivery_response->body;
+		if (buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
+			const auto remaining = MAX_BOUNDED_BODY_SIZE > body.size() ? MAX_BOUNDED_BODY_SIZE - body.size() : 0;
+			if (data_length > remaining) {
+				delivery_response->body_truncated = true;
+			}
+			data_length = MinValue<idx_t>(data_length, remaining);
+		}
+		if (data_length > 0) {
+			body.append(const_char_ptr_cast(data), data_length);
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+void BaseRequest::ResponseDelivery::Reset() {
+	delivery_response.reset();
+	buffer_action = HTTPResponseAction::CONTINUE;
+	callback_stopped = false;
+	callback_exception = nullptr;
+}
+
+unique_ptr<HTTPResponse> BaseRequest::ResponseDelivery::Finalize(HTTPRequestError error, const string &url) {
+	if (callback_exception) {
+		std::rethrow_exception(callback_exception);
+	}
+	if (!delivery_response) {
+		delivery_response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		delivery_response->url = url;
+	}
+	delivery_response->request_error = std::move(error);
+	delivery_response->stopped_by_callback = callback_stopped;
+	return std::move(delivery_response);
 }
 
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
@@ -439,9 +547,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 }
 
 static void ResetAttemptState(BaseRequest &request) {
-	if (request.type == RequestType::POST_REQUEST) {
-		request.Cast<PostRequestInfo>().buffer_out.clear();
-	}
 	request.have_time_to_fst_byte = false;
 	request.time_to_fst_byte_sec = 0;
 	request.bytes_received = 0;
@@ -481,6 +586,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	    [&]() {
 		    response.reset();
 		    ResetAttemptState(request);
+		    request.response_delivery.Reset();
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
@@ -491,7 +597,8 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    return GetRetryDecision(request, *response);
+		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
+		                                                       : GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
@@ -602,6 +709,8 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
+	// Direct sends can reuse a request without entering the retry loop.
+	request.response_delivery.Reset();
 	switch (request.type) {
 	case RequestType::GET_REQUEST:
 		return Get(request.Cast<GetRequestInfo>());
