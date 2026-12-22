@@ -1,0 +1,118 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index 640dc04..e4fbbab 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -299,8 +299,7 @@ void HTTPFSUtil::ThrowIfRequestError(const HTTPResponse &response, RequestType r
+ 	if (!response.HasRequestError()) {
+ 		return;
+ 	}
+-	auto &request_error = response.GetRequestError();
+-	throw IOException("%s error for HTTP %s to '%s'", request_error.ToString(), GetRequestMethod(request_type),
++	throw IOException("%s error for HTTP %s to '%s'", response.GetDiagnostic(), GetRequestMethod(request_type),
+ 	                  display_url);
+ }
+ 
+@@ -315,9 +314,8 @@ HTTPException HTTPFSUtil::GetHTTPStatusError(const HTTPResponse &response, Reque
+ 		                     "response arrived)%s",
+ 		                     GetRequestMethod(request_type), operation, display_url, details);
+ 	}
+-	const auto reason = response.reason.empty() ? GetStatusMessage(response.status) : response.reason;
+ 	return HTTPException(response, "HTTP %s error %s '%s' (HTTP %d %s)%s", GetRequestMethod(request_type), operation,
+-	                     display_url, response.status, reason, details);
++	                     display_url, response.status, response.GetDiagnostic(), details);
+ }
+ 
+ HTTPException HTTPFileSystem::GetHTTPError(const HTTPRequestResult &result, RequestType request_type) {
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index e23e5d0..182ea37 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -463,12 +463,16 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
+ 	HTTPHeaders headers;
+ 	headers.Set("Range", "bytes=0-3");
+ 	idx_t response_calls = 0;
++	optional_ptr<const HTTPResponse> delivered_response;
++	string diagnostic;
+ 	string content;
+ 	GetRequestInfo request(
+ 	    server.HTTPPath(), headers, params,
+ 	    [&](const HTTPResponse &response) {
+ 		    response_calls++;
+ 		    CHECK(response.status == HTTPStatusCode::PartialContent_206);
++		    delivered_response = &response;
++		    diagnostic = response.GetDiagnostic();
+ 		    CHECK(response.GetHeaderValue("Content-Range") == "bytes 0-3/" + to_string(server.ObjectData().size()));
+ 		    CHECK(content.empty());
+ 		    CHECK(response.body.empty());
+@@ -485,6 +489,9 @@ TEST_CASE("HTTP GET delivers range headers before content and buffers requests w
+ 	CHECK(response_calls == 1);
+ 	CHECK(content == server.ObjectData().substr(0, 4));
+ 	CHECK(response->body.empty());
++	CHECK(delivered_response.get() == response.get());
++	CHECK(diagnostic == "Partial Content");
++	CHECK(response->GetDiagnostic() == diagnostic);
+ 
+ 	GetRequestInfo buffered(server.HTTPPath(), HTTPHeaders(), params, nullptr, nullptr);
+ 	response = http_util.Request(buffered, client);
+diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
+index 0f5fe52..3d8f76e 100644
+--- a/test/unittest/http/range_read_test.cpp
++++ b/test/unittest/http/range_read_test.cpp
+@@ -588,6 +588,7 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
+ 	}
+ 	SECTION("plain request errors take precedence over a successful status") {
+ 		response.url = "https://endpoint.invalid/object?private-parameter";
++		response.reason = "OK";
+ 		response.request_error = {HTTPRequestErrorType::UNKNOWN, "connection closed"};
+ 		REQUIRE_THROWS_MATCHES(
+ 		    HTTPFSUtil::ThrowIfRequestError(response, RequestType::DELETE_REQUEST, display_url), std::exception,
+@@ -595,6 +596,13 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
+ 		        ExceptionType::IO,
+ 		        Catch::Equals("UNKNOWN: connection closed error for HTTP DELETE to 's3://bucket/object'")));
+ 	}
++	SECTION("empty request diagnostics retain their error category") {
++		response.reason = "OK";
++		response.request_error = {HTTPRequestErrorType::TRANSPORT, ""};
++		REQUIRE_THROWS_MATCHES(
++		    HTTPFSUtil::ThrowIfRequestError(response, RequestType::GET_REQUEST, display_url), std::exception,
++		    ExceptionMatches(ExceptionType::IO, Catch::Equals("TRANSPORT error for HTTP GET to 's3://bucket/object'")));
++	}
+ 	SECTION("exception-shaped request errors are reported as plain text") {
+ 		const auto type = GENERATE(ExceptionType::IO, ExceptionType::HTTP, ExceptionType::INVALID_INPUT);
+ 		const unordered_map<string, string> extra_info = {
+diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
+index a21c922..324597a 100644
+--- a/test/unittest/s3/s3_request_test.cpp
++++ b/test/unittest/s3/s3_request_test.cpp
+@@ -2199,7 +2199,7 @@ TEST_CASE("S3 HTTP errors preserve metadata and provider-specific context", "[ht
+ 	response.reason.clear();
+ 	error = ErrorData(S3RequestUtil::GetError(auth_params, response, RequestType::GET_REQUEST, "reading", display_url));
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "(HTTP 403 Forbidden)"));
+-	CHECK(error.ExtraInfo().at("reason").empty());
++	CHECK(error.ExtraInfo().at("reason") == "Forbidden");
+ }
+ 
+ TEST_CASE("S3 HTTP diagnostics stay within their provider", "[httpfs][s3][provider][error]") {
+@@ -2434,6 +2434,22 @@ TEST_CASE("S3 request retry refusal survives the outer loop finishing", "[httpfs
+ 	CHECK(result.response->retry_stop_reason ==
+ 	      (empty_quota ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT));
+ 	CHECK(result.context.retry_stop_reason == HTTPRetryStopReason::NONE);
++	const auto &request_error = result.response->GetRequestError();
++	CHECK(request_error.GetType() ==
++	      (client == "curl" ? HTTPRequestErrorType::TRANSPORT : HTTPRequestErrorType::UNKNOWN));
++	CHECK_FALSE(request_error.GetMessage().empty());
++	const string category = client == "curl" ? "TRANSPORT" : "UNKNOWN";
++	CHECK(result.response->GetDiagnostic() == category + ": " + request_error.GetMessage());
++	const string quota_note =
++	    " (retry quota for 'http://" + server.Endpoint() + "' exhausted: requests to this host keep failing)";
++	CHECK(StringUtil::Contains(request_error.GetMessage(), quota_note) == empty_quota);
++	CHECK(request_error.GetMessage().find(quota_note) == request_error.GetMessage().rfind(quota_note));
++	CHECK_FALSE(StringUtil::Contains(result.response->GetDiagnostic(), "retry limit reached"));
++	REQUIRE_THROWS_MATCHES(
++	    HTTPFSUtil::ThrowIfRequestError(*result.response, RequestType::GET_REQUEST, result.context.display_url),
++	    std::exception,
++	    ExceptionMatches(ExceptionType::IO,
++	                     Catch::Equals(result.response->GetDiagnostic() + " error for HTTP GET to 's3://bucket/key'")));
+ 	CHECK(outer_attempts == 1);
+ 	auto observations = server.Observations();
+ 	CHECK(observations.size() == (empty_quota ? 1 : 3));
