@@ -1,0 +1,37 @@
+# name: test/sql/json/test_json_deserialize_plan_malformed_operators.test
+# description: json_deserialize_plan reports the internal errors of operator readers over a malformed document as Invalid Input
+# group: [json]
+
+require json
+
+# a build that aborts on an internal error ends the process before the error can be reported
+require no_crash_on_assert
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i % 7 AS g, 's' || i AS s FROM range(100) r(i);
+
+# operators without their children or their info
+statement ok
+CREATE TABLE types AS SELECT * FROM (VALUES ('LOGICAL_PROJECTION'), ('LOGICAL_FILTER'), ('LOGICAL_WINDOW'), ('LOGICAL_UNNEST'), ('LOGICAL_ORDER_BY'), ('LOGICAL_TOP_N'), ('LOGICAL_SAMPLE'), ('LOGICAL_SECURE_VIEW'), ('LOGICAL_TOP_KEY_FILTER'), ('LOGICAL_CHUNK_GET'), ('LOGICAL_DELIM_GET'), ('LOGICAL_EXPRESSION_GET'), ('LOGICAL_CTE_REF'), ('LOGICAL_CROSS_PRODUCT'), ('LOGICAL_POSITIONAL_JOIN'), ('LOGICAL_UNION'), ('LOGICAL_EXCEPT'), ('LOGICAL_INTERSECT'), ('LOGICAL_RECURSIVE_CTE'), ('LOGICAL_MATERIALIZED_CTE'), ('LOGICAL_INSERT'), ('LOGICAL_DELETE'), ('LOGICAL_UPDATE'), ('LOGICAL_MERGE_INTO'), ('LOGICAL_CREATE_TABLE')) v(type);
+
+statement ok
+CREATE TABLE bare AS SELECT type, '{"error":false,"plans":[{"type":"' || type || '"}]}' AS plan FROM types UNION ALL SELECT type, '{"error":false,"plans":[{"type":"' || type || '","info":null}]}' FROM types;
+
+query II
+SELECT count(*), count(TRY(json_deserialize_plan(plan))) FROM bare;
+----
+50	0
+
+foreach type LOGICAL_PROJECTION LOGICAL_FILTER LOGICAL_WINDOW LOGICAL_UNNEST LOGICAL_ORDER_BY LOGICAL_TOP_N LOGICAL_SAMPLE LOGICAL_SECURE_VIEW LOGICAL_TOP_KEY_FILTER LOGICAL_CHUNK_GET LOGICAL_DELIM_GET LOGICAL_EXPRESSION_GET LOGICAL_CTE_REF LOGICAL_CROSS_PRODUCT LOGICAL_POSITIONAL_JOIN LOGICAL_UNION LOGICAL_EXCEPT LOGICAL_INTERSECT LOGICAL_RECURSIVE_CTE LOGICAL_MATERIALIZED_CTE LOGICAL_INSERT LOGICAL_DELETE LOGICAL_UPDATE LOGICAL_MERGE_INTO LOGICAL_CREATE_TABLE
+
+statement error
+SELECT json_deserialize_plan(plan) FROM bare WHERE type = '{type}';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document:
+
+endloop
+
+query I
+SELECT count(*) FROM t;
+----
+100
