@@ -787,6 +787,7 @@ TEST_CASE("HTTP delivery buffering is response-local and preserves callbacks", "
 		header_calls++;
 		delivered_response = response;
 		CHECK(response.body.empty());
+		CHECK_FALSE(response.body_truncated);
 		return select_buffer && buffer_in_headers ? buffer_action : HTTPResponseAction::CONTINUE;
 	};
 	request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
@@ -807,10 +808,18 @@ TEST_CASE("HTTP delivery buffering is response-local and preserves callbacks", "
 		REQUIRE(request.OnResponseHeaders(MakeResponse(status)));
 		REQUIRE(request.OnResponseContent(const_data_ptr_cast("prefix"), 6));
 		REQUIRE(request.OnResponseContent(const_data_ptr_cast(current.data()), current.size()));
+		CHECK_FALSE(delivered_response->body_truncated);
 		REQUIRE(request.OnResponseContent(const_data_ptr_cast(later.data()), later.size()));
+		CHECK(delivered_response->body_truncated ==
+		      (select_buffer && buffer_in_headers && buffer_action == HTTPResponseAction::BUFFER_BOUNDED));
 		REQUIRE(request.OnResponseContent(const_data_ptr_cast(excess.data()), excess.size()));
+		if (select_buffer && buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
+			// A later empty chunk must not clear the flag.
+			REQUIRE(request.OnResponseContent(const_data_ptr_cast(""), 0));
+		}
 		auto response = request.FinalizeResponse();
 		CHECK(delivered_response.get() == response.get());
+		CHECK(response->body_truncated == (select_buffer && buffer_action == HTTPResponseAction::BUFFER_BOUNDED));
 		if (select_buffer) {
 			CHECK(body_calls == (buffer_in_headers ? 0 : 2));
 			CHECK(streamed == (buffer_in_headers ? "" : "prefix"));

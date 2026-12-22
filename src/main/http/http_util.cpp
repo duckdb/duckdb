@@ -333,6 +333,9 @@ bool BaseRequest::ResponseDelivery::OnContent(
 		auto &body = delivery_response->body;
 		if (buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
 			const auto remaining = MAX_BOUNDED_BODY_SIZE > body.size() ? MAX_BOUNDED_BODY_SIZE - body.size() : 0;
+			if (data_length > remaining) {
+				delivery_response->body_truncated = true;
+			}
 			data_length = MinValue<idx_t>(data_length, remaining);
 		}
 		if (data_length > 0) {

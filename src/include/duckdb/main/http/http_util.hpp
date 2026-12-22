@@ -225,6 +225,8 @@ struct HTTPResponse {
 	HTTPStatusCode status;
 	string url;
 	string body;
+	//! True if BUFFER_BOUNDED discarded body bytes.
+	bool body_truncated = false;
 	HTTPRequestError request_error;
 	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
 	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
