@@ -9,6 +9,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
@@ -92,18 +93,22 @@ unique_ptr<ValueComparator> GetComparator(const Identifier &fun_name, const Logi
 	return nullptr;
 }
 
-bool IsSafeMinMaxCast(const LogicalType &source, const LogicalType &target) {
+bool IsSafeMinMaxCast(ClientContext &context, const LogicalType &source, const LogicalType &target) {
 	if (source == target) {
 		return true;
 	}
 	if (!source.IsIntegral() || !target.IsIntegral()) {
 		return false;
 	}
+	// A registered custom cast may not preserve ordering (e.g. abs(i) in #30653).
+	if (CastFunctionSet::Get(context).CanOverrideDefaultCast(source, target)) {
+		return false;
+	}
 	LogicalType max_type;
 	return LogicalType::DefaultTryGetMaxLogicalTypeUnchecked(source, target, max_type) && max_type == target;
 }
 
-bool TryGetMinMaxColumnInfo(const Expression &expr, MinMaxColumnInfo &info) {
+bool TryGetMinMaxColumnInfo(ClientContext &context, const Expression &expr, MinMaxColumnInfo &info) {
 	if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		const auto &col_ref = expr.Cast<BoundColumnRefExpression>();
 		info.binding = col_ref.Binding();
@@ -120,7 +125,7 @@ bool TryGetMinMaxColumnInfo(const Expression &expr, MinMaxColumnInfo &info) {
 		return false;
 	}
 	const auto &col_ref = cast_child.Cast<BoundColumnRefExpression>();
-	if (!IsSafeMinMaxCast(col_ref.GetReturnType(), BoundCastExpression::TargetType(cast))) {
+	if (!IsSafeMinMaxCast(context, col_ref.GetReturnType(), BoundCastExpression::TargetType(cast))) {
 		return false;
 	}
 	info.binding = col_ref.Binding();
@@ -415,7 +420,7 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 				return;
 			}
 			MinMaxColumnInfo column_info;
-			if (!TryGetMinMaxColumnInfo(*aggr_expr.GetChildren()[0], column_info)) {
+			if (!TryGetMinMaxColumnInfo(context, *aggr_expr.GetChildren()[0], column_info)) {
 				return;
 			}
 			min_max_columns.push_back(column_info);
@@ -440,10 +445,10 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 			auto &proj = child_ref.get().Cast<LogicalProjection>();
 			auto &expr = proj.GetExpression(column_info.binding);
 			MinMaxColumnInfo projection_info;
-			if (!TryGetMinMaxColumnInfo(expr, projection_info)) {
+			if (!TryGetMinMaxColumnInfo(context, expr, projection_info)) {
 				return;
 			}
-			if (!IsSafeMinMaxCast(projection_info.result_type, column_info.input_type)) {
+			if (!IsSafeMinMaxCast(context, projection_info.result_type, column_info.input_type)) {
 				return;
 			}
 			column_info.binding = projection_info.binding;
