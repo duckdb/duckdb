@@ -1,7 +1,7 @@
 #include "duckdb/storage/compression/roaring/roaring.hpp"
 #include "duckdb/storage/compression/roaring/appender.hpp"
 
-#include "duckdb/common/limits.hpp"
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/compression_function.hpp"
 
@@ -9,43 +9,36 @@ namespace duckdb {
 
 namespace roaring {
 
-static unsafe_unique_array<BitmaskTableEntry> CreateBitmaskTable() {
-	unsafe_unique_array<BitmaskTableEntry> result;
-	result = make_unsafe_uniq_array_uninitialized<BitmaskTableEntry>(NumericLimits<uint8_t>::Maximum() + 1);
-
-	for (uint16_t val = 0; val < NumericLimits<uint8_t>::Maximum() + 1; val++) {
+static constexpr array<BitmaskTableEntry, 256> CreateBitmaskTable() {
+	array<BitmaskTableEntry, 256> result {};
+	for (uint16_t val = 0; val < 256; val++) {
 		bool previous_bit = false;
-		auto &entry = result[val];
-		entry.valid_count = 0;
-		entry.run_count = 0;
+		uint8_t valid_count = 0;
+		uint8_t run_count = 0;
 		for (uint8_t i = 0; i < 8; i++) {
-			const bool bit_set = val & (1 << i);
-			if (!i) {
-				entry.first_bit_set = bit_set;
-			} else if (i == 7) {
-				entry.last_bit_set = bit_set;
-			}
-			entry.valid_count += bit_set;
-
+			const bool bit_set = (val & (1U << i)) != 0;
+			valid_count += bit_set;
 			if (!bit_set && previous_bit) {
-				entry.run_count++;
+				run_count++;
 			}
 			previous_bit = bit_set;
 		}
+		result[val] = BitmaskTableEntry {static_cast<uint8_t>(val & 1U), static_cast<uint8_t>((val >> 7U) & 1U),
+		                                 valid_count, run_count};
 	}
-
 	return result;
 }
+
+static constexpr auto BITMASK_TABLE = CreateBitmaskTable();
 
 //===--------------------------------------------------------------------===//
 // Analyze
 //===--------------------------------------------------------------------===//
-RoaringAnalyzeState::RoaringAnalyzeState(BlockManager &block_manager)
-    : AnalyzeState(block_manager), bitmask_table(CreateBitmaskTable()) {
+RoaringAnalyzeState::RoaringAnalyzeState(BlockManager &block_manager) : AnalyzeState(block_manager) {
 }
 
 void RoaringAnalyzeState::HandleByte(RoaringAnalyzeState &state, uint8_t array_index) {
-	auto bit_info = state.bitmask_table[static_cast<uint8_t>(array_index)];
+	auto bit_info = BITMASK_TABLE[array_index];
 
 	state.run_count +=
 	    bit_info.run_count + (bit_info.first_bit_set == false && (!state.count || state.last_bit_set == true));
