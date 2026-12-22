@@ -11,6 +11,7 @@
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/column_binding.hpp"
@@ -37,10 +38,20 @@ struct ResolvedSQLColumnReference {
 using BoundExpressionSQLBindingResolver =
     std::function<optional<ResolvedSQLColumnReference>(const ColumnBinding &binding)>;
 
+//! What the binder of a session answers about its collations, by the name a type states: whether the functions of
+//! the collation resolve, and whether binding pushes a key function into an operand that states it
+struct SQLExportCollationCache {
+	unordered_map<string, bool> resolvable;
+	unordered_map<string, bool> pushes_all;
+	unordered_map<string, bool> pushes_combinable;
+};
+
 struct BoundExpressionSQLExportContext {
 	BoundExpressionSQLBindingResolver resolve_binding;
 	//! The context that will bind the exported expression, when known
 	optional_ptr<ClientContext> client_context;
+	//! The answers shared by the expressions of one exported statement, when there is one
+	optional_ptr<SQLExportCollationCache> collations;
 	//! Internal optimizer metadata may be discarded only while exporting its complete logical plan.
 	bool discard_optimizer_metadata = false;
 };

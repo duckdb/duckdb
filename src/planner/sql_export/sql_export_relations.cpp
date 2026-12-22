@@ -94,8 +94,7 @@ static LogicalPlanSQLExportResult ExportContextExpressions(LogicalOperator &op, 
 	for (idx_t i = 0; i < child.GetValue().relation.fields.size(); i++) {
 		select->select_list.push_back(LogicalPlanSQLExportHelpers::ChildColumn(child.GetValue(), i, plain));
 	}
-	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()}, {plain});
+	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()}, {plain});
 	for (idx_t i = 0; i < op.expressions.size(); i++) {
 		auto expression_path = LogicalPlanSQLExportHelpers::PlanExpressionPath(path, i);
 		auto expression = exporter(op.expressions[i]->Cast<EXPRESSION>(), expression_context, expression_path);
@@ -141,7 +140,7 @@ LogicalPlanSQLExportResult LogicalFilter::ToSQL(LogicalPlanSQLExportContext &exp
 	}
 	vector<reference<const LogicalPlanSQLExportedChild>> child_references {child.GetValue()};
 	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), child_references, {plain});
+	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, child_references, {plain});
 	optional_ptr<const SelectNode> composed;
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(filter);
 	vector<unique_ptr<ParsedExpression>> predicates;
@@ -195,7 +194,7 @@ LogicalPlanSQLExportResult LogicalProjection::ToSQL(LogicalPlanSQLExportContext 
 	auto plain = LogicalPlanSQLExportHelpers::PlainScope(*child.GetValue().relation.query);
 	vector<reference<const LogicalPlanSQLExportedChild>> child_references {child.GetValue()};
 	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), child_references, {plain});
+	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, child_references, {plain});
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(projection);
 	auto select = make_uniq<SelectNode>();
 	for (idx_t expression_index = 0; expression_index < projection.expressions.size(); expression_index++) {
@@ -261,8 +260,7 @@ static LogicalPlanSQLExportResult ExportOrderedRelation(LogicalOperator &op, Log
 	}
 	LogicalPlanSQLExportHelpers::PropagateSemanticTypes(fields.GetValue(), {child.GetValue()});
 	auto plain = LogicalPlanSQLExportHelpers::PlainScope(*child.GetValue().relation.query);
-	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()}, {plain});
+	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()}, {plain});
 	auto select = context.ForwardFields(child.GetValue(), fields.GetValue(), plain);
 	auto modifier = ExportOrderModifier(op, context, path, orders, expression_context, 0);
 	if (modifier.HasError()) {
@@ -370,8 +368,7 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 	if (child.HasError()) {
 		return LogicalPlanSQLExportResult::Failure(child);
 	}
-	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()});
+	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()});
 	vector<reference<const Expression>> expressions;
 	for (auto &group : aggregate.groups) {
 		expressions.push_back(*group);
@@ -425,7 +422,7 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 	auto plain = LogicalPlanSQLExportHelpers::PlainScope(*child.GetValue().relation.query);
 	vector<reference<const LogicalPlanSQLExportedChild>> child_references {child.GetValue()};
 	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), child_references, {plain});
+	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, child_references, {plain});
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(aggregate);
 	for (idx_t group_index = 0; group_index < aggregate.groups.size(); group_index++) {
 		ApplySemanticType(fields.GetValue()[group_index], *aggregate.groups[group_index], expression_context);
@@ -453,8 +450,7 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 		LogicalPlanSQLExportHelpers::SetChildScope(*input, std::move(child.GetValue()), plain);
 		child.GetValue() = {{std::move(input), std::move(input_fields)}, export_context.NextRelationAlias()};
 		plain = nullptr;
-		expression_context =
-		    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {child.GetValue()});
+		expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, {child.GetValue()});
 	}
 	optional_ptr<const SelectNode> composed;
 	auto select = make_uniq<SelectNode>();
@@ -530,8 +526,7 @@ LogicalPlanSQLExportResult LogicalDistinct::ToSQL(LogicalPlanSQLExportContext &c
 		return LogicalPlanSQLExportResult::Failure(child);
 	}
 	LogicalPlanSQLExportHelpers::PropagateSemanticTypes(fields.GetValue(), {child.GetValue()});
-	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()});
+	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()});
 	auto select = context.ForwardFields(child.GetValue(), fields.GetValue());
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(op);
 	auto modifier = make_uniq<DistinctModifier>();

@@ -394,6 +394,58 @@ TEST_CASE("Bound expression SQL export rejects deferred expression kinds",
 	             LogicalPlanVerificationIssueCode::INTERNAL_INVARIANT, path);
 }
 
+// Only the C++ entry point takes an expression outside of a transaction, or one that still holds a subquery: SQL
+// reaches the exporter inside a transaction and with its subqueries planned.
+TEST_CASE("Bound expression SQL export restates collated operands without a transaction or a copy",
+          "[sql_export][bound_expression_sql_export]") {
+	DuckDB db;
+	Connection connection(db);
+	BoundExpressionSQLExportContext context;
+	context.client_context = connection.context.get();
+	auto nocase = LogicalType::VARCHAR_COLLATION("nocase");
+	auto collated_constant = [&](const LogicalType &type) {
+		auto constant = Constant(Value("a"));
+		constant->SetReturnType(type);
+		return constant;
+	};
+	auto comparison = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, collated_constant(nocase),
+	                                                    collated_constant(nocase));
+
+	// the catalog cannot be asked about the collation: the operands are written under the type they have
+	REQUIRE_FALSE(connection.context->transaction.HasActiveTransaction());
+	auto outside = BoundExpressionSQLExporter::Export(*comparison, context);
+	REQUIRE(outside.IsSuccess());
+	auto outside_sql = outside.GetValue()->ToString();
+	INFO(outside_sql);
+	REQUIRE(StringUtil::Contains(outside_sql, "COLLATE nocase"));
+	REQUIRE_FALSE(StringUtil::Contains(outside_sql, "binary"));
+
+	connection.BeginTransaction();
+	auto inside = BoundExpressionSQLExporter::Export(*comparison, context);
+	REQUIRE(inside.IsSuccess());
+	auto inside_sql = inside.GetValue()->ToString();
+	INFO(inside_sql);
+	REQUIRE(StringUtil::Contains(inside_sql, "COLLATE \"binary\""));
+	REQUIRE_FALSE(StringUtil::Contains(inside_sql, "nocase"));
+	// the expression itself is not changed
+	REQUIRE(BoundComparisonExpression::Left(comparison->Cast<BoundFunctionExpression>())
+	            .GetReturnType()
+	            .EqualsIncludingCollation(nocase));
+
+	// an operand that cannot be copied: the issue is the one an export without a session reports
+	auto subquery = BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_EQUAL, make_uniq<BoundSubqueryExpression>(nocase), collated_constant(nocase));
+	LogicalPlanVerificationPath path;
+	path.root = LogicalPlanVerificationPathRoot::STANDALONE_EXPRESSION;
+	path.components.push_back(
+	    LogicalPlanVerificationPathComponent {LogicalPlanVerificationPathComponentType::EXPRESSION_CHILD, 0});
+	RequireIssue(BoundExpressionSQLExporter::Export(*subquery, context),
+	             LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPRESSION, path);
+	RequireIssue(BoundExpressionSQLExporter::Export(*subquery, BoundExpressionSQLExportContext()),
+	             LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPRESSION, path);
+	connection.Rollback();
+}
+
 TEST_CASE("Bound expression SQL export owns outputs and propagates resolver exceptions",
           "[sql_export][bound_expression_sql_export]") {
 	auto success = []() {

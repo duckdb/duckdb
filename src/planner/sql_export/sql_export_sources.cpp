@@ -48,7 +48,7 @@ static void RestateScanFilter(Expression &expr, OperandCollations &collations,
 	}
 	ExpressionIterator::EnumerateChildren(expr,
 	                                      [&](Expression &child) { RestateScanFilter(child, collations, bindings); });
-	collations.Restate(expr);
+	collations.RestateOwned(expr);
 }
 
 LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportContext &export_context,
@@ -146,11 +146,10 @@ LogicalPlanSQLExportResult LogicalGet::ExportSQLSource(LogicalPlanSQLExportConte
 	if (plain && (plain->where_clause || plain->select_list.size() != source.relation.fields.size())) {
 		plain = nullptr;
 	}
-	auto binding_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {source}, {plain});
+	auto binding_context = LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, {source}, {plain});
 	auto select = export_context.ForwardFields(source, fields.GetValue(), plain);
 	vector<unique_ptr<Expression>> predicates;
-	OperandCollations scan_filter_collations(export_context.GetClientContext(), binding_context.resolve_binding, true);
+	OperandCollations scan_filter_collations(binding_context, true);
 	get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "LogicalGet::ToSQL");
 		if (!ExpressionFilter::IsOptionalFilter(entry)) {
@@ -222,8 +221,7 @@ LogicalPlanSQLExportResult LogicalSecureView::ToSQL(LogicalPlanSQLExportContext 
 		table->at_clause = make_uniq<AtClause>(view.at_unit, ConstantExpression::FromValue(view.at_value));
 	}
 
-	BoundExpressionSQLExportContext expression_context;
-	expression_context.client_context = &export_context.GetClientContext();
+	auto expression_context = export_context.CreateExpressionContext();
 	expression_context.resolve_binding = [source_alias, source_types = view.source_types](
 	                                         const ColumnBinding &binding) -> optional<ResolvedSQLColumnReference> {
 		if (binding.table_index != TableIndex(0) || binding.column_index.GetIndex() >= source_types.size()) {

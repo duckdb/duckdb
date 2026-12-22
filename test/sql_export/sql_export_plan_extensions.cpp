@@ -19,7 +19,7 @@ static PlanExportResult ExportExtensionProjection(SQLExportExtensionOperator &op
 	if (child.HasError()) {
 		return PlanExportResult::Failure(child.GetIssues());
 	}
-	auto bindings = LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()});
+	auto bindings = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()});
 	auto select = make_uniq<SelectNode>();
 	select->from_table = LogicalPlanSQLExportHelpers::CreateSubquery(std::move(child.GetValue()));
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(op);

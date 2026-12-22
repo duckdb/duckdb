@@ -21,7 +21,7 @@
 namespace duckdb {
 
 static LogicalPlanVerificationResult<unique_ptr<ParsedExpression>>
-ExportPivotDefault(ClientContext &context, const BoundAggregateExpression &aggregate,
+ExportPivotDefault(LogicalPlanSQLExportContext &context, const BoundAggregateExpression &aggregate,
                    const LogicalPlanVerificationPath &path) {
 	if (aggregate.Function().GetStability() == FunctionStability::VOLATILE ||
 	    aggregate.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR) {
@@ -123,7 +123,7 @@ LogicalPlanSQLExportResult LogicalPivot::ToSQL(LogicalPlanSQLExportContext &expo
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggregate_count; aggregate_idx++) {
 		auto &expression = info.aggregates[aggregate_idx];
 		auto &aggregate = expression->Cast<BoundAggregateExpression>();
-		auto value = ExportPivotDefault(export_context.GetClientContext(), aggregate,
+		auto value = ExportPivotDefault(export_context, aggregate,
 		                                LogicalPlanSQLExportHelpers::PlanExpressionPath(path, aggregate_idx));
 		if (value.HasError()) {
 			return LogicalPlanSQLExportResult::Failure(value);

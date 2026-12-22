@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -142,64 +143,67 @@ static LogicalType StateCollation(const LogicalType &type, const string &collati
 	}
 }
 
-//! Whether the collation of the operand is combined: only those of VARCHAR arguments are propagated
-static bool Combines(const Expression &operand, bool propagates) {
-	auto &type = operand.GetReturnType();
+//! An operand whose collation the expression combines
+struct CollatedOperand {
+	reference<const Expression> expression;
+	//! The type the text of the operand has
+	LogicalType type;
+};
+
+//! Whether the collation of an operand of the type is combined: only those of VARCHAR arguments are propagated
+static bool Combines(const LogicalType &type, bool propagates) {
 	return !propagates || (type.id() == LogicalTypeId::VARCHAR && !type.HasAlias());
 }
 
-//! States the operands of the expression under the collation. States none and returns false if that takes
+//! Adds the operands with the type that states them under the collation. Adds none and returns false if that takes
 //! another type for a nested operand that is not a constant: nested then holds what those operands state.
-static bool StateOperands(Expression &expr, bool propagates, const string &collation, bool state_default,
-                          StatedCollations &nested) {
-	vector<reference<Expression>> operands;
-	vector<LogicalType> types;
+static bool StateOperands(const vector<CollatedOperand> &operands, const string &collation, bool state_default,
+                          StatedCollations &nested, StatedOperands &stated) {
+	const auto stated_count = stated.size();
 	bool keeps_nested_operand = false;
-	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
-		if (!Combines(child, propagates)) {
-			return;
-		}
-		auto &type = child.GetReturnType();
-		const bool is_restatable =
-		    type.id() == LogicalTypeId::VARCHAR || child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+	for (auto &operand : operands) {
+		auto &type = operand.type;
+		const bool is_restatable = type.id() == LogicalTypeId::VARCHAR ||
+		                           operand.expression.get().GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
 		if (!is_restatable) {
 			nested.Add(type);
 		}
 		auto restated = StateCollation(type, collation, state_default);
 		if (type.EqualsIncludingCollation(restated)) {
-			return;
+			continue;
 		}
 		if (!is_restatable) {
 			keeps_nested_operand = true;
-			return;
+			continue;
 		}
-		operands.push_back(child);
-		types.push_back(std::move(restated));
-	});
-	if (keeps_nested_operand) {
-		return false;
+		stated.emplace_back(operand.expression, std::move(restated));
 	}
-	for (idx_t i = 0; i < operands.size(); i++) {
-		// the setter of a constant states the type of its value as well, which is what a constant is exported under
-		operands[i].get().SetReturnType(std::move(types[i]));
+	if (keeps_nested_operand) {
+		while (stated.size() > stated_count) {
+			stated.pop_back();
+		}
+		return false;
 	}
 	return true;
 }
 
-OperandCollations::OperandCollations(ClientContext &context_p,
-                                     const BoundExpressionSQLBindingResolver &resolve_binding_p, bool state_default_p)
-    : context(context_p), resolve_binding(resolve_binding_p), state_default(state_default_p) {
+OperandCollations::OperandCollations(const BoundExpressionSQLExportContext &context_p, bool state_default_p)
+    : context(context_p.client_context), resolve_binding(context_p.resolve_binding), state_default(state_default_p),
+      cache(context_p.collations ? *context_p.collations.get_mutable() : own_cache) {
 }
 
 bool OperandCollations::CanRestate(const Expression &expr) const {
-	const auto combination = GetOperandCollationHandling(expr);
-	if (combination == OperandCollationHandling::IGNORED) {
+	if (!context) {
 		return false;
 	}
-	const bool propagates = combination == OperandCollationHandling::PROPAGATED;
+	const auto handling = GetOperandCollationHandling(expr);
+	if (handling == OperandCollationHandling::IGNORED) {
+		return false;
+	}
+	const bool propagates = handling == OperandCollationHandling::PROPAGATED;
 	StatedCollations stated;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (Combines(child, propagates)) {
+		if (Combines(child.GetReturnType(), propagates)) {
 			stated.Add(child.GetReturnType());
 		}
 	});
@@ -208,31 +212,68 @@ bool OperandCollations::CanRestate(const Expression &expr) const {
 		return stated.differ;
 	}
 	return !stated.collation.empty() ||
-	       (state_default && stated.has_default && !Settings::Get<DefaultCollationSetting>(context).empty());
+	       (state_default && stated.has_default && !Settings::Get<DefaultCollationSetting>(*context).empty());
 }
 
-void OperandCollations::Restate(Expression &expr) {
-	const auto combination = GetOperandCollationHandling(expr);
-	if (combination == OperandCollationHandling::IGNORED) {
+void OperandCollations::Restate(const Expression &expr, StatedOperands &stated) {
+	const auto handling = GetOperandCollationHandling(expr);
+	if (handling == OperandCollationHandling::IGNORED) {
 		return;
 	}
-	const bool propagates = combination == OperandCollationHandling::PROPAGATED;
-	const auto pushed = combination == OperandCollationHandling::PUSHED_COMBINABLE
-	                        ? CollationType::COMBINABLE_COLLATIONS
-	                        : CollationType::ALL_COLLATIONS;
-	StatedCollations stated;
-	StatedCollations columns;
-	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
-		if (Combines(child, propagates)) {
-			stated.Add(child.GetReturnType());
-			if (resolve_binding && child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				auto resolved = resolve_binding(child.Cast<BoundColumnRefExpression>().Binding());
-				if (resolved && resolved->type.id() == LogicalTypeId::VARCHAR && !resolved->type.HasAlias()) {
-					columns.Add(resolved->type);
-				}
-			}
+	const bool propagates = handling == OperandCollationHandling::PROPAGATED;
+	vector<CollatedOperand> operands;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (Combines(child.GetReturnType(), propagates)) {
+			operands.push_back({child, child.GetReturnType()});
 		}
 	});
+	Restate(handling, operands, stated);
+}
+
+void OperandCollations::RestateOwned(Expression &expr) {
+	StatedOperands stated;
+	Restate(expr, stated);
+	// the operands are stated in the order they are enumerated in
+	idx_t next = 0;
+	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
+		if (next < stated.size() && RefersToSameObject(stated[next].first.get(), child)) {
+			// the setter of a constant states the type of its value as well, which is what a constant is exported
+			// under
+			child.SetReturnType(std::move(stated[next++].second));
+		}
+	});
+}
+
+void OperandCollations::RestateComparison(const Expression &left, const Expression &right, StatedOperands &stated) {
+	vector<CollatedOperand> operands;
+	for (auto &side : {reference<const Expression>(left), reference<const Expression>(right)}) {
+		auto &expr = side.get();
+		operands.push_back({expr, expr.GetReturnType()});
+	}
+	Restate(OperandCollationHandling::PUSHED, operands, stated);
+}
+
+void OperandCollations::Restate(OperandCollationHandling handling, const vector<CollatedOperand> &operands,
+                                StatedOperands &result) {
+	if (!context || !context->transaction.HasActiveTransaction()) {
+		// a collation is looked up in the catalog
+		return;
+	}
+	const bool propagates = handling == OperandCollationHandling::PROPAGATED;
+	const auto pushed = handling == OperandCollationHandling::PUSHED_COMBINABLE ? CollationType::COMBINABLE_COLLATIONS
+	                                                                            : CollationType::ALL_COLLATIONS;
+	StatedCollations stated;
+	StatedCollations columns;
+	for (auto &operand : operands) {
+		stated.Add(operand.type);
+		auto &expr = operand.expression.get();
+		if (resolve_binding && expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto resolved = resolve_binding(expr.Cast<BoundColumnRefExpression>().Binding());
+			if (resolved && resolved->type.id() == LogicalTypeId::VARCHAR && !resolved->type.HasAlias()) {
+				columns.Add(resolved->type);
+			}
+		}
+	}
 	if (stated.collation.empty() && !stated.has_default) {
 		// no strings are combined
 		return;
@@ -268,7 +309,7 @@ void OperandCollations::Restate(Expression &expr) {
 	    (propagates ? IsResolvable(columns.collation) : !PushesKeyFunctions(columns.collation, pushed));
 	const string collation = keeps_column_collation ? columns.collation : "binary";
 	StatedCollations nested;
-	if (StateOperands(expr, propagates, collation, pushes_default(), nested)) {
+	if (StateOperands(operands, collation, pushes_default(), nested, result)) {
 		return;
 	}
 	// Only a VARCHAR expression or a constant can be stated under another type than its own. A nested column and
@@ -279,33 +320,39 @@ void OperandCollations::Restate(Expression &expr) {
 		return;
 	}
 	StatedCollations unused;
-	StateOperands(expr, propagates, nested.collation, pushes_default(), unused);
+	StateOperands(operands, nested.collation, pushes_default(), unused, result);
 }
 
-bool OperandCollations::IsResolvable(const string &collation) const {
-	auto name = StringUtil::Lower(collation.empty() ? Settings::Get<DefaultCollationSetting>(context) : collation);
+bool OperandCollations::IsResolvable(const string &collation) {
+	auto name = StringUtil::Lower(collation.empty() ? Settings::Get<DefaultCollationSetting>(*context) : collation);
 	if (name.empty() || name == "binary" || name == "c" || name == "posix") {
 		// no function is looked up
 		return true;
 	}
+	auto known = cache.resolvable.find(name);
+	if (known != cache.resolvable.end()) {
+		return known->second;
+	}
 	// The functions are looked up in their schema. A lookup through the catalog loads the extension that registers
 	// a function of a missing name in any schema, and collations share names with functions (chr, ln).
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto schema = catalog.GetSchema(context, CollationFunctions::GetSchema(), OnEntryNotFound::RETURN_NULL);
-	if (!schema) {
-		return false;
-	}
-	auto transaction = catalog.GetCatalogTransaction(context);
-	for (auto &part : StringUtil::Split(name, ".")) {
-		if (!schema->GetEntry(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(part))) {
-			return false;
+	auto &catalog = Catalog::GetSystemCatalog(*context);
+	auto schema = catalog.GetSchema(*context, CollationFunctions::GetSchema(), OnEntryNotFound::RETURN_NULL);
+	bool resolvable = schema;
+	if (schema) {
+		auto transaction = catalog.GetCatalogTransaction(*context);
+		for (auto &part : StringUtil::Split(name, ".")) {
+			if (!schema->GetEntry(transaction, CatalogType::SCALAR_FUNCTION_ENTRY, Identifier(part))) {
+				resolvable = false;
+				break;
+			}
 		}
 	}
-	return true;
+	cache.resolvable.emplace(std::move(name), resolvable);
+	return resolvable;
 }
 
 bool OperandCollations::PushesKeyFunctions(const string &collation, CollationType pushed) {
-	auto &known = pushed == CollationType::COMBINABLE_COLLATIONS ? pushes_combinable : pushes_all;
+	auto &known = pushed == CollationType::COMBINABLE_COLLATIONS ? cache.pushes_combinable : cache.pushes_all;
 	auto entry = known.find(collation);
 	if (entry != known.end()) {
 		return entry->second;
@@ -315,7 +362,7 @@ bool OperandCollations::PushesKeyFunctions(const string &collation, CollationTyp
 		auto type = collation.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(collation);
 		unique_ptr<Expression> operand = make_uniq<BoundConstantExpression>(Value(type));
 		try {
-			pushes = ExpressionBinder::PushCollation(context, operand, type, pushed);
+			pushes = ExpressionBinder::PushCollation(*context, operand, type, pushed);
 		} catch (const BinderException &) {
 			pushes = true;
 		}

@@ -345,8 +345,7 @@ TEST_CASE("Owned chunk SQL export requires an explicit consumer evaluation contr
 			}
 			callbacks++;
 			REQUIRE(input.expressions.empty());
-			auto binding_context =
-			    LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), {child.GetValue()});
+			auto binding_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context, {child.GetValue()});
 			auto select = make_uniq<SelectNode>();
 			auto column = binding_context.resolve_binding(ColumnBinding(TableIndex(2000), ProjectionIndex(0)));
 			REQUIRE(column);

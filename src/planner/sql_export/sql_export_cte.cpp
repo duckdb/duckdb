@@ -199,8 +199,7 @@ LogicalPlanSQLExportResult LogicalRecursiveCTE::ExportSQLDefinition(LogicalPlanS
 	for (idx_t i = 0; i < fields.GetValue().size(); i++) {
 		query->aliases.push_back(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
 	}
-	BoundExpressionSQLExportContext key_context;
-	key_context.client_context = &export_context.GetClientContext();
+	auto key_context = export_context.CreateExpressionContext();
 	key_context.resolve_binding = [&](const ColumnBinding &binding) -> optional<ResolvedSQLColumnReference> {
 		if (binding.table_index != cte.table_index || binding.column_index.GetIndex() >= cte.internal_types.size()) {
 			return {};

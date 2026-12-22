@@ -33,6 +33,14 @@ public:
 	ClientContext &GetClientContext() const {
 		return context;
 	}
+	//! The context the expressions of this export are written in, without a column scope. They share what the
+	//! export learns about the collations of the session.
+	BoundExpressionSQLExportContext CreateExpressionContext() {
+		BoundExpressionSQLExportContext result;
+		result.client_context = &context;
+		result.collations = &collations;
+		return result;
+	}
 
 	Identifier NextRelationAlias(const Identifier &preferred = Identifier());
 	//! Reserve parsed relation names before introducing generated CTEs around a query.
@@ -99,6 +107,7 @@ private:
 		idx_t references;
 	};
 	ClientContext &context;
+	SQLExportCollationCache collations;
 	idx_t next_relation_ordinal = 0;
 	identifier_set_t relation_aliases;
 	//! The named-source reads this export created; any other reference to a source name is a capture.

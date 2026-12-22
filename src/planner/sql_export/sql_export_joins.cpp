@@ -6,11 +6,9 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/planner/sql_export/operand_collations.hpp"
+#include "duckdb/planner/sql_export/bound_expression_sql_exporter_internal.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
 
 namespace duckdb {
@@ -104,35 +102,21 @@ ExportJoinCondition(LogicalJoin &op, LogicalPlanSQLExportContext &context,
 				    path, "mark_group_null_semantics", "The MARK join requires its group-specific NULL semantics")});
 			}
 		}
-		OperandCollations collations(context.GetClientContext(), expression_context.resolve_binding, false);
+		BoundExpressionSQLExportState state(expression_context);
 		idx_t ordinal = 0;
 		for (auto &condition : comparison.conditions) {
-			// The two sides of a condition are the operands of one comparison: where binding it again would collate
-			// them once more, they are stated as the operands of any other comparison are.
-			unique_ptr<Expression> restated;
 			if (condition.IsComparison()) {
-				auto bound = BoundComparisonExpression::Create(condition.GetComparisonType(), condition.GetLHS().Copy(),
-				                                               condition.GetRHS().Copy());
-				if (collations.CanRestate(*bound)) {
-					collations.Restate(*bound);
-					restated = std::move(bound);
-				}
+				// The two sides of a condition are the operands of one comparison: where binding it again would
+				// collate them once more, they are stated as the operands of any other comparison are.
+				state.StateComparison(expressions[ordinal], expressions[ordinal + 1]);
 			}
-			auto export_side = [&](idx_t side) {
-				if (!restated) {
-					return context.ExportExpression(op, expressions, ordinal++, expression_context, path);
-				}
-				auto &operand = *restated->Cast<BoundFunctionExpression>().GetChildren()[side];
-				return BoundExpressionSQLExporter::ExportAtPath(
-				    operand, expression_context, LogicalPlanSQLExportHelpers::PlanExpressionPath(path, ordinal++));
-			};
-			auto lhs = export_side(0);
+			auto lhs = context.ExportExpression(op, expressions, ordinal++, expression_context, path, &state);
 			if (lhs.HasError()) {
 				return Result::Failure(lhs);
 			}
 			auto conjunct = std::move(lhs.GetValue());
 			if (condition.IsComparison()) {
-				auto rhs = export_side(1);
+				auto rhs = context.ExportExpression(op, expressions, ordinal++, expression_context, path, &state);
 				if (rhs.HasError()) {
 					return Result::Failure(rhs);
 				}
@@ -194,8 +178,8 @@ static LogicalPlanSQLExportResult ExportJoin(LogicalOperator &op, LogicalPlanSQL
 			}
 		}
 	}
-	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(context.GetClientContext(), children,
-	                                                                            {left_plain, right_plain});
+	auto expression_context =
+	    LogicalPlanSQLExportHelpers::CreateBindingContext(context, children, {left_plain, right_plain});
 	auto join = make_uniq<JoinRef>();
 	optional_ptr<LogicalJoin> logical_join;
 	if (op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {

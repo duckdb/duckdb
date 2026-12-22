@@ -108,7 +108,7 @@ LogicalPlanSQLFieldResult LogicalPlanSQLExportHelpers::CreateFields(LogicalOpera
 }
 
 BoundExpressionSQLExportContext
-LogicalPlanSQLExportHelpers::CreateBindingContext(ClientContext &context,
+LogicalPlanSQLExportHelpers::CreateBindingContext(LogicalPlanSQLExportContext &context,
                                                   const vector<reference<const LogicalPlanSQLExportedChild>> &children,
                                                   const vector<optional_ptr<const SelectNode>> &plain_scopes) {
 	D_ASSERT(plain_scopes.empty() || plain_scopes.size() == children.size());
@@ -125,8 +125,7 @@ LogicalPlanSQLExportHelpers::CreateBindingContext(ClientContext &context,
 			                ResolvedSQLColumnReference {std::move(names), field.type, field.optimizer_type});
 		}
 	}
-	BoundExpressionSQLExportContext result;
-	result.client_context = &context;
+	auto result = context.CreateExpressionContext();
 	result.discard_optimizer_metadata = true;
 	result.resolve_binding =
 	    [entries = std::move(entries)](const ColumnBinding &binding) -> optional<ResolvedSQLColumnReference> {

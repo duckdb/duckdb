@@ -8,11 +8,16 @@
 
 #pragma once
 
-#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 
 namespace duckdb {
+
+struct CollatedOperand;
+enum class OperandCollationHandling : uint8_t;
+
+//! An operand of an expression and the type it is stated under
+using StatedOperands = vector<pair<reference<const Expression>, LogicalType>>;
 
 //! A bound expression is evaluated on the values of its operands. The collation functions it was bound with are part
 //! of the expression, and nothing in it collates beyond them, whatever collations the types of its operands still
@@ -31,38 +36,51 @@ namespace duckdb {
 //! stated as binary, which needs no knowledge of it. The export loads no extension, and it adds no collation to an
 //! operand that the session cannot resolve.
 //!
+//! The catalog is read in a transaction. Outside of one nothing is asked and nothing is restated.
+//!
 //! An operand that names no collation takes the default collation. It is stated only on request: the text of a
 //! group over such an operand binds under the default collation as well, and a comparison with its output has to
 //! bind as the group does.
 class OperandCollations {
 public:
-	OperandCollations(ClientContext &context, const BoundExpressionSQLBindingResolver &resolve_binding,
-	                  bool state_default);
+	//! The context names the session, the columns of the scope and what the export of the statement has learned
+	//! about the collations of the session
+	OperandCollations(const BoundExpressionSQLExportContext &context, bool state_default);
 
-	//! Whether Restate can change the expression: it pushes collations into operands that state one or that take a
-	//! default collation, or it propagates the collations of operands that state different ones
+	//! Whether Restate can state an operand of the expression under another type: it pushes collations into
+	//! operands that state one or that take a default collation, or it propagates the collations of operands that
+	//! state different ones
 	bool CanRestate(const Expression &expr) const;
-	//! States the operands of the expression under a collation that pushes no key function into them. The operands
-	//! of its operands are left to their own export.
-	void Restate(Expression &expr);
+	//! Adds the operands of the expression that are stated under another type than their own, so that binding the
+	//! expression pushes no key function into them. The expression is not changed, and the operands of its
+	//! operands are left to their own export.
+	void Restate(const Expression &expr, StatedOperands &stated);
+	//! States the operands of an expression the caller owns, in the expression
+	void RestateOwned(Expression &expr);
+	//! Restate for the two sides of a join condition, which the plan holds apart: they are the operands of one
+	//! comparison
+	void RestateComparison(const Expression &left, const Expression &right, StatedOperands &stated);
 
 private:
+	void Restate(OperandCollationHandling handling, const vector<CollatedOperand> &operands, StatedOperands &stated);
 	//! Whether the session has the functions of the collation, or of the default collation if it is empty. The binder
 	//! resolves the names as GetVarcharCollationFunctions in collation_binding.cpp does, and loads the extension of
 	//! one that is missing. A default collation set when the database was opened has not been resolved yet.
-	bool IsResolvable(const string &collation) const;
+	bool IsResolvable(const string &collation);
 	//! Whether the binder pushes a key function into an operand that states the collation, or none if it is empty.
 	//! A collation the session cannot resolve is taken to push one, and so is one the binder refuses: the names of
 	//! a default collation set when the database was opened can resolve and not combine.
 	bool PushesKeyFunctions(const string &collation, CollationType pushed);
 
-	ClientContext &context;
+	//! The session that binds the text, if it is known: nothing is restated without one
+	optional_ptr<ClientContext> context;
 	const BoundExpressionSQLBindingResolver &resolve_binding;
 	const bool state_default;
-	//! What PushesKeyFunctions answered. The answer takes binding the key functions, and the expressions of one
-	//! statement ask about few collations.
-	unordered_map<string, bool> pushes_all;
-	unordered_map<string, bool> pushes_combinable;
+	//! The answers of an export that shares none
+	SQLExportCollationCache own_cache;
+	//! What IsResolvable and PushesKeyFunctions answered. An answer takes a catalog lookup or binding the key
+	//! functions, and the expressions of one statement ask about few collations.
+	SQLExportCollationCache &cache;
 };
 
 } // namespace duckdb

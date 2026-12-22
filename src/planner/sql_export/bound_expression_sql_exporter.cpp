@@ -137,33 +137,61 @@ unique_ptr<ParsedExpression> BoundExpressionSQLExportState::SQLCast(const Logica
 }
 
 BoundExpressionSQLExportState::BoundExpressionSQLExportState(const BoundExpressionSQLExportContext &context_p)
-    : context(context_p) {
+    : context(context_p), operand_collations(context_p, false) {
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::Export(const Expression &expression,
                                                                      const LogicalPlanVerificationPath &path) {
-	// The operands of an expression that would be collated once more when its text is bound are stated under a
-	// collation that pushes nothing: the text binds to the expression it was written from.
-	unique_ptr<Expression> restated;
-	if (auto client_context = context.client_context) {
-		if (!operand_collations) {
-			operand_collations = make_uniq<OperandCollations>(*client_context, context.resolve_binding, false);
-		}
-		if (operand_collations->CanRestate(expression)) {
-			restated = expression.Copy();
-			operand_collations->Restate(*restated);
+	if (!stated_types.empty()) {
+		auto stated = stated_types.find(expression);
+		if (stated != stated_types.end()) {
+			if (expression.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+			    expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return ExportTyped(expression, LogicalType(stated->second), path);
+			}
+			// The text of a constant and of a column reference is written from the type: a copy of the leaf holds
+			// the stated one
+			auto operand = expression.Copy();
+			operand->SetReturnType(stated->second);
+			return ExportTyped(*operand, operand->GetReturnType(), path);
 		}
 	}
-	auto result = ExportInternal(restated ? *restated : expression, path);
-	const bool preserves_collation = expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
-	                                 (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-	                                  expression.GetReturnType().id() != LogicalTypeId::VARCHAR) ||
-	                                 (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE &&
-	                                  expression.GetReturnType().IsAggregateState());
+	return ExportTyped(expression, expression.GetReturnType(), path);
+}
+
+void BoundExpressionSQLExportState::StateComparison(const Expression &left, const Expression &right) {
+	StatedOperands operands;
+	operand_collations.RestateComparison(left, right, operands);
+	for (auto &operand : operands) {
+		stated_types.emplace(operand.first, std::move(operand.second));
+	}
+}
+
+BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportTyped(const Expression &expression,
+                                                                          const LogicalType &type,
+                                                                          const LogicalPlanVerificationPath &path) {
+	// The operands of an expression that would be collated once more when its text is bound are stated under a
+	// collation that pushes nothing: the text binds to the expression it was written from. The expression is not
+	// changed. Each of these operands is written under the type recorded for it here.
+	StatedOperands operands;
+	if (operand_collations.CanRestate(expression)) {
+		operand_collations.Restate(expression, operands);
+		for (auto &operand : operands) {
+			stated_types.emplace(operand.first, std::move(operand.second));
+		}
+	}
+	auto result = ExportInternal(expression, path);
+	for (auto &operand : operands) {
+		stated_types.erase(operand.first);
+	}
+	const bool preserves_collation =
+	    expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+	    (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION && type.id() != LogicalTypeId::VARCHAR) ||
+	    (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE && type.IsAggregateState());
 	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || preserves_collation) {
 		return result;
 	}
-	return BoundExpressionSQLExportState::PreserveCollation(expression.GetReturnType(), std::move(result), path);
+	return BoundExpressionSQLExportState::PreserveCollation(type, std::move(result), path);
 }
 
 BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportInternal(const Expression &expression,

@@ -299,8 +299,7 @@ LogicalPlanSQLExportResult LogicalExpressionGet::ToSQL(LogicalPlanSQLExportConte
 	for (idx_t i = 0; i < fields.GetValue().size(); i++) {
 		values->expected_names.push_back(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
 	}
-	BoundExpressionSQLExportContext expression_context;
-	expression_context.client_context = &export_context.GetClientContext();
+	auto expression_context = export_context.CreateExpressionContext();
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(get);
 	idx_t expression_ordinal = 0;
 	for (auto &row : get.expressions) {
@@ -338,8 +337,7 @@ LogicalPlanSQLExportResult LogicalExpressionGet::ExportSQLInput(LogicalPlanSQLEx
 	if (child.HasError()) {
 		return LogicalPlanSQLExportResult::Failure(child);
 	}
-	auto expression_context =
-	    LogicalPlanSQLExportHelpers::CreateBindingContext(export_context.GetClientContext(), {child.GetValue()});
+	auto expression_context = LogicalPlanSQLExportHelpers::CreateBindingContext(export_context, {child.GetValue()});
 	auto expressions = LogicalPlanSQLExportHelpers::CollectExpressions(get);
 	auto select = make_uniq<SelectNode>();
 	select->from_table = LogicalPlanSQLExportHelpers::CreateSubquery(std::move(child.GetValue()));
