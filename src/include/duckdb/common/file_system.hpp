@@ -63,12 +63,14 @@ public:
 	DUCKDB_API void VerifyCanAccessDirectory(const string &path);
 	DUCKDB_API void VerifyCanAccessFile(const string &path);
 	void VerifyCanAccessExtension(const string &path, const FileOpenFlags &flags) {
-		if (flags.OpenForWriting() && !flags.EnableExtensionInstall()) {
-			throw PermissionException(
-			    "File '%s' cannot be opened for writing since files ending with '.duckdb_extension' are reserved for "
-			    "DuckDB extensions, and these can only be installed through the INSTALL command",
-			    path);
+		// only a write can be refused, so the name is not resolved for any other open
+		if (!flags.OpenForWriting() || flags.EnableExtensionInstall() || !IsDuckDBExtensionName(path)) {
+			return;
 		}
+		throw PermissionException(
+		    "File '%s' cannot be opened for writing since files ending with '.duckdb_extension' are reserved for "
+		    "DuckDB extensions, and these can only be installed through the INSTALL command",
+		    path);
 	}
 
 	//! Reserved for DuckDB's extension trust domain: the loadable binary and every file that decides whether it may

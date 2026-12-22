@@ -1,7 +1,6 @@
 duckdb_extension_load(quack
     LOAD_TESTS
     GIT_URL https://github.com/duckdb/duckdb-quack
-    GIT_TAG 02c9d4a085d7b4f4ad7846aefca8c8c1c78c2bd2
-    APPLY_PATCHES
+    GIT_TAG 2494b00d6e4839ad2acdb1f16ccb033bc33aa1e3
     SUBMODULES extension-ci-tools
 )

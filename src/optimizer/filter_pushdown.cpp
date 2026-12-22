@@ -4,6 +4,7 @@
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_prepare.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -21,6 +22,7 @@ FilterPushdown::FilterPushdown(Optimizer &optimizer, ProjectionMode projection_m
 FilterPushdown::FilterPushdown(const FilterPushdown &parent, ProjectionMode projection_mode)
     : FilterPushdown(parent.optimizer, projection_mode) {
 	cte_state = parent.cte_state;
+	use_parameter_values = parent.use_parameter_values;
 }
 
 FilterPushdown FilterPushdown::CreateChildPushdown() const {
@@ -103,6 +105,8 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 		return PushdownUnnest(std::move(op));
 	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
 		return PushdownSecureView(std::move(op));
+	case LogicalOperatorType::LOGICAL_PREPARE:
+		return PushdownPrepare(std::move(op));
 	default:
 		return FinishPushdown(std::move(op));
 	}
@@ -273,6 +277,12 @@ unique_ptr<LogicalOperator> FilterPushdown::PushFiltersIntoDelimJoin(unique_ptr<
 		}
 	}
 	return op;
+}
+
+unique_ptr<LogicalOperator> FilterPushdown::PushdownPrepare(unique_ptr<LogicalOperator> op) {
+	// a prepare that serves this execution holds its values in the parameters
+	use_parameter_values = op->Cast<LogicalPrepare>().serves_execution;
+	return FinishPushdown(std::move(op));
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::FinishPushdown(unique_ptr<LogicalOperator> op) {
