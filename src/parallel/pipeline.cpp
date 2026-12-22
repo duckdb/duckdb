@@ -376,13 +376,6 @@ void Pipeline::Schedule(shared_ptr<Event> &event) {
 	Reset();
 	if (!ScheduleParallel(event)) {
 		// could not parallelize this pipeline: push a sequential task instead
-		// TryGetMaxThreads can bail before asking the sink, and batch sinks reserve their memory in MaxThreads
-		{
-			lock_guard<mutex> guard(sink->lock);
-			if (sink->sink_state) {
-				sink->sink_state->MaxThreads(1);
-			}
-		}
 		ScheduleSequentialTask(event);
 	}
 }

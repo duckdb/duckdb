@@ -144,8 +144,14 @@ TEST_CASE("Batch copy reserves memory when its pipeline can't run in parallel", 
 	REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
 
 	// nextval() keeps the pipeline on one thread, but the copy still needs memory to prepare batches in parallel
-	auto copy = TraceReservation(con, "COPY (SELECT nextval('seq') AS ordinal, i, s FROM src) TO '" +
-	                                      TestCreatePath("batch_serial.parquet") + "' (FORMAT parquet)");
-	REQUIRE(copy.max_reservation > 0);
-	REQUIRE(copy.last_reservation == 0);
+	const string serial_query = "SELECT nextval('seq') AS ordinal, i, s FROM src";
+	// the CTE pushes its chunks straight into the copy, so the copy's own pipeline is never scheduled
+	const string cte_query = "WITH t AS MATERIALIZED (" + serial_query + ") SELECT * FROM t";
+	for (auto &query : {serial_query, cte_query}) {
+		INFO(query);
+		auto copy = TraceReservation(con, "COPY (" + query + ") TO '" + TestCreatePath("batch_serial.parquet") +
+		                                      "' (FORMAT parquet)");
+		REQUIRE(copy.max_reservation > 0);
+		REQUIRE(copy.last_reservation == 0);
+	}
 }

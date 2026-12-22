@@ -607,6 +607,11 @@ SinkNextBatchType PhysicalBatchCopyToFile::UpdateMinBatchIndex(ExecutionContext 
 }
 
 unique_ptr<LocalSinkState> PhysicalBatchCopyToFile::GetLocalSinkState(ExecutionContext &context) const {
+	auto &memory_manager = sink_state->Cast<FixedBatchCopyGlobalState>().memory_manager;
+	if (memory_manager.AvailableMemory() == 0) {
+		// serial pipelines and CTEs that push straight into us never call MaxThreads, so we reserve here
+		memory_manager.MaxThreads(1);
+	}
 	return make_uniq<FixedBatchCopyLocalState>(function.copy_to_initialize_local(context, *bind_data));
 }
 
