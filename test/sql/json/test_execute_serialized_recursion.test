@@ -1,0 +1,261 @@
+# name: test/sql/json/test_execute_serialized_recursion.test
+# description: A view or macro that reads itself through json_execute_serialized_sql is refused
+# group: [json]
+
+require json
+
+statement ok
+CREATE TABLE t AS SELECT 42 AS i;
+
+# a view that reads itself
+statement ok
+CREATE VIEW v AS SELECT * FROM t;
+
+statement ok
+CREATE OR REPLACE VIEW v AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM v'));
+
+statement error
+FROM v;
+----
+infinite recursion detected: attempting to recursively bind view "v"
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM v'));
+----
+infinite recursion detected: attempting to recursively bind view "v"
+
+# the same as a plain view and through query(), for comparison
+statement ok
+CREATE VIEW w AS SELECT * FROM t;
+
+statement ok
+CREATE OR REPLACE VIEW w AS SELECT * FROM w;
+
+statement error
+FROM w;
+----
+infinite recursion detected: attempting to recursively bind view "w"
+
+statement ok
+CREATE VIEW q AS SELECT * FROM t;
+
+statement ok
+CREATE OR REPLACE VIEW q AS SELECT * FROM query('SELECT * FROM q');
+
+statement error
+FROM q;
+----
+infinite recursion detected: attempting to recursively bind view "q"
+
+# two views that read each other
+statement ok
+CREATE VIEW a2 AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW b2 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM a2'));
+
+query I
+FROM b2;
+----
+42
+
+statement ok
+CREATE OR REPLACE VIEW a2 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM b2'));
+
+statement error
+FROM a2;
+----
+infinite recursion detected: attempting to recursively bind view "a2"
+
+statement error
+FROM b2;
+----
+infinite recursion detected: attempting to recursively bind view "b2"
+
+query I
+SELECT 42;
+----
+42
+
+# three views
+statement ok
+CREATE VIEW a3 AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW b3 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM a3'));
+
+statement ok
+CREATE VIEW c3 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM b3'));
+
+query I
+FROM c3;
+----
+42
+
+statement ok
+CREATE OR REPLACE VIEW a3 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM c3'));
+
+statement error
+FROM a3;
+----
+infinite recursion detected: attempting to recursively bind view "a3"
+
+statement error
+FROM b3;
+----
+infinite recursion detected: attempting to recursively bind view "b3"
+
+statement error
+FROM c3;
+----
+infinite recursion detected: attempting to recursively bind view "c3"
+
+query I
+SELECT 42;
+----
+42
+
+# a plain view in between
+statement ok
+CREATE VIEW inner_view AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW plain_view AS SELECT * FROM inner_view;
+
+statement ok
+CREATE OR REPLACE VIEW inner_view AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain_view'));
+
+statement error
+FROM plain_view;
+----
+infinite recursion detected: attempting to recursively bind view "plain_view"
+
+statement error
+FROM inner_view;
+----
+infinite recursion detected: attempting to recursively bind view "inner_view"
+
+# the nested statement in a subquery of the view
+statement ok
+CREATE VIEW sub_view AS SELECT * FROM t;
+
+statement ok
+CREATE OR REPLACE VIEW sub_view AS SELECT (SELECT i FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM sub_view'))) AS i;
+
+statement error
+FROM sub_view;
+----
+infinite recursion detected: attempting to recursively bind view "sub_view"
+
+query I
+SELECT 42;
+----
+42
+
+# a table macro that reads itself
+statement ok
+CREATE MACRO m() AS TABLE SELECT * FROM t;
+
+statement ok
+CREATE OR REPLACE MACRO m() AS TABLE SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM m()'));
+
+statement error
+FROM m();
+----
+infinite recursion detected: attempting to recursively expand table macro "m"
+
+query I
+SELECT 42;
+----
+42
+
+# a table macro and a view that read each other
+statement ok
+CREATE VIEW macro_view AS SELECT * FROM t;
+
+statement ok
+CREATE MACRO view_macro() AS TABLE SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM macro_view'));
+
+statement ok
+CREATE OR REPLACE VIEW macro_view AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM view_macro()'));
+
+statement error
+FROM view_macro();
+----
+infinite recursion detected: attempting to recursively expand table macro "view_macro"
+
+statement error
+FROM macro_view;
+----
+infinite recursion detected: attempting to recursively bind view "macro_view"
+
+# a statement prepared before the view read itself
+statement ok
+CREATE VIEW late AS SELECT * FROM t;
+
+statement ok
+PREPARE read_late AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM late'));
+
+statement ok
+PREPARE read_late_view AS SELECT * FROM late;
+
+query I
+EXECUTE read_late;
+----
+42
+
+query I
+EXECUTE read_late_view;
+----
+42
+
+statement ok
+CREATE OR REPLACE VIEW late AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM late'));
+
+statement error
+EXECUTE read_late;
+----
+infinite recursion detected: attempting to recursively bind view "late"
+
+statement error
+EXECUTE read_late_view;
+----
+infinite recursion detected: attempting to recursively bind view "late"
+
+query I
+SELECT 42;
+----
+42
+
+# a view replaced in a transaction: the nested statement runs on a connection of its own and reads the committed view
+statement ok
+CREATE VIEW tx AS SELECT * FROM t;
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE OR REPLACE VIEW tx AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM tx'));
+
+query I
+FROM tx;
+----
+42
+
+statement ok
+COMMIT;
+
+statement error
+FROM tx;
+----
+infinite recursion detected: attempting to recursively bind view "tx"
+
+query I
+SELECT 42;
+----
+42

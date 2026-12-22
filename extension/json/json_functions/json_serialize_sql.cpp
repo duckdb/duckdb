@@ -359,7 +359,12 @@ struct ExecuteSqlTableFunction {
 		// without query text, a prepare error keeps its position for the outer query to report
 		auto statement = make_uniq<SelectStatement>();
 		statement->node = result->node->Copy();
+		// the statement is bound on a connection of its own, as a statement nested in the one that is bound here:
+		// a view or table macro that reads itself through this function is refused instead of bound without end
+		auto &nested_context = *result->con->context;
+		nested_context.enclosing_binder = input.binder;
 		auto prepared = result->con->Prepare(std::move(statement));
+		nested_context.enclosing_binder = nullptr;
 		if (prepared->HasError()) {
 			prepared->GetErrorObject().Throw();
 		}
