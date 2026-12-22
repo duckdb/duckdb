@@ -57,11 +57,8 @@ static bool IsEffectfulSemanticExpression(const Expression &expression) {
 		    function.GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR) {
 			return true;
 		}
-		if (!function.HasBindLambdaCallback()) {
-			return false;
-		}
-		auto lambda = bound_function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
-		return lambda && (lambda->IsVolatile() || lambda->CanThrow());
+		auto lambda = LambdaFunctions::GetLambda(bound_function);
+		return lambda && (lambda->LambdaExpr()->IsVolatile() || lambda->LambdaExpr()->CanThrow());
 	}
 	case ExpressionClass::BOUND_AGGREGATE:
 		return expression.Cast<BoundAggregateExpression>().Function().GetStability() == FunctionStability::VOLATILE;

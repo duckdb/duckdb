@@ -1,0 +1,3 @@
+CREATE TABLE llb (i INT, j INT, s VARCHAR, l INT[]);
+INSERT INTO llb VALUES (1, 10, 'a', [1, 2, 3]), (2, 20, 'b', [4, 5]), (3, 30, NULL, []), (4, 40, 'd', NULL);
+SELECT i, list_transform(l, lambda x: x * 2), list_transform(l, lambda x: x + i + j), list_filter(l, lambda x, idx: x + idx > i + 2), list_reduce(l, lambda acc, x: acc + x, 100), list_reduce(l, lambda acc, x, idx: acc + x * idx + i, j), invoke(lambda x, y: x + y, i, j), invoke(lambda x: s || x::VARCHAR, i), list_transform(NULL, lambda x: x + i), list_transform(l, lambda a: list_transform([a], lambda b: list_reduce([b, i], lambda acc, y: acc + y + a + j, i))), invoke(lambda x: list_filter(l, lambda y: y > x), i), [x + i FOR x IN l IF x > j / 10] FROM llb ORDER BY i;

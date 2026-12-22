@@ -1,0 +1,89 @@
+# name: test/sql/serialization/lambda_body.test
+# description: The body of a lambda round-trips through every plan layout that is still written, also once the optimizer has rewritten it
+# group: [serialization]
+
+statement ok
+SET debug_verify_serializer=true;
+
+statement ok
+CREATE TABLE t (i INT, s VARCHAR, l INT[]);
+
+statement ok
+INSERT INTO t VALUES (1, 'abcdef', [1, 2, 3]), (2, 'ghijkl', [4, 5]), (3, NULL, []), (4, 'mnopqr', NULL);
+
+# versions before v2.1.0 read the body from the bind data of the function, later versions from its lambda argument
+foreach version v1.0.0 v2.0.0 latest
+
+statement ok
+SET storage_compatibility_version='{version}';
+
+# lambdas without captures
+query IIII
+SELECT i, list_transform(l, lambda x: x * 2), list_filter(l, lambda x, idx: x % 2 = idx % 2), list_reduce(l, lambda acc, x: acc + x, 100) FROM t ORDER BY i;
+----
+1	[2, 4, 6]	[1, 2, 3]	106
+2	[8, 10]	[]	109
+3	[]	[]	100
+4	NULL	NULL	NULL
+
+query III
+SELECT i, invoke(lambda x: x * 2, i), invoke(lambda x, y: x || y::VARCHAR, s, i) FROM t ORDER BY i;
+----
+1	2	abcdef1
+2	4	ghijkl2
+3	6	NULL
+4	8	mnopqr4
+
+# the statistics of the captured string rewrite the body, which is serialized again after the optimizer
+query II
+SELECT i, list_transform(l, lambda x: substring(s, x, 2)) FROM t ORDER BY i;
+----
+1	[ab, bc, cd]
+2	[jk, kl]
+3	[]
+4	NULL
+
+query II
+SELECT i, invoke(lambda x: list_transform([x, x + 1], lambda y: s[y]), i) FROM t ORDER BY i;
+----
+1	[a, b]
+2	[h, i]
+3	[NULL, NULL]
+4	[p, q]
+
+# the optimizer builds the lambdas of a list comprehension
+query II
+SELECT i, [x * i FOR x IN l IF x % 2 = 1] FROM t ORDER BY i;
+----
+1	[1, 3]
+2	[10]
+3	[]
+4	NULL
+
+# a volatile body runs for every row
+query I
+SELECT count(DISTINCT list_transform([1], lambda x: random())) FROM range(10);
+----
+10
+
+query I
+SELECT count(DISTINCT invoke(lambda x: random(), 1)) FROM range(10);
+----
+10
+
+# a body that throws
+statement error
+SELECT list_transform(l, lambda x: x::TINYINT * 100) FROM t;
+----
+<REGEX>:.*Out of Range Error.*
+
+# a NULL list does not run its lambda
+query IIII
+SELECT i, list_transform(NULL, lambda x: x + 1), list_transform(NULL, lambda x: random()), list_filter(NULL, lambda x: random() > i) FROM t ORDER BY i;
+----
+1	NULL	NULL	NULL
+2	NULL	NULL	NULL
+3	NULL	NULL	NULL
+4	NULL	NULL	NULL
+
+endloop

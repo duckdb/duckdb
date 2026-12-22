@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "duckdb/common/cow_ptr.hpp"
+#include "duckdb/common/serializer/serialization_data.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/function.hpp"
@@ -22,27 +22,50 @@
 
 namespace duckdb {
 
-struct LambdaFunctionData : public FunctionData {
-	DUCKDB_API virtual optional_ptr<const Expression> GetLambdaExpression() const = 0;
-	//! Rebuilds the BoundLambdaExpression child from the bind data. Plans serialized before the lambda was
-	//! kept in the children do not contain it, so it has to be recovered when they are deserialized.
-	//! Returns nullptr if this bind data carries no lambda (e.g. a NULL list argument).
-	DUCKDB_API virtual unique_ptr<Expression> RecoverLambdaChild() const = 0;
-	//! Replaces the lambda expression that the function executes, e.g. by one that statistics rewrote
-	DUCKDB_API virtual void SetLambdaExpression(unique_ptr<Expression> lambda_expr) = 0;
+//! Versions before v2.1.0 hold the lambda of a function in its bind data, and execute its body from there. While a
+//! BoundFunctionExpression is (de)serialized, this carries that lambda between the expression, which owns it, and the
+//! callbacks that (de)serialize the bind data of its function
+struct LegacyLambda final : public SerializationData::CustomData {
+public:
+	explicit LegacyLambda(SerializationData &data_p, optional_ptr<const BoundLambdaExpression> serialized_p = nullptr)
+	    : serialized(serialized_p), data(data_p) {
+		data.SetCustom(*this);
+	}
+	~LegacyLambda() override { // NOLINT(bugprone-exception-escape): only throws if the stack invariant is broken
+		data.UnsetCustom<LegacyLambda>();
+	}
+	LegacyLambda(const LegacyLambda &) = delete;
+	LegacyLambda &operator=(const LegacyLambda &) = delete;
+
+	static string GetType() {
+		return "legacy_lambda";
+	}
+	//! The legacy lambda of the function expression that is being (de)serialized
+	static LegacyLambda &Get(SerializationData &data) {
+		return data.GetCustom<LegacyLambda>();
+	}
+
+public:
+	//! The lambda of the function that is being serialized, for its serialize callback to write into the bind data
+	optional_ptr<const BoundLambdaExpression> serialized;
+	//! The BoundLambdaExpression that the deserialize callback of the function read from the bind data, if any
+	unique_ptr<Expression> deserialized;
+
+private:
+	SerializationData &data;
 };
 
-struct ListLambdaBindData final : public LambdaFunctionData {
+//! The bind data of list_transform, list_filter and list_reduce. The lambda is a child of the function, not part of
+//! the bind data. All virtual functions are defined inline, so that every translation unit that uses this class emits
+//! its vtable - it is constructed both in core and in the core_functions extension
+struct ListLambdaBindData final : public FunctionData {
 public:
-	ListLambdaBindData(const LogicalType &return_type, unique_ptr<Expression> lambda_expr, const bool has_index = false,
-	                   const bool has_initial = false)
-	    : return_type(return_type), lambda_expr(std::move(lambda_expr)), has_index(has_index),
-	      has_initial(has_initial) {};
+	explicit ListLambdaBindData(const LogicalType &return_type, const bool has_index = false,
+	                            const bool has_initial = false)
+	    : return_type(return_type), has_index(has_index), has_initial(has_initial) {};
 
 	//! Return type of the scalar function
 	LogicalType return_type;
-	//! Execution body, shared by copies of the bind data and copied on write
-	cow_ptr<Expression> lambda_expr;
 	//! True, if the last parameter in a lambda parameter list represents the index of the current list element
 	bool has_index;
 	bool has_initial;
@@ -54,42 +77,52 @@ public:
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<ListLambdaBindData>();
-		return (lambda_expr.shares_with(other.lambda_expr) ||
-		        (lambda_expr && other.lambda_expr && lambda_expr->Equals(*other.lambda_expr))) &&
-		       return_type == other.return_type && has_index == other.has_index && has_initial == other.has_initial;
+		return return_type == other.return_type && has_index == other.has_index && has_initial == other.has_initial;
 	}
 
 	//! Serializes a lambda function's bind data
 	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
 	                      const BoundScalarFunction &function);
 	//! Deserializes a lambda function's bind data
-	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &);
-
-	optional_ptr<const Expression> GetLambdaExpression() const override {
-		return lambda_expr.get();
-	}
-
-	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
-		lambda_expr = std::move(lambda_expr_p);
-	}
-
-	//! Defined inline so that this class keeps emitting its vtable in every translation unit that uses it -
-	//! it is constructed both in core and in the core_functions extension
-	unique_ptr<Expression> RecoverLambdaChild() const override {
-		if (!lambda_expr) {
-			return nullptr;
-		}
-		// the parameter count is only read while binding, so recovering it approximately is good enough here
-		const idx_t parameter_count = has_index ? 2 : 1;
-		return make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, lambda_expr->Copy(),
-		                                        parameter_count);
-	}
+	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundScalarFunction &function);
 };
 
 class LambdaFunctions {
 public:
 	//! The argument index of the lambda in the list functions that take one
 	static constexpr idx_t LIST_LAMBDA_INDEX = 1;
+
+	//! Returns the lambda among the arguments of a function, or nullptr if there is none
+	static optional_ptr<const BoundLambdaExpression> GetLambda(const vector<unique_ptr<Expression>> &arguments) {
+		for (auto &argument : arguments) {
+			if (argument->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+				return argument->Cast<BoundLambdaExpression>();
+			}
+		}
+		return nullptr;
+	}
+	static optional_ptr<const BoundLambdaExpression> GetLambda(const const_expression_list_t &arguments) {
+		for (auto &argument : arguments) {
+			if (argument.get().GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
+				return argument.get().Cast<BoundLambdaExpression>();
+			}
+		}
+		return nullptr;
+	}
+	//! Whether a list function is called with a NULL list. It then returns NULL without running its lambda
+	static bool IsNullList(const BoundScalarFunction &function) {
+		auto &arguments = function.GetArguments();
+		return !arguments.empty() && arguments[0].id() == LogicalTypeId::SQLNULL;
+	}
+	//! Returns the lambda whose body a function executes. Returns nullptr if there is none: the function takes no
+	//! lambda, or it is a list function over a NULL list
+	static optional_ptr<const BoundLambdaExpression> GetLambda(const BoundFunctionExpression &expr) {
+		auto &function = expr.Function();
+		if (!function.HasBindLambdaCallback() || IsNullList(function)) {
+			return nullptr;
+		}
+		return GetLambda(expr.GetChildren());
+	}
 
 	//! Returns the captures of a lambda: the entries of the TUPLE that its argument slot holds
 	static vector<Vector> &GetCaptures(Vector &lambda_slot) {
@@ -190,7 +223,11 @@ public:
 			// get the lambda expression
 			auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 			auto &bind_info = func_expr.BindInfo()->Cast<ListLambdaBindData>();
-			lambda_expr = bind_info.lambda_expr;
+			auto lambda = GetLambda(func_expr);
+			if (!lambda) {
+				throw InternalException("Function %s is missing its lambda", func_expr.Function().GetName());
+			}
+			lambda_expr = lambda->LambdaExpr().get();
 			is_volatile = lambda_expr->IsVolatile();
 			has_index = bind_info.has_index;
 			has_initial = bind_info.has_initial;
