@@ -73,17 +73,16 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 }
 
 BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
+	// External resources exist outside the database - with external access disabled every verb is refused up
+	// front, including the ones that only record what would be reached out to later (REGISTER, in both forms).
+	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
+		throw PermissionException("External resources are disabled through configuration");
+	}
 	if (stmt.source) {
 		return BindRegisterExternalResourcesFrom(stmt);
 	}
 	BoundStatement result;
 	SetRecordResult(result);
-
-	// Every verb runs the resource type's callbacks (create/status, resolve, destroy), which reach outside the
-	// database - refused up front, before the statement is looked at any further.
-	if (!Settings::Get<EnableExternalAccessSetting>(context)) {
-		throw PermissionException("External resources are disabled through configuration");
-	}
 
 	BoundExternalResource data;
 	data.operation = stmt.operation;
