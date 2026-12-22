@@ -160,6 +160,10 @@ public:
 	idx_t GetLoadedSegmentCount(SegmentLock &l) const {
 		return nodes.size();
 	}
+	//! Returns true if all segments have been loaded
+	bool FinishedLoading() const {
+		return !SUPPORTS_LAZY_LOADING || finished_loading;
+	}
 	//! Gets a pointer to the nth segment. Negative numbers start from the back.
 	optional_ptr<SegmentNode<T>> GetSegmentByIndex(int64_t index) const {
 		auto l = Lock();

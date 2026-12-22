@@ -362,10 +362,15 @@ void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &sta
 	state.claim_index.store(0, std::memory_order_relaxed);
 	state.claim_nodes.clear();
 	if (state.claim_mode == ParallelScanClaimMode::ATOMIC) {
-		auto l = state.row_groups->Lock();
-		state.claim_nodes.reserve(state.row_groups->GetSegmentCount(l));
-		for (auto &node : state.row_groups->ReferenceLoadedSegmentsMutable(l)) {
-			state.claim_nodes.emplace_back(*node);
+		if (!state.row_groups->FinishedLoading()) {
+			state.claim_mode = ParallelScanClaimMode::LOCKED;
+		} else {
+			auto l = state.row_groups->Lock();
+			auto &segments = state.row_groups->ReferenceLoadedSegmentsMutable(l);
+			state.claim_nodes.reserve(segments.size());
+			for (auto &node : segments) {
+				state.claim_nodes.emplace_back(*node);
+			}
 		}
 	}
 	if (state.reorderer) {
