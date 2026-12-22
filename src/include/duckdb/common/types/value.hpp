@@ -204,6 +204,9 @@ public:
 	//! Create a union value from a selected value and a tag from a set of alternatives.
 	DUCKDB_API static Value UNION(child_list_t<LogicalType> members, uint8_t tag, Value value);
 
+	//! Create a VARCHAR value from a pre-validated UTF-8 string without re-validating
+	DUCKDB_API static Value CreateValidString(const char *data, idx_t len);
+
 	//! Create a blob Value from a data pointer and a length: no bytes are interpreted
 	DUCKDB_API static Value BLOB(const_data_ptr_t data, idx_t len);
 	static Value BLOB_RAW(const string &data) { // NOLINT

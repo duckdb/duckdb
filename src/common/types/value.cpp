@@ -96,6 +96,9 @@ public:
 	explicit StringValueInfo(string str_p)
 	    : ExtraValueInfo(ExtraValueInfoType::STRING_VALUE_INFO), str(std::move(str_p)) {
 	}
+	StringValueInfo(const char *data, idx_t len)
+	    : ExtraValueInfo(ExtraValueInfoType::STRING_VALUE_INFO), str(data, len) {
+	}
 
 	const string &GetString() {
 		return str;
@@ -1030,6 +1033,14 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	result.is_null = false;
+	return result;
+}
+
+Value Value::CreateValidString(const char *data, idx_t len) {
+	D_ASSERT(Value::StringIsValid(data, len));
+	Value result(LogicalType::VARCHAR);
+	result.is_null = false;
+	result.value_info_ = make_shared_ptr<StringValueInfo>(data, len);
 	return result;
 }
 
