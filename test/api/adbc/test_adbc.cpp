@@ -381,6 +381,37 @@ TEST_CASE("ADBC - Select 42", "[adbc]") {
 	REQUIRE(db.QueryAndCheck("SELECT 42"));
 }
 
+TEST_CASE("ADBC - EXECUTE and RETURNING results with a nested first column", "[adbc]") {
+	if (!duckdb_lib) {
+		return;
+	}
+	ADBCTestDatabase db;
+
+	// EXECUTE of a prepared statement hands out a materialized result; its struct first column
+	// must not be read as a changed-rows count
+	db.QueryArrow("PREPARE v1 AS SELECT {'b': 42} AS a");
+	auto &executed = db.QueryArrow("EXECUTE v1");
+	REQUIRE(executed.private_data);
+	auto res = db.scan_con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(executed)));
+	// The scan took the stream over
+	executed.release = nullptr;
+	REQUIRE(res->GetError() == "");
+	REQUIRE(res->RowCount() == 1);
+	REQUIRE(res->Collection().GetValue(0, 0).ToString() == "{'b': 42}");
+
+	// DML with RETURNING takes the same materialized path
+	db.QueryArrow("CREATE TABLE structs AS SELECT {'b': i} AS a FROM range(3) t(i)");
+	auto &returned = db.QueryArrow("DELETE FROM structs RETURNING a");
+	REQUIRE(returned.private_data);
+	res = db.scan_con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(returned)));
+	returned.release = nullptr;
+	REQUIRE(res->GetError() == "");
+	REQUIRE(res->RowCount() == 3);
+	for (idx_t i = 0; i < 3; i++) {
+		REQUIRE(res->Collection().GetValue(0, i).ToString() == StringUtil::Format("{'b': %lld}", i));
+	}
+}
+
 TEST_CASE("ADBC - non-empty query without actual statements", "[adbc]") {
 	if (!duckdb_lib) {
 		return;
