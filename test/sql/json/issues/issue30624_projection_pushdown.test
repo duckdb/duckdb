@@ -1,0 +1,28 @@
+# name: test/sql/json/issues/issue30624_projection_pushdown.test
+# description: Issue #30624 - a file without any projected STRUCT field returns NULL without casting the unused fields
+# group: [issues]
+
+require json
+
+# These results rely on STRUCT projection pushdown. Without the optimizer the whole column is cast,
+# so the unused fields are converted and fail, as on main (skipped in test/configs/disable_optimizer.json).
+
+statement ok
+COPY (SELECT {'x': 'not-an-integer', 'z': 7} AS a) TO '{TEST_DIR}/issue30624_missing_only.json' (FORMAT JSON);
+
+query I
+SELECT a.y FROM read_json('{TEST_DIR}/issue30624_missing_only.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+});
+----
+NULL
+
+statement ok
+COPY (SELECT {'c': 1, 'b': {'x': 'oops', 'z': 7}} AS a) TO '{TEST_DIR}/issue30624_nested_missing.json' (FORMAT JSON);
+
+query II
+SELECT a.b.y, a.c FROM read_json('{TEST_DIR}/issue30624_nested_missing.json', schema = MAP {
+	'a': {name: 'a', type: 'STRUCT(b STRUCT(x BIGINT, y BIGINT), c BIGINT)', default_value: NULL}
+});
+----
+NULL	1

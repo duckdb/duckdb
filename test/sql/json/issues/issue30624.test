@@ -91,26 +91,6 @@ SELECT a.y, a.x FROM read_json('{TEST_DIR}/issue30624_missing.json', schema = MA
 NULL	10
 
 statement ok
-COPY (SELECT {'x': 'not-an-integer', 'z': 7} AS a) TO '{TEST_DIR}/issue30624_missing_only.json' (FORMAT JSON);
-
-query I
-SELECT a.y FROM read_json('{TEST_DIR}/issue30624_missing_only.json', schema = MAP {
-	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
-});
-----
-NULL
-
-statement ok
-COPY (SELECT {'c': 1, 'b': {'x': 'oops', 'z': 7}} AS a) TO '{TEST_DIR}/issue30624_nested_missing.json' (FORMAT JSON);
-
-query II
-SELECT a.b.y, a.c FROM read_json('{TEST_DIR}/issue30624_nested_missing.json', schema = MAP {
-	'a': {name: 'a', type: 'STRUCT(b STRUCT(x BIGINT, y BIGINT), c BIGINT)', default_value: NULL}
-});
-----
-NULL	1
-
-statement ok
 COPY (SELECT {'y': 20, 'x': 10} AS a) TO '{TEST_DIR}/issue30624_multi_1.json' (FORMAT JSON);
 
 statement ok
