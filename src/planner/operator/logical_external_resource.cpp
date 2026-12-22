@@ -2,8 +2,9 @@
 
 namespace duckdb {
 
-LogicalExternalResource::LogicalExternalResource(BoundExternalResource data_p)
-    : LogicalOperator(LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE), data(std::move(data_p)) {
+LogicalExternalResource::LogicalExternalResource(BoundExternalResource data_p, TableIndex table_index)
+    : LogicalOperator(LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE), data(std::move(data_p)),
+      table_index(table_index) {
 }
 
 vector<LogicalType> BoundExternalResource::GetResultTypes() {
@@ -20,7 +21,11 @@ idx_t LogicalExternalResource::EstimateCardinality(ClientContext &context) {
 }
 
 vector<ColumnBinding> LogicalExternalResource::GetColumnBindings() {
-	return GenerateColumnBindings(TableIndex(0), BoundExternalResource::GetResultTypes().size());
+	return GenerateColumnBindings(table_index, BoundExternalResource::GetResultTypes().size());
+}
+
+vector<TableIndex> LogicalExternalResource::GetTableIndex() const {
+	return vector<TableIndex> {table_index};
 }
 
 void LogicalExternalResource::ResolveTypes() {

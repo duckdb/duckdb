@@ -44,13 +44,16 @@ public:
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_EXTERNAL_RESOURCE;
 
 public:
-	explicit LogicalExternalResource(BoundExternalResource data);
+	LogicalExternalResource(BoundExternalResource data, TableIndex table_index);
 
 	BoundExternalResource data;
+	//! The table index of the result columns.
+	TableIndex table_index;
 
 public:
 	idx_t EstimateCardinality(ClientContext &context) override;
 	vector<ColumnBinding> GetColumnBindings() override;
+	vector<TableIndex> GetTableIndex() const override;
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<LogicalOperator> Deserialize(Deserializer &deserializer);
