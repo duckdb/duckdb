@@ -18,6 +18,9 @@ TEST_CASE("lower on truncated trailing utf8 sequence stays in bounds", "[utf8]")
 		memset(buffer.get(), 'A', 20);
 		buffer[19] = lead; // multi-byte lead byte with no continuation bytes left in the buffer
 		REQUIRE_THROWS(LowerLength(buffer.get(), 20));
+		unsafe_unique_array<char> scratch;
+		idx_t scratch_size = 0;
+		REQUIRE_THROWS(LowerCaseToScratch(string_t(buffer.get(), 20), scratch, scratch_size));
 		REQUIRE_THROWS(Utf8Proc::GraphemeCount(buffer.get(), 20));
 	}
 }
