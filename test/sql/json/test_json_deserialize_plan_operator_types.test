@@ -11,6 +11,12 @@ CREATE TABLE t AS SELECT i AS a, i % 7 AS g FROM range(100) r(i);
 statement ok
 CREATE TABLE refused AS SELECT * FROM (VALUES ('LOAD json'), ('DROP TABLE t'), ('BEGIN'), ('CREATE INDEX i ON t(a)'), ('ALTER TABLE t ADD COLUMN b INTEGER'), ('ATTACH '':memory:'' AS x'), ('DETACH x'), ('VACUUM'), ('EXPORT DATABASE ''{TEST_DIR}/plan_export'''), ('CREATE VIEW w AS SELECT 1'), ('CREATE SCHEMA s'), ('CREATE SEQUENCE s'), ('CREATE MACRO m(x) AS x'), ('CREATE TYPE e AS ENUM (''a'')')) v(statement);
 
+# binding EXPORT needs the local file system, without it the document holds that error
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('EXPORT DATABASE ''{TEST_DIR}/plan_export''', resolve_bindings := false));
+----
+Invalid Input Error: json_deserialize_plan: operator type LOGICAL_EXPORT has no SQL form
+
 query III
 SELECT count(*), count(DISTINCT json_extract_string(json_serialize_plan(statement, resolve_bindings := false), '$.plans[0].type')), count(TRY(json_deserialize_plan(json_serialize_plan(statement, resolve_bindings := false)))) FROM refused;
 ----
