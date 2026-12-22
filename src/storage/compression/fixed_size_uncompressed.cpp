@@ -49,8 +49,8 @@ public:
 
 public:
 	virtual void CreateEmptySegment();
-	void FlushSegment(idx_t segment_size);
-	void Finalize(idx_t segment_size);
+	void FlushSegment();
+	void Finalize();
 	idx_t FinalizeAppend();
 
 public:
@@ -83,7 +83,12 @@ void UncompressedCompressState::CreateEmptySegment() {
 	append_state.InitializeStats(type);
 }
 
-void UncompressedCompressState::FlushSegment(idx_t segment_size) {
+void UncompressedCompressState::FlushSegment() {
+	BufferHandle handle;
+	if (append_state.append_state) {
+		handle = std::move(append_state.append_state->handle);
+	}
+	auto segment_size = FinalizeAppend();
 	auto &state = checkpoint_data.GetCheckpointState();
 	if (current_segment->GetType().InternalType() == PhysicalType::VARCHAR) {
 		auto &segment_state = current_segment->GetSegmentState()->Cast<UncompressedStringSegmentState>();
@@ -95,11 +100,11 @@ void UncompressedCompressState::FlushSegment(idx_t segment_size) {
 	append_state.child_appends.clear();
 	append_state.append_state.reset();
 	append_state.lock.Reset();
-	state.FlushSegmentInternal(std::move(current_segment), segment_size);
+	state.FlushSegment(std::move(current_segment), std::move(handle), segment_size);
 }
 
-void UncompressedCompressState::Finalize(idx_t segment_size) {
-	FlushSegment(segment_size);
+void UncompressedCompressState::Finalize() {
+	FlushSegment();
 	current_segment.reset();
 }
 
@@ -127,7 +132,7 @@ void UncompressedFunctions::Compress(CompressionState &state_p, const Vector &da
 			return;
 		}
 		// the segment is full: flush it to disk
-		state.FlushSegment(state.FinalizeAppend());
+		state.FlushSegment();
 
 		// now create a new segment and continue appending
 		state.CreateEmptySegment();
@@ -138,7 +143,7 @@ void UncompressedFunctions::Compress(CompressionState &state_p, const Vector &da
 
 void UncompressedFunctions::FinalizeCompress(CompressionState &state_p) {
 	auto &state = state_p.Cast<UncompressedCompressState>();
-	state.Finalize(state.FinalizeAppend());
+	state.Finalize();
 }
 
 //===--------------------------------------------------------------------===//
