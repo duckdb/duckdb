@@ -201,15 +201,21 @@ static bool MatchesSelector(const ExternalResource &record, const string &name, 
 static int64_t FindUnique(const vector<ExternalResource> &instances, const string &name, const string &type,
                           const Value &handle) {
 	int64_t found = -1;
-	vector<string> candidates;
 	for (idx_t i = 0; i < instances.size(); i++) {
 		if (!MatchesSelector(instances[i], name, type, handle)) {
 			continue;
 		}
-		found = static_cast<int64_t>(i);
-		candidates.push_back(DeregisterCall(instances[i]));
-	}
-	if (candidates.size() > 1) {
+		if (found < 0) {
+			found = static_cast<int64_t>(i);
+			continue;
+		}
+		// A second match: only now is the (rendered) candidate list needed.
+		vector<string> candidates;
+		for (auto &candidate : instances) {
+			if (MatchesSelector(candidate, name, type, handle)) {
+				candidates.push_back(DeregisterCall(candidate));
+			}
+		}
 		throw InvalidInputException("external resource \"%s\" has %llu registrations. Deregister the ones not "
 		                            "meant: %s",
 		                            name, candidates.size(), StringUtil::Join(candidates, "; "));
