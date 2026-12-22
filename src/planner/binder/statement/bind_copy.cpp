@@ -721,6 +721,13 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	if (function_data && !function_data->SupportStatementCache()) {
 		SetAlwaysRequireRebind();
 	}
+	// the scan can write besides the table that is copied into
+	const BaseTableFunction &scan_function =
+	    input.call ? static_cast<const BaseTableFunction &>(input.call->function) : copy_from_function;
+	if (scan_function.get_modified_databases) {
+		TableFunctionModifiedDatabasesInput modified_input(function_data.get(), GetStatementProperties());
+		scan_function.get_modified_databases(context, modified_input);
+	}
 	unique_ptr<LogicalGet> get;
 	if (input.call) {
 		// scan the call the bind resolved, as a SQL call is scanned
