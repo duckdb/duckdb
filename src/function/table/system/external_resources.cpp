@@ -280,7 +280,8 @@ static void RegisterExternalResourceFunction(ClientContext &context, TableFuncti
 	}
 	auto &bind_data = data_p.bind_data->Cast<RegisterExternalResourceBindData>();
 	// Record() validates name/type are non-empty. One rule for a taken name, shared with REGISTER: another
-	// registration stacks under it, an identical record is a no-op (registered = false).
+	// registration stacks under it, an identical record is a no-op (registered = false), and re-registering
+	// an identity with different metadata is an error rather than a silent drop.
 	auto recorded = ExternalResourcesManager::Get(context).Record(bind_data.resource);
 	output.data[0].Append(Value::BOOLEAN(recorded));
 	state.done = true;

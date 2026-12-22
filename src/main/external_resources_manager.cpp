@@ -140,6 +140,13 @@ static bool SameRecord(const ExternalResource &a, const ExternalResource &b) {
 	return a.name == b.name && a.type == b.type && Value::NotDistinctFrom(a.handle, b.handle);
 }
 
+//! The deregister call that removes exactly this record, quoted so it can be run as given.
+static string DeregisterCall(const ExternalResource &record) {
+	return StringUtil::Format("deregister_external_resource(%s, type := %s, handle := %s)",
+	                          Value(record.name).ToSQLString(), Value(record.type).ToSQLString(),
+	                          record.handle.ToSQLString());
+}
+
 bool ExternalResourcesManager::Record(ExternalResource instance) {
 	if (instance.name.empty()) {
 		throw InvalidInputException("an external resource instance must have a name");
@@ -149,9 +156,26 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 	}
 	lock_guard<mutex> guard(lock);
 	for (auto &existing : instances) {
-		if (SameRecord(existing, instance)) {
-			return false;
+		if (!SameRecord(existing, instance)) {
+			continue;
 		}
+		// A lazy record carries no metadata of its own, so an existing record covers it. An explicit
+		// registration must not silently drop metadata that differs from the stored record: the record
+		// cannot be changed in place, so that is an error, not a no-op.
+		if (!instance.lazy && (existing.uri != instance.uri || existing.attached_db_type != instance.attached_db_type ||
+		                       existing.deleter_function != instance.deleter_function)) {
+			// An unset field was registered as NULL, so it is named as NULL, not as an empty string.
+			auto field = [](const string &value) {
+				return value.empty() ? string("NULL") : Value(value).ToSQLString();
+			};
+			throw InvalidInputException(
+			    "external resource \"%s\" is already registered with uri := %s, attached_db_type := %s and "
+			    "deleter_function := %s. A record cannot be changed in place: run %s to free it, then register "
+			    "again",
+			    instance.name, field(existing.uri), field(existing.attached_db_type), field(existing.deleter_function),
+			    DeregisterCall(existing));
+		}
+		return false;
 	}
 	instances.push_back(std::move(instance));
 	return true;
@@ -170,13 +194,6 @@ static bool MatchesSelector(const ExternalResource &record, const string &name, 
 		return false;
 	}
 	return true;
-}
-
-//! The deregister call that removes exactly this record, quoted so it can be run as given.
-static string DeregisterCall(const ExternalResource &record) {
-	return StringUtil::Format("deregister_external_resource(%s, type := %s, handle := %s)",
-	                          Value(record.name).ToSQLString(), Value(record.type).ToSQLString(),
-	                          record.handle.ToSQLString());
 }
 
 //! The index of the single record matching the selector; -1 if none. Several matches are an error listing
