@@ -1,0 +1,17 @@
+# name: benchmark/micro/optimizer/same_column_and_chain.benchmark
+# description: Plan and run 1430 AND-ed filters on one column
+# group: [optimizer]
+
+name Same Column AND Chain
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE t AS SELECT range::INTEGER AS c FROM range(20000);
+SET VARIABLE and_chain_sql = (SELECT 'SELECT count(*) FROM t WHERE ' || string_agg(format('c <> {}', i * 7), ' AND ' ORDER BY i) FROM range(1430) r(i));
+
+run
+FROM query(getvariable('and_chain_sql'));
+
+result I
+18570

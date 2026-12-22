@@ -22,7 +22,8 @@
       "reason": "Binding the explained statement evaluates its table function arguments a second time",
       "paths": [
         "test/issues/general/test_26175_bind_once.test",
-        "test/sql/join/nearest/nearest_bind_once.test"
+        "test/sql/join/nearest/nearest_bind_once.test",
+        "test/sql/prepared/prepared_search_path_bind_once.test"
       ]
     },
     {
