@@ -7,6 +7,9 @@ require skip_reload
 
 require no_alternative_verify
 
+# read_blob cannot open a WAL file that is still in use on Windows
+require notwindows
+
 statement ok
 SET wal_autocheckpoint = '1TB';
 
