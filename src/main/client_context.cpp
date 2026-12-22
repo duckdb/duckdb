@@ -338,11 +338,49 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	return explain.explain_type == ExplainType::EXPLAIN_ANALYZE;
 }
 
-shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
-                                                                                 unique_ptr<SQLStatement> statement,
-                                                                                 const QueryParameters &parameters) {
+//! Optimize and physically plan a replacement, which keeps no plan if that fails with an error it can fall back on
+static void PlanReplacement(ClientContext &context, PreparedStatementReplacement &replacement) {
+	auto planner = std::move(replacement.planner);
+	try {
+		// optimized with the values of this execution, so a parameter that optimization invalidates still runs it
+		replacement.prepared->Bind(context, replacement.execution->bind_values);
+		planner->Optimize();
+		auto physical_timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerTotalTime>();
+		// planning the prepare leaves the plan of the statement in the prepared statement
+		PhysicalPlanGenerator(context).Plan(std::move(planner->plan));
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!PreparedStatementReplacement::CanFallBack(*replacement.execution, error.Type())) {
+			throw;
+		}
+		// later executions under this path bind with their values
+		replacement.plan_source = ReplacementPlan::NONE;
+		auto &search_path = ClientData::Get(context).catalog_search_path->GetPaths();
+		replacement.prepared = replacement.prepared->CopyWithoutPlan(search_path, replacement.prepared->kept_binding);
+	}
+	if (replacement.plan_source == ReplacementPlan::KEEP &&
+	    !replacement.prepared->ParametersFit(context, replacement.execution->bind_values)) {
+		// optimization invalidated a parameter, so the plan serves this execution only
+		replacement.plan_source = ReplacementPlan::THIS_EXECUTION;
+	}
+}
+
+shared_ptr<PreparedStatementData> ClientContext::AcceptPlannedStatement(PlannedStatement &planned) {
+	if (planned.replacement) {
+		// later executions of the prepared statement use its replacement
+		ClientData::Get(*this).prepared_statements[planned.replacement->name] =
+		    std::move(planned.replacement->prepared);
+	}
+	return std::move(planned.prepared);
+}
+
+ClientContext::PlannedStatement ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
+                                                                               unique_ptr<SQLStatement> statement,
+                                                                               const QueryParameters &parameters) {
 	StatementType statement_type = statement->type;
-	auto result = make_shared_ptr<PreparedStatementData>(statement_type);
+	PlannedStatement planned;
+	planned.prepared = make_shared_ptr<PreparedStatementData>(statement_type);
+	auto &result = planned.prepared;
 
 	auto &profiler = QueryProfiler::Get(*this);
 	profiler.StartQuery(statement->query, IsExplainAnalyze(*this, statement.get()));
@@ -358,8 +396,29 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
 		logical_planner.reuse_prepared_plans = true;
 		logical_planner.CreatePlan(std::move(statement));
-		D_ASSERT(logical_planner.plan || logical_planner.reused_statement ||
+		D_ASSERT(logical_planner.plan || logical_planner.reused_statement || logical_planner.replacement ||
 		         !logical_planner.properties.bound_all_parameters);
+	}
+	auto &replacement = logical_planner.replacement;
+	if (replacement && replacement->plan_source != ReplacementPlan::NONE) {
+		PlanReplacement(*this, *replacement);
+		auto &prepared = *replacement->prepared;
+		auto &execution = *replacement->execution;
+		if (prepared.physical_plan) {
+			logical_planner.names = prepared.names;
+			logical_planner.types = prepared.types;
+			logical_planner.reused_statement = replacement->prepared;
+		} else {
+			// the statement prepared again cannot run this execution, which binds with its values instead
+			auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
+			logical_planner.PlanExecuteWithValues(execution);
+		}
+		if (replacement->plan_source == ReplacementPlan::THIS_EXECUTION) {
+			// later executions bind with their values, as for any statement whose plan is not kept
+			auto &search_path = ClientData::Get(*this).catalog_search_path->GetPaths();
+			replacement->prepared =
+			    replacement->prepared->CopyWithoutPlan(search_path, replacement->prepared->kept_binding);
+		}
 	}
 	if (logical_planner.reused_statement) {
 		// re-use the physical plan of the prepared statement
@@ -369,7 +428,8 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		result->physical_plan = make_uniq<PhysicalPlan>(Allocator::Get(*this));
 		result->physical_plan->SetRoot(logical_planner.reused_statement->physical_plan->Root());
 		result->reused_statement = std::move(logical_planner.reused_statement);
-		return result;
+		planned.replacement = std::move(replacement);
+		return planned;
 	}
 
 	if (logical_planner.properties.bound_all_parameters) {
@@ -383,7 +443,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 	result->value_map = std::move(logical_planner.value_map);
 	if (!logical_planner.properties.bound_all_parameters) {
 		// not all parameters were bound - return
-		return result;
+		return planned;
 	}
 
 	// Convert the logical query plan into a physical query plan.
@@ -393,7 +453,8 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		result->physical_plan = physical_planner.Plan(std::move(logical_plan));
 	}
 	D_ASSERT(result->physical_plan);
-	return result;
+	planned.replacement = std::move(replacement);
+	return planned;
 }
 
 shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientContextLock &lock,
@@ -409,9 +470,9 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 	if (can_request_rebind) {
 		bool rebind = false;
 		// if any registered state can request a rebind we do the binding on a copy first
-		shared_ptr<PreparedStatementData> result;
+		PlannedStatement planned;
 		try {
-			result = CreatePreparedStatementInternal(lock, statement->Copy(), parameters);
+			planned = CreatePreparedStatementInternal(lock, statement->Copy(), parameters);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			// check if any registered client context state wants to try a rebind
@@ -425,22 +486,24 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 				throw;
 			}
 		}
-		if (result) {
+		if (planned.prepared) {
 			D_ASSERT(!rebind);
 			for (auto &state : context->GetRegisteredState().States()) {
-				auto info = state->OnFinalizePrepare(*this, *result, PreparedStatementMode::PREPARE_AND_EXECUTE);
+				auto info =
+				    state->OnFinalizePrepare(*this, *planned.prepared, PreparedStatementMode::PREPARE_AND_EXECUTE);
 				if (info == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 					rebind = true;
 				}
 			}
 		}
 		if (!rebind) {
-			return result;
+			return AcceptPlannedStatement(planned);
 		}
 		// an extension wants to do a rebind - do it once
 	}
 
-	return CreatePreparedStatementInternal(lock, std::move(statement), parameters);
+	auto planned = CreatePreparedStatementInternal(lock, std::move(statement), parameters);
+	return AcceptPlannedStatement(planned);
 }
 
 QueryProgress ClientContext::GetQueryProgress() {
