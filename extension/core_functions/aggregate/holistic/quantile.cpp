@@ -111,7 +111,7 @@ QuantileBindData::QuantileBindData(const vector<Value> &quantiles_p) {
 }
 
 QuantileBindData::QuantileBindData(const QuantileBindData &other)
-    : FunctionData(other), order(other.order), desc(other.desc) {
+    : FunctionData(other), order(other.order), desc(other.desc), continuous(other.continuous) {
 	for (const auto &q : other.quantiles) {
 		quantiles.emplace_back(q);
 	}
@@ -123,7 +123,21 @@ unique_ptr<FunctionData> QuantileBindData::Copy() const {
 
 bool QuantileBindData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<QuantileBindData>();
-	return desc == other.desc && quantiles == other.quantiles && order == other.order;
+	if (desc != other.desc || continuous != other.continuous || order != other.order) {
+		return false;
+	}
+	if (!continuous) {
+		return quantiles == other.quantiles;
+	}
+	if (quantiles.size() != other.quantiles.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < quantiles.size(); ++i) {
+		if (quantiles[i].dbl != other.quantiles[i].dbl) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void QuantileBindData::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
@@ -753,6 +767,11 @@ unique_ptr<FunctionData> BindQuantile(BindAggregateFunctionInput &input) {
 	return make_uniq<QuantileBindData>(quantiles);
 }
 
+static unique_ptr<FunctionData> ContinuousQuantileBindData(unique_ptr<FunctionData> bind_data) {
+	bind_data->Cast<QuantileBindData>().continuous = true;
+	return bind_data;
+}
+
 //===--------------------------------------------------------------------===//
 // Function definitions
 //===--------------------------------------------------------------------===//
@@ -915,7 +934,7 @@ struct ContinuousQuantileFunction {
 	}
 
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
-		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
+		auto bind_data = ContinuousQuantileBindData(QuantileBindData::Deserialize(deserializer, function));
 
 		auto &input_type = function.GetArguments()[0];
 		function.ReplaceImplementation(GetAggregate(input_type));
@@ -929,7 +948,7 @@ struct ContinuousQuantileFunction {
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
 		                                                                           : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
-		return BindQuantile(input);
+		return ContinuousQuantileBindData(BindQuantile(input));
 	}
 };
 
@@ -949,7 +968,7 @@ struct ContinuousQuantileListFunction {
 	}
 
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
-		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
+		auto bind_data = ContinuousQuantileBindData(QuantileBindData::Deserialize(deserializer, function));
 
 		auto &input_type = function.GetArguments()[0];
 		function.ReplaceImplementation(GetAggregate(input_type));
@@ -963,7 +982,7 @@ struct ContinuousQuantileListFunction {
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
 		                                                                           : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
-		return BindQuantile(input);
+		return ContinuousQuantileBindData(BindQuantile(input));
 	}
 };
 

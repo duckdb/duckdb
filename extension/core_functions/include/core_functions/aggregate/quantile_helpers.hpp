@@ -67,6 +67,9 @@ struct QuantileBindData : public FunctionData {
 	vector<QuantileValue> quantiles;
 	vector<idx_t> order;
 	bool desc;
+	//! Continuous quantiles compute their rank in DOUBLE whatever the type of the quantile, so they compare the
+	//! quantiles as DOUBLE. Not serialized: the continuous functions set it when they bind and deserialize.
+	bool continuous = false;
 };
 
 } // namespace duckdb

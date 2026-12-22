@@ -260,6 +260,44 @@ SELECT quantile_cont(i, [0.5000000000000001]), quantile_cont(i, [0.5000000000000
 ----
 [17.500000000000004]	[17.500000000000004]
 
+# and stay one aggregate
+query II
+EXPLAIN SELECT quantile_cont(i, 0.5000000000000001), quantile_cont(i, 0.5000000000000001::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_cont\(#0, #1\) .*
+
+query II
+EXPLAIN SELECT quantile_cont(i, [0.25, 0.5]), quantile_cont(i, [0.25::DOUBLE, 0.5::DOUBLE]) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_cont\(#0, #1\) .*
+
+query II
+SELECT quantile_cont(i, [0.25, 0.5]), quantile_cont(i, [0.25::DOUBLE, 0.5::DOUBLE]) FROM t;
+----
+[8.75, 17.5]	[8.75, 17.5]
+
+# continuous quantiles of other fractions, signs and lists stay apart
+query II
+EXPLAIN SELECT quantile_cont(i, 0.5), quantile_cont(i, 0.25::DOUBLE) FROM t;
+----
+physical_plan	<REGEX>:.*Aggregates: quantile_cont\(#0, #1\),.*quantile_cont\(#0, #2\) .*
+
+query III
+SELECT quantile_cont(i, 0.5), quantile_cont(i, 0.25::DOUBLE), quantile_cont(i, -0.25::DOUBLE) FROM t;
+----
+17.5	8.75	26.25
+
+query II
+SELECT quantile_cont(i, [0.25, 0.5]), quantile_cont(i, [0.5::DOUBLE, 0.25::DOUBLE]) FROM t;
+----
+[8.75, 17.5]	[17.5, 8.75]
+
+# a discrete and a continuous quantile are different functions
+query II
+SELECT quantile_disc(i, 0.5), quantile_cont(i, 0.5) FROM t;
+----
+15	17.5
+
 # equal fractions of one type are still one aggregate
 query II
 EXPLAIN SELECT quantile_disc(i, 0.5000000000000001), quantile_disc(i, 0.5000000000000001) FROM t;
