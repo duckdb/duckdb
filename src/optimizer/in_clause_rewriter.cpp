@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -8,10 +9,43 @@
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
 namespace duckdb {
+
+static bool IsGuarded(const Expression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION ||
+	       expr.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
+	       expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
+}
+
+// True if every IN / NOT IN in this tree compares a column reference
+static bool ProbesOnlyColumns(const Expression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) {
+		if (expr.Cast<BoundOperatorExpression>().GetChildren()[0]->GetExpressionClass() !=
+		    ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+	}
+	bool result = true;
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
+		if (result && !ProbesOnlyColumns(child)) {
+			result = false;
+		}
+	});
+	return result;
+}
+
+// Match VisitExpression. Skip TRY / HAS_ERROR, and later AND/OR/CASE/COALESCE arms that can throw, are volatile,
+// or probe more than a column.
+static bool RecurseIntoChild(const Expression &parent, const Expression &child, bool first) {
+	auto type = parent.GetExpressionType();
+	if (type == ExpressionType::OPERATOR_TRY || type == ExpressionType::OPERATOR_HAS_ERROR) {
+		return false;
+	}
+	return !IsGuarded(parent) || first || (!child.CanThrow() && !child.IsVolatile() && ProbesOnlyColumns(child));
+}
 
 bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
@@ -32,10 +66,12 @@ bool InClauseRewriter::HasRewritableInClause(const Expression &expr) {
 		}
 	}
 	bool result = false;
+	bool first = true;
 	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) {
-		if (!result && HasRewritableInClause(child)) {
+		if (!result && RecurseIntoChild(expr, child, first) && HasRewritableInClause(child)) {
 			result = true;
 		}
+		first = false;
 	});
 	return result;
 }
@@ -45,8 +81,16 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER: {
 		current_op = op.get();
+		safe_in_condition =
+		    op->type == LogicalOperatorType::LOGICAL_FILTER &&
+		    std::any_of(op->expressions.begin(), op->expressions.end(), [](const unique_ptr<Expression> &e) {
+			    return !e->CanThrow() && !e->IsVolatile() && HasRewritableInClause(*e);
+		    });
 		root = std::move(op->children[0]);
-		VisitOperatorExpressions(*op);
+		for (idx_t i = 0; i < op->expressions.size(); i++) {
+			first_condition = i == 0;
+			VisitExpression(&op->expressions[i]);
+		}
 		op->children[0] = std::move(root);
 		break;
 	}
@@ -63,19 +107,11 @@ unique_ptr<LogicalOperator> InClauseRewriter::Rewrite(unique_ptr<LogicalOperator
 void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 	auto &expr = **expression;
 	const auto expression_type = expr.GetExpressionType();
-	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
-		// an IN below an error capture must stay an expression, the mark join would raise outside the capture
-		return;
-	}
-	// in conjunctions, CASE, and COALESCE only the first child evaluates unconditionally, the mark
-	// join would evaluate a guarded arm's probe for every row (the Select paths run later children
-	// on a remaining-row selection, so untaken arms never raise)
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION ||
-	    expr.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
-	    expression_type == ExpressionType::OPERATOR_COALESCE) {
+	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR ||
+	    IsGuarded(expr)) {
 		bool first = true;
 		ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-			if (first) {
+			if (RecurseIntoChild(expr, *child, first)) {
 				VisitExpression(&child);
 			}
 			first = false;
@@ -83,6 +119,12 @@ void InClauseRewriter::VisitExpression(unique_ptr<Expression> *expression) {
 		return;
 	}
 	LogicalOperatorVisitor::VisitExpression(expression);
+}
+
+bool InClauseRewriter::CanProbeEveryRow(const Expression &probe) const {
+	// A join computes the probe for every input row, before the filter's other conditions.
+	// Conditions that can throw are not reordered, so the first condition already sees every row.
+	return !safe_in_condition || (!probe.IsVolatile() && (first_condition || !probe.CanThrow()));
 }
 
 unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &expr, unique_ptr<Expression> *expr_ptr) {
@@ -103,6 +145,10 @@ unique_ptr<Expression> InClauseRewriter::VisitReplace(BoundOperatorExpression &e
 		}
 	}
 	const bool rewrite_to_join = expr.GetChildren().size() >= IN_CLAUSE_REWRITE_THRESHOLD && all_scalar;
+	if (rewrite_to_join && !CanProbeEveryRow(*expr.GetChildren()[0])) {
+		VisitExpressionChildren(expr);
+		return nullptr;
+	}
 	if (!rewrite_to_join) {
 		VisitExpressionChildren(expr);
 	}

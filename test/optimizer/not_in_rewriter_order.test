@@ -1,0 +1,54 @@
+# name: test/optimizer/not_in_rewriter_order.test
+# description: Other filters only see rows that pass a NOT IN rewritten to a join, as when NOT IN runs in the scan
+# group: [optimizer]
+
+statement ok
+CREATE TABLE siblings AS SELECT range AS b FROM range(10);
+
+statement ok
+CREATE SEQUENCE sibling_seq;
+
+query I
+SELECT count(*) FROM siblings WHERE b NOT IN (0, 1, 2, 3, 4) AND (100 // b) IN (10, 11, 12, 14, 16, 20)
+----
+5
+
+query I
+SELECT count(*) FROM siblings WHERE b NOT IN (0, 1, 2, 3, 4) AND nextval('sibling_seq') IN (1, 2, 3, 4, 5, 6)
+----
+5
+
+query I
+SELECT currval('sibling_seq')
+----
+5
+
+query I
+SELECT count(*) FROM siblings
+WHERE b NOT IN (0, 1, 2, 3, 4) AND __internal_barrier((100 // b) IN (10, 11, 12, 14, 16, 20))
+----
+5
+
+# throwing filters written first still only see rows that pass NOT IN
+query I
+SELECT count(*) FROM siblings WHERE (100 // b) IN (10, 11, 12, 14, 16, 20) AND (b NOT IN (0, 1, 2, 3, 4) OR b > 100)
+----
+5
+
+query I
+SELECT count(*) FROM siblings WHERE starts_with((100 // b)::VARCHAR, '1') AND (b NOT IN (0, 1, 2, 3, 4) OR b > 100)
+----
+4
+
+statement ok
+CREATE OR REPLACE SEQUENCE sibling_seq;
+
+query I
+SELECT count(*) FROM siblings WHERE nextval('sibling_seq') IN (1, 2, 3, 4, 5, 6) AND b NOT IN (0, 1, 2, 3, 4)
+----
+5
+
+query I
+SELECT currval('sibling_seq')
+----
+5

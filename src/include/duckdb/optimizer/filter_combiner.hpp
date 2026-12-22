@@ -81,6 +81,8 @@ public:
 	                              vector<FilterPushdownResult> &pushdown_results);
 
 	FilterPushdownResult TryPushdownGenericExpression(LogicalGet &get, Expression &expr);
+	//! Push a pruning-only copy of expr into the scan
+	FilterPushdownResult TryPushdownPruningFilter(LogicalGet &get, const Expression &expr);
 
 private:
 	void AddProjectionEqualities(const vector<unique_ptr<Expression>> &filters);
