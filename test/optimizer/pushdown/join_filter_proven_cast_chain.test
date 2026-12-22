@@ -150,6 +150,89 @@ true
 statement ok
 COMMIT;
 
+# A DML CTE plan has no scan statistics, so the range of the column type decides.
+statement ok
+CREATE TABLE dml_log (x INTEGER);
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+WITH ins AS (INSERT INTO dml_log VALUES (1) RETURNING x)
+SELECT (SELECT count(*) FROM ins), (SELECT count(*) FROM probe_tiny p JOIN keys_small b ON p.k::BIGINT::SMALLINT=b.k);
+----
+1	54688
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT coalesce(bool_and(info.input_expression = 'TRY_CAST(#0 AS SMALLINT)'),
+                current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer'))
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter';
+----
+true
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE probe_outlier AS SELECT i::BIGINT k FROM range(100000) t(i) UNION ALL SELECT 1099511627776;
+
+statement ok
+CREATE TABLE keys_outlier AS SELECT i::BIGINT k FROM range(0, 1000, 10) t(i);
+
+statement error
+WITH ins AS (INSERT INTO dml_log VALUES (2) RETURNING x)
+SELECT (SELECT count(*) FROM ins),
+       (SELECT count(*) FROM probe_outlier p JOIN keys_outlier b ON p.k::INTEGER::BIGINT=b.k);
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+# The filter between two columns narrows the statistics above the scan only, so compressed
+# materialization casts to a type that does not hold the scanned range.
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CREATE TABLE probe_grouped AS SELECT (i % 50000)::INTEGER k, 100::INTEGER v FROM range(2000000) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+SELECT count(*)
+FROM (SELECT k FROM probe_grouped WHERE k < v GROUP BY k) p JOIN keys_wide b ON p.k=b.k;
+----
+8
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT coalesce(bool_and(info.input_expression = 'TRY_CAST(#0 AS BIGINT)'),
+                current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer'))
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter';
+----
+true
+
+statement ok
+COMMIT;
+
 statement ok
 RESET disabled_optimizers;
 

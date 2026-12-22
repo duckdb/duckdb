@@ -1096,6 +1096,32 @@ static void ProveValuePreservingInput(ClientContext &context, LogicalGet &get, J
 	column.value_preserving_input = true;
 }
 
+//! Whether a cast of the chain can fail on a scan value
+static bool CastChainCanFail(ClientContext &context, const JoinFilterPushdownColumn &column,
+                             const vector<reference<const BoundFunctionExpression>> &casts,
+                             optional_ptr<LogicalGet> get) {
+	// the range of the scan value: its statistics if known, else the range of its type
+	auto min = Value::MinimumValue(column.storage_type);
+	auto max = Value::MaximumValue(column.storage_type);
+	if (get) {
+		auto stats = GetScanInputStatistics(context, *get, column);
+		if (stats && NumericStats::HasMinMax(*stats)) {
+			min = NumericStats::Min(*stats);
+			max = NumericStats::Max(*stats);
+		}
+	}
+	for (auto &cast : casts) {
+		// compressed materialization casts cannot fail on the rows that reach them
+		if (CMUtils::GetExpressionType(cast.get()) != CMExpressionType::CAST &&
+		    BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
+		                                      cast.get().GetReturnType(), BoundCastExpression::IsTryCast(cast.get())) &&
+		    !CastFitsRange(cast.get(), min, max)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdownColumn &column,
                                         ExpressionType comparison, optional_ptr<LogicalGet> get) {
 	if (comparison != ExpressionType::COMPARE_EQUAL || column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
@@ -1108,25 +1134,9 @@ static void SimplifyJoinFilterCastChain(ClientContext &context, JoinFilterPushdo
 	    cast_functions.CanOverrideDefaultCast(column.storage_type, column.input_expression->GetReturnType())) {
 		return;
 	}
-	// the range of the scan value: its statistics if known, else the range of its type
-	auto min = Value::MinimumValue(column.storage_type);
-	auto max = Value::MaximumValue(column.storage_type);
-	if (get) {
-		auto stats = GetScanInputStatistics(context, *get, column);
-		if (stats && NumericStats::HasMinMax(*stats)) {
-			min = NumericStats::Min(*stats);
-			max = NumericStats::Max(*stats);
-		}
-	}
-	// a cast that can fail on this range must stay to retain the rows it fails on
-	for (auto &cast : casts) {
-		// compressed materialization casts cannot fail on the rows that reach them
-		if (CMUtils::GetExpressionType(cast.get()) != CMExpressionType::CAST &&
-		    BoundCastExpression::CastCanThrow(BoundCastExpression::Child(cast.get()).GetReturnType(),
-		                                      cast.get().GetReturnType(), BoundCastExpression::IsTryCast(cast.get())) &&
-		    !CastFitsRange(cast.get(), min, max)) {
-			return;
-		}
+	// a proven chain cannot fail, so its range is not looked up again
+	if (!column.value_preserving_input && CastChainCanFail(context, column, casts, get)) {
+		return;
 	}
 	// Successful integer casts preserve the value; extra filter matches are harmless.
 	auto target_type = column.input_expression->GetReturnType();
