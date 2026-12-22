@@ -392,6 +392,41 @@ TEST_CASE("Stable C++API: Operator input from the arguments", "[cpp_api][operato
 	REQUIRE(row[0] == 55);
 }
 
+TEST_CASE("Stable C++API: Operator reports its progress", "[cpp_api][operator]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	conn.Execute("SET threads=1").Drain();
+	// fails a query whose progress is malformed or never completes
+	conn.Execute("SET debug_verify_progress='error'").Drain();
+	conn.Execute("SET debug_verify_progress_ignore=''").Drain();
+
+	// the user data is the number of rows the operator expects
+	auto op = Operator::Create(conn.GetFactory());
+	op.SetInitGlobalCallback([](Operator::InitGlobalInput &input) { input.SetGlobalState<std::atomic<int64_t>>(0); })
+	    .SetExecCallback([](Operator::ExecInput &input) {
+		    PlusOneExec(input);
+		    input.GetGlobalState<std::atomic<int64_t>>() += static_cast<int64_t>(input.GetInputChunk().GetRowCount());
+	    })
+	    .SetProgressCallback([](Operator::ProgressInput &input) {
+		    const auto rows = static_cast<double>(input.GetGlobalState<std::atomic<int64_t>>().load());
+		    input.SetProgress(rows / static_cast<double>(input.GetUserData<int64_t>()));
+	    });
+	for (int64_t expected : {200000, 400000}) {
+		op.SetUserData<int64_t>(expected);
+		auto function = TableFunction::Create(conn.GetFactory());
+		function.SetName("cpp_progress_" + std::to_string(expected)).SetBindCallback(PlusOneBind_);
+		function.SetOperator(op, TableFunction::OperatorInput::TABLE);
+		conn.Register(function);
+	}
+
+	auto row = FirstRow(conn.Execute("SELECT count(*) FROM cpp_progress_200000((SELECT i FROM range(200000) t(i)))"));
+	REQUIRE(row[0] == 200000);
+	// the progress of the operator holds back the progress of its input
+	REQUIRE_THROWS_WITH(
+	    conn.Execute("SELECT count(*) FROM cpp_progress_400000((SELECT i FROM range(200000) t(i)))").Drain(),
+	    Catch::Contains("INCOMPLETE"));
+}
+
 TEST_CASE("Stable C++API: Operator errors", "[cpp_api][operator]") {
 	auto db = Instance(":memory:");
 	auto conn = db.Connect();
@@ -430,6 +465,18 @@ TEST_CASE("Stable C++API: Operator errors", "[cpp_api][operator]") {
 		function.SetInitGlobalCallback([](TableFunction::InitGlobalInput &) {});
 		function.SetOperator(op, TableFunction::OperatorInput::TABLE);
 		REQUIRE_THROWS(conn.Register(function));
+	}
+
+	// Neither does the progress callback of a scan: the operator has its own.
+	{
+		auto op = Operator::Create(factory);
+		op.SetExecCallback(PlusOneExec);
+		auto function = TableFunction::Create(factory);
+		function.SetName("cpp_scan_progress_and_op");
+		function.SetBindCallback(PlusOneBind_);
+		function.SetProgressCallback([](TableFunction::ProgressInput &) {});
+		function.SetOperator(op, TableFunction::OperatorInput::TABLE);
+		REQUIRE_THROWS_WITH(conn.Register(function), Catch::Contains("a progress callback"));
 	}
 
 	// Missing user data names the missing piece instead of crashing.

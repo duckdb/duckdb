@@ -143,18 +143,15 @@ struct ICUTableRange {
 		input.SetLocalState<ICURangeLocalState>();
 	}
 
-	static void Progress(cxx::TableFunction::ProgressInput &input) {
-		auto state = input.TryGetGlobalState<ICURangeGlobalState>();
-		if (!state) {
-			return;
-		}
-		auto start = static_cast<double>(state->start.load(std::memory_order_relaxed));
-		auto range = static_cast<double>(state->end.load(std::memory_order_relaxed)) - start;
+	static void Progress(cxx::Operator::ProgressInput &input) {
+		auto &state = input.GetGlobalState<ICURangeGlobalState>();
+		auto start = static_cast<double>(state.start.load(std::memory_order_relaxed));
+		auto range = static_cast<double>(state.end.load(std::memory_order_relaxed)) - start;
 		if (range == 0) {
 			input.SetProgress(0);
 			return;
 		}
-		input.SetProgress((static_cast<double>(state->current.load(std::memory_order_relaxed)) - start) / range);
+		input.SetProgress((static_cast<double>(state.current.load(std::memory_order_relaxed)) - start) / range);
 	}
 
 	template <bool GENERATE_SERIES>
@@ -217,10 +214,13 @@ struct ICUTableRange {
 	template <bool GENERATE_SERIES>
 	static void AddFunction(const ICURegistration &reg, const string &name) {
 		auto op = cxx::Operator::Create(reg.factory);
-		op.SetInitGlobalCallback(InitGlobal).SetInitLocalCallback(InitLocal).SetExecCallback(Execute<GENERATE_SERIES>);
+		op.SetInitGlobalCallback(InitGlobal)
+		    .SetInitLocalCallback(InitLocal)
+		    .SetExecCallback(Execute<GENERATE_SERIES>)
+		    .SetProgressCallback(Progress);
 
 		auto function = cxx::TableFunction::Create(reg.factory);
-		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>).SetProgressCallback(Progress);
+		function.SetName(name).SetBindCallback(Bind<GENERATE_SERIES>);
 		function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 		function.SetReturnType(cxx::TableFunctionReturnType::SET);
 		function.GetSignature()

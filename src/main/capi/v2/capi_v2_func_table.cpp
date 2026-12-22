@@ -132,6 +132,7 @@ public:
 	CV2ScanOptions scan;
 	//! The data source the function scans with. The bind data of a call refers to it, which the function outlives.
 	CV2DataSourceInfo source;
+	bool source_set = false;
 	//! The operator producing the rows of a table in-out function
 	shared_ptr<const CV2OperatorInfo> op;
 	//! Whether the operator's input is a table argument, rather than the positional arguments
@@ -303,10 +304,41 @@ static auto CV2OperatorOf(const CV2TableFunctionData &bind_data) -> const CV2Ope
 	return *bind_data.info->op;
 }
 
-static auto CV2OperatorProgress(ClientContext &context, const FunctionData *bind_data,
-                                const GlobalTableFunctionState *global_state) -> double {
-	void *state = global_state ? global_state->Cast<CV2OperatorGlobalState>().handle.GetData() : nullptr;
-	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
+//! The progress the operator reports as a percentage, or `unreported` (a fraction) when it reports none
+static auto CV2OperatorReportProgress(ClientContext &context, const FunctionData &bind_data_p,
+                                      const GlobalTableFunctionState *global_state, double unreported) -> double {
+	const auto &bind_data = bind_data_p.Cast<CV2TableFunctionData>();
+	const auto &op = CV2OperatorOf(bind_data);
+
+	CV2OperatorProgressInfo args = {};
+	args.in_user_data = op.GetUserData();
+	args.in_bind_data = bind_data.handle ? bind_data.handle->GetData() : nullptr;
+	if (global_state) {
+		args.in_global_state = global_state->Cast<CV2OperatorGlobalState>().handle.GetData();
+	}
+	args.out_progress = unreported;
+
+	CV2ErrorInfo err = {};
+	auto err_ptr = Convert(&err);
+	CV2CallbackContext callback_context(context);
+	op.progress_cb(Convert(&args), Convert(&callback_context), &err_ptr);
+
+	if (err.HasError()) {
+		err.ThrowAsException();
+	}
+	return MinValue<double>(MaxValue<double>(args.out_progress, 0.0), 1.0) * 100.0;
+}
+
+//! Called with constant arguments: the operator is the source of the pipeline
+static auto CV2OperatorScanProgress(ClientContext &context, const FunctionData *bind_data,
+                                    const GlobalTableFunctionState *global_state) -> double {
+	return CV2OperatorReportProgress(context, *bind_data, global_state, 0.0);
+}
+
+//! Called with a table: the engine takes the lower of this and the progress of the input, so 1.0 leaves it to the input
+static auto CV2OperatorInOutProgress(ClientContext &context, const FunctionData *bind_data,
+                                     const GlobalTableFunctionState *global_state) -> double {
+	return CV2OperatorReportProgress(context, *bind_data, global_state, 1.0);
 }
 
 static auto CV2OperatorInitGlobal(ClientContext &context, TableFunctionInitInput &input)
@@ -759,8 +791,12 @@ private:
 			if (info.op->finalize_cb) {
 				function.in_out_function_final = CV2OperatorFinalize;
 			}
-			if (info.source.progress_cb) {
-				function.table_scan_progress = CV2OperatorProgress;
+			if (info.op->progress_cb) {
+				function.table_scan_progress = CV2OperatorScanProgress;
+				// lateral arguments arrive one row at a time, which an operator cannot tell its overall progress from
+				if (info.table_input) {
+					function.table_in_out_progress = CV2OperatorInOutProgress;
+				}
 			}
 		}
 		function.GetSignature() = std::move(function_signature);
@@ -825,14 +861,9 @@ private:
 				throw InvalidInputException("A table function with an operator cannot have %s.", what);
 			}
 		};
-		reject(info.source.exec_cb, "an exec callback");
-		reject(info.source.init_global_cb, "an init global callback");
-		reject(info.source.init_local_cb, "an init local callback");
-		reject(info.source.metrics_cb, "a metrics callback");
+		reject(info.source_set, "a data source");
 		reject(info.scan.filter_pushdown_cb, "a filter pushdown callback");
-		reject(info.source.partition_data_cb, "a partition data callback");
 		reject(info.partitioning_cb, "a partitioning callback");
-		reject(info.source.claim_batch_cb, "a claim batch callback");
 		reject(info.scan.projection_pushdown, "projection pushdown");
 		reject(info.file_row_number || info.scan.empty_column, "virtual columns");
 		if (!info.op->execute_cb) {
@@ -1061,6 +1092,7 @@ DUCKDB_V2_ERROR duckdb_v2_table_function_set_data_source(duckdb_v2_table_functio
 		CheckRegistrationTarget(source.db, self.db, "data source");
 		// The function keeps a copy: changing the data source afterwards does not change the function
 		self.info.source = source.info;
+		self.info.source_set = true;
 	});
 }
 

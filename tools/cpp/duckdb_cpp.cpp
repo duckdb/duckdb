@@ -5081,6 +5081,7 @@ auto TableFunction::PrepareRegistration() -> void {
 		const char *scanning = init_global_callback       ? "an init global callback"
 		                       : init_local_callback      ? "an init local callback"
 		                       : exec_callback            ? "an exec callback"
+		                       : progress_callback        ? "a progress callback"
 		                       : filter_pushdown_callback ? "a filter pushdown callback"
 		                       : partition_data_callback  ? "a partition data callback"
 		                       : partitioning_callback    ? "a partitioning callback"
@@ -5102,8 +5103,7 @@ auto TableFunction::PrepareRegistration() -> void {
 	CheckedAPICall(duckdb_v2_table_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	// an operator reads no data source, but may report progress through one
-	if (!has_operator || progress_callback) {
+	if (!has_operator) {
 		CheckedAPICall(duckdb_v2_table_function_set_data_source, handle(),
 		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
 	}
@@ -5700,6 +5700,7 @@ struct OperatorInfo {
 	Operator::InitLocalCallback init_local_callback = nullptr;
 	Operator::ExecCallback exec_callback = nullptr;
 	Operator::FinalizeCallback finalize_callback = nullptr;
+	Operator::ProgressCallback progress_callback = nullptr;
 	std::shared_ptr<detail::UserData> user_data;
 };
 
@@ -5864,6 +5865,29 @@ auto Operator::SetFinalizeCallback(FinalizeCallback callback) & -> Operator & {
 
 	CheckedAPICall(duckdb_v2_operator_set_finalize_callback, handle(), trampoline);
 	AsOperatorInfo(info).finalize_callback = callback;
+	return *this;
+}
+
+auto Operator::SetProgressCallback(ProgressCallback callback) & -> Operator & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_operator_set_progress_callback, handle(), nullptr);
+		AsOperatorInfo(info).progress_callback = nullptr;
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_operator_progress_info_handle info, duckdb_v2_context_handle context,
+	                            duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_operator_progress_get_user_data, info, &user_data);
+			auto input =
+			    detail::HandleFactory::Make<ProgressInput>(static_cast<void *>(info), static_cast<void *>(context));
+			GetOperatorInfo(user_data).progress_callback(input);
+		});
+	};
+
+	CheckedAPICall(duckdb_v2_operator_set_progress_callback, handle(), trampoline);
+	AsOperatorInfo(info).progress_callback = callback;
 	return *this;
 }
 
@@ -6038,6 +6062,36 @@ auto Operator::FinalizeInput::SetHaveMoreOutput(bool have_more_output) -> void {
 }
 
 auto Operator::FinalizeInput::GetContext() -> Context & {
+	return context;
+}
+
+void *Operator::ProgressInput::GetBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_progress_get_bind_data,
+	               static_cast<duckdb_v2_operator_progress_info_handle>(args), &bind_data);
+	return RequireOperatorBindData(bind_data);
+}
+
+void *Operator::ProgressInput::GetGlobalStateInternal() const {
+	void *global_state = nullptr;
+	CheckedAPICall(duckdb_v2_operator_progress_get_global_state,
+	               static_cast<duckdb_v2_operator_progress_info_handle>(args), &global_state);
+	return RequireOperatorGlobalState(global_state);
+}
+
+void *Operator::ProgressInput::GetUserDataInternal() const {
+	void *user_data = nullptr;
+	CheckedAPICall(duckdb_v2_operator_progress_get_user_data,
+	               static_cast<duckdb_v2_operator_progress_info_handle>(args), &user_data);
+	return RequireOperatorUserData(user_data);
+}
+
+auto Operator::ProgressInput::SetProgress(double progress) -> void {
+	CheckedAPICall(duckdb_v2_operator_progress_set_progress, static_cast<duckdb_v2_operator_progress_info_handle>(args),
+	               progress);
+}
+
+auto Operator::ProgressInput::GetContext() -> Context & {
 	return context;
 }
 

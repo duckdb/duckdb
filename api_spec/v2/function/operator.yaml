@@ -68,6 +68,11 @@ handles:
       input is exhausted. The "finalize" callback receives this handle and uses it to write the output the operator held
       back, and to report whether it has more of it.
 
+  operator_progress_info:
+    description: |
+      A borrowed opaque handle to the arguments supplied to an operator during the "progress" phase. The "progress"
+      callback receives this handle and can use it to report how far the operator has advanced.
+
 #-----------------------------------------------------------------------------------------------------------------------
 # Callbacks
 #-----------------------------------------------------------------------------------------------------------------------
@@ -118,6 +123,20 @@ callbacks:
     parameters:
       info:
         type: operator_finalize_info
+        description: Borrowed opaque handle providing access to the information available to the callback.
+      context:
+        type: context
+        description: Borrowed handle to the context of the query currently executing the callback.
+      err:
+        type: error_info
+        indirection: 1
+        description: Borrowed error info handle to use to report errors that occur during the callback.
+    return_type: void
+
+  operator_progress_callback:
+    parameters:
+      info:
+        type: operator_progress_info
         description: Borrowed opaque handle providing access to the information available to the callback.
       context:
         type: context
@@ -288,6 +307,34 @@ functions:
           `[[error_info_destroy]]`.
     return_type: ERROR
 
+  operator_set_progress_callback:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-22"]
+    description: |
+      Sets the optional progress callback of the operator.
+
+      The progress callback is invoked on demand during execution to report how far the operator has advanced over its
+      whole input, see `[[operator_progress_set_progress]]`. It is invoked concurrently with the other callbacks, so it
+      must read the global state in a thread-safe way.
+
+      It is invoked when the operator reads a table (`TABLE_OPERATOR_INPUT_TABLE`), where the engine reports the lower
+      of the progress of the operator and of its input, and when the operator reads constant arguments. It is not
+      invoked when the arguments reference the columns of a preceding table (`LATERAL`): the progress is then that of
+      the preceding table.
+    parameters:
+      op:
+        type: operator
+        description: The operator to set the progress callback of.
+      callback:
+        type: operator_progress_callback
+        description: The progress callback to set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
   #---------------------------------------------------------------------------------------------------------------------
   # Init global
   #---------------------------------------------------------------------------------------------------------------------
@@ -339,9 +386,10 @@ functions:
     description: |
       Sets the operator's "global state" from the global init callback.
 
-      The global state lives as long as the operator runs and is retrievable from the local init, execute and finalize
-      callbacks. Every thread running the operator shares it, so the operator must synchronize its own access to it. The
-      opaque handle bundles the pointer with an optional destructor, invoked when the operator is done with the state.
+      The global state lives as long as the operator runs and is retrievable from the local init, execute, finalize and
+      progress callbacks. Every thread running the operator shares it, so the operator must synchronize its own access
+      to it. The opaque handle bundles the pointer with an optional destructor, invoked when the operator is done with
+      the state.
     parameters:
       info:
         type: operator_init_global_info
@@ -750,6 +798,97 @@ functions:
       have_more_output:
         type: bool
         description: Whether the callback has more output.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  #---------------------------------------------------------------------------------------------------------------------
+  # Progress
+  #---------------------------------------------------------------------------------------------------------------------
+  operator_progress_get_user_data:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-22"]
+    description: Retrieves the user data set via `[[operator_set_user_data]]`.
+    parameters:
+      info:
+        type: operator_progress_info
+        description: The progress info handle.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the user data pointer, or null if none was set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  operator_progress_get_bind_data:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-22"]
+    description: Retrieves the bind data of the call the operator runs for (see
+      `[[operator_init_global_get_bind_data]]`).
+    parameters:
+      info:
+        type: operator_progress_info
+        description: The progress info handle.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the bind data pointer, or null if none was set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  operator_progress_get_global_state:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-22"]
+    description: |
+      Retrieves the global state set via `[[operator_init_global_set_global_state]]`.
+
+      The progress callback runs concurrently with the callbacks running the operator, so it must read the global state
+      in a thread-safe way.
+    parameters:
+      info:
+        type: operator_progress_info
+        description: The progress info handle.
+      data:
+        type: void
+        indirection: 2
+        kind: OUT
+        description: Receives the global state pointer, or null if none was set.
+      err:
+        type: error_info
+        indirection: 1
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
+    return_type: ERROR
+
+  operator_progress_set_progress:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-22"]
+    description: |
+      Reports how far the operator has advanced over its whole input.
+
+      A fraction between 0.0 (nothing done yet) and 1.0 (done, including the output of the finalize callback); values
+      outside that range are clamped. A progress callback that returns without calling this leaves the progress to the
+      input when the operator reads a table, and reports no progress when it reads constant arguments.
+    parameters:
+      info:
+        type: operator_progress_info
+        description: The progress info handle.
+      progress:
+        type: f64
+        description: The fraction of the operator's work that is complete, in `[0.0, 1.0]`.
       err:
         type: error_info
         indirection: 1

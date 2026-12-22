@@ -208,7 +208,7 @@ void RepeatExecute(Operator::ExecInput &input) {
 	}
 }
 
-void RepeatProgress(TableFunction::ProgressInput &input) {
+void RepeatProgress(Operator::ProgressInput &input) {
 	input.SetProgress(0.5);
 }
 
@@ -324,11 +324,10 @@ TEST_CASE("Stable C++API: a table in-out function on an operator, with progress"
 	auto &factory = conn.GetFactory();
 
 	auto op = Operator::Create(factory);
-	op.SetInitLocalCallback(RepeatInitLocal).SetExecCallback(RepeatExecute);
+	op.SetInitLocalCallback(RepeatInitLocal).SetExecCallback(RepeatExecute).SetProgressCallback(RepeatProgress);
 
 	auto repeat = TableFunction::Create(factory);
-	// a progress callback applies next to an operator
-	repeat.SetName("repeat_each").SetBindCallback(RepeatBind).SetProgressCallback(RepeatProgress);
+	repeat.SetName("repeat_each").SetBindCallback(RepeatBind);
 	repeat.GetSignature().AddParameter("n", factory.ParseType("BIGINT"), FunctionParameterKind::POSITIONAL_ONLY);
 	repeat.SetOperator(op, TableFunction::OperatorInput::ARGUMENTS);
 	conn.Register(repeat);

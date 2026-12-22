@@ -74,6 +74,13 @@ DUCKDB_V2_ERROR duckdb_v2_operator_set_finalize_callback(duckdb_v2_operator_hand
 	return WithErrorHandler(err, [&]() { Convert(op)->info.finalize_cb = callback; });
 }
 
+DUCKDB_V2_ERROR duckdb_v2_operator_set_progress_callback(duckdb_v2_operator_handle op,
+                                                         duckdb_v2_operator_progress_callback_fn callback,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(op);
+	return WithErrorHandler(err, [&]() { Convert(op)->info.progress_cb = callback; });
+}
+
 DUCKDB_V2_ERROR duckdb_v2_operator_init_global_get_user_data(duckdb_v2_operator_init_global_info_handle info,
                                                              void **data, duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
@@ -228,6 +235,33 @@ DUCKDB_V2_ERROR duckdb_v2_operator_finalize_set_have_more_output(duckdb_v2_opera
                                                                  duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(info);
 	return WithErrorHandler(err, [&]() { Convert(info)->out_have_more_output = have_more_output; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_user_data(duckdb_v2_operator_progress_info_handle info, void **data,
+                                                          duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_user_data; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_bind_data(duckdb_v2_operator_progress_info_handle info, void **data,
+                                                          duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_bind_data; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_global_state(duckdb_v2_operator_progress_info_handle info, void **data,
+                                                             duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	DUCKDB_CHECK_ARG(data);
+	return WithErrorHandler(err, [&]() { *data = Convert(info)->in_global_state; });
+}
+
+DUCKDB_V2_ERROR duckdb_v2_operator_progress_set_progress(duckdb_v2_operator_progress_info_handle info, double progress,
+                                                         duckdb_v2_error_info_handle *err) {
+	DUCKDB_CHECK_ARG(info);
+	return WithErrorHandler(err, [&]() { Convert(info)->out_progress = progress; });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_operator_destroy(duckdb_v2_operator_handle *op) {

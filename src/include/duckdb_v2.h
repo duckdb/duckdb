@@ -7202,6 +7202,14 @@ typedef struct _duckdb_v2_operator_finalize_info {
 	void *internal_ptr;
 } * duckdb_v2_operator_finalize_info_handle;
 
+/*!
+ * A borrowed opaque handle to the arguments supplied to an operator during the "progress" phase. The "progress"
+ * callback receives this handle and can use it to report how far the operator has advanced.
+ */
+typedef struct _duckdb_v2_operator_progress_info {
+	void *internal_ptr;
+} * duckdb_v2_operator_progress_info_handle;
+
 /* --- Constants for operator --- */
 
 /* --- Function pointer typedefs for operator --- */
@@ -7219,6 +7227,10 @@ typedef void (*duckdb_v2_operator_execute_callback_fn)(duckdb_v2_operator_execut
                                                        duckdb_v2_error_info_handle *err);
 
 typedef void (*duckdb_v2_operator_finalize_callback_fn)(duckdb_v2_operator_finalize_info_handle info,
+                                                        duckdb_v2_context_handle context,
+                                                        duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_operator_progress_callback_fn)(duckdb_v2_operator_progress_info_handle info,
                                                         duckdb_v2_context_handle context,
                                                         duckdb_v2_error_info_handle *err);
 
@@ -7363,6 +7375,33 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_set_finalize_callback(duckdb_v2_
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Sets the optional progress callback of the operator.
+ *
+ * The progress callback is invoked on demand during execution to report how far the operator has advanced over its
+ * whole input, see `duckdb_v2_operator_progress_set_progress()`. It is invoked concurrently with the other callbacks,
+ * so it must read the global state in a thread-safe way.
+ *
+ * It is invoked when the operator reads a table (`TABLE_OPERATOR_INPUT_TABLE`), where the engine reports the lower of
+ * the progress of the operator and of its input, and when the operator reads constant arguments. It is not invoked when
+ * the arguments reference the columns of a preceding table (`LATERAL`): the progress is then that of the preceding
+ * table.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param op The operator to set the progress callback of.
+ * @param callback The progress callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_set_progress_callback(duckdb_v2_operator_handle op,
+                                                                      duckdb_v2_operator_progress_callback_fn callback,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Retrieves the user data set via `duckdb_v2_operator_set_user_data()`.
  *
  * history:
@@ -7400,9 +7439,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_init_global_get_bind_data(
 /*!
  * Sets the operator's "global state" from the global init callback.
  *
- * The global state lives as long as the operator runs and is retrievable from the local init, execute and finalize
- * callbacks. Every thread running the operator shares it, so the operator must synchronize its own access to it. The
- * opaque handle bundles the pointer with an optional destructor, invoked when the operator is done with the state.
+ * The global state lives as long as the operator runs and is retrievable from the local init, execute, finalize and
+ * progress callbacks. Every thread running the operator shares it, so the operator must synchronize its own access to
+ * it. The opaque handle bundles the pointer with an optional destructor, invoked when the operator is done with the
+ * state.
  *
  * history:
  * - unstable: v2.1.0
@@ -7753,6 +7793,83 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_get_output_chunk(duckdb
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_finalize_set_have_more_output(
     duckdb_v2_operator_finalize_info_handle info, bool have_more_output, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the user data set via `duckdb_v2_operator_set_user_data()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The progress info handle.
+ * @param data Receives the user data pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_user_data(duckdb_v2_operator_progress_info_handle info,
+                                                                       void **data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the bind data of the call the operator runs for (see `duckdb_v2_operator_init_global_get_bind_data()`).
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The progress info handle.
+ * @param data Receives the bind data pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_bind_data(duckdb_v2_operator_progress_info_handle info,
+                                                                       void **data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the global state set via `duckdb_v2_operator_init_global_set_global_state()`.
+ *
+ * The progress callback runs concurrently with the callbacks running the operator, so it must read the global state in
+ * a thread-safe way.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The progress info handle.
+ * @param data Receives the global state pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_progress_get_global_state(duckdb_v2_operator_progress_info_handle info,
+                                                                          void **data,
+                                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports how far the operator has advanced over its whole input.
+ *
+ * A fraction between 0.0 (nothing done yet) and 1.0 (done, including the output of the finalize callback); values
+ * outside that range are clamped. A progress callback that returns without calling this leaves the progress to the
+ * input when the operator reads a table, and reports no progress when it reads constant arguments.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The progress info handle.
+ * @param progress The fraction of the operator's work that is complete, in `[0.0, 1.0]`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_operator_progress_set_progress(duckdb_v2_operator_progress_info_handle info,
+                                                                      double progress,
+                                                                      duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -20312,13 +20429,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_to_string_set(duckdb_v2_ta
  * The operator's configuration is copied, so the caller still owns `op` and must destroy it with
  * `duckdb_v2_operator_destroy()`; it may be handed to several functions. Calling this again replaces the operator.
  *
- * Registration rejects a function with an operator that also has a data source, or a callback that is part of scanning:
- * init global, init local, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection
- * pushdown and virtual columns. The operator itself carries the init and finalize callbacks. A progress callback is
- * allowed: it receives the operator's global state. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare
- * positional parameters, since the table is the only positional argument; registration adds it. It may declare named
- * parameters, which are constant arguments of the call as usual. Such a function cannot be overloaded, and its operator
- * cannot have a finalize callback when it is called with a table that is correlated with an outer query. For
+ * Registration rejects a function with an operator that also has a data source, or a feature that is part of scanning:
+ * filter pushdown and partitioning callbacks, projection pushdown and virtual columns. The operator itself carries the
+ * init, finalize and progress callbacks. For `TABLE_OPERATOR_INPUT_TABLE`, the signature must not declare positional
+ * parameters, since the table is the only positional argument; registration adds it. It may declare named parameters,
+ * which are constant arguments of the call as usual. Such a function cannot be overloaded, and its operator cannot have
+ * a finalize callback when it is called with a table that is correlated with an outer query. For
  * `TABLE_OPERATOR_INPUT_ARGUMENTS`, the operator cannot have a finalize callback.
  *
  * history:

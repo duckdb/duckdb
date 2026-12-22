@@ -231,6 +231,7 @@ public:
 	duckdb_v2_operator_init_local_callback_fn init_local_cb = nullptr;
 	duckdb_v2_operator_execute_callback_fn execute_cb = nullptr;
 	duckdb_v2_operator_finalize_callback_fn finalize_cb = nullptr;
+	duckdb_v2_operator_progress_callback_fn progress_cb = nullptr;
 	shared_ptr<CV2UserData> user_data;
 };
 
@@ -320,6 +321,23 @@ inline auto Convert(duckdb_v2_operator_finalize_info_handle info) -> CV2Operator
 }
 inline auto Convert(CV2OperatorFinalizeInfo *info) -> duckdb_v2_operator_finalize_info_handle {
 	return reinterpret_cast<duckdb_v2_operator_finalize_info_handle>(info);
+}
+
+class CV2OperatorProgressInfo {
+public:
+	void *in_user_data = nullptr;
+	void *in_bind_data = nullptr;
+	void *in_global_state = nullptr;
+
+	//! The fraction the callback reports: the default stands when it reports none
+	double out_progress = 0.0;
+};
+
+inline auto Convert(duckdb_v2_operator_progress_info_handle info) -> CV2OperatorProgressInfo * {
+	return reinterpret_cast<CV2OperatorProgressInfo *>(info);
+}
+inline auto Convert(CV2OperatorProgressInfo *info) -> duckdb_v2_operator_progress_info_handle {
+	return reinterpret_cast<duckdb_v2_operator_progress_info_handle>(info);
 }
 
 } // namespace duckdb::capiv2

@@ -762,6 +762,74 @@ TEST_CASE("V2 operator: user data reaches every callback and is destroyed", "[ca
 // Errors.
 // ===========================================================================
 
+// The user data is what the progress callback reports, or a negative value to report nothing.
+std::atomic<idx_t> progress_calls {0};
+
+void ConstantProgressCb(duckdb_v2_operator_progress_info_handle info, duckdb_v2_context_handle,
+                        duckdb_v2_error_info_handle *err) {
+	progress_calls++;
+	void *user_data = nullptr;
+	if (duckdb_v2_operator_progress_get_user_data(info, &user_data, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto progress = *static_cast<double *>(user_data);
+	if (progress >= 0) {
+		duckdb_v2_operator_progress_set_progress(info, progress, err);
+	}
+}
+
+TEST_CASE("V2 operator: progress callback", "[capi_v2][capi_v2_operator]") {
+	EnvFixture fx;
+	// fails a query whose progress is malformed or never completes
+	for (const char *setup_sql :
+	     {"SET threads=1", "SET debug_verify_progress='error'", "SET debug_verify_progress_ignore=''"}) {
+		ExecSQL(fx.conn, setup_sql);
+	}
+
+	double done = 1.0;
+	double half = 0.5;
+	double unreported = -1.0;
+	auto register_progress = [&](std::string_view name, double &progress, DUCKDB_V2_TABLE_OPERATOR_INPUT input) {
+		auto function = MakeTable(fx.conn, name);
+		auto op = MakeOperator(fx.conn, ExplodeExecCb);
+		if (input == DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS) {
+			auto bigint = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_BIGINT);
+			AddParam(function, "n", bigint);
+			duckdb_v2_logical_type_destroy(&bigint);
+		}
+		REQUIRE(duckdb_v2_table_function_set_bind_callback(function, ExplodeBindCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_operator_set_init_local_callback(op, ExplodeInitLocalCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_opaque user_data = {&progress, nullptr, nullptr};
+		REQUIRE(duckdb_v2_operator_set_user_data(op, &user_data, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(duckdb_v2_operator_set_progress_callback(op, ConstantProgressCb, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(Register(fx.conn, function, op, input) == DUCKDB_V2_ERROR_NONE);
+	};
+	register_progress("table_done", done, DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE);
+	register_progress("table_half", half, DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE);
+	register_progress("table_unreported", unreported, DUCKDB_V2_TABLE_OPERATOR_INPUT_TABLE);
+	register_progress("args_half", half, DUCKDB_V2_TABLE_OPERATOR_INPUT_ARGUMENTS);
+
+	// the progress of the input stands when the operator is ahead of it or reports none
+	for (const char *name : {"table_done", "table_unreported"}) {
+		progress_calls = 0;
+		REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM " + std::string(name) +
+		                              "((SELECT 1::BIGINT FROM range(100000)))") == 100000);
+		REQUIRE(progress_calls > 0);
+	}
+	// an operator that is behind its input holds the progress back
+	REQUIRE(QueryError(fx.conn, "SELECT count(*) FROM table_half((SELECT 1::BIGINT FROM range(100000)))")
+	            .find("INCOMPLETE") != std::string::npos);
+
+	// lateral arguments leave the progress to the preceding table
+	progress_calls = 0;
+	REQUIRE(QueryI64(fx.conn, "SELECT count(*) FROM range(10000) t(n), args_half(t.n % 2)") == 5000);
+	REQUIRE(progress_calls == 0);
+
+	// constant arguments make the operator the source
+	REQUIRE(QueryError(fx.conn, "SELECT count(*) FROM args_half(100000)").find("INCOMPLETE") != std::string::npos);
+	REQUIRE(progress_calls > 0);
+}
+
 TEST_CASE("V2 operator: callback errors fail the query", "[capi_v2][capi_v2_operator]") {
 	EnvFixture fx;
 	auto failing = MakeTable(fx.conn, "failing_exec");
@@ -824,23 +892,12 @@ TEST_CASE("V2 operator: registration refusals", "[capi_v2][capi_v2_operator]") {
 	refuse("Execute callback must be set", table, [](duckdb_v2_table_function_handle, duckdb_v2_operator_handle op) {
 		duckdb_v2_operator_set_execute_callback(op, nullptr, nullptr);
 	});
-	refuse("an exec callback", table, [&](duckdb_v2_table_function_handle function, duckdb_v2_operator_handle) {
+	refuse("a data source", table, [&](duckdb_v2_table_function_handle function, duckdb_v2_operator_handle) {
 		duckdb_v2_data_source_handle source = nullptr;
 		REQUIRE(duckdb_v2_data_source_create(fx.factory, &source, nullptr) == DUCKDB_V2_ERROR_NONE);
-		duckdb_v2_data_source_set_exec_callback(
+		duckdb_v2_data_source_set_progress_callback(
 		    source,
-		    [](duckdb_v2_data_source_exec_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {},
-		    nullptr);
-		duckdb_v2_table_function_set_data_source(function, source, nullptr);
-		duckdb_v2_data_source_destroy(&source);
-	});
-	refuse("an init global callback", table, [&](duckdb_v2_table_function_handle function, duckdb_v2_operator_handle) {
-		duckdb_v2_data_source_handle source = nullptr;
-		REQUIRE(duckdb_v2_data_source_create(fx.factory, &source, nullptr) == DUCKDB_V2_ERROR_NONE);
-		duckdb_v2_data_source_set_init_global_callback(
-		    source,
-		    [](duckdb_v2_data_source_init_global_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {
-		    },
+		    [](duckdb_v2_data_source_progress_info_handle, duckdb_v2_context_handle, duckdb_v2_error_info_handle *) {},
 		    nullptr);
 		duckdb_v2_table_function_set_data_source(function, source, nullptr);
 		duckdb_v2_data_source_destroy(&source);
@@ -903,6 +960,9 @@ TEST_CASE("V2 operator: invalid values and null arguments", "[capi_v2][capi_v2_o
 	REQUIRE(duckdb_v2_operator_create(fx.factory, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_operator_set_execute_callback(nullptr, DoubleExecCb, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_operator_set_user_data(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_operator_set_progress_callback(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_operator_progress_set_progress(nullptr, 0.5, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_operator_progress_get_global_state(nullptr, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_operator_execute_set_result(nullptr, DUCKDB_V2_OPERATOR_RESULT_FINISHED, nullptr) ==
 	        DUCKDB_V2_ERROR_INPUT_INVALID);
 	REQUIRE(duckdb_v2_operator_init_global_set_max_threads(nullptr, 1, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);

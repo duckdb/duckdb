@@ -5073,7 +5073,8 @@ public:
 	using InitLocalCallback = void (*)(InitLocalInput &input);
 	/// Called repeatedly to produce the next batch of rows; an empty batch ends the scan. Required.
 	using ExecCallback = void (*)(ExecInput &input);
-	/// Called on demand during execution to report how far the scan has advanced. Optional.
+	/// Called on demand during execution to report how far the scan has advanced. Optional. A function with an operator
+	/// reports its progress with `Operator::SetProgressCallback` instead.
 	using ProgressCallback = void (*)(ProgressInput &input);
 	/// Called while the query is optimized, possibly more than once, with the predicates the query applies to the
 	/// function's rows; accepts the ones the function will apply itself. Optional.
@@ -5232,11 +5233,10 @@ public:
 	/// inputs' `GetBindData`. The operator's callbacks are copied as they are at this call, and its user data is
 	/// shared (see `Operator`), so `op` may be changed, destroyed, or handed to another function afterwards. Calling
 	/// this again replaces the operator. Registration rejects the callbacks that are part of scanning (init, exec,
-	/// metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown and
-	/// virtual columns); the operator carries its own init and finalize callbacks. A progress callback still applies,
-	/// and reads the operator's global state.
-	/// With `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one.
-	/// Unstable API.
+	/// progress, metrics, filter pushdown, partition data, partitioning and claim batch callbacks, projection pushdown
+	/// and virtual columns); the operator carries its own init, finalize and progress callbacks. With
+	/// `OperatorInput::TABLE` the signature must not declare positional parameters, the table is the only one. Unstable
+	/// API.
 	/// @param op The operator producing the function's rows.
 	/// @param input Where the operator's input comes from.
 	auto SetOperator(const Operator &op, OperatorInput input) & -> TableFunction &;
@@ -6036,6 +6036,7 @@ public:
 	class InitLocalInput;
 	class ExecInput;
 	class FinalizeInput;
+	class ProgressInput;
 
 	/// What an execute callback reports about the input chunk it was given.
 	enum class Result : uint8_t {
@@ -6058,6 +6059,11 @@ public:
 	/// Called on a thread whose input is exhausted, to write the output the operator held back; called again, with an
 	/// empty output chunk, after it set `FinalizeInput::SetHaveMoreOutput`. Optional.
 	using FinalizeCallback = void (*)(FinalizeInput &input);
+	/// Called on demand during execution, concurrently with the other callbacks, to report how far the operator has
+	/// advanced over its whole input. Called when the operator reads a table, where the engine reports the lower of
+	/// the progress of the operator and of its input, or constant arguments; not for arguments that reference a
+	/// preceding table (`LATERAL`). Optional.
+	using ProgressCallback = void (*)(ProgressInput &input);
 
 	Operator(Operator &&) noexcept = default;
 	Operator &operator=(Operator &&) noexcept = default;
@@ -6080,6 +6086,7 @@ public:
 	auto SetInitLocalCallback(InitLocalCallback callback) & -> Operator &;
 	auto SetExecCallback(ExecCallback callback) & -> Operator &;
 	auto SetFinalizeCallback(FinalizeCallback callback) & -> Operator &;
+	auto SetProgressCallback(ProgressCallback callback) & -> Operator &;
 
 private:
 	explicit Operator(void *impl);
@@ -6307,6 +6314,54 @@ public:
 		void *GetBindDataInternal() const;
 		void *GetGlobalStateInternal() const;
 		void *GetLocalStateInternal() const;
+		void *GetUserDataInternal() const;
+	};
+
+	/// What the progress callback works with. Borrowed, valid only for the callback duration.
+	class ProgressInput {
+		friend detail::HandleFactory;
+
+	public:
+		/// The bind data set via `TableFunction::BindInput::SetBindData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetBindData() const -> const T & {
+			return *static_cast<const T *>(GetBindDataInternal());
+		}
+
+		/// The global state set via `InitGlobalInput::SetGlobalState`. This callback runs while the operator is
+		/// running, so the state must be read in a thread-safe way.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetGlobalState() const -> T & {
+			return *static_cast<T *>(GetGlobalStateInternal());
+		}
+
+		/// The user data set via `Operator::SetUserData`.
+		/// @throws InvalidInputException When none was set.
+		template <class T>
+		auto GetUserData() const -> T & {
+			return *static_cast<T *>(GetUserDataInternal());
+		}
+
+		/// Reports how far the operator has advanced over its whole input, as a fraction between 0.0 and 1.0; values
+		/// outside that range are clamped. A callback that returns without calling this leaves the progress to the
+		/// input when the operator reads a table, and reports no progress when it reads constant arguments.
+		/// @param progress The fraction of the operator's work that is complete, including the finalize callback's.
+		auto SetProgress(double progress) -> void;
+
+		/// The execution context. Borrowed, valid only for the callback duration.
+		auto GetContext() -> Context &;
+
+	private:
+		ProgressInput(void *args, void *context) : args(args), context(detail::HandleFactory::Make<Context>(context)) {
+		}
+
+		void *args;
+		Context context;
+
+		void *GetBindDataInternal() const;
+		void *GetGlobalStateInternal() const;
 		void *GetUserDataInternal() const;
 	};
 };
