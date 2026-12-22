@@ -32,6 +32,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/execute_statement.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/passthrough_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -548,6 +549,25 @@ static PreparedStatementInfo GetPreparedStatementInfo(PreparedStatementData &dat
 	return info;
 }
 
+static bool HasExternalParameters(ClientContext &context, const SQLStatement &statement) {
+	if (statement.named_param_map.empty()) {
+		return false;
+	}
+	if (statement.type != StatementType::MULTI_STATEMENT ||
+	    !statement.Cast<MultiStatement>().allow_session_variable_parameters) {
+		return true;
+	}
+	auto &config = ClientConfig::GetConfig(context);
+	for (const auto &parameter : statement.named_param_map) {
+		Value value;
+		if (!PreparedStatement::AllowsUserVariableFallback(parameter.first) ||
+		    !config.GetUserVariable(parameter.first, value)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &lock,
                                                              unique_ptr<SQLStatement> statement) {
 	if (is_connected) {
@@ -573,7 +593,7 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	auto expanded = PreprocessStatementInternal(lock, std::move(statement));
 	if (expanded.statements.size() != 1) {
 		D_ASSERT(written_statement);
-		if (!written_statement->named_param_map.empty()) {
+		if (HasExternalParameters(*this, *written_statement)) {
 			throw InvalidInputException(EXPANDING_PARAMETERS_ERROR);
 		}
 		return make_uniq<PreparedStatement>(shared_from_this(), std::move(written_statement));
@@ -631,7 +651,7 @@ StatementSignature ClientContext::BindStatement(unique_ptr<SQLStatement> stateme
 		    try {
 			    // Expanded inside this transaction, so an expansion error leaves the caller's transaction as a bind
 			    // error does
-			    const bool has_parameters = !statement->named_param_map.empty();
+			    const bool has_parameters = HasExternalParameters(*this, *statement);
 			    auto expanded = StatementPreprocessor(*this).ExpandStatement(std::move(statement));
 			    if (expanded.statements.empty()) {
 				    signature.properties.return_type = StatementReturnType::NOTHING;
@@ -811,7 +831,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	auto query = statement->query;
 	const auto statement_type = statement->type;
 	const bool has_parameters =
-	    !statement->named_param_map.empty() || (parameters.statement_args && !parameters.statement_args->empty());
+	    HasExternalParameters(*this, *statement) || (parameters.statement_args && !parameters.statement_args->empty());
 	PreprocessedStatement preprocessed;
 	try {
 		preprocessed = PreprocessStatementInternal(lock, std::move(statement));
