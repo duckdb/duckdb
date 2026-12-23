@@ -1526,6 +1526,19 @@ void RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_
 	vinfo.CommitAppend(commit_id, row_group_start, count);
 }
 
+void RowGroup::AbortAppend(idx_t start, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	if (start + count > this->count) {
+		throw InternalException("RowGroup::AbortAppend range out of bounds");
+	}
+	version_info->MarkRevertedAppend();
+	auto &vinfo = GetOrCreateVersionInfo();
+	vinfo.AbortAppend(start, count);
+	Verify();
+}
+
 void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");

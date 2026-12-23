@@ -1,0 +1,137 @@
+# name: test/sql/storage/revert_append_concurrent_scan.test
+# description: Concurrent scans during failed commits that revert appends must not use-after-free or read reverted rows
+# group: [storage]
+
+require no_alternative_verify
+
+require skip_reload
+
+# 1. Repro from #30370: v1.0.0 storage with PK index (appends into checkpointed persistent row group)
+statement ok
+ATTACH '{TEST_DIR}/revert_append_concurrent_scan.duckdb' AS db (STORAGE_VERSION 'v1.0.0', vacuum_rebuild_indexes 0)
+
+statement ok
+SET wal_autocheckpoint = '1TB';
+
+loop attempt 0 10
+
+statement ok
+CREATE OR REPLACE TABLE db.t (id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO db.t SELECT range, range FROM range(10)
+
+statement ok
+CHECKPOINT db
+
+concurrentloop threadid 0 2
+
+loop k 0 100
+
+onlyif threadid=0
+statement ok
+SET debug_force_commit_failure = true
+
+onlyif threadid=0
+statement error
+INSERT INTO db.t VALUES (100000 + {k}, 1000)
+----
+Forced commit failure
+
+onlyif threadid=1
+query I
+SELECT max(v) FROM db.t
+----
+9
+
+endloop
+
+endloop
+
+statement ok
+RESET debug_force_commit_failure
+
+endloop
+
+# Subsequent inserts, ADD COLUMN, checkpoint, and reload must remain intact
+statement ok
+INSERT INTO db.t VALUES (100000, 42)
+
+statement ok
+ALTER TABLE db.t ADD COLUMN extra INTEGER DEFAULT 7
+
+query III
+SELECT count(*), max(v), sum(extra) FROM db.t
+----
+11	42	77
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/revert_append_concurrent_scan.duckdb' AS db
+
+query III
+SELECT count(*), max(v), sum(extra) FROM db.t
+----
+11	42	77
+
+statement ok
+DETACH db
+
+# 2. Multi-vector (spanning vector 0 -> vector 1) and multi-row-group reverts with concurrent scans
+statement ok
+ATTACH ':memory:' AS mem_db (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TABLE mem_db.mv (id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO mem_db.mv SELECT range, range FROM range(2000)
+
+concurrentloop threadid 0 3
+
+loop k 0 60
+
+onlyif threadid=0
+statement ok
+SET debug_force_commit_failure = true
+
+onlyif threadid=0
+statement error
+INSERT INTO mem_db.mv SELECT 100000 + {k} * 3000 + i, 999999 FROM range(2500) r(i)
+----
+Forced commit failure
+
+onlyif threadid=1
+query II
+SELECT count(*), max(v) FROM mem_db.mv
+----
+2000	1999
+
+onlyif threadid=2
+query I
+SELECT sum(v) FROM mem_db.mv
+----
+1999000
+
+endloop
+
+endloop
+
+statement ok
+RESET debug_force_commit_failure
+
+statement ok
+INSERT INTO mem_db.mv VALUES (500000, 2000)
+
+query II
+SELECT count(*), max(v) FROM mem_db.mv
+----
+2001	2000
+
+statement ok
+DETACH mem_db

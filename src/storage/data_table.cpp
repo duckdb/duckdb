@@ -1421,6 +1421,9 @@ void DataTable::RevertFailedAppend(TableAppendState &state) {
 }
 
 void DataTable::RevertAppend(idx_t start_row, idx_t count) {
+	if (count == 0) {
+		return;
+	}
 	lock_guard<mutex> lock(append_lock);
 
 	// revert any appends to indexes

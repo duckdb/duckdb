@@ -947,7 +947,19 @@ void RowGroupCollection::CommitAppend(transaction_t commit_id, idx_t row_start, 
 }
 
 void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
-	auto row_groups = GetRowGroups();
+	// Hold row_group_pointer_lock only if owned_row_groups has no external readers; otherwise release it immediately
+	// before taking segment locks to avoid blocking readers or inverting lock order.
+	// Declare row_groups before ptr_lock so any dropped row groups are freed after ptr_lock is released.
+	shared_ptr<RowGroupSegmentTree> row_groups;
+	unique_lock<mutex> ptr_lock(row_group_pointer_lock);
+	bool tree_exclusive = (owned_row_groups.use_count() == 1);
+	if (tree_exclusive) {
+		std::atomic_thread_fence(std::memory_order_acquire);
+		row_groups = owned_row_groups;
+	} else {
+		row_groups = owned_row_groups;
+		ptr_lock.unlock();
+	}
 
 	auto l = row_groups->Lock();
 	idx_t segment_count = row_groups->GetSegmentCount(l);
@@ -964,6 +976,7 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 	auto reverted_row_groups = make_shared_ptr<RowGroupSegmentTree>(*this, row_groups->GetBaseRowId());
 	auto rlock = reverted_row_groups->Lock();
 	idx_t new_total_rows = 0;
+	idx_t new_next_row_id = 0;
 	for (auto &entry : row_groups->SegmentNodes(l)) {
 		idx_t row_start = entry.GetRowStart();
 		idx_t row_end = row_start + entry.GetCount();
@@ -973,19 +986,34 @@ void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {
 		}
 		// this row group - at least partially - belongs to the new set
 		if (row_end > new_end_idx) {
-			// this is the last row group - have to revert WITHIN it
-			entry.GetNode().RevertAppend(new_end_idx - row_start);
+			// In-place truncation frees column segments and shrinks row_group.count; only do it when we hold
+			// row_group_pointer_lock and have sole ownership of both the tree and this row group. Otherwise mark
+			// the reverted tail permanently deleted in version_info so concurrent scans remain safe.
+			if (tree_exclusive && entry.ReferenceNode().use_count() == 1) {
+				std::atomic_thread_fence(std::memory_order_acquire);
+				entry.GetNode().RevertAppend(new_end_idx - row_start);
+			} else {
+				entry.GetNode().AbortAppend(new_end_idx - row_start, row_end - new_end_idx);
+			}
 		}
-		new_total_rows += entry.GetNode().count;
+		idx_t entry_count = entry.GetNode().count;
+		new_total_rows += entry_count;
+		new_next_row_id = row_start + entry_count - row_groups->GetBaseRowId();
 		reverted_row_groups->AppendSegment(rlock, entry.ReferenceNode(), row_start);
 	}
 	if (reverted_row_groups->GetSegmentCount(rlock) < segment_count) {
 		// the reverted append created a row group, so the row group that is last again might not take appends
 		SetRowGroupAppendMode(RowGroupAppendMode::SUGGEST_NEW);
 	}
-	SetRowGroups(std::move(reverted_row_groups));
+	// Shrink total_rows and next_row_id before publishing reverted_row_groups so concurrent scans cannot observe
+	// the truncated row group set together with an older, larger next_row_id.
 	total_rows = new_total_rows;
-	next_row_id = new_end_idx - row_groups->GetBaseRowId();
+	next_row_id = new_next_row_id;
+	if (tree_exclusive) {
+		owned_row_groups = std::move(reverted_row_groups);
+	} else {
+		SetRowGroups(std::move(reverted_row_groups));
+	}
 	D_ASSERT(next_row_id.load() >= total_rows.load());
 }
 

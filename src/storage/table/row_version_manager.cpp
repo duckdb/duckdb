@@ -179,6 +179,27 @@ void RowVersionManager::CleanupAppend(VisibilityBound lowest_visibility_bound, i
 	}
 }
 
+void RowVersionManager::AbortAppend(idx_t row_group_start, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	idx_t row_group_end = row_group_start + count;
+	lock_guard<mutex> lock(version_lock);
+	needs_compression_check = true;
+	if (!newest_uncheckpointed_delete_commit.IsValid()) {
+		newest_uncheckpointed_delete_commit = 0;
+	}
+	oldest_uncheckpointed_delete_commit = 0;
+	idx_t start_vector_idx = row_group_start / STANDARD_VECTOR_SIZE;
+	idx_t end_vector_idx = (row_group_end - 1) / STANDARD_VECTOR_SIZE;
+	for (idx_t vector_idx = start_vector_idx; vector_idx <= end_vector_idx; vector_idx++) {
+		idx_t vstart = vector_idx == start_vector_idx ? row_group_start - start_vector_idx * STANDARD_VECTOR_SIZE : 0;
+		idx_t vend =
+		    vector_idx == end_vector_idx ? row_group_end - end_vector_idx * STANDARD_VECTOR_SIZE : STANDARD_VECTOR_SIZE;
+		GetVectorInfo(vector_idx).AbortAppend(vstart, vend);
+	}
+}
+
 void RowVersionManager::RevertAppend(idx_t new_count) {
 	lock_guard<mutex> lock(version_lock);
 	idx_t start_vector_idx = (new_count + (STANDARD_VECTOR_SIZE - 1)) / STANDARD_VECTOR_SIZE;
