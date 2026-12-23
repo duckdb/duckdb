@@ -1,4 +1,5 @@
 #include "test_config.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -711,6 +712,8 @@ void TestConfiguration::ProcessPath(string &path, const string &test_name) {
 	path = StringUtil::Replace(path, "{TEST_NAME}", test_name);
 
 	auto base_test_name = StringUtil::Replace(test_name, "/", "_");
+	// an absolute Windows path has a drive colon, which a file or directory name cannot contain
+	base_test_name = StringUtil::Replace(base_test_name, ":", "_");
 	path = StringUtil::Replace(path, "{BASE_TEST_NAME}", base_test_name);
 	if (StringUtil::Contains(path, "__TEST_DIR__")) {
 		Printer::PrintF("Replacing deprecated string __TEST_DIR__ in path \"%s\" - please replace with {TEST_DIR}",

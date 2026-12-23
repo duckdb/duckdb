@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/operator/add.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
