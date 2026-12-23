@@ -12,7 +12,7 @@ CREATE MACRO variant_type() AS (json_serialize_plan('SELECT NULL::VARIANT') -> '
 # storage_compatibility_version before v2.0.0
 statement ok
 CREATE MACRO statement_of(val) AS replace(replace(json_serialize_sql('SELECT 42 AS v')::VARCHAR,
-	'"literal":{"kind":"INTEGER","text":"42"}', '"value":' || val),
+	'"literal":{"kind":"INTEGER","text":"42"}', '"value":{"type":{"id":"INTEGER","type_info":null},"is_null":false,"value":42}'),
 	'"value":{"type":{"id":"INTEGER","type_info":null},"is_null":false,"value":42}', '"value":' || val);
 
 # the constant a VARIANT expression is folded to
@@ -20,7 +20,7 @@ statement ok
 CREATE MACRO folded(q) AS statement_of((json_serialize_plan(q, optimize := true) -> '$.plans[0].expressions[0].value')::VARCHAR);
 
 statement ok
-CREATE MACRO field(x) AS CASE WHEN x IS NULL THEN '{"is_null":true}' ELSE '{"is_null":false,"value":' || x || '}' END;
+CREATE MACRO field(x) AS coalesce('{"is_null":false,"value":' || x || '}', '{"is_null":true}');
 
 statement ok
 CREATE MACRO fields(entries) AS field('{"children":[' || array_to_string(entries, ',') || ']}');
@@ -38,6 +38,13 @@ CREATE MACRO variant_fields(keys, children, vals, data) AS fields([
 statement ok
 CREATE MACRO variant(keys, children, vals, data, type := variant_type()) AS
 	statement_of('{"type":' || type || ',' || variant_fields(keys, children, vals, data)[2:]);
+
+# json_execute_serialized_sql renders a constant as SQL, so the value it executes is built again. A COLUMN_DATA
+# table reference hands the value to the readers with the layout that was read
+statement ok
+CREATE MACRO scan_of(keys, children, vals, data) AS replace(json_serialize_sql('SELECT v')::VARCHAR, '"type":"EMPTY","alias":""',
+	'"type":"COLUMN_DATA","alias":"t","expected_names":["v"],"collection":{"types":[' || variant_type() || '],"values":[['
+	|| '{"type":' || variant_type() || ',' || variant_fields(keys, children, vals, data)[2:] || ']]}');
 
 statement ok
 CREATE MACRO no_keys() AS []::VARCHAR[];
@@ -80,6 +87,49 @@ query II
 SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0], [30, 4]], '\\x2A\\x00\\x00\\x00\\x00'));
 ----
 42	INT32
+
+# the readers work on the layouts that were read
+query III
+SELECT v::VARCHAR, variant_typeof(v), variant_normalize(v)::VARCHAR FROM json_execute_serialized_sql(scan_of(no_keys(), [[NULL, 1], [NULL, 2]], [[30, 0], [5, 2], [5, 6]], '\\x02\\x00\\x01\\x00\\x00\\x00\\x02\\x00\\x00\\x00'));
+----
+[1, 2]	ARRAY(2)	[1, 2]
+
+query IIII
+SELECT v::VARCHAR, variant_typeof(v), variant_extract(v, 'a')::VARCHAR, variant_normalize(v)::JSON FROM json_execute_serialized_sql(scan_of(['a'], [[0, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+{'a': 1}	OBJECT(a)	1	{"a":1}
+
+# contents that a reader answers with a regular error, or reads without one, are not refused
+
+# an array whose child has a key
+query III
+SELECT v::VARCHAR, variant_typeof(v), variant_normalize(v)::VARCHAR FROM json_execute_serialized_sql(scan_of(['a'], [[0, 1]], [[30, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+[1]	ARRAY(1)	[1]
+
+# a VARCHAR that is not UTF-8
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x01\\xFF')::JSON);
+----
+Invalid unicode
+
+# a BIT without a data byte
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[32, 0]], '\\x01\\x00'));
+----
+0	BITSTRING
+
+# a DECIMAL of width 0
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x00\\x00\\x00\\x00')::JSON);
+----
+Variant DECIMAL value has an invalid width (0) and scale (0)
+
+# a DECIMAL(3,1) holding 10000
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(scan_of(no_keys(), no_children(), [[15, 0]], '\\x03\\x01\\x10\\x27'));
+----
+1000.0	DECIMAL(3, 1)
 
 # the constants that VARIANT expressions are folded to are read back
 query II
@@ -374,17 +424,6 @@ SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16
 ----
 value is not valid for type VARIANT
 
-# a VARCHAR that is not UTF-8
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x01\\xFF')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x01\\xFF'));
-----
-value is not valid for type VARIANT
-
 # a TIME beyond a day
 statement error
 SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F')::JSON);
@@ -393,39 +432,6 @@ value is not valid for type VARIANT
 
 statement error
 SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F'));
-----
-value is not valid for type VARIANT
-
-# a BIT without a data byte
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[32, 0]], '\\x01\\x00')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[32, 0]], '\\x01\\x00'));
-----
-value is not valid for type VARIANT
-
-# a DECIMAL of width 0
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x00\\x00\\x00\\x00')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x00\\x00\\x00\\x00'));
-----
-value is not valid for type VARIANT
-
-# a DECIMAL(3,1) holding 10000
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x03\\x01\\x10\\x27')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x03\\x01\\x10\\x27'));
 ----
 value is not valid for type VARIANT
 
@@ -514,17 +520,6 @@ value is not valid for type VARIANT
 
 statement error
 SELECT * FROM json_execute_serialized_sql(variant(['a'], [[NULL, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
-----
-value is not valid for type VARIANT
-
-# an array whose child has a key
-statement error
-SELECT json_deserialize_sql(variant(['a'], [[0, 1]], [[30, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(['a'], [[0, 1]], [[30, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
 ----
 value is not valid for type VARIANT
 

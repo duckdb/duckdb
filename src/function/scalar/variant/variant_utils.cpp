@@ -12,8 +12,6 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
 #include "duckdb/common/types/variant/variant_builder.hpp"
-#include "duckdb/common/types/bit.hpp"
-#include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -449,20 +447,44 @@ bool BytesAvailable(const string &blob, idx_t offset, idx_t size) {
 	return offset <= blob.size() && size <= blob.size() - offset;
 }
 
-//! Reads the varint at 'offset' and moves past it. VarintDecode reads until a byte ends the number, also past the blob
 bool ReadVarint(const string &blob, idx_t &offset, uint32_t &result) {
-	result = 0;
-	for (uint8_t shift = 0; shift <= 28; shift += 7) {
-		if (offset >= blob.size()) {
-			return false;
-		}
-		const auto byte = static_cast<uint8_t>(blob[offset++]);
-		result |= static_cast<uint32_t>(byte & 127) << shift;
-		if ((byte & 128) == 0) {
-			return true;
-		}
+	auto ptr = const_data_ptr_cast(blob.data()) + offset;
+	if (offset > blob.size() || !TryVarintDecode(ptr, const_data_ptr_cast(blob.data()) + blob.size(), result)) {
+		return false;
 	}
-	return false;
+	offset = NumericCast<idx_t>(ptr - const_data_ptr_cast(blob.data()));
+	return true;
+}
+
+//! Whether the length-prefixed bytes at 'offset' are inside the blob
+bool StringIsInside(const string &blob, idx_t offset) {
+	uint32_t length;
+	return ReadVarint(blob, offset, length) && BytesAvailable(blob, offset, length);
+}
+
+bool DecimalIsInside(const string &blob, idx_t offset) {
+	uint32_t width;
+	uint32_t scale;
+	if (!ReadVarint(blob, offset, width) || !ReadVarint(blob, offset, scale)) {
+		return false;
+	}
+	if (!Decimal::IsValidWidthScale(width, scale)) {
+		// the decoders throw for these before they read the value
+		return true;
+	}
+	switch (VariantDecimalData(width, scale, nullptr).GetPhysicalType()) {
+	case PhysicalType::INT16:
+		return BytesAvailable(blob, offset, sizeof(int16_t));
+	case PhysicalType::INT32:
+		return BytesAvailable(blob, offset, sizeof(int32_t));
+	case PhysicalType::INT64:
+		return BytesAvailable(blob, offset, sizeof(int64_t));
+	case PhysicalType::INT128:
+		return BytesAvailable(blob, offset, sizeof(hugeint_t));
+	default:
+		// a BIGNUM blob
+		return StringIsInside(blob, offset);
+	}
 }
 
 template <class T>
@@ -474,51 +496,9 @@ bool ReadFixed(const string &blob, idx_t offset, T &result) {
 	return true;
 }
 
-template <class T>
-bool FixedDecimalIsValid(const string &blob, idx_t offset, uint32_t width) {
-	T value;
-	return ReadFixed(blob, offset, value) && DecimalHelper<T>::FitsWidth(value, width);
-}
-
-//! Reads the length-prefixed bytes at 'offset'
-bool ReadString(const string &blob, idx_t offset, const char *&data, idx_t &size) {
-	uint32_t length;
-	if (!ReadVarint(blob, offset, length) || !BytesAvailable(blob, offset, length)) {
-		return false;
-	}
-	data = blob.data() + offset;
-	size = length;
-	return true;
-}
-
-bool DecimalIsValid(const string &blob, idx_t offset) {
-	uint32_t width;
-	uint32_t scale;
-	if (!ReadVarint(blob, offset, width) || !ReadVarint(blob, offset, scale) ||
-	    !Decimal::IsValidWidthScale(width, scale)) {
-		return false;
-	}
-	switch (VariantDecimalData(width, scale, nullptr).GetPhysicalType()) {
-	case PhysicalType::INT16:
-		return FixedDecimalIsValid<int16_t>(blob, offset, width);
-	case PhysicalType::INT32:
-		return FixedDecimalIsValid<int32_t>(blob, offset, width);
-	case PhysicalType::INT64:
-		return FixedDecimalIsValid<int64_t>(blob, offset, width);
-	case PhysicalType::INT128:
-		return FixedDecimalIsValid<hugeint_t>(blob, offset, width);
-	default: {
-		// a BIGNUM blob
-		const char *data;
-		idx_t size;
-		return ReadString(blob, offset, data, size);
-	}
-	}
-}
-
-//! Whether the value of a type other than OBJECT and ARRAY is inside the blob and within the domain of its type, as
-//! far as the readers of the type rely on it
-bool PrimitiveIsValid(VariantLogicalType type, const string &blob, idx_t offset) {
+//! Whether the bytes of a value other than an OBJECT or ARRAY are inside the blob. The contents are only looked at
+//! where a reader does not raise a regular error for the ones it cannot use
+bool PrimitiveIsInside(VariantLogicalType type, const string &blob, idx_t offset) {
 	switch (type) {
 	case VariantLogicalType::VARIANT_NULL:
 	case VariantLogicalType::BOOL_TRUE:
@@ -551,6 +531,7 @@ bool PrimitiveIsValid(VariantLogicalType type, const string &blob, idx_t offset)
 		return BytesAvailable(blob, offset, sizeof(hugeint_t));
 	case VariantLogicalType::INTERVAL:
 		return BytesAvailable(blob, offset, sizeof(interval_t));
+	// a time outside its range overflows or fails an internal check when it is formatted
 	case VariantLogicalType::TIME_MICROS: {
 		dtime_t time;
 		return ReadFixed(blob, offset, time) && time.value >= 0 && time.value <= Interval::MICROS_PER_DAY;
@@ -570,24 +551,16 @@ bool PrimitiveIsValid(VariantLogicalType type, const string &blob, idx_t offset)
 		       zone_offset <= dtime_tz_t::MAX_OFFSET;
 	}
 	case VariantLogicalType::DECIMAL:
-		return DecimalIsValid(blob, offset);
+		return DecimalIsInside(blob, offset);
 	case VariantLogicalType::VARCHAR:
 	case VariantLogicalType::BLOB:
 	case VariantLogicalType::BITSTRING:
 	case VariantLogicalType::BIGNUM:
 	case VariantLogicalType::GEOMETRY:
-	case VariantLogicalType::GEOGRAPHY: {
-		const char *data;
-		idx_t size;
-		if (!ReadString(blob, offset, data, size)) {
-			return false;
-		}
-		if (type == VariantLogicalType::VARCHAR) {
-			return Value::StringIsValid(data, size);
-		}
-		return type != VariantLogicalType::BITSTRING || Bit::IsValid(data, size);
-	}
+	case VariantLogicalType::GEOGRAPHY:
+		return StringIsInside(blob, offset);
 	default:
+		// the readers fail an internal check for a type id they do not know
 		return false;
 	}
 }
@@ -598,6 +571,8 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 	if (variant.IsNull()) {
 		return true;
 	}
+	// The readers go through the data of the vectors and do not look at the validity of an entry, apart from
+	// keys_index. The data of a NULL entry is not written, so no field and no entry they read may be NULL
 	auto &layout = StructType::GetChildTypes(LogicalType::VARIANT());
 	auto &fields = StructValue::GetChildren(variant);
 	if (fields.size() != layout.size()) {
@@ -619,7 +594,7 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		}
 	}
 
-	// children: the value of each child, and the key of the children of an OBJECT
+	// children: the value and, for the children of an OBJECT, the key
 	vector<uint32_t> child_values(children.size());
 	vector<bool> child_has_key(children.size());
 	for (idx_t i = 0; i < children.size(); i++) {
@@ -643,6 +618,7 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		return false;
 	}
 	vector<VariantNestedData> nested(values.size(), VariantNestedData {0, 0});
+	vector<bool> is_object(values.size());
 	for (idx_t i = 0; i < values.size(); i++) {
 		if (values[i].IsNull()) {
 			return false;
@@ -651,20 +627,17 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		if (entry.size() != 2 || entry[0].IsNull() || entry[1].IsNull()) {
 			return false;
 		}
-		const auto type_id = entry[0].GetValueUnsafe<uint8_t>();
+		const auto type = static_cast<VariantLogicalType>(entry[0].GetValueUnsafe<uint8_t>());
 		idx_t offset = entry[1].GetValueUnsafe<uint32_t>();
-		if (type_id >= static_cast<uint8_t>(VariantLogicalType::ENUM_SIZE) || offset > blob.size()) {
-			return false;
-		}
-		const auto type = static_cast<VariantLogicalType>(type_id);
 		if (type != VariantLogicalType::OBJECT && type != VariantLogicalType::ARRAY) {
-			if (!PrimitiveIsValid(type, blob, offset)) {
+			if (!PrimitiveIsInside(type, blob, offset)) {
 				return false;
 			}
 			continue;
 		}
 		// the number of children, followed by the index of the first one unless there are none
 		auto &range = nested[i];
+		is_object[i] = type == VariantLogicalType::OBJECT;
 		if (!ReadVarint(blob, offset, range.child_count)) {
 			return false;
 		}
@@ -675,26 +648,22 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		    range.child_count > children.size() - range.children_idx) {
 			return false;
 		}
-		// the children of an OBJECT have a key, those of an ARRAY have none
-		for (idx_t child_idx = 0; child_idx < range.child_count; child_idx++) {
-			if (child_has_key[range.children_idx + child_idx] != (type == VariantLogicalType::OBJECT)) {
-				return false;
-			}
-		}
 	}
 
 	// The readers recurse into the children without a limit: a value that is its own descendant never ends, and
-	// one that is shared between parents is read once for each path to it
+	// one that is shared between parents is read once for each path to it. Every child is looked at once here
 	vector<bool> reached(values.size());
 	vector<uint32_t> pending;
 	reached[0] = true;
 	pending.push_back(0);
 	while (!pending.empty()) {
-		const auto range = nested[pending.back()];
+		const auto parent = pending.back();
+		const auto range = nested[parent];
 		pending.pop_back();
 		for (idx_t child_idx = 0; child_idx < range.child_count; child_idx++) {
 			const auto child = child_values[range.children_idx + child_idx];
-			if (reached[child]) {
+			// the key of the child of an OBJECT is read without looking at its validity
+			if (reached[child] || (is_object[parent] && !child_has_key[range.children_idx + child_idx])) {
 				return false;
 			}
 			reached[child] = true;

@@ -194,9 +194,9 @@ struct VariantUtils {
 	DUCKDB_API static Value ConvertVariantToValue(const UnifiedVariantVectorData &variant, idx_t row,
 	                                              uint32_t values_idx);
 	DUCKDB_API static bool Verify(const Vector &variant, const SelectionVector &sel_p, idx_t count);
-	//! Whether a VARIANT value read from an untrusted source can be handed to the readers of the layout, which do not
-	//! check it: every index, offset and size stays inside its list or the blob, and the values reachable from the
-	//! root form a tree. Linear in the size of the value
+	//! Whether the readers of the layout, which do not check it, stay inside the lists and the blob and come to an
+	//! end for a VARIANT value from an untrusted source. Contents that only make a reader raise an error are
+	//! accepted. Linear in the size of the value
 	DUCKDB_API static bool ValueIsValid(const Value &variant);
 	DUCKDB_API static void FinalizeVariantKeys(Vector &variant, OrderedOwningStringMap<uint32_t> &dictionary,
 	                                           SelectionVector &sel, idx_t sel_size);

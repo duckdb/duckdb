@@ -24,6 +24,24 @@ T VarintDecode(const_data_ptr_t &ptr) {
 	return result;
 }
 
+//! VarintDecode for bytes that are not trusted: reads up to 'end' and moves 'ptr' past the number. False if the
+//! number does not end before 'end' or does not fit in T
+template <class T>
+bool TryVarintDecode(const_data_ptr_t &ptr, const_data_ptr_t end, T &result) {
+	result = 0;
+	for (idx_t shift = 0; shift < sizeof(T) * 8; shift += 7) {
+		if (ptr >= end) {
+			return false;
+		}
+		const uint8_t byte = *(ptr++);
+		result |= T(byte & 127) << shift;
+		if ((byte & 128) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 template <class T>
 uint8_t GetVarintSize(T val) {
 	uint8_t res = 0;
