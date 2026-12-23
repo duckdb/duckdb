@@ -74,6 +74,11 @@ SELECT signbit(k * '-0.0'::DOUBLE), signbit(k * '-0.0'::DOUBLE) FROM ta;
 ----
 true	true
 
+query II
+EXPLAIN (FORMAT compact) SELECT signbit(k * '-0.0'::DOUBLE), signbit(k * '-0.0'::DOUBLE) FROM ta;
+----
+physical_plan	<REGEX>:(?s).*Projections: #0, #0.*
+
 # nested constants that cannot be folded
 query II
 SELECT signbit((CASE WHEN k > 0 THEN {'v': '0.0'::DOUBLE} END).v),
@@ -112,3 +117,15 @@ query II
 SELECT isnan(k * 'nan'::DOUBLE), isnan(k * 'nan'::DOUBLE) FROM ta;
 ----
 true	true
+
+query II
+EXPLAIN (FORMAT compact) SELECT isnan(k * 'nan'::DOUBLE), isnan(k * 'nan'::DOUBLE) FROM ta;
+----
+physical_plan	<REGEX>:(?s).*Projections: #0, #0.*
+
+# nested INTERVAL constants compare by their raw fields
+query II
+SELECT DATE '2008-05-17' + (CASE WHEN k > 0 THEN [INTERVAL 1 MONTH] END)[1],
+       DATE '2008-05-17' + (CASE WHEN k > 0 THEN [INTERVAL 30 DAY] END)[1] FROM ta;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
