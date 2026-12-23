@@ -81,7 +81,7 @@ public:
 private:
 	class CTEFilterCollector;
 	//! A join filter destined for a scan inside a CTE
-	struct CTEJoinFilter {
+	struct CTEScanFilter {
 		reference<LogicalGet> get;
 		JoinFilterPushdownFilter filter;
 	};
@@ -97,6 +97,6 @@ private:
 	bool use_scan_statistics = false;
 	//! Preserve the proof when several joins install dynamic filters on the same seed.
 	reference_map_t<LogicalRecursiveCTE, vector<bool>> invariant_columns;
-	reference_map_t<LogicalComparisonJoin, vector<CTEJoinFilter>> cte_filters;
+	reference_map_t<LogicalComparisonJoin, vector<CTEScanFilter>> cte_filters;
 };
 } // namespace duckdb

@@ -329,12 +329,34 @@ JOIN build_dropped_cast b ON TRY_CAST(p.k::INTEGER AS BIGINT) = b.k
 ----
 <REGEX>:Conversion Error:.*out of range.*
 
+# A kept cast must still skip the row groups in which every value fits the target type.
+statement ok
+CREATE TABLE probe_row_groups AS SELECT i::BIGINT k, 1 v FROM range(500000) t(i);
+
+statement ok
+INSERT INTO probe_row_groups VALUES (1099511627776, -1);
+
+statement ok
+CREATE TABLE build_row_groups AS SELECT (200000 + i)::BIGINT k FROM range(100) t(i);
+
+# The other row groups of the probe table are skipped.
+query II
+EXPLAIN (ANALYZE, FORMAT JSON)
+SELECT count(*) FROM probe_row_groups p JOIN build_row_groups b ON p.k::INTEGER = b.k WHERE p.v > 0;
+----
+analyzed_plan	<REGEX>:(?s).*"row_groups_scanned": [12],[^}]*"total_row_groups_to_scan": [56],.*
+
+statement error
+SELECT count(*) FROM probe_row_groups p JOIN build_row_groups b ON p.k::INTEGER = b.k;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
 # Compressed materialization casts below an aggregate must not hide the error of a user cast.
 statement ok
 RESET disabled_optimizers;
 
 statement ok
-CREATE TABLE probe_compressed_cast AS SELECT (i % 50000)::INTEGER k FROM range(200000) t(i);
+CREATE TABLE probe_compressed_cast AS SELECT ((i % 3000) * 13)::INTEGER k FROM range(200000) t(i);
 
 statement ok
 CREATE TABLE build_compressed_cast AS SELECT (i * 13)::BIGINT k FROM range(100) t(i);
