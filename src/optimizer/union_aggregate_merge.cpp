@@ -746,10 +746,9 @@ private:
 			}
 			filters.push_back(std::move(branch_filters));
 		}
-		// the filters on other columns, which all branches share and the merged scan keeps. An optional filter, such
-		// as a short IN list, skips the row groups whose statistics rule it out, as the scan checks it against them
+		// the filters on other columns, which all branches share and the merged scan keeps. They skip the row groups
+		// whose statistics rule them out, as the scan checks them, optional parts such as a short IN list included
 		vector<PartitionFilterStatistics> shared_filters;
-		vector<PartitionFilterStatistics> optional_filters;
 		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 			for (auto column : columns) {
 				if (std::find(key_columns.begin(), key_columns.end(), column.GetIndex()) != key_columns.end()) {
@@ -760,11 +759,7 @@ private:
 			if (filter.expr->HasParameter()) {
 				return;
 			}
-			if (ExpressionFilter::IsOptionalFilter(filter)) {
-				optional_filters.emplace_back(*filter.expr, get, columns);
-			} else {
-				shared_filters.emplace_back(*filter.expr, get, columns);
-			}
+			shared_filters.emplace_back(*filter.expr, get, columns);
 		});
 		const auto skips = [](FilterPropagateResult pruning) {
 			return pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
@@ -773,11 +768,6 @@ private:
 		const auto shared_filters_skip = [&](PartitionRowGroup &row_group) {
 			const auto policy = PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS;
 			for (auto &filter : shared_filters) {
-				if (skips(filter.CheckRows(context, row_group, policy))) {
-					return true;
-				}
-			}
-			for (auto &filter : optional_filters) {
 				if (skips(filter.CheckPruning(context, row_group, policy))) {
 					return true;
 				}
