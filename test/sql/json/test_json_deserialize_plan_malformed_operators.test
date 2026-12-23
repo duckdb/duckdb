@@ -72,6 +72,25 @@ SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'argument';
 ----
 states type STRUCT(a INTEGER) for argument 1, which has type INTEGER
 
+# an alias or a coordinate system does not make an argument another type: compressed materialization passes both
+statement ok
+CREATE TABLE aliased AS SELECT i AS k, (i % 10)::VARCHAR::JSON AS j, ('POINT (' || i || ' ' || i || ')')::GEOMETRY('OGC:CRS84') AS p FROM range(100) r(i);
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT k, j, p FROM aliased ORDER BY k', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT j FROM aliased ORDER BY j', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT p FROM aliased ORDER BY p', optimize := true, resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
 # the conjunction and the COALESCE have another type than the constant they replace
 statement error
 SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'conjunction';
