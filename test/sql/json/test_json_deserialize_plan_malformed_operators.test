@@ -43,8 +43,8 @@ CREATE TABLE docs AS SELECT * FROM (VALUES
 	('columns', replace(json_serialize_plan('SELECT a FROM t UNION ALL SELECT g FROM t', resolve_bindings := false)::VARCHAR, '"column_count":1', '"column_count":2147483648')),
 	('recursive', replace(json_serialize_plan('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3) SELECT i FROM r', resolve_bindings := false)::VARCHAR, '"column_count":1,"key_targets"', '"column_count":2147483648,"key_targets"')),
 	('argument', replace(json_serialize_plan('SELECT regexp_matches(''abc'', 1::VARCHAR)', resolve_bindings := false)::VARCHAR, '"arguments":[{"id":"INTEGER","type_info":null}]', '"arguments":[{"id":"STRUCT","type_info":{"type":"STRUCT_TYPE_INFO","child_types":[{"first":"a","second":{"id":"INTEGER"}}]}}]')),
-	('conjunction', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT"', '"expression_class":"BOUND_CONJUNCTION"')),
-	('coalesce', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT","type":"VALUE_CONSTANT"', '"expression_class":"BOUND_OPERATOR","type":"OPERATOR_COALESCE","return_type":{"id":"BIGINT","type_info":null},"children":[]'))
+	('conjunction', replace(json_serialize_plan('SELECT regexp_matches(s, true::VARCHAR) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT"', '"expression_class":"BOUND_CONJUNCTION"')),
+	('coalesce', replace(json_serialize_plan('SELECT substring(s, 2) FROM t', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_CONSTANT","type":"VALUE_CONSTANT"', '"expression_class":"BOUND_OPERATOR","type":"OPERATOR_COALESCE","return_type":{"id":"INTEGER","type_info":null},"children":[]'))
 ) v(name, plan);
 
 query IT
@@ -91,16 +91,16 @@ SELECT json_deserialize_plan(json_serialize_plan('SELECT p FROM aliased ORDER BY
 ----
 true
 
-# the conjunction and the COALESCE have another type than the constant they replace
+# a conjunction and a COALESCE of the type of the constant they replace, without children
 statement error
 SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'conjunction';
 ----
-states type INTEGER for argument 1, which has type BOOLEAN
+Conjunction without children
 
 statement error
 SELECT json_deserialize_plan(plan) FROM docs WHERE name = 'coalesce';
 ----
-states type INTEGER for argument 1, which has type BIGINT
+COALESCE without children
 
 query I
 SELECT count(*) FROM t;
