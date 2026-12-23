@@ -27,7 +27,7 @@ IgnoreOrRespectNulls <- IgnoreNulls / RespectNulls
 IgnoreNulls <- 'IGNORE' 'NULLS'
 RespectNulls <- 'RESPECT' 'NULLS'
 
-ParenthesisExpression <- Parens(List(Expression)?)
+ParenthesisExpression <- Parens(List(Expression)?) OverlapsTail?
 LiteralExpression <- StringLiteral / NumberLiteral / ConstantLiteral
 ConstantLiteral <- NullLiteral / TrueLiteral / FalseLiteral
 NullLiteral <- 'NULL'
@@ -346,7 +346,10 @@ NullIfExpression <- 'NULLIF' Parens(NullIfArguments)
 NullIfArguments <- Expression ',' Expression
 PositionExpression <- 'POSITION' Parens(PositionArguments)
 PositionArguments <- OtherOperatorExpression 'IN' Expression
-RowExpression <- 'ROW' Parens(List(Expression)?)
+RowExpression <- 'ROW' Parens(List(Expression)?) OverlapsTail?
+# (start, end) OVERLAPS (start, end) is the function call overlaps(start, end, start, end)
+OverlapsTail <- 'OVERLAPS' OverlapsRow
+OverlapsRow <- 'ROW'? Parens(List(Expression)?)
 SubstringExpression <- 'SUBSTRING' Parens(SubstringArguments)
 SubstringArguments <- SubstringParameters / SubstringExpressionList
 SubstringExpressionList <- List(Expression)

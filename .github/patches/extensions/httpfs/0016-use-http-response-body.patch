@@ -1,0 +1,224 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index c7f290fae2e6d989ba8e4a71e1426cf8f1618cdd..640dc04e86e786613ae7598a2ac3ad516da21597 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -49,13 +49,10 @@ unique_ptr<HTTPResponse> HTTPFileSystem::RunDeleteRequest(const HTTPRequestTarge
+ }
+ 
+ unique_ptr<HTTPResponse> HTTPFileSystem::RunPostRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
+-                                                        HTTPFSParams &http_params, string &buffer_out,
+-                                                        const_data_ptr_t buffer_in, idx_t buffer_in_len,
+-                                                        const HTTPSendCallback &send_request) {
++                                                        HTTPFSParams &http_params, const_data_ptr_t buffer_in,
++                                                        idx_t buffer_in_len, const HTTPSendCallback &send_request) {
+ 	PostRequestInfo post_request(target.http_url, header_map, http_params, buffer_in, buffer_in_len);
+-	auto result = send_request(post_request);
+-	buffer_out = std::move(post_request.buffer_out);
+-	return result;
++	return send_request(post_request);
+ }
+ 
+ unique_ptr<HTTPResponse> HTTPFileSystem::RunPutRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index 93de0cb1fe403d9ac4f8df8ecb866d4b46a0f20a..62955ce60150ce9ef1ec263dc7a2485183934a60 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -681,7 +681,6 @@ public:
+ 		}
+ 
+ 		request_info->response_code = curl->GetResponseCode();
+-		info.buffer_out = request_info->body;
+ 
+ 		return TransformBufferedResponseCurl(res);
+ 	}
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index 83eb6a4e6d8e2850e508380e98f89b9d2fcb31ba..831f799efc562ec57f4a57ca3b25c95efd213d9d 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -215,17 +215,18 @@ public:
+ 		if (req.headers.find("Content-Type") == req.headers.end()) {
+ 			req.headers.emplace("Content-Type", "application/octet-stream");
+ 		}
++		string response_body;
+ 		req.content_receiver = [&](const char *data, size_t data_length, uint64_t /*offset*/,
+ 		                           uint64_t /*total_length*/) {
+-			info.buffer_out += string(data, data_length);
++			response_body.append(data, data_length);
+ 			return true;
+ 		};
+ 		// First assign body, this is the body that will be uploaded
+ 		req.body.assign(const_char_ptr_cast(info.buffer_in), info.buffer_in_len);
+ 		auto transformed_req = TransformResult(client->send(req));
+-		transformed_req->body = info.buffer_out;
++		transformed_req->body = std::move(response_body);
+ 		if (state) {
+-			state->RecordBytesReceived(info.buffer_out.size());
++			state->RecordBytesReceived(transformed_req->body.size());
+ 		}
+ 		return transformed_req;
+ 	}
+diff --git a/src/include/http/httpfs.hpp b/src/include/http/httpfs.hpp
+index 1d767940c14ecc9b74c844dd1b5886a72bdc4222..24e961327aa0b0d5e7977d8d7ac7eb65fd0720ba 100644
+--- a/src/include/http/httpfs.hpp
++++ b/src/include/http/httpfs.hpp
+@@ -246,9 +246,8 @@ protected:
+ 	static unique_ptr<HTTPResponse> RunDeleteRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
+ 	                                                 HTTPFSParams &http_params, const HTTPSendCallback &send_request);
+ 	static unique_ptr<HTTPResponse> RunPostRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
+-	                                               HTTPFSParams &http_params, string &result,
+-	                                               const_data_ptr_t buffer_in, idx_t buffer_in_len,
+-	                                               const HTTPSendCallback &send_request);
++	                                               HTTPFSParams &http_params, const_data_ptr_t buffer_in,
++	                                               idx_t buffer_in_len, const HTTPSendCallback &send_request);
+ 	static unique_ptr<HTTPResponse> RunPutRequest(const HTTPRequestTarget &target, const HTTPHeaders &header_map,
+ 	                                              HTTPFSParams &http_params, const_data_ptr_t buffer_in,
+ 	                                              idx_t buffer_in_len, const string &content_type,
+diff --git a/src/include/s3/s3fs.hpp b/src/include/s3/s3fs.hpp
+index bd191deff1041a6fd36e00c6d0975a8cf7a7477b..833e046e6febe3fb74500cf66b09cc42734cfef7 100644
+--- a/src/include/s3/s3fs.hpp
++++ b/src/include/s3/s3fs.hpp
+@@ -123,7 +123,7 @@ public:
+ 	                                  const HTTPReadConfig &read_config, idx_t file_offset, data_ptr_t buffer_out,
+ 	                                  idx_t buffer_out_len) override;
+ 	S3RequestResult PostRequest(HTTPRequestSession &session, S3RequestOperation operation, const string &s3_url,
+-	                            string &buffer_out, const_data_ptr_t buffer_in, idx_t buffer_in_len,
++	                            const_data_ptr_t buffer_in, idx_t buffer_in_len,
+ 	                            const S3RequestQuery &query = S3RequestQuery());
+ 	S3RequestResult PutRequest(HTTPRequestSession &session, S3RequestOperation operation, const string &s3_url,
+ 	                           const_data_ptr_t buffer_in, idx_t buffer_in_len,
+@@ -154,7 +154,7 @@ private:
+ 	bool ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &info)> &callback,
+ 	                       Context &context, const S3AuthResolveOptions &options);
+ 	S3RequestResult RunS3BulkDeleteRequest(HTTPRequestSession &session, const string &secret_lookup_url,
+-	                                       const string &body, idx_t key_count, string &result);
++	                                       const string &body, idx_t key_count);
+ 
+ 	//! Database-owned buffer manager.
+ 	BufferManager &buffer_manager;
+diff --git a/src/s3/s3_delete.cpp b/src/s3/s3_delete.cpp
+index 140501f7d61b85d1821ad3245974d3e1e4af66ca..b80f21241182e8c6f8e8c55c3e35f8f5e20a026f 100644
+--- a/src/s3/s3_delete.cpp
++++ b/src/s3/s3_delete.cpp
+@@ -260,7 +260,7 @@ static string GetS3DeleteContentMD5(const string &body) {
+ }
+ 
+ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session, const string &secret_lookup_url,
+-                                                     const string &body, idx_t key_count, string &result) {
++                                                     const string &body, idx_t key_count) {
+ 	auto payload_hash =
+ 	    S3RequestUtil::GetPayloadHash(GetEncryptionUtil(), const_data_ptr_cast(body.data()), body.length());
+ 	auto content_md5 = GetS3DeleteContentMD5(body);
+@@ -279,11 +279,10 @@ S3RequestResult S3FileSystem::RunS3BulkDeleteRequest(HTTPRequestSession &session
+ 			        "at most %llu keys per request",
+ 			        key_count, maximum_key_count);
+ 		    }
+-		    result.clear();
+ 		    auto &params = request_data.http_params->Cast<HTTPFSParams>();
+ 		    auto response =
+-		        RunPostRequest(request_data.target, request_data.headers, params, result,
+-		                       const_data_ptr_cast(body.data()), body.length(), [&](BaseRequest &request) {
++		        RunPostRequest(request_data.target, request_data.headers, params, const_data_ptr_cast(body.data()),
++		                       body.length(), [&](BaseRequest &request) {
+ 			                       return S3RequestExecutor::SendSessionRequest(session, request_data, request);
+ 		                       });
+ 		    return HTTPResultBase {std::move(response)};
+@@ -337,9 +336,8 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, Context &context, co
+ 		for (idx_t batch_start = 0; batch_start < keys.size(); batch_start += maximum_key_count) {
+ 			auto batch_end = MinValue<idx_t>(batch_start + maximum_key_count, keys.size());
+ 			auto body = S3XMLWriter::WriteDeleteObjectsRequest(keys, batch_start, batch_end);
+-			string result;
+ 			auto request_result = RunS3BulkDeleteRequest(*delete_session, entries[batch_start].secret_lookup_path, body,
+-			                                             batch_end - batch_start, result);
++			                                             batch_end - batch_start);
+ 			auto &res = request_result.response;
+ 			auto &request_context = request_result.context;
+ 
+@@ -349,7 +347,7 @@ void S3FileSystem::RemoveFiles(const vector<string> &paths, Context &context, co
+ 			}
+ 
+ 			S3DeleteObjectsResult delete_result;
+-			if (!S3XMLResponseParser::TryParseDeleteObjects(result, delete_result)) {
++			if (!S3XMLResponseParser::TryParseDeleteObjects(res->body, delete_result)) {
+ 				throw IOException("Malformed S3 bulk delete response for \"%s\"", request_context.display_url);
+ 			}
+ 			if (!delete_result.errors.empty()) {
+diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
+index 6b5f7c5d830ec41666d73ea610fb6970e2deeb76..d884145c75cb36156f62918efa4db3bf5a731a60 100644
+--- a/src/s3/s3_request.cpp
++++ b/src/s3/s3_request.cpp
+@@ -932,7 +932,7 @@ string S3RequestUtil::GetPayloadHash(EncryptionUtil &encryption_util, const_data
+ }
+ 
+ S3RequestResult S3FileSystem::PostRequest(HTTPRequestSession &session, S3RequestOperation operation, const string &url,
+-                                          string &result, const_data_ptr_t buffer_in, idx_t buffer_in_len,
++                                          const_data_ptr_t buffer_in, idx_t buffer_in_len,
+                                           const S3RequestQuery &query) {
+ 	if (S3RequestUtil::GetOperationInfo(operation).request_type != RequestType::POST_REQUEST) {
+ 		throw InternalException("S3 PostRequest requires a POST operation");
+@@ -943,13 +943,11 @@ S3RequestResult S3FileSystem::PostRequest(HTTPRequestSession &session, S3Request
+ 	    GetEncryptionUtil(), session,
+ 	    S3RequestSpec {url, operation, [&](const ParsedS3Url &) { return query; }, payload_hash, content_type, ""},
+ 	    [&](S3RequestData &request_data) {
+-		    result.clear();
+ 		    auto &params = request_data.http_params->Cast<HTTPFSParams>();
+-		    auto response =
+-		        RunPostRequest(request_data.target, request_data.headers, params, result, buffer_in, buffer_in_len,
+-		                       [&](BaseRequest &request) {
+-			                       return S3RequestExecutor::SendSessionRequest(session, request_data, request);
+-		                       });
++		    auto response = RunPostRequest(
++		        request_data.target, request_data.headers, params, buffer_in, buffer_in_len, [&](BaseRequest &request) {
++			        return S3RequestExecutor::SendSessionRequest(session, request_data, request);
++		        });
+ 		    return HTTPResultBase {std::move(response)};
+ 	    });
+ }
+diff --git a/src/s3/s3_upload_session.cpp b/src/s3/s3_upload_session.cpp
+index b806cb3a2fbaab1e011cef5ddf350713a1fcba02..3b97f54b12a45bacae6d6949c6cc84457f81525c 100644
+--- a/src/s3/s3_upload_session.cpp
++++ b/src/s3/s3_upload_session.cpp
+@@ -348,11 +348,10 @@ S3UploadSession::PreparedWrite S3UploadSession::PrepareWrite(const_data_ptr_t da
+ }
+ 
+ string S3UploadSession::InitializeMultipartUpload(FailureDisposition &disposition) {
+-	string result;
+ 	// An upload may be created even if its ID never reaches us.
+ 	disposition = FailureDisposition::AMBIGUOUS;
+ 	auto request_result = s3fs.get().PostRequest(*request_session, S3RequestOperation::CREATE_MULTIPART_UPLOAD, path,
+-	                                             result, nullptr, 0, S3RequestQuery({{"uploads", ""}}));
++	                                             nullptr, 0, S3RequestQuery({{"uploads", ""}}));
+ 	auto &response = request_result.response;
+ 	auto &request_context = request_result.context;
+ 	HTTPFSUtil::ThrowIfRequestError(*response, RequestType::POST_REQUEST, request_context.display_url);
+@@ -362,7 +361,7 @@ string S3UploadSession::InitializeMultipartUpload(FailureDisposition &dispositio
+ 	}
+ 
+ 	S3XMLResponse parsed_response;
+-	if (!S3XMLResponseParser::TryParse(result, parsed_response)) {
++	if (!S3XMLResponseParser::TryParse(response->body, parsed_response)) {
+ 		throw IOException("S3 multipart upload initialization for \"%s\" returned malformed XML.",
+ 		                  request_context.display_url);
+ 	}
+@@ -520,12 +519,11 @@ void S3UploadSession::CompleteMultipartUpload(FailureDisposition &disposition) {
+ 	auto completion_body = S3XMLWriter::WriteCompleteMultipartUploadRequest(snapshot.etags);
+ 
+ 	S3RequestQuery query {{"uploadId", *snapshot.upload_id}};
+-	string result;
+ 	// Completion may succeed even if receiving or processing its response fails.
+ 	// Only a complete rejection permits abort.
+ 	disposition = FailureDisposition::AMBIGUOUS;
+ 	auto request_result =
+-	    s3fs.get().PostRequest(*request_session, S3RequestOperation::COMPLETE_MULTIPART_UPLOAD, path, result,
++	    s3fs.get().PostRequest(*request_session, S3RequestOperation::COMPLETE_MULTIPART_UPLOAD, path,
+ 	                           const_data_ptr_cast(completion_body.data()), completion_body.size(), query);
+ 	auto &response = request_result.response;
+ 	auto &request_context = request_result.context;
+@@ -536,7 +534,7 @@ void S3UploadSession::CompleteMultipartUpload(FailureDisposition &disposition) {
+ 	}
+ 
+ 	S3XMLResponse parsed_response;
+-	if (!S3XMLResponseParser::TryParse(result, parsed_response)) {
++	if (!S3XMLResponseParser::TryParse(response->body, parsed_response)) {
+ 		throw IOException("S3 multipart upload completion for \"%s\" returned malformed XML.",
+ 		                  request_context.display_url);
+ 	}

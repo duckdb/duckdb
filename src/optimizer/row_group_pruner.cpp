@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/row_group_pruner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/storage/table/row_group_reorderer.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
