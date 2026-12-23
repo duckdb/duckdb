@@ -34,7 +34,7 @@ LaunchedResource ProvisionExternalResource(ClientContext &client, const string &
 	auto &con = *callback_con;
 	// resource_name is forwarded only for observability (it labels the recipe-call log entries).
 	auto name_arg = resource_name.empty() ? string() : ", resource_name := " + Value(resource_name).ToSQLString();
-	// A handle skips create and resolves the given one instead (REGISTER).
+	// A handle skips create and resolves the given one instead (ATTACH/CONNECT of a registered record).
 	auto handle_arg = adopt_handle.IsNull() ? string() : ", handle := " + adopt_handle.ToSQLString();
 	auto sql = "SELECT uri, attached_db_type, result, deleter_function, deleter_payload "
 	           "FROM create_external_resource(" +
