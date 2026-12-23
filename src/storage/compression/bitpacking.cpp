@@ -12,7 +12,7 @@
 #include "duckdb/function/compression/compression.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/storage/compression/compression_segment_reader.hpp"
@@ -785,7 +785,6 @@ public:
 	//! Segment row count retained for consistent group bounds.
 	idx_t segment_count;
 
-	T decompression_buffer[BITPACKING_METADATA_GROUP_SIZE];
 	//! Scratch space for dense selections, which scan the whole range before gathering the selected rows.
 	unsafe_unique_array<T> select_buffer;
 	idx_t select_buffer_capacity = 0;
@@ -1001,6 +1000,7 @@ public:
 			// DELTA_FOR must decode skipped values to retain the preceding delta.
 			D_ASSERT(current_group.metadata.mode == BitpackingMode::DELTA_FOR);
 
+			T decompression_buffer[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
 			while (skipped < skip_count) {
 				idx_t offset_in_compression_group =
 				    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
@@ -1112,12 +1112,12 @@ void BitpackingScanData(BitpackingScanState<T> &scan_state, idx_t scan_count, T 
 		} else {
 			to_scan = MinValue<idx_t>(to_scan, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
 			                                       offset_in_compression_group);
+			T decompression_buffer[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
 			// Decompress compression algorithm to buffer
-			current_group.DecodeAlgorithmGroups(unsafe_array_ptr<T>(
-			    scan_state.decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+			current_group.DecodeAlgorithmGroups(
+			    unsafe_array_ptr<T>(decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
 
-			memcpy(current_result_ptr, scan_state.decompression_buffer + offset_in_compression_group,
-			       to_scan * sizeof(T));
+			memcpy(current_result_ptr, decompression_buffer + offset_in_compression_group, to_scan * sizeof(T));
 		}
 
 		if (current_group.metadata.mode == BitpackingMode::DELTA_FOR) {

@@ -1,7 +1,7 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include <new>
 
 #include "duckdb/execution/perfect_hash_join_table.hpp"
-
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"

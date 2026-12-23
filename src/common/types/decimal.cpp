@@ -7,7 +7,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 namespace duckdb {
 constexpr uint32_t Decimal::MAX_WIDTH_DECIMAL;

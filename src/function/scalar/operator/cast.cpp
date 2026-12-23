@@ -1,3 +1,5 @@
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/scalar/operator_functions.hpp"
 
 #include "duckdb/common/vector/for_vector.hpp"

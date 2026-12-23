@@ -190,6 +190,16 @@ static bool IntegerToAbsBigintCast(Vector &source, Vector &result, idx_t count, 
 	return true;
 }
 
+// Converts INTEGER to DOUBLE, then turns its source into a dictionary over a flat copy of itself
+static bool IntegerToDoubleSlicingSourceCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	VectorCastHelpers::TemplatedCastLoop<int32_t, double, Cast>(source, result, count, parameters);
+	// slicing a constant vector keeps it constant
+	source.Flatten();
+	auto sel = SelectionVector::Incremental(count);
+	source.Slice(sel, count);
+	return true;
+}
+
 #if DUCKDB_SMALLER_BINARY(unchecked_numeric_casts)
 static constexpr bool UNCHECKED_CASTS_ENABLED = false;
 #else
@@ -708,6 +718,21 @@ TEST_CASE("Comparisons keep registered widening integer casts", "[optimizer][cas
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IS NOT DISTINCT FROM 7", 2);
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT < 5", 1);
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IN (7, 3)", 3);
+}
+
+TEST_CASE("MATCH_RECOGNIZE reads each row through a registered cast that replaces its source", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	// fsum takes a DOUBLE, so each INTEGER row a DEFINE folds goes through the registered cast
+	CastFunctionSet::Get(*connection.context)
+	    .RegisterCastFunction(LogicalType::INTEGER, LogicalType::DOUBLE,
+	                          BoundCastInfo(IntegerToDoubleSlicingSourceCast), 1);
+	// the running sums 1, 3, 6, 10 and 15 equal i * (i + 1) / 2, so all five rows form one match
+	auto result =
+	    connection.Query("SELECT count(*) FROM (SELECT i::INTEGER AS i FROM range(1, 6) t(i)) MATCH_RECOGNIZE "
+	                     "(ORDER BY i ALL ROWS PER MATCH PATTERN (A+) DEFINE A AS fsum(A.i) = (i * (i + 1)) // 2)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {5}));
 }
 
 TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer][cast][parquet]") {
