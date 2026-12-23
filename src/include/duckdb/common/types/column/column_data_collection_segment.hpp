@@ -123,7 +123,7 @@ private:
 //! The value of a CONSTANT entry
 struct ColumnDataConstantValue {
 	//! The value bytes (fixed-size values and string_t entries are stored inline)
-	uint8_t data[16] = {};
+	alignas(8) uint8_t data[16] = {};
 	//! Whether the constant is non-NULL
 	bool is_valid = false;
 	//! Entry holding the bytes of a non-inlined string (buffer-managed collections only)
@@ -283,6 +283,7 @@ public:
 	               const vector<column_t> &column_ids);
 
 	idx_t ReadVector(ChunkManagementState &state, VectorDataIndex vector_index, Vector &result);
+	Value ReadValue(idx_t chunk_index, idx_t column_index, idx_t row_index);
 
 	VectorDataIndex GetChildIndex(VectorChildIndex index, idx_t child_entry = 0);
 	VectorChildIndex AddChildIndex(VectorDataIndex index);
@@ -318,6 +319,7 @@ public:
 	                                      idx_t capacity = STANDARD_VECTOR_SIZE);
 
 private:
+	Value ReadFlatValue(const LogicalType &type, const VectorMetaData &vdata, idx_t row_index);
 	idx_t ReadVectorInternal(ChunkManagementState &state, VectorDataIndex vector_index, Vector &result);
 	idx_t ReadCompactVector(ChunkManagementState &state, VectorDataIndex vector_index, Vector &result);
 	VectorDataIndex AllocateVectorInternal(const LogicalType &type, ChunkMetaData &chunk_meta,

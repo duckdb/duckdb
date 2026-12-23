@@ -379,13 +379,7 @@ void StandardVectorBuffer::SetValue(const LogicalType &type, idx_t index, const 
 	}
 }
 
-Value StandardVectorBuffer::GetValue(const LogicalType &type, idx_t index) const {
-	if (vector_type == VectorType::CONSTANT_VECTOR) {
-		index = 0;
-	}
-	if (!validity.RowIsValid(index)) {
-		return Value(type);
-	}
+static Value GetValueFromDataInternal(const LogicalType &type, const_data_ptr_t data_ptr, idx_t index) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
 		return Value::BOOLEAN(reinterpret_cast<const bool *>(data_ptr)[index]);
@@ -514,6 +508,28 @@ Value StandardVectorBuffer::GetValue(const LogicalType &type, idx_t index) const
 	default:
 		throw InternalException("Unimplemented type for StandardVectorBuffer::GetValue");
 	}
+}
+
+Value StandardVectorBuffer::GetValueFromData(const LogicalType &type, const_data_ptr_t data_ptr, idx_t index) {
+	auto value = GetValueFromDataInternal(type, data_ptr, index);
+	if (type.HasAlias()) {
+		value = value.WithType(type);
+	}
+	if (type.id() != LogicalTypeId::LEGACY_AGGREGATE_STATE &&
+	    value.type().id() != LogicalTypeId::LEGACY_AGGREGATE_STATE) {
+		D_ASSERT(type == value.type());
+	}
+	return value;
+}
+
+Value StandardVectorBuffer::GetValue(const LogicalType &type, idx_t index) const {
+	if (vector_type == VectorType::CONSTANT_VECTOR) {
+		index = 0;
+	}
+	if (!validity.RowIsValid(index)) {
+		return Value(type);
+	}
+	return GetValueFromDataInternal(type, data_ptr, index);
 }
 
 void FlatVector::PrepareForWrite(Vector &vector, idx_t size) {

@@ -2157,7 +2157,28 @@ ColumnDataRowCollection ColumnDataCollection::GetRows() const {
 }
 
 Value ColumnDataCollection::GetValue(idx_t column, idx_t index) const {
-	return GetRows().GetValue(column, index);
+	D_ASSERT(column < types.size());
+	D_ASSERT(index < count);
+	auto db = allocator->GetDatabase();
+	for (auto &segment : segments) {
+		if (index >= segment->count) {
+			index -= segment->count;
+			continue;
+		}
+		for (idx_t chunk_idx = 0; chunk_idx < segment->chunk_data.size(); chunk_idx++) {
+			auto &chunk_meta = segment->chunk_data[chunk_idx];
+			if (index >= chunk_meta.count) {
+				index -= chunk_meta.count;
+				continue;
+			}
+			shared_ptr<DatabaseInstance> segment_db;
+			if (segment->allocator.get() != allocator.get()) {
+				segment_db = segment->allocator->GetDatabase();
+			}
+			return segment->ReadValue(chunk_idx, column, index);
+		}
+	}
+	throw InternalException("Failed to find row in ColumnDataCollection::GetValue");
 }
 
 //===--------------------------------------------------------------------===//

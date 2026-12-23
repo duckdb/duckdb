@@ -240,21 +240,49 @@ void ColumnDataAllocator::Initialize(ColumnDataAllocator &other) {
 	blocks.push_back(other.blocks.back());
 }
 
+static data_ptr_t GetInMemoryPointer(uint32_t block_id, uint32_t offset) {
+	// in-memory allocator: construct pointer from block_id and offset
+	if (sizeof(uintptr_t) == sizeof(uint32_t)) {
+		uintptr_t pointer_value = uintptr_t(block_id);
+		return (data_ptr_t)pointer_value; // NOLINT - convert from pointer value back to pointer
+	} else if (sizeof(uintptr_t) == sizeof(uint64_t)) {
+		uintptr_t pointer_value = (uintptr_t(offset) << 32) | uintptr_t(block_id);
+		return (data_ptr_t)pointer_value; // NOLINT - convert from pointer value back to pointer
+	} else {
+		throw InternalException("ColumnDataCollection: Architecture not supported!?");
+	}
+}
+
 data_ptr_t ColumnDataAllocator::GetDataPointer(ChunkManagementState &state, uint32_t block_id, uint32_t offset) {
 	if (type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
-		// in-memory allocator: construct pointer from block_id and offset
-		if (sizeof(uintptr_t) == sizeof(uint32_t)) {
-			uintptr_t pointer_value = uintptr_t(block_id);
-			return (data_ptr_t)pointer_value; // NOLINT - convert from pointer value back to pointer
-		} else if (sizeof(uintptr_t) == sizeof(uint64_t)) {
-			uintptr_t pointer_value = (uintptr_t(offset) << 32) | uintptr_t(block_id);
-			return (data_ptr_t)pointer_value; // NOLINT - convert from pointer value back to pointer
-		} else {
-			throw InternalException("ColumnDataCollection: Architecture not supported!?");
-		}
+		return GetInMemoryPointer(block_id, offset);
 	}
 	D_ASSERT(state.handles.find(block_id) != state.handles.end());
 	return state.handles[block_id].GetDataMutable() + offset;
+}
+
+data_ptr_t ColumnDataAllocator::GetDataPointer(uint32_t block_id, uint32_t offset, BufferHandle &handle) {
+	if (type == ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR) {
+		return GetInMemoryPointer(block_id, offset);
+	}
+	handle = Pin(block_id);
+	return handle.GetDataMutable() + offset;
+}
+
+string_t ColumnDataAllocator::UnswizzleString(const string_t &entry, const SwizzleMetaData &swizzle_segment,
+                                              data_ptr_t new_base_ptr) {
+	if (swizzle_segment.ptr.load(std::memory_order_acquire) == new_base_ptr) {
+		return entry;
+	}
+	lock_guard<mutex> guard(lock);
+	const auto old_base_ptr = char_ptr_cast(swizzle_segment.ptr.load(std::memory_order_relaxed));
+	auto result = entry;
+	if (old_base_ptr != char_ptr_cast(new_base_ptr)) {
+		const auto str_offset = result.GetPointer() - old_base_ptr;
+		D_ASSERT(str_offset >= 0);
+		result.SetPointer(char_ptr_cast(new_base_ptr) + str_offset);
+	}
+	return result;
 }
 
 void ColumnDataAllocator::UnswizzlePointers(ChunkManagementState &state, Vector &result,
