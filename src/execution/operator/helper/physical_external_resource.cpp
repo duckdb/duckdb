@@ -3,7 +3,6 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/helper/launch_external_resource.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
@@ -42,7 +41,7 @@ static ExternalResource CreateExternalResource(ClientContext &client, const Boun
 	if (manager.Lookup(data.name)) {
 		throw InvalidInputException("external resource \"%s\" is already registered", data.name);
 	}
-	auto launched = ProvisionExternalResource(client, data.type, data.params, data.name, data.handle);
+	auto launched = ProvisionExternalResource(client, data.type, data.params, data.name);
 
 	ExternalResource resource;
 	resource.name = data.name;

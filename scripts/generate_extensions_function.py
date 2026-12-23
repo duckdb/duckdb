@@ -836,7 +836,8 @@ static constexpr ExtensionEntry EXTENSION_SECRET_TYPES[] = {\n"""
 
     def export_external_resource_types(self) -> str:
         result = """
-// Resource types registered by extensions: CREATE/REGISTER EXTERNAL RESOURCE '<type>' autoloads the extension
+// Resource types registered by extensions: resolving '<type>' (CREATE, ATTACH/CONNECT, DESTROY) autoloads the
+// extension; REGISTER records without resolving
 static constexpr ExtensionEntry EXTENSION_EXTERNAL_RESOURCE_TYPES[] = {\n"""
         for resource_type_name in sorted(self.external_resource_types_map):
             resource_type = self.external_resource_types_map[resource_type_name]

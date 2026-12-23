@@ -35,11 +35,11 @@ string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> 
                               const ExternalResourceType &type, const string &caller);
 
 //! An external resource this instance tracks, registered under a local name (from CREATE/REGISTER EXTERNAL
-//! RESOURCE). `name` is the local alias and the only key enforced here: `(type, handle)` identifies the
-//! external thing, but the handle is opaque - two different maps may well denote the same resource, and only
-//! the provider could say, at the cost of a round-trip that is not always possible. The rest is the binding
-//! kept for display + teardown: from the type's status callback on create, from the caller on register.
-//! Parallels ExternalResourceType (the recipe) — one provisioned instance of it.
+//! RESOURCE). `name` is the local alias; the record's identity is `(name, type, handle)`, and several records
+//! may share a name until a use of it has to pick one. The handle is opaque - two different maps may well
+//! denote the same resource, and only the provider could say, at the cost of a round-trip that is not always
+//! possible. The rest is the binding kept for display + teardown: from the type's status callback on create,
+//! from the caller on register. Parallels ExternalResourceType (the recipe) — one provisioned instance of it.
 struct ExternalResource {
 	//! The local registration name.
 	string name;
@@ -66,7 +66,7 @@ struct ExternalResource {
 string QualifyTableCallback(ClientContext &context, const string &name);
 
 //! A deleter binding for an external resource: runs `<deleter_function>(<deleter_payload>)` to tear the
-//! resource down. Used to reap a resource on a failed CREATE/REGISTER and to run DESTROY.
+//! resource down. Used to reap a resource on a failed CREATE and to run DESTROY.
 class ResourceDeleter {
 public:
 	ResourceDeleter(DatabaseInstance &db, string deleter_function, Value deleter_payload, string resource_type,
