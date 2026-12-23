@@ -1,0 +1,597 @@
+# name: test/sql/json/test_json_deserialize_invalid_variant.test
+# description: A deserialized VARIANT constant must have the storage layout and keep every reference inside it
+# group: [json]
+
+require json
+
+# the VARIANT type as it is serialized
+statement ok
+CREATE MACRO variant_type() AS (json_serialize_plan('SELECT NULL::VARIANT') -> '$.plans[0].expressions[0].return_type')::VARCHAR;
+
+# a statement that selects the serialized constant
+statement ok
+CREATE MACRO statement_of(val) AS replace(json_serialize_sql('SELECT 42 AS v')::VARCHAR, '"literal":{"kind":"INTEGER","text":"42"}', '"value":' || val);
+
+# the constant a VARIANT expression is folded to
+statement ok
+CREATE MACRO folded(q) AS statement_of((json_serialize_plan(q, optimize := true) -> '$.plans[0].expressions[0].value')::VARCHAR);
+
+statement ok
+CREATE MACRO field(x) AS CASE WHEN x IS NULL THEN '{"is_null":true}' ELSE '{"is_null":false,"value":' || x || '}' END;
+
+statement ok
+CREATE MACRO fields(entries) AS field('{"children":[' || array_to_string(entries, ',') || ']}');
+
+statement ok
+CREATE MACRO pair(entry) AS fields([field(entry[1]), field(entry[2])]);
+
+# a VARIANT built from its layout: the keys, the (keys_index, values_index) of the children, the (type_id, byte_offset)
+# of the values, and the data blob
+statement ok
+CREATE MACRO variant_fields(keys, children, vals, data) AS fields([
+	fields([field('"' || k || '"') for k in keys]), fields([pair(c) for c in children]),
+	fields([pair(v) for v in vals]), field('"' || data || '"')]);
+
+statement ok
+CREATE MACRO variant(keys, children, vals, data, type := variant_type()) AS
+	statement_of('{"type":' || type || ',' || variant_fields(keys, children, vals, data)[2:]);
+
+statement ok
+CREATE MACRO no_keys() AS []::VARCHAR[];
+
+statement ok
+CREATE MACRO no_children() AS []::BIGINT[][];
+
+# the layout of 42
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00'));
+----
+42	INT32
+
+# the layout of [1, 2]
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1], [NULL, 2]], [[30, 0], [5, 2], [5, 6]], '\\x02\\x00\\x01\\x00\\x00\\x00\\x02\\x00\\x00\\x00'));
+----
+[1, 2]	ARRAY(2)
+
+# the layout of {'a': 1}
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(['a'], [[0, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+{'a': 1}	OBJECT(a)
+
+# an object without children has no index of a first child
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[29, 0]], '\\x00'));
+----
+{}	OBJECT()
+
+# values that the root does not reach are not read
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0], [30, 4]], '\\x2A\\x00\\x00\\x00\\x00'));
+----
+42	INT32
+
+# the constants that VARIANT expressions are folded to are read back
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 42::VARIANT'));
+----
+42	INT32
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''hello''::VARIANT'));
+----
+hello	VARCHAR
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''''::VARIANT'));
+----
+(empty)	VARCHAR
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT true::VARIANT'));
+----
+true	BOOL_TRUE
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 1.5::DOUBLE::VARIANT'));
+----
+1.5	DOUBLE
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 12.34::DECIMAL(10,2)::VARIANT'));
+----
+12.34	DECIMAL(10, 2)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 1234567890123456789012345678901234567890.25::DECIMAL(45,2)::VARIANT'));
+----
+1234567890123456789012345678901234567890.25	DECIMAL(45, 2)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 123456789012345678901234567890123456789012345::BIGNUM::VARIANT'));
+----
+123456789012345678901234567890123456789012345	BIGNUM
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT 170141183460469231731687303715884105727::HUGEINT::VARIANT'));
+----
+170141183460469231731687303715884105727	INT128
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT DATE ''2020-01-02''::VARIANT'));
+----
+2020-01-02	DATE
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT TIME ''01:02:03''::VARIANT'));
+----
+01:02:03	TIME_MICROS
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT TIMETZ ''01:02:03+02''::VARIANT'));
+----
+01:02:03+02	TIME_MICROS_TZ
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT TIMESTAMP ''2020-01-02 03:04:05''::VARIANT'));
+----
+2020-01-02 03:04:05	TIMESTAMP_MICROS
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT INTERVAL 3 DAY::VARIANT'));
+----
+3 days	INTERVAL
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''00000000-0000-0000-0000-000000000001''::UUID::VARIANT'));
+----
+00000000-0000-0000-0000-000000000001	UUID
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''\x01\x02''::BLOB::VARIANT'));
+----
+\x01\x02	BLOB
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''10101''::BIT::VARIANT'));
+----
+10101	BITSTRING
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT [1, 2, 3]::VARIANT'));
+----
+[1, 2, 3]	ARRAY(3)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT []::INTEGER[]::VARIANT'));
+----
+[]	ARRAY(0)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT [NULL, 1]::VARIANT'));
+----
+[NULL, 1]	ARRAY(2)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT {''a'': 1, ''b'': ''x''}::VARIANT'));
+----
+{'a': 1, 'b': x}	OBJECT(a, b)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''{}''::JSON::VARIANT'));
+----
+{}	OBJECT()
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT ''{"a":[1,{"b":[true,null]}],"c":{"d":{"e":"deep"}}}''::JSON::VARIANT'));
+----
+{'a': [1, {'b': [true, NULL]}], 'c': {'d': {'e': deep}}}	OBJECT(a, c)
+
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT NULL::VARIANT'));
+----
+NULL	VARIANT_NULL
+
+# a VARIANT inside another constant
+query I
+SELECT v::VARCHAR FROM json_execute_serialized_sql(folded('SELECT [42::VARIANT, NULL, {''a'': [1]}::VARIANT]'));
+----
+[42, NULL, {'a': [1]}]
+
+# a deeply nested value
+query I
+SELECT v::VARCHAR = repeat('[', 100) || repeat(']', 100) FROM json_execute_serialized_sql(folded('SELECT ''' || repeat('[', 100) || repeat(']', 100) || '''::JSON::VARIANT'));
+----
+true
+
+# a byte offset far beyond the data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a value that starts inside the data and ends beyond it
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 2]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 2]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# truncated data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00'));
+----
+value is not valid for type VARIANT
+
+# empty data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], '')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], ''));
+----
+value is not valid for type VARIANT
+
+# no data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], NULL)::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], NULL));
+----
+value is not valid for type VARIANT
+
+# no values, so no root
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), []::BIGINT[][], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), []::BIGINT[][], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# no list of values
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), NULL, '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), NULL, '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# no list of keys
+statement error
+SELECT json_deserialize_sql(variant(NULL, no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(NULL, no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# no list of children
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), NULL, [[5, 0]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), NULL, [[5, 0]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a NULL at the root is a NULL VARIANT instead
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[0, 0]], '')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[0, 0]], ''));
+----
+value is not valid for type VARIANT
+
+# a type id that is no VARIANT type
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[36, 0]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[36, 0]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a value without a type id
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[NULL, 0]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[NULL, 0]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a value without a byte offset
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, NULL]], '\\x2A\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, NULL]], '\\x2A\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a string longer than the rest of the data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x05ab')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x05ab'));
+----
+value is not valid for type VARIANT
+
+# a string length that does not end inside the data
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[16, 0]], '\\xFF\\xFF')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16, 0]], '\\xFF\\xFF'));
+----
+value is not valid for type VARIANT
+
+# a VARCHAR that is not UTF-8
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x01\\xFF')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16, 0]], '\\x01\\xFF'));
+----
+value is not valid for type VARIANT
+
+# a TIME beyond a day
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F'));
+----
+value is not valid for type VARIANT
+
+# a BIT without a data byte
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[32, 0]], '\\x01\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[32, 0]], '\\x01\\x00'));
+----
+value is not valid for type VARIANT
+
+# a DECIMAL of width 0
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x00\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x00\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a DECIMAL(3,1) holding 10000
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x03\\x01\\x10\\x27')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[15, 0]], '\\x03\\x01\\x10\\x27'));
+----
+value is not valid for type VARIANT
+
+# an array whose child is no value
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 7]], [[30, 0]], '\\x01\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 7]], [[30, 0]], '\\x01\\x00'));
+----
+value is not valid for type VARIANT
+
+# an array with more children than there are
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 1]], [[30, 0], [5, 2]], '\\x03\\x00\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1]], [[30, 0], [5, 2]], '\\x03\\x00\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# an array whose first child is far beyond the children
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 1]], [[30, 0], [5, 6]], '\\x01\\x80\\x9A\\xEF\\xF3\\x0E\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1]], [[30, 0], [5, 6]], '\\x01\\x80\\x9A\\xEF\\xF3\\x0E\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# an array that is its own child
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 0]], [[30, 0]], '\\x01\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 0]], [[30, 0]], '\\x01\\x00'));
+----
+value is not valid for type VARIANT
+
+# two arrays that are the child of each other
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 1], [NULL, 2], [NULL, 1]], [[30, 0], [30, 2], [30, 4]], '\\x01\\x00\\x01\\x01\\x01\\x02')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1], [NULL, 2], [NULL, 1]], [[30, 0], [30, 2], [30, 4]], '\\x01\\x00\\x01\\x01\\x01\\x02'));
+----
+value is not valid for type VARIANT
+
+# a value that is the child of an array twice
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 1], [NULL, 1]], [[30, 0], [5, 2]], '\\x02\\x00\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1], [NULL, 1]], [[30, 0], [5, 2]], '\\x02\\x00\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# an object whose key is no key
+statement error
+SELECT json_deserialize_sql(variant(['a'], [[5, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(['a'], [[5, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# an object whose child has no key
+statement error
+SELECT json_deserialize_sql(variant(['a'], [[NULL, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(['a'], [[NULL, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# an array whose child has a key
+statement error
+SELECT json_deserialize_sql(variant(['a'], [[0, 1]], [[30, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(['a'], [[0, 1]], [[30, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00'));
+----
+value is not valid for type VARIANT
+
+# a child without a value
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), [[NULL, NULL]], [[30, 0]], '\\x01\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, NULL]], [[30, 0]], '\\x01\\x00'));
+----
+value is not valid for type VARIANT
+
+# a type id retyped to BIGINT
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"UTINYINT"', '"BIGINT"'))::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"UTINYINT"', '"BIGINT"')));
+----
+type VARIANT does not have the child types of its storage layout
+
+# the indexes of the children retyped to VARCHAR
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"keys_index","second":{"id":"UINTEGER"', '"keys_index","second":{"id":"VARCHAR"'))::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"keys_index","second":{"id":"UINTEGER"', '"keys_index","second":{"id":"VARCHAR"')));
+----
+type VARIANT does not have the child types of its storage layout
+
+# the data retyped to VARCHAR
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"id":"BLOB"', '"id":"VARCHAR"'))::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+statement error
+SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0]], '\\x2A\\x00\\x00\\x00', type := replace(variant_type(), '"id":"BLOB"', '"id":"VARCHAR"')));
+----
+type VARIANT does not have the child types of its storage layout
+
+# a NULL of a retyped VARIANT
+statement error
+SELECT json_deserialize_sql(statement_of('{"type":' || replace(variant_type(), '"UTINYINT"', '"BIGINT"') || ',"is_null":true}')::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+statement error
+SELECT * FROM json_execute_serialized_sql(statement_of('{"type":' || replace(variant_type(), '"UTINYINT"', '"BIGINT"') || ',"is_null":true}'));
+----
+type VARIANT does not have the child types of its storage layout
+
+# a VARIANT inside a list
+statement error
+SELECT json_deserialize_sql(statement_of('{"type":{"id":"LIST","type_info":{"type":"LIST_TYPE_INFO","alias":"","extension_info":null,"child_type":' || variant_type() || '}},"is_null":false,"value":{"children":[' || variant_fields(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00') || ']}}')::JSON);
+----
+value is not valid for type VARIANT
+
+statement error
+SELECT * FROM json_execute_serialized_sql(statement_of('{"type":{"id":"LIST","type_info":{"type":"LIST_TYPE_INFO","alias":"","extension_info":null,"child_type":' || variant_type() || '}},"is_null":false,"value":{"children":[' || variant_fields(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00') || ']}}'));
+----
+value is not valid for type VARIANT
+
+# and the session still works
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(folded('SELECT {''a'': [1, 2]}::VARIANT'));
+----
+{'a': [1, 2]}	OBJECT(a)

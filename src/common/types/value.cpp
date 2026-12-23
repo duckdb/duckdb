@@ -2537,6 +2537,8 @@ static bool ValueIsValidShallow(const Value &value) {
 		auto &bits = StringValue::Get(value);
 		return Bit::IsValid(bits.data(), bits.size());
 	}
+	case LogicalTypeId::VARIANT:
+		return VariantUtils::ValueIsValid(value);
 	case LogicalTypeId::UNION: {
 		auto &children = StructValue::GetChildren(value);
 		if (children.size() != UnionType::GetMemberCount(type) + 1 ||
@@ -2622,6 +2624,11 @@ Value Value::Deserialize(Deserializer &deserializer) {
 			                             EnumUtil::ToString(type.id()));
 		}
 		type = deserializer.Get<const LogicalType &>();
+	}
+	if (type.id() == LogicalTypeId::VARIANT && !type.HasPhysicalType()) {
+		// also for a NULL: a vector of the type is read by the layout
+		throw SerializationException("Failed to deserialize value: type VARIANT does not have the child types of its "
+		                             "storage layout");
 	}
 	auto is_null = deserializer.ReadProperty<bool>(101, "is_null");
 	Value new_value = Value(type);
