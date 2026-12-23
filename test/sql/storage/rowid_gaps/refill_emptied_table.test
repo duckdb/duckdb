@@ -11,10 +11,10 @@ statement ok
 SET wal_autocheckpoint='1TB';
 
 statement ok
-ATTACH ':memory:' AS mem;
+ATTACH ':memory:' AS mem (ROW_GROUP_SIZE 2048);
 
 statement ok
-ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file (STORAGE_VERSION 'v2.1.0');
+ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file (STORAGE_VERSION 'v2.1.0', ROW_GROUP_SIZE 2048);
 
 foreach db mem file
 
@@ -28,7 +28,7 @@ CREATE TABLE {db}.p (i BIGINT PRIMARY KEY, s VARCHAR);
 foreach tbl t p
 
 statement ok
-INSERT INTO {db}.{tbl} SELECT i, 'base' FROM range(245760) r(i);
+INSERT INTO {db}.{tbl} SELECT i, 'base' FROM range(4096) r(i);
 
 endloop
 
@@ -103,9 +103,9 @@ statement ok
 INSERT INTO {db}.{tbl} VALUES (1000, 'more'), (1001, 'more');
 
 query IIII
-SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 245760) FROM {db}.{tbl};
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM {db}.{tbl};
 ----
-1002	245760	246761	1002
+1002	4096	5097	1002
 
 # changes that address the inserted rows by row id
 statement ok
@@ -119,9 +119,9 @@ endloop
 foreach tbl t p
 
 query IIII
-SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 245760) FROM {db}.{tbl};
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM {db}.{tbl};
 ----
-992	245760	246761	992
+992	4096	5097	992
 
 query III
 SELECT s, COUNT(*), SUM(i) FROM {db}.{tbl} GROUP BY s ORDER BY s;
@@ -135,7 +135,7 @@ endloop
 query II
 SELECT rowid, s FROM {db}.p WHERE i = 907;
 ----
-246667	updated
+5003	updated
 
 statement error
 INSERT INTO {db}.p VALUES (999, 'duplicate');
@@ -151,14 +151,14 @@ DETACH file;
 foreach mode READ_ONLY READ_WRITE
 
 statement ok
-ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file ({mode});
+ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file ({mode}, ROW_GROUP_SIZE 2048);
 
 foreach tbl t p
 
 query IIII
-SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 245760) FROM file.{tbl};
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM file.{tbl};
 ----
-992	245760	246761	992
+992	4096	5097	992
 
 query III
 SELECT s, COUNT(*), SUM(i) FROM file.{tbl} GROUP BY s ORDER BY s;
@@ -172,7 +172,7 @@ endloop
 query II
 SELECT rowid, s FROM file.p WHERE i = 907;
 ----
-246667	updated
+5003	updated
 
 statement ok
 DETACH file;
