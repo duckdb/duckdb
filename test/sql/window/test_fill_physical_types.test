@@ -246,3 +246,37 @@ ORDER BY k;
 0
 1
 256
+
+# An exact midpoint must keep the tie-breaking bits dropped when rounding the significand.
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('0'::DECIMAL(39,0), 1), ('1180591620717411434624'::DECIMAL(39,0), NULL),
+             ('2361183241434822869248'::DECIMAL(39,0), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('1'::DECIMAL(110,106), 1), ('2'::DECIMAL(110,106), NULL),
+             ('3'::DECIMAL(110,106), 3)) t(k, v)
+ORDER BY k;
+----
+1
+2
+3
+
+# Keys of very different byte lengths scale the slope by a nonzero power of two.
+query I
+SELECT fill(v) OVER (ORDER BY k)
+FROM (VALUES ('0'::DECIMAL(50,0), '0'::DECIMAL(50,0)),
+             ('1208925819614629174706176'::DECIMAL(50,0), NULL),
+             ('1461501637330902918203684832716283019655932542976'::DECIMAL(50,0),
+              '1461501637330902918203684832716283019655932542976'::DECIMAL(50,0))) t(k, v)
+ORDER BY k;
+----
+0
+1208925819614629174706176
+1461501637330902918203684832716283019655932542976

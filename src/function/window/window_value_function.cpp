@@ -1,4 +1,5 @@
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/function/window/window_executor.hpp"
@@ -1392,18 +1393,16 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
-// Keep enough leading bytes for a double and account for the omitted bytes in the ratio.
+// Keep enough leading bits for a double and account for the omitted bits in the ratio. The sticky bit shared with
+// BignumToDouble keeps the tie information that rounding 64 bits down to 53 needs for exact midpoints.
 static double FillSignificand(const bignum_t &value, int32_t &exponent) {
-	const BignumIntermediate number(value);
-	const auto start = number.GetStartDataPos();
-	const auto count = MinValue<idx_t>(number.size - start, sizeof(uint64_t));
-	uint64_t leading = 0;
-	for (idx_t i = 0; i < count; i++) {
-		leading = (leading << 8) | number.GetAbsoluteByte(NumericCast<int64_t>(start + i));
-	}
-	exponent = NumericCast<int32_t>(8 * (number.size - start - count));
-	const auto magnitude = LossyNumericCast<double>(leading);
-	return number.is_negative ? -magnitude : magnitude;
+	uint64_t significand;
+	idx_t dropped_bits;
+	bool is_negative;
+	Bignum::BignumToSignificand(value, significand, dropped_bits, is_negative);
+	exponent = NumericCast<int32_t>(dropped_bits);
+	const auto magnitude = LossyNumericCast<double>(significand);
+	return is_negative ? -magnitude : magnitude;
 }
 
 struct FillSlope {
@@ -1427,7 +1426,12 @@ static FillSlope FillSlopeBignum(WindowCursor &cursor, idx_t row_idx, idx_t prev
 	const bignum_t num {BignumIntermediate::Add(heap, BignumIntermediate(x), origin, true)};
 	int32_t num_exp, den_exp;
 	const auto ratio = FillSignificand(num, num_exp) / FillSignificand(den, den_exp);
-	return {std::ldexp(ratio, num_exp - den_exp)};
+	const auto slope = std::ldexp(ratio, num_exp - den_exp);
+	if (!std::isfinite(slope) || (ratio != 0 && std::fabs(slope) < std::numeric_limits<double>::min())) {
+		// The slope leaves the DOUBLE range, so there is no representable value to interpolate with
+		return {std::numeric_limits<double>::quiet_NaN()};
+	}
+	return {slope};
 }
 
 template <typename T>

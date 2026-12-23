@@ -104,6 +104,11 @@ public:
 	//! Function to convert Varchar to BIGNUM blob, a long conversion checks for interrupts through the context
 	DUCKDB_API static string VarcharToBignum(const string_t &value, optional_ptr<ClientContext> context = nullptr);
 	//! ----------------------------------- Double Cast ----------------------------------- //
+	//! Extracts the leading 64 magnitude bits of a BIGNUM as a significand, folding a sticky bit from the
+	//! dropped bytes into its low bit so that rounding the significand to 53 bits keeps the tie information.
+	//! dropped_bits counts the low bits omitted, so the magnitude is significand * 2^dropped_bits.
+	DUCKDB_API static void BignumToSignificand(const bignum_t &blob, uint64_t &significand, idx_t &dropped_bits,
+	                                           bool &is_negative);
 	DUCKDB_API static bool BignumToDouble(const bignum_t &blob, double &result, bool &strict);
 	[[noreturn]] DUCKDB_API static void ThrowInvalidBlobSize(idx_t size);
 	//! Converts a BIGNUM into an integer type, returns false if the value is out of range
