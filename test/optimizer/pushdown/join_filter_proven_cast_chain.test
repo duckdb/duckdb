@@ -196,6 +196,41 @@ SELECT (SELECT count(*) FROM ins),
 ----
 <REGEX>:Conversion Error:.*out of range.*
 
+# The scan statistics also prove the casts of a CTE that is read more than once.
+statement ok
+SET disabled_optimizers='compressed_materialization';
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query I
+WITH p AS MATERIALIZED (SELECT k::SMALLINT k FROM probe_range)
+SELECT count(*) FROM p JOIN keys_wide b ON p.k::BIGINT=b.k
+UNION ALL SELECT count(*) FROM p JOIN keys_wide b ON p.k::BIGINT=b.k;
+----
+16384
+16384
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT coalesce(bool_and(info.input_expression = 'TRY_CAST(#0 AS BIGINT)'),
+                current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer'))
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter';
+----
+true
+
+statement ok
+COMMIT;
+
 # The filter between two columns narrows the statistics above the scan only, so compressed
 # materialization casts to a type that does not hold the scanned range.
 statement ok

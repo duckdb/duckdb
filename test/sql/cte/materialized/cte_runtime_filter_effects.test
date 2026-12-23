@@ -76,6 +76,14 @@ UNION ALL SELECT p.k FROM p JOIN c ON p.k=CAST(c.s AS BIGINT);
 ----
 2
 
+# A failing CAST must still raise when the CTE is read more than once.
+statement error
+WITH p AS MATERIALIZED (SELECT k::INTEGER k FROM wide)
+SELECT p.k FROM p JOIN b ON p.k=CAST(b.s AS BIGINT)
+UNION ALL SELECT p.k FROM p JOIN c ON p.k=CAST(c.s AS BIGINT);
+----
+<REGEX>:Conversion Error:.*out of range.*
+
 statement ok
 DELETE FROM b WHERE s='5000000000';
 

@@ -1480,14 +1480,17 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 
 	auto cte_entry = cte_filters.find(join);
 	if (cte_entry != cte_filters.end()) {
-		for (auto &filter : cte_entry->second) {
+		for (auto &entry_filter : cte_entry->second) {
+			auto &get = entry_filter.get.get();
+			auto &filter = entry_filter.filter;
 			for (auto &column : filter.columns) {
 				auto condition_idx = column.join_filter_idx;
 				auto entry = std::find(pushdown_info->join_condition.begin(), pushdown_info->join_condition.end(),
 				                       condition_idx);
 				D_ASSERT(entry != pushdown_info->join_condition.end());
 				column.join_filter_idx = NumericCast<idx_t>(entry - pushdown_info->join_condition.begin());
-				SimplifyJoinFilterCastChain(optimizer.GetContext(), column, ExpressionType::COMPARE_EQUAL, nullptr);
+				SimplifyJoinFilterCastChain(optimizer.GetContext(), column, ExpressionType::COMPARE_EQUAL,
+				                            use_scan_statistics ? &get : nullptr);
 			}
 			pushdown_info->probe_info.push_back(std::move(filter));
 		}
