@@ -1,0 +1,60 @@
+# name: test/sql/attach/external_resource_destroy_catalog.test
+# description: A deleter registered under USE of an attached catalog resolves its body there at teardown
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+USE other;
+
+statement ok
+CREATE SCHEMA cb;
+
+statement ok
+CREATE SEQUENCE cb.destroy_calls;
+
+statement ok
+CREATE MACRO cb.lz_destroy(h) AS TABLE SELECT nextval('cb.destroy_calls') AS n;
+
+# Registering the type captures the connection's catalog state (the USE above), so the callback's body keeps
+# resolving in `other` when the teardown later runs on an internal connection whose default catalog differs.
+statement ok
+CALL register_external_resource_type('lzcat@dd', kind := 'catalog', create_function := 'noop_create',
+    destroy_function := 'cb.lz_destroy');
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'lzcat@dd' AS lazy_other FROM MAP {'id': 'a'};
+
+statement ok
+RESET schema;
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_other;
+----
+destroyed	lazy_other	lzcat@dd	{id=a}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+1
+
+# A detached catalog fails the teardown with a clear error and keeps the record, so DESTROY can be retried.
+statement ok
+REGISTER EXTERNAL RESOURCE 'lzcat@dd' AS lazy_gone FROM MAP {'id': 'b'};
+
+statement ok
+DETACH other;
+
+statement error
+DESTROY EXTERNAL RESOURCE lazy_gone;
+----
+<REGEX>:.*could not apply resource type "lzcat@dd" registered search path \(other\.main\).*
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name = 'lazy_gone';
+----
+1
+
+statement ok
+CALL deregister_external_resource('lazy_gone');

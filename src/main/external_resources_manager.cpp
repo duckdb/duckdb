@@ -55,15 +55,30 @@ void ResourceDeleter::Delete() {
 	}
 	// On a separate internal connection, since the current connection's context lock is held.
 	auto con = CreateExternalResourceCallbackConnection(db, nullptr);
-	auto result = con->Query(sql);
-	DUCKDB_LOG(db, ExternalResourceLogType, resource_type, resource_name, string("destroy"),
-	           result->HasError() ? result->GetError() : string(),
+	// The deleter's own name was qualified at registration, but the names inside its body were not: they
+	// resolve on this fresh connection, so re-apply the type's captured search path first. A path that no
+	// longer applies (its catalog was detached) fails the teardown rather than resolving the body against
+	// the wrong catalog.
+	string error;
+	try {
+		auto type = ExternalResourceTypeRegistry::Get(db).Lookup(resource_type);
+		if (type) {
+			ApplyTypeSearchPath(*con, *type, "external resource teardown");
+		}
+		auto result = con->Query(sql);
+		if (result->HasError()) {
+			error = result->GetError();
+		}
+	} catch (std::exception &ex) {
+		error = ErrorData(ex).Message();
+	}
+	DUCKDB_LOG(db, ExternalResourceLogType, resource_type, resource_name, string("destroy"), error,
 	           Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, vector<Value>(), vector<Value>()));
-	if (result->HasError()) {
+	if (!error.empty()) {
 		// A failed teardown is a leak, so fail loudly and say how to retry it manually.
 		throw IOException("external resource teardown failed: %s. The resource was NOT torn down; run `%s;` "
 		                  "to retry the teardown",
-		                  result->GetError(), sql);
+		                  error, sql);
 	}
 }
 
