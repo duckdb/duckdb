@@ -1,3 +1,4 @@
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 #include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/types/time.hpp"

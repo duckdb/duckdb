@@ -10,16 +10,18 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
+#include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher/identifier_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -285,6 +287,26 @@ TEST_CASE("Literal IDs and opaque flags are independent", "[api][grammar_extensi
 		accumulated.AddCategories(keyword_categories_t());
 		REQUIRE(accumulated == before);
 	}
+}
+
+TEST_CASE("Keyword categories match the grammar literal table", "[api][grammar_extension]") {
+	auto &keyword_helper = DuckDBKeywordHelper::Instance();
+	auto keywords = keyword_helper.KeywordList();
+	REQUIRE(!keywords.empty());
+	for (auto &keyword : keywords) {
+		auto mixed_case = StringUtil::Lower(keyword.name);
+		mixed_case[0] = StringUtil::CharacterToUpper(mixed_case[0]);
+		for (auto &word : {StringUtil::Lower(keyword.name), StringUtil::Upper(keyword.name), mixed_case}) {
+			INFO(word);
+			auto expected = DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword(word));
+			REQUIRE(expected != KeywordCategory::KEYWORD_NONE);
+			REQUIRE(KeywordHelper::KeywordCategoryType(word) == expected);
+		}
+	}
+	// a grammar literal that is not a keyword
+	REQUIRE(keyword_helper.IsGrammarWord("REPOSITORY"));
+	REQUIRE(KeywordHelper::KeywordCategoryType("REPOSITORY") == KeywordCategory::KEYWORD_NONE);
+	REQUIRE(KeywordHelper::KeywordCategoryType("my_column") == KeywordCategory::KEYWORD_NONE);
 }
 
 TEST_CASE("Default keyword categories decode independently of literal IDs", "[api][grammar_extension]") {
@@ -4472,13 +4494,13 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 		return tokens[0].token_class;
 	};
 	const uint8_t generic_operator = MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR;
-	const uint8_t string_literal = MatcherTokenClass::STRING | MatcherTokenClass::WORD;
+	const uint8_t string_literal = MatcherTokenClass::STRING;
 
 	const uint8_t identifier = MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	REQUIRE(token_class("select") == MatcherTokenClass::WORD);
 	REQUIRE(token_class("some_column") == identifier);
 	REQUIRE(token_class("\"quoted name\"") == identifier);
-	// string literals are accepted in identifier positions
+	// string literals are not words
 	REQUIRE(token_class("'str'") == string_literal);
 	REQUIRE(token_class("E'str'") == string_literal);
 	REQUIRE(token_class("$$str$$") == string_literal);
