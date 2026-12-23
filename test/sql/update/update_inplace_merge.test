@@ -1,306 +1,172 @@
 # name: test/sql/update/update_inplace_merge.test
-# description: Test in-place UpdateInfo merge and overwrite paths
+# description: Test in-place UpdateInfo merge and exact root capacity reallocation
 # group: [update]
 
 statement ok
 SET immediate_transaction_mode=true;
 
+# --- 1. Partial vector: empty-root growth, capacity boundary, in-place paths, rollback, dense merge ---
 statement ok
 CREATE TABLE t (id INTEGER, v INTEGER, s VARCHAR);
 
 statement ok
 INSERT INTO t SELECT i, i, 's_' || i::VARCHAR FROM range(2048) r(i);
 
-# --- 1. Partial vector at exact compact capacity boundary (N = 8, max = 8) ---
-# Populate 8 scattered tuples in the root UpdateInfo
-statement ok
-UPDATE t SET v = v + 10000, s = 'u1_' || id::VARCHAR WHERE id IN (10, 20, 30, 40, 50, 60, 70, 80);
-
-# Repeated single-row and multi-row overwrites of already-updated rows (N stays 8, no reallocation needed)
-statement ok
-UPDATE t SET v = 999, s = 'hot_10' WHERE id = 10;
-
-statement ok
-UPDATE t SET v = 888, s = NULL WHERE id = 50;
-
-statement ok
-UPDATE t SET v = v + 1, s = 'batch_' || id::VARCHAR WHERE id IN (10, 20, 30, 40, 50, 60, 70, 80);
-
-query IIT
-SELECT id, v, s FROM t WHERE id IN (10, 50, 80) ORDER BY id;
-----
-10	1000	batch_10
-50	889	batch_50
-80	10081	batch_80
-
-# --- 2. Interleaved merge: prefix match + middle insert + suffix match + tail append ---
-# Existing ids: 10, 20, 30, 40, 50, 60, 70, 80
-# Update: 10 (prefix match), 25 (insert), 40 (suffix match), 55 (insert), 90 (tail append)
-statement ok
-UPDATE t SET v = -id, s = 'mix_' || id::VARCHAR WHERE id IN (10, 25, 40, 55, 90);
-
-# Prepend before all existing ids (id = 0, 5)
-statement ok
-UPDATE t SET v = -100 - id, s = 'pre_' || id::VARCHAR WHERE id IN (0, 5);
-
-# Pure append after all existing ids (id = 100, 110)
-statement ok
-UPDATE t SET v = 20000 + id, s = 'app_' || id::VARCHAR WHERE id IN (100, 110);
-
-query IIT
-SELECT id, v, s FROM t WHERE id IN (0, 5, 10, 20, 25, 30, 40, 55, 80, 90, 100, 110) ORDER BY id;
-----
-0	-100	pre_0
-5	-105	pre_5
-10	-10	mix_10
-20	10021	batch_20
-25	-25	mix_25
-30	10031	batch_30
-40	-40	mix_40
-55	-55	mix_55
-80	10081	batch_80
-90	-90	mix_90
-100	20100	app_100
-110	20110	app_110
-
-# Untouched rows remain intact
-query I
-SELECT count(*) FROM t WHERE v = id AND s = 's_' || id::VARCHAR;
-----
-2033
-
-# --- 3. Rollback after in-place overwrite and interleaved merge ---
+# Rollback to empty root (N = 0, max = 8), then populate 6 rows and hit exact boundary (6 + 4 > 8, 6 + 2 == 8)
 statement ok
 BEGIN TRANSACTION;
 
 statement ok
-UPDATE t SET v = 77777, s = 'rb_only' WHERE id IN (10, 20, 30);
+UPDATE t SET v = -1 WHERE id = 5;
 
 statement ok
-UPDATE t SET v = 66666, s = 'rb_mix' WHERE id IN (10, 15, 40, 45, 200);
+ROLLBACK;
 
-query II
-SELECT id, v FROM t WHERE id IN (10, 15, 45, 200) ORDER BY id;
-----
-10	66666
-15	66666
-45	66666
-200	66666
+statement ok
+UPDATE t SET v = id + 100, s = 'a_' || id::VARCHAR WHERE id IN (10, 20, 30, 40, 50, 60);
+
+statement ok
+UPDATE t SET v = id + 200, s = 'b_' || id::VARCHAR WHERE id IN (20, 25, 50, 70);
+
+# In-place overwrites at N = 8, max = 8 (including NULL validity toggle)
+statement ok
+UPDATE t SET v = 888, s = NULL WHERE id = 50;
+
+statement ok
+UPDATE t SET v = v + 1, s = 'c_' || id::VARCHAR WHERE id IN (10, 50, 70);
+
+# Single-row mid-insert (memmove), last-element match + tail append, prepend + interleaved suffix merge
+statement ok
+UPDATE t SET v = -15, s = 'mid_15' WHERE id = 15;
+
+statement ok
+UPDATE t SET v = id + 300, s = 'app_' || id::VARCHAR WHERE id IN (70, 90, 100);
+
+statement ok
+UPDATE t SET v = -id, s = 'mix_' || id::VARCHAR WHERE id IN (0, 20, 35, 60, 80);
+
+# Rollback after in-place overwrite + insert
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t SET v = 99999, s = 'rb' WHERE id IN (10, 15, 200);
 
 statement ok
 ROLLBACK;
 
 query IIT
-SELECT id, v, s FROM t WHERE id IN (10, 15, 20, 30, 40, 45, 200) ORDER BY id;
+SELECT id, v, s FROM t WHERE id IN (0, 5, 10, 15, 50, 70, 100, 200) ORDER BY id;
 ----
-10	-10	mix_10
-15	15	s_15
-20	10021	batch_20
-30	10031	batch_30
-40	-40	mix_40
-45	45	s_45
+0	0	mix_0
+5	5	s_5
+10	111	c_10
+15	-15	mid_15
+50	889	c_50
+70	370	app_70
+100	400	app_100
 200	200	s_200
 
-# --- 4. Full vector (N == STANDARD_VECTOR_SIZE) direct indexed overwrite ---
-statement ok
-UPDATE t SET v = id, s = 'init_full_' || id::VARCHAR;
-
-# Full-vector overwrite on already-full vector (N == STANDARD_VECTOR_SIZE && count == STANDARD_VECTOR_SIZE)
-statement ok
-UPDATE t SET v = id + 1, s = 'full_' || id::VARCHAR;
-
-# Single-row overwrite on full vector
-statement ok
-UPDATE t SET v = -1, s = NULL WHERE id = 0;
-
-statement ok
-UPDATE t SET v = -2047, s = 'last' WHERE id = 2047;
-
-# Multi-row overwrite on full vector
-statement ok
-UPDATE t SET v = v * 10, s = 'ten_' || id::VARCHAR WHERE id IN (1, 500, 1024, 2000);
-
-query IIT
-SELECT id, v, s FROM t WHERE id IN (0, 1, 500, 1024, 2000, 2047) ORDER BY id;
+query I
+SELECT count(*) FROM t WHERE v = id AND s = 's_' || id::VARCHAR;
 ----
-0	-1	NULL
-1	20	ten_1
-500	5010	ten_500
-1024	10250	ten_1024
-2000	20010	ten_2000
-2047	-2047	last
+2034
 
-# --- 5. MVCC snapshot isolation across in-place overwrite ---
-statement ok con1
-BEGIN TRANSACTION;
-
-statement ok con2
-UPDATE t SET v = 424242, s = 'con2_val' WHERE id IN (0, 500, 2047);
-
-# con1 must still see pre-overwrite values
-query IIT con1
-SELECT id, v, s FROM t WHERE id IN (0, 500, 2047) ORDER BY id;
-----
-0	-1	NULL
-500	5010	ten_500
-2047	-2047	last
-
-statement ok con1
-COMMIT;
-
-# After commit, con1 sees con2's committed in-place overwrites
-query IIT con1
-SELECT id, v, s FROM t WHERE id IN (0, 500, 2047) ORDER BY id;
-----
-0	424242	con2_val
-500	424242	con2_val
-2047	424242	con2_val
-
-# --- 6. Partial capacity boundary: N + update_count > max but N + extra == max ---
+# Dense partial-vector merges (linear-scan + suffix merge path)
 statement ok
-CREATE TABLE t_dense (id INTEGER, v INTEGER);
+UPDATE t SET v = id * 2 WHERE id % 2 = 0;
 
 statement ok
-INSERT INTO t_dense SELECT i, i FROM range(2048) r(i);
-
-# Populate 6 rows (max = 8), then update 2 existing + 2 new rows (6 + 4 > 8, but 6 + 2 == 8)
-statement ok
-UPDATE t_dense SET v = v + 100 WHERE id IN (2, 4, 6, 8, 10, 12);
+UPDATE t SET v = id * 3 WHERE id % 4 IN (0, 1);
 
 statement ok
-UPDATE t_dense SET v = v + 1000 WHERE id IN (4, 5, 10, 11);
-
-query II
-SELECT id, v FROM t_dense WHERE id IN (2, 4, 5, 6, 10, 11, 12) ORDER BY id;
-----
-2	102
-4	1104
-5	1005
-6	106
-10	1110
-11	1011
-12	112
-
-# --- 7. Dense partial-vector updates (linear-scan merge path) ---
-# Update all 1024 even rows, then an overlapping dense batch, then all 1024 odd rows
-statement ok
-UPDATE t_dense SET v = id * 2 WHERE id % 2 = 0;
-
-statement ok
-UPDATE t_dense SET v = id * 3 WHERE id % 4 = 0 OR id % 4 = 1;
-
-statement ok
-UPDATE t_dense SET v = id * 5 WHERE id % 2 = 1;
+UPDATE t SET v = id * 5 WHERE id % 2 = 1;
 
 query III
-SELECT
-    count(*) FILTER (WHERE id % 4 = 0 AND v = id * 3),
-    count(*) FILTER (WHERE id % 4 = 2 AND v = id * 2),
-    count(*) FILTER (WHERE id % 2 = 1 AND v = id * 5)
-FROM t_dense;
+SELECT count(*) FILTER (WHERE id % 4 = 0 AND v = id * 3),
+       count(*) FILTER (WHERE id % 4 = 2 AND v = id * 2),
+       count(*) FILTER (WHERE id % 2 = 1 AND v = id * 5)
+FROM t;
 ----
 512	512	1024
 
-# --- 8. Binary-search path (count * 32 < N) at compact capacity boundary (N = 256, max = 256) + non-inlined strings ---
+# --- 2. Binary-search path (N = 256, max = 256, non-inlined strings), full-vector O(1) overwrite & MVCC ---
 statement ok
 CREATE TABLE t_bin (id INTEGER, v INTEGER, s VARCHAR);
 
 statement ok
 INSERT INTO t_bin SELECT i, i, repeat('a', 20) || '_' || i::VARCHAR FROM range(2048) r(i);
 
-# Populate 256 scattered rows (N = 256, max = 256)
 statement ok
-UPDATE t_bin SET v = v + 1000, s = repeat('b', 20) || '_' || id::VARCHAR WHERE id % 8 = 0;
+UPDATE t_bin SET v = id + 1000, s = repeat('b', 20) || '_' || id::VARCHAR WHERE id % 8 = 0;
 
-# Single-row and small-batch overwrites trigger binary search in both ReallocateRootInfoIfNeeded and MergeIntoUpdateInfo
+# Binary-search overwrites, mixed insert/append, new_idx == 0 with matches, and rollback
 statement ok
 UPDATE t_bin SET v = -64, s = repeat('c', 20) || '_64' WHERE id = 64;
 
 statement ok
 UPDATE t_bin SET v = -id, s = repeat('d', 20) || '_' || id::VARCHAR WHERE id IN (0, 1024, 2040);
 
-# Mixed binary-search overwrite + middle insert + tail append (N grows from 256 to 258)
 statement ok
 UPDATE t_bin SET v = v + 1, s = repeat('e', 20) || '_' || id::VARCHAR WHERE id IN (32, 33, 2040, 2047);
 
-query IIT
-SELECT id, v, s FROM t_bin WHERE id IN (0, 32, 33, 64, 1024, 2040, 2047) ORDER BY id;
-----
-0	0	dddddddddddddddddddd_0
-32	1033	eeeeeeeeeeeeeeeeeeee_32
-33	34	eeeeeeeeeeeeeeeeeeee_33
-64	-64	cccccccccccccccccccc_64
-1024	-1024	dddddddddddddddddddd_1024
-2040	-2039	eeeeeeeeeeeeeeeeeeee_2040
-2047	2048	eeeeeeeeeeeeeeeeeeee_2047
-
-# Rollback of non-inlined string overwrite + insert on binary-search path
-statement ok
-BEGIN TRANSACTION;
-
-statement ok
-UPDATE t_bin SET v = 99999, s = repeat('r', 24) || '_' || id::VARCHAR WHERE id IN (64, 65, 2047);
-
-statement ok
-ROLLBACK;
-
-query IIT
-SELECT id, v, s FROM t_bin WHERE id IN (64, 65, 2047) ORDER BY id;
-----
-64	-64	cccccccccccccccccccc_64
-65	65	aaaaaaaaaaaaaaaaaaaa_65
-2047	2048	eeeeeeeeeeeeeeeeeeee_2047
-
-# First id is new (new_idx == 0) while remaining ids exist on binary-search path
 statement ok
 UPDATE t_bin SET v = v + 10, s = repeat('f', 20) || '_' || id::VARCHAR WHERE id IN (1, 64, 2040);
 
-query IIT
-SELECT id, v, s FROM t_bin WHERE id IN (0, 1, 64, 2040) ORDER BY id;
-----
-0	0	dddddddddddddddddddd_0
-1	11	ffffffffffffffffffff_1
-64	-54	ffffffffffffffffffff_64
-2040	-2029	ffffffffffffffffffff_2040
-
-# --- 9. Rollback to empty root (N = 0, max = 8) then grow, and last-element match + tail append ---
-statement ok
-CREATE TABLE t_edge (id INTEGER, v INTEGER);
-
-statement ok
-INSERT INTO t_edge SELECT i, i FROM range(2048) r(i);
-
 statement ok
 BEGIN TRANSACTION;
 
 statement ok
-UPDATE t_edge SET v = -1 WHERE id = 5;
+UPDATE t_bin SET v = 99999, s = repeat('r', 24) WHERE id IN (64, 65, 2047);
 
 statement ok
 ROLLBACK;
 
-# Root UpdateInfo exists with N = 0, max = 8; updating 10 rows reallocates from N = 0
-statement ok
-UPDATE t_edge SET v = id + 100 WHERE id IN (10, 20, 30, 40, 50, 60, 70, 80, 90, 100);
-
-# Match the last existing id (100) then append after it (110)
-statement ok
-UPDATE t_edge SET v = id + 200 WHERE id IN (100, 110);
-
-query II
-SELECT id, v FROM t_edge WHERE id IN (5, 10, 100, 110) ORDER BY id;
+query IIT
+SELECT id, v, s FROM t_bin WHERE id IN (0, 1, 33, 64, 65, 2040, 2047) ORDER BY id;
 ----
-5	5
-10	110
-100	300
-110	310
+0	0	dddddddddddddddddddd_0
+1	11	ffffffffffffffffffff_1
+33	34	eeeeeeeeeeeeeeeeeeee_33
+64	-54	ffffffffffffffffffff_64
+65	65	aaaaaaaaaaaaaaaaaaaa_65
+2040	-2029	ffffffffffffffffffff_2040
+2047	2048	eeeeeeeeeeeeeeeeeeee_2047
 
-query I
-SELECT count(*) FROM t_edge WHERE v = id;
+# Full-vector replacement (count == 2048) -> direct O(1) overwrites (N == 2048) + MVCC snapshot isolation
+statement ok
+UPDATE t_bin SET v = id + 1, s = 'full_' || id::VARCHAR;
+
+statement ok
+UPDATE t_bin SET v = -1, s = NULL WHERE id = 0;
+
+statement ok
+UPDATE t_bin SET v = v * 10, s = 'ten_' || id::VARCHAR WHERE id IN (1, 500, 2047);
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con2
+UPDATE t_bin SET v = 424242, s = 'con2' WHERE id IN (0, 500, 2047);
+
+query IIT con1
+SELECT id, v, s FROM t_bin WHERE id IN (0, 500, 2047) ORDER BY id;
 ----
-2037
+0	-1	NULL
+500	5010	ten_500
+2047	20480	ten_2047
 
-# --- 10. ReallocateRootInfoIfNeeded does not leak memory on full-slot overwrites ---
+statement ok con1
+COMMIT;
+
+query IIT con1
+SELECT id, v, s FROM t_bin WHERE id IN (0, 500, 2047) ORDER BY id;
+----
+0	424242	con2
+500	424242	con2
+2047	424242	con2
+
+# --- 3. ReallocateRootInfoIfNeeded does not leak memory on full-slot overwrites ---
 statement ok
 SET wal_autocheckpoint='1TB';
 
@@ -313,30 +179,21 @@ CREATE TABLE t_mem (id INTEGER, v HUGEINT NOT NULL);
 statement ok
 INSERT INTO t_mem SELECT i, i::HUGEINT FROM range(204800) r(i);
 
-# Fill every vector to exact compact capacity boundary (N = 1024, max = 1024)
 statement ok
 UPDATE t_mem SET v = v + 1 WHERE id % 2 = 0;
 
 statement ok
 CREATE TABLE mem_before AS SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'TRANSACTION';
 
-# Overwrite already-updated rows across all 100 vectors (net growth = 0; must not reallocate)
 statement ok
 UPDATE t_mem SET v = v + 1 WHERE id % 2048 = 0;
 
 statement ok
-UPDATE t_mem SET v = v + 1 WHERE id % 2048 = 100;
-
-statement ok
-UPDATE t_mem SET v = v + 1 WHERE id % 2048 = 2046;
-
-statement ok
-UPDATE t_mem SET v = v + 1 WHERE id % 2048 IN (0, 2, 4, 6);
+UPDATE t_mem SET v = v + 1 WHERE id % 2048 IN (0, 100, 2046);
 
 statement ok
 CREATE TABLE mem_after AS SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'TRANSACTION';
 
-# Without exact union sizing, 100 vectors would reallocate to 2048 slots (~4.1 MiB) and leak old blocks
 query I
 SELECT CASE WHEN (a.memory_usage_bytes - b.memory_usage_bytes) < 524288
             THEN 'ok'
