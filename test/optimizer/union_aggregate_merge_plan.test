@@ -705,6 +705,12 @@ EXPLAIN SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 A
 ----
 physical_plan	<REGEX>:.*Union.*
 
+# so does a shared IN list that leaves that row group only, which the scans check as an optional filter
+query II
+EXPLAIN SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 AND batch IN (0, 5) UNION ALL SELECT 'b', sum(amount), count(*) FROM batches WHERE month = 2 AND batch IN (0, 5) UNION ALL SELECT 'c', sum(amount), count(*) FROM batches WHERE month = 3 AND batch IN (0, 5) UNION ALL SELECT 'd', sum(amount), count(*) FROM batches WHERE month = 4 AND batch IN (0, 5) UNION ALL SELECT 'e', sum(amount), count(*) FROM batches WHERE month = 5 AND batch IN (0, 5) UNION ALL SELECT 'f', sum(amount), count(*) FROM batches WHERE month = 6 AND batch IN (0, 5);
+----
+physical_plan	<REGEX>:.*Union.*
+
 query II
 EXPLAIN SELECT 'a' AS name, sum(amount), count(*) FROM batches WHERE month = 1 UNION ALL SELECT 'b', sum(amount), count(*) FROM batches WHERE month = 2 UNION ALL SELECT 'c', sum(amount), count(*) FROM batches WHERE month = 3 UNION ALL SELECT 'd', sum(amount), count(*) FROM batches WHERE month = 4 UNION ALL SELECT 'e', sum(amount), count(*) FROM batches WHERE month = 5 UNION ALL SELECT 'f', sum(amount), count(*) FROM batches WHERE month = 6;
 ----

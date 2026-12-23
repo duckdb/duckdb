@@ -746,8 +746,10 @@ private:
 			}
 			filters.push_back(std::move(branch_filters));
 		}
-		// the filters on other columns, which all branches share and the merged scan keeps
+		// the filters on other columns, which all branches share and the merged scan keeps. An optional filter, such
+		// as a short IN list, skips the row groups whose statistics rule it out, as the scan checks it against them
 		vector<PartitionFilterStatistics> shared_filters;
+		vector<PartitionFilterStatistics> optional_filters;
 		get.table_filters.VisitFilters([&](const TableFilter &entry, array_ptr<const ProjectionIndex> columns) {
 			for (auto column : columns) {
 				if (std::find(key_columns.begin(), key_columns.end(), column.GetIndex()) != key_columns.end()) {
@@ -755,16 +757,28 @@ private:
 				}
 			}
 			const auto &filter = ExpressionFilter::GetExpressionFilter(entry, "UnionAggregateMerge");
-			if (!ExpressionFilter::IsOptionalFilter(filter) && !filter.expr->HasParameter()) {
+			if (filter.expr->HasParameter()) {
+				return;
+			}
+			if (ExpressionFilter::IsOptionalFilter(filter)) {
+				optional_filters.emplace_back(*filter.expr, get, columns);
+			} else {
 				shared_filters.emplace_back(*filter.expr, get, columns);
 			}
 		});
+		const auto skips = [](FilterPropagateResult pruning) {
+			return pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+			       pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		};
 		const auto shared_filters_skip = [&](PartitionRowGroup &row_group) {
+			const auto policy = PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS;
 			for (auto &filter : shared_filters) {
-				auto pruning =
-				    filter.CheckRows(context, row_group, PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
-				if (pruning == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-				    pruning == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+				if (skips(filter.CheckRows(context, row_group, policy))) {
+					return true;
+				}
+			}
+			for (auto &filter : optional_filters) {
+				if (skips(filter.CheckPruning(context, row_group, policy))) {
 					return true;
 				}
 			}
@@ -1295,6 +1309,20 @@ private:
 		    rows);
 	}
 
+	//! Whether only filters and projections, which return no more rows than they read, are between the aggregate
+	//! and the varying scan
+	static bool OnlyFiltersBetween(const LogicalAggregate &aggregate, const LogicalGet &get) {
+		reference<const LogicalOperator> op = *aggregate.children[0];
+		while (&op.get() != &get) {
+			if (op.get().type != LogicalOperatorType::LOGICAL_FILTER &&
+			    op.get().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+				return false;
+			}
+			op = *op.get().children[0];
+		}
+		return true;
+	}
+
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
 	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
@@ -1334,10 +1362,16 @@ private:
 		double branch_rows;
 		double merged_rows;
 		double merged_tasks;
-		if (!VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows, merged_tasks)) {
+		const bool row_groups_known = VaryingScanRows(get, merged, key_columns, branch_rows, merged_rows, merged_tasks);
+		if (!row_groups_known) {
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
 			merged_tasks = ScanTasks(get, merged_rows);
 		}
+		// the rows that reach the aggregates are at most the rows of the row groups that the branches read, where
+		// nothing but filters is between the scan and the aggregates. The estimates of the branches do not know
+		// the row groups that the optional filters skip
+		const bool rows_bounded = row_groups_known && OnlyFiltersBetween(aggregate, get);
+		const double read_rows = branch_rows;
 		double branch_tasks = branch_count * merged_tasks;
 		// the rows of the varying table that the filters of the branches select, for all branches together, as every
 		// branch estimates them for itself. A scan joined to the varying scan reads the part of its table whose keys
@@ -1424,6 +1458,9 @@ private:
 		        extractor, merged, [](Branch &branch) -> LogicalOperator & { return *branch.aggregate->children[0]; },
 		        input_rows)) {
 			return false;
+		}
+		if (rows_bounded) {
+			input_rows = MinValue(input_rows, read_rows);
 		}
 		if (!is_ahead(input_rows)) {
 			return false;

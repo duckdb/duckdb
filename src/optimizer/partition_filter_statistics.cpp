@@ -51,25 +51,32 @@ unique_ptr<BaseStatistics> PartitionFilterStatistics::GetStatistics(PartitionRow
 	return stats;
 }
 
-FilterPropagateResult PartitionFilterStatistics::CheckRows(ClientContext &context, PartitionRowGroup &partition,
-                                                           MinMaxPolicy policy) const {
-	if (inputs.size() == 1) {
-		auto stats = GetStatistics(partition, inputs[0], policy);
-		if (stats) {
-			return ExpressionFilter::CheckRowStatistics(context, expression, *stats);
-		}
-		return ExpressionFilter::CheckRowStatistics(context, expression, vector<optional_ptr<const BaseStatistics>>(1));
-	}
-	vector<unique_ptr<BaseStatistics>> owned_stats;
+vector<optional_ptr<const BaseStatistics>>
+PartitionFilterStatistics::GetInputStatistics(PartitionRowGroup &partition, MinMaxPolicy policy,
+                                              vector<unique_ptr<BaseStatistics>> &owned) const {
 	vector<optional_ptr<const BaseStatistics>> input_stats(inputs.size());
 	for (idx_t index = 0; index < inputs.size(); index++) {
 		auto stats = GetStatistics(partition, inputs[index], policy);
 		if (stats) {
 			input_stats[index] = *stats;
-			owned_stats.push_back(std::move(stats));
+			owned.push_back(std::move(stats));
 		}
 	}
-	return ExpressionFilter::CheckRowStatistics(context, expression, input_stats);
+	return input_stats;
+}
+
+FilterPropagateResult PartitionFilterStatistics::CheckRows(ClientContext &context, PartitionRowGroup &partition,
+                                                           MinMaxPolicy policy) const {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	return ExpressionFilter::CheckRowStatistics(context, expression,
+	                                            GetInputStatistics(partition, policy, owned_stats));
+}
+
+FilterPropagateResult PartitionFilterStatistics::CheckPruning(ClientContext &context, PartitionRowGroup &partition,
+                                                              MinMaxPolicy policy) const {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	return ExpressionFilter::CheckExpressionStatistics(context, expression,
+	                                                   GetInputStatistics(partition, policy, owned_stats));
 }
 
 } // namespace duckdb
