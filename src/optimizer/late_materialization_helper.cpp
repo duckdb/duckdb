@@ -14,6 +14,14 @@ unique_ptr<LogicalGet> LateMaterializationHelper::CreateLHSGet(const LogicalGet 
 	new_get->named_parameters = rhs.named_parameters;
 	new_get->bound_names = rhs.bound_names;
 	new_get->bound_aliases = rhs.bound_aliases;
+	// the copied bind data holds the files the consumed file filters left: a plan document states them for both scans
+	if (rhs.extra_info.file_filter_expressions) {
+		vector<unique_ptr<Expression>> file_filters;
+		for (auto &filter : *rhs.extra_info.file_filter_expressions) {
+			file_filters.push_back(filter->Copy());
+		}
+		new_get->extra_info.file_filter_expressions = std::move(file_filters);
+	}
 	new_get->input_table_types = rhs.input_table_types;
 	new_get->input_table_names = rhs.input_table_names;
 	auto &column_ids = rhs.GetColumnIds();

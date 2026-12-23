@@ -230,3 +230,15 @@ query I
 SELECT json_deserialize_plan(json_serialize_plan('SELECT y FROM json_execute_serialized_sql(json_serialize_sql(''SELECT 1 AS a, 2 AS a'')) AS r(x, y)', resolve_bindings := false)).sql LIKE '%json_execute_serialized_sql%';
 ----
 true
+
+# late materialization joins two scans on the position of a file: both hold the consumed file filter
+statement ok
+COPY (SELECT * FROM (VALUES (1, 100, 1), (1, 200, 2)) t(k, b, h)) TO '{TEMP_DIR}/late_hive' (FORMAT parquet, PARTITION_BY (h));
+
+statement ok
+SET VARIABLE late_sql = (SELECT json_deserialize_plan(json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/late_hive/*/*.parquet'', hive_partitioning := true) WHERE h = 2 ORDER BY k LIMIT 1', optimize := true, resolve_bindings := false)).sql);
+
+query I
+FROM query(getvariable('late_sql'));
+----
+200
