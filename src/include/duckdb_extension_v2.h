@@ -5328,7 +5328,11 @@ typedef struct {
 #define DUCKDB_EXTENSION_EXTERN extern duckdb_ext_api_v2 duckdb_ext_api;
 
 #ifdef _WIN32
+#ifdef DUCKDB_STATIC_BUILD
+#define DUCKDB_CAPI_ENTRY_VISIBILITY
+#else
 #define DUCKDB_CAPI_ENTRY_VISIBILITY __declspec(dllexport)
+#endif
 #else
 #define DUCKDB_CAPI_ENTRY_VISIBILITY __attribute__((visibility("default")))
 #endif
