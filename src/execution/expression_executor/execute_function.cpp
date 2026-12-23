@@ -22,7 +22,7 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 		return; // FIXME: get this working for STRUCT
 	}
 
-	// Track the sole non-constant child for the storage dictionary cache.
+	// Set input_col_idx accordingly, marking the expression as eligible for dictionary optimization
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &bound_function = expr.Cast<BoundFunctionExpression>();
@@ -33,7 +33,7 @@ ExecuteFunctionState::ExecuteFunctionState(const Expression &expr, ExpressionExe
 				continue; // Constant
 			}
 			if (input_col_idx.IsValid()) {
-				input_col_idx.SetInvalid();
+				input_col_idx.SetInvalid(); // Found more than 1 non-constant
 				break;
 			}
 			if (child.GetReturnType().InternalType() == PhysicalType::STRUCT) {
@@ -136,16 +136,6 @@ bool ExecuteFunctionState::TryExecuteDictionaryExpression(const BoundFunctionExp
 	result.Dictionary(output_dictionary, DictionaryVector::SelVector(unary_input), args.size());
 
 	return true;
-}
-
-//! Give saved argument buffers, shared with the input, their size back after a call that resized them
-static void RestoreArgumentBufferSizes(vector<buffer_ptr<VectorBuffer>> &buffers, idx_t count) {
-	for (auto &buffer : buffers) {
-		if (buffer) {
-			buffer->SetVectorSize(count);
-		}
-	}
-	buffers.clear();
 }
 
 bool ExecuteFunctionState::TryExecuteDenseFunction(const DataChunk &args, ExpressionState &state, Vector &result,
@@ -296,7 +286,12 @@ static void RestoreConstantArgumentCardinality(DataChunk &arguments, vector<buff
 	}
 	arguments.SetChildCardinality(count);
 	// the function can have replaced an argument's buffer (e.g. by flattening it)
-	RestoreArgumentBufferSizes(buffers, count);
+	for (auto &buffer : buffers) {
+		if (buffer) {
+			buffer->SetVectorSize(count);
+		}
+	}
+	buffers.clear();
 }
 
 static void ExecuteConstantSelectFunction(const BoundFunctionExpression &expr, DataChunk &args, ExpressionState &state,
