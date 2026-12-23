@@ -301,13 +301,14 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 
 void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &db,
                                      DatabaseModificationType modification) {
-	lock_guard<mutex> guard(modification_lock);
 	// Temporary objects are private to the connection, so a read-only transaction may still write them
 	if (IsReadOnly() && !db.IsTemporary()) {
 		throw TransactionException("Cannot write to database %s - transaction is launched in read-only mode",
 		                           db.GetName());
 	}
+	// Starting a transaction takes the transaction manager's locks: do so before taking the modification lock
 	auto &transaction = GetTransaction(context, db);
+	lock_guard<mutex> guard(modification_lock);
 	if (transaction.IsReadOnly()) {
 		transaction.SetReadWrite();
 	}
