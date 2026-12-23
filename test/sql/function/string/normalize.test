@@ -1,5 +1,5 @@
 # name: test/sql/function/string/normalize.test
-# description: Hangul syllable composition in nfc_normalize, COLLATE NFC and strip_accents
+# description: NFC, NFD, NFKC, NFKD, COLLATE NFC, COLLATE NFKC
 # group: [string]
 
 # U+11A7, chr(4519), is the Hangul TBase, which is not a trailing consonant, so it never composes onto an LV syllable.
@@ -50,15 +50,15 @@ INSERT INTO hangul VALUES
     (5, chr(44032) || chr(4519) || chr(4520)),
     (6, chr(44033))
 
-query II
-SELECT id, hex(nfc_normalize(s)) FROM hangul ORDER BY id
+query IIIII
+SELECT id, hex(nfc_normalize(s)), hex(nfd_normalize(s)), hex(nfkc_normalize(s)), hex(nfkd_normalize(s)) FROM hangul ORDER BY id
 ----
-1	EAB080E186A7
-2	EAB080
-3	NULL
-4	EAB080E186A7
-5	EAB080E186A7E186A8
-6	EAB081
+1	EAB080E186A7	E18480E185A1E186A7	EAB080E186A7	E18480E185A1E186A7
+2	EAB080	E18480E185A1	EAB080	E18480E185A1
+3	NULL	NULL	NULL	NULL
+4	EAB080E186A7	E18480E185A1E186A7	EAB080E186A7	E18480E185A1E186A7
+5	EAB080E186A7E186A8	E18480E185A1E186A7E186A8	EAB080E186A7E186A8	E18480E185A1E186A7E186A8
+6	EAB081	E18480E185A1E186A8	EAB081	E18480E185A1E186A8
 
 query I
 SELECT id FROM hangul WHERE s COLLATE NFC = chr(44032) ORDER BY id
@@ -76,6 +76,47 @@ SELECT count(*) AS n FROM hangul WHERE s IS NOT NULL GROUP BY s COLLATE NFC ORDE
 1
 1
 1
+2
+
+query II
+SELECT '①' COLLATE NFKC = '1', '①' COLLATE NFC = '1'
+----
+true	false
+
+statement ok
+CREATE TABLE compat (id INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO compat VALUES
+    (1, '①'),
+    (2, '1'),
+    (3, 'ﬁ'),
+    (4, 'fi'),
+    (5, NULL),
+    (6, 'e' || chr(769))
+
+query I
+SELECT id FROM compat WHERE s COLLATE NFKC = '1' ORDER BY id
+----
+1
+2
+
+query I
+SELECT id FROM compat WHERE s COLLATE NOCASE.NFKC = 'FI' ORDER BY id
+----
+3
+4
+
+query I
+SELECT id FROM compat WHERE s COLLATE NFKC = chr(233) ORDER BY id
+----
+6
+
+query I
+SELECT count(*) AS n FROM compat WHERE s IS NOT NULL GROUP BY s COLLATE NFKC ORDER BY n
+----
+1
+2
 2
 
 # strip_accents composes through the same step and keeps U+11A7, which is a letter and not a mark.
@@ -114,3 +155,10 @@ SELECT hex(nfkc_normalize(chr(233))),
        hex(nfkc_normalize('①'))
 ----
 C3A9	C3A9	61CCA0CC8B	31
+
+query IIII
+SELECT length(nfc_normalize(s)) AS input, length(nfd_normalize(s)) AS nfd,
+       length(nfkc_normalize(s)) AS nfkc, length(nfkd_normalize(s)) AS nfkd
+FROM (SELECT 'é' || chr(0) || 'z' AS s)
+----
+3	4	3	4

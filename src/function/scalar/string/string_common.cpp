@@ -1,14 +1,48 @@
 #include "duckdb/function/scalar/string_common.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/swar.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "utf8proc.hpp"
 
 namespace duckdb {
+
+idx_t FirstNonAscii(const char *input, idx_t n) {
+	// Check 8 bytes at a time
+	idx_t i = 0;
+	for (; i + SwarWord::SIZE <= n; i += SwarWord::SIZE) {
+		if (!SwarWord::IsAscii(Load<uint64_t>(const_data_ptr_cast(input + i)))) {
+			// non-ascii character in the next 8 bytes
+			break;
+		}
+	}
+
+	// Less than 8 bytes remain, or a non-ascii byte was found
+	for (; i < n; i++) {
+		if (input[i] & 0x80) {
+			return i;
+		}
+	}
+	return n;
+}
+
+bool IsAscii(const char *input, idx_t n) {
+	return FirstNonAscii(input, n) == n;
+}
+
+idx_t DecodeCodepoint(const char *input, idx_t size, int32_t &codepoint) {
+	D_ASSERT(size > 0);
+	auto bytes = utf8proc_iterate(const_uchar_ptr_cast(input), UnsafeNumericCast<utf8proc_ssize_t>(size), &codepoint);
+	if (bytes <= 0) {
+		throw InternalException("Invalid UTF-8 encountered in DecodeCodepoint");
+	}
+	return UnsafeNumericCast<idx_t>(bytes);
+}
 
 FilterPropagateResult PrefixFilterPrune(const FunctionStatisticsPruneInput &input) {
 	auto &children = input.function.GetChildren();

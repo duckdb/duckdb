@@ -15,67 +15,58 @@ struct NormalizeOperator {
 		if (IsAscii(input_data, input_length)) {
 			return input;
 		}
-		auto normalized_str = Normalize(input_data, input_length);
-		if (!normalized_str) {
-			// invalid UTF-8
+		char *normalized;
+		auto normalized_size = Normalize(input_data, input_length, &normalized);
+		if (normalized_size < 0 || !normalized) {
 			return input;
 		}
-		auto result_str = heap.AddString(normalized_str);
-		free(normalized_str);
+		auto result_str = heap.AddString(normalized, UnsafeNumericCast<idx_t>(normalized_size));
+		free(normalized);
 		return result_str;
 	}
 };
 
-void NFCNormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+template <auto Normalize>
+void NormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	D_ASSERT(args.ColumnCount() == 1);
 
-	UnaryExecutor::ExecuteString<string_t, string_t, NormalizeOperator<Utf8Proc::NFCNormalize>>(args.data[0], result);
-	StringVector::AddHeapReference(result, args.data[0]);
-}
-
-void NFDNormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() == 1);
-
-	UnaryExecutor::ExecuteString<string_t, string_t, NormalizeOperator<Utf8Proc::NFDNormalize>>(args.data[0], result);
-	StringVector::AddHeapReference(result, args.data[0]);
-}
-
-void NFKCNormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() == 1);
-
-	UnaryExecutor::ExecuteString<string_t, string_t, NormalizeOperator<Utf8Proc::NFKCNormalize>>(args.data[0], result);
-	StringVector::AddHeapReference(result, args.data[0]);
-}
-
-void NFKDNormalizeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() == 1);
-
-	UnaryExecutor::ExecuteString<string_t, string_t, NormalizeOperator<Utf8Proc::NFKDNormalize>>(args.data[0], result);
+	UnaryExecutor::ExecuteString<string_t, string_t, NormalizeOperator<Normalize>>(args.data[0], result);
 	StringVector::AddHeapReference(result, args.data[0]);
 }
 
 } // namespace
 
+ScalarFunction StripAccentsFun::GetFunction() {
+	ScalarFunction fun("strip_accents", {}, LogicalType::VARCHAR,
+	                   NormalizeFunction<Utf8Proc::Normalize<NormalizationForm::STRIP_ACCENTS>>);
+	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	return fun;
+}
+
 ScalarFunction NFCNormalizeFun::GetFunction() {
-	ScalarFunction fun("nfc_normalize", {}, LogicalType::VARCHAR, NFCNormalizeFunction);
+	ScalarFunction fun("nfc_normalize", {}, LogicalType::VARCHAR,
+	                   NormalizeFunction<Utf8Proc::Normalize<NormalizationForm::NFC>>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	return fun;
 }
 
 ScalarFunction NFDNormalizeFun::GetFunction() {
-	ScalarFunction fun("nfd_normalize", {}, LogicalType::VARCHAR, NFDNormalizeFunction);
+	ScalarFunction fun("nfd_normalize", {}, LogicalType::VARCHAR,
+	                   NormalizeFunction<Utf8Proc::Normalize<NormalizationForm::NFD>>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	return fun;
 }
 
 ScalarFunction NFKCNormalizeFun::GetFunction() {
-	ScalarFunction fun("nfkc_normalize", {}, LogicalType::VARCHAR, NFKCNormalizeFunction);
+	ScalarFunction fun("nfkc_normalize", {}, LogicalType::VARCHAR,
+	                   NormalizeFunction<Utf8Proc::Normalize<NormalizationForm::NFKC>>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	return fun;
 }
 
 ScalarFunction NFKDNormalizeFun::GetFunction() {
-	ScalarFunction fun("nfkd_normalize", {}, LogicalType::VARCHAR, NFKDNormalizeFunction);
+	ScalarFunction fun("nfkd_normalize", {}, LogicalType::VARCHAR,
+	                   NormalizeFunction<Utf8Proc::Normalize<NormalizationForm::NFKD>>);
 	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
 	return fun;
 }
