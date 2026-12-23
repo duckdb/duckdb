@@ -45,24 +45,38 @@ TEST_CASE("Rows emitted from a scanned hash join's dictionary outlive the scan",
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a AS SELECT range * 7 AS k FROM range(200000)"));
 	// a small build with long strings, so the hash join emits its rows from a dictionary
 	REQUIRE_NO_FAIL(
-	    con.Query("CREATE TABLE b AS SELECT range AS k, range % 100 AS k2, repeat('x', 40) || range::VARCHAR "
+	    con.Query("CREATE TABLE b AS SELECT range AS k, range % 100 AS k2, repeat('x', 20000) || range::VARCHAR "
 	              "AS payload FROM range(1000)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE c AS SELECT range AS k2 FROM range(3)"));
 
 	// the probe caches its few output rows and flushes them after the scan has finished
-	auto result = con.Query("SELECT count(*), sum(length(s.payload)), min(s.payload), max(s.payload) "
+	auto result = con.Query("SELECT count(*), sum(length(s.payload)), min(ltrim(s.payload, 'x')), "
+	                        "max(ltrim(s.payload, 'x')) "
 	                        "FROM (SELECT b.k2, b.payload FROM a RIGHT JOIN b ON a.k = b.k) s "
 	                        "JOIN c ON s.k2 = c.k2");
 	REQUIRE(CHECK_COLUMN(result, 0, {30}));
-	REQUIRE(CHECK_COLUMN(result, 1, {1284}));
-	REQUIRE(CHECK_COLUMN(result, 2, {"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0"}));
-	REQUIRE(CHECK_COLUMN(result, 3, {"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx902"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {600084}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"0"}));
+	REQUIRE(CHECK_COLUMN(result, 3, {"902"}));
 
-	// the table with the dictionary is kept until the query ends
+	// the table with the dictionary, and its reservation, are kept until the query ends
 	Connection monitor(db);
+	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('PhysicalOperator')"));
 	auto stream = OpenStream(con, "SELECT s.payload FROM (SELECT b.k2, b.payload FROM a RIGHT JOIN b ON a.k = b.k) s "
 	                              "JOIN c ON s.k2 = c.k2 ORDER BY 1");
 	auto chunk = stream->Fetch();
 	REQUIRE(chunk);
 	REQUIRE(HashTableMemory(monitor) > 0);
+	stream.reset();
+	REQUIRE_NO_FAIL(con.Query("CALL disable_logging()"));
+	result = con.Query("SELECT max(info['build_size']::BIGINT) FILTER (WHERE event = 'Finalize'), "
+	                   "max(info['reservation']::BIGINT) FILTER (WHERE event = 'Done') "
+	                   "FROM duckdb_logs_parsed('PhysicalOperator') "
+	                   "WHERE class = 'PhysicalHashJoin' AND parameters['Join Type'] = 'RIGHT'");
+	REQUIRE_NO_FAIL(*result);
+	auto build_size = result->Collection().GetValue(0, 0);
+	auto reservation = result->Collection().GetValue(1, 0);
+	INFO("build size " << build_size.ToString() << ", reservation at the end " << reservation.ToString());
+	REQUIRE(build_size.GetValue<int64_t>() > 16777216);
+	REQUIRE(reservation.GetValue<int64_t>() >= build_size.GetValue<int64_t>());
 }

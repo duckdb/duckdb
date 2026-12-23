@@ -1985,6 +1985,8 @@ void HashJoinGlobalSourceState::PrepareBuild(HashJoinGlobalSinkState &sink) {
 			ht.Reset();
 			sink.temporary_memory_state->SetZero();
 		}
+		DUCKDB_LOG(sink.context, PhysicalOperatorLogType, op, "PhysicalHashJoin", "Done",
+		           {{"reservation", to_string(sink.temporary_memory_state->GetReservation())}});
 		return;
 	}
 
