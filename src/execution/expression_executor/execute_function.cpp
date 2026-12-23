@@ -146,7 +146,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(DataChunk &args, ExpressionSt
 		return false;
 	}
 	idx_t lane_width = GetTypeIdSize(result.GetType().InternalType());
-	idx_t stored_width = lane_width;
+	idx_t stored_width = sizeof(int64_t); // the widest dense lane, lowered only by narrow FOR inputs
 	idx_t dictionary_size = 0;
 	optional_ptr<const SelectionVector> input_sel;
 	std::array<optional_ptr<Vector>, 2> dense_inputs;
@@ -197,6 +197,7 @@ bool ExecuteFunctionState::TryExecuteDenseFunction(DataChunk &args, ExpressionSt
 	if (!dictionary || dictionary->data.size() != dictionary_size || aliased) {
 		dictionary = make_buffer<DictionaryEntry>(Vector(result.GetType(), dictionary_size));
 	}
+	ForVector::Discard(dictionary->data); // a reused entry can still be FOR from the previous call
 	FlatVector::ValidityMutable(dictionary->data).Reset(dictionary_size);
 	kernel(*dense_inputs[0], dense_inputs[1], dictionary->data, dictionary_size);
 	result.Dictionary(dictionary, *input_sel, args.size());

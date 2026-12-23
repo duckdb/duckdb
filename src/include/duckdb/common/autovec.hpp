@@ -60,18 +60,6 @@
 
 namespace duckdb {
 struct AutoVec {
-	//! Types that benefit from staging range comparisons as booleans on the supported targets.
-	template <class T>
-	static constexpr bool SupportsBatchRangeChecks() {
-		// NEON can compare unsigned 64-bit lanes directly and narrow the results efficiently.
-#if defined(__aarch64__)
-		constexpr idx_t max_width = 8;
-#else
-		constexpr idx_t max_width = 4;
-#endif
-		return DUCKDB_AUTOVEC && std::is_integral<T>::value && sizeof(T) >= 2 && sizeof(T) <= max_width;
-	}
-
 	static uint8_t PackBooleanByte(const bool *matches) {
 		// Pack values without depending on bool's object representation.
 		uint8_t bytes[8];
