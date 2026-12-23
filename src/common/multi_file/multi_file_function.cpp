@@ -70,25 +70,6 @@ bool MultiFileGlobalState::FileIsUnneeded(idx_t file_idx) {
 	return !row_counting_broken && counted_file_rows >= row_limit.GetIndex() && file_idx >= counted_file_index;
 }
 
-bool MultiFileGlobalState::PastOpenHorizon(idx_t file_idx) {
-	// the files already counted are proven to cover the row limit from the horizon on
-	const auto open_horizon = FileOpenHorizon();
-	return open_horizon.IsValid() && file_idx >= open_horizon.GetIndex();
-}
-
-optional_idx MultiFileGlobalState::FileOpenHorizon() {
-	if (!UseFileRowStop()) {
-		return optional_idx();
-	}
-	UpdateCountedFileRows();
-	if (row_counting_broken || counted_file_rows < row_limit.GetIndex()) {
-		// nothing proven yet: opening ahead must proceed unhindered, an unknown or low count never gates it
-		return optional_idx();
-	}
-	// proven: no file at or past the counted prefix is needed
-	return counted_file_index;
-}
-
 MultiFileFilterProjection::MultiFileFilterProjection(ClientContext &context, const MultiFileReaderData &reader_data,
                                                      const MultiFileGlobalState &gstate,
                                                      ExpressionExecutor &mapping_executor) {

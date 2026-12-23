@@ -517,9 +517,6 @@ public:
 		idx_t files_ahead = 0;
 		bool progress_guaranteed = false;
 		while (!progress_guaranteed || read_ahead.CanScheduleOpen(files_ahead)) {
-			if (gstate.PastOpenHorizon(file_index)) {
-				return;
-			}
 			const bool has_file_to_read = file_index < gstate.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(gstate, parallel_lock)) {
 				return;
@@ -578,9 +575,6 @@ public:
 		idx_t file_index = global_state.file_index;
 		idx_t i = 0;
 		while (i < file_lookahead_limit) {
-			if (global_state.PastOpenHorizon(file_index)) {
-				return false;
-			}
 			// Try to get new files to open in this loop too otherwise we will only ever open 1 file ahead
 			const bool has_file_to_read = file_index < global_state.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(global_state, parallel_lock)) {

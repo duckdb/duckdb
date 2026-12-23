@@ -235,14 +235,10 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	void CaptureFileRowCount(MultiFileReaderData &reader_data);
 	//! Whether the files before this index are already known to cover the row limit [requires the lock]
 	bool FileIsUnneeded(idx_t file_idx);
-	//! Whether the file at this index is past the point where opening it can be needed [requires the lock]
-	bool PastOpenHorizon(idx_t file_idx);
 
 private:
 	//! Accumulate the row counts of the files in list order, as they become known [requires the lock]
 	void UpdateCountedFileRows();
-	//! The first file index not needed for the row limit, only when the counted prefix proves it [requires the lock]
-	optional_idx FileOpenHorizon();
 
 	//! Total rows the files before counted_file_index are known to emit
 	idx_t counted_file_rows = 0;
