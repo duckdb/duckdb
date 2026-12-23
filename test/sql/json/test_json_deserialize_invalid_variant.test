@@ -69,6 +69,12 @@ SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no
 ----
 {}	OBJECT()
 
+# a VARIANT_NULL at the root of a row that is not NULL, as variant_bytes_to_variant returns it for an encoded null
+query II
+SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[0, 0]], ''));
+----
+NULL	VARIANT_NULL
+
 # values that the root does not reach are not read
 query II
 SELECT v::VARCHAR, variant_typeof(v) FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[5, 0], [30, 4]], '\\x2A\\x00\\x00\\x00\\x00'));
@@ -310,17 +316,6 @@ value is not valid for type VARIANT
 
 statement error
 SELECT * FROM json_execute_serialized_sql(variant(no_keys(), NULL, [[5, 0]], '\\x2A\\x00\\x00\\x00'));
-----
-value is not valid for type VARIANT
-
-# a NULL at the root is a NULL VARIANT instead
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[0, 0]], '')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[0, 0]], ''));
 ----
 value is not valid for type VARIANT
 

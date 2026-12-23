@@ -137,3 +137,16 @@ SELECT variant_typeof(v), v::VARCHAR
 FROM (SELECT variant_bytes_to_variant('\x01\x00\x00\x28\x26\xFF\xFF\xFF\xFF\x3F\x22\x8A\x09\x7A\xC4\x86\x5A\xA8\x4C\x3B\x4B'::BLOB) AS v);
 ----
 DECIMAL(38, 38)	.99999999999999999999999999999999999999
+
+# an encoded null is a VARIANT_NULL at the root of a row that is not NULL
+query II
+SELECT v IS NULL, variant_typeof(v) FROM (SELECT variant_bytes_to_variant('\x01\x00\x00\x00'::BLOB) AS v);
+----
+false	VARIANT_NULL
+
+# using the CTE twice copies the plan through the serializer, which reads the constant back
+query II
+WITH c AS (SELECT variant_bytes_to_variant('\x01\x00\x00\x00'::BLOB) AS v)
+SELECT a.v::VARCHAR, b.v::VARCHAR FROM c a, c b;
+----
+NULL	NULL

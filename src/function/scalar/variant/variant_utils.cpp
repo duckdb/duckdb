@@ -638,7 +638,7 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		}
 	}
 
-	// values: the root is the first one, and a NULL at the root is a NULL VARIANT instead
+	// values: the root is the first one
 	if (values.empty()) {
 		return false;
 	}
@@ -658,7 +658,7 @@ bool VariantUtils::ValueIsValid(const Value &variant) {
 		}
 		const auto type = static_cast<VariantLogicalType>(type_id);
 		if (type != VariantLogicalType::OBJECT && type != VariantLogicalType::ARRAY) {
-			if (!PrimitiveIsValid(type, blob, offset) || (i == 0 && type == VariantLogicalType::VARIANT_NULL)) {
+			if (!PrimitiveIsValid(type, blob, offset)) {
 				return false;
 			}
 			continue;
