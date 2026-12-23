@@ -88,3 +88,35 @@ EXPLAIN WITH params AS (SELECT '7' AS a FROM range(3) WHERE range > 0 LIMIT 1)
 SELECT count(*) FROM t JOIN params p ON t.h = p.a;
 ----
 logical_opt	<REGEX>:.*Filters: h = '7'.*
+
+# Pass-through projections still propagate constants to downstream expressions and filters.
+query II
+EXPLAIN WITH seed AS (SELECT '6' AS a), pass AS (SELECT a FROM seed), params AS (SELECT a::BIGINT + 1 AS a FROM pass)
+SELECT count(*) FROM t JOIN params p ON t.g = p.a;
+----
+logical_opt	<REGEX>:.*Filters: g = 7.*
+
+# Identity projections over constant-producing operators are omitted from the physical plan.
+statement ok
+SET explain_output='PHYSICAL_ONLY';
+
+statement ok
+CREATE TABLE ins_t (a INTEGER, b TIMESTAMP, c VARCHAR);
+
+statement ok
+PREPARE ins_stmt AS INSERT INTO ins_t VALUES ($1, NULL, $2);
+
+query II
+EXPLAIN (FORMAT JSON) EXECUTE ins_stmt(1, 'x');
+----
+physical_plan	<!REGEX>:.*"name":\s*"PROJECTION".*
+
+query II
+EXPLAIN (FORMAT JSON) INSERT INTO ins_t VALUES (1, NULL, 'x');
+----
+physical_plan	<!REGEX>:.*"name":\s*"PROJECTION".*
+
+query II
+EXPLAIN (FORMAT JSON) WITH s AS (SELECT g + 1 AS a, 7 AS b FROM t) SELECT a, b FROM s;
+----
+physical_plan	<!REGEX>:.*"name":\s*"PROJECTION".*"name":\s*"PROJECTION".*
