@@ -156,13 +156,25 @@ RowGroupCollection::RowGroupCollection(shared_ptr<DataTableInfo> info_p, BlockMa
       next_row_id(total_rows_p), info(std::move(info_p)), types(std::move(types_p)),
       owned_row_groups(make_shared_ptr<RowGroupSegmentTree>(*this, row_start)), allocation_size(0),
       row_group_append_mode(RowGroupAppendMode::APPEND_TO_EXISTING) {
-	// If the table contains shredded types (variant / geometry) then we can't append to an existing row group
 	for (auto &type : types) {
-		if (TypeVisitor::Contains(type, LogicalTypeId::VARIANT) ||
-		    TypeVisitor::Contains(type, LogicalTypeId::GEOMETRY) ||
-		    TypeVisitor::Contains(type, LogicalTypeId::GEOGRAPHY)) {
-			row_group_append_mode = RowGroupAppendMode::REQUIRE_NEW;
-			can_append_to_checkpointed_row_group = false;
+		TypeVisitor::Contains(type, [&](const LogicalType &child) {
+			switch (child.id()) {
+			case LogicalTypeId::VARIANT:
+			case LogicalTypeId::GEOMETRY:
+			case LogicalTypeId::GEOGRAPHY:
+				// Shredded types (variant / geometry) cannot append to an existing row group
+				row_group_append_mode = RowGroupAppendMode::REQUIRE_NEW;
+				can_append_to_checkpointed_row_group = false;
+				break;
+			default:
+				break;
+			}
+			if (RowGroup::RequiresScannedValueVerification(child.id())) {
+				requires_scanned_value_verification = true;
+			}
+			return !can_append_to_checkpointed_row_group && requires_scanned_value_verification;
+		});
+		if (!can_append_to_checkpointed_row_group && requires_scanned_value_verification) {
 			break;
 		}
 	}

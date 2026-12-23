@@ -403,8 +403,8 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 		}
 		auto &type = types[column.GetPrimaryIndex()];
 		column_scans[i].Initialize(*context, type, column, &GetOptions());
-		// Keep reader casts and ENUM validation ahead of the row predicate.
-		if (filter_before_fetch && (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM))) {
+		// Keep reader casts and scanned value validation ahead of the row predicate.
+		if (filter_before_fetch && (HasScanCast(column_scans[i]) || RowGroup::RequiresScannedValueVerification(type))) {
 			filter_before_fetch = false;
 		}
 	}
@@ -1092,6 +1092,15 @@ static void VerifyEnumValue(const Value &value) {
 	}
 }
 
+bool RowGroup::RequiresScannedValueVerification(LogicalTypeId type_id) {
+	return type_id == LogicalTypeId::ENUM;
+}
+
+bool RowGroup::RequiresScannedValueVerification(const LogicalType &type) {
+	return TypeVisitor::Contains(type,
+	                             [](const LogicalType &child) { return RequiresScannedValueVerification(child.id()); });
+}
+
 void RowGroup::VerifyScannedValues(const DataChunk &chunk) {
 	for (auto &vector : chunk.data) {
 		// the entry of a NULL can hold anything: only look at the validity if an entry is out of range
@@ -1331,7 +1340,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		result.ReferenceColumns(columns, projection->column_ids);
 	}
 	result.SetChildCardinality(count);
-	VerifyScannedValues(result);
+	if (GetCollection().RequiresScannedValueVerification()) {
+		VerifyScannedValues(result);
+	}
 	if (!filter_before_fetch && filter_info.HasMultiColumnRowFilters()) {
 		SelectionVector selected;
 		auto selected_count = filter_info.SelectRows(result, selected, count);
