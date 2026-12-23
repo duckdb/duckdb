@@ -28,6 +28,22 @@ EXPLAIN SELECT count(*) FROM ti WHERE i::NUMERIC = 5.4::NUMERIC;
 ----
 physical_plan	<!REGEX>:.*i = 5.*
 
+# a fractional NUMERIC constant rounds to the adjacent integer and the range comparison follows the rounding
+query II
+EXPLAIN SELECT count(*) FROM ti WHERE i::NUMERIC > 5.4::NUMERIC;
+----
+physical_plan	<REGEX>:.*Filters: i > 5.*
+
+query II
+EXPLAIN SELECT count(*) FROM ti WHERE i::NUMERIC < 5.4::NUMERIC;
+----
+physical_plan	<REGEX>:.*Filters: i <= 5.*
+
+query II
+EXPLAIN SELECT count(*) FROM ti WHERE i::NUMERIC >= 5.5::NUMERIC;
+----
+physical_plan	<REGEX>:.*Filters: i >= 6.*
+
 query I
 SELECT i FROM ti WHERE i::NUMERIC = 5::NUMERIC;
 ----

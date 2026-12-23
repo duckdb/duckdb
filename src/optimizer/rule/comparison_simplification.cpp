@@ -79,6 +79,11 @@ static bool DateTimestampComparisonIsInvertible(ClientContext &context, BoundFun
 	return true;
 }
 
+//! Numeric types including NUMERIC, which LogicalType::IsNumeric does not cover
+static bool IsAnyNumeric(const LogicalType &type) {
+	return type.IsNumeric() || type.id() == LogicalTypeId::NUMERIC;
+}
+
 //! For a constant c that lies between two adjacent values of x and is rounded to one of them, picks the range
 //! comparison with the rounded constant that gives the same result: x < 3.4 -> x <= 3, x < 3.5 -> x < 4
 static bool CompareWithRoundedConstant(BoundFunctionExpression &expr, bool column_ref_left, bool rounded_up) {
@@ -125,7 +130,7 @@ static bool ConstantCastIsInvertible(ClientContext &context, BoundFunctionExpres
 			return true;
 		}
 		// only numeric casts round a non-matching constant to an adjacent source value
-		if (!target_type.IsNumeric() || !cast_type.IsNumeric()) {
+		if (!IsAnyNumeric(target_type) || !IsAnyNumeric(cast_type)) {
 			return false;
 		}
 		return CompareWithRoundedConstant(expr, column_ref_left, *roundtrip > constant_value);
