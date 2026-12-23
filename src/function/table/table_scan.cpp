@@ -430,7 +430,7 @@ private:
 	atomic<idx_t> returned_rows {0};
 
 	//! Whether enough rows were emitted to stop claiming assignments. Only the claim of new assignments checks
-	//! this: an executor always completes the assignment it holds, so the parallel over-read is bounded by the
+	//! this. An executor always completes the assignment it holds, so the parallel over-read is bounded by the
 	//! assignments in flight (one row group per executor, plus any read-ahead jobs already produced).
 	bool ScanLimitReached() const {
 		return row_limit.IsValid() && returned_rows.load(std::memory_order_relaxed) >= row_limit.GetIndex();

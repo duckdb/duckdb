@@ -2531,7 +2531,7 @@ idx_t ParquetReader::NumRows() const {
 }
 
 optional_idx ParquetReader::TryGetFileRowCount() const {
-	// a scan emits the rows of the row groups. Sum those: the footer's own total is not validated against them.
+	// a scan emits the rows of the row groups. Sum those. The footer's own total is not validated against them.
 	idx_t total_rows = 0;
 	for (auto &group : GetFileMetadata()->row_groups) {
 		if (group.num_rows < 0 ||
