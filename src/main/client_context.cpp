@@ -1,4 +1,5 @@
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -10,11 +11,9 @@
 #include "duckdb/common/serializer/buffered_file_writer.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/uuid.hpp"
-#include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/active_query_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -26,7 +25,6 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/query_result.hpp"
-#include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/parsed_data/create_function_info.hpp"
@@ -39,7 +37,6 @@
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/binder.hpp"
-#include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -48,7 +45,11 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/log_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/arrow.hpp"
+#include "duckdb/main/settings/logging.hpp"
+#include "duckdb/main/settings/transaction.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/main/result_format.hpp"
 #include "duckdb/main/result_set_manager.hpp"
 #include "duckdb/parser/statement/transaction_statement.hpp"
@@ -240,6 +241,19 @@ void ClientContext::Destroy() {
 	CleanupInternal(lock);
 }
 
+void ClientContext::LeaveSharedTransaction() {
+	if (Exception::UncaughtException() || !transaction.IsInSharedTransaction()) {
+		return;
+	}
+	try {
+		Destroy();
+	} catch (...) {
+		// the transaction cannot be left while the active query may still be running
+		return;
+	}
+	RollbackActiveTransaction();
+}
+
 void ClientContext::ProcessError(ErrorData &error, const string &query) const {
 	error.FinalizeError();
 	if (Settings::Get<ErrorsAsJSONSetting>(*this)) {
@@ -311,12 +325,11 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	}
 	if (statement->type == StatementType::EXECUTE_STATEMENT) {
 		// the profiler state set up when preparing is gone by the time the statement is executed
-		auto &prepared_statements = ClientData::Get(context).prepared_statements;
-		auto entry = prepared_statements.find(statement->Cast<ExecuteStatement>().name);
-		if (entry == prepared_statements.end()) {
+		auto prepared = ClientData::Get(context).prepared_statements.Find(statement->Cast<ExecuteStatement>().name);
+		if (!prepared) {
 			return false;
 		}
-		return IsExplainAnalyze(context, entry->second->unbound_statement.get());
+		return IsExplainAnalyze(context, prepared->unbound_statement.get());
 	}
 	if (statement->type != StatementType::EXPLAIN_STATEMENT) {
 		return false;
@@ -325,11 +338,49 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	return explain.explain_type == ExplainType::EXPLAIN_ANALYZE;
 }
 
-shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
-                                                                                 unique_ptr<SQLStatement> statement,
-                                                                                 const QueryParameters &parameters) {
+//! Optimize and physically plan a replacement, which keeps no plan if that fails with an error it can fall back on
+static void PlanReplacement(ClientContext &context, PreparedStatementReplacement &replacement) {
+	auto planner = std::move(replacement.planner);
+	try {
+		// optimized with the values of this execution, so a parameter that optimization invalidates still runs it
+		replacement.prepared->Bind(context, replacement.execution->bind_values);
+		planner->Optimize();
+		auto physical_timer = QueryProfiler::Get(context).StartTimer<MetricPhysicalPlannerTotalTime>();
+		// planning the prepare leaves the plan of the statement in the prepared statement
+		PhysicalPlanGenerator(context).Plan(std::move(planner->plan));
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!PreparedStatementReplacement::CanFallBack(*replacement.execution, error.Type())) {
+			throw;
+		}
+		// later executions under this path bind with their values
+		replacement.plan_source = ReplacementPlan::NONE;
+		auto &search_path = ClientData::Get(context).catalog_search_path->GetPaths();
+		replacement.prepared = replacement.prepared->CopyWithoutPlan(search_path, replacement.prepared->kept_binding);
+	}
+	if (replacement.plan_source == ReplacementPlan::KEEP &&
+	    !replacement.prepared->ParametersFit(context, replacement.execution->bind_values)) {
+		// optimization invalidated a parameter, so the plan serves this execution only
+		replacement.plan_source = ReplacementPlan::THIS_EXECUTION;
+	}
+}
+
+shared_ptr<PreparedStatementData> ClientContext::AcceptPlannedStatement(PlannedStatement &planned) {
+	if (planned.replacement) {
+		// later executions of the prepared statement use its replacement
+		ClientData::Get(*this).prepared_statements.Insert(planned.replacement->name,
+		                                                  std::move(planned.replacement->prepared));
+	}
+	return std::move(planned.prepared);
+}
+
+ClientContext::PlannedStatement ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
+                                                                               unique_ptr<SQLStatement> statement,
+                                                                               const QueryParameters &parameters) {
 	StatementType statement_type = statement->type;
-	auto result = make_shared_ptr<PreparedStatementData>(statement_type);
+	PlannedStatement planned;
+	planned.prepared = make_shared_ptr<PreparedStatementData>(statement_type);
+	auto &result = planned.prepared;
 
 	auto &profiler = QueryProfiler::Get(*this);
 	profiler.StartQuery(statement->query, IsExplainAnalyze(*this, statement.get()));
@@ -345,8 +396,29 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
 		logical_planner.reuse_prepared_plans = true;
 		logical_planner.CreatePlan(std::move(statement));
-		D_ASSERT(logical_planner.plan || logical_planner.reused_statement ||
+		D_ASSERT(logical_planner.plan || logical_planner.reused_statement || logical_planner.replacement ||
 		         !logical_planner.properties.bound_all_parameters);
+	}
+	auto &replacement = logical_planner.replacement;
+	if (replacement && replacement->plan_source != ReplacementPlan::NONE) {
+		PlanReplacement(*this, *replacement);
+		auto &prepared = *replacement->prepared;
+		auto &execution = *replacement->execution;
+		if (prepared.physical_plan) {
+			logical_planner.names = prepared.names;
+			logical_planner.types = prepared.types;
+			logical_planner.reused_statement = replacement->prepared;
+		} else {
+			// the statement prepared again cannot run this execution, which binds with its values instead
+			auto planner_timer = profiler.StartTimer<MetricPlannerTotalTime>();
+			logical_planner.PlanExecuteWithValues(execution);
+		}
+		if (replacement->plan_source == ReplacementPlan::THIS_EXECUTION) {
+			// later executions bind with their values, as for any statement whose plan is not kept
+			auto &search_path = ClientData::Get(*this).catalog_search_path->GetPaths();
+			replacement->prepared =
+			    replacement->prepared->CopyWithoutPlan(search_path, replacement->prepared->kept_binding);
+		}
 	}
 	if (logical_planner.reused_statement) {
 		// re-use the physical plan of the prepared statement
@@ -356,7 +428,8 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		result->physical_plan = make_uniq<PhysicalPlan>(Allocator::Get(*this));
 		result->physical_plan->SetRoot(logical_planner.reused_statement->physical_plan->Root());
 		result->reused_statement = std::move(logical_planner.reused_statement);
-		return result;
+		planned.replacement = std::move(replacement);
+		return planned;
 	}
 
 	if (logical_planner.properties.bound_all_parameters) {
@@ -370,7 +443,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 	result->value_map = std::move(logical_planner.value_map);
 	if (!logical_planner.properties.bound_all_parameters) {
 		// not all parameters were bound - return
-		return result;
+		return planned;
 	}
 
 	// Convert the logical query plan into a physical query plan.
@@ -380,7 +453,8 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		result->physical_plan = physical_planner.Plan(std::move(logical_plan));
 	}
 	D_ASSERT(result->physical_plan);
-	return result;
+	planned.replacement = std::move(replacement);
+	return planned;
 }
 
 shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientContextLock &lock,
@@ -396,9 +470,9 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 	if (can_request_rebind) {
 		bool rebind = false;
 		// if any registered state can request a rebind we do the binding on a copy first
-		shared_ptr<PreparedStatementData> result;
+		PlannedStatement planned;
 		try {
-			result = CreatePreparedStatementInternal(lock, statement->Copy(), parameters);
+			planned = CreatePreparedStatementInternal(lock, statement->Copy(), parameters);
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
 			// check if any registered client context state wants to try a rebind
@@ -412,22 +486,24 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatement(ClientC
 				throw;
 			}
 		}
-		if (result) {
+		if (planned.prepared) {
 			D_ASSERT(!rebind);
 			for (auto &state : context->GetRegisteredState().States()) {
-				auto info = state->OnFinalizePrepare(*this, *result, PreparedStatementMode::PREPARE_AND_EXECUTE);
+				auto info =
+				    state->OnFinalizePrepare(*this, *planned.prepared, PreparedStatementMode::PREPARE_AND_EXECUTE);
 				if (info == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 					rebind = true;
 				}
 			}
 		}
 		if (!rebind) {
-			return result;
+			return AcceptPlannedStatement(planned);
 		}
 		// an extension wants to do a rebind - do it once
 	}
 
-	return CreatePreparedStatementInternal(lock, std::move(statement), parameters);
+	auto planned = CreatePreparedStatementInternal(lock, std::move(statement), parameters);
+	return AcceptPlannedStatement(planned);
 }
 
 QueryProgress ClientContext::GetQueryProgress() {
@@ -467,7 +543,17 @@ bool ClientContext::ErrorInvalidatesQueryTransaction(ExceptionType type) {
 	if (active_query && active_query->ExpandsIntoSeveral() && active_query->Wrote()) {
 		return true;
 	}
+	// The same holds for a statement that wrote before it failed, e.g. the rows a parallel insert or a DML CTE added
+	if (active_query && active_query->writes > 0) {
+		return true;
+	}
 	return ErrorInvalidatesTransaction(type);
+}
+
+void ClientContext::CountWrite() {
+	if (active_query) {
+		active_query->writes++;
+	}
 }
 
 bool ClientContext::ErrorInvalidatesTransaction(ExceptionType type) {
@@ -504,36 +590,6 @@ vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientCo
 		ProcessError(error, query);
 		error.Throw();
 	}
-}
-
-unique_ptr<LogicalOperator> ClientContext::ExtractPlan(const string &query) {
-	auto lock = LockContext();
-
-	auto statements = ParseStatementsInternal(*lock, query, false);
-	if (statements.size() != 1) {
-		throw InvalidInputException("ExtractPlan can only prepare a single statement");
-	}
-	statements[0] = ExpandSingleStatementInternal(*lock, std::move(statements[0]),
-	                                              "ExtractPlan can only prepare a single statement");
-
-	unique_ptr<LogicalOperator> plan;
-	RunFunctionInTransactionInternal(*lock, [&]() {
-		Planner planner(*this);
-		planner.CreatePlan(std::move(statements[0]));
-		D_ASSERT(planner.plan);
-
-		plan = std::move(planner.plan);
-
-		Optimizer optimizer(*planner.binder, *this);
-		plan = optimizer.Optimize(std::move(plan));
-
-		LogicalPlanVerifier::Verify(*this, *plan);
-		// the resolver checks the column references against the operator types, which the optimizer leaves stale
-		plan->ResolveOperatorTypes();
-		ColumnBindingResolver resolver;
-		resolver.VisitOperator(*plan);
-	});
-	return plan;
 }
 
 //! Snapshot the metadata that the PreparedStatement handle exposes to the user
@@ -599,17 +655,17 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	QueryParameters parameters;
 	auto result = RunStatementInternal(lock, std::move(prepare), parameters, false);
 	result->ThrowIfError();
-	auto entry = client_data->prepared_statements.find(Identifier(name));
-	if (entry == client_data->prepared_statements.end()) {
+	auto registered = client_data->prepared_statements.Find(Identifier(name));
+	if (!registered) {
 		throw InternalException("PREPARE succeeded but the prepared statement was not registered");
 	}
 	return make_uniq<PreparedStatement>(shared_from_this(), std::move(name), std::move(statement_query),
-	                                    GetPreparedStatementInfo(*entry->second));
+	                                    GetPreparedStatementInfo(*registered));
 }
 
 void ClientContext::RemovePreparedStatement(const string &name) {
 	auto lock = LockContext();
-	client_data->prepared_statements.erase(Identifier(name));
+	client_data->prepared_statements.Erase(Identifier(name));
 }
 
 unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> statement) {
@@ -910,8 +966,8 @@ void ClientContext::LogQueryInternal(ClientContextLock &, const string &query) {
 #ifdef DUCKDB_FORCE_QUERY_LOG
 		try {
 			string log_path(DUCKDB_FORCE_QUERY_LOG);
-			client_data->log_query_writer = make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*this), log_path,
-			                                                              BufferedFileWriter::DEFAULT_OPEN_FLAGS);
+			client_data->log_query_writer = make_uniq<BufferedFileWriter>(
+			    FileSystem::GetFileSystem(*this), GetContext(), log_path, BufferedFileWriter::DEFAULT_OPEN_FLAGS);
 		} catch (...) {
 			return;
 		}
@@ -1211,6 +1267,11 @@ bool ClientContext::HasQueryDeadline() const {
 }
 
 bool ClientContext::QueryDeadlinePassed() const {
+	// Running out of time after an irreversible operation (e.g. a COMMIT) must not fail the query, just like an
+	// interrupt must not. This includes the deadline of the base client of an internal connection.
+	if (interrupt_state.load(std::memory_order_relaxed) == ClientInterruptState::INTERRUPTS_SUPPRESSED) {
+		return false;
+	}
 	if (query_deadline.IsValid()) {
 		auto now = NumericCast<idx_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 		if (now >= query_deadline.GetIndex()) {
@@ -1240,9 +1301,10 @@ void ClientContext::DisableProfiling() {
 
 void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 	RunFunctionInTransaction([&]() {
+		// look the function up where it is created: in the system catalog, under its whole schema path
+		auto schema_path = info.GetQualifiedName().SchemaPath();
 		auto existing_function = Catalog::GetEntry<ScalarFunctionCatalogEntry>(
-		    *this,
-		    QualifiedName(Identifier::InvalidCatalog(), info.GetQualifiedName().Schema(), info.GetFunctionName()),
+		    *this, QualifiedName::FromCatalogSchema(Identifier::SystemCatalog(), schema_path, info.GetFunctionName()),
 		    OnEntryNotFound::RETURN_NULL);
 		if (existing_function) {
 			auto &new_info = info.Cast<CreateScalarFunctionInfo>();
@@ -1259,6 +1321,10 @@ void ClientContext::RegisterFunction(CreateFunctionInfo &info) {
 
 void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info) {
 	auto type = info.type;
+	if (transaction.IsInherited()) {
+		throw TransactionException(
+		    "a connection that inherited its transaction cannot start, join, commit or roll back a transaction");
+	}
 	if (type == TransactionType::COMMIT && transaction.HasActiveTransaction() &&
 	    ValidChecker::IsInvalidated(ActiveTransaction())) {
 		// transaction is invalidated - turn COMMIT into ROLLBACK
@@ -1286,6 +1352,9 @@ void ClientContext::RunTransactionStatementInternal(const TransactionInfo &info)
 		}
 		break;
 	}
+	case TransactionType::JOIN_TRANSACTION:
+		transaction.JoinTransaction(info.share_id);
+		break;
 	case TransactionType::COMMIT:
 		if (transaction.IsAutoCommit()) {
 			throw TransactionException("cannot commit - no transaction is active");
@@ -1417,7 +1486,7 @@ void ClientContext::Append(TableDescription &description, ColumnDataCollection &
 	vector<Identifier> expected_names;
 	auto query = Appender::ConstructQuery(description, table_name, expected_names);
 	auto table_ref = BaseAppender::GetColumnDataTableRef(collection, table_name, expected_names);
-	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name.GetIdentifierName());
+	auto stmt = BaseAppender::ParseStatement(*this, std::move(table_ref), query, table_name);
 	Append(std::move(stmt));
 }
 

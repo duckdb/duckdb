@@ -1,13 +1,17 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/capi/capi_function_signature.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/capi/capi_internal.hpp"
 #include "duckdb/main/capi/capi_internal_table.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -170,6 +174,9 @@ void CTableFunction(ClientContext &context, TableFunctionInput &data_p, DataChun
 	bind_data.info.function(ToCTableFunctionInfo(function_info), reinterpret_cast<duckdb_data_chunk>(&output));
 	if (!function_info.success) {
 		throw InvalidInputException(function_info.error);
+	}
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
 	}
 }
 

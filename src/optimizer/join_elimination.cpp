@@ -3,16 +3,13 @@
 #include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
-#include "duckdb/optimizer/distinctness.hpp"
+#include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/column_binding.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/planner/operator/logical_cte.hpp"
-#include "duckdb/planner/operator/logical_cteref.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
 #include <utility>
 
 namespace duckdb {
@@ -26,70 +23,6 @@ static bool AnyVolatile(const LogicalOperator &op) {
 		}
 	});
 	return is_volatile;
-}
-
-RemovedSubtreeEffects::RemovedSubtreeEffects(LogicalOperator &plan) {
-	CollectDefinitions(plan);
-}
-
-void RemovedSubtreeEffects::CollectDefinitions(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
-		materialized_ctes.emplace(op.Cast<LogicalCTE>().table_index, op);
-	} else if (op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		recursive_ctes.insert(op.Cast<LogicalCTE>().table_index);
-	}
-	for (auto &child : op.children) {
-		CollectDefinitions(*child);
-	}
-}
-
-bool RemovedSubtreeEffects::DefinitionHasEffect(TableIndex cte_index) {
-	auto known = definition_has_effect.find(cte_index);
-	if (known != definition_has_effect.end()) {
-		return known->second;
-	}
-	auto cte = materialized_ctes.find(cte_index);
-	if (cte == materialized_ctes.end()) {
-		// a reference to something that is not defined in this plan: assume the worst
-		return true;
-	}
-	// a materialized CTE cannot reference itself, so the definition is known before it is asked about again
-	const bool has_effect = HasEffect(*cte->second.get().children[0]);
-	definition_has_effect.emplace(cte_index, has_effect);
-	return has_effect;
-}
-
-bool RemovedSubtreeEffects::HasEffect(LogicalOperator &subtree) {
-	if (AnyVolatile(subtree)) {
-		return true;
-	}
-	switch (subtree.type) {
-	case LogicalOperatorType::LOGICAL_INSERT:
-	case LogicalOperatorType::LOGICAL_DELETE:
-	case LogicalOperatorType::LOGICAL_UPDATE:
-	case LogicalOperatorType::LOGICAL_MERGE_INTO:
-		return true;
-	case LogicalOperatorType::LOGICAL_GET:
-		if (subtree.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
-			return true;
-		}
-		break;
-	case LogicalOperatorType::LOGICAL_CTE_REF: {
-		auto cte_index = subtree.Cast<LogicalCTERef>().cte_index;
-		if (recursive_ctes.find(cte_index) == recursive_ctes.end() && DefinitionHasEffect(cte_index)) {
-			return true;
-		}
-		break;
-	}
-	default:
-		break;
-	}
-	for (auto &child : subtree.children) {
-		if (HasEffect(*child)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 void JoinElimination::OptimizeChild(LogicalOperator &op, idx_t child_idx, JoinElimination &child_optimizer,
@@ -112,8 +45,7 @@ void JoinElimination::OptimizeChild(LogicalOperator &op, idx_t child_idx, JoinEl
 void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 	while (true) {
 		auto &join = *op;
-		// the pipelines of the two sides inherit the references of the operators above; whatever they find below (table
-		// filters) stays theirs
+		// the pipelines of the two sides inherit the references of the operators above
 		auto left_child = CreateChildren();
 		auto right_child = CreateChildren();
 		// the joins below must keep the columns this join's conditions read
@@ -147,7 +79,7 @@ void JoinElimination::OptimizeJoin(unique_ptr<LogicalOperator> &op) {
 		OptimizeJoinChild(join, 0, *left_child);
 		OptimizeJoinChild(join, 1, *right_child);
 		removed_joins += left_child->removed_joins + right_child->removed_joins;
-		if (!TryEliminateJoin(op, *left_child, *right_child)) {
+		if (!TryEliminateJoin(op)) {
 			return;
 		}
 		removed_joins++;
@@ -201,10 +133,6 @@ void JoinElimination::OptimizeOperator(unique_ptr<LogicalOperator> &op_ptr, bool
 		break;
 	}
 
-	if (op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().table_filters.HasFilters()) {
-		pipe_info.has_filter = true;
-	}
-
 	if (op.children.size() == 1) {
 		OptimizeChild(op, 0, *this, true);
 		return;
@@ -227,8 +155,7 @@ bool JoinElimination::RemovedJoin() const {
 	return removed_joins > 0;
 }
 
-bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op, JoinElimination &left_child,
-                                       JoinElimination &right_child) {
+bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
 	idx_t inner_idx = 1;
 	idx_t outer_idx = 0;
@@ -243,7 +170,6 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op, JoinElim
 	default:
 		return false;
 	}
-	auto &inner_child = inner_idx == 0 ? left_child : right_child;
 	auto &outer_projection_map = outer_idx == 0 ? join.left_projection_map : join.right_projection_map;
 	if (join.filter_pushdown) {
 		return false;
@@ -268,14 +194,13 @@ bool JoinElimination::TryEliminateJoin(unique_ptr<LogicalOperator> &op, JoinElim
 		// its outer rows, whatever the inner side holds (a SINGLE join raises an error on a second match, so it is
 		// left to the proof below)
 		is_removable = true;
-	} else if (!inner_child.pipe_info.has_filter) {
+	} else {
 		// b) the inner side is distinct on the columns its equality conditions compare: every outer row finds at
-		// most one match, so the join returns exactly its outer rows. The other conditions only filter the matches.
+		// most one match, so the join returns exactly its outer rows. The other conditions only filter the matches,
+		// and so does a filter on the inner side, pushed into a scan or not: it only removes inner rows.
 		// The plan below this join is not rewritten any more, so the unique sets are inferred on a stable plan
-		column_binding_set_t inner_keys;
-		Distinctness distinctness(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
-		is_removable = Distinctness::GetJoinEqualityKeys(join, inner_idx, inner_keys) &&
-		               distinctness.IsDistinctOn(*join.children[inner_idx], inner_keys);
+		RelationProperties properties(DistinctnessPropagation::UNARY_OPERATORS_AND_JOINS);
+		is_removable = properties.HasAtMostOneMatch(*join.children[inner_idx], join.conditions, inner_idx);
 	}
 	if (is_removable) {
 		op = LogicalJoin::PromoteJoinSide(std::move(join.children[outer_idx]), std::move(outer_projection_map));

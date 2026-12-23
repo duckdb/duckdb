@@ -1,0 +1,114 @@
+# name: test/sql/json/issues/issue29790.test
+# description: JSON string subscripts use the shape of the document
+# group: [issues]
+
+require json
+
+query TTT
+SELECT ('{"0":"k"}'::JSON)['0'], ('{"0":"k"}'::JSON)->'0', ('{"0":"k"}'::JSON)."0"
+----
+"k"	"k"	"k"
+
+query TTT
+SELECT ('{"01":"padded","1":"other"}'::JSON)['01'],
+       ('{"+1":"plus"}'::JSON)['+1'],
+       ('{"4294967296":"large"}'::JSON)['4294967296']
+----
+"padded"	"plus"	"large"
+
+query TTTTT
+SELECT ('[7,8]'::JSON)['1'], ('[7,8]'::JSON)[1], ('[7,8]'::JSON)['01'],
+       ('[7,8]'::JSON)['2'], ('[7,8]'::JSON)['4294967296']
+----
+8	8	8	NULL	NULL
+
+query TT
+SELECT ('{"":"empty"}'::JSON)[''], ('[7,8]'::JSON)['1'::JSON]
+----
+"empty"	NULL
+
+query TIII
+SELECT ('{"0":null}'::JSON)['0']::VARCHAR,
+       ('{"1":"v"}'::JSON)['0'] IS NULL,
+       ('42'::JSON)['0'] IS NULL,
+       (NULL::JSON)['0'] IS NULL
+----
+null	true	true	true
+
+statement ok
+CREATE TABLE subscript_inputs(id VARCHAR, doc JSON, key VARCHAR);
+
+statement ok
+INSERT INTO subscript_inputs VALUES
+    ('array', '[7,8]', '1'),
+    ('array_path', '[7,8]', '$[1]'),
+    ('null_key', '{"0":"k"}', NULL),
+    ('object', '{"0":"k"}', '0'),
+    ('object_path', '{"x":"path","$.x":"literal"}', '$.x'),
+    ('object_pointer', '{"x":"path","/x":"literal"}', '/x');
+
+query TT
+SELECT id, doc[key] FROM subscript_inputs ORDER BY id
+----
+array	8
+array_path	NULL
+null_key	NULL
+object	"k"
+object_path	"literal"
+object_pointer	"literal"
+
+query TT
+SELECT id, json_extract(doc, key)
+FROM subscript_inputs WHERE id IN ('array_path', 'object_path', 'object_pointer') ORDER BY id
+----
+array_path	8
+object_path	"path"
+object_pointer	"path"
+
+statement ok
+PREPARE typed_subscript AS SELECT doc[$1::VARCHAR] FROM subscript_inputs WHERE id = $2;
+
+query T
+EXECUTE typed_subscript('0', 'object')
+----
+"k"
+
+query T
+EXECUTE typed_subscript('1', 'array')
+----
+8
+
+statement ok
+PREPARE inferred_subscript AS SELECT doc[$1] FROM subscript_inputs WHERE id = 'array';
+
+query T
+EXECUTE inferred_subscript('1')
+----
+8
+
+query T
+EXECUTE inferred_subscript(1)
+----
+8
+
+statement ok
+CREATE SEQUENCE subscript_evaluations;
+
+query T
+SELECT (CASE WHEN nextval('subscript_evaluations') > 0 THEN '[7,8]' ELSE '[]' END::JSON)['1']
+----
+8
+
+query I
+SELECT currval('subscript_evaluations')
+----
+1
+
+# A user macro must not intercept the operator's internal function.
+statement ok
+CREATE MACRO __internal_json_subscript(doc, key) AS 42;
+
+query TI
+SELECT ('{"0":"k"}'::JSON)['0'], __internal_json_subscript('{"0":"k"}', '0')
+----
+"k"	42

@@ -4,18 +4,121 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
+#include "duckdb/common/vector/shared_child_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
 
+static idx_t UsedBytes(const map<idx_t, idx_t> &segments_by_used) {
+	return segments_by_used.empty() ? 0 : segments_by_used.rbegin()->first;
+}
+
+void ColumnDataSharedChildAccounting::SetUsed(Entry &entry, idx_t previous_used) {
+	used_size = used_size - previous_used + UsedBytes(entry.segments_by_used);
+}
+
+void ColumnDataSharedChildAccounting::AddReference(idx_t id, idx_t size, idx_t used) {
+	auto inserted = entries.emplace(id, Entry {size, {}});
+	auto &entry = inserted.first->second;
+	if (inserted.second) {
+		allocation_size += size;
+	}
+	const auto previous_used = UsedBytes(entry.segments_by_used);
+	entry.segments_by_used[used]++;
+	SetUsed(entry, previous_used);
+}
+
+void ColumnDataSharedChildAccounting::UpdateUsed(idx_t id, idx_t previous, idx_t used) {
+	auto &entry = entries.find(id)->second;
+	const auto previous_used = UsedBytes(entry.segments_by_used);
+	auto count = entry.segments_by_used.find(previous);
+	D_ASSERT(count != entry.segments_by_used.end());
+	if (--count->second == 0) {
+		entry.segments_by_used.erase(count);
+	}
+	entry.segments_by_used[used]++;
+	SetUsed(entry, previous_used);
+}
+
+void ColumnDataSharedChildAccounting::RemoveReference(idx_t id, idx_t used) {
+	auto it = entries.find(id);
+	D_ASSERT(it != entries.end());
+	auto &entry = it->second;
+	const auto previous_used = UsedBytes(entry.segments_by_used);
+	auto count = entry.segments_by_used.find(used);
+	D_ASSERT(count != entry.segments_by_used.end());
+	if (--count->second == 0) {
+		entry.segments_by_used.erase(count);
+	}
+	// the used size drops to the longest prefix the remaining segments reference
+	SetUsed(entry, previous_used);
+	if (entry.segments_by_used.empty()) {
+		allocation_size -= entry.size;
+		entries.erase(it);
+	}
+}
+
+ColumnDataSegmentSharedChildren::ColumnDataSegmentSharedChildren(
+    shared_ptr<ColumnDataSharedChildAccounting> accounting_p)
+    : accounting(std::move(accounting_p)) {
+}
+
+ColumnDataSegmentSharedChildren::~ColumnDataSegmentSharedChildren() {
+	ReleaseAccounting();
+}
+
+void ColumnDataSegmentSharedChildren::ReleaseAccounting() {
+	for (auto &entry : sizes) {
+		accounting->RemoveReference(entry.first, entry.second.second);
+	}
+}
+
+idx_t ColumnDataSegmentSharedChildren::Add(SharedChildPrefix prefix) {
+	D_ASSERT(Enabled() && prefix);
+	// the collection accounts each distinct storage once, its used size is the longest prefix still referenced
+	const auto id = prefix.StorageId();
+	const auto allocation = prefix.AllocationSize();
+	const auto used = prefix.Count() * prefix.TypeSize();
+	auto entry = sizes.emplace(id, make_pair(allocation, used));
+	if (entry.second) {
+		accounting->AddReference(id, allocation, used);
+	} else if (used > entry.first->second.second) {
+		accounting->UpdateUsed(id, entry.first->second.second, used);
+		entry.first->second.second = used;
+	}
+	prefixes.push_back(std::move(prefix));
+	return prefixes.size() - 1;
+}
+
+void ColumnDataSegmentSharedChildren::Reset() {
+	ReleaseAccounting();
+	sizes.clear();
+	prefixes.clear();
+}
+
+void ColumnDataSegmentSharedChildren::MoveAccounting(shared_ptr<ColumnDataSharedChildAccounting> target) {
+	D_ASSERT(Enabled() && target);
+	if (target == accounting) {
+		return;
+	}
+	for (auto &entry : sizes) {
+		target->AddReference(entry.first, entry.second.first, entry.second.second);
+	}
+	ReleaseAccounting();
+	accounting = std::move(target);
+}
+
 ColumnDataCollectionSegment::ColumnDataCollectionSegment(shared_ptr<ColumnDataAllocator> allocator_p,
-                                                         vector<LogicalType> types_p)
+                                                         vector<LogicalType> types_p,
+                                                         shared_ptr<ColumnDataSharedChildAccounting> accounting)
     : allocator(std::move(allocator_p)), total_allocated(0), last_chunk_total_allocated(0), constant_metadata_size(0),
-      types(std::move(types_p)), count(0), heap(make_shared_ptr<StringHeap>(allocator->GetAllocator())) {
+      types(std::move(types_p)), count(0), shared_children(std::move(accounting)),
+      heap(make_shared_ptr<StringHeap>(allocator->GetAllocator())) {
 }
 
 void ColumnDataCollectionSegment::Reset() {
@@ -28,19 +131,43 @@ void ColumnDataCollectionSegment::Reset() {
 	child_indices.clear();
 	dictionaries.clear();
 	dictionary_map.clear();
+	shared_children.Reset();
 	heap->GetAllocator().Reset();
 }
 
-idx_t ColumnDataCollectionSegment::GetDataSize(idx_t type_size) {
-	return AlignValue(type_size * STANDARD_VECTOR_SIZE);
+VectorDataIndex ColumnDataCollectionSegment::AddSharedLargeVector(SharedChildPrefix prefix, ChunkMetaData &chunk_meta,
+                                                                  VectorDataIndex prev_index) {
+	// like every LARGE_FLAT entry it holds more than a vector, a count-0 head would hide the rest of its chain
+	D_ASSERT(prefix && prefix.Count() > STANDARD_VECTOR_SIZE);
+	const auto count_p = prefix.Count();
+	VectorMetaData meta_data;
+	// the capacity equals the count, so appends continue on a new entry instead of writing into shared data
+	meta_data.count = NumericCast<uint32_t>(count_p);
+	meta_data.representation = ColumnDataRepresentation::LARGE_FLAT;
+	// chunk estimates charge the bytes the reference covers
+	total_allocated += count_p * prefix.TypeSize();
+	meta_data.shared_child_slot = shared_children.Add(std::move(prefix));
+
+	VectorDataIndex index(vector_data.size());
+	vector_data.push_back(std::move(meta_data));
+	if (prev_index.IsValid()) {
+		GetVectorData(prev_index).next_data = index;
+	}
+	return index;
 }
 
-validity_t *ColumnDataCollectionSegment::GetValidityPointerForWriting(data_ptr_t base_ptr, idx_t type_size) {
-	return reinterpret_cast<validity_t *>(base_ptr + GetDataSize(type_size));
+idx_t ColumnDataCollectionSegment::GetDataSize(idx_t type_size, idx_t capacity) {
+	return AlignValue(type_size * capacity);
 }
 
-validity_t *ColumnDataCollectionSegment::GetValidityPointer(data_ptr_t base_ptr, idx_t type_size, idx_t count) {
-	auto validity_mask = reinterpret_cast<validity_t *>(base_ptr + GetDataSize(type_size));
+validity_t *ColumnDataCollectionSegment::GetValidityPointerForWriting(data_ptr_t base_ptr, idx_t type_size,
+                                                                      idx_t capacity) {
+	return reinterpret_cast<validity_t *>(base_ptr + GetDataSize(type_size, capacity));
+}
+
+validity_t *ColumnDataCollectionSegment::GetValidityPointer(data_ptr_t base_ptr, idx_t type_size, idx_t count,
+                                                            idx_t capacity) {
+	auto validity_mask = reinterpret_cast<validity_t *>(base_ptr + GetDataSize(type_size, capacity));
 
 	// Optimized check to see if all entries are valid
 	for (idx_t i = 0; i < (count / ValidityMask::BITS_PER_VALUE); i++) {
@@ -94,6 +221,30 @@ VectorDataIndex ColumnDataCollectionSegment::AllocateVectorInternal(const Logica
 		                      chunk_state);
 	}
 	return result;
+}
+
+VectorDataIndex ColumnDataCollectionSegment::AllocateLargeVector(idx_t type_size, idx_t count,
+                                                                 ChunkMetaData &chunk_meta,
+                                                                 ChunkManagementState *chunk_state) {
+	D_ASSERT(count > STANDARD_VECTOR_SIZE);
+	VectorMetaData meta_data;
+	// the capacity equals the count, so appends continue on a new entry
+	meta_data.count = NumericCast<uint32_t>(count);
+	meta_data.representation = ColumnDataRepresentation::LARGE_FLAT;
+
+	VectorDataIndex index(vector_data.size());
+	vector_data.push_back(std::move(meta_data));
+	AllocateVectorStorage(index, GetDataSize(type_size, count) + ValidityMask::ValidityMaskSize(count), chunk_meta,
+	                      chunk_state);
+	return index;
+}
+
+idx_t ColumnDataCollectionSegment::GetVectorCapacity(const VectorMetaData &vdata) {
+	if (vdata.representation == ColumnDataRepresentation::LARGE_FLAT) {
+		// allocated for exactly its rows
+		return vdata.count;
+	}
+	return STANDARD_VECTOR_SIZE;
 }
 
 VectorDataIndex ColumnDataCollectionSegment::AllocateVector(const LogicalType &type, ChunkMetaData &chunk_meta,
@@ -319,16 +470,24 @@ idx_t ColumnDataCollectionSegment::ReadVectorInternal(ChunkManagementState &stat
 	auto internal_type = vector_type.InternalType();
 	auto type_size = GetTypeIdSize(internal_type);
 	auto &vdata = GetVectorData(vector_index);
-	D_ASSERT(vdata.is_allocated);
+	const auto shared_head = IsSharedListChild(vdata);
+	D_ASSERT(vdata.is_allocated || shared_head);
 
-	auto base_ptr = allocator->GetDataPointer(state, vdata.block_id, vdata.offset);
-	auto validity_data = GetValidityPointer(base_ptr, type_size, vdata.count);
-	if (!vdata.next_data.IsValid() && state.properties != ColumnDataScanProperties::DISALLOW_ZERO_COPY) {
+	const auto zero_copy = state.properties != ColumnDataScanProperties::DISALLOW_ZERO_COPY;
+	if (!vdata.next_data.IsValid() && zero_copy && shared_head) {
+		// a complete shared list child: reference the shared storage through a scan-local view
+		SharedChildVector::SetView(result, GetSharedListChild(vdata));
+		return vdata.count;
+	}
+	if (!vdata.next_data.IsValid() && zero_copy) {
 		// no next data, we can do a zero-copy read of this vector
+		const auto capacity = GetVectorCapacity(vdata);
+		auto base_ptr = allocator->GetDataPointer(state, vdata.block_id, vdata.offset);
+		auto validity_data = GetValidityPointer(base_ptr, type_size, vdata.count, capacity);
 		if (TypeHasData(result.GetType())) {
 			FlatVector::SetData(result, base_ptr, count_t(vdata.count));
 		}
-		FlatVector::ValidityMutable(result).Initialize(validity_data, STANDARD_VECTOR_SIZE);
+		FlatVector::ValidityMutable(result).Initialize(validity_data, capacity);
 		FlatVector::SetSize(result, count_t(vdata.count));
 		return vdata.count;
 	}
@@ -343,6 +502,8 @@ idx_t ColumnDataCollectionSegment::ReadVectorInternal(ChunkManagementState &stat
 		vector_count += current_vdata.count;
 		next_index = current_vdata.next_data;
 	}
+	// the values are overwritten below, a borrowed buffer is replaced instead of copied
+	FlatVector::PrepareForOverwrite(result, vector_count);
 	// resize the result vector
 	result.Reserve(vector_count);
 	next_index = vector_index;
@@ -352,12 +513,24 @@ idx_t ColumnDataCollectionSegment::ReadVectorInternal(ChunkManagementState &stat
 	idx_t current_offset = 0;
 	while (next_index.IsValid()) {
 		auto &current_vdata = GetVectorData(next_index);
-		base_ptr = allocator->GetDataPointer(state, current_vdata.block_id, current_vdata.offset);
-		validity_data = GetValidityPointer(base_ptr, type_size, current_vdata.count);
+		if (IsSharedListChild(current_vdata)) {
+			if (type_size > 0) {
+				GetSharedListChild(current_vdata).CopyTo(target_data + current_offset * type_size);
+			}
+			// shared storage holds no NULLs
+			target_validity.SliceInPlace(ValidityMask(nullptr, current_vdata.count), current_offset, 0,
+			                             current_vdata.count);
+			current_offset += current_vdata.count;
+			next_index = current_vdata.next_data;
+			continue;
+		}
+		const auto current_capacity = GetVectorCapacity(current_vdata);
+		auto base_ptr = allocator->GetDataPointer(state, current_vdata.block_id, current_vdata.offset);
+		auto validity_data = GetValidityPointer(base_ptr, type_size, current_vdata.count, current_capacity);
 		if (type_size > 0) {
 			memcpy(target_data + current_offset * type_size, base_ptr, current_vdata.count * type_size);
 		}
-		ValidityMask current_validity(validity_data, STANDARD_VECTOR_SIZE);
+		ValidityMask current_validity(validity_data, current_capacity);
 		target_validity.SliceInPlace(current_validity, current_offset, 0, current_vdata.count);
 		current_offset += current_vdata.count;
 		next_index = current_vdata.next_data;
@@ -375,7 +548,8 @@ idx_t ColumnDataCollectionSegment::ReadVector(ChunkManagementState &state, Vecto
 		FlatVector::SetSize(result, 0);
 		return 0;
 	}
-	if (vdata.representation != ColumnDataRepresentation::FLAT) {
+	if (vdata.representation == ColumnDataRepresentation::CONSTANT ||
+	    vdata.representation == ColumnDataRepresentation::DICTIONARY) {
 		return ReadCompactVector(state, vector_index, result);
 	}
 	auto vcount = ReadVectorInternal(state, vector_index, result);

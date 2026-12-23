@@ -70,7 +70,7 @@ SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k = f.k AND f.k >
 4	40
 5	50
 
-# 6: an uncorrelated IN whose subquery filters its key (the left side is a scan, not a CTE reference: left alone)
+# 6: an uncorrelated IN whose subquery filters its key
 query II
 SELECT * FROM fact f WHERE f.k IN (SELECT k FROM dim WHERE k > 2) ORDER BY ALL
 ----
@@ -479,11 +479,11 @@ EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k = f.k A
 ----
 logical_opt	<!REGEX>:(?s).*Filters:[^│\n]*│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
-# 6 an uncorrelated IN over a scan: no CTE reference on the left side (left alone)
+# 6 an uncorrelated IN also restricts an ordinary scan
 query II
 EXPLAIN SELECT * FROM fact f WHERE f.k IN (SELECT k FROM dim WHERE k > 2);
 ----
-logical_opt	<!REGEX>:(?s).*Filters: k > 2 *│[^\n]*\n[^\n]*│ Table: \S*fact .*
+logical_opt	<REGEX>:(?s).*Filters: (k > 2|\(k > 2\) AND \(k <= 7\)) *│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
 # 16b a comparison of the bare key with a constant: transferred
 query II
@@ -503,11 +503,11 @@ EXPLAIN WITH c AS MATERIALIZED (SELECT * FROM fact) SELECT * FROM c WHERE k IN (
 ----
 logical_opt	<!REGEX>:(?s).*'abc'.*'abc'.*
 
-# 10 null-safe: a NULL test is not a comparison with constants, the outer scan stays unfiltered
+# 10 null-safe: a NULL test is a guaranteed key constraint
 query II
 EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k IS NOT DISTINCT FROM f.k AND f.k IS NULL);
 ----
-logical_opt	<!REGEX>:(?s).*Filters:[^│\n]*│[^\n]*\n[^\n]*│ Table: \S*fact .*
+logical_opt	<REGEX>:(?s).*Filters: k IS NULL *│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
 # 10b null-safe with a comparison: NULL fails the comparison on either side
 query II
@@ -515,11 +515,11 @@ EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k IS NOT 
 ----
 logical_opt	<REGEX>:(?s).*Filters: k > 2 *│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
-# 29 an OR over the outer key is not a comparison with constants either
+# 29 an OR over the outer key is a guaranteed key constraint too
 query II
 EXPLAIN SELECT * FROM fact f WHERE EXISTS (SELECT 1 FROM dim d WHERE d.k = f.k AND (f.k < 2 OR f.k > 3));
 ----
-logical_opt	<!REGEX>:(?s).*Filters:[^│\n]*│[^\n]*\n[^\n]*│ Table: \S*fact .*
+logical_opt	<REGEX>:(?s).*Filters:[^│\n]*k < 2[^│\n]*k > 3[^│\n]*│[^\n]*\n[^\n]*│ Table: \S*fact .*
 
 # 12 a predicate on another column of the subquery: nothing for the key
 query II

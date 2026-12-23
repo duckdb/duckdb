@@ -109,6 +109,11 @@ optional_ptr<const Expression> WindowRangeBoundary::Match(const Expression &expr
 	return call.GetChildren()[1].get();
 }
 
+const LogicalType &WindowRangeBoundary::LogicalOffsetType() const {
+	// the binder records the logical arguments of a call of two operands
+	return arguments.size() == 2 && arguments[1].IsComplete() ? arguments[1] : offset_type;
+}
+
 void WindowRangeCast::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(100, "source_type", source_type);
 	serializer.WriteProperty(101, "target_type", target_type);

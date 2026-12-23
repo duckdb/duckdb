@@ -2,23 +2,31 @@ module: column_data_collection
 handles:
 
   column_data_collection:
-    description: | 
+    description: |
       A column data collection represents a set of (buffer-managed) data chunks.
-      
-      You can append chunks to the collection iteratively, and then scan the collection back to retrieve the chunks in order. 
-      DuckDB will manage the memory for the chunks, and transparently offload chunks to disk if necessary.
-      A collection shall not be scanned while it is being appended to, and vice versa.
-      A collection shall not be appended to concurrently, but it can be scanned concurrently by multiple threads using a shared scan state and per-thread worker scan states. For concurrent appends, consider creating multiple collections and "combining" them into one collection at the end.
+
+      You can append chunks to the collection iteratively, and then scan the collection back to retrieve the chunks in
+      order. DuckDB will manage the memory for the chunks, and transparently offload chunks to disk if necessary. A
+      collection shall not be scanned while it is being appended to, and vice versa. A collection shall not be appended
+      to concurrently, but it can be scanned concurrently by multiple threads using a shared scan state and per-thread
+      worker scan states. For concurrent appends, consider creating multiple collections and "combining" them into one
+      collection at the end.
 
   # For scanning
   column_data_collection_shared_scan_state:
-    description: "Opaque state handle for shared state across multiple threads scanning a column data collection. This is used to coordinate work distribution, track global progress, or store any other state that needs to be shared across threads during the scan of the collection."
+    description: "Opaque state handle for shared state across multiple threads scanning a column data collection. This is
+      used to coordinate work distribution, track global progress, or store any other state that needs to be shared across
+      threads during the scan of the collection."
   column_data_collection_worker_scan_state:
-    description: "Opaque state handle for local state while scanning a column data collection. This is used to track progress and any other state that needs to be maintained on a per-thread basis across calls while scanning the collection. It also keeps the buffers backing the most recently scanned chunk alive: chunks are scanned zero-copy, so a scanned chunk's data is only valid until the worker state's next scan call or its destruction."
+    description: "Opaque state handle for local state while scanning a column data collection. This is used to track progress
+      and any other state that needs to be maintained on a per-thread basis across calls while scanning the collection. It
+      also keeps the buffers backing the most recently scanned chunk alive: chunks are scanned zero-copy, so a scanned chunk's
+      data is only valid until the worker state's next scan call or its destruction."
 
   # For appending
   column_data_collection_append_state:
-    description: "Opaque state handle for appending to a column data collection. This is used to track progress and any other state that needs to be maintained across calls while appending to the collection."
+    description: "Opaque state handle for appending to a column data collection. This is used to track progress and any other
+      state that needs to be maintained across calls while appending to the collection."
 
 functions:
   # -----------------------------------------------------------------------
@@ -26,11 +34,13 @@ functions:
   # -----------------------------------------------------------------------
   column_data_collection_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Creates an empty column data collection from a factory.
 
-      Allocates a new, empty column data collection, drawing its buffers from the factory's database. The collection starts with no chunks and is ready to have chunks appended to it. A collection must have at least one column; an empty types array is rejected with INVALID_INPUT.
+      Allocates a new, empty column data collection, drawing its buffers from the factory's database. The collection
+      starts with no chunks and is ready to have chunks appended to it. A collection must have at least one column; an
+      empty types array is rejected with INVALID_INPUT.
     role: constructor
     parameters:
       factory:
@@ -40,7 +50,9 @@ functions:
         type: logical_type
         indirection: 1
         const: true
-        description: Pointer to an array of logical_type handles, one per column. This defines the schema for the chunks that will be stored in the collection. All chunks appended to this collection must have vectors that conform to these types.
+        description: Pointer to an array of logical_type handles, one per column. This defines the schema for the chunks
+          that will be stored in the collection. All chunks appended to this collection must have vectors that conform
+          to these types.
       types_count:
         type: idx
         description: Number of elements in the types_array.
@@ -53,21 +65,20 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   # Reset
   column_data_collection_reset:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Drops all buffered rows, keeping the column types.
 
-      Drops all buffered rows and releases their memory. The column types are
-      unchanged and the collection is immediately appendable again. Existing
-      append and scan states are invalidated. Use
-      `[[column_data_collection_clear]]` instead to keep the memory for the
-      next appends.
+      Drops all buffered rows and releases their memory. The column types are unchanged and the collection is
+      immediately appendable again. Existing append and scan states are invalidated. Use
+      `[[column_data_collection_clear]]` instead to keep the memory for the next appends.
     belongs_to: column_data_collection
     parameters:
       collection:
@@ -77,20 +88,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   column_data_collection_clear:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-02" ]
+      - ["unstable", "v2.0.0", "2026-09-02"]
     description: |
       Drops all buffered rows, keeping the column types and the memory.
 
-      Like `[[column_data_collection_reset]]`, but the buffers are retained
-      rather than released, so the next appends write into memory that is
-      already allocated. Use this when the collection is refilled repeatedly.
-      The column types are unchanged and the collection is immediately
-      appendable again. Existing append and scan states are invalidated.
+      Like `[[column_data_collection_reset]]`, but the buffers are retained rather than released, so the next appends
+      write into memory that is already allocated. Use this when the collection is refilled repeatedly. The column types
+      are unchanged and the collection is immediately appendable again. Existing append and scan states are invalidated.
     belongs_to: column_data_collection
     parameters:
       collection:
@@ -100,17 +110,19 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   # Destroy
   column_data_collection_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys a column data collection and all its chunks.
 
-      Cleans up the collection and all resources associated with it, including all contained chunks. Sets the collection handle to NULL.
+      Cleans up the collection and all resources associated with it, including all contained chunks. Sets the collection
+      handle to NULL.
     role: destructor
     parameters:
       collection:
@@ -122,24 +134,30 @@ functions:
   # Combine
   column_data_collection_combine:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Merges the source collection into the target collection, consuming the source in the process.
 
-      Transfers all chunks from the source collection to the target collection. This destroys the source collection, setting the source handle to NULL. The two collections must have the same column types, and must have been created from factories of the same database: the transferred chunks keep their original buffers, so combining collections from different databases would tie the target to a buffer manager it does not own.
+      Transfers all chunks from the source collection to the target collection. This destroys the source collection,
+      setting the source handle to NULL. The two collections must have the same column types, and must have been created
+      from factories of the same database: the transferred chunks keep their original buffers, so combining collections
+      from different databases would tie the target to a buffer manager it does not own.
     parameters:
       target:
         type: column_data_collection
-        description: The collection to merge into. After the call, this collection will contain all chunks from both collections.
+        description: The collection to merge into. After the call, this collection will contain all chunks from both
+          collections.
       source:
         type: column_data_collection
         indirection: 1
-        description: The collection to merge from. This collection will be destroyed by this operation and its handle set to NULL.
+        description: The collection to merge from. This collection will be destroyed by this operation and its handle
+          set to NULL.
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   # -----------------------------------------------------------------------
@@ -147,11 +165,12 @@ functions:
   # -----------------------------------------------------------------------
   column_data_collection_row_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Returns the total number of rows across all chunks in the collection.
 
-      Sums the row counts of all chunks in the collection. This is the total number of rows represented by the collection, which may be more than the number of rows in any individual chunk.
+      Sums the row counts of all chunks in the collection. This is the total number of rows represented by the
+      collection, which may be more than the number of rows in any individual chunk.
     role: getter
     belongs_to: column_data_collection
     parameters:
@@ -167,7 +186,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   ## -----------------------------------------------------------------------
@@ -175,11 +195,12 @@ functions:
   ## -----------------------------------------------------------------------
   column_data_collection_append_state_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Initializes an append state for the collection.
 
-      Returns an append state handle that can be used to append chunks to the collection while maintaining any necessary state across calls.
+      Returns an append state handle that can be used to append chunks to the collection while maintaining any necessary
+      state across calls.
     belongs_to: column_data_collection
     parameters:
       collection:
@@ -194,16 +215,18 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   column_data_collection_append_state_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys an append state handle.
 
-      Cleans up any resources associated with the append state. After this call, the state handle must not be used again.
+      Cleans up any resources associated with the append state. After this call, the state handle must not be used
+      again.
     role: destructor
     belongs_to: column_data_collection
     parameters:
@@ -215,15 +238,14 @@ functions:
 
   column_data_collection_append:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Appends a data chunk to the collection.
 
-      Appends a copy of the given chunk to the end of the collection. The
-      chunk's column count and types must equal the collection's exactly; a
-      mismatch is rejected with INVALID_INPUT before anything is copied.
-      VARCHAR values must already contain valid UTF-8; this function does not validate text.
-      Complex-typed vectors may be flattened in place by the copy.
+      Appends a copy of the given chunk to the end of the collection. The chunk's column count and types must equal the
+      collection's exactly; a mismatch is rejected with INVALID_INPUT before anything is copied. VARCHAR values must
+      already contain valid UTF-8; this function does not validate text. Complex-typed vectors may be flattened in place
+      by the copy.
     belongs_to: column_data_collection
     parameters:
       collection:
@@ -239,7 +261,8 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   ## -----------------------------------------------------------------------
@@ -247,11 +270,12 @@ functions:
   ## -----------------------------------------------------------------------
   column_data_collection_shared_scan_state_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Initializes a shared scan state for the collection.
 
-      Returns a shared scan state handle that can be used by multiple threads to coordinate scanning of the collection. Caller owns the returned state and must destroy it via column_data_collection_shared_scan_state_destroy when done.
+      Returns a shared scan state handle that can be used by multiple threads to coordinate scanning of the collection.
+      Caller owns the returned state and must destroy it via column_data_collection_shared_scan_state_destroy when done.
     parameters:
       collection:
         type: column_data_collection
@@ -265,16 +289,18 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   column_data_collection_shared_scan_state_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys a shared scan state handle.
 
-      Cleans up any resources associated with the shared scan state. After this call, the state handle must not be used again.
+      Cleans up any resources associated with the shared scan state. After this call, the state handle must not be used
+      again.
     role: destructor
     parameters:
       state:
@@ -285,11 +311,13 @@ functions:
 
   column_data_collection_worker_scan_state_create:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Initializes a worker scan state for the collection.
 
-      Returns a "local" scan state handle for a worker thread to use while scanning the collection. This allows each thread to maintain its own progress and any other necessary information across multiple scan calls, while still coordinating with other threads via the shared scan state.
+      Returns a "local" scan state handle for a worker thread to use while scanning the collection. This allows each
+      thread to maintain its own progress and any other necessary information across multiple scan calls, while still
+      coordinating with other threads via the shared scan state.
     parameters:
       collection:
         type: column_data_collection
@@ -303,16 +331,18 @@ functions:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR
 
   column_data_collection_worker_scan_state_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
       Destroys a worker scan state handle.
 
-      Cleans up any resources associated with the worker scan state. After this call, the state handle must not be used again.
+      Cleans up any resources associated with the worker scan state. After this call, the state handle must not be used
+      again.
     role: destructor
     parameters:
       state:
@@ -323,13 +353,19 @@ functions:
 
   column_data_collection_scan:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-08-04" ]
+      - ["unstable", "v2.0.0", "2026-08-04"]
     description: |
-      Scans the collection to retrieve the next data chunk, using shared state for coordination across threads and worker-local state for individual progress tracking.
+      Scans the collection to retrieve the next data chunk, using shared state for coordination across threads and
+      worker-local state for individual progress tracking.
 
-      Retrieves the next chunk of data from the collection based on the provided shared scan state and worker-local scan state. The output chunk's column count and types must equal the collection's exactly; a mismatch is rejected with INVALID_INPUT.
+      Retrieves the next chunk of data from the collection based on the provided shared scan state and worker-local scan
+      state. The output chunk's column count and types must equal the collection's exactly; a mismatch is rejected with
+      INVALID_INPUT.
 
-      The scan is zero-copy where possible: the output chunk's vectors may reference the collection's buffers, kept alive by the worker scan state. The chunk's data is therefore only valid until the next scan call with the same worker state, or until the worker state or the collection is destroyed, whichever comes first. Copy the data out (or append it to another collection) before continuing the scan if it must outlive that window.
+      The scan is zero-copy where possible: the output chunk's vectors may reference the collection's buffers, kept
+      alive by the worker scan state. The chunk's data is therefore only valid until the next scan call with the same
+      worker state, or until the worker state or the collection is destroyed, whichever comes first. Copy the data out
+      (or append it to another collection) before continuing the scan if it must outlive that window.
     role: getter
     belongs_to: column_data_collection
     parameters:
@@ -349,10 +385,12 @@ functions:
         type: bool
         indirection: 1
         kind: OUT
-        description: Receives true when a chunk was produced by this call, or false when the scan has completed (the chunk is then reset to empty).
+        description: Receives true when a chunk was produced by this call, or false when the scan has completed (the
+          chunk is then reset to empty).
       err:
         type: error_info
         indirection: 1
         kind: OUT
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via error_info_destroy.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
     return_type: ERROR

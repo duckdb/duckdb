@@ -10,26 +10,25 @@ module: identifier
 functions:
   identifier_render_quoted:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Renders a name as a SQL identifier, quoting and escaping only when required.
 
       Produces the SQL text for the name: the name itself when it is already a legal bare identifier, or the name
       double-quoted with interior double quotes doubled when it is a keyword or contains characters that require
-      quoting. This is the engine's own identifier rendering, so the result parses back to a name equal to the
-      input.
+      quoting. This is the engine's own identifier rendering, so the result parses back to a name equal to the input.
 
-      Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be
-      freed. Pass out_text = NULL to size the buffer without rendering into it: out_length then receives the length,
-      and out_capacity is ignored. With out_text != NULL, out_capacity must be at least out_length + 1, or the call
+      Writes into a caller-supplied buffer, so nothing is allocated on the caller's behalf and nothing has to be freed.
+      Pass `out_text = NULL` to size the buffer without rendering into it: out_length then receives the length, and
+      out_capacity is ignored. With `out_text != NULL`, out_capacity must be at least `out_length + 1`, or the call
       returns ERROR_INPUT_OBJECT_SIZE with out_length set to the required length and out_text left untouched.
 
-      out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as
-      a C string.
+      out_length never counts the terminator, but a successful write always appends one, so the buffer is usable as a C
+      string.
 
       DuckDB treats names such as catalog entries, columns and parameters as SQL identifiers, matched
-      case-insensitively: compare two identifiers case-insensitively rather than byte for byte, and render one into
-      SQL through this function rather than embedding it raw. The catalog preserves casing; some registries (config
+      case-insensitively: compare two identifiers case-insensitively rather than byte for byte, and render one into SQL
+      through this function rather than embedding it raw. The catalog preserves casing; some registries (config
       settings) canonicalize to lowercase. An identifier passed into the API must be valid UTF-8; otherwise the call
       fails with `ERROR_INPUT_INVALID`.
     parameters:
@@ -41,12 +40,14 @@ functions:
         description: The name to render. Borrowed for the call only.
       name_length:
         type: idx
-        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be NULL only when this is 0.
+        description: The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+          NULL only when this is 0.
       out_text:
         type: char
         indirection: 1
         kind: OUT
-        description: Caller-owned buffer receiving the text plus a null terminator, or NULL to only report the required length in out_length.
+        description: Caller-owned buffer receiving the text plus a null terminator, or NULL to only report the required
+          length in out_length.
       out_capacity:
         type: idx
         description: Bytes available in out_text, terminator included. Ignored when out_text is NULL.
@@ -54,9 +55,11 @@ functions:
         type: idx
         indirection: 1
         kind: OUT
-        description: Receives the text length excluding the null terminator — written on success and on ERROR_INPUT_OBJECT_SIZE.
+        description: Receives the text length excluding the null terminator — written on success and on
+          ERROR_INPUT_OBJECT_SIZE.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR

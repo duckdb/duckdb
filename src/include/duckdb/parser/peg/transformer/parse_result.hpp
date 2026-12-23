@@ -1,5 +1,6 @@
 #pragma once
 #include "utf8proc_wrapper.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/arena_linked_list.hpp"
 #include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/exception.hpp"
@@ -7,9 +8,9 @@
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/string_type.hpp"
-#include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/parsed_expression.hpp"
+#include "duckdb/common/query_location.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/parser/peg/special_string_utils.hpp"
 #include "duckdb/parser/peg/token_type.hpp"
 #include "duckdb/common/windows_undefs.hpp"
@@ -62,6 +63,7 @@ inline string TokenTypeToString(TokenType type) {
 }
 
 class PEGTransformer; // Forward declaration
+class ParsedExpression;
 struct CompiledGrammarRule;
 class Matcher;
 
@@ -144,6 +146,9 @@ public:
 	//! Set when a collapsible rule handed this result out in place of its own, so the transformer runs this
 	//! result's rule rather than the one the parent asked for
 	bool collapsed = false;
+	//! Set when a rule that counts towards max_expression_depth collapsed into this result, so the result still counts
+	//! one level for it
+	bool collapsed_expression_depth = false;
 
 	void SetRule(const CompiledGrammarRule &rule_p) {
 		rule = rule_p;
@@ -151,8 +156,8 @@ public:
 	//! The name of the rule (or matcher) that produced this result. Rule names live in the compiled grammar and
 	//! outlive every parse, so a result points at one instead of owning a copy of it.
 	const string &Name() const {
-		static const string EMPTY;
-		return name ? *name : EMPTY;
+		static const NoDestructor<string> EMPTY;
+		return name ? *name : *EMPTY;
 	}
 	//! Only a pointer to the name is kept, so these only take a grammar object that owns it, or a result that already
 	//! points at one.
@@ -191,6 +196,20 @@ public:
 		auto enclosing = GetLocation().Merge(child_location);
 		length = enclosing.length;
 		has_length = true;
+	}
+	//! Children are in source order, so the last located child ends the composite location
+	template <class CHILDREN>
+	void EncloseLastChild(const CHILDREN &children) {
+		if (!has_offset) {
+			return;
+		}
+		for (idx_t i = children.size(); i-- > 0;) {
+			auto &child = children[i].get();
+			if (child.GetLocation().IsValid()) {
+				EncloseChild(child);
+				return;
+			}
+		}
 	}
 
 	virtual void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
@@ -264,13 +283,16 @@ struct EndOfInputParseResult : ParseResult {
 	}
 };
 
+//! The matched token's text, which the tokens of the query keep alive for as long as any parse result exists
 struct KeywordParseResult : ParseResult {
 	static constexpr ParseResultType TYPE = ParseResultType::KEYWORD;
-	string keyword;
+	const string &keyword;
 
-	explicit KeywordParseResult(string keyword_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), keyword(std::move(keyword_p)) {
+	explicit KeywordParseResult(const string &keyword_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), keyword(keyword_p) {
 	}
+	//! The result only references the text, so a temporary cannot be passed
+	KeywordParseResult(const string &&keyword_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -289,9 +311,7 @@ public:
 		if (named_matcher) {
 			SetNameFrom(*named_matcher);
 		}
-		for (auto &child : children) {
-			EncloseChild(child.get());
-		}
+		EncloseLastChild(children);
 	}
 
 	unsafe_array_ptr<reference<ParseResult>> GetChildren() const {
@@ -341,9 +361,7 @@ struct RepeatParseResult : ParseResult {
 
 	explicit RepeatParseResult(unsafe_array_ptr<reference<ParseResult>> results_p, optional_idx offset)
 	    : ParseResult(TYPE, offset), children(results_p) {
-		for (auto &child : children) {
-			EncloseChild(child.get());
-		}
+		EncloseLastChild(children);
 	}
 
 	unsafe_array_ptr<reference<ParseResult>> GetChildren() const {
@@ -472,15 +490,20 @@ template <>
 struct ParseResultNeedsDestructor<OptionalParseResult> : std::false_type {};
 template <>
 struct ParseResultNeedsDestructor<ChoiceParseResult> : std::false_type {};
+template <>
+struct ParseResultNeedsDestructor<KeywordParseResult> : std::false_type {};
 
 class NumberParseResult : public ParseResult {
 public:
 	static constexpr ParseResultType TYPE = ParseResultType::NUMBER;
 
-	explicit NumberParseResult(string number_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), number(std::move(number_p)) {
+	//! References the token text, see KeywordParseResult
+	explicit NumberParseResult(const string &number_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), number(number_p) {
 	}
-	string number;
+	//! The result only references the text, so a temporary cannot be passed
+	NumberParseResult(const string &&number_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	const string &number;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -496,110 +519,103 @@ public:
 	explicit StringLiteralParseResult(string string_p, SpecialStringCharacter string_type_p, optional_idx offset,
 	                                  optional_idx length = optional_idx())
 	    : ParseResult(TYPE, offset, length), result(std::move(string_p)), string_type(string_type_p) {
+		if (string_type == SpecialStringCharacter::ESCAPE_STRING) {
+			result = DecodeEscapeString();
+		}
 	}
 
 	string GetRawString() const {
 		return result;
 	}
 
-	virtual unique_ptr<ParsedExpression> ToExpression() {
-		switch (string_type) {
-		case SpecialStringCharacter::STANDARD:
-			return ConstantExpression::String(result);
-		case SpecialStringCharacter::NATIONAL_STRING:
-			return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
-		case SpecialStringCharacter::HEXADECIMAL_STRING:
-			// result contains raw hex digits (e.g. "FF" for X'FF')
-			return ConstantExpression::Hex(result);
-		case SpecialStringCharacter::BIT_STRING:
-			return ConstantExpression::Bit(result);
-		case SpecialStringCharacter::ESCAPE_STRING:
-			string escaped_result;
-			escaped_result.reserve(result.size());
+	string DecodeEscapeString() const {
+		string escaped_result;
+		escaped_result.reserve(result.size());
 
-			for (size_t i = 0; i < result.size(); ++i) {
-				if (result[i] == '\\' && i + 1 < result.size()) {
-					i++;
-					switch (result[i]) {
-					case 'b':
-						escaped_result += '\b';
-						break;
-					case 'f':
-						escaped_result += '\f';
-						break;
-					case '0':
-					case '1':
-					case '2':
-					case '3':
-					case '4':
-					case '5':
-					case '6':
-					case '7': {
-						size_t oct_start = i;
-						size_t oct_end = oct_start + 1;
-						while (oct_end < result.size() && oct_end - oct_start < 3 && result[oct_end] >= '0' &&
-						       result[oct_end] <= '7') {
-							oct_end++;
-						}
-						string oct_str = result.substr(oct_start, oct_end - oct_start);
-						escaped_result += static_cast<char>(strtoul(oct_str.c_str(), nullptr, 8));
-						i = oct_end - 1;
-						break;
+		for (size_t i = 0; i < result.size(); ++i) {
+			if (result[i] == '\\' && i + 1 < result.size()) {
+				i++;
+				switch (result[i]) {
+				case 'b':
+					escaped_result += '\b';
+					break;
+				case 'f':
+					escaped_result += '\f';
+					break;
+				case '0':
+				case '1':
+				case '2':
+				case '3':
+				case '4':
+				case '5':
+				case '6':
+				case '7': {
+					size_t oct_start = i;
+					size_t oct_end = oct_start + 1;
+					while (oct_end < result.size() && oct_end - oct_start < 3 && result[oct_end] >= '0' &&
+					       result[oct_end] <= '7') {
+						oct_end++;
 					}
-					case 'x': {
-						size_t hex_start = i + 1;
-						size_t hex_end = hex_start;
-						while (hex_end < result.size() && hex_end - hex_start < 2 &&
-						       StringUtil::CharacterIsHex(result[hex_end])) {
-							hex_end++;
-						}
-						if (hex_end > hex_start) {
-							string hex_str = result.substr(hex_start, hex_end - hex_start);
-							escaped_result += static_cast<char>(strtoul(hex_str.c_str(), nullptr, 16));
-							i = hex_end - 1;
-						} else {
-							escaped_result += 'x';
-						}
-						break;
-					}
-					case 'n':
-						escaped_result += '\n';
-						break;
-					case 't':
-						escaped_result += '\t';
-						break;
-					case 'r':
-						escaped_result += '\r';
-						break;
-					case '\\':
-						escaped_result += '\\';
-						break;
-					case '\'':
-						escaped_result += '\'';
-						break;
-					default:
-						escaped_result += result[i];
-						break;
-					}
-				} else {
-					escaped_result += result[i];
+					string oct_str = result.substr(oct_start, oct_end - oct_start);
+					escaped_result += static_cast<char>(strtoul(oct_str.c_str(), nullptr, 8));
+					i = oct_end - 1;
+					break;
 				}
+				case 'x': {
+					size_t hex_start = i + 1;
+					size_t hex_end = hex_start;
+					while (hex_end < result.size() && hex_end - hex_start < 2 &&
+					       StringUtil::CharacterIsHex(result[hex_end])) {
+						hex_end++;
+					}
+					if (hex_end > hex_start) {
+						string hex_str = result.substr(hex_start, hex_end - hex_start);
+						escaped_result += static_cast<char>(strtoul(hex_str.c_str(), nullptr, 16));
+						i = hex_end - 1;
+					} else {
+						escaped_result += 'x';
+					}
+					break;
+				}
+				case 'n':
+					escaped_result += '\n';
+					break;
+				case 't':
+					escaped_result += '\t';
+					break;
+				case 'r':
+					escaped_result += '\r';
+					break;
+				case '\\':
+					escaped_result += '\\';
+					break;
+				case '\'':
+					escaped_result += '\'';
+					break;
+				default:
+					escaped_result += result[i];
+					break;
+				}
+			} else {
+				escaped_result += result[i];
 			}
-			if (escaped_result.find('\0') != string::npos) {
-				throw ParserException("Null character not permitted in escape string literal");
-			}
-			UnicodeInvalidReason reason;
-			size_t pos;
-			auto utf_validity = Utf8Proc::Analyze(escaped_result.c_str(), escaped_result.size(), &reason, &pos);
-			if (utf_validity == UnicodeType::INVALID) {
-				const char *reason_str =
-				    reason == UnicodeInvalidReason::BYTE_MISMATCH ? "byte mismatch" : "invalid unicode codepoint";
-				throw ParserException("Invalid UTF-8 in escape string literal at byte offset %d: %s", pos, reason_str);
-			}
-			return ConstantExpression::String(escaped_result);
 		}
-		return ConstantExpression::String(result);
+		if (escaped_result.find('\0') != string::npos) {
+			throw ParserException("Null character not permitted in escape string literal");
+		}
+		UnicodeInvalidReason reason;
+		size_t pos;
+		auto utf_validity = Utf8Proc::Analyze(escaped_result.c_str(), escaped_result.size(), &reason, &pos);
+		if (utf_validity == UnicodeType::INVALID) {
+			const char *reason_str =
+			    reason == UnicodeInvalidReason::BYTE_MISMATCH ? "byte mismatch" : "invalid unicode codepoint";
+			throw ParserException("Invalid UTF-8 in escape string literal at byte offset %d: %s", pos, reason_str);
+		}
+		return escaped_result;
 	}
+
+	//! The literal as an expression. Defined with the transformer: the matcher does not build expressions
+	DUCKDB_API unique_ptr<ParsedExpression> ToExpression();
 
 	string result;
 
@@ -624,10 +640,13 @@ class OperatorParseResult : public ParseResult {
 public:
 	static constexpr ParseResultType TYPE = ParseResultType::OPERATOR;
 
-	explicit OperatorParseResult(string operator_p, optional_idx offset, optional_idx length = optional_idx())
-	    : ParseResult(TYPE, offset, length), operator_token(std::move(operator_p)) {
+	//! References the token text, see KeywordParseResult
+	explicit OperatorParseResult(const string &operator_p, optional_idx offset, optional_idx length = optional_idx())
+	    : ParseResult(TYPE, offset, length), operator_token(operator_p) {
 	}
-	string operator_token;
+	//! The result only references the text, so a temporary cannot be passed
+	OperatorParseResult(const string &&operator_p, optional_idx offset, optional_idx length = optional_idx()) = delete;
+	const string &operator_token;
 
 	void ToStringInternal(std::stringstream &ss, std::unordered_set<const ParseResult *> &visited,
 	                      const std::string &indent, bool is_last) const override {
@@ -635,5 +654,10 @@ public:
 		ss << ": " << operator_token << "\n";
 	}
 };
+
+template <>
+struct ParseResultNeedsDestructor<NumberParseResult> : std::false_type {};
+template <>
+struct ParseResultNeedsDestructor<OperatorParseResult> : std::false_type {};
 
 } // namespace duckdb

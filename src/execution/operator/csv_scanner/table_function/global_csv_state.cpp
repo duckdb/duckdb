@@ -9,7 +9,6 @@
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
-#include "duckdb/parallel/callback_async_task.hpp"
 
 namespace duckdb {
 
@@ -27,19 +26,11 @@ CSVGlobalState::CSVGlobalState(ClientContext &context_p, ReadCSVData &csv_data_p
 	initialized = false;
 }
 
-// A task that loads the buffer on the async pool, sized for the read-ahead I/O budget
-static unique_ptr<AsyncTask> BufferLoadTask(const shared_ptr<CSVBufferManager> &manager, const idx_t buffer_idx) {
-	const idx_t io_size =
-	    manager->HasKnownBufferRanges() ? manager->KnownBufferSize(buffer_idx) : manager->GetBufferSize();
-	return make_uniq<CallbackAsyncTask>([manager, buffer_idx] { manager->GetBuffer(buffer_idx); }, io_size);
-}
-
-// Adds a load task when the buffer is not in memory
+// Adds the tasks that load the buffer when it is not in memory
 static void TryPushBufferLoadTask(const shared_ptr<CSVBufferManager> &manager, const idx_t buffer_idx,
                                   vector<unique_ptr<AsyncTask>> &io_tasks) {
-	shared_ptr<CSVBufferHandle> buffer_handle;
-	if (manager->GetBufferResidency(buffer_idx, buffer_handle) == CSVBufferResidency::NEEDS_LOAD) {
-		io_tasks.push_back(BufferLoadTask(manager, buffer_idx));
+	for (auto &task : manager->ScheduleBufferLoad(buffer_idx)) {
+		io_tasks.push_back(std::move(task));
 	}
 }
 
@@ -52,10 +43,19 @@ vector<unique_ptr<AsyncTask>> CSVCollectClaimIOTasks(CSVLocalState &lstate) {
 		// the claim starts past the last buffer (e.g. skipping the header consumed the whole file)
 		return io_tasks;
 	}
+	idx_t start_buffer_size = manager->GetBufferSize();
+	if (manager->HasKnownBufferRanges()) {
+		start_buffer_size = manager->KnownBufferSize(start_buffer_idx);
+	} else if (manager->HasPredictableBufferRanges()) {
+		auto extent = manager->GetBufferExtent(start_buffer_idx);
+		if (!extent.exists) {
+			return io_tasks;
+		}
+		start_buffer_size = extent.size;
+	}
 	TryPushBufferLoadTask(manager, start_buffer_idx, io_tasks);
 	if (lstate.iterator.IsBoundarySet() &&
-	    (!manager->HasKnownBufferRanges() ||
-	     lstate.iterator.GetEndPos() >= manager->KnownBufferSize(start_buffer_idx))) {
+	    (!manager->HasKnownBufferRanges() || lstate.iterator.GetEndPos() >= start_buffer_size)) {
 		// a boundary reaching the end of its buffer also touches the next one, for straddling values
 		// and first-line detection
 		TryPushBufferLoadTask(manager, start_buffer_idx + 1, io_tasks);
@@ -104,12 +104,26 @@ void CSVLocalState::Materialize() {
 	claim_state = ClaimState::MATERIALIZED;
 }
 
+bool CSVGlobalState::FileSingleThreaded(const CSVFileScan &file) const {
+	// a manager that hands out parts before the file is read has no exact buffer ends, the rules that need them
+	// read its file with one scanner
+	return single_threaded || (file.buffer_manager->HasPredictableBufferRanges() &&
+	                           CSVBufferManager::ReadsExactEnds(file.state_machine->state_machine_options));
+}
+
 bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalState &lstate) {
 	auto &current_file = *current_file_ptr;
 	if (!initialized) {
 		// initialize the boundary for this file
 		current_boundary = current_file.start_iterator;
-		current_boundary.SetCurrentBoundaryToPosition(single_threaded, current_file.options);
+		const bool file_single_threaded = FileSingleThreaded(current_file);
+		current_boundary.SetCurrentBoundaryToPosition(file_single_threaded, current_file.options);
+		if (!file_single_threaded) {
+			// the scanners starting behind a buffer end read their first bytes in its context
+			current_file.buffer_manager->ReadBufferEnds(
+			    current_file.state_machine, CSVIterator::BytesPerThread(current_file.options),
+			    current_boundary.pos.buffer_idx, current_boundary.pos.buffer_pos);
+		}
 		current_buffer_in_use =
 		    make_shared_ptr<CSVBufferUsage>(*current_file.buffer_manager, current_boundary.GetBufferIdx());
 		initialized = true;

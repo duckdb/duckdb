@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "core_functions/aggregate/sum_helpers.hpp"
 #include "duckdb/common/exception.hpp"
@@ -135,15 +137,6 @@ struct ClusteredSumOperation : public ClusteredSumStateCopy<BASE> {
 		LOCAL_OP::template Execute<STATE>(local, input, count);
 	}
 
-	template <class T, class STATE>
-	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (!state.is_set) {
-			finalize_data.ReturnNull();
-		} else {
-			target = state.value;
-		}
-	}
-
 	template <class STATE_TYPE, class INPUT_TYPE>
 	static void ExecuteFlatI64HugeintSum(const INPUT_TYPE *vals, const ClusteredAggr &clustered,
 	                                     const SelectionVector *isel, const sel_t *cluster_iter) {
@@ -248,6 +241,51 @@ struct IntegerSumOperation
 	}
 };
 
+//! Counts TRUE values with count semantics: a plain counter state, like count, so that an empty or
+//! all-NULL group holds (and exports) a non-NULL zero state that finalizes to 0 rather than NULL
+struct CountIfOperation : public ClusteredStateCopy {
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input) {
+		local += input;
+	}
+
+	template <class INPUT_TYPE, class STATE>
+	static void UpdateClusteredLocal(STATE &local, const INPUT_TYPE &input, idx_t count) {
+		if (input) {
+			local += UnsafeNumericCast<STATE>(count);
+		}
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input);
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void ConstantOperation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &, idx_t count) {
+		UpdateClusteredLocal<INPUT_TYPE, STATE>(state, input, count);
+	}
+
+	template <class STATE, class OP>
+	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
+		target += source;
+	}
+
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
+		RepeatedStateValue::Add(target, RepeatedStateValue::Multiply(source, count));
+	}
+
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &) {
+		target = Hugeint::Convert(state);
+	}
+
+	static bool IgnoreNull() {
+		return true;
+	}
+};
+
 //! Adds to an int64 accumulator, throwing instead of wrapping when the sum does not fit
 struct CheckedInt64Add {
 	static void Add(int64_t &target, int64_t input) {
@@ -344,15 +382,92 @@ struct HugeintSumOperation
 	}
 };
 
+struct UhugeintSumOperation
+    : public ClusteredSumOperation<BaseSumOperation<SumSetOperation, UhugeintAdd>, ClusteredAddOp<UhugeintAdd>> {
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &input, idx_t count) {
+		RepeatedSumState::Combine(source, target, input, count);
+	}
+};
+
+struct IntervalSumState {
+	static constexpr const char *STATE_NAMES[] = {"months", "days", "micros"};
+	using STATE_TYPE = OptionalStateType<StructStateType<hugeint_t, hugeint_t, hugeint_t>>;
+
+	hugeint_t months;
+	hugeint_t days;
+	hugeint_t micros;
+	bool is_set;
+
+	void Add(hugeint_t input_months, hugeint_t input_days, hugeint_t input_micros) {
+		months = Hugeint::Add(months, input_months);
+		days = Hugeint::Add(days, input_days);
+		micros = Hugeint::Add(micros, input_micros);
+		is_set = true;
+	}
+
+	void AddRepeated(hugeint_t input_months, hugeint_t input_days, hugeint_t input_micros, idx_t count) {
+		if (count == 0) {
+			return;
+		}
+		const auto multiplier = Hugeint::Convert(count);
+		Add(Hugeint::Multiply(input_months, multiplier), Hugeint::Multiply(input_days, multiplier),
+		    Hugeint::Multiply(input_micros, multiplier));
+	}
+};
+
+//! Keep intermediate totals wide and preserve the independent calendar components
+struct IntervalSumOperation {
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &) {
+		state.Add(Hugeint::Convert(input.months), Hugeint::Convert(input.days), Hugeint::Convert(input.micros));
+	}
+
+	template <class INPUT_TYPE, class STATE, class OP>
+	static void ConstantOperation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &, idx_t count) {
+		state.AddRepeated(Hugeint::Convert(input.months), Hugeint::Convert(input.days), Hugeint::Convert(input.micros),
+		                  count);
+	}
+
+	template <class STATE, class OP>
+	static void Combine(const STATE &source, STATE &target, AggregateInputData &) {
+		if (source.is_set) {
+			target.Add(source.months, source.days, source.micros);
+		}
+	}
+
+	template <class STATE, class OP>
+	static void RepeatedCombine(const STATE &source, STATE &target, AggregateInputData &, idx_t count) {
+		if (source.is_set) {
+			target.AddRepeated(source.months, source.days, source.micros, count);
+		}
+	}
+
+	template <class T, class STATE>
+	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
+		if (!state.is_set) {
+			finalize_data.ReturnNull();
+		} else if (!Hugeint::TryCast(state.months, target.months) || !Hugeint::TryCast(state.days, target.days) ||
+		           !Hugeint::TryCast(state.micros, target.micros)) {
+			throw OutOfRangeException("Overflow in SUM of INTERVAL: the result does not fit in INTERVAL");
+		}
+	}
+
+	static bool IgnoreNull() {
+		return true;
+	}
+};
+
 //! The sum of a DECIMAL is a DECIMAL(38) - finalizing throws if the sum does not fit in it
 template <class OP>
 struct DecimalSumOperation : public OP {
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		OP::template Finalize<T, STATE>(state, target, finalize_data);
 		if (!state.is_set) {
+			finalize_data.ReturnNull();
 			return;
 		}
+		target = state.value;
 		const auto &max_value = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_INT128];
 		if (target >= max_value || target <= -max_value) {
 			throw OutOfRangeException("Overflow in SUM of DECIMAL: the result does not fit in DECIMAL(%d)",
@@ -509,6 +624,20 @@ unique_ptr<BaseStatistics> SumPropagateStats(ClientContext &context, BoundAggreg
 	return result;
 }
 
+unique_ptr<BaseStatistics> CountIfPropagateStats(ClientContext &context, BoundAggregateExpression &expr,
+                                                 AggregateStatisticsInput &input) {
+	auto bounds = SumAccumulatorBounds::TryGet(input);
+	if (!bounds) {
+		return nullptr;
+	}
+	// a count: empty, all-NULL and all-FALSE groups count 0, so the lower bound is always 0
+	auto result = NumericStats::CreateEmpty(expr.GetReturnType()).ToUnique();
+	NumericStats::SetMin(*result, Value::HUGEINT(0));
+	NumericStats::SetMax(*result, Value::HUGEINT(MaxValue(bounds->max, hugeint_t(0))));
+	result->Set(StatsInfo::CAN_HAVE_NULL_AND_VALID_VALUES);
+	return result;
+}
+
 AggregateFunction GetSumAggregate(PhysicalType type) {
 	switch (type) {
 	case PhysicalType::BOOL: {
@@ -554,6 +683,15 @@ AggregateFunction GetSumAggregate(PhysicalType type) {
 		function.SetStatisticsCallback(SumPropagateStats);
 		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 		function.SetFallible(); // adding HUGEINT values to the HUGEINT accumulator throws on overflow
+		return function;
+	}
+	case PhysicalType::UINT128: {
+		auto function =
+		    AggregateFunction::UnaryAggregate<SumState<uhugeint_t>, uhugeint_t, uhugeint_t, UhugeintSumOperation>(
+		        LogicalType::UHUGEINT, LogicalType::UHUGEINT);
+		function.GetSignature().GetParameter(0).SetName("arg");
+		function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+		function.SetFallible(); // adding UHUGEINT values to the UHUGEINT accumulator throws on overflow
 		return function;
 	}
 	default:
@@ -765,27 +903,26 @@ AggregateStateLayout BignumSumStateLayout(AggregateLayoutInput &input) {
 void BignumSumExportState(Vector &state_vector, AggregateFinalizeInputData &, Vector &result, idx_t count,
                           idx_t offset) {
 	auto states = state_vector.Values<BignumState *>();
-	auto result_data = FlatVector::GetDataMutable<string_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
+	auto writer = FlatVector::Writer<string_t>(result, count, offset);
 	for (idx_t i = 0; i < count; i++) {
 		auto &state = *states[i].GetValue();
 		if (!state.is_set) {
-			result_validity.SetInvalid(offset + i);
+			writer.WriteNull();
 			continue;
 		}
 		if (state.is_wide) {
-			result_data[offset + i] = BignumAggregates::WriteBignum(state.wide, result);
+			BignumAggregates::WriteBignum(state.wide, writer);
 		} else {
 			char blob[2 * BignumLimb::BYTES + Bignum::BIGNUM_HEADER_SIZE];
 			const auto size = BignumOperation::EncodeSmall(state.small, blob);
-			result_data[offset + i] = StringVector::AddStringOrBlob(result, blob, size);
+			writer.WriteValue(string_t(blob, UnsafeNumericCast<uint32_t>(size)));
 		}
 	}
 }
 
 void BignumSumImportState(AggregateImportInputData &input) {
 	auto entries = input.input_vec.Values<string_t>();
-	for (idx_t i = 0; i < input.input_vec.size(); i++) {
+	for (idx_t i = 0; i < entries.size(); i++) {
 		auto &state = *reinterpret_cast<BignumState *>(input.dest_buffer + i * input.layout.total_state_size);
 		const auto entry = entries[i];
 		state.is_set = entry.IsValid();
@@ -843,10 +980,18 @@ AggregateFunctionSet SumFun::GetFunctions() {
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT32));
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT64));
 	sum.AddFunction(GetSumAggregate(PhysicalType::INT128));
+	sum.AddFunction(GetSumAggregate(PhysicalType::UINT128));
 	auto sum_double = AggregateFunction::UnaryAggregate<SumState<double>, double, double, NumericSumOperation>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE);
 	sum_double.GetSignature().GetParameter(0).SetName("arg");
 	sum.AddFunction(sum_double);
+	auto sum_interval =
+	    AggregateFunction::UnaryAggregate<IntervalSumState, interval_t, interval_t, IntervalSumOperation>(
+	        LogicalType::INTERVAL, LogicalType::INTERVAL);
+	sum_interval.GetSignature().GetParameter(0).SetName("arg");
+	sum_interval.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	sum_interval.SetFallible();
+	sum.AddFunction(sum_interval);
 	auto sum_bignum = AggregateFunction::UnaryAggregate<BignumState, bignum_t, bignum_t, BignumOperation>(
 	    LogicalType::BIGNUM, LogicalType::BIGNUM);
 	sum_bignum.GetSignature().GetParameter(0).SetName("arg");
@@ -856,7 +1001,14 @@ AggregateFunctionSet SumFun::GetFunctions() {
 }
 
 AggregateFunction CountIfFun::GetFunction() {
-	return GetSumAggregate(PhysicalType::BOOL);
+	auto function = AggregateFunction::UnaryAggregate<int64_t, bool, hugeint_t, CountIfOperation>(LogicalType::BOOLEAN,
+	                                                                                              LogicalType::HUGEINT);
+	function.GetSignature().GetParameter(0).SetName("arg");
+	function.SetStatisticsCallback(CountIfPropagateStats);
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	// like count, the result on empty input is 0 rather than NULL
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	return function;
 }
 
 AggregateFunctionSet SumNoOverflowFun::GetFunctions() {

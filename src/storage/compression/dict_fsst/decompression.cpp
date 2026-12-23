@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "fsst.h"
 
@@ -245,6 +246,11 @@ bool CompressedStringScanState::EnsureDictionary() {
 	LoadStringLengths();
 	dictionary = DictionaryVector::CreateReusableDictionary(segment.GetType(), layout.dict_count);
 	auto &dict_data = dictionary->data;
+	if (layout.mode == DictFSSTMode::DICTIONARY && !all_values_inlined) {
+		// Out-of-line plain strings borrow bytes from the block, and the dictionary can outlive this scan.
+		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+		StringVector::AddHandle(dict_data, buffer_manager.Pin(segment.GetBlockHandle()));
+	}
 	auto dict_child_data = FlatVector::GetDataMutable<string_t>(dict_data);
 	auto &validity = FlatVector::ValidityMutable(dict_data);
 	D_ASSERT(layout.dict_count >= 1);

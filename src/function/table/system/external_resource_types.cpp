@@ -1,9 +1,11 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -30,12 +30,19 @@ public:
 
 	void Read(shared_ptr<ResizeableBuffer> &block, uint8_t *defines, idx_t read_count, Vector &result,
 	          idx_t result_offset);
+	static bool PrefersSelect(idx_t selected_count, idx_t read_count) {
+		// Individual validation pays off only when few strings survive; dense reads validate a whole batch.
+		static constexpr idx_t SPARSE_SELECT_RATIO = 64;
+		return selected_count <= read_count / SPARSE_SELECT_RATIO;
+	}
+	void Select(shared_ptr<ResizeableBuffer> &block, uint8_t *defines, idx_t read_count, Vector &result,
+	            const SelectionVector &sel, idx_t approved_tuple_count);
 	void Skip(uint8_t *defines, idx_t skip_count);
 
 private:
-	template <bool HAS_DEFINES>
+	template <bool HAS_DEFINES, bool SELECTED>
 	void ReadInternal(shared_ptr<ResizeableBuffer> &block, uint8_t *defines, idx_t read_count, Vector &result,
-	                  idx_t result_offset);
+	                  idx_t result_offset, optional_ptr<const SelectionVector> sel, idx_t approved_tuple_count);
 	template <bool HAS_DEFINES>
 	void SkipInternal(uint8_t *defines, idx_t skip_count);
 	void DecodeToPlain(ResizeableBuffer &block, idx_t total_string_length);

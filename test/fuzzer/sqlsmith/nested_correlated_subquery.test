@@ -9,7 +9,7 @@ statement ok
 SELECT NULL
 FROM
     t AS ref_2,
-    (SELECT (SELECT NULL
+    LATERAL (SELECT (SELECT NULL
          FROM (FROM t AS ref_5,
               (SELECT ref_2.n_name AS c1))));
 
@@ -17,9 +17,9 @@ query I
 SELECT NULL
 FROM
     t AS ref_2,
-    (SELECT (SELECT NULL
+    LATERAL (SELECT (SELECT NULL
          FROM (FROM t AS ref_5,
-              (SELECT ref_5.ps_supplycost AS c0,
+              LATERAL (SELECT ref_5.ps_supplycost AS c0,
                       ref_2.n_name AS c1))));
 ----
 

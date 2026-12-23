@@ -22,12 +22,12 @@
 
 namespace {
 
-// Read a transparent duckdb_v2_bytes slot's bytes (inlined or heap form).
+// Read a transparent duckdb_v2_bytes slot's bytes (inlined or heap form), inlined as blob_t inlines them.
 // Mirrors V2StringView in capi_v2_test_helpers.hpp; kept separate because
 // the C++ suite does not include the V1-including C helpers header.
 std::string SlotBytes(const duckdb_v2_bytes &s) {
 	uint32_t len = s.value.inlined.length;
-	const char *ptr = len <= DUCKDB_V2_BYTES_INLINE_LENGTH ? s.value.inlined.inlined : s.value.pointer.ptr;
+	const char *ptr = len <= duckdb::cxx::blob_t::INLINE_LENGTH ? s.value.inlined.inlined : s.value.pointer.ptr;
 	return std::string(ptr, len);
 }
 
@@ -152,9 +152,9 @@ TEST_CASE("Stable C++API: StringHeap::Allocate write-in-place", "[cpp_api]") {
 	REQUIRE(token.data() == reinterpret_cast<const char *>(bytes));
 	vec.SetString(0, token);
 
-	// Inlined token: the bytes live in the value itself.
+	// Inlined token: the bytes live in the value itself, unless DuckDB is built without string inlining.
 	auto small = heap.AddString("tiny");
-	REQUIRE(small.is_inlined());
+	REQUIRE(small.is_inlined() == (varchar_t::INLINE_LENGTH >= 4));
 	REQUIRE(small.size() == 4);
 	REQUIRE(std::string(small.data(), small.size()) == "tiny");
 	vec.SetString(1, small);

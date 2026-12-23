@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_file.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/direct_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -91,6 +92,10 @@ template <class OP>
 optional_idx DirectMultiFileInfo<OP>::MaxThreads(const MultiFileBindData &bind_data_p,
                                                  const MultiFileGlobalState &global_state,
                                                  FileExpandResult expand_result) {
+	if (expand_result == FileExpandResult::MULTIPLE_FILES) {
+		// files can be read in parallel - each file produces a single row
+		return optional_idx();
+	}
 	return 1;
 }
 
@@ -125,7 +130,7 @@ DirectMultiFileInfo<OP>::InitializeGlobalState(ClientContext &context, MultiFile
 template <class OP>
 unique_ptr<LocalTableFunctionState> DirectMultiFileInfo<OP>::InitializeLocalState(ClientContext &,
                                                                                   GlobalTableFunctionState &) {
-	return make_uniq<LocalTableFunctionState>();
+	return make_uniq<ReadFileLocalState>();
 }
 
 template <class OP>

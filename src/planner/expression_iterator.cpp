@@ -35,6 +35,9 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 	}
 	case ExpressionClass::BOUND_CASE: {
 		auto &case_expr = expr.Cast<BoundCaseExpression>();
+		if (case_expr.Operand()) {
+			callback(case_expr.OperandMutable());
+		}
 		for (auto &case_check : case_expr.CaseChecksMutable()) {
 			callback(case_check.when_expr);
 			callback(case_check.then_expr);
@@ -100,15 +103,23 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 		callback(unnest_expr.ChildMutable());
 		break;
 	}
+	case ExpressionClass::BOUND_LAMBDA: {
+		// only the captures are evaluated in the enclosing scope.
+		// TODO: enumerate the lambda body here. That would give volatility, CanThrow and Hash for free,
+		// but the body's BoundReferenceExpressions index the lambda's own input chunk rather than the
+		// outer one, so every pass that rewrites references must first be shown to leave them alone.
+		auto &lambda_expr = expr.Cast<BoundLambdaExpression>();
+		for (auto &capture : lambda_expr.CapturesMutable()) {
+			callback(capture);
+		}
+		break;
+	}
 	case ExpressionClass::BOUND_COLUMN_REF:
-	// TODO: enumerate the lambda body here. That would give volatility, CanThrow and Hash for free,
-	// but the body's BoundReferenceExpressions index the lambda's own input chunk rather than the
-	// outer one, so every pass that rewrites references must first be shown to leave them alone.
-	case ExpressionClass::BOUND_LAMBDA:
 	case ExpressionClass::BOUND_LAMBDA_REF:
 	case ExpressionClass::BOUND_CONSTANT:
 	case ExpressionClass::BOUND_DEFAULT:
 	case ExpressionClass::BOUND_PARAMETER:
+	case ExpressionClass::BOUND_CASE_OPERAND:
 	case ExpressionClass::BOUND_REF:
 		// these node types have no children
 		break;

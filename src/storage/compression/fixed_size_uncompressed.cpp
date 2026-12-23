@@ -94,7 +94,7 @@ void UncompressedCompressState::FlushSegment(idx_t segment_size) {
 	}
 	append_state.child_appends.clear();
 	append_state.append_state.reset();
-	append_state.lock.reset();
+	append_state.lock.Reset();
 	state.FlushSegmentInternal(std::move(current_segment), segment_size);
 }
 
@@ -154,7 +154,7 @@ struct FixedSizeScanState : public SegmentScanState {
 	CompressionSegmentReader reader;
 };
 
-unique_ptr<SegmentScanState> FixedSizeInitScan(const QueryContext &context, ColumnSegment &segment) {
+unique_ptr<SegmentScanState> FixedSizeInitScan(Context &context, ColumnSegment &segment) {
 	auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
 	auto handle = buffer_manager.Pin(context, segment.GetBlockHandle());
 	return make_uniq<FixedSizeScanState>(std::move(handle), segment);

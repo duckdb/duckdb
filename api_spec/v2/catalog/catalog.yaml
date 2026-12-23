@@ -32,7 +32,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   connection_describe_table:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Resolves a table name and snapshots its description.
 
@@ -59,7 +59,8 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   #---------------------------------------------------------------------------------------------------------------------
@@ -67,7 +68,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   table_description_get_qname:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the resolved qualified name of the described table.
 
@@ -88,12 +89,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_description_is_readonly:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns whether the described table's catalog is read-only.
 
@@ -113,17 +115,18 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_description_get_column_count:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns the number of columns of the described table.
 
       Counts every column in declared order, generated columns included. Valid indices for
-      `[[table_description_get_column]]` are [0, count).
+      `[[table_description_get_column]]` are `[0, count)`.
     role: getter
     belongs_to: table_description
     parameters:
@@ -138,12 +141,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_description_get_column:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns an owned description of the column at index.
 
@@ -166,12 +170,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   table_description_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Destroys the table description, releasing its resources.
 
@@ -191,7 +196,7 @@ functions:
   #---------------------------------------------------------------------------------------------------------------------
   column_description_get_name:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Borrows the name of the column.
 
@@ -216,12 +221,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   column_description_get_type:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Borrows the type of the column.
     role: getter
@@ -234,16 +240,18 @@ functions:
         type: logical_type
         indirection: 1
         kind: OUT_BORROW
-        description: Receives the borrowed column type. Valid until the column description is destroyed; do not destroy it.
+        description: Receives the borrowed column type. Valid until the column description is destroyed; do not destroy
+          it.
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   column_description_has_default:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns whether the column has a default value.
 
@@ -263,17 +271,17 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   column_description_has_generated:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Returns whether the column is generated.
 
-      True when the column is a generated column, computed by the engine from a generation expression and not
-      writable.
+      True when the column is a generated column, computed by the engine from a generation expression and not writable.
     role: getter
     belongs_to: column_description
     parameters:
@@ -288,12 +296,13 @@ functions:
       err:
         type: error_info
         indirection: 1
-        description: Optional. On failure, receives an opaque info handle the caller must destroy via `[[error_info_destroy]]`.
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          `[[error_info_destroy]]`.
     return_type: ERROR
 
   column_description_destroy:
     lifecycle:
-      - [ "unstable", "v2.0.0", "2026-09-03" ]
+      - ["unstable", "v2.0.0", "2026-09-03"]
     description: |
       Destroys the column description, releasing its resources.
 

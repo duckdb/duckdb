@@ -11,6 +11,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <exception>
 #include <future>
 #include <thread>
 
@@ -173,6 +174,20 @@ struct CheckpointReleaseGuard {
 	}
 };
 
+struct CheckpointDuringUnwind {
+	Connection &con;
+	unique_ptr<QueryResult> &result;
+	std::exception_ptr &error;
+
+	~CheckpointDuringUnwind() {
+		try {
+			result = con.Query("CHECKPOINT");
+		} catch (...) {
+			error = std::current_exception();
+		}
+	}
+};
+
 void RequireScalar(Connection &con, const string &sql, int64_t expected) {
 	INFO(sql);
 	auto result = con.Query(sql);
@@ -268,6 +283,54 @@ TEST_CASE("Deferred checkpoint publication preserves concurrent writes and recov
 	VerifyCheckpointRows(con);
 }
 
+TEST_CASE("A successful checkpoint preserves pending blocks during unrelated unwinding", "[api][storage][checkpoint]") {
+	auto path = TestCreatePath("checkpoint_during_unwind.db");
+	DeleteDatabase(path);
+	const string expected = "SELECT i::INTEGER AS k, 'value-' || i::VARCHAR AS s, "
+	                        "CASE WHEN i % 3 = 0 THEN NULL ELSE i END AS n, "
+	                        "[i, NULL::BIGINT, i+1] AS l, {'x': i, 'y': 'nested-' || i::VARCHAR} AS obj, "
+	                        "[i, i+1]::BIGINT[2] AS a FROM range(32) t(i)";
+	{
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_threshold='1TB'"));
+		REQUIRE_NO_FAIL(con.Query("SET checkpoint_on_shutdown=false"));
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimistic_write=false"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='uncompressed'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS " + expected));
+		REQUIRE_NO_FAIL(con.Query("CREATE UNIQUE INDEX t_k ON t (k)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE u AS SELECT i, 'other-' || i::VARCHAR AS s FROM range(32) t(i)"));
+
+		// Throw from core so its exception runtime sees the unwind even across a library boundary.
+		auto failed = con.Query("SELECT checkpoint_unwind_missing FROM range(1)");
+		REQUIRE(failed->HasError());
+		unique_ptr<QueryResult> checkpoint_result;
+		std::exception_ptr checkpoint_error;
+		auto checkpoint_during_unwind = [&]() {
+			CheckpointDuringUnwind checkpoint {con, checkpoint_result, checkpoint_error};
+			failed->ThrowError();
+		};
+		REQUIRE_THROWS_WITH(checkpoint_during_unwind(), Catch::Contains("checkpoint_unwind_missing"));
+		if (checkpoint_error) {
+			std::rethrow_exception(checkpoint_error);
+		}
+		REQUIRE(checkpoint_result);
+		REQUIRE_NO_FAIL(*checkpoint_result);
+	}
+
+	// Reopen without a shutdown checkpoint to read the payloads from disk rather than their cached buffers.
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET checkpoint_on_shutdown=false"));
+	RequireScalar(con, "SELECT count(*) FROM t", 32);
+	RequireScalar(con, "SELECT count(*) FROM ((SELECT * FROM t) EXCEPT ALL (" + expected + "))", 0);
+	RequireScalar(con, "SELECT count(*) FROM u WHERE s = 'other-' || i::VARCHAR", 32);
+	auto duplicate = con.Query("INSERT INTO t (k, s) VALUES (5, 'duplicate')");
+	REQUIRE(duplicate->HasError());
+	REQUIRE(StringUtil::Contains(duplicate->GetError(), "Duplicate key"));
+}
+
 TEST_CASE("Full checkpoint defers remapped collections under vacuum exclusion", "[api][storage][checkpoint]") {
 	const bool fail_checkpoint = GENERATE(false, true);
 	CAPTURE(fail_checkpoint);
@@ -292,9 +355,9 @@ TEST_CASE("Full checkpoint defers remapped collections under vacuum exclusion", 
 		CheckpointReleaseGuard release_guard {database};
 		database.StartCheckpoint(fail_checkpoint, "CHECKPOINT data");
 
-		// A table scan still sees the old layout. The filter inside SUM does not request an index probe.
+		// A table scan still sees the old layout; the CASE condition cannot become an index probe.
 		REQUIRE_NO_FAIL(con.Query("BEGIN"));
-		RequireScalar(con, "SELECT sum(rowid) FILTER (WHERE k=2048) FROM a", 2048);
+		RequireScalar(con, "SELECT sum(CASE WHEN k=2048 THEN rowid END) FROM a", 2048);
 		auto &attached = Catalog::GetCatalog(*con.context, "data").GetAttached();
 		auto &transaction_manager = DuckTransactionManager::Get(attached);
 		REQUIRE(!transaction_manager.TryGetVacuumLock());

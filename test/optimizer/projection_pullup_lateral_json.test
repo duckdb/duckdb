@@ -1,0 +1,32 @@
+# name: test/optimizer/projection_pullup_lateral_json.test
+# description: Issue #30096: LATERAL subquery with IN (SELECT ...) over json_each CTE
+# group: [optimizer]
+
+require json
+
+statement ok
+CREATE TABLE docs (d JSON);
+
+statement ok
+INSERT INTO docs VALUES ('{"a": 1, "b": 2}');
+
+foreach do '' 'unused_columns' 'unused_columns,column_lifetime' 'projection_pullup'
+
+statement ok
+SET disabled_optimizers = {do};
+
+query T
+WITH m AS (SELECT key FROM docs, json_each(d))
+SELECT z.k
+FROM m x, LATERAL (SELECT x.key AS k FROM m y WHERE y.key IN (SELECT key FROM m)) z
+ORDER BY z.k;
+----
+a
+a
+b
+b
+
+endloop
+
+statement ok
+RESET disabled_optimizers;

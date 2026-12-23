@@ -54,5 +54,21 @@ SELECT currval('route_seq');
 ----
 3
 
+# An empty RIGHT JOIN build side can skip the preserved input's probe subtree as well.
+statement ok
+CREATE OR REPLACE SEQUENCE route_seq;
+
+query I
+SELECT count(p.v) FROM (
+    SELECT b.k,a.v FROM (SELECT id,nextval('route_seq') AS v FROM a) a RIGHT JOIN b USING(id)
+) p JOIN c ON p.k=c.k;
+----
+0
+
+query I
+SELECT currval('route_seq');
+----
+3
+
 statement ok
 RESET disabled_optimizers;

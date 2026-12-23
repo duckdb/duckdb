@@ -1,0 +1,119 @@
+# name: test/optimizer/statistics/shared_grouped_tuple_cardinality.test
+# description: A repeated materialized reader can retain its grouped key's distinct count after duplication
+# group: [statistics]
+
+require vector_size 2048
+
+statement ok
+CREATE TABLE supply AS
+SELECT DATE '2000-01-01' + s::INTEGER d, ((s+j)%32)::INTEGER k
+FROM range(32) suppliers(s), range(4) parts(j);
+
+statement ok
+ANALYZE supply;
+
+# There are 128 (d,k) pairs and three copies of each on both sides.
+statement ok
+CREATE VIEW matched AS
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy))
+SELECT a.d,a.k,a.copy FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k;
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM matched;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "1069".*
+
+query II
+SELECT count(*), sum(copy) FROM matched;
+----
+1152	1152
+
+# Matching only the date leaves all four part keys available on the other side.
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy))
+SELECT a.d,a.k,a.copy FROM expanded a JOIN expanded b ON a.d=b.d;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "4239".*
+
+# Two comparisons qualify the reader pair, but (d,k) is only part of the grouping key.
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k,x FROM supply CROSS JOIN range(2) t(x) GROUP BY ALL),
+expanded AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy))
+SELECT count(*) FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "8414".*
+
+# Restricting one reader changes which copies reach the join.
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM matched WHERE copy=0;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "356".*
+
+# Identical producer SQL can still refer to two separately materialized relations.
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+lhs AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy)),
+rhs AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(3) t(copy))
+SELECT count(*) FROM lhs a JOIN rhs b ON a.d=b.d AND a.k=b.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "2119".*
+
+statement ok
+CREATE TABLE shipments AS SELECT d,k,t.id FROM supply CROSS JOIN range(3) t(id);
+
+statement ok
+ANALYZE shipments;
+
+# LEFT preserves every grouped key. INNER can discard keys, even when this data happens to match.
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (
+    SELECT keys.d,keys.k,shipments.id FROM keys LEFT JOIN shipments ON keys.d=shipments.d AND keys.k=shipments.k)
+SELECT count(*) FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "1240".*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (
+    SELECT keys.d,keys.k,shipments.id FROM keys JOIN shipments ON keys.d=shipments.d AND keys.k=shipments.k)
+SELECT count(*) FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "2457".*
+
+statement ok
+CREATE TABLE copies AS SELECT i::INTEGER AS copy FROM range(3) t(i);
+
+statement ok
+ANALYZE copies;
+
+# Grouping on both copy columns makes the outer estimate depend on the inner reader join.
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (SELECT d,k,copy FROM keys CROSS JOIN copies),
+regrouped AS MATERIALIZED (
+    SELECT a.d,a.k,a.copy ca,b.copy cb FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k GROUP BY ALL),
+twice AS MATERIALIZED (SELECT d,k,ca,cb,copy FROM regrouped CROSS JOIN copies)
+SELECT count(*) FROM twice a JOIN twice b ON a.d=b.d AND a.k=b.k AND a.ca=b.ca AND a.cb=b.cb;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "8924".*
+
+# Keep the range filter above the join so join ordering accounts for it on one reader.
+statement ok
+SET disabled_optimizers='filter_pushdown';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH keys AS MATERIALIZED (SELECT d,k FROM supply GROUP BY ALL),
+expanded AS MATERIALIZED (SELECT d,k,t.copy FROM keys CROSS JOIN range(12) t(copy))
+SELECT count(*) FROM expanded a JOIN expanded b ON a.d=b.d AND a.k=b.k WHERE a.k BETWEEN 4 AND 20;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "INNER"[^}]*"Estimated Cardinality": "6783".*

@@ -2,7 +2,7 @@
 # description: Test concurrent table insertions
 # group: [storage]
 
-# Fails with VERIFY_VECTOR=dictionary_expression.
+# Fails with --verify-vector dictionary_expression.
 # The test calls into VerifyFlatVector after emitting a dictionary vector.
 # This is spurious and I cannot reproduce it locally.
 require no_vector_verification

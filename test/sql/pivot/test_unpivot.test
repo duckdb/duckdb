@@ -170,7 +170,7 @@ SELECT * FROM monthly_sales
     UNPIVOT(sales FOR month IN (''))
     ORDER BY empid;
 ----
-empty column name
+<REGEX>:.*Column "" referenced in UNPIVOT but no matching entry was found.*
 
 statement error
 SELECT * FROM monthly_sales

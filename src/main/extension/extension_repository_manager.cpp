@@ -11,7 +11,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 
@@ -479,16 +480,16 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	params.RequireServerCertificateVerification();
 	params.keep_alive = false;
 
-	// the body is received through a handler so that the transfer stops as soon as it exceeds the cap, or before it
-	// starts when the announced length does: the cap is on what is downloaded, not on what is kept afterwards
+	// successful metadata stops downloading at the cap, or before the body when its announced length exceeds it
+	// HTTP errors retain a bounded body prefix and drain the rest, preserving status diagnostics and retries
 	string body;
 	bool too_large = false;
-	auto response_handler = [&](const HTTPResponse &response) {
-		// called once per response (a redirect or a retry starts another one): begin afresh
+	auto response_headers_handler = [&](const HTTPResponse &response) {
+		// Reset consumer-owned state for this attempt.
 		body.clear();
-		if (too_large) {
-			// a previous attempt already received too much: do not download it again
-			return false;
+		too_large = false;
+		if (response.status < HTTPStatusCode::OK_200 || response.status >= HTTPStatusCode::MultipleChoices_300) {
+			return HTTPResponseAction::BUFFER_BOUNDED;
 		}
 		if (response.HasHeader("Content-Length")) {
 			idx_t content_length;
@@ -496,22 +497,22 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 			                                        false) &&
 			    content_length > MAX_METADATA_FILE_SIZE) {
 				too_large = true;
-				return false;
+				return HTTPResponseAction::STOP;
 			}
 		}
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
-	auto content_handler = [&](const_data_ptr_t data, idx_t data_length) {
+	auto response_content_handler = [&](const_data_ptr_t data, idx_t data_length) {
 		if (body.size() + data_length > MAX_METADATA_FILE_SIZE) {
 			too_large = true;
-			return false;
+			return HTTPResponseAction::STOP;
 		}
 		body.append(const_char_ptr_cast(data), data_length);
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
 	HTTPHeaders headers(db);
-	GetRequestInfo get_request(url, headers, params, response_handler, content_handler);
-	get_request.try_request = true;
+	GetRequestInfo get_request(url, headers, params, response_headers_handler, response_content_handler);
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto response = session.Request(get_request);
 	if (too_large) {
 		throw IOException("Failed to read the %s '%s': it is larger than the %llu bytes a repository metadata file can "
@@ -519,11 +520,11 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 		                  what, url, MAX_METADATA_FILE_SIZE);
 	}
 	if (response->HasRequestError()) {
-		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetRequestError());
+		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetDiagnostic());
 	}
 	if (!response->Success()) {
 		throw IOException("Failed to read the %s '%s': HTTP %d %s", what, url, static_cast<int32_t>(response->status),
-		                  response->GetError());
+		                  response->GetDiagnostic());
 	}
 	return body;
 }
@@ -552,22 +553,45 @@ static yyjson_val *ReadVersionedObject(RepositoryJSONDocument &document, const s
 	return root;
 }
 
-ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db,
-                                                                                    optional_ptr<ClientContext> context,
-                                                                                    const string &name_p) {
-	// called by CreateRepository once the access check and the conflict check have passed
+//! How a failed resolution opens, naming what cannot be done: the statement creates a repository, the
+//! extension_repository_url function only looks one up
+static string ResolutionFailure(ExtensionRepositoryHostCaller caller, const string &name) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return StringUtil::Format("Cannot create extension repository '%s'", name);
+	}
+	return StringUtil::Format("Cannot resolve the extension repository of host '%s'", name);
+}
+
+//! What else the user can do, for the caller that has an alternative: the statement can name the location itself
+static string ResolutionHint(ExtensionRepositoryHostCaller caller, const char *hint) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return hint;
+	}
+	return string();
+}
+
+ExtensionRepositoryResolution
+ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db, optional_ptr<ClientContext> context,
+                                                      const string &name_p, ExtensionRepositoryHostCaller caller) {
+	// called by CreateRepository once the access check and the conflict check have passed, and by
+	// extension_repository_url, which reads the same public file without creating or trusting anything
 	auto name = NormalizeRepositoryName(name_p);
 	// only a name that is a host on the public internet is reached: a single word would resolve through search
 	// domains to a host the user did not name, an IP literal or localhost is nobody's statement
 	if (!IsHostName(name)) {
-		throw InvalidInputException("Cannot create extension repository '%s': '%s' is not a host name. A host has two "
-		                            "or more labels separated by "
-		                            "dots, each label words of letters and digits joined by single dashes (or a "
-		                            "punycode label, 'xn--...'), the "
-		                            "last label letters only, and is not localhost\nUse `WITH PREFIX '<url>'` to name "
-		                            "the repository's location "
-		                            "directly",
-		                            name_p, name);
+		throw InvalidInputException(
+		    "%s: '%s' is not a host name. A host has two or more labels separated by "
+		    "dots, each label words of letters and digits joined by single dashes (or a "
+		    "punycode label, 'xn--...'), the last label letters only, and is not localhost%s",
+		    ResolutionFailure(caller, name_p), name,
+		    ResolutionHint(caller, "\nUse `WITH PREFIX '<url>'` to name the repository's location directly"));
+	}
+	// reading the host is an external access: refused up front, as LOAD refuses, rather than as a read error from
+	// the file system once the request is attempted
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		throw PermissionException("%s: reading the host's metadata file is an external access, which is disabled "
+		                          "through configuration (enable_external_access)",
+		                          ResolutionFailure(caller, name));
 	}
 	ExtensionRepositoryResolution resolution;
 	resolution.host = name;
@@ -587,11 +611,11 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 		// the inner message already names the file and the reason ("Failed to read the host's metadata file '<url>':
 		// HTTP 404 Not Found"); say what it means for the statement, and what else can be done
 		ErrorData error(ex);
-		throw IOException(
-		    "Cannot create extension repository '%s': %s\nA repository is resolved from its host through "
-		    "https://<host>/.well-known/duckdb-extension-repo.json; use `WITH PREFIX '<url>'` to name the "
-		    "repository's location directly",
-		    name, error.RawMessage());
+		throw IOException("%s: %s\nA repository is resolved from its host through "
+		                  "https://<host>/.well-known/duckdb-extension-repo.json%s",
+		                  ResolutionFailure(caller, name), error.RawMessage(),
+		                  ResolutionHint(caller, "; use `WITH PREFIX '<url>'` to name the repository's "
+		                                         "location directly"));
 	}
 	RepositoryJSONDocument document(yyjson_read(contents.c_str(), contents.size(), 0));
 	auto root = ReadVersionedObject(document, metadata_path);
@@ -605,10 +629,10 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 	StringUtil::RTrim(resolution.url, "/");
 	// the keys are fetched from the prefix next: over anything but https they could be anyone's
 	if (!StringUtil::StartsWith(resolution.url, "https://")) {
-		throw InvalidInputException("Cannot create extension repository '%s': the host names the repository at '%s', "
+		throw InvalidInputException("%s: the host names the repository at '%s', "
 		                            "but a repository resolved from its host must be served over https, so that its "
 		                            "signing keys are fetched from where the host says they are",
-		                            name, resolution.url);
+		                            ResolutionFailure(caller, name), resolution.url);
 	}
 	return resolution;
 }
@@ -867,7 +891,7 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	auto temp_path = file_path + ".tmp-" + UUID::ToString(UUID::GenerateRandomUUID());
 	fs.TryRemoveFile(temp_path);
 	{
-		auto file_writer = BufferedFileWriter(fs, temp_path,
+		auto file_writer = BufferedFileWriter(fs, db.GetContext(), temp_path,
 		                                      FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 		                                          FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
 		file_writer.WriteData(const_data_ptr_cast(contents.c_str()), contents.size());

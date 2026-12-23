@@ -33,8 +33,12 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 }
 
 BoundStatement Binder::BindNode(QueryNode &node) {
+	if (global_binder_state->scoped_macro_barriers.find(node) != global_binder_state->scoped_macro_barriers.end()) {
+		HideEnclosingScopedMacros();
+	}
+	AddScopedMacros(node.cte_map);
 	reference<Binder> current_binder(*this);
-	vector<BoundCTEData> bound_ctes;
+	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());
 	idx_t dml_cte_count = 0;
 	for (auto &cte : node.cte_map.map) {
 		auto cte_type = cte.second->query_node->type;
@@ -152,9 +156,6 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	// names are picked from the LHS, unless aliases are explicitly specified
 	names = query.names;
 	for (idx_t i = 0; i < aliases.size() && i < names.size(); i++) {
-		if (aliases[i].empty()) {
-			throw BinderException("column alias cannot be empty");
-		}
 		names[i] = aliases[i];
 	}
 
@@ -163,6 +164,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement) {
+	if (ctename.empty()) {
+		// the parser refuses this name, a deserialized statement can still hold it
+		throw BinderException("Empty CTE name not supported");
+	}
 	BoundCTEData result;
 
 	// first recursively visit the materialized CTE operations
@@ -209,8 +214,8 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
-	result.types = child.types;
-	result.names = child.names;
+	result.types = std::move(child.types);
+	result.names = std::move(child.names);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);

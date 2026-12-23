@@ -19,8 +19,8 @@ class ClientContext;
 class FilterPullup {
 public:
 	//! The context is needed for the collations an EXCEPT / INTERSECT compares its columns with
-	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false, bool add_column = false)
-	    : context(context), can_pullup(pullup), can_add_column(add_column) {
+	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false)
+	    : context(context), can_pullup(pullup) {
 	}
 
 	//! Perform filter pullup
@@ -32,9 +32,6 @@ private:
 
 	// only pull up filters when there is a fork
 	bool can_pullup = false;
-
-	// identify case the branch is a set operation (INTERSECT or EXCEPT)
-	bool can_add_column = false;
 
 private:
 	// Generate logical filters pulled up
@@ -57,6 +54,11 @@ private:
 	unique_ptr<LogicalOperator> PullupInnerJoin(unique_ptr<LogicalOperator> op);
 	//! Pullup the filters on the partitions of a window
 	unique_ptr<LogicalOperator> PullupWindow(unique_ptr<LogicalOperator> op);
+	//! Derive key constraints, retaining the original filters below the operator.
+	unique_ptr<LogicalOperator> PullupAggregate(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> PullupUnion(unique_ptr<LogicalOperator> op);
+	unique_ptr<LogicalOperator> ReturnConstraints(unique_ptr<LogicalOperator> op,
+	                                              vector<unique_ptr<Expression>> constraints);
 	//! Pullup filter in LogicalIntersect or LogicalExcept op
 	unique_ptr<LogicalOperator> PullupSetOperation(unique_ptr<LogicalOperator> op);
 	//! Pullup filter in both sides of a join
@@ -64,9 +66,6 @@ private:
 
 	//! Finish pull up at this operator
 	unique_ptr<LogicalOperator> FinishPullup(unique_ptr<LogicalOperator> op);
-	//! special treatment for SetOperations and projections
-	void ProjectSetOperation(LogicalProjection &proj);
-
 }; // end FilterPullup
 
 } // namespace duckdb

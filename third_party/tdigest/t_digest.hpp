@@ -493,7 +493,8 @@ private:
 
 	Value min_ = std::numeric_limits<Value>::max();
 
-	Value max_ = std::numeric_limits<Value>::min();
+	// lowest() is the most negative finite value
+	Value max_ = std::numeric_limits<Value>::lowest();
 
 	Index maxProcessed_;
 

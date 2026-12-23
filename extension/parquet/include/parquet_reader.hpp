@@ -31,6 +31,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "column_reader.hpp"
+#include "parquet_compression.hpp"
 #include "parquet_page_index.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -40,6 +41,7 @@
 #include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/open_file_info.hpp"
@@ -179,8 +181,8 @@ struct ParquetPrefetchColumn {
 struct ParquetLoggerPrefetchMetrics {
 	//! Physical prefetch groups (column-name batches) issued for the current row group, in order
 	vector<vector<string>> prefetch_groups;
-	//! Tracks which scan_filters were evaluated in the current row group (indexed by scan_filter position)
-	vector<bool> filters_used;
+	//! Scan columns actually read to evaluate filters in this row group.
+	vector<bool> filter_columns_read;
 	//! Prefetch strategy chosen for the current row group
 	ParquetPrefetchStrategy strategy = ParquetPrefetchStrategy::NONE;
 	//! Accepted column gap (bytes)
@@ -188,7 +190,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	void Reset() {
 		prefetch_groups.clear();
-		std::fill(filters_used.begin(), filters_used.end(), false);
+		std::fill(filter_columns_read.begin(), filter_columns_read.end(), false);
 		strategy = ParquetPrefetchStrategy::NONE;
 		accepted_column_gap = 0;
 	}
@@ -223,9 +225,20 @@ struct ParquetPrefetchMetrics {
 	}
 };
 
+//! Filter inputs for one file, in local scan-column order.
+struct ParquetFilterPlan {
+	ParquetFilterPlan(const TableFilterSet &filters, idx_t column_count);
+
+	vector<bool> filter_columns;
+	//! Inputs the single-column readers have not already decoded.
+	vector<ProjectionIndex> remaining_inputs;
+	unique_ptr<const Expression> row_expression;
+};
+
 struct ParquetReaderScanState {
 public:
 	ColumnReader &GetColumnReader(idx_t i);
+	void SetFilterPlan(const shared_ptr<const ParquetFilterPlan> &plan);
 
 public:
 	//! The row group index this scan state decodes
@@ -234,6 +247,8 @@ public:
 	idx_t group_offset;
 	shared_ptr<CachingFileHandle> file_handle;
 	vector<unique_ptr<ColumnReader>> column_readers;
+	//! Decompresses the pages of the column readers
+	unique_ptr<ParquetPageDecompressor> page_decompressor;
 	duckdb_base_std::unique_ptr<duckdb_apache::thrift::protocol::TProtocol> thrift_file_proto;
 
 	//! Set while resuming payload-column decode after the filter-column I/O blocked (vs a fresh row-group pass)
@@ -255,6 +270,9 @@ public:
 	MultiFileAdaptiveFilterCache adaptive_filter_cache;
 	//! Table filter list
 	vector<ParquetScanFilter> scan_filters;
+	//! Keep the expression alive while this worker reuses its executor across row groups.
+	shared_ptr<const ParquetFilterPlan> filter_plan;
+	unique_ptr<ScanFilterExecutor> row_filter;
 	//! true once the filter at this index has driven the surviving row count to zero
 	vector<bool> filter_eliminated_all_rows;
 
@@ -409,6 +427,9 @@ public:
 	string GetReaderType() const override {
 		return "Parquet";
 	}
+	bool SupportsDeletionFilter() const override {
+		return true;
+	}
 
 	shared_ptr<BaseUnionData> GetUnionData(idx_t file_idx) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
@@ -423,11 +444,12 @@ public:
 	                 LocalTableFunctionState &local_state, DataChunk &chunk) override;
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) override;
 	double GetProgressInFile(ClientContext &context) override;
-	void PrepareReadAhead(ClientContext &context, GlobalTableFunctionState &gstate) override;
+	optional_idx GetScanAffinity(LocalTableFunctionState &lstate) override;
 
 public:
 	//! Initialize the state for the next rowgroup to read
 	void InitializeScan(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const;
+	optional_idx GetScanAffinity(ParquetReaderScanState &state);
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
@@ -491,8 +513,11 @@ private:
 	void InitializeSchema(ClientContext &context);
 	//! Parse the schema of the file
 	unique_ptr<ParquetColumnSchema> ParseSchema(ClientContext &context);
-	ParquetColumnSchema ParseSchemaRecursive(idx_t depth, idx_t max_define, idx_t max_repeat, idx_t &next_schema_idx,
-	                                         idx_t &next_file_idx, ClientContext &context);
+	struct ParseSchemaFrame;
+	ParquetColumnSchema ParseSchemaTree(ClientContext &context, idx_t &next_schema_idx, idx_t &next_file_idx);
+	bool ParseSchemaElement(ClientContext &context, idx_t depth, idx_t max_define, idx_t max_repeat, idx_t schema_idx,
+	                        idx_t &next_file_idx, vector<ParseSchemaFrame> &frames, ParquetColumnSchema &result);
+	ParquetColumnSchema FinishSchemaElement(ParseSchemaFrame &frame, idx_t next_file_idx);
 
 	unique_ptr<ColumnReader> CreateReaderRecursive(ClientContext &context, const ColumnIndex &index,
 	                                               const ParquetColumnSchema &schema) const;
@@ -516,11 +541,10 @@ private:
 	bool TryAttachPageIndexBuffer(ThriftFileTransport &transport) const;
 	struct BloomFilterReadPlan;
 	BloomFilterReadPlan PlanBloomFilterReads(ClientContext &context, ThriftFileTransport &transport,
-	                                         ColumnReader &column_reader, const TableFilter &filter, bool nested_filter,
+	                                         ColumnReader &column_reader, const TableFilter &filter,
 	                                         idx_t column_chunk_idx);
 	bool TryAttachBloomFilterReadHead(ClientContext &context, ParquetReaderScanState &state,
-	                                  ColumnReader &column_reader, const TableFilter &filter, bool nested_filter,
-	                                  idx_t column_chunk_idx);
+	                                  ColumnReader &column_reader, const TableFilter &filter, idx_t column_chunk_idx);
 	//! Moves the scan to the next rows of the row group that may match according to the page index, skipping the
 	//! rows in between in every column reader; returns the number of rows to scan next (0 if none are left)
 	idx_t SkipToPageIndexRows(ParquetReaderScanState &state);
@@ -541,11 +565,16 @@ private:
 	//! Log and finalize the row group's prefetch metrics
 	void FinishRowGroup(ClientContext &context, ParquetReaderScanState &state, bool log_prefetch);
 	//! Process filters
-	AsyncResult ProcessFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, uint8_t *define_ptr,
-	                           uint8_t *repeat_ptr, bool log_prefetch);
+	AsyncResult ProcessFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result,
+	                           idx_t scan_count, uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch);
+	idx_t EvaluateColumnFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, idx_t filter_count,
+	                            uint8_t *define_ptr, uint8_t *repeat_ptr, bool first_filter, bool log_prefetch);
+	shared_ptr<const ParquetFilterPlan> BindFilterPlan() const;
+	void InitializeRowGroup(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const;
+
 	//! Run the filters into state.sel; returns the surviving row count. Advances every filter column.
-	idx_t EvaluateFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, uint8_t *define_ptr,
-	                      uint8_t *repeat_ptr, bool log_prefetch);
+	idx_t EvaluateFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,
+	                      uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch);
 	//! Async-fetch the surviving payload columns (stashing the filter columns); empty if no fetch is needed.
 	vector<unique_ptr<AsyncTask>> ScheduleRemainingColumns(ParquetReaderScanState &state, DataChunk &result,
 	                                                       idx_t scan_count);
@@ -560,15 +589,12 @@ private:
 	                                                ParquetColumnSchema &element);
 	unique_ptr<AdditionalAuthenticatedData> GenerateAAD(uint8_t module_type, uint16_t row_group_ordinal,
 	                                                    uint16_t column_ordinal, uint16_t page_ordinal) const;
-	optional_ptr<const BaseStatistics> GetVariantStats(const ParquetColumnSchema &schema) const;
-	//! Open a file handle for scanning, resolving the open flags from the prefetch mode
-	unique_ptr<CachingFileHandle> OpenScanHandle(ClientContext &context) const;
-	//! Initialize the shared scan handle, including when pre-opening it for read-ahead
-	void InitializeScanHandle(ClientContext &context) const;
+	//! Immutable merged statistics for a column in this reader's physical schema.
+	optional_ptr<const BaseStatistics> GetColumnStatistics(const ParquetColumnSchema &schema) const;
 
 private:
-	unique_ptr<CachingFileHandle> file_handle;
-	mutable OnceFlag scan_handle_initialized;
+	//! The footer and all row groups use positional reads on this handle.
+	shared_ptr<CachingFileHandle> file_handle;
 	//! The byte range of the file that holds the page indexes of every row group (0 if there is none), computed once
 	mutable OnceFlag page_index_span_computed;
 	mutable idx_t page_index_span_begin = 0;
@@ -580,10 +606,9 @@ private:
 	mutex bloom_filter_read_heads_lock;
 	//! Per column, unclaimed row groups hold their shared read heads. Plans use the first gap estimate.
 	unordered_map<idx_t, unordered_map<idx_t, shared_ptr<ReadHead>>> bloom_filter_read_heads;
-	//! Scan handle shared by all scan states of this reader
-	mutable shared_ptr<CachingFileHandle> shared_scan_handle;
-	mutable annotated_mutex variant_stats_lock;
-	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> variant_stats_cache;
+	mutable annotated_mutex column_stats_lock;
+	//! A null entry records that the column has no usable statistics.
+	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> column_stats_cache;
 };
 
 } // namespace duckdb

@@ -1,0 +1,32 @@
+# name: test/sql/join/semianti/exact_prf_anti_scan_filter_plan.test
+# description: A lossless prefix-range filter rejects rows at an anti join's probe scan
+# group: [semianti]
+
+# The number of rows the filtered scan emits depends on the vector size
+require vector_size 2048
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+CREATE TABLE probe AS
+SELECT CASE WHEN i%16=0 THEN NULL WHEN i%4=1 THEN i%4096*128+1 ELSE i%4096*128 END::INTEGER k
+FROM range(32768) t(i);
+
+statement ok
+CREATE TABLE build AS SELECT (i*128)::INTEGER k FROM range(4096) t(i);
+
+statement ok
+INSERT INTO build VALUES (NULL), (128);
+
+statement ok
+SET enable_profiling='no_output';
+
+# The plan check needs a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*NOT IN PRF[^}]*},\s*"intermediate_rows": 10240,.*

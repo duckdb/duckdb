@@ -69,8 +69,19 @@ extensions = [
     '.benchmark',
     '.py',
     '.java',
+    '.yaml',
+    '.yml',
 ]
-formatted_directories = ['src', 'benchmark', 'test', 'tools', 'examples', 'extension', 'scripts']
+formatted_directories = [
+    'src',
+    'benchmark',
+    'test',
+    'tools',
+    'examples',
+    'extension',
+    'scripts',
+    os.path.join('api_spec', 'v2'),
+]
 ignored_files = [
     'tpch_constants.hpp',
     'tpcds_constants.hpp',
@@ -117,6 +128,7 @@ ignored_directories = [
     '.eggs',
     '__pycache__',
     'dbgen',
+    os.path.join('api_spec', 'v1'),
     os.path.join('tools', 'rpkg', 'src', 'duckdb'),
     os.path.join('tools', 'rpkg', 'inst', 'include', 'cpp11'),
     os.path.join('extension', 'external'),
@@ -236,6 +248,10 @@ def file_is_ignored(full_path):
     return False
 
 
+def is_v2_api_spec(full_path):
+    return os.path.relpath(full_path).split(os.path.sep)[:2] == ['api_spec', 'v2']
+
+
 def can_format_file(full_path):
     global extensions, formatted_directories, ignored_files
     if not os.path.isfile(full_path):
@@ -249,6 +265,8 @@ def can_format_file(full_path):
             break
     if not found:
         return False
+    if full_path.endswith(('.yaml', '.yml')) and not is_v2_api_spec(full_path):
+        return False
     # check ignored files
     if file_is_ignored(full_path):
         return False
@@ -257,7 +275,7 @@ def can_format_file(full_path):
         return True
     # now check file directory
     for dname in formatted_directories:
-        if full_path.startswith(dname):
+        if full_path.startswith(dname.rstrip(os.path.sep) + os.path.sep):
             return True
     return False
 
@@ -401,6 +419,15 @@ def get_formatted_text(f, full_path, directory, ext):
                 is_old_header = False
             if not is_old_header:
                 text += line
+
+    if ext in ('.yaml', '.yml'):
+        try:
+            from format_yaml import format_yaml
+        except ImportError as e:
+            raise RuntimeError('YAML formatting requires `pip install ruamel.yaml==0.18.16`') from e
+        api_spec = is_v2_api_spec(full_path)
+        with open_utf8(full_path, 'r') as source:
+            return format_yaml(source.read(), api_spec=api_spec)
 
     if ext == '.test' or ext == '.test_slow' or ext == '.test_coverage' or ext == '.benchmark':
         # optimization: import and call the function directly

@@ -1,0 +1,172 @@
+# name: test/optimizer/joins/commuted_sum_source.test
+# description: Break ties between observed addend domains using the scan's row count
+# group: [joins]
+
+require parquet
+
+statement ok
+CREATE TABLE tie_a AS SELECT i % 20 AS pos FROM range(100) t(i);
+
+statement ok
+CREATE TABLE tie_c AS SELECT i % 20 AS d FROM range(6000) t(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+COPY (SELECT range AS pos FROM range(6000)) TO '{TEST_DIR}/tie_positions.parquet' (FORMAT PARQUET);
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# Both addends have 20 distinct values. Only tie_c has enough rows to support the Parquet domain.
+foreach first,second tie_a,tie_c tie_c,tie_a
+
+foreach lhs,rhs tie_a.pos,tie_c.d tie_c.d,tie_a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('{TEST_DIR}/tie_positions.parquet') b ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('{TEST_DIR}/tie_positions.parquet') b ON b.pos = {lhs} + {rhs};
+----
+600000
+
+endloop
+
+endloop
+
+# Equal min/max domains and source sizes, but the filter caps one scan's domain.
+statement ok
+CREATE VIEW all_positions AS SELECT pos FROM read_parquet('{TEST_DIR}/tie_positions.parquet');
+
+statement ok
+CREATE VIEW odd_positions AS SELECT pos FROM all_positions WHERE pos % 2 = 1;
+
+foreach first,second all_positions,odd_positions odd_positions,all_positions
+
+foreach lhs,rhs all_positions.pos,odd_positions.pos odd_positions.pos,all_positions.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN tie_c ON tie_c.d = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"7200000".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN tie_c ON tie_c.d = {lhs} + {rhs};
+----
+30000
+
+endloop
+
+endloop
+
+# The earlier join gives a.pos two observed sources. Only c.pos can use the Parquet min/max domain.
+statement ok
+CREATE TABLE x AS SELECT (i % 20)::INTEGER AS pos FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE y AS SELECT i::INTEGER AS pos FROM range(20) t(i);
+
+statement ok
+CREATE TABLE c AS SELECT (i % 20)::INTEGER AS pos FROM range(1000) t(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+CREATE VIEW a AS SELECT x.pos, row_number() OVER () AS rn FROM x JOIN y ON x.pos = y.pos;
+
+foreach first,second a,c c,a
+
+foreach lhs,rhs a.pos,c.pos c.pos,a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('data/parquet-testing/userdata1.parquet') b ON b.id = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"909090".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('data/parquet-testing/userdata1.parquet') b ON b.id = {lhs} + {rhs};
+----
+997500
+
+endloop
+
+endloop
+
+# The larger scan cap cannot widen c.pos because the earlier join adds a second observed source.
+statement ok
+COPY (SELECT range::INTEGER AS pos FROM range(1, 1001)) TO '{TEST_DIR}/keys.parquet' (FORMAT PARQUET);
+
+statement ok
+CREATE TABLE endpoints AS SELECT CASE WHEN range % 2 = 0 THEN 1 ELSE 1000 END AS pos FROM range(1000);
+
+statement ok
+ANALYZE;
+
+statement ok
+CREATE VIEW joined_keys AS
+SELECT p.pos, row_number() OVER () AS rn
+FROM read_parquet('{TEST_DIR}/keys.parquet') p JOIN endpoints e ON p.pos = e.pos;
+
+statement ok
+CREATE VIEW odd_keys AS SELECT pos FROM read_parquet('{TEST_DIR}/keys.parquet') WHERE pos % 2 = 1;
+
+foreach first,second joined_keys,odd_keys odd_keys,joined_keys
+
+foreach lhs,rhs joined_keys.pos,odd_keys.pos odd_keys.pos,joined_keys.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM {first} CROSS JOIN {second} JOIN c ON c.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"1000000".*
+
+query I
+SELECT count(*) FROM {first} CROSS JOIN {second} JOIN c ON c.pos = {lhs} + {rhs};
+----
+225000
+
+endloop
+
+endloop
+
+# Only the filtered cap (1200) fits the observed population (2000).
+statement ok
+CREATE TABLE smaller AS SELECT i % 20 AS d FROM range(2000) t(i);
+
+statement ok
+ANALYZE smaller;
+
+foreach lhs,rhs all_positions.pos,odd_positions.pos odd_positions.pos,all_positions.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*) FROM all_positions CROSS JOIN odd_positions JOIN smaller ON {lhs} + {rhs} = smaller.d;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"12000000".*
+
+query I
+SELECT count(*) FROM all_positions CROSS JOIN odd_positions JOIN smaller ON {lhs} + {rhs} = smaller.d;
+----
+10000
+
+endloop

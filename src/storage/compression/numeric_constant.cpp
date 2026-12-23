@@ -147,7 +147,7 @@ static bool TryExpressionFiltersNullValues(const Expression &expression, bool &f
 		if (!data.filter || !data.filter->IsInitialized()) {
 			return true;
 		}
-		filters_nulls = data.filters_null_values;
+		filters_nulls = data.mode == PrefixRangeFilterMode::MATCHES;
 		return true;
 	}
 	if (function_name == DynamicFilterScalarFun::NAME) {
@@ -167,7 +167,7 @@ static bool TryExpressionFiltersNullValues(const Expression &expression, bool &f
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-unique_ptr<SegmentScanState> ConstantInitScan(const QueryContext &context, ColumnSegment &segment) {
+unique_ptr<SegmentScanState> ConstantInitScan(Context &context, ColumnSegment &segment) {
 	return nullptr;
 }
 

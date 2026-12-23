@@ -14,6 +14,18 @@ false
 
 # Test NULLs
 
+# NULL lists propagate even when every list element is NULL
+query IIIIII
+SELECT i, list_has_any(a, b), list_has_all(a, b), a && b, a @> b, a <@ b
+FROM (VALUES (1, [NULL], [NULL]), (2, NULL, [NULL]), (3, [NULL], NULL), (4, NULL, NULL), (5, [], [])) t(i, a, b)
+ORDER BY i;
+----
+1	false	true	false	true	true
+2	NULL	NULL	NULL	NULL	NULL
+3	NULL	NULL	NULL	NULL	NULL
+4	NULL	NULL	NULL	NULL	NULL
+5	false	true	false	true	true
+
 statement ok
 CREATE TABLE list_data(l1 int[], l2 int[]);
 

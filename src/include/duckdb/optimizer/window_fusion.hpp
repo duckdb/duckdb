@@ -22,10 +22,12 @@ public:
 
 	unique_ptr<LogicalOperator> Optimize(unique_ptr<LogicalOperator> op);
 
-	static optional_idx CanOptimize(LogicalOperator &op);
+	optional_idx CanOptimize(LogicalOperator &op) const;
 
 private:
 	unique_ptr<LogicalOperator> OptimizeInternal(unique_ptr<LogicalOperator> op);
+	bool IsCompatible(const BoundWindowExpression &wexpr0, const Expression &expr,
+	                  const BoundWindowExpression &longest) const;
 
 	ClientContext &client;
 	optional_ptr<column_binding_map_t<unique_ptr<BaseStatistics>>> stats;

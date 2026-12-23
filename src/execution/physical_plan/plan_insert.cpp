@@ -7,7 +7,7 @@
 #include "duckdb/execution/operator/persistent/physical_batch_insert.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
@@ -144,7 +144,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalInsert &op) {
 	optional_ptr<PhysicalOperator> plan;
 	if (!op.children.empty()) {
 		D_ASSERT(op.children.size() == 1);
-		plan = CreatePlan(*op.children[0]);
+		plan = CreatePlanRecursive(*op.children[0]);
 	}
 	dependencies.AddDependency(op.table);
 	return op.table.catalog.PlanInsert(context, *this, op, plan);

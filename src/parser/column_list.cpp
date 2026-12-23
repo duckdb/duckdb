@@ -10,9 +10,16 @@ ColumnList::ColumnList(bool allow_duplicate_names) : allow_duplicate_names(allow
 
 ColumnList::ColumnList(vector<ColumnDefinition> columns, bool allow_duplicate_names)
     : allow_duplicate_names(allow_duplicate_names) {
+	Reserve(columns.size());
 	for (auto &col : columns) {
 		AddColumn(std::move(col));
 	}
+}
+
+void ColumnList::Reserve(idx_t capacity) {
+	columns.reserve(capacity);
+	physical_columns.reserve(capacity);
+	name_map.reserve(capacity);
 }
 
 void ColumnList::AddColumn(ColumnDefinition column) {
@@ -30,24 +37,21 @@ void ColumnList::AddColumn(ColumnDefinition column) {
 
 void ColumnList::Finalize() {
 	// add the "rowid" alias, if there is no rowid column specified in the table
-	if (name_map.find("rowid") == name_map.end()) {
-		name_map["rowid"] = COLUMN_IDENTIFIER_ROW_ID;
-	}
+	name_map.emplace("rowid", COLUMN_IDENTIFIER_ROW_ID);
 }
 
 void ColumnList::AddToNameMap(ColumnDefinition &col) {
-	if (allow_duplicate_names) {
-		idx_t index = 1;
-		string base_name = col.Name().GetIdentifierName();
-		while (name_map.find(col.Name()) != name_map.end()) {
-			col.SetName(Identifier(base_name + "_" + to_string(index++)));
-		}
-	} else {
-		if (name_map.find(col.Name()) != name_map.end()) {
-			throw CatalogException("Column with name %s already exists!", col.Name());
-		}
+	if (name_map.emplace(col.Name(), col.Oid()).second) {
+		return;
 	}
-	name_map[col.Name()] = col.Oid();
+	if (!allow_duplicate_names) {
+		throw CatalogException("Column with name %s already exists!", col.Name());
+	}
+	idx_t index = 1;
+	string base_name = col.Name().GetIdentifierName();
+	do {
+		col.SetName(Identifier(base_name + "_" + to_string(index++)));
+	} while (!name_map.emplace(col.Name(), col.Oid()).second);
 }
 
 ColumnDefinition &ColumnList::GetColumnMutable(LogicalIndex logical) {
@@ -153,6 +157,7 @@ LogicalIndex ColumnList::GetColumnIndex(Identifier &column_name) const {
 
 ColumnList ColumnList::Copy() const {
 	ColumnList result(allow_duplicate_names);
+	result.Reserve(columns.size());
 	for (auto &col : columns) {
 		result.AddColumn(col.Copy());
 	}

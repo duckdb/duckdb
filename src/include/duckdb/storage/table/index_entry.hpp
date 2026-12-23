@@ -22,10 +22,14 @@
 
 namespace duckdb {
 
+enum class VerifyExistenceType : uint8_t;
+enum class ForeignKeyType : uint8_t;
+
 class ConflictManager;
 class IndexEntry;
 class IndexBinder;
 class TableIndexList;
+class UnboundIndex;
 class TableIndexWriter;
 struct IndexStorageInfo;
 
@@ -37,7 +41,7 @@ using IndexRebuildScan = std::function<void(const vector<column_t> &column_ids, 
 using IndexRemapApply = std::function<void(DataChunk &chunk, Vector &old_row_ids, Vector &new_row_ids)>;
 using IndexRemapScan = std::function<void(const IndexRemapApply &apply)>;
 
-//! Owns the optional indexes used to represent transaction and checkpoint deltas for an IndexEntry.
+//! Owns the optional indexes used to represent transaction, checkpoint and build deltas for an IndexEntry.
 class IndexDeltas {
 public:
 	optional_ptr<const BoundIndex> Find(IndexDeltaType type) const;
@@ -46,6 +50,8 @@ public:
 	bool ShouldUse(optional_idx active_checkpoint) const;
 	ErrorData MergeCheckpointDeltas(BoundIndex &index);
 	void MarkWritten(optional_idx checkpoint_id);
+	//! Removes the delta of the given type and returns it
+	unique_ptr<BoundIndex> Take(IndexDeltaType type);
 	void Reset();
 
 private:
@@ -72,20 +78,22 @@ public:
 
 	const TARGET *operator->() const &;
 	const TARGET *operator->() const && = delete;
+	const TARGET &operator*() const &;
+	const TARGET &operator*() const && = delete;
 
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const &;
 	optional_ptr<const TARGET> FindDelta(IndexDeltaType type) const && = delete;
 
 private:
 	friend class IndexEntry;
-	IndexReadHandle(shared_ptr<IndexEntry> entry, unique_ptr<StorageLockKey> lock);
+	IndexReadHandle(shared_ptr<IndexEntry> entry, StorageLockKey lock);
 
 	bool IsValid() const;
 	const IndexEntry &GetEntry() const;
 
 	//! Declared before lock so the lock is released before entry ownership is released.
 	shared_ptr<IndexEntry> entry;
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 };
 
 //! IndexWriteHandle provides exclusive access to the physical index and checkpoint state.
@@ -100,14 +108,26 @@ public:
 
 private:
 	friend class IndexEntry;
-	IndexWriteHandle(shared_ptr<IndexEntry> entry, unique_ptr<StorageLockKey> lock);
+	IndexWriteHandle(shared_ptr<IndexEntry> entry, StorageLockKey lock);
 
 	bool IsValid() const;
 	IndexEntry &GetMutableEntry();
 
 	//! Declared before lock so the lock is released before entry ownership is released.
 	shared_ptr<IndexEntry> entry;
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
+};
+
+//! The deltas taken from a building index entry, merged outside the commit lock
+struct IndexBuildDeltas {
+	unique_ptr<BoundIndex> added;
+	unique_ptr<BoundIndex> removed;
+	//! The changes of an index type without deltas, in commit order
+	BufferedIndexReplays replays;
+	//! The table columns of the replay chunks
+	vector<StorageIndex> replay_column_ids;
+	//! The number of appended and removed rows
+	idx_t changed_rows = 0;
 };
 
 //! IndexEntry contains an atomic in addition to the index to ensure correct binding.
@@ -115,18 +135,25 @@ private:
 class IndexEntry : public enable_shared_from_this<IndexEntry> {
 public:
 	IndexEntry(unique_ptr<Index> index, idx_t index_oid, ConstraintCheckMode check_mode);
+	//! Creates the entry of an index that is being built, from an empty copy of the template
+	IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction,
+	           idx_t build_query);
+	//! Creates the entry of an index without deltas that is being built: the placeholder buffers its changes
+	IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit, transaction_t build_transaction,
+	           idx_t build_query);
 	//! Append a chunk to the physical index, buffering it while the index is unbound.
 	void Append(DataChunk &chunk, Vector &row_ids);
-	//! Appends a chunk using delete and checkpoint indexes where required.
+	//! Appends a chunk using delete indexes and deltas where required.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
 	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
-	//! Reverts an append to the physical index or its checkpoint delta.
+	//! Reverts an append to the physical index or its delta.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
 	void AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids);
 	//! Applies a removal or removal rollback to the physical index and its deltas.
+	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                     optional_idx active_checkpoint);
+	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
@@ -154,8 +181,8 @@ public:
 	                      ConflictManager &conflict_manager);
 	//! Constructs the physical index's constraint violation message.
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index, DataChunk &input) const;
-	//! Verifies that the physical index is not updated by the given columns.
-	void VerifyUpdate(const vector<PhysicalIndex> &column_ids) const;
+	//! Returns whether the physical index covers one of the columns.
+	bool IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const;
 	//! Vacuums the physical index if it is bound.
 	void Vacuum();
 	//! Rebuilds the bound physical index with chunks supplied by the scan callback.
@@ -179,8 +206,12 @@ public:
 	void MergeCheckpointDeltas(optional_idx checkpoint_id);
 	//! Adds the required transaction-local delete and append indexes.
 	void InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const;
-	//! Adds only the transaction-local delete index.
-	void InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const;
+	//! Takes the deltas of a building entry; later commits create new ones
+	IndexBuildDeltas TakeBuildDeltas();
+	//! Merges taken deltas into the built index, checking its constraint
+	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
+	//! Installs the built index, making it visible to readers
+	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 
 public:
 	//! Acquire shared access to a stable physical index.
@@ -202,33 +233,76 @@ public:
 	idx_t GetIndexOid() const {
 		return index_oid;
 	}
+	bool IsBuilding() const {
+		return building;
+	}
+	//! Whether changes go to the deltas instead of the index: during a checkpoint or a build
+	bool UseDeltas(optional_idx active_checkpoint) const {
+		return building || deltas.ShouldUse(active_checkpoint);
+	}
+	//! The transaction building the index
+	transaction_t GetBuildTransaction() const {
+		return build_transaction;
+	}
+	//! The query building the index
+	idx_t GetBuildQuery() const {
+		return build_query;
+	}
+	//! The last commit before the index was added to the index list
+	transaction_t GetLastCommit() const {
+		return last_commit;
+	}
+	//! Whether the index was added before the bound: every delete the build skipped precedes it
+	bool AddedBefore(VisibilityBound bound) const {
+		return last_commit < bound;
+	}
+	//! Whether the bound sees every commit that removed rows from the index: if not, an index without deltas can
+	//! miss rows the bound still sees. Requires a handle to the entry.
+	bool RemovalsVisibleTo(VisibilityBound bound) const {
+		return last_removal_commit < bound;
+	}
 
 private:
 	template <class>
 	friend class IndexReadHandle;
 	template <class>
 	friend class IndexWriteHandle;
-	void InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-	                                    optional_ptr<TableIndexList> append_indexes) const;
-
+	//! Records an error of a building entry, rethrowing errors that invalidate the database
+	void RecordBuildError(std::exception &ex);
+	//! Buffers a change of a building entry whose index type has no deltas
+	void BufferBuildChange(DataChunk &chunk, Vector &row_ids, BufferedIndexReplay replay_type);
 	//! Replace the physical index, this assumes an exclusive lock on the index is being held.
 	void InstallShadowInternal(unique_ptr<BoundIndex> shadow_index);
 
 private:
 	atomic<IndexBindState> bind_state;
-	//! The OID of this index.
-	const idx_t index_oid;
+	//! The OID of this index (set when a build finishes)
+	atomic<idx_t> index_oid;
+	//! The commit an online build scanned through (0 if not built online)
+	const transaction_t last_commit;
 	//! Phase-fair lock protecting the physical index and all delta indexes owned by this entry.
 	mutable StorageLock lock;
 	//! The physical index owned by this stable logical entry.
 	unique_ptr<Index> owned_index;
 	//! Whether the enforced constraint is deferred. Derived from the catalog constraint, not serialized.
-	const ConstraintCheckMode check_mode;
+	atomic<ConstraintCheckMode> check_mode;
 	IndexDeltas deltas;
+	//! Whether the index is being built: commits write to its deltas and readers skip it
+	atomic<bool> building;
+	//! The transaction building the index (0 if not built in place)
+	const transaction_t build_transaction;
+	//! The query building the index, as connections that share a transaction can build indexes at the same time
+	const idx_t build_query;
+	//! The rows appended or removed since the last TakeBuildDeltas()
+	idx_t build_changed_rows = 0;
+	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit
+	ErrorData build_error;
+	//! The latest commit that removed rows from the index (0 if none)
+	transaction_t last_removal_commit = 0;
 };
 
 template <class TARGET>
-IndexReadHandle<TARGET>::IndexReadHandle(shared_ptr<IndexEntry> entry_p, unique_ptr<StorageLockKey> lock_p)
+IndexReadHandle<TARGET>::IndexReadHandle(shared_ptr<IndexEntry> entry_p, StorageLockKey lock_p)
     : entry(std::move(entry_p)), lock(std::move(lock_p)) {
 	D_ASSERT(IsValid());
 	if (!entry->owned_index) {
@@ -255,6 +329,11 @@ const TARGET *IndexReadHandle<TARGET>::operator->() const & {
 }
 
 template <class TARGET>
+const TARGET &IndexReadHandle<TARGET>::operator*() const & {
+	return GetEntry().owned_index->template Cast<TARGET>();
+}
+
+template <class TARGET>
 optional_ptr<const TARGET> IndexReadHandle<TARGET>::FindDelta(IndexDeltaType type) const & {
 	auto index = GetEntry().deltas.Find(type);
 	if (!index) {
@@ -264,7 +343,7 @@ optional_ptr<const TARGET> IndexReadHandle<TARGET>::FindDelta(IndexDeltaType typ
 }
 
 template <class TARGET>
-IndexWriteHandle<TARGET>::IndexWriteHandle(shared_ptr<IndexEntry> entry_p, unique_ptr<StorageLockKey> lock_p)
+IndexWriteHandle<TARGET>::IndexWriteHandle(shared_ptr<IndexEntry> entry_p, StorageLockKey lock_p)
     : entry(std::move(entry_p)), lock(std::move(lock_p)) {
 	D_ASSERT(IsValid());
 	if (!entry->owned_index) {

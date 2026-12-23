@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "core_functions/scalar/date_functions.hpp"
@@ -2261,14 +2264,14 @@ date_t LastDayOperator::Operation(timestamp_t input) {
 struct MonthNameOperator {
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
-		return Date::MONTH_NAMES[DatePart::MonthOperator::Operation<TA, int64_t>(input) - 1];
+		return Date::MonthNames()[DatePart::MonthOperator::Operation<TA, int64_t>(input) - 1];
 	}
 };
 
 struct DayNameOperator {
 	template <class TA, class TR>
 	static inline TR Operation(TA input) {
-		return Date::DAY_NAMES[DatePart::DayOfWeekOperator::Operation<TA, int64_t>(input)];
+		return Date::DayNames()[DatePart::DayOfWeekOperator::Operation<TA, int64_t>(input)];
 	}
 };
 

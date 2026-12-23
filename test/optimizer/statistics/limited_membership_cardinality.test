@@ -1,0 +1,114 @@
+# name: test/optimizer/statistics/limited_membership_cardinality.test
+# description: Limit existing membership domains using structural row bounds
+# group: [statistics]
+
+statement ok
+CREATE TABLE facts AS SELECT i id, (i % 100)::INTEGER k FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE keys AS SELECT (i % 100)::INTEGER k FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE ids AS SELECT i id FROM range(1000) t(i);
+
+statement ok
+ANALYZE facts;
+
+statement ok
+ANALYZE keys;
+
+statement ok
+ANALYZE ids;
+
+# The input admits two values, but LIMIT can retain at most one.
+query I
+SELECT count(*) FROM facts f SEMI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.k;
+----
+10
+
+query II
+EXPLAIN (FORMAT JSON) SELECT f.id FROM facts f SEMI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(RIGHT_)?SEMI"[^}]*"Estimated Cardinality": "10".*
+
+query I
+SELECT count(*) FROM facts f ANTI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.k;
+----
+990
+
+query II
+EXPLAIN (FORMAT JSON) SELECT f.id FROM facts f ANTI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(RIGHT_)?ANTI"[^}]*"Estimated Cardinality": "989".*
+
+# The same evidence survives direct projections and composition with another join.
+query I
+SELECT count(*) FROM facts f SEMI JOIN
+(SELECT k AS renamed FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.renamed
+JOIN ids d ON d.id=f.id;
+----
+10
+
+query II
+EXPLAIN (FORMAT JSON) SELECT f.id FROM facts f SEMI JOIN
+(SELECT k AS renamed FROM (VALUES (42),(84)) v(k) LIMIT 1) r ON f.k=r.renamed
+JOIN ids d ON d.id=f.id;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(RIGHT_)?SEMI"[^}]*"Estimated Cardinality": "10".*
+
+# A larger limit does not enlarge or further reduce the input's two-value bound.
+query I
+SELECT count(*) FROM facts f SEMI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 5) r ON f.k=r.k;
+----
+20
+
+query II
+EXPLAIN (FORMAT JSON) SELECT f.id FROM facts f SEMI JOIN
+(SELECT k FROM (VALUES (42),(84)) v(k) LIMIT 5) r ON f.k=r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(RIGHT_)?SEMI"[^}]*"Estimated Cardinality": "20".*
+
+# A row bound alone does not enable the domain-based membership policy.
+query II
+EXPLAIN (FORMAT JSON) SELECT f.id FROM facts f SEMI JOIN
+(SELECT k FROM keys LIMIT 1) r ON f.k=r.k;
+----
+physical_plan	<REGEX>:(?s).*"Join Type": "(RIGHT_)?SEMI"[^}]*"Estimated Cardinality": "200".*
+
+# Filter-derived membership domains retain the same query results.
+query I
+SELECT count(*) FROM facts f SEMI JOIN
+(SELECT k FROM keys WHERE k IN (42,84) LIMIT 1) r ON f.k=r.k;
+----
+10
+
+query I
+SELECT count(*) FROM facts f SEMI JOIN
+(SELECT k FROM keys WHERE k IN (42,84) LIMIT 5) r ON f.k=r.k;
+----
+20
+
+query I
+SELECT count(*) FROM facts WHERE k IN (SELECT k FROM keys WHERE k IN (42,84) LIMIT 1);
+----
+10
+
+# ANTI retains NULL probe values; NOT IN does not.
+statement ok
+CREATE TABLE nullable_facts AS SELECT id, CASE WHEN id % 10 = 0 THEN NULL ELSE k END k FROM facts;
+
+query I
+SELECT count(*) FROM nullable_facts f ANTI JOIN
+(SELECT k FROM keys WHERE k IN (42,84) LIMIT 1) r ON f.k=r.k;
+----
+990
+
+query I
+SELECT count(*) FROM nullable_facts WHERE k NOT IN (SELECT k FROM keys WHERE k IN (42,84) LIMIT 1);
+----
+890

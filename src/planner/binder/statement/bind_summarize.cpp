@@ -33,7 +33,7 @@ static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggre
 
 static unique_ptr<ParsedExpression> SummarizeCreateAggregate(const string &aggregate, Identifier column_name,
                                                              const Value &modifier) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(make_uniq<ColumnRefExpression>(std::move(column_name)));
 	children.push_back(ConstantExpression::FromValue(modifier));
 	auto aggregate_function = make_uniq<FunctionExpression>(Identifier(aggregate), std::move(children));
@@ -49,7 +49,7 @@ static unique_ptr<ParsedExpression> SummarizeCreateCountStar() {
 
 static unique_ptr<ParsedExpression> SummarizeCreateBinaryFunction(const string &op, unique_ptr<ParsedExpression> left,
                                                                   unique_ptr<ParsedExpression> right) {
-	vector<unique_ptr<ParsedExpression>> children;
+	auto children = vector<unique_ptr<ParsedExpression>>::WithCapacity(2);
 	children.push_back(std::move(left));
 	children.push_back(std::move(right));
 	auto binary_function = make_uniq<FunctionExpression>(Identifier(op), std::move(children));
@@ -99,18 +99,18 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 	auto child_binder = Binder::CreateBinder(context, this);
 	auto plan = child_binder->Bind(*source_ref);
 	D_ASSERT(plan.types.size() == plan.names.size());
-	vector<unique_ptr<ParsedExpression>> name_children;
-	vector<unique_ptr<ParsedExpression>> type_children;
-	vector<unique_ptr<ParsedExpression>> min_children;
-	vector<unique_ptr<ParsedExpression>> max_children;
-	vector<unique_ptr<ParsedExpression>> unique_children;
-	vector<unique_ptr<ParsedExpression>> avg_children;
-	vector<unique_ptr<ParsedExpression>> std_children;
-	vector<unique_ptr<ParsedExpression>> q25_children;
-	vector<unique_ptr<ParsedExpression>> q50_children;
-	vector<unique_ptr<ParsedExpression>> q75_children;
-	vector<unique_ptr<ParsedExpression>> count_children;
-	vector<unique_ptr<ParsedExpression>> null_percentage_children;
+	auto name_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto type_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto min_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto max_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto unique_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto avg_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto std_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto q25_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto q50_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto q75_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto count_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
+	auto null_percentage_children = vector<unique_ptr<ParsedExpression>>::WithCapacity(plan.names.size());
 	for (idx_t i = 0; i < plan.names.size(); i++) {
 		name_children.push_back(ConstantExpression::String(plan.names[i].GetIdentifierName()));
 		type_children.push_back(ConstantExpression::String(plan.types[i].ToString()));
@@ -144,6 +144,7 @@ BoundStatement Binder::BindSummarize(ShowRef &ref) {
 	}
 
 	auto select_node = make_uniq<SelectNode>();
+	select_node->select_list.reserve(12);
 	select_node->select_list.push_back(SummarizeWrapUnnest(name_children, "column_name"));
 	select_node->select_list.push_back(SummarizeWrapUnnest(type_children, "column_type"));
 	select_node->select_list.push_back(SummarizeWrapUnnest(min_children, "min"));

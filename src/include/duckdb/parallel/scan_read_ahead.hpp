@@ -31,6 +31,7 @@ class ClientContext;
 struct TableFunctionInput;
 class ScanReadAhead;
 class ScanAffinityQueue;
+class TemporaryMemoryState;
 struct ScanReadAheadJob;
 
 class ReadAheadJobCompletion {
@@ -141,16 +142,39 @@ private:
 	vector<unique_ptr<STATE>> states DUCKDB_GUARDED_BY(lock);
 };
 
-//! Counts one file against the open file budget of all scans until destroyed
+//! Reserves the memory of the files a scan holds open with the temporary memory manager
+class ReadAheadOpenFileMemory {
+public:
+	explicit ReadAheadOpenFileMemory(ClientContext &context);
+	~ReadAheadOpenFileMemory();
+
+	//! Charge a file that is about to be opened. Returns false if the reservation does not cover it, unless forced
+	bool TryCharge(idx_t memory, bool force);
+	void Release(idx_t memory);
+
+private:
+	ClientContext &context;
+	mutex lock;
+	//! Registered once the first file with a memory cost is charged
+	unique_ptr<TemporaryMemoryState> memory_state;
+	idx_t charged = 0;
+};
+
+//! Counts one file against the open file budget of all scans until destroyed, and holds the reservation of its memory
 class ReadAheadOpenFile {
 public:
 	ReadAheadOpenFile();
+	ReadAheadOpenFile(shared_ptr<ReadAheadOpenFileMemory> reservation, idx_t memory);
 	~ReadAheadOpenFile();
 	ReadAheadOpenFile(const ReadAheadOpenFile &) = delete;
 	ReadAheadOpenFile &operator=(const ReadAheadOpenFile &) = delete;
 
 	//! Files counted by all scans of the process
 	static idx_t Count();
+
+private:
+	shared_ptr<ReadAheadOpenFileMemory> reservation;
+	idx_t memory = 0;
 };
 
 //! Outcome of scan job acquisition
@@ -182,10 +206,10 @@ public:
 	}
 
 public:
-	//! Claims the next job and schedules its I/O, filling io_tasks when the I/O was detached to the pool.
+	//! Claims the next job and prepares its I/O, returning pending tasks and already-prepared bytes together.
 	//! Returns null when there are no more jobs to produce.
 	//! Ordered callbacks must assign the job's batch index, densely from 0 in claim order.
-	using ProduceJobCallback = std::function<unique_ptr<ScanReadAheadJob>(vector<unique_ptr<AsyncTask>> &io_tasks)>;
+	using ProduceJobCallback = std::function<unique_ptr<ScanReadAheadJob>(AsyncResult &io)>;
 
 	//! Settle the claimed job's scheduled I/O, blocking until it completed, and release its budget charge
 	void WaitForJob(ScanReadAheadJob &job);
@@ -193,13 +217,16 @@ public:
 	//! On PARKED the caller retains a job to settle with WaitForJob after resumption.
 	ScanReadAheadAcquire AcquireJob(ClientContext &context, TableFunctionInput &data_p,
 	                                const ProduceJobCallback &claim_and_schedule, unique_ptr<ScanReadAheadJob> &job);
-	//! Acquire ready work by locality. On PARKED the caller holds no job and retries after resumption.
+	//! Acquire ready work by locality, reserving estimated reader-state memory before producing jobs.
+	//! On PARKED the caller holds no job and retries after resumption.
 	ScanReadAheadAcquire AcquireReadyJob(ClientContext &context, TableFunctionInput &input,
 	                                     const ProduceJobCallback &produce, unique_ptr<ScanReadAheadJob> &job,
-	                                     idx_t local_shard);
+	                                     idx_t local_shard, idx_t estimated_job_memory = 0);
 
-	//! Push an error onto the async executor
+	//! Record an error on the async executor, WakeAfterError() then wakes the parked scans to report it
 	void PushError(ErrorData error);
+	//! Wake every parked scan; resuming a scan takes the executor lock, so call it without holding scan locks
+	void WakeAfterError();
 
 	//! Schedule a file-open closure on the async pool, opening files ahead of decoding
 	//! cancel_fn runs instead when the open is retired without running, and must settle whatever a scan waits on
@@ -207,6 +234,9 @@ public:
 	//! Whether another file may be opened when files_ahead files are already opening or open ahead of the scan
 	//! and the files held open by all scans are within the open file budget
 	bool CanScheduleOpen(idx_t files_ahead) const;
+	//! Reserve the memory a file holds while it is open: returns nullptr if the memory is not granted. The front file
+	//! of the scan is forced, so that the scan makes progress
+	shared_ptr<ReadAheadOpenFile> TryReserveOpen(idx_t memory, bool force);
 	//! Run one queued async task inline, returns false when none is queued
 	bool TryRunPendingTask();
 	//! Throw the first error recorded on the async executor, if there is one
@@ -219,14 +249,14 @@ private:
 	static idx_t JobWindow(ScanReadAheadPolicy policy, idx_t read_ahead_depth, idx_t scan_concurrency);
 	//! Settles the reservation taken by TryReserveSlot
 	struct ProducerReservation {
-		explicit ProducerReservation(ScanReadAhead &read_ahead, idx_t count)
-		    : read_ahead(read_ahead), remaining(count) {
+		explicit ProducerReservation(ScanReadAhead &read_ahead, idx_t count, idx_t reserved_bytes_per_job)
+		    : read_ahead(read_ahead), remaining(count), reserved_bytes_per_job(reserved_bytes_per_job) {
 		}
 		~ProducerReservation() {
 			if (remaining) {
 				read_ahead.active_jobs.fetch_sub(remaining);
-				if (read_ahead.MinimumJobCharge()) {
-					read_ahead.pending_budget_charge -= remaining * read_ahead.MinimumJobCharge();
+				if (reserved_bytes_per_job) {
+					read_ahead.pending_budget_charge -= remaining * reserved_bytes_per_job;
 				}
 			}
 			--read_ahead.active_producers;
@@ -242,17 +272,19 @@ private:
 
 		ScanReadAhead &read_ahead;
 		idx_t remaining;
+		const idx_t reserved_bytes_per_job;
 	};
 
 	//! Try to produce one job into the queue.
 	bool TryProduceJob(const ProduceJobCallback &claim_and_schedule);
-	bool TryProduceBatch(const ProduceJobCallback &claim_and_schedule, idx_t local_shard);
-	idx_t ReserveBatch();
+	bool TryProduceBatch(const ProduceJobCallback &claim_and_schedule, idx_t local_shard, idx_t reserved_bytes_per_job);
+	idx_t ReserveBatch(idx_t reserved_bytes_per_job);
 	idx_t MinimumJobCharge() const;
 	bool TryParkForProgress(TableFunctionInput &input, idx_t epoch);
 	void ResumeScan(const InterruptState &interrupt_state);
-	void ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks,
-	                      ProducerReservation &reservation);
+	//! Consume the preparation result and establish the job's charge before scheduling any of its tasks.
+	vector<unique_ptr<AsyncTask>> TakeJobIO(ScanReadAheadJob &job, AsyncResult io, idx_t reserved_job_memory = 0);
+	void ScheduleReadyJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io, ProducerReservation &reservation);
 	//! Takes ownership of a completed job's reservation, publishing or retiring it exactly once.
 	void CompleteJob(unique_ptr<ScanReadAheadJob> job);
 	void RetireJob(idx_t budget_charge);
@@ -274,13 +306,13 @@ private:
 		return !pending_jobs.empty();
 	}
 	//! The number of jobs that may be in flight under the current budget
-	idx_t ReservationDepth(idx_t pending_bytes) const;
+	idx_t ReservationDepth(idx_t pending_bytes, idx_t next_job_memory = 0) const;
 	//! Refresh the grant if the next job needs more room, and log the current budget.
-	void UpdateBudget();
+	void UpdateBudget(optional_ptr<const ProducerReservation> reservation = nullptr);
 	//! Reserve an in-flight job slot for producing a job
 	bool TryReserveSlot();
 	//! Schedule the job's I/O and admit the job to the queue
-	void PushJob(unique_ptr<ScanReadAheadJob> job, vector<unique_ptr<AsyncTask>> io_tasks);
+	void PushJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io);
 	//! Release a read-ahead slot
 	void ReleaseSlot();
 	//! Wake a thread waiting for another thread to push a job, release a slot or finish producing, or all of them
@@ -314,6 +346,8 @@ private:
 	const idx_t open_window;
 	//! Maximum files held open by all scans, a share of the file descriptor limit
 	const idx_t open_file_budget;
+	//! The memory reservation of the files this scan holds open
+	const shared_ptr<ReadAheadOpenFileMemory> open_file_memory;
 	//! Backlog budget granted by the reservation, refreshed whenever a job is pushed
 	atomic<idx_t> backlog_budget {0};
 

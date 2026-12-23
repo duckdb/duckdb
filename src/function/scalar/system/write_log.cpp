@@ -1,3 +1,6 @@
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/function/scalar/system_functions.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -133,12 +136,13 @@ void WriteLogFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		} else if (info.scope == "database") {
 			WriteLogValues<const DatabaseInstance>(*info.context->db, info.level, input_data, idata.sel, args.size(),
 			                                       info.type);
-		} else if (info.scope == "file_opener") {
-			WriteLogValues<const FileOpener>(*info.context->GetContext().TryGetFileOpener(), info.level, input_data,
-			                                 idata.sel, args.size(), info.type);
+		} else if (info.scope == "context" || info.scope == "file_opener") {
+			// file_opener is the former name of the context scope
+			WriteLogValues<const Context>(info.context->GetContext(), info.level, input_data, idata.sel, args.size(),
+			                              info.type);
 		} else {
 			throw InvalidInputException(
-			    "write_log: 'scope' argument unknown: '%s'. Valid values are [connection, database, file_opener]",
+			    "write_log: 'scope' argument unknown: '%s'. Valid values are [connection, database, context]",
 			    info.scope);
 		}
 	}

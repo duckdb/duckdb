@@ -108,6 +108,14 @@ void WindowTokenTree::Finished() {
 	WindowMergeSortTree::Finished();
 }
 
+idx_t WindowTokenTree::Token(const idx_t row_idx) const {
+	if (mst64) {
+		return mst64->LowestLevel()[row_idx];
+	} else {
+		return mst32->LowestLevel()[row_idx];
+	}
+}
+
 template <typename TREE>
 static idx_t TokenRank(const TREE &tree, const idx_t lower, const idx_t upper, const idx_t row_idx) {
 	idx_t rank = 1;

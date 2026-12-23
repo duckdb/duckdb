@@ -119,7 +119,7 @@ class ShellTest:
     def get_statements(self):
         statements = []
         for statement in self.statements:
-            if statement.startswith("."):
+            if statement.startswith(".") or statement.startswith("!"):
                 statements.append(statement)
             else:
                 statements.append(statement + ";")
@@ -258,11 +258,6 @@ def assert_loaded(shell, extension: str):
     if not is_needle_in_haystack("true", out):
         pytest.skip(reason=f"'{extension}' extension is not loaded!")
     return
-
-
-@pytest.fixture()
-def autocomplete_extension(shell):
-    assert_loaded(shell, "autocomplete")
 
 
 @pytest.fixture()

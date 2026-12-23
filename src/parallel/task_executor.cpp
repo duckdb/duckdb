@@ -1,4 +1,5 @@
 #include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -17,6 +18,8 @@ public:
 
 public:
 	TaskExecutionResult Execute(TaskExecutionMode mode) override {
+		// Outlives the guard, as the executor can be destroyed once the task is finished
+		Executor::TaskScope scope(query);
 		FinishGuard guard(executor);
 		if (executor.HasError() || executor.IsCancelled()) {
 			// another task encountered an error, or the executor was cancelled - retire without doing the work
@@ -110,6 +113,10 @@ private:
 		return TaskExecutionResult::TASK_FINISHED;
 	}
 
+public:
+	//! The query this task runs for, inherited by the task executors it schedules on
+	optional_ptr<Executor> query;
+
 private:
 	TaskExecutor &executor;
 	unique_ptr<BaseExecutorTask> task;
@@ -177,11 +184,18 @@ void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task) {
 		}
 		throw;
 	}
+	bool attached = false;
+	optional_ptr<Executor> query;
 	{
 		const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
 		++total_tasks;
+		query = AttachToCurrentQueryLocked(attached);
 	}
 	try {
+		if (attached) {
+			query->RegisterTaskExecutor(*this);
+		}
+		scheduled_task->query = query;
 		// hold on to our own reference, so that a task that fails to queue can still be retired
 		scheduler.ScheduleTask(*token, scheduled_task, type);
 	} catch (...) {
@@ -195,6 +209,9 @@ void TaskExecutor::ScheduleTask(unique_ptr<BaseExecutorTask> task) {
 		scheduled_task->Retire();
 		throw;
 	}
+	if (query) {
+		query->SignalTaskExecutorTask();
+	}
 }
 
 void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
@@ -207,6 +224,7 @@ void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
 	}
 	vector<shared_ptr<Task>> scheduled_tasks;
 	bool accounted = false;
+	optional_ptr<Executor> query;
 	try {
 #ifdef DUCKDB_NO_THREADS
 		// The no-threads bulk queue can publish a prefix before an allocation fails.
@@ -218,11 +236,19 @@ void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
 		for (auto &task : tasks) {
 			scheduled_tasks.push_back(make_shared_ptr<TaskExecutorTask>(*this, std::move(task)));
 		}
+		bool attached = false;
 		{
 			const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
 			total_tasks += tasks.size();
+			query = AttachToCurrentQueryLocked(attached);
 		}
 		accounted = true;
+		if (attached) {
+			query->RegisterTaskExecutor(*this);
+		}
+		for (auto &task : scheduled_tasks) {
+			static_cast<TaskExecutorTask &>(*task).query = query;
+		}
 		// The threaded bulk queue publishes all tasks or none, moving ownership on success.
 		scheduler.ScheduleTasks(*token, scheduled_tasks, type);
 #endif
@@ -243,6 +269,29 @@ void TaskExecutor::ScheduleTasks(vector<unique_ptr<BaseExecutorTask>> tasks) {
 		}
 		throw;
 	}
+	if (query) {
+		query->SignalTaskExecutorTask();
+	}
+}
+
+optional_ptr<Executor> TaskExecutor::AttachToCurrentQueryLocked(bool &attached) {
+	if (query_executor || type != TaskSchedulerType::REGULAR || !context) {
+		return query_executor;
+	}
+	auto current = Executor::GetCurrent();
+	// Only a thread running a task of a query of this context attaches, e.g. not while binding or checkpointing
+	if (current && RefersToSameObject(current->context.GetContext(), *context)) {
+		query_executor = current;
+		attached = true;
+	}
+	return query_executor;
+}
+
+void TaskExecutor::DetachFromQuery(Executor &executor) {
+	const annotated_lock_guard<annotated_mutex> lock(token->producer_lock);
+	if (query_executor.get() == &executor) {
+		query_executor = nullptr;
+	}
 }
 
 void TaskExecutor::FinishTask() {
@@ -254,10 +303,13 @@ void TaskExecutor::FinishTask() {
 void TaskExecutor::DrainTasks() {
 	// wait for all active tasks to finish, executing queued tasks on this thread where possible
 	shared_ptr<Task> task_from_producer;
+	optional_ptr<Executor> joined_query;
 	while (true) {
 		{
 			annotated_unique_lock<annotated_mutex> lk(token->producer_lock);
 			if (completed_tasks == total_tasks) {
+				joined_query = query_executor;
+				query_executor = nullptr;
 				break;
 			}
 			if (!scheduler.GetTaskFromProducerLocked(*token, task_from_producer)) {
@@ -271,6 +323,9 @@ void TaskExecutor::DrainTasks() {
 		// PROCESS_ALL runs a task to completion, so a drain only ever sees a finished or errored task
 		D_ASSERT(res == TaskExecutionResult::TASK_FINISHED || res == TaskExecutionResult::TASK_ERROR);
 		task_from_producer.reset();
+	}
+	if (joined_query) {
+		joined_query->UnregisterTaskExecutor(*this);
 	}
 }
 
@@ -292,6 +347,10 @@ void TaskExecutor::CancelAndDrain() {
 
 bool TaskExecutor::GetTask(shared_ptr<Task> &task) {
 	return scheduler.GetTaskFromProducer(*token, task);
+}
+
+bool TaskExecutor::HasQueuedTasks() const {
+	return scheduler.GetTaskCountForProducer(*token) > 0;
 }
 
 BaseExecutorTask::BaseExecutorTask(TaskExecutor &executor) : executor(executor) {
