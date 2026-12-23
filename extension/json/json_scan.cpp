@@ -1,4 +1,5 @@
 #include "json_scan.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/main/client_context.hpp"

@@ -201,6 +201,9 @@ public:
 	//! If the scanner ever entered an escaped state.
 	bool ever_escaped = false;
 
+	//! A relaxed field may stay UNQUOTED across ordinary bytes after a closing quote.
+	bool just_closed_quote = false;
+
 	//! If the scanner ever used advantage of the non-strict mode.
 	bool used_unstrictness = false;
 
@@ -721,7 +724,8 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::CARRIAGE_RETURN:
-				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
+				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET ||
+				    states.states[0] == CSVState::CARRIAGE_RETURN) {
 					if (T::EmptyLine(result, iterator.pos.buffer_pos)) {
 						iterator.pos.buffer_pos++;
 						bytes_read = iterator.pos.buffer_pos - start_pos;
@@ -752,18 +756,28 @@ protected:
 				T::AddValue(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				break;
-			case CSVState::QUOTED: {
-				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::MAYBE_QUOTED) &&
-				    has_escaped_value) {
-					ever_escaped = true;
+			case CSVState::QUOTED:
+			case CSVState::QUOTED_NO_FIELD: {
+				if (states.states[0] == CSVState::FIELD_START) {
+					// the inert escapes before the opening quote are not part of the quoted value
+					result.escaped = false;
+				}
+				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::UNQUOTED_IN_FIELD ||
+				     states.states[0] == CSVState::MAYBE_QUOTED) &&
+				    (has_escaped_value || state_machine->dialect_options.state_machine_options.DoubledQuotes())) {
+					// Reopening after stray text is not evidence for the sniffer's escape choice.
+					const auto &dialect = state_machine->dialect_options.state_machine_options;
+					if (!dialect.UnquotedEscapes() || (just_closed_quote && dialect.quote == dialect.escape)) {
+						ever_escaped = true;
+					}
 					T::SetEscaped(result);
 				}
 				if ((states.states[0] == CSVState::ESCAPE || states.states[0] == CSVState::ESCAPED_RETURN ||
-				     states.states[0] == CSVState::UNQUOTED_ESCAPE) &&
+				     states.states[0] == CSVState::UNQUOTED_ESCAPE || states.states[0] == CSVState::ESCAPE_NO_FIELD) &&
 				    (buffer_handle_ptr[iterator.pos.buffer_pos] ==
 				         state_machine->dialect_options.state_machine_options.quote.GetValue() ||
-				     !state_machine->dialect_options.state_machine_options.strict_mode.GetValue())) {
-					// We only set the ever escaped variable if this is either a quote char OR strict mode is off
+				     state_machine->dialect_options.state_machine_options.UnquotedEscapes())) {
+					// the escaped variable is set on a quote char, or whenever the escape works outside quotes
 					ever_escaped = true;
 					if (states.states[0] == CSVState::UNQUOTED_ESCAPE) {
 						used_unstrictness = true;
@@ -772,9 +786,14 @@ protected:
 				ever_quoted = true;
 				T::SetQuoted(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
-				skipper.SkipToStop(state_machine->transition_array.skip_quoted, to_pos, iterator.pos.buffer_pos);
+				if (states.states[1] == CSVState::QUOTED) {
+					skipper.SkipToStop(state_machine->transition_array.skip_quoted, to_pos, iterator.pos.buffer_pos);
+				}
 			} break;
-			case CSVState::UNQUOTED: {
+			case CSVState::UNQUOTED:
+			case CSVState::UNQUOTED_IN_FIELD: {
+				just_closed_quote = buffer_handle_ptr[iterator.pos.buffer_pos] ==
+				                    state_machine->dialect_options.state_machine_options.quote.GetValue();
 				if (states.states[0] == CSVState::MAYBE_QUOTED) {
 					ever_escaped = true;
 					T::SetEscaped(result);
@@ -785,10 +804,13 @@ protected:
 			}
 			case CSVState::ESCAPE:
 			case CSVState::ESCAPED_RETURN:
+			case CSVState::ESCAPE_NO_FIELD:
 				T::SetEscaped(result);
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::UNQUOTED_ESCAPE:
+			case CSVState::FIELD_START:
+			case CSVState::FIELD_QUOTE:
 				T::SetEscaped(result);
 				iterator.pos.buffer_pos++;
 				used_unstrictness = true;

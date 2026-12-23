@@ -1,15 +1,77 @@
 # name: test/sql/copy/csv/test_strict_mode_doubled_quote.test
-# description: Test that read_csv with strict_mode=False unescapes RFC 4180 doubled quotes
+# description: Prefer observed CSV escapes consistently across sample sizes in relaxed mode
 # group: [csv]
 
-query II
-SELECT * FROM read_csv('data/csv/doubled_quote_strict.csv', header=true, all_varchar=true, strict_mode=false);
+# Default quoting and explicit no-escape remain independent of relaxed sniffing.
+query TT
+SELECT * FROM read_csv('{DATA_DIR}/csv/doubled_quote_strict.csv', header=true);
 ----
 a	b
 a"b	c
 
-query II
-SELECT * FROM read_csv('data/csv/doubled_quote_strict.csv', header=true, all_varchar=true, strict_mode=true);
+query T
+SELECT h0 FROM read_csv('{DATA_DIR}/csv/doubled_quote_strict.csv', header=true,
+    escape_mode='anywhere', unescaped_quote='ignore', escape='') WHERE h1='c';
 ----
-a	b
-a"b	c
+a""b
+
+foreach n 0 3000
+
+statement ok
+COPY (SELECT encode(content || repeat('x,y' || chr(10), {n}))
+    FROM read_text('{DATA_DIR}/csv/doubled_quote_strict.csv'))
+TO '{TEST_DIR}/doubled{n}.csv' (FORMAT BLOB);
+
+query TT
+SELECT Delimiter, Escape FROM sniff_csv('{TEST_DIR}/doubled{n}.csv', header=true,
+    escape_mode='anywhere', unescaped_quote='ignore');
+----
+,	"
+
+query T
+SELECT h0 FROM read_csv('{TEST_DIR}/doubled{n}.csv', header=true,
+    escape_mode='anywhere', unescaped_quote='ignore') WHERE h1='c';
+----
+a"b
+
+statement ok
+COPY (SELECT encode('h0,h1' || chr(10) || 'a,b' || chr(10) || '"a\"b",c' || chr(10) ||
+    repeat('x,y' || chr(10), {n}))) TO '{TEST_DIR}/backslash{n}.csv' (FORMAT BLOB);
+
+query TT
+SELECT Delimiter, Escape FROM sniff_csv('{TEST_DIR}/backslash{n}.csv', header=true,
+    escape_mode='anywhere', unescaped_quote='ignore');
+----
+,	\
+
+query T
+SELECT h0 FROM read_csv('{TEST_DIR}/backslash{n}.csv', header=true,
+    escape_mode='anywhere', unescaped_quote='ignore') WHERE h1='c';
+----
+a"b
+
+# Quotes separated by text should not be mistaken for doubled quotes.
+statement ok
+COPY (SELECT encode(rtrim(content, chr(10)) || chr(10) || repeat('"x","Plain stop","48.1","8.1"' || chr(10), {n}))
+    FROM read_text('{DATA_DIR}/csv/unescaped_quotes/stops.csv'))
+TO '{TEST_DIR}/stops{n}.csv' (FORMAT BLOB);
+
+query T
+SELECT stop_name FROM read_csv('{TEST_DIR}/stops{n}.csv', escape_mode='anywhere', unescaped_quote='ignore')
+WHERE stop_name LIKE 'Lahr%' ORDER BY stop_name;
+----
+Lahr Schlüssel "Vis-à-Vis Bus"
+Lahr Schlüssel "Vis-à-Vis Bus" more text
+
+endloop
+
+# Escape evidence for a comma must not suppress a better three-column pipe dialect.
+statement ok
+COPY (SELECT encode('x,"a""b"|"123"|456' || chr(10) || 'y,"a""b"|"234"|567' || chr(10)))
+TO '{TEST_DIR}/ambiguous.csv' (FORMAT BLOB);
+
+query TI
+SELECT Delimiter, len(Columns) FROM sniff_csv('{TEST_DIR}/ambiguous.csv', header=false,
+    escape_mode='anywhere', unescaped_quote='ignore', quote='"', escape='"', comment='');
+----
+|	3
