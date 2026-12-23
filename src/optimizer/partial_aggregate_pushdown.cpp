@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/partial_aggregate_pushdown.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -22,6 +23,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -296,6 +296,42 @@ SELECT k, s, t FROM c ORDER BY k;
 1	abc	abc
 2	a!	b
 
+# UPDATE / MERGE INTO reuse the bound CHECK constraints without seeing WITH clause macros
+statement ok
+CREATE MACRO check_sum(a, b) AS a + b < 10;
+
+statement ok
+CREATE TABLE c_multi(k INTEGER PRIMARY KEY, a INTEGER, b INTEGER, CHECK (check_sum(a, b)));
+
+statement ok
+INSERT INTO c_multi VALUES (1, 1, 5);
+
+statement ok
+WITH MACRO check_sum(x) AS x < 10 UPDATE c_multi SET a = 2 WHERE k = 1;
+
+statement ok
+WITH MACRO check_sum(a, b) AS a < 10 UPDATE c_multi SET a = 3 WHERE k = 1;
+
+statement error
+WITH MACRO check_sum(a, b) AS a < 10 UPDATE c_multi SET a = 5 WHERE k = 1;
+----
+CHECK constraint failed
+
+statement ok
+WITH MACRO check_sum(a, b) AS a < 10
+MERGE INTO c_multi USING (SELECT 1 AS k) src ON c_multi.k = src.k WHEN MATCHED THEN UPDATE SET a = 4;
+
+statement error
+WITH MACRO check_sum(a, b) AS a < 10
+MERGE INTO c_multi USING (SELECT 1 AS k) src ON c_multi.k = src.k WHEN MATCHED THEN UPDATE SET a = 5;
+----
+CHECK constraint failed
+
+query III
+SELECT k, a, b FROM c_multi;
+----
+1	4	5
+
 # FOR EACH ROW triggers
 statement ok
 CREATE TABLE source_rows(i INTEGER);

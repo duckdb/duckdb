@@ -1,4 +1,6 @@
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/partition_stats.hpp"
 
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -14,6 +16,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
