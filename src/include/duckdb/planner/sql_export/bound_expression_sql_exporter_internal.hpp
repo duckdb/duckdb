@@ -129,7 +129,6 @@ private:
 	BoundExpressionSQLExportResult ExportReference(const BoundReferenceExpression &expression,
 	                                               const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportLambda(const BoundLambdaExpression &lambda,
-	                                            const BoundFunctionExpression &function, idx_t logical_argument_count,
 	                                            const LogicalPlanVerificationPath &path);
 	BoundExpressionSQLExportResult ExportColumnRef(const BoundColumnRefExpression &expression,
 	                                               const LogicalPlanVerificationPath &path);

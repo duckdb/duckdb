@@ -286,7 +286,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		if (!info->table->GetStorage().IsTemporary()) {
-			info->table->GetStorage().WriteToLog(transaction, log, info->start_row, info->count, commit_state.get());
+			info->table->GetStorage().WriteToLog(log, info->start_row, info->count, commit_state.get());
 		}
 		break;
 	}
@@ -311,7 +311,7 @@ void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::UPDATE_ROWS:
 		break;
 	case UndoFlags::SEQUENCE_VALUE: {
-		auto info = reinterpret_cast<SequenceValue *>(data);
+		auto info = Load<SequenceValue *>(data);
 		if (!SequenceIsDropped(transaction, *info->entry)) {
 			log.WriteSequenceValue(*info);
 		}

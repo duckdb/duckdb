@@ -26,7 +26,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -128,7 +128,7 @@ static bool TryGetBuiltinPhysicalType(LogicalTypeId id, PhysicalType &result) no
 		result = PhysicalType::BIT;
 		return true;
 	case LogicalTypeId::LAMBDA:
-		// a lambda has no value of its own - it occupies an argument slot that holds a constant placeholder
+		// a lambda has no value of its own - its argument slot holds a TUPLE of the captures instead
 		result = PhysicalType::UINT8;
 		return true;
 	case LogicalTypeId::DECIMAL:

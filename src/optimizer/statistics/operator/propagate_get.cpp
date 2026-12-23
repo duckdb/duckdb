@@ -1,3 +1,5 @@
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -15,7 +17,7 @@
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 namespace duckdb {
 

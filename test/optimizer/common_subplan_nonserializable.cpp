@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/atomic.hpp"

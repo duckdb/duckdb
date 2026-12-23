@@ -1,7 +1,10 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -11,6 +14,23 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
 using namespace duckdb;
+
+TEST_CASE("Perfect hash scan filters retain the numeric membership words", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto words = make_shared_ptr<HugeAllocation>(BufferAllocator::Get(*con.context).AllocateHuge(2 * sizeof(uint64_t)));
+	auto data = reinterpret_cast<uint64_t *>(words->get());
+	data[0] = ~uint64_t(0);
+	// 65 numeric keys followed by the separate NULL slot.
+	data[1] = 3;
+	weak_ptr<HugeAllocation> owner = words;
+	auto filter = PrefixRangeFilter::FromMembershipBitmap(Value::INTEGER(-64), 65, std::move(words));
+	REQUIRE_FALSE(owner.expired());
+	REQUIRE(filter->LookupRange(Value::INTEGER(-64), Value::INTEGER(0)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(filter->LookupRange(Value::INTEGER(1), Value::INTEGER(1)) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	filter.reset();
+	REQUIRE(owner.expired());
+}
 
 TEST_CASE("Prefix range membership collisions follow the configured representation", "[filter][prefix_range]") {
 	DuckDB db(nullptr);
@@ -202,7 +222,8 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	REQUIRE(prune(*null_rejecting, nullptr) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto null_keeping = make_expr(filter.get(), PrefixRangeFilterMode::MATCHES_OR_NULL);
-	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_keeping, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &unknown) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 
 	auto anti = make_expr(filter.get(), PrefixRangeFilterMode::EXACT_MISSES);
 	REQUIRE(prune(*anti, &all_null) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
@@ -212,6 +233,10 @@ TEST_CASE("Prefix range filter prune handles all-NULL and missing statistics", "
 	NumericStats::SetMin(gap, Value::BIGINT(2));
 	NumericStats::SetMax(gap, Value::BIGINT(99));
 	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	gap.SetHasNull();
+	REQUIRE(prune(*anti, &gap) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+	REQUIRE(prune(*null_keeping, &gap) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	REQUIRE(prune(*null_rejecting, &gap) == FilterPropagateResult::FILTER_ALWAYS_FALSE);
 
 	auto uninitialized = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
 	auto no_build = make_expr(uninitialized.get(), PrefixRangeFilterMode::MATCHES);
@@ -379,6 +404,61 @@ TEST_CASE("Prefix range staged lookup handles string prefixes", "[filter][prefix
 	                             {Value(string("a\0\0\1", 4)), false},
 	                             {Value(""), false}},
 	                            1ULL << 25);
+}
+
+TEST_CASE("Dense prefix range batches preserve bounds and selection positions", "[filter][prefix_range]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	auto check = [&](auto min) {
+		using T = decltype(min);
+		const T max = static_cast<T>(min + 63);
+		auto value = [](T key) {
+			return Value::CreateValue<T>(key);
+		};
+		const auto min_value = value(min);
+		const auto &type = min_value.type();
+
+		Vector build(type, 64);
+		for (idx_t i = 0; i < 64; i++) {
+			build.SetValue(i, value(static_cast<T>(min + NumericCast<T>(i))));
+		}
+		FlatVector::SetSize(build, count_t(64));
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+		filter->Initialize(*con.context, build.size(), min_value, value(max), 64);
+		auto state = filter->InitializeBuildState(*con.context);
+		filter->InsertKeys(build, *state);
+		filter->MergeBuildState(std::move(state));
+		REQUIRE(filter->LookupRange(min_value, value(max)) == FilterPropagateResult::FILTER_ALWAYS_TRUE);
+
+		const array<T, 5> pattern {T(min - 1), min, max, T(max + 1), T(min + 1)};
+		Vector probe(type, 137);
+		for (idx_t i = 0; i < 137; i++) {
+			probe.SetValue(i, value(pattern[i % pattern.size()]));
+		}
+		FlatVector::SetSize(probe, count_t(137));
+		for (idx_t count : {63, 64, 65, 131}) {
+			CAPTURE(type, count);
+			const auto sentinel = NumericLimits<sel_t>::Maximum();
+			vector<sel_t> positions(count + 1, sentinel);
+			SelectionVector result(positions.data(), count);
+			const auto found = filter->LookupKeys(probe, result, count);
+			idx_t expected_count = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const auto key = pattern[i % pattern.size()];
+				if (key >= min && key <= max) {
+					REQUIRE(expected_count < found);
+					REQUIRE(result.get_index(expected_count++) == i);
+				}
+			}
+			REQUIRE(found == expected_count);
+			REQUIRE(positions[count] == sentinel);
+		}
+	};
+	check(int16_t(-32));
+	check(NumericLimits<uint32_t>::Maximum() - 64);
+	check(int64_t(-32));
+	check(NumericLimits<uint64_t>::Maximum() - 64);
 }
 
 TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "[filter][prefix_range]") {

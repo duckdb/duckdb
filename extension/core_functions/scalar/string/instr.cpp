@@ -1,3 +1,7 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 
 #include "duckdb/common/exception.hpp"

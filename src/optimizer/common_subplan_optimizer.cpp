@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/cte_inlining.hpp"

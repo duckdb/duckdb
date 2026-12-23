@@ -1,7 +1,7 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -254,6 +254,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(Expression 
 		return PropagateExpression(expr.Cast<BoundColumnRefExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_OPERATOR:
 		return PropagateExpression(expr.Cast<BoundOperatorExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_REF:
+		return PropagateExpression(expr.Cast<BoundReferenceExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_LAMBDA:
+		return PropagateExpression(expr.Cast<BoundLambdaExpression>(), expr_ptr);
 	default:
 		break;
 	}

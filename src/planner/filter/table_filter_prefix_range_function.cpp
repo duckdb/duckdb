@@ -6,6 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
@@ -17,6 +19,7 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
 #include "duckdb/common/enums/vector_type.hpp"
@@ -78,6 +81,18 @@ struct PrefixRangeBitmapBuildState : public PrefixRangeFilter::BuildState {
 template <typename U>
 class PrefixRangeBitmap {
 public:
+	void ReferenceMembership(U min_p, idx_t domain_size, array_ptr<const uint64_t> words) {
+		D_ASSERT(domain_size > 0);
+		min = min_p;
+		span = UnsafeNumericCast<U>(domain_size - 1);
+		shift = 0;
+		word_count = ((domain_size - 1) >> WORD_SHIFT) + 1;
+		D_ASSERT(word_count <= words.size());
+		bitmap = words.data();
+		dense = IsFullyPopulated();
+		initialized = true;
+	}
+
 	void Initialize(ClientContext &context, U min_p, U span_p, idx_t max_bits) {
 		min = min_p;
 		span = span_p;
@@ -92,6 +107,7 @@ public:
 		word_count = (UnsafeNumericCast<idx_t>(span >> shift) >> WORD_SHIFT) + 1;
 
 		buf_.Reset();
+		owned_bitmap = nullptr;
 		bitmap = nullptr;
 
 		// Only mark initialized as true when local bitmaps are merged.
@@ -130,26 +146,20 @@ public:
 	}
 
 	void MergeBuildState(PrefixRangeBitmapBuildState &state) {
-		const auto last_word_mask = ~uint64_t(0) >> (WORD_MASK - UnsafeNumericCast<idx_t>((span >> shift) & WORD_MASK));
-		dense = true;
 		if (!bitmap) {
 			// Adopt the first completed lane instead of allocating and copying a second bitmap.
 			buf_ = std::move(state.data);
-			bitmap = state.bitmap;
-			// All bits are already present; one hole is enough to rule out a dense bitmap.
-			for (idx_t word_idx = 0; word_idx < word_count; word_idx++) {
-				const auto expected = word_idx + 1 == word_count ? last_word_mask : ~uint64_t(0);
-				if (bitmap[word_idx] != expected) {
-					dense = false;
-					break;
-				}
-			}
+			owned_bitmap = state.bitmap;
+			bitmap = owned_bitmap;
+			dense = IsFullyPopulated();
 		} else {
-			// Merge every word, even after finding a hole, so no keys from this lane are lost.
-			for (idx_t word_idx = 0; word_idx < word_count; word_idx++) {
-				bitmap[word_idx] |= state.bitmap[word_idx];
-				const auto expected = word_idx + 1 == word_count ? last_word_mask : ~uint64_t(0);
-				dense &= bitmap[word_idx] == expected;
+			D_ASSERT(owned_bitmap);
+			const auto last_mask = LastWordMask();
+			dense = true;
+			for (idx_t i = 0; i < word_count; i++) {
+				owned_bitmap[i] |= state.bitmap[i];
+				const auto mask = i + 1 == word_count ? last_mask : ~uint64_t(0);
+				dense &= owned_bitmap[i] == mask;
 			}
 		}
 		initialized = true;
@@ -180,10 +190,16 @@ public:
 	template <typename T, typename CONVERTER>
 	idx_t LookupKeys(Vector &keys, SelectionVector &result_sel, idx_t count) const {
 		D_ASSERT(count <= keys.size());
-		auto key_entries = keys.Values<T>();
 		if (dense) {
-			return LookupDense<T, CONVERTER>(key_entries, SelectionVector(), result_sel, count);
+			if constexpr (AutoVec::SupportsBatchRangeChecks<T>()) {
+				if (count >= DENSE_BATCH_SIZE && keys.GetVectorType() == VectorType::FLAT_VECTOR &&
+				    FlatVector::Validity(keys).CannotHaveNull() && result_sel.Capacity() >= count) {
+					return LookupDenseFlat<T, CONVERTER>(FlatVector::GetData<T>(keys), result_sel, count);
+				}
+			}
+			return LookupDense<T, CONVERTER>(keys.Values<T>(), SelectionVector(), result_sel, count);
 		}
+		auto key_entries = keys.Values<T>();
 		if (count >= PREFETCH_MIN_COUNT && ShouldPrefetch<T, CONVERTER>(key_entries, SelectionVector(), count)) {
 			return LookupPrefetched<T, CONVERTER>(key_entries, SelectionVector(), result_sel, count);
 		}
@@ -313,6 +329,27 @@ public:
 	}
 
 	template <typename T, typename CONVERTER>
+	idx_t LookupDenseFlat(const T *keys, SelectionVector &result_sel, idx_t count) const {
+		idx_t found_count = 0;
+		idx_t offset = 0;
+		for (; offset + DENSE_BATCH_SIZE <= count; offset += DENSE_BATCH_SIZE) {
+			bool matches[DENSE_BATCH_SIZE];
+			for (idx_t i = 0; i < DENSE_BATCH_SIZE; i++) {
+				const U y = CONVERTER::Convert(keys[offset + i]) - min;
+				matches[i] = y <= span;
+			}
+			found_count += SelectionVector::SelectFromBoolean(
+			    matches, nullptr, DENSE_BATCH_SIZE, array_ptr<sel_t>(result_sel.data() + found_count, DENSE_BATCH_SIZE),
+			    {}, offset);
+		}
+		for (; offset < count; offset++) {
+			const U y = CONVERTER::Convert(keys[offset]) - min;
+			result_sel.AppendIf(found_count, offset, y <= span);
+		}
+		return found_count;
+	}
+
+	template <typename T, typename CONVERTER>
 	idx_t LookupDense(const VectorIterator<T> &keys, const SelectionVector &sel, SelectionVector &result_sel,
 	                  idx_t count) const {
 		// A bitmap with every bucket set is equivalent to its bounds.
@@ -387,9 +424,18 @@ public:
 	}
 
 private:
+	uint64_t LastWordMask() const {
+		return ~uint64_t(0) >> (WORD_MASK - UnsafeNumericCast<idx_t>((span >> shift) & WORD_MASK));
+	}
+
+	bool IsFullyPopulated() const {
+		return AllBitsSet(bitmap, UnsafeNumericCast<idx_t>(span >> shift) + 1);
+	}
+
 	// Staging only pays off once bitmap loads are expensive enough.
 	static constexpr idx_t PREFETCH_MIN_BYTES = 1024ULL * 1024ULL;
 	static constexpr idx_t PREFETCH_MIN_COUNT = 128;
+	static constexpr idx_t DENSE_BATCH_SIZE = 64;
 	static constexpr idx_t WORD_SHIFT = 6;
 	static constexpr idx_t WORD_MASK = 63;
 
@@ -401,7 +447,8 @@ private:
 	idx_t shift;
 	idx_t word_count;
 	HugeAllocation buf_;
-	uint64_t *bitmap;
+	uint64_t *owned_bitmap = nullptr;
+	const uint64_t *bitmap = nullptr;
 };
 
 template <typename T>
@@ -445,6 +492,14 @@ private:
 	using Comparable = typename MakeUnsigned<T>::type;
 
 public:
+	NumericPrefixRangeFilter() = default;
+	NumericPrefixRangeFilter(const Value &min, idx_t domain_size, shared_ptr<const HugeAllocation> words)
+	    : membership_words(std::move(words)) {
+		const auto data = reinterpret_cast<const uint64_t *>(membership_words->get());
+		array_ptr<const uint64_t> bits(data, membership_words->GetSize() / sizeof(uint64_t));
+		bitmap.ReferenceMembership(NumericConverter<T>::Convert(min.GetValueUnsafe<T>()), domain_size, bits);
+	}
+
 	void Initialize(ClientContext &context, idx_t number_of_rows, Value min_val, Value max_val,
 	                idx_t max_bits) override {
 		D_ASSERT(!IsPublished());
@@ -519,6 +574,7 @@ public:
 
 private:
 	PrefixRangeBitmap<Comparable> bitmap;
+	shared_ptr<const HugeAllocation> membership_words;
 };
 
 class StringPrefixRangeFilter : public PrefixRangeFilter {
@@ -629,35 +685,44 @@ bool ComputeStringPrefixSpan(const Value &lower_bound, const Value &upper_bound,
 #endif
 }
 
-unique_ptr<PrefixRangeFilter> PrefixRangeFilter::CreatePrefixRangeFilter(const LogicalType &key_type) {
+template <class... ARGS>
+static unique_ptr<PrefixRangeFilter> CreateNumericPrefixRangeFilter(const LogicalType &key_type, ARGS &&...args) {
 	switch (key_type.InternalType()) {
 	case PhysicalType::UINT8:
-		return make_uniq<NumericPrefixRangeFilter<uint8_t>>();
+		return make_uniq<NumericPrefixRangeFilter<uint8_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::UINT16:
-		return make_uniq<NumericPrefixRangeFilter<uint16_t>>();
+		return make_uniq<NumericPrefixRangeFilter<uint16_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::UINT32:
-		return make_uniq<NumericPrefixRangeFilter<uint32_t>>();
+		return make_uniq<NumericPrefixRangeFilter<uint32_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::UINT64:
-		return make_uniq<NumericPrefixRangeFilter<uint64_t>>();
+		return make_uniq<NumericPrefixRangeFilter<uint64_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::INT8:
-		return make_uniq<NumericPrefixRangeFilter<int8_t>>();
+		return make_uniq<NumericPrefixRangeFilter<int8_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::INT16:
-		return make_uniq<NumericPrefixRangeFilter<int16_t>>();
+		return make_uniq<NumericPrefixRangeFilter<int16_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::INT32:
-		return make_uniq<NumericPrefixRangeFilter<int32_t>>();
+		return make_uniq<NumericPrefixRangeFilter<int32_t>>(std::forward<ARGS>(args)...);
 	case PhysicalType::INT64:
-		return make_uniq<NumericPrefixRangeFilter<int64_t>>();
-	case PhysicalType::VARCHAR:
+		return make_uniq<NumericPrefixRangeFilter<int64_t>>(std::forward<ARGS>(args)...);
+	default:
+		throw NotImplementedException("Prefix range filter is not implemented for type %s", key_type.ToString());
+	}
+}
+
+unique_ptr<PrefixRangeFilter> PrefixRangeFilter::FromMembershipBitmap(const Value &min, idx_t domain_size,
+                                                                      shared_ptr<const HugeAllocation> words) {
+	return CreateNumericPrefixRangeFilter(min.type(), min, domain_size, std::move(words));
+}
+
+unique_ptr<PrefixRangeFilter> PrefixRangeFilter::CreatePrefixRangeFilter(const LogicalType &key_type) {
+	if (key_type.InternalType() == PhysicalType::VARCHAR) {
 #ifdef DUCKDB_DEBUG_NO_INLINE
 		throw NotImplementedException("Prefix range filter is not implemented for type %s", key_type.ToString());
 #else
 		return make_uniq<StringPrefixRangeFilter>();
 #endif
-	case PhysicalType::INT128:
-	case PhysicalType::UINT128:
-	default:
-		throw NotImplementedException("Prefix range filter is not implemented for type %s", key_type.ToString());
 	}
+	return CreateNumericPrefixRangeFilter(key_type);
 }
 
 bool PrefixRangeFilter::TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result) {
@@ -726,7 +791,7 @@ PrefixRangeFunctionData::PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter>
 PrefixRangeFunctionData::PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
                                                  const string &key_column_name_p, const LogicalType &key_type_p,
                                                  float selectivity_threshold_p, idx_t n_vectors_to_check_p)
-    : filter(filter_p), mode(mode_p), key_column_name(key_column_name_p), key_type(key_type_p),
+    : filter(filter_p.get()), mode(mode_p), key_column_name(key_column_name_p), key_type(key_type_p),
       selectivity_threshold(selectivity_threshold_p), n_vectors_to_check(n_vectors_to_check_p) {
 }
 
@@ -843,18 +908,17 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 	if (!data.filter || !data.filter->IsInitialized()) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (data.mode == PrefixRangeFilterMode::MATCHES_OR_NULL) {
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
 	auto column_stats = input.ChildStats(0);
-	if (!column_stats) {
+	if (!column_stats || column_stats->GetType() != data.key_type) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto &stats = *column_stats;
-	const bool keep_misses = data.mode == PrefixRangeFilterMode::EXACT_MISSES;
+	const auto null_result = data.mode == PrefixRangeFilterMode::MATCHES ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+	                                                                     : FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	if (!stats.CanHaveNoNull()) {
-		return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_TRUE : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		return null_result;
 	}
+	FilterPropagateResult range_result;
 	switch (stats.GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS: {
 		if (!NumericStats::HasMinMax(stats)) {
@@ -865,17 +929,8 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		if (min > max) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
-		const auto result = data.filter->LookupRange(min, max);
-		if (result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-			if (stats.CanHaveNull()) {
-				return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-			}
-			return keep_misses ? FilterPropagateResult::FILTER_ALWAYS_FALSE : result;
-		}
-		if (keep_misses && result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
-			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
-		}
-		return result;
+		range_result = data.filter->LookupRange(min, max);
+		break;
 	}
 	case StatisticsType::STRING_STATS: {
 		if (!StringStats::HasMinMax(stats)) {
@@ -883,12 +938,24 @@ FilterPropagateResult PrefixRangeScalarFun::FilterPrune(const FunctionStatistics
 		}
 		// String stats may contain raw parquet bytes that are not valid UTF-8. Reconstruct them as BLOBs so the
 		// prefix-range comparable logic can inspect the raw bytes without value-construction validation.
-		return data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
-		                                Value::BLOB_RAW(StringStats::Max(stats)));
+		range_result = data.filter->LookupRange(Value::BLOB_RAW(StringStats::Min(stats)),
+		                                        Value::BLOB_RAW(StringStats::Max(stats)));
+		break;
 	}
 	default:
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	if (data.mode == PrefixRangeFilterMode::EXACT_MISSES) {
+		if (range_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+			range_result = FilterPropagateResult::FILTER_ALWAYS_FALSE;
+		} else if (range_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+			range_result = FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
+	}
+	if (stats.CanHaveNull() && range_result != null_result) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return range_result;
 }
 
 ScalarFunction TableFilterPrefixRangeFun::GetFunction() {

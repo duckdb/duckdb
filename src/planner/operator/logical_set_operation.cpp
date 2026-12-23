@@ -1,4 +1,5 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/window/rows_functions.hpp"

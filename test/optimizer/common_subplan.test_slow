@@ -104,32 +104,32 @@ select greatest(d, h) from my_view
 ----
 logical_opt	<REGEX>:(?:.*CTE_SCAN){10}.*$
 
-# One common subplan contains another, we get 2 CTEs and 3 CTE scans
+# One common subplan contains another, we get 2 CTEs and 4 CTE scans
 # this also tests that we set up the CTEs in the correct order for scheduling pipeline dependencies
 query II
 explain
-select count(*) from (select distinct range from range(10))
+select count(*) from (select distinct range % 10 as range from range(20))
 union all
-select count(*) from (select distinct range from range(10))
+select count(*) from (select distinct range % 10 as range from range(20))
 union all
-select * from (select distinct range from range(10))
+select * from (select distinct range % 10 as range from range(20))
 ----
 logical_opt	<REGEX>:(?:.*CTE){2}.*(?:.*CTE_SCAN){4}.*
 
 # same as above but with 3 levels of nested CTEs that are recognized
 query II
 explain
-select distinct range from range(10)
+select distinct range % 10 as range from range(20)
 union all
-select distinct range from range(10)
+select distinct range % 10 as range from range(20)
 union all
-select range % 2 as range from (select distinct range from range(10)) group by range % 2
+select range % 2 as range from (select distinct range % 10 as range from range(20)) group by range % 2
 union all
-select range % 2 as range from (select distinct range from range(10)) group by range % 2
+select range % 2 as range from (select distinct range % 10 as range from range(20)) group by range % 2
 union all
-select count(*) from (select range % 2 as range from (select distinct range from range(10)) group by range % 2)
+select count(*) from (select range % 2 as range from (select distinct range % 10 as range from range(20)) group by range % 2)
 union all
-select count(*) from (select range % 2 as range from (select distinct range from range(10)) group by range % 2)
+select count(*) from (select range % 2 as range from (select distinct range % 10 as range from range(20)) group by range % 2)
 ----
 logical_opt	<REGEX>:(?:.*CTE){3}.*(?:.*CTE_SCAN){8}.*
 

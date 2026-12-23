@@ -49,6 +49,10 @@ public:
 	//! Whether this conjunct requires the MARK join's bare marker to be TRUE
 	static bool IsMarkFilter(const LogicalComparisonJoin &join, const Expression &filter);
 
+	//! Whether replacing the columns of these inputs with NULL makes the predicate reject the row.
+	static bool FilterRemovesNull(Optimizer &optimizer, const Expression &expr,
+	                              const unordered_set<TableIndex> &bindings);
+
 	struct Filter {
 		unordered_set<TableIndex> bindings;
 		unique_ptr<Expression> filter;
@@ -80,6 +84,8 @@ private:
 	bool preserve_join_filter_evaluation = false;
 	//! Owned by the named later entrypoint; child workers inherit it automatically.
 	optional_ptr<CTEFilterState> cte_state;
+	//! Whether the parameters hold the values of the one execution this plan serves, child workers inherit it
+	bool use_parameter_values = false;
 
 	vector<unique_ptr<Filter>> filters;
 	//! A child worker may retain proof that its complete input is nonvolatile. Other workers start uncertified.
@@ -117,6 +123,8 @@ private:
 	unique_ptr<LogicalOperator> PushdownWindow(unique_ptr<LogicalOperator> op);
 	//! Push down a LogicalSecureView op
 	unique_ptr<LogicalOperator> PushdownSecureView(unique_ptr<LogicalOperator> op);
+	//! Push down into the statement of a LogicalPrepare
+	unique_ptr<LogicalOperator> PushdownPrepare(unique_ptr<LogicalOperator> op);
 	//! Remove the filters carrying a barrier from the current filter set and return them
 	vector<unique_ptr<Expression>> ExtractBarrierFilters();
 	// Pushdown an inner join

@@ -1,5 +1,6 @@
 
 #include "duckdb/parallel/scan_read_ahead.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/execution/executor.hpp"
@@ -7,7 +8,8 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/parallel/scan_affinity_queue.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"

@@ -10,7 +10,7 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
@@ -4472,13 +4472,13 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 		return tokens[0].token_class;
 	};
 	const uint8_t generic_operator = MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR;
-	const uint8_t string_literal = MatcherTokenClass::STRING | MatcherTokenClass::WORD;
+	const uint8_t string_literal = MatcherTokenClass::STRING;
 
 	const uint8_t identifier = MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	REQUIRE(token_class("select") == MatcherTokenClass::WORD);
 	REQUIRE(token_class("some_column") == identifier);
 	REQUIRE(token_class("\"quoted name\"") == identifier);
-	// string literals are accepted in identifier positions
+	// string literals are not words
 	REQUIRE(token_class("'str'") == string_literal);
 	REQUIRE(token_class("E'str'") == string_literal);
 	REQUIRE(token_class("$$str$$") == string_literal);
@@ -5989,7 +5989,8 @@ TEST_CASE("Generated list finalization validates its tree before consuming child
 			return *results.Make<ListParseResult>(children(input), nullptr, optional_idx());
 		};
 		IdentifierParseResult first("alpha", optional_idx()), second("beta", optional_idx());
-		KeywordParseResult punctuation(",", optional_idx());
+		const string comma = ",";
+		KeywordParseResult punctuation(comma, optional_idx());
 		OptionalParseResult absent;
 		auto &pair = shape == 3 ? list({punctuation}) : list({punctuation, second});
 		auto repeated_child = shape == 2 ? reference<ParseResult>(second) : reference<ParseResult>(pair);
