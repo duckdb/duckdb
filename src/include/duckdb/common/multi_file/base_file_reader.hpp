@@ -93,6 +93,11 @@ public:
 	virtual bool SupportsDeletionFilter() const {
 		return false;
 	}
+	//! The exact number of rows a full scan of the file emits before any deletion filter, when the format's
+	//! metadata knows it without reading the data (e.g. a parquet footer). Unknown by default.
+	virtual optional_idx TryGetFileRowCount() const {
+		return optional_idx();
+	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
 		throw InternalException("Reader %s does not support AddVirtualColumn", GetReaderType());

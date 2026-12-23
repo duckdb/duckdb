@@ -444,9 +444,11 @@ public:
 				// release the reader so its file handle is closed; skipped files are
 				// never scanned, so nothing else needs the reader
 				current_reader_data.reader = nullptr;
+				global_state.CaptureFileRowCount(current_reader_data);
 				return false;
 			}
 			current_reader_data.file_state = MultiFileFileState::OPEN;
+			global_state.CaptureFileRowCount(current_reader_data);
 			return true;
 		} catch (...) {
 			parallel_lock.lock();
@@ -515,6 +517,9 @@ public:
 		idx_t files_ahead = 0;
 		bool progress_guaranteed = false;
 		while (!progress_guaranteed || read_ahead.CanScheduleOpen(files_ahead)) {
+			if (gstate.PastOpenHorizon(file_index)) {
+				return;
+			}
 			const bool has_file_to_read = file_index < gstate.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(gstate, parallel_lock)) {
 				return;
@@ -573,6 +578,9 @@ public:
 		idx_t file_index = global_state.file_index;
 		idx_t i = 0;
 		while (i < file_lookahead_limit) {
+			if (global_state.PastOpenHorizon(file_index)) {
+				return false;
+			}
 			// Try to get new files to open in this loop too otherwise we will only ever open 1 file ahead
 			const bool has_file_to_read = file_index < global_state.readers.size();
 			if (!has_file_to_read && !TryGetNextFile(global_state, parallel_lock)) {
@@ -755,6 +763,12 @@ public:
 				if (gstate.read_ahead) {
 					gstate.read_ahead->ThrowIfError();
 				}
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+
+			//! The files before the current one already cover the row-limit hint, so the scan can end
+			if (gstate.FileIsUnneeded(gstate.file_index)) {
+				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
 				return MultiFileClaimResult::EXHAUSTED;
 			}
 
@@ -961,6 +975,7 @@ public:
 					reader_data->file_state = MultiFileFileState::SKIPPED;
 					reader_data->reader = nullptr;
 				}
+				result->CaptureFileRowCount(*reader_data);
 			}
 		}
 

@@ -286,3 +286,64 @@ SELECT count(*), min(i), max(i) FROM (
 
 statement ok
 SET disabled_optimizers = '';
+
+# ---- the file level: a limit proven covered by the first files stops the scan from opening further files ----
+
+# every file keeps its second half (the ranges are file-local row ids); files whose rows can be
+# deleted count as zero, so LIMIT over deletion-filtered files never
+# stops at the file level, but also never slows down: opening ahead is gated only on proven coverage
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_many_0.parquet', 'filter_query': 'SELECT 1000::BIGINT, 2000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_1.parquet', 'filter_query': 'SELECT 1000::BIGINT, 2000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_2.parquet', 'filter_query': 'SELECT 1000::BIGINT, 2000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_3.parquet', 'filter_query': 'SELECT 1000::BIGINT, 2000::BIGINT, NULL::BIT'},
+        {'filename': '{TEST_DIR}/limit_many_4.parquet', 'filter_query': 'SELECT 1000::BIGINT, 2000::BIGINT, NULL::BIT'}
+    ]) LIMIT 2500)
+----
+2500	1000	5499
+
+# single-threaded without prefetch the scan opens files strictly on demand, so the stop is observable
+statement ok
+SET threads=1;
+
+statement ok
+SET read_ahead_depth=0;
+
+# LIMIT 10 is proven covered by the first file: one file opened, one row group claimed
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 1.*
+
+# a limit spanning two files opens exactly two
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 2500
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+# empty leading files prove nothing: the scan opens through them and stops after the covering file
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 4[^0-9].*
+
+# the overstated footer must not make the first file "cover" the limit (its row groups hold 10 rows)
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet([
+    'data/parquet-testing/broken/footer_num_rows_mismatch.parquet',
+    '{TEST_DIR}/limit_mismatch_tail.parquet']) LIMIT 50
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
+
+statement ok
+RESET threads;
+
+statement ok
+RESET read_ahead_depth;
