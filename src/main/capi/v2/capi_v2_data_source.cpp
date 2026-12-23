@@ -691,7 +691,7 @@ static auto CheckDeclaredResult(const CV2DataSourceLocalState &local_state, idx_
 	}
 }
 
-auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+static auto CV2DataSourceExecScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
 	auto &local_state = input.local_state->Cast<CV2DataSourceLocalState>();
 	while (true) {
 		// a pass that claims no batch does not invoke the callback, and declares nothing
@@ -722,6 +722,26 @@ auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataCh
 			return;
 		}
 	}
+}
+
+//! The EMPTY virtual column carries rows, not values, so the engine gets a constant NULL in place of the buffer the
+//! function left unwritten. Substituted only on the way out, after the exec callback's last run on this chunk, so a
+//! re-entered callback sees the flat vector it writes into, never the constant.
+static auto CV2TableReferenceEmptyColumns(TableFunctionInput &input, DataChunk &output) -> void {
+	if (!input.global_state) {
+		return;
+	}
+	const auto &scan_columns = input.global_state->Cast<CV2DataSourceGlobalState>().scan_columns;
+	for (idx_t i = 0; i < scan_columns.size() && i < output.ColumnCount(); i++) {
+		if (scan_columns[i] == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)) {
+			output.data[i].Reference(Value(output.data[i].GetType()), count_t(output.size()));
+		}
+	}
+}
+
+auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+	CV2DataSourceExecScan(context, input, output);
+	CV2TableReferenceEmptyColumns(input, output);
 }
 
 static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void;
