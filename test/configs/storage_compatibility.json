@@ -273,6 +273,7 @@
         "test/sql/catalog/nested_schema/nested_table_columnref.test",
         "test/sql/catalog/nested_schema/nested_entries.test",
         "test/sql/catalog/nested_schema/nested_alter.test",
+        "test/sql/catalog/nested_schema/nested_alter_sequence_owned_by.test",
         "test/sql/catalog/nested_schema/nested_constraints.test",
         "test/sql/catalog/nested_schema/nested_export.test",
         "test/sql/catalog/nested_schema/nested_schema_limits.test",

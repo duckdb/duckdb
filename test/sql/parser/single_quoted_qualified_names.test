@@ -99,8 +99,18 @@ ALTER SEQUENCE seq1 OWNED BY t1;
 statement ok
 ALTER SEQUENCE seq1 OWNED BY main.t1;
 
+# the default database is not always called memory, so the catalog is an attached one
 statement ok
-ALTER SEQUENCE seq1 OWNED BY memory.main.t1;
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE TABLE db1.main.t1(i INTEGER);
+
+statement ok
+CREATE SEQUENCE db1.main.seq1;
+
+statement ok
+ALTER SEQUENCE db1.main.seq1 OWNED BY db1.main.t1;
 
 # a table reference is a path where it stands alone
 statement ok
