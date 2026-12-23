@@ -164,3 +164,14 @@ query I
 SELECT json_deserialize_plan(json_serialize_plan('SELECT list_transform([a, 2], lambda x: x + a) FROM t', resolve_bindings := false)).sql IS NOT NULL;
 ----
 true
+
+# an integer literal type without its constant
+statement error
+SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT * FROM range(3)', resolve_bindings := false)::VARCHAR, '"arguments":[{"id":"BIGINT",', '"arguments":[{"id":"INTEGER_LITERAL",'));
+----
+INTEGER_LITERAL type without its constant
+
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM range(3)', resolve_bindings := false)).sql IS NOT NULL;
+----
+true
