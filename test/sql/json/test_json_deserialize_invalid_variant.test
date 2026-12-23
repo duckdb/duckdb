@@ -499,6 +499,21 @@ SELECT * FROM json_execute_serialized_sql(variant(no_keys(), [[NULL, 1], [NULL, 
 ----
 value is not valid for type VARIANT
 
+# variant_normalize of v1.5 could write this for an OBJECT with a repeated key: both children are the same value
+statement error
+SELECT json_deserialize_sql(variant(['a', 'a'], [[0, 1], [0, 1]], [[29, 0], [11, 2]], '\\x02\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00\\x00')::JSON);
+----
+value is not valid for type VARIANT
+
+# forty arrays with two children that are both the next array: every level doubles the paths to the last value, a
+# thousand billion in 121 entries
+statement error
+SELECT json_deserialize_sql(variant(no_keys(), flatten([[[NULL, i + 1], [NULL, i + 1]] for i in range(40)]),
+	[[30, 2 * i] for i in range(40)] || [[1, 0]],
+	array_to_string([format('\\x02\\x{:02X}', 2 * i) for i in range(40)], ''))::JSON);
+----
+value is not valid for type VARIANT
+
 # an object whose key is no key
 statement error
 SELECT json_deserialize_sql(variant(['a'], [[5, 1]], [[29, 0], [5, 2]], '\\x01\\x00\\x01\\x00\\x00\\x00')::JSON);
