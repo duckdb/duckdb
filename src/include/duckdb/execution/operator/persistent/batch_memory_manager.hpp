@@ -20,8 +20,8 @@ class BatchMemoryManager : public StateWithBlockableTasks {
 public:
 	//! Holds one block until memory is first requested. Being registered at all stops a sort that runs before us from
 	//! taking almost everything, and holding any more would starve the other sinks in an EXPORT DATABASE.
-	BatchMemoryManager(ClientContext &context, idx_t initial_memory_request)
-	    : context(context), initial_memory_request(initial_memory_request), unflushed_memory_usage(0),
+	BatchMemoryManager(ClientContext &context, idx_t minimum_memory_per_thread)
+	    : context(context), minimum_memory_per_thread(minimum_memory_per_thread), unflushed_memory_usage(0),
 	      min_batch_index(0), available_memory(0), can_increase_memory(true) {
 		memory_state = TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext());
 		memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), DEFAULT_BLOCK_ALLOC_SIZE);
@@ -29,8 +29,8 @@ public:
 
 private:
 	ClientContext &context;
-	//! The minimum memory per thread, which is also the smallest first request
-	idx_t initial_memory_request;
+	//! What one thread needs to make progress, and the least we ask for when we run out
+	idx_t minimum_memory_per_thread;
 	//! Guards the reservation. Only the temporary memory manager's lock is taken while holding it, so it can be
 	//! acquired under the pipeline's sink lock and under the blocked-task lock without forming a cycle
 	annotated_mutex reservation_lock;
@@ -71,17 +71,17 @@ private:
 		if (!can_increase_memory) {
 			return;
 		}
-		SetMemorySize(MaxValue<idx_t>(available_memory * 2, initial_memory_request));
+		SetMemorySize(MaxValue<idx_t>(available_memory * 2, minimum_memory_per_thread));
 	}
 
 public:
 	//! Requests memory for the given number of threads and returns how many threads that memory supports
 	idx_t MaxThreads(idx_t source_max_threads) {
 		const annotated_lock_guard<annotated_mutex> guard(reservation_lock);
-		// try to request the initial memory per thread
-		SetMemorySize(source_max_threads * initial_memory_request);
+		// try to request the minimum memory for every thread
+		SetMemorySize(source_max_threads * minimum_memory_per_thread);
 		// cap the concurrent threads working on this task based on the amount of available memory
-		return MinValue<idx_t>(source_max_threads, available_memory / initial_memory_request + 1);
+		return MinValue<idx_t>(source_max_threads, available_memory / minimum_memory_per_thread + 1);
 	}
 
 	bool OutOfMemory(idx_t batch_index) {
