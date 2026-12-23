@@ -16,12 +16,15 @@ static constexpr const char *STATUS_CREATED = "created";
 static constexpr const char *STATUS_REGISTERED = "registered";
 static constexpr const char *STATUS_PRE_EXISTING = "pre-existing";
 static constexpr const char *STATUS_DESTROYED = "destroyed";
+static constexpr const char *STATUS_DEREGISTERED = "deregistered";
 
 //! REGISTER records (name, type, handle) and nothing else: no type lookup, no status call, no autoload. The
 //! type is resolved, and the handle checked, when the registration is used (ATTACH / CONNECT / DESTROY), so a
-//! registration works before the providing extension is available. An identical record is a no-op.
+//! registration works before the providing extension is available. An identical record is a no-op. The
+//! handle is normalized in place, so the caller echoes what was recorded.
 static const char *RecordExternalResource(ClientContext &client, const string &name, const string &type,
-                                          const Value &handle) {
+                                          Value &handle) {
+	handle = ExternalResourcesManager::NormalizeHandle(handle);
 	ExternalResource resource;
 	resource.name = name;
 	resource.type = type;
@@ -73,8 +76,11 @@ static string DeriveDeleterFunction(ClientContext &client, const ExternalResourc
 }
 
 //! Tear down and deregister a registered resource. Teardown-first: on a failed teardown the resource
-//! stays registered so DESTROY can be retried.
-static ExternalResource DestroyExternalResource(ClientContext &client, const BoundExternalResource &data) {
+//! stays registered so DESTROY can be retried. `status` says what happened: `destroyed` when a teardown
+//! ran, `deregistered` when there was nothing to tear down (the record or its type has no deleter) and
+//! only the record was removed - the external resource, if any, is still there.
+static ExternalResource DestroyExternalResource(ClientContext &client, const BoundExternalResource &data,
+                                                string &status) {
 	auto &manager = ExternalResourcesManager::Get(client);
 	auto instance = manager.Lookup(data.name);
 	if (!instance) {
@@ -90,6 +96,7 @@ static ExternalResource DestroyExternalResource(ClientContext &client, const Bou
 	// that may itself be refused. A stranded resource costs money; a dangling attachment costs nothing.
 	auto &db = DatabaseInstance::GetDatabase(client);
 	ResourceDeleter(db, deleter_function, instance->deleter_payload, instance->type, instance->name).Delete();
+	status = deleter_function.empty() ? STATUS_DEREGISTERED : STATUS_DESTROYED;
 	manager.Remove(instance->name, instance->type, instance->handle);
 	// Then clean up after it: the borrowing attachments now point at nothing, so detach them best-effort.
 	// Runs only after a successful teardown, so the scan never sits in front of the remote call.
@@ -213,15 +220,16 @@ SourceResultType PhysicalExternalResource::GetDataInternal(ExecutionContext &con
 		record = CreateExternalResource(context.client, data);
 		status = STATUS_CREATED;
 		break;
-	case ExternalResourceOperation::REGISTER:
-		status = RecordExternalResource(context.client, data.name, data.type, data.handle);
+	case ExternalResourceOperation::REGISTER: {
+		auto handle = data.handle;
+		status = RecordExternalResource(context.client, data.name, data.type, handle);
 		record.name = data.name;
 		record.type = data.type;
-		record.handle = data.handle;
+		record.handle = std::move(handle);
 		break;
+	}
 	case ExternalResourceOperation::DESTROY:
-		record = DestroyExternalResource(context.client, data);
-		status = STATUS_DESTROYED;
+		record = DestroyExternalResource(context.client, data, status);
 		break;
 	default:
 		throw InternalException("Unsupported operation in PhysicalExternalResource");

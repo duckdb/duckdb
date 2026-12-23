@@ -116,6 +116,10 @@ public:
 	unique_ptr<ExternalResource> Lookup(const string &name) const;
 	//! Snapshot of all registered instances, in registration order.
 	vector<ExternalResource> List() const;
+	//! A handle as the registry stores it: an entry whose value is NULL means the same as an absent key (a
+	//! callback reads NULL for both), so it is dropped. Keeps a listing read back through a format that fills
+	//! absent keys with NULL (e.g. JSON) equal to the records it was saved from.
+	static Value NormalizeHandle(const Value &handle);
 
 private:
 	mutable mutex lock;

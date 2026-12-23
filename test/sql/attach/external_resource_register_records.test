@@ -52,7 +52,7 @@ registered	r1	later@rr	{id=other}
 statement error
 ATTACH TO EXTERNAL RESOURCE r1 AS r1;
 ----
-<REGEX>:.*external resource "r1" has 2 registrations. Deregister the ones not meant: deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'a'\}::MAP\(VARCHAR, VARCHAR\)\); deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
+<REGEX>:.*external resource "r1" has 2 registrations. Deregister the ones not meant: CALL deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'a'\}::MAP\(VARCHAR, VARCHAR\)\); CALL deregister_external_resource\('r1', type := 'later@rr', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
 
 statement ok
 CALL deregister_external_resource('r1', type := 'later@rr', handle := MAP {'id': 'other'}::MAP(VARCHAR, VARCHAR));
@@ -122,7 +122,7 @@ SELECT name FROM duckdb_external_resources();
 ----
 r2
 
-# A type without a destroy function: DESTROY has nothing to tear down and just drops the record.
+# A type without a destroy function: DESTROY has nothing to tear down and just drops the record, and says so.
 statement ok
 CALL register_external_resource_type('nodestroy@rr', kind := 'catalog', create_function := 'noop_create',
     status_function := 'rr_status');
@@ -130,8 +130,10 @@ CALL register_external_resource_type('nodestroy@rr', kind := 'catalog', create_f
 statement ok
 REGISTER EXTERNAL RESOURCE 'nodestroy@rr' AS r4 FROM MAP {'id': 'd'};
 
-statement ok
+query TTTT
 DESTROY EXTERNAL RESOURCE r4;
+----
+deregistered	r4	nodestroy@rr	{id=d}
 
 query T rowsort
 SELECT name FROM duckdb_external_resources();

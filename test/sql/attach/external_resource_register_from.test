@@ -61,7 +61,7 @@ one	{id=other}
 statement error
 DESTROY EXTERNAL RESOURCE one;
 ----
-<REGEX>:.*external resource "one" has 2 registrations. Deregister the ones not meant: deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'a1'\}::MAP\(VARCHAR, VARCHAR\)\); deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
+<REGEX>:.*external resource "one" has 2 registrations. Deregister the ones not meant: CALL deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'a1'\}::MAP\(VARCHAR, VARCHAR\)\); CALL deregister_external_resource\('one', type := 'a@rf', handle := MAP \{'id': 'other'\}::MAP\(VARCHAR, VARCHAR\)\).*
 
 statement error
 ATTACH TO EXTERNAL RESOURCE one AS one_db;
@@ -245,6 +245,29 @@ REGISTER EXTERNAL RESOURCES FROM (
 registered	o0	o@rf	{id=0}
 registered	o4094	o@rf	{id=4094}
 registered	o4095	o@rf	{id=4095}
+
+# A source spanning several vectors registers completely.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'm@rf' AS type, MAP {'id': range::VARCHAR} AS handle, 'm' || range AS name FROM range(3000));
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE type = 'm@rf';
+----
+3000
+
+# And a bad row after a full vector still registers nothing.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (
+    SELECT 'mb@rf' AS type, MAP {'id': range::VARCHAR} AS handle,
+           CASE WHEN range = 2999 THEN NULL ELSE 'mb' || range END AS name FROM range(3000));
+----
+<REGEX>:.*row 3000 \('mb@rf' \{id=2999\}\) has no name.*
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE type = 'mb@rf';
+----
+0
 
 # The grammar needs a source.
 statement error
