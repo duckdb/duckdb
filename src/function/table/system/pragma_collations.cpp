@@ -5,6 +5,7 @@
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
