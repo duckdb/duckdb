@@ -14,6 +14,7 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/common/types/constraint_conflict_info.hpp"
+#include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -800,15 +801,85 @@ static void VerifyNotNullConstraint(TableCatalogEntry &table, const Vector &vect
 	throw ConstraintException("NOT NULL constraint failed: %s.%s", SQLIdentifier(table.name), SQLIdentifier(col_name));
 }
 
+struct ConstraintState::ExecutionState {
+	struct GeneratedColumn {
+		GeneratedColumn(LogicalIndex column_index_p, unique_ptr<Expression> expression_p, VectorCache result_cache_p)
+		    : column_index(column_index_p), expression(std::move(expression_p)),
+		      result_cache(std::move(result_cache_p)) {
+		}
+
+		LogicalIndex column_index;
+		unique_ptr<Expression> expression;
+		VectorCache result_cache;
+	};
+
+	ExpressionExecutor &GetCheckExecutor(ClientContext &context, idx_t constraint_idx, idx_t constraint_count,
+	                                     const Expression &expr) {
+		if (check_executors.empty()) {
+			check_executors.resize(constraint_count);
+			check_result_cache = VectorCache(Allocator::Get(context), LogicalType::BOOLEAN);
+		}
+		D_ASSERT(constraint_idx < check_executors.size());
+		if (!check_executors[constraint_idx]) {
+			check_executors[constraint_idx] = make_uniq<ExpressionExecutor>(context, expr);
+		}
+		D_ASSERT(check_executors[constraint_idx]->expressions.size() == 1 &&
+		         check_executors[constraint_idx]->expressions[0] == &expr);
+		return *check_executors[constraint_idx];
+	}
+
+	void InitializeGeneratedColumns(ClientContext &context, TableCatalogEntry &table) {
+		auto binder = Binder::CreateBinder(context);
+		physical_index_set_t bound_columns;
+		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
+
+		auto executor = make_uniq<ExpressionExecutor>(context);
+		vector<GeneratedColumn> columns;
+		auto &allocator = Allocator::Get(context);
+		for (auto &col : table.GetColumns().Logical()) {
+			if (!col.Generated()) {
+				continue;
+			}
+			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
+			generated_check_binder.target_type = col.Type();
+			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
+			executor->AddExpression(*bound_expression);
+			columns.emplace_back(col.Logical(), std::move(bound_expression), VectorCache(allocator, col.Type().Copy()));
+		}
+		generated_columns = std::move(columns);
+		generated_executor = std::move(executor);
+	}
+
+	vector<unique_ptr<ExpressionExecutor>> check_executors;
+	VectorCache check_result_cache;
+
+	// Destroy generated_executor before generated_columns, which owns the bound expressions.
+	vector<GeneratedColumn> generated_columns;
+	unique_ptr<ExpressionExecutor> generated_executor;
+};
+
+ConstraintState::ConstraintState(TableCatalogEntry &table_p,
+                                 const vector<unique_ptr<BoundConstraint>> &bound_constraints)
+    : table(table_p), bound_constraints(bound_constraints) {
+}
+
+ConstraintState::~ConstraintState() = default;
+
+static ConstraintState::ExecutionState &GetConstraintExecutionState(ConstraintState &state) {
+	if (!state.execution_state) {
+		state.execution_state = make_uniq<ConstraintState::ExecutionState>();
+	}
+	return *state.execution_state;
+}
+
 // To avoid throwing an error at SELECT, instead this moves the error detection to INSERT
-static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalogEntry &table, DataChunk &chunk,
-                                             Expression &expr, column_t index) {
-	auto &col = table.GetColumn(LogicalIndex(index));
+static void VerifyGeneratedExpressionSuccess(TableCatalogEntry &table, ExpressionExecutor &executor, idx_t expr_idx,
+                                             const ConstraintState::ExecutionState::GeneratedColumn &gen_col) {
+	auto &col = table.GetColumn(gen_col.column_index);
 	D_ASSERT(col.Generated());
-	ExpressionExecutor executor(context, expr);
-	Vector result(col.Type());
+	Vector result(gen_col.result_cache);
 	try {
-		executor.ExecuteExpression(chunk, result);
+		executor.ExecuteExpression(expr_idx, result);
 	} catch (InternalException &ex) {
 		throw;
 	} catch (std::exception &ex) {
@@ -819,25 +890,27 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 	}
 }
 
-static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
-                                  CheckConstraint &check) {
-	ExpressionExecutor executor(context, expr);
-	Vector result(LogicalType::BOOLEAN);
+static void VerifyCheckConstraint(ConstraintState &constraint_state, ClientContext &context, idx_t constraint_idx,
+                                  Expression &expr, DataChunk &chunk, CheckConstraint &check) {
+	auto &exec_state = GetConstraintExecutionState(constraint_state);
+	auto &executor =
+	    exec_state.GetCheckExecutor(context, constraint_idx, constraint_state.bound_constraints.size(), expr);
+	Vector result(exec_state.check_result_cache);
 	try {
 		executor.ExecuteExpression(chunk, result);
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
-		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Error: %s)", table.name,
-		                          check.ToString(), error.RawMessage());
+		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Error: %s)",
+		                          constraint_state.table.name, check.ToString(), error.RawMessage());
 	} catch (...) {
 		// LCOV_EXCL_START
-		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
-		                          check.ToString());
+		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)",
+		                          constraint_state.table.name, check.ToString());
 	} // LCOV_EXCL_STOP
 	for (auto entry : result.Values<bool>()) {
 		if (entry.IsValid() && !entry.GetValue()) {
-			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
-			                          check.ToString());
+			throw ConstraintException("CHECK constraint failed on table %s with expression %s",
+			                          constraint_state.table.name, check.ToString());
 		}
 	}
 }
@@ -1056,17 +1129,13 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 	auto &table = constraint_state.table;
 	if (table.HasGeneratedColumns()) {
 		// Verify the generated columns against the inserted values.
-		auto binder = Binder::CreateBinder(context);
-		physical_index_set_t bound_columns;
-		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
-		for (auto &col : table.GetColumns().Logical()) {
-			if (!col.Generated()) {
-				continue;
-			}
-			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
-			generated_check_binder.target_type = col.Type();
-			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
-			VerifyGeneratedExpressionSuccess(context, table, chunk, *bound_expression, col.Oid());
+		auto &exec_state = GetConstraintExecutionState(constraint_state);
+		if (!exec_state.generated_executor) {
+			exec_state.InitializeGeneratedColumns(context, table);
+		}
+		exec_state.generated_executor->SetChunk(chunk);
+		for (idx_t i = 0; i < exec_state.generated_columns.size(); i++) {
+			VerifyGeneratedExpressionSuccess(table, *exec_state.generated_executor, i, exec_state.generated_columns[i]);
 		}
 	}
 
@@ -1094,7 +1163,7 @@ void DataTable::VerifyAppendConstraints(ConstraintState &constraint_state, Clien
 		case ConstraintType::CHECK: {
 			auto &check = base_constraint->Cast<CheckConstraint>();
 			auto &bound_check = constraint->Cast<BoundCheckConstraint>();
-			VerifyCheckConstraint(context, table, *bound_check.expression, chunk, check);
+			VerifyCheckConstraint(constraint_state, context, i, *bound_check.expression, chunk, check);
 			break;
 		}
 		case ConstraintType::UNIQUE: {
@@ -1726,7 +1795,7 @@ void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &c
 
 			DataChunk mock_chunk;
 			if (CreateMockChunk(table, column_ids, bound_check.bound_columns, chunk, mock_chunk)) {
-				VerifyCheckConstraint(context, table, *bound_check.expression, mock_chunk, check);
+				VerifyCheckConstraint(state, context, constr_idx, *bound_check.expression, mock_chunk, check);
 			}
 			break;
 		}
