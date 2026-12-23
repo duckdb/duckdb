@@ -270,6 +270,15 @@ SELECT v::VARCHAR = repeat('[', 20) || repeat(']', 20) FROM json_execute_seriali
 ----
 true
 
+# a value nested deeper than the limit of the conversions is refused when it is rendered, without recursing into it
+statement ok
+SET VARIABLE deep = (repeat('[', 20000) || repeat(']', 20000))::JSON::VARIANT;
+
+statement error
+SELECT json_deserialize_sql(folded('SELECT getvariable(''deep'')')::JSON);
+----
+VARIANT exceeds maximum recursion depth of 128
+
 # a byte offset far beyond the data
 statement error
 SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00')::JSON);
