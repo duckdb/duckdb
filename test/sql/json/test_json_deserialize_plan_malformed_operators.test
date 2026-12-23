@@ -118,3 +118,37 @@ query I
 SELECT json_deserialize_plan(json_serialize_plan('SELECT regexp_matches(''abc'', struct_pack(a := 1)::VARCHAR)', resolve_bindings := false)).sql LIKE '%regexp_matches%struct_pack%';
 ----
 true
+
+# a COALESCE, a CASE and an error test that state another type than their operands give
+statement ok
+CREATE TABLE typed_docs AS SELECT * FROM (VALUES
+	('coalesce', regexp_replace(json_serialize_plan('SELECT approx_quantile(a, coalesce(NULL, 0.5)) FROM t', resolve_bindings := false)::VARCHAR, '("return_type":|"arguments":\[)\{"id":"DECIMAL","type_info":\{[^}]*\}\}', '\1{"id":"LIST","type_info":{"type":"LIST_TYPE_INFO","alias":"","extension_info":null,"child_type":{"id":"INTEGER","type_info":null}}}', 'g')),
+	('case', regexp_replace(json_serialize_plan('SELECT regexp_matches(s, CASE WHEN 1 > 0 THEN ''a'' ELSE ''b'' END) FROM t', resolve_bindings := false)::VARCHAR, '("type":"CASE_EXPR"[^{]*"return_type":\{"id":)"VARCHAR"', '\1"BIGINT"')),
+	('has_error', replace(json_serialize_plan('SELECT substring(''a'', -1), strptime(''a'', coalesce(''%Y'', ''%m''))', resolve_bindings := false)::VARCHAR, '"type":"OPERATOR_COALESCE"', '"type":"OPERATOR_HAS_ERROR"'))
+) v(name, plan);
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'coalesce';
+----
+The operand of an operator has type DECIMAL(2,1), expected INTEGER[]
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'case';
+----
+The result of a CASE has type VARCHAR, expected BIGINT
+
+statement error
+SELECT json_deserialize_plan(plan) FROM typed_docs WHERE name = 'has_error';
+----
+The operator has type VARCHAR, expected BOOLEAN
+
+# the documents as written are read
+query I
+SELECT bool_and(json_deserialize_plan(json_serialize_plan(query, resolve_bindings := false)).sql IS NOT NULL) FROM (VALUES
+	('SELECT approx_quantile(a, coalesce(NULL, 0.5)) FROM t'),
+	('SELECT regexp_matches(s, CASE WHEN 1 > 0 THEN ''a'' ELSE ''b'' END) FROM t'),
+	('SELECT CASE a WHEN 1 THEN ''x'' WHEN 2 THEN ''y'' ELSE s END, a IN (1, 2), NOT (a > 1), s IS NULL, TRY(a + 1) FROM t'),
+	('SELECT substring(''a'', -1), strptime(''a'', coalesce(''%Y'', ''%m''))')
+) v(query);
+----
+true
