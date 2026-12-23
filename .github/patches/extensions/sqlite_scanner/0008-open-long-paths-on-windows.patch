@@ -1,5 +1,5 @@
 diff --git a/src/sqlite_db.cpp b/src/sqlite_db.cpp
-index 57ebc71..61d9285 100644
+index 57ebc71..c010852 100644
 --- a/src/sqlite_db.cpp
 +++ b/src/sqlite_db.cpp
 @@ -7,6 +7,8 @@
@@ -11,7 +11,7 @@ index 57ebc71..61d9285 100644
  #include "duckdb/main/client_context.hpp"
  #include "duckdb/main/config.hpp"
  #include "sqlite_db.hpp"
-@@ -125,11 +127,47 @@ void SQLiteDB::HandleOpenError(const string &path, int rc, ClientContext *contex
+@@ -125,11 +127,55 @@ void SQLiteDB::HandleOpenError(const string &path, int rc, ClientContext *contex
  	throw ConnectionException("Unable to open database \"%s\": %s", path, error_msg);
  }
  
@@ -56,16 +56,24 @@ index 57ebc71..61d9285 100644
  	int flags = GetOpenFlags(options, is_shared, false);
  
 -	auto rc = sqlite3_open_v2(path.c_str(), &result.db, flags, nullptr);
-+	auto rc = sqlite3_open_v2(GetLocalPath(path).c_str(), &result.db, flags, nullptr);
++	auto local_path = GetLocalPath(path);
++	const char *vfs = nullptr;
++#ifdef DUCKDB_WINDOWS
++	if (StringUtil::StartsWith(local_path, "\\\\?\\")) {
++		// the default file system of SQLite stops at 1040 bytes, it has another one for long paths
++		vfs = "win32-longpath";
++	}
++#endif
++	auto rc = sqlite3_open_v2(local_path.c_str(), &result.db, flags, vfs);
  	if (rc != SQLITE_OK) {
  		throw std::runtime_error("Unable to open database \"" + path + "\": " + string(sqlite3_errstr(rc)));
  	}
 diff --git a/test/sql/storage/attach_long_path.test b/test/sql/storage/attach_long_path.test
 new file mode 100644
-index 0000000..2de1937
+index 0000000..8bac77a
 --- /dev/null
 +++ b/test/sql/storage/attach_long_path.test
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,34 @@
 +# name: test/sql/storage/attach_long_path.test
 +# description: Attach a SQLite database whose path is longer than the 259 characters that Windows opens without a prefix
 +# group: [storage]
@@ -100,14 +108,49 @@ index 0000000..2de1937
 +42
 +
 +endloop
+diff --git a/test/sql/storage/attach_long_path_windows.test b/test/sql/storage/attach_long_path_windows.test
+new file mode 100644
+index 0000000..b86fff6
+--- /dev/null
++++ b/test/sql/storage/attach_long_path_windows.test
+@@ -0,0 +1,40 @@
++# name: test/sql/storage/attach_long_path_windows.test
++# description: Attach SQLite databases by a path with the long path prefix of Windows and by a path of more than 1040 bytes
++# group: [storage]
 +
-+# the prefix of a long path can also be written with slashes
 +require windows
 +
++require sqlite_scanner
++
++# 200 characters, the directory of the test adds more than 60
++set variable NAME long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_long_path_
++
++# the prefix can also be written with slashes
 +statement ok
-+ATTACH '//?/{TEST_DIR}/delete_{NAME}.db' AS s (TYPE SQLITE)
++ATTACH '//?/{TEMP_DIR_ABSOLUTE}/{NAME}.db' AS s (TYPE SQLITE)
++
++statement ok
++CREATE TABLE s.t AS SELECT 42 AS i
++
++statement ok
++DETACH s
 +
 +query I
-+SELECT i FROM s.t
++SELECT i FROM sqlite_scan('{TEST_DIR}/{NAME}.db', 't')
 +----
 +42
++
++# the default file system of SQLite stops at 1040 bytes
++statement ok
++COPY (SELECT 43 AS i, '{NAME}' AS a, '{NAME}' AS b, '{NAME}' AS c, '{NAME}' AS d, '{NAME}' AS e) TO '{TEST_DIR}/deep' (FORMAT csv, PARTITION_BY (a, b, c, d, e))
++
++statement ok
++ATTACH '{TEST_DIR}/deep/a={NAME}/b={NAME}/c={NAME}/d={NAME}/e={NAME}/{NAME}.db' AS deep (TYPE SQLITE)
++
++statement ok
++CREATE TABLE deep.t AS SELECT 43 AS i
++
++query I
++SELECT i FROM deep.t
++----
++43
