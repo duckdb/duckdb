@@ -125,3 +125,22 @@ SELECT a.y FROM read_json('{TEST_DIR}/issue30624_multi_missing_*.json', schema =
 ----
 20
 NULL
+
+# Filters pushed into a read_duckdb scan must read the reordered STRUCT field by name
+
+statement ok
+ATTACH '{TEST_DIR}/issue30624_reordered.db' AS reordered;
+
+statement ok
+CREATE TABLE reordered.t AS SELECT 1 AS id, {'y': 20, 'x': 10} AS a;
+
+statement ok
+DETACH reordered;
+
+query II
+SELECT id, a.y FROM read_duckdb('{TEST_DIR}/issue30624_reordered.db', schema = MAP {
+	'id': {name: 'id', type: 'INTEGER', default_value: NULL},
+	'a': {name: 'a', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL}
+}) WHERE a.y > 0;
+----
+1	20
