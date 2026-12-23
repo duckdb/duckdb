@@ -574,11 +574,11 @@ public:
 
 private:
 	//! Execute without final error reporting so the manager can decide whether to retain the client.
-	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client, bool &retried);
+	unique_ptr<HTTPResponse> ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
-	                                                        BaseRequest &request, const std::function<void()> &retry_cb,
-	                                                        bool &retried);
-	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response, bool retried);
+	                                                        BaseRequest &request,
+	                                                        const std::function<void()> &retry_cb);
+	static void ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response);
 
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
 	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);

@@ -219,13 +219,12 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client) {
-	bool retried = false;
-	auto response = ExecuteRequest(request, client, retried);
-	ApplyErrorPolicy(request, *response, retried);
+	auto response = ExecuteRequest(request, client);
+	ApplyErrorPolicy(request, *response);
 	return response;
 }
 
-unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client, bool &retried) {
+unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) {
 	if (request.params.db && !request.params.skip_external_access_check) {
 		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
 		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
@@ -257,7 +256,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_p
 			throw InvalidConfigurationException("HTTP provider returned a null client during retry");
 		}
 	};
-	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry, retried);
+	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
 BaseRequest::BaseRequest(
@@ -571,11 +570,27 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
+static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason, bool retried) {
+	switch (stop_reason) {
+	case HTTPRetryStopReason::NONE:
+		return string();
+	case HTTPRetryStopReason::RETRY_LIMIT:
+		return retried ? " (retry limit reached)" : string();
+	case HTTPRetryStopReason::HOST_QUOTA:
+		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
+		                          request.proto_host_port);
+	case HTTPRetryStopReason::CORRECTION_LIMIT:
+		return " (request correction limit reached)";
+	default:
+		throw InternalException("Invalid HTTP retry stop reason");
+	}
+}
+
 // Core retries eligible methods and responses within the shared budget.
 // A coordinator-owned budget waits for the consumer's final outcome report.
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
-                                                           BaseRequest &request, const std::function<void()> &retry_cb,
-                                                           bool &retried) {
+                                                           BaseRequest &request,
+                                                           const std::function<void()> &retry_cb) {
 	auto &params = request.params;
 	HTTPRetryBudget local_retry_budget(params);
 	auto retry_budget = request.retry_budget;
@@ -610,28 +625,12 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
 	response->retry_stop_reason = stop_reason;
-	retried = retry_budget->RetriesUsed() > retries_before;
 	retry_budget->RecordStatusOutcome(stop_reason == HTTPRetryStopReason::NONE && response->Success());
+	response->retry_note = GetRetryNote(request, stop_reason, retry_budget->RetriesUsed() > retries_before);
 	return response;
 }
 
-static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason, bool retried) {
-	switch (stop_reason) {
-	case HTTPRetryStopReason::NONE:
-		return string();
-	case HTTPRetryStopReason::RETRY_LIMIT:
-		return retried ? " (retry limit reached)" : string();
-	case HTTPRetryStopReason::HOST_QUOTA:
-		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                          request.proto_host_port);
-	case HTTPRetryStopReason::CORRECTION_LIMIT:
-		return " (request correction limit reached)";
-	default:
-		throw InternalException("Invalid HTTP retry stop reason");
-	}
-}
-
-void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response, bool retried) {
+void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response) {
 	if (response.Success() && response.retry_stop_reason == HTTPRetryStopReason::NONE) {
 		return;
 	}
@@ -650,7 +649,6 @@ void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &respon
 	default:
 		throw InternalException("Invalid HTTP error policy");
 	}
-	response.retry_note = GetRetryNote(request, response.retry_stop_reason, retried);
 	if (return_error) {
 		return;
 	}

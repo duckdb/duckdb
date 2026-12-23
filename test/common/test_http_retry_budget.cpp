@@ -577,6 +577,30 @@ TEST_CASE("HTTP retries leave terminal response diagnostics unchanged", "[http]"
 	CHECK(response->GetDiagnostic() == (final_status == HTTPStatusCode::OK_200 ? "OK" : "Not Found"));
 }
 
+TEST_CASE("A reused HTTP response drops its retry note when the request succeeds", "[http]") {
+	HTTPFailureTestUtil http_util;
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	http_util.on_request = []() {
+		return MakeResponse(HTTPStatusCode::InternalServerError_500);
+	};
+	auto response = http_util.Request(request);
+	REQUIRE(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
+	REQUIRE(response->retry_note == " (retry limit reached)");
+	response->status = HTTPStatusCode::OK_200;
+	http_util.on_request = [&]() {
+		return std::move(response);
+	};
+	auto recovered = http_util.Request(request);
+	CHECK(recovered->Success());
+	CHECK(recovered->retry_stop_reason == HTTPRetryStopReason::NONE);
+	CHECK(recovered->retry_note.empty());
+	CHECK(recovered->GetDiagnostic() == "OK");
+}
+
 TEST_CASE("Outer retry exhaustion does not change HTTP response success", "[http]") {
 	const bool empty_quota = GENERATE(false, true);
 	HTTPFailureTestUtil http_util;
@@ -1353,7 +1377,7 @@ TEST_CASE("Corrected re-sends are bounded and stay within the advertised attempt
 	REQUIRE(quota->Available() == HTTPRetryQuota::INITIAL_CAPACITY);
 }
 
-TEST_CASE("A returned transport error carries the quota exhaustion note where GetError reads it", "[http]") {
+TEST_CASE("A returned transport error carries the quota exhaustion note where GetDiagnostic reads it", "[http]") {
 	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 10;
