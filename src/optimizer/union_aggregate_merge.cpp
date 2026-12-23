@@ -11,6 +11,7 @@
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/execution/index/index_scan.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
