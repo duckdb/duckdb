@@ -1,4 +1,5 @@
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -350,11 +352,7 @@ unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &c
 }
 
 bool LogicalGet::CanReorderFilters() const {
-	bool reorder = true;
-	table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
-		reorder &= filter.Cast<ExpressionFilter>().CanReorder();
-	});
-	return reorder;
+	return table_filters.CanReorder();
 }
 
 column_t LogicalGet::GetAnyColumn() const {

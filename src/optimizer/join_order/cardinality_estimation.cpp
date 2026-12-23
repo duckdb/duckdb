@@ -21,6 +21,7 @@ public:
 public:
 	DistinctCount GetDistinctCount(const JoinPredicate &predicate, ColumnBinding binding) const;
 	bool HasReliableDistinctCount() const;
+	CardinalityValue ApplyMinMaxCandidates(CardinalityValue result) const;
 	void Update(ColumnBinding binding, const DistinctCount &distinct_count,
 	            optional_ptr<const JoinColumnSources> sources);
 	void AddSource(const JoinColumnSource &source);
@@ -74,8 +75,12 @@ DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predic
 		                                  estimate->distinct_count * RelationStatisticsHelper::DEFAULT_SELECTIVITY)),
 		        domain->source};
 	}
+	return {ApplyMinMaxCandidates(result), domain->source};
+}
+
+CardinalityValue DomainEstimate::ApplyMinMaxCandidates(CardinalityValue result) const {
 	if (!HasReliableDistinctCount() || reliable_source_count != 1) {
-		return *domain;
+		return result;
 	}
 	optional<CardinalityValue> key_domain;
 	for (auto candidate : min_max_candidates) {
@@ -83,7 +88,17 @@ DistinctCount DomainEstimate::GetSourceDistinctCount(const JoinPredicate &predic
 			key_domain = key_domain ? MinValue(*key_domain, candidate) : candidate;
 		}
 	}
-	return {key_domain ? *key_domain : result, domain->source};
+	return key_domain ? *key_domain : result;
+}
+
+CardinalityValue CardinalityEstimation::EstimateMinMaxJoin(CardinalityValue domain, const JoinColumnSources &candidate,
+                                                           const DistinctCount &observed,
+                                                           const JoinColumnSources &other) {
+	D_ASSERT(observed.IsObserved());
+	DomainEstimate estimate;
+	estimate.Update(candidate.direct.binding, DistinctCount(domain, DistinctCountSource::MIN_MAX), &candidate);
+	estimate.Update(other.direct.binding, observed, &other);
+	return estimate.ApplyMinMaxCandidates(observed.distinct_count);
 }
 
 bool DomainEstimate::HasReliableDistinctCount() const {
@@ -1140,7 +1155,7 @@ optional<RelationColumnStats> CardinalityEstimation::ColumnProjection::ProjectIn
 		join_rows = estimator.EstimateLeftJoinCardinality(*boundary, left, right).cardinality;
 		result->semi_anti_join_domain_evidence.Invalidate();
 		if (!on_left) {
-			result->base_stats = nullptr;
+			result->MarkNullExtended();
 		}
 	} else if (op.type == JoinOrderOperatorType::MARK) {
 		join_rows = left_rows;
@@ -1289,14 +1304,13 @@ optional<RelationStats> CardinalityEstimation::ColumnProjection::ProjectStats(co
 		}
 		result.columns.push_back(*column);
 		// list totals scale with the duplication of their leaf rows, the MARK slot carries none
-		auto &leaf = estimator.leaves[binding.table_index.index];
-		auto column_index = binding.column_index.GetIndex();
-		if (column_index >= leaf.columns.size() || !leaf.columns[column_index].list_stats) {
+		if (!column->list_stats) {
 			continue;
 		}
 		// NULL-extended rows hold no lists: scale by the rows that hold the leaf's values
+		auto &leaf = estimator.leaves[binding.table_index.index];
 		result.columns.back().list_stats = RelationStatisticsHelper::ScaleListStats(
-		    leaf.columns[column_index].list_stats, leaf.cardinality, estimator.EstimateValueRows(set, binding));
+		    column->list_stats, leaf.cardinality, estimator.EstimateValueRows(set, binding));
 	}
 	result.stats_initialized = true;
 	result.Verify(bindings);

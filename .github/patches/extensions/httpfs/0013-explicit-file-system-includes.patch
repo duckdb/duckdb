@@ -1,0 +1,20 @@
+diff --git a/src/http/http_settings.cpp b/src/http/http_settings.cpp
+index 389ffb7..9c08962 100644
+--- a/src/http/http_settings.cpp
++++ b/src/http/http_settings.cpp
+@@ -1,4 +1,5 @@
+ #include "http/http_settings.hpp"
++#include "duckdb/common/file_system.hpp"
+
+ #include "http/httpfs_client.hpp"
+ #include "duckdb/common/local_file_system.hpp"
+diff --git a/src/httpfs_extension.cpp b/src/httpfs_extension.cpp
+index 2abcbd5..a317803 100644
+--- a/src/httpfs_extension.cpp
++++ b/src/httpfs_extension.cpp
+@@ -1,4 +1,5 @@
+ #include "httpfs_extension.hpp"
++#include "duckdb/common/virtual_file_system.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+ #include "http/httpfs_client.hpp"
+ #include "http/http_settings.hpp"

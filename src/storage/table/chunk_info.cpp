@@ -102,6 +102,28 @@ ChunkVectorInfo::~ChunkVectorInfo() {
 	}
 }
 
+template <class INSERT_OP>
+idx_t ChunkVectorInfo::TemplatedGetInsertedSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
+                                                     idx_t max_count) const {
+	if (HasConstantInsertionId()) {
+		return INSERT_OP::UseInsertedVersion(view, ConstantInsertId()) ? max_count : 0;
+	}
+	auto insert_segment = allocator.GetHandle(GetInsertedPointer());
+	auto inserted = insert_segment.GetPtr<transaction_t>();
+
+	idx_t count = 0;
+	for (idx_t i = 0; i < max_count; i++) {
+		if (!INSERT_OP::UseInsertedVersion(view, inserted[i])) {
+			continue;
+		}
+		if (sel_vector) {
+			sel_vector->set_index(count, i);
+		}
+		count++;
+	}
+	return count;
+}
+
 template <class INSERT_OP, class DELETE_OP>
 idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
                                              idx_t max_count) const {
@@ -113,40 +135,17 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 			return 0;
 		}
 		// no tuples are deleted: we only have to check the inserted ids
-		if (HasConstantInsertionId()) {
-			// all tuples have the same inserted id as well
-			if (INSERT_OP::UseInsertedVersion(view, ConstantInsertId())) {
-				return max_count;
-			} else {
-				return 0;
-			}
-		}
-		// have to check inserted flag
-		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
-		auto inserted = insert_segment.GetPtr<transaction_t>();
-
-		idx_t count = 0;
-		for (idx_t i = 0; i < max_count; i++) {
-			if (!INSERT_OP::UseInsertedVersion(view, inserted[i])) {
-				continue;
-			}
-			if (sel_vector) {
-				sel_vector->set_index(count, i);
-			}
-			count++;
-		}
-		return count;
+		return TemplatedGetInsertedSelVector<INSERT_OP>(view, sel_vector, max_count);
 	}
 	case DeleteIdState::MASKED: {
 		// the rows outside of the mask are not deleted, so mask_delete_id decides for the whole vector
-		const bool masked_deleted = DELETE_OP::IsDeleted(view, mask_delete_id);
+		if (!DELETE_OP::IsDeleted(view, mask_delete_id)) {
+			// no row is deleted for this transaction: we only have to check the inserted ids
+			return TemplatedGetInsertedSelVector<INSERT_OP>(view, sel_vector, max_count);
+		}
 		if (HasConstantInsertionId()) {
 			if (!INSERT_OP::UseInsertedVersion(view, ConstantInsertId())) {
 				return 0;
-			}
-			if (!masked_deleted) {
-				// the delete is not visible to this transaction - every row is visible
-				return max_count;
 			}
 			// only the alive (mask-invalid) rows are visible
 			if (!sel_vector) {
@@ -171,24 +170,16 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 					}
 					continue;
 				}
-				// deleted rows are often scattered, so a branch per row mispredicts
-				for (idx_t i = base; i < entry_end; i++) {
-					sel_vector->AppendIf(count, i, !ValidityMask::RowIsValid(entry, i - base));
-				}
+				sel_vector->AppendFromMask(count, base, ~entry, entry_end - base);
 			}
 			return count;
 		}
-		// per-row insert ids: the mask cannot collapse the insert check, but the delete decision is still
-		// the constant masked_deleted
+		// per-row insert ids: the delete of the mask is visible to this transaction
 		auto insert_segment = allocator.GetHandle(GetInsertedPointer());
 		auto inserted = insert_segment.GetPtr<transaction_t>();
 		idx_t count = 0;
 		for (idx_t i = 0; i < max_count; i++) {
-			if (!INSERT_OP::UseInsertedVersion(view, inserted[i])) {
-				continue;
-			}
-			if (masked_deleted && deleted_mask.RowIsValid(i)) {
-				// the row is deleted and the delete is visible to this transaction
+			if (!INSERT_OP::UseInsertedVersion(view, inserted[i]) || deleted_mask.RowIsValid(i)) {
 				continue;
 			}
 			if (sel_vector) {
@@ -199,6 +190,11 @@ idx_t ChunkVectorInfo::TemplatedGetSelVector(const SnapshotView &view, optional_
 		return count;
 	}
 	case DeleteIdState::ARRAY: {
+		if (array_delete_count == 0) {
+			// the array holds only NOT_DELETED_ID and update markers - no row is deleted
+			D_ASSERT(!DELETE_OP::IsDeleted(view, UPDATE_MARKER_BIT));
+			return TemplatedGetInsertedSelVector<INSERT_OP>(view, sel_vector, max_count);
+		}
 		if (HasConstantInsertionId()) {
 			if (!INSERT_OP::UseInsertedVersion(view, ConstantInsertId())) {
 				return 0;
@@ -294,6 +290,13 @@ bool ChunkVectorInfo::Fetch(TransactionData transaction, row_t row) {
 		auto inserted = insert_segment.GetPtr<transaction_t>();
 		fetch_insert_id = inserted[row];
 	}
+	if (!UseVersion(transaction, fetch_insert_id)) {
+		return false;
+	}
+	if (!AnyDeleted()) {
+		D_ASSERT(!UseVersion(transaction, UPDATE_MARKER_BIT));
+		return true;
+	}
 	transaction_t fetch_deleted_id;
 	if (delete_state == DeleteIdState::ARRAY) {
 		auto delete_segment = allocator.GetHandle(GetDeletedPointer());
@@ -302,7 +305,7 @@ bool ChunkVectorInfo::Fetch(TransactionData transaction, row_t row) {
 		fetch_deleted_id = GetDeleteId(NumericCast<idx_t>(row));
 	}
 
-	return UseVersion(transaction, fetch_insert_id) && !UseVersion(transaction, fetch_deleted_id);
+	return !UseVersion(transaction, fetch_deleted_id);
 }
 
 IndexPointer ChunkVectorInfo::GetInsertedPointer() const {
@@ -363,6 +366,7 @@ IndexPointer ChunkVectorInfo::GetInitializedDeletedPointer() {
 			deleted[i] = constant_id;
 		}
 		constant_delete_id = NOT_DELETED_ID;
+		array_delete_count = IsDeleteId(constant_id) ? STANDARD_VECTOR_SIZE : 0;
 		delete_state = DeleteIdState::ARRAY;
 	}
 	return deleted_data;
@@ -374,11 +378,13 @@ void ChunkVectorInfo::FreeDeleteData() {
 		deleted_data = IndexPointer();
 	}
 	deleted_mask.Reset();
+	array_delete_count = 0;
 	delete_state = DeleteIdState::CONSTANT;
 }
 
 void ChunkVectorInfo::CompressDeleteToMask(transaction_t mask_id) {
 	D_ASSERT(delete_state == DeleteIdState::ARRAY && constant_delete_id == NOT_DELETED_ID);
+	D_ASSERT(array_delete_count > 0 && array_delete_count < STANDARD_VECTOR_SIZE);
 	// the mask can only carry a single committed id shared by every deleted row
 	D_ASSERT(IsCommitted(mask_id));
 	// start all-valid (== all deleted), then mark the alive rows invalid
@@ -395,6 +401,7 @@ void ChunkVectorInfo::CompressDeleteToMask(transaction_t mask_id) {
 	allocator.Free(deleted_data);
 	deleted_data = IndexPointer();
 	mask_delete_id = mask_id;
+	array_delete_count = 0;
 	delete_state = DeleteIdState::MASKED;
 }
 
@@ -410,6 +417,9 @@ void ChunkVectorInfo::DecompressDeleteMask() {
 			deleted[i] = deleted_mask.RowIsValid(i) ? mask_delete_id : constant_delete_id;
 		}
 	}
+	D_ASSERT(!IsDeleteId(constant_delete_id));
+	array_delete_count =
+	    IsDeleteId(mask_delete_id) ? UnsafeNumericCast<uint32_t>(deleted_mask.CountValid(STANDARD_VECTOR_SIZE)) : 0;
 	deleted_mask.Reset();
 	constant_delete_id = NOT_DELETED_ID;
 	delete_state = DeleteIdState::ARRAY;
@@ -560,10 +570,25 @@ void ChunkVectorInfo::SetIds(const uint16_t rows[], idx_t count, F &&new_id) {
 	{
 		auto segment = allocator.GetHandle(GetInitializedDeletedPointer());
 		auto deleted = segment.GetPtr<transaction_t>();
+		idx_t prev_deletes = 0;
+		idx_t next_deletes = 0;
 		for (idx_t i = 0; i < count; i++) {
 			auto row = rows ? rows[i] : i;
-			deleted[row] = new_id(deleted[row], i);
+			auto old_id = deleted[row];
+			auto updated_id = new_id(old_id, i);
+			deleted[row] = updated_id;
+			prev_deletes += IsDeleteId(old_id);
+			next_deletes += IsDeleteId(updated_id);
 		}
+		D_ASSERT(array_delete_count + next_deletes >= prev_deletes);
+		array_delete_count = UnsafeNumericCast<uint32_t>(array_delete_count + next_deletes - prev_deletes);
+#ifdef DEBUG
+		idx_t actual_deletes = 0;
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			actual_deletes += IsDeleteId(deleted[i]);
+		}
+		D_ASSERT(array_delete_count == actual_deletes);
+#endif
 		first_id = deleted[0];
 		for (idx_t i = 1; i < STANDARD_VECTOR_SIZE; i++) {
 			if (deleted[i] != first_id) {
@@ -615,6 +640,7 @@ void ChunkVectorInfo::VerifyCachedCompressionState() const {
 	// modification re-arms it. Both conditions below are independent of the lowest active start:
 	// per-row insert ids all become visible (or are reverted) eventually, so they must already be compressed
 	D_ASSERT(HasConstantInsertionId());
+	D_ASSERT(array_delete_count == 0);
 	if (delete_state == DeleteIdState::CONSTANT) {
 		// update markers become visible to all transactions (or roll back) eventually as well
 		D_ASSERT(!IsUpdateMarker(ConstantDeleteId()));
@@ -672,6 +698,9 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 		bool deletes_equal = true;
 		transaction_t max_delete_id = 0;
 		transaction_t shared_delete_id = NOT_DELETED_ID;
+#ifdef DEBUG
+		idx_t debug_delete_count = 0;
+#endif
 		{
 			auto segment = allocator.GetHandle(GetDeletedPointer());
 			auto deleted = segment.GetPtr<transaction_t>();
@@ -689,6 +718,9 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 					rows_alive = true;
 					continue;
 				}
+#ifdef DEBUG
+				debug_delete_count++;
+#endif
 				if (deleted[i] >= lowest_visibility_bound) {
 					// deleted, but the delete is not yet visible to all transactions
 					deletes_pending = true;
@@ -707,6 +739,9 @@ VersionCompressionResult ChunkVectorInfo::CompressVersionIds(VisibilityBound low
 				}
 			}
 		}
+#ifdef DEBUG
+		D_ASSERT(debug_delete_count == array_delete_count);
+#endif
 		if (!rows_alive && !deletes_pending) {
 			// entire vector deleted and visible to all - collapse to a constant
 			FreeDeleteData();
@@ -863,7 +898,7 @@ bool ChunkVectorInfo::AnyDeleted() const {
 		// the rows of the mask are deleted unless they hold an update marker
 		return IsDeleteId(mask_delete_id);
 	case DeleteIdState::ARRAY:
-		return true;
+		return array_delete_count > 0;
 	default:
 		throw InternalException("Unknown DeleteIdState in AnyDeleted");
 	}

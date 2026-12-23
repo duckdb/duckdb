@@ -120,8 +120,6 @@ public:
 	void InitializeScan(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
 	                    optional_ptr<TableFilterSet> table_filters);
 	void InitializeCreateIndexScan(CreateIndexScanState &state);
-	void InitializeScanWithOffset(Context &context, CollectionScanState &state, const vector<StorageIndex> &column_ids,
-	                              idx_t start_row, idx_t end_row);
 	static bool InitializeScanInRowGroup(ClientContext &context, CollectionScanState &state,
 	                                     RowGroupCollection &collection, SegmentNode<RowGroup> &row_group,
 	                                     idx_t vector_index, idx_t max_row, bool initialize_columns = true);
@@ -135,6 +133,9 @@ public:
 
 	void Fetch(TransactionData transaction, DataChunk &result, const vector<StorageIndex> &column_ids,
 	           const Vector &row_identifiers, idx_t fetch_count, ColumnFetchState &state);
+	//! Scans every column of the physical rows in [row_start, row_start + count) without vector alignment.
+	//! Ignores insert/delete visibility and reads committed updates using the lowest visibility bound.
+	void ScanRange(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Returns true, if the row group can fetch the row id for the transaction.
 	bool CanFetch(TransactionData, const row_t row_id);
@@ -162,7 +163,8 @@ public:
 	//! Removes the rows from the indexes added before the bound.
 	void RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx(),
-	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted());
+	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
+	                       transaction_t commit_id = 0);
 
 	//! Delete the given rows - optionally collects the ids of the rows that were deleted (excluding duplicates)
 	idx_t Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,

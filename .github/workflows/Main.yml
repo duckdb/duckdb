@@ -347,7 +347,7 @@ jobs:
     - name: Build DuckDB
       uses: duckdb/duckdb-ci/build-duckdb@main
       env:
-        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
         LINK_CORE_EXTENSIONS: 1
       with:
         build-type: relassert
@@ -403,6 +403,9 @@ jobs:
 
     - name: Test
       run: make unittest_relassert
+
+    - name: Thread Stack Size Tests
+      run: python -m pytest tools/shell/tests/test_thread_stack_size.py --shell-binary build/relassert/duckdb
 
     - name: Test Benchmark SQL
       run: make test_benchmark_sql
@@ -703,6 +706,10 @@ jobs:
       DUCKDB_VERSION: ${{ needs.prepare.outputs.duckdb_version }}
       DUCKDB_COMMIT: ${{ needs.prepare.outputs.duckdb_commit }}
       GEN: make
+      EMSCRIPTEN_VERSION: '6.0.9'
+      EM_CACHE: ${{ github.workspace }}/.cache/emscripten
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
 
     steps:
     - name: "Checkout"
@@ -713,15 +720,45 @@ jobs:
 
     - uses: emscripten-core/setup-emsdk@v16
       with:
-        version: '6.0.9'
+        version: ${{ env.EMSCRIPTEN_VERSION }}
+
+    - name: Activate cached Emscripten
+      shell: bash
+      run: |
+        sdk="$RUNNER_TOOL_CACHE/emsdk/$EMSCRIPTEN_VERSION/$(node -p process.arch)/emsdk-main"
+        "$sdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+        source "$sdk/emsdk_env.sh"
+        for name in EMSDK EMSDK_NODE EMSDK_PYTHON SSL_CERT_FILE; do
+          if [[ -n "${!name:-}" ]]; then
+            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+          fi
+        done
+        printf '%s\n' "$sdk" "$sdk/upstream/emscripten" "$(dirname "$EMSDK_NODE")" >> "$GITHUB_PATH"
+
+    - name: Restore Emscripten cache
+      id: emscripten-cache
+      continue-on-error: true
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.EM_CACHE }}
+        key: emscripten-v1-main-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-wasm-eh-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: emscripten-v1-main-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-wasm-eh-
 
     - uses: ./.github/actions/ccache-action
       with:
-        key: wasm-eh-emscripten-6.0.9
+        key: wasm-eh-emscripten-${{ env.EMSCRIPTEN_VERSION }}-v2
         save: ${{ fromJson(needs.prepare.outputs.save_cache) }}
 
     - name: Build
       run: make wasm_ci
+
+    - name: Save Emscripten cache
+      if: ${{ success() && fromJson(needs.prepare.outputs.save_cache) && steps.emscripten-cache.outputs.cache-hit != 'true' }}
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.EM_CACHE }}
+        key: ${{ steps.emscripten-cache.outputs.cache-primary-key }}
 
  linux-release:
     name: Linux Release (${{ matrix.config.name }})
@@ -988,7 +1025,7 @@ jobs:
     - name: Test runner regressions
       env:
         DUCKDB_TEST_BINARY: build/release/duckdb
-      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load
+      run: python -m unittest scripts.ci.test_test_extension scripts.regression.test_parallel_load scripts.regression.test_comparison
 
     - name: Tools Tests
       run: python -m pytest tools/shell/tests --shell-binary build/release/duckdb
@@ -1232,7 +1269,7 @@ jobs:
           EXPORT_DYNAMIC_SYMBOLS: 1
           REDUCE_SYMBOLS: 1
           EXTENSION_STATIC_BUILD: 0
-          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+          CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
           LINK_CORE_EXTENSIONS: 1
           DISABLE_STRING_INLINE: 1
           DESTROY_UNPINNED_BLOCKS: 1
@@ -1364,7 +1401,7 @@ jobs:
       env:
         BUILD_JEMALLOC: 1
         THREADSAN: 1
-        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;autocomplete;httpfs"
+        CORE_EXTENSIONS: "icu;tpch;tpcds;fts;json;inet;parquet;httpfs"
       with:
         build-type: reldebug
         build: python3 scripts/ci/retry.py -- make reldebug

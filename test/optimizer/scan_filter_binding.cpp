@@ -9,6 +9,7 @@
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_serialization.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
@@ -1153,15 +1154,17 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto root = std::move(projection.children[0]);
 	auto &get = root->Cast<LogicalGet>();
-	get.function.pushdown_expression =
-	    accepted ? [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		    REQUIRE_FALSE(expression.CanThrow());
-		    return true;
-	    }
-	             : [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		           REQUIRE_FALSE(expression.CanThrow());
-		           return false;
-	             };
+	if (accepted) {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return true;
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return false;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
@@ -1174,16 +1177,21 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	const auto &filter = get.table_filters.GetFilterByColumnIndex(ProjectionIndex(0));
 	const auto &expression = *filter.Cast<ExpressionFilter>().expr;
 	REQUIRE(expression.CanThrow() == !accepted);
-	DataChunk input;
-	input.Initialize(*con.context, {LogicalType::INTEGER});
-	input.data[0].Append(Value::INTEGER(0));
-	input.data[0].Append(Value::INTEGER(1));
-	input.data[0].Append(Value(LogicalType::INTEGER));
-	input.CheckCardinality(3);
+	const vector<Value> values {Value::INTEGER(0), Value::INTEGER(1), Value(LogicalType::INTEGER)};
 	ExpressionExecutor executor(*con.context, expression);
-	SelectionVector selected(STANDARD_VECTOR_SIZE);
-	REQUIRE(executor.SelectExpression(input, selected) == 1);
-	REQUIRE(selected.get_index(0) == 0);
+	for (idx_t offset = 0; offset < values.size(); offset += STANDARD_VECTOR_SIZE) {
+		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, values.size() - offset);
+		DataChunk input;
+		input.Initialize(*con.context, {LogicalType::INTEGER});
+		for (idx_t row = 0; row < count; row++) {
+			input.data[0].Append(values[offset + row]);
+		}
+		SelectionVector selected(count);
+		REQUIRE(executor.SelectExpression(input, selected) == (offset == 0 ? 1 : 0));
+		if (offset == 0) {
+			REQUIRE(selected.get_index(0) == 0);
+		}
+	}
 	con.Rollback();
 }
 
