@@ -27,6 +27,8 @@ private:
 
 public:
 	LogicalType return_type;
+	//! Whether return_type was fixed by an explicit cast or binder target type rather than inferred from operands
+	bool has_fixed_type = false;
 
 public:
 	void SetValue(Value val) {

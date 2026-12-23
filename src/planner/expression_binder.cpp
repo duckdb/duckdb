@@ -294,7 +294,7 @@ unique_ptr<Expression> ExpressionBinder::Bind(const ParsedExpression &expr, opti
 	unique_ptr<Expression> result = std::move(bind_result.expression);
 	if (target_type.id() != LogicalTypeId::INVALID) {
 		// the binder has a specific target type: add a cast to that type
-		result = BoundCastExpression::AddCastToType(context, std::move(result), target_type);
+		result = BoundCastExpression::AddFixedCastToType(context, std::move(result), target_type);
 	} else {
 		if (!binder.CanContainNulls()) {
 			// SQL NULL type is only used internally in the binder

@@ -169,12 +169,14 @@ BoundOrderByNode BoundOrderByNode::Deserialize(Deserializer &deserializer) {
 void BoundParameterData::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty<Value>(100, "value", value);
 	serializer.WriteProperty<LogicalType>(101, "return_type", return_type);
+	serializer.WritePropertyWithDefault<bool>(102, "has_fixed_type", has_fixed_type, false);
 }
 
 shared_ptr<BoundParameterData> BoundParameterData::Deserialize(Deserializer &deserializer) {
 	auto value = deserializer.ReadProperty<Value>(100, "value");
 	auto result = duckdb::shared_ptr<BoundParameterData>(new BoundParameterData(value));
 	deserializer.ReadProperty<LogicalType>(101, "return_type", result->return_type);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(102, "has_fixed_type", result->has_fixed_type, false);
 	return result;
 }
 
