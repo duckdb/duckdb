@@ -229,3 +229,41 @@ TEST_CASE("LIMIT over a multi-file reader that drops rows itself", "[api][multi_
 	}
 	con.Rollback();
 }
+
+TEST_CASE("Row-limit hint over a multi-file wrapper without exact file row counts", "[api][multi_file][parquet]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("opaque_counts");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(2000)) TO '" + path + "_0.parquet'"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(2000, 4000)) TO '" + path + "_1.parquet'"));
+	con.BeginTransaction();
+	auto &entry = Catalog::GetEntry<TableFunctionCatalogEntry>(
+	    *con.context, QualifiedName("system", "main", "read_single_parquet_file"));
+	auto single_file = *entry.functions.GetFunctionByOffset(0);
+	// the default settings report no exact per-file row count, so the file-level stop must disable itself
+	auto function =
+	    TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file), Identifier("opaque_count_parquet"));
+	// the generic wrapper does not wire the row-id columns that late materialization needs
+	function.late_materialization = false;
+	ExtensionLoader loader(*db.instance, "opaque_counts");
+	loader.RegisterFunction(std::move(function));
+
+	const auto query = "SELECT count(i), min(i), max(i) FROM (SELECT i FROM opaque_count_parquet('" + path +
+	                   "_*.parquet') LIMIT 2500)";
+	// the wrapper inherits row_limit_pushdown, so the hint is set on the scan
+	auto plan = TestExtractPlan(con, query);
+	auto op = plan.get();
+	while (op->type != LogicalOperatorType::LOGICAL_GET) {
+		REQUIRE(op->children.size() == 1);
+		op = op->children[0].get();
+	}
+	REQUIRE(op->Cast<LogicalGet>().scan_row_limit == 2500);
+
+	// the limit crosses the file boundary, so a stop on the unknowable counts would cut it short
+	auto result = con.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(2500));
+	CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(0));
+	CHECK(result->Collection().GetValue(2, 0) == Value::BIGINT(2499));
+	con.Rollback();
+}

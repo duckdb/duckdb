@@ -30,7 +30,7 @@ EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') LIMI
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 3 / 3.*
 
-# with a pushed filter the cap does not apply: the limit counts emitted rows
+# with a pushed filter the cap does not apply. The limit counts emitted rows
 query I
 SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan.parquet') WHERE j = 0 LIMIT 6000)
 ----
@@ -63,7 +63,7 @@ analyzed_plan	<!REGEX>:.*Row Limit.*
 statement ok
 SET disabled_optimizers = '';
 
-# a glob over several files: each file claims at most the row groups that cover the limit
+# in a glob over several files, each file claims at most the row groups that cover the limit
 query I
 SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_scan*.parquet') LIMIT 25000)
 ----
@@ -75,9 +75,9 @@ WHERE l.i BETWEEN 0 AND 39999
 ----
 10
 
-# ---- several small files: the limit stays exact across file boundaries ----
+# ---- several small files, the limit stays exact across file boundaries ----
 
-# 5 files of 2000 rows each, 4 row groups per file
+# 5 files of 2000 rows each. The writer flushes whole vectors, so each file holds one row group
 loop i 0 5
 
 statement ok
@@ -101,7 +101,7 @@ query I nosort many_offset
 SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10 OFFSET 1995
 ----
 
-# with a filter the cap is off: the limit is satisfied from the last file of the glob
+# with a filter the cap is off. The limit is satisfied from the last file of the glob
 query I
 SELECT count(*) FROM (SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') WHERE i >= 8000 LIMIT 10)
 ----
@@ -136,7 +136,7 @@ WHERE l.i BETWEEN 0 AND 9999
 statement ok
 SET preserve_insertion_order=true;
 
-# ---- empty leading files: the scan reads on until the limit is satisfied ----
+# ---- empty leading files, the scan reads on until the limit is satisfied ----
 
 loop i 0 3
 
@@ -177,7 +177,7 @@ FROM parquet_file_metadata('data/parquet-testing/broken/footer_num_rows_mismatch
 statement ok
 COPY (SELECT r + 10 AS i FROM range(100) t(r)) TO '{TEST_DIR}/limit_mismatch_tail.parquet';
 
-# the overstated footer must not make the first file "cover" the limit: 10 real rows + 40 from the next file
+# the overstated footer must not make the first file "cover" the limit. 10 real rows + 40 from the next file
 query III
 SELECT count(*), min(i), max(i) FROM (
     SELECT i FROM read_parquet([
@@ -225,10 +225,10 @@ SELECT count(*), min(i), max(i) FROM (
 statement ok
 SET disabled_optimizers = '';
 
-# ---- filters that run after mapping drop rows above the reader: its row groups must not be capped ----
+# ---- filters that run after mapping drop rows above the reader, so its row groups must not be capped ----
 
-# union_by_name with a per-file cast: the first file stores j as INTEGER while the union type is BIGINT, so the
-# two-column filter runs on the mapped output; the matching rows sit at the end of the file, past the row groups
+# union_by_name with a per-file cast. The first file stores j as INTEGER while the union type is BIGINT, so the
+# two-column filter runs on the mapped output. The matching rows sit at the end of the file, past the row groups
 # that cover the limit
 statement ok
 COPY (SELECT i::BIGINT AS i, (CASE WHEN i >= 19990 THEN i ELSE i + 1 END)::INTEGER AS j FROM range(20000) t(i))
@@ -261,7 +261,7 @@ SELECT count(*), min(i), max(i) FROM (
 statement ok
 SET disabled_optimizers = '';
 
-# a two-column filter on a hive partition column also runs on the mapped output; each file holds one
+# a two-column filter on a hive partition column also runs on the mapped output. Each file holds one
 # matching row at its end, past the row groups that cover the limit
 statement ok
 COPY (SELECT (i % 20000)::BIGINT AS i, (19998 + i // 20000)::BIGINT AS part FROM range(40000) t(i))
@@ -287,11 +287,11 @@ SELECT count(*), min(i), max(i) FROM (
 statement ok
 SET disabled_optimizers = '';
 
-# ---- the file level: a limit proven covered by the first files stops the scan from opening further files ----
+# ---- a limit proven covered by the first files stops the scan from opening further files ----
 
-# every file keeps its second half (the ranges are file-local row ids); files whose rows can be
-# deleted count as zero, so LIMIT over deletion-filtered files never
-# stops at the file level, but also never slows down: opening ahead is gated only on proven coverage
+# every file keeps its second half (the ranges are file-local row ids). Files whose rows can be
+# deleted count as zero, so LIMIT over deletion-filtered files never stops at the file level.
+# It also never slows down, opening ahead is gated only on proven coverage
 query III
 SELECT count(*), min(i), max(i) FROM (
     SELECT i FROM read_parquet([
@@ -304,6 +304,23 @@ SELECT count(*), min(i), max(i) FROM (
 ----
 2500	1000	5499
 
+# only the last row group keeps rows, so a row-group cap applied despite the deletion filter would return nothing
+query III
+SELECT count(*), min(i), max(i) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '{TEST_DIR}/limit_scan.parquet', 'filter_query': 'SELECT 19000::BIGINT, 20000::BIGINT, NULL::BIT'}]) LIMIT 10)
+----
+10	19000	19009
+
+# several threads open files ahead, so without the file-level stop all five files are opened
+statement ok
+SET threads=4;
+
+query II
+EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1[^0-9].*
+
 # single-threaded without prefetch the scan opens files strictly on demand, so the stop is observable
 statement ok
 SET threads=1;
@@ -311,7 +328,7 @@ SET threads=1;
 statement ok
 SET read_ahead_depth=0;
 
-# LIMIT 10 is proven covered by the first file: one file opened, one row group claimed
+# LIMIT 10 is proven covered by the first file. One file opened, one row group claimed
 query II
 EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LIMIT 10
 ----
@@ -328,7 +345,7 @@ EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_many_*.parquet') LI
 ----
 analyzed_plan	<REGEX>:.*Total Files Read: 2[^0-9].*
 
-# empty leading files prove nothing: the scan opens through them and stops after the covering file
+# empty leading files prove nothing. The scan opens through them and stops after the covering file
 query II
 EXPLAIN ANALYZE SELECT i FROM read_parquet('{TEST_DIR}/limit_prefix_*.parquet') LIMIT 10
 ----
