@@ -285,8 +285,8 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 	}
 
 	// These dependencies make sibling join builds run in this order:
-	// 1. all child pipelines execute through Combine
-	// 2. all child pipelines run PrepareFinalize
+	// 1. all child pipelines execute
+	// 2. all child pipelines combine their shared LocalSinkStates (if any) and run PrepareFinalize
 	// 3. all child pipelines run Finalize
 	// Operators communicate their memory usage through the TemporaryMemoryManager in PrepareFinalize. When the
 	// child pipelines Finalize, all required memory is known and the manager can make an informed decision.
@@ -323,7 +323,7 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 					}
 					continue;
 				}
-				// All children must finish Combine before any child enters PrepareFinalize.
+				// All children must finish executing before any child enters its prepare-finish stage.
 				AddDependency(*result, child1_entry->second.prepare_finish, child2_entry->second.execute);
 				// All children must finish PrepareFinalize before any child enters Finalize.
 				AddDependency(*result, child1_entry->second.finish, child2_entry->second.prepare_finish);

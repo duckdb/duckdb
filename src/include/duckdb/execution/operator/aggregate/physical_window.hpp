@@ -91,9 +91,7 @@ public:
 	bool ParallelSink() const override {
 		return !is_order_dependent;
 	}
-	bool SupportsSharedLocalSinkStates() const override {
-		return !is_order_dependent;
-	}
+	bool SupportsSharedLocalSinkStates(idx_t source_cardinality) const override;
 
 	bool SinkOrderDependent() const override {
 		return is_order_dependent;

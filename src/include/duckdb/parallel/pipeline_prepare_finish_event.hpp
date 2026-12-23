@@ -20,10 +20,6 @@ public:
 public:
 	void Schedule() override;
 	void FinishEvent() override;
-
-private:
-	//! The tasks that are still combining parked LocalSinkStates
-	atomic<idx_t> active_tasks {0};
 };
 
 } // namespace duckdb

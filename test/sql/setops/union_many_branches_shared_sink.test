@@ -31,8 +31,15 @@ foreach src flat vu
 query IIRI nosort group_by_{threads}
 SELECT id % 211, s, sum(num), count(*) FROM {src} GROUP BY ALL ORDER BY ALL;
 
-query II nosort distinct_aggregate_{threads}
-SELECT count(DISTINCT id % 1777), count(DISTINCT s) FROM {src};
+# keep the distinct aggregate in the hash aggregate that the union feeds
+statement ok
+SET disabled_optimizers='distinct_aggregate_rewrite,grouping_sets';
+
+query TIIR nosort distinct_aggregate_{threads}
+SELECT s, grouping(s), count(DISTINCT id % 1777) FILTER (WHERE num > 20), sum(num) FROM {src} GROUP BY GROUPING SETS ((s), ()) ORDER BY ALL;
+
+statement ok
+RESET disabled_optimizers;
 
 query I nosort distinct_{threads}
 SELECT count(*) FROM (SELECT DISTINCT num, s FROM {src});
@@ -84,17 +91,24 @@ SELECT count(*) FROM probe p WHERE p.id NOT IN (SELECT id FROM {src});
 query IRI nosort nested_{threads}
 SELECT k, sum(total), max(rn) FROM (SELECT id % 17 AS k, sum(num) AS total, row_number() OVER (ORDER BY id % 17) AS rn FROM {src} GROUP BY 1 UNION ALL SELECT id % 19, sum(num), 0 FROM {src} GROUP BY 1) GROUP BY k ORDER BY k;
 
-# a LIMIT stops the branches early
-
-query I nosort limit_{threads}
-SELECT count(*) FROM (SELECT id FROM {src} LIMIT 700);
-
 # the branches inside a recursive CTE are executed once per iteration
 
 query II nosort recursive_{threads}
 WITH RECURSIVE r(step, total) AS (SELECT 0, 0::DOUBLE UNION ALL SELECT step + 1, (SELECT sum(num) FROM {src} WHERE id % 4 = step) FROM r WHERE step < 3) SELECT * FROM r ORDER BY step;
 
 endloop
+
+# a LIMIT stops every branch early
+statement ok
+SET preserve_insertion_order=false;
+
+query II
+SELECT count(*), sum(c) FROM (SELECT id, count(*) AS c FROM ((SELECT id, num, s FROM t0 LIMIT 5) UNION ALL (SELECT id, num, s FROM t1 LIMIT 5) UNION ALL (SELECT id, num, s FROM t2 LIMIT 5) UNION ALL (SELECT id, num, s FROM t3 LIMIT 5) UNION ALL (SELECT id, num, s FROM t4 LIMIT 5) UNION ALL (SELECT id, num, s FROM t5 LIMIT 5) UNION ALL (SELECT id, num, s FROM t6 LIMIT 5) UNION ALL (SELECT id, num, s FROM t7 LIMIT 5) UNION ALL (SELECT id, num, s FROM t8 LIMIT 5) UNION ALL (SELECT id, num, s FROM t9 LIMIT 5) UNION ALL (SELECT id, num, s FROM t10 LIMIT 5) UNION ALL (SELECT id, num, s FROM t11 LIMIT 5) UNION ALL (SELECT id, num, s FROM t12 LIMIT 5) UNION ALL (SELECT id, num, s FROM t13 LIMIT 5) UNION ALL (SELECT id, num, s FROM t14 LIMIT 5) UNION ALL (SELECT id, num, s FROM t15 LIMIT 5) UNION ALL (SELECT id, num, s FROM t16 LIMIT 5) UNION ALL (SELECT id, num, s FROM t17 LIMIT 5) UNION ALL (SELECT id, num, s FROM t18 LIMIT 5) UNION ALL (SELECT id, num, s FROM t19 LIMIT 5) UNION ALL (SELECT id, num, s FROM t20 LIMIT 5) UNION ALL (SELECT id, num, s FROM t21 LIMIT 5) UNION ALL (SELECT id, num, s FROM t22 LIMIT 5) UNION ALL (SELECT id, num, s FROM t23 LIMIT 5) UNION ALL (SELECT id, num, s FROM t24 LIMIT 5) UNION ALL (SELECT id, num, s FROM t25 LIMIT 5) UNION ALL (SELECT id, num, s FROM t26 LIMIT 5) UNION ALL (SELECT id, num, s FROM t27 LIMIT 5) UNION ALL (SELECT id, num, s FROM t28 LIMIT 5) UNION ALL (SELECT id, num, s FROM t29 LIMIT 5) UNION ALL (SELECT id, num, s FROM t30 LIMIT 5) UNION ALL (SELECT id, num, s FROM t31 LIMIT 5) UNION ALL (SELECT id, num, s FROM t32 LIMIT 5) UNION ALL (SELECT id, num, s FROM t33 LIMIT 5) UNION ALL (SELECT id, num, s FROM t34 LIMIT 5) UNION ALL (SELECT id, num, s FROM t35 LIMIT 5) UNION ALL (SELECT id, num, s FROM t36 LIMIT 5) UNION ALL (SELECT id, num, s FROM t37 LIMIT 5) UNION ALL (SELECT id, num, s FROM t38 LIMIT 5) UNION ALL (SELECT id, num, s FROM t39 LIMIT 5)) GROUP BY id);
+----
+180	180
+
+statement ok
+RESET preserve_insertion_order;
 
 # an error in one branch fails the query, and the next query starts clean
 
@@ -119,3 +133,28 @@ SELECT count(*), sum(num) FROM vu;
 18710	861610.0
 
 endloop
+
+# with shared states the build over the union is as large as the build over one table
+statement ok
+SET threads=1;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement ok
+CALL enable_logging('PhysicalOperator', storage='memory');
+
+statement ok
+SELECT count(*) FROM probe p JOIN vu n ON n.id = p.id;
+
+statement ok
+SELECT count(*) FROM probe p JOIN flat n ON n.id = p.id;
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(DISTINCT info.build_size) FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class = 'PhysicalHashJoin' AND event = 'Finalize';
+----
+1

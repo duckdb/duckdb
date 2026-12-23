@@ -154,7 +154,9 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 			progress.pipeline = op.GetOperatorProgress(client, *op.op_state, progress.pipeline);
 		}
 	}
-	if (sink) {
+	// A sink with shared local states only combines them after its last pipeline: until then it has no
+	// progress of its own to add to that of this pipeline
+	if (sink && !SharesLocalSinkStates()) {
 		lock_guard<mutex> guard(sink->lock);
 		if (sink->sink_state) {
 			progress.pipeline = sink->GetSinkProgress(client, *sink->sink_state, progress.pipeline);
@@ -449,7 +451,8 @@ void Pipeline::SetSharesSink(bool shares_sink_p) {
 }
 
 bool Pipeline::SharesLocalSinkStates() const {
-	return shares_sink && sink && sink->SupportsSharedLocalSinkStates() && !sink->RequiredPartitionInfo().AnyRequired();
+	return shares_sink && sink && source && sink->SupportsSharedLocalSinkStates(source->estimated_cardinality) &&
+	       !sink->RequiredPartitionInfo().AnyRequired();
 }
 
 idx_t Pipeline::ParkedLocalSinkStateCount() {
@@ -460,6 +463,9 @@ idx_t Pipeline::ParkedLocalSinkStateCount() {
 }
 
 bool Pipeline::CombineParkedLocalSinkState() {
+	if (!sink || !sink->sink_state) {
+		return false;
+	}
 	auto local_state = sink->sink_state->TakeParkedLocalState();
 	if (!local_state) {
 		return false;

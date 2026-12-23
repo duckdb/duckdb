@@ -99,6 +99,7 @@ public:
 	}
 
 	virtual void Reset(ClientContext &context) {
+		D_ASSERT(ParkedLocalStateCount() == 0);
 		annotated_lock_guard<annotated_mutex> guard(lock);
 		ResetBlocking();
 		state = SinkFinalizeType::READY;

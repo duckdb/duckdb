@@ -131,7 +131,7 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-	bool SupportsSharedLocalSinkStates() const override {
+	bool SupportsSharedLocalSinkStates(idx_t source_cardinality) const override {
 		return true;
 	}
 
