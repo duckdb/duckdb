@@ -154,7 +154,19 @@ unique_ptr<Expression> BoundFunctionExpression::Copy() const {
 	auto copy =
 	    make_uniq<BoundFunctionExpression>(function, std::move(new_children), std::move(new_bind_info), is_operator);
 	copy->CopyProperties(*this);
+	copy->document_bind_data = document_bind_data;
 	return std::move(copy);
+}
+
+bool BoundFunctionExpression::HasDocumentBindData(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    expr.Cast<BoundFunctionExpression>().document_bind_data) {
+		return true;
+	}
+	bool found = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { found = found || HasDocumentBindData(child); });
+	return found;
 }
 
 void BoundFunctionExpression::Verify() const {
@@ -284,6 +296,9 @@ unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deseri
 	auto result =
 	    make_uniq<BoundFunctionExpression>(std::move(entry.first), std::move(children), std::move(entry.second));
 	result->is_operator = is_operator;
+	// a cast is built from the argument and the return type, every other function with callbacks from its stated data
+	result->document_bind_data = deserializer.HasPolicy() && result->function.HasSerializationCallbacks() &&
+	                             !BoundCastExpression::IsCast(*result);
 	if (result->return_type != return_type) {
 		// return type mismatch - push a cast
 		auto &context = deserializer.Get<ClientContext &>();

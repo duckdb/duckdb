@@ -106,3 +106,15 @@ query I
 SELECT count(*) FROM t;
 ----
 100
+
+# bind data read from a document is not checked against the arguments: regexp_matches does not run the struct_pack that states VARCHAR
+statement error
+SELECT json_deserialize_plan(regexp_replace(json_serialize_plan('SELECT regexp_matches(''abc'', struct_pack(a := 1)::VARCHAR)', resolve_bindings := false)::VARCHAR, '\{"id":"STRUCT","type_info":\{[^\]]*\]\}\}', '{"id":"VARCHAR","type_info":null}', 'g'));
+----
+invalid plan document
+
+# the document as written is read, its pattern stays an expression
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT regexp_matches(''abc'', struct_pack(a := 1)::VARCHAR)', resolve_bindings := false)).sql LIKE '%regexp_matches%struct_pack%';
+----
+true
