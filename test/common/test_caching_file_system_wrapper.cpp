@@ -14,7 +14,7 @@
 #include "duckdb/storage/external_file_cache/caching_file_system_wrapper.hpp"
 
 #include <thread>
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 namespace duckdb {
 

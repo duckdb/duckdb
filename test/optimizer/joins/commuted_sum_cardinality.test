@@ -1,0 +1,194 @@
+# name: test/optimizer/joins/commuted_sum_cardinality.test
+# description: Estimate a join on a sum without using the last addend as the entire key
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE VIEW series AS FROM generate_series(0, 5999);
+
+statement ok
+CREATE VIEW limited AS SELECT * FROM range(6000) LIMIT 5000;
+
+statement ok
+CREATE VIEW filtered AS SELECT i FROM range(6000) t(i) WHERE i % 7 <> 3;
+
+statement ok
+CREATE VIEW translated AS SELECT i - 1 FROM (SELECT i FROM range(1, 6001) t(i) LIMIT 5000);
+
+statement ok
+CREATE VIEW narrowed AS SELECT range::INTEGER FROM range(6000);
+
+statement ok
+CREATE TABLE positions AS FROM range(6000);
+
+statement ok
+CREATE TABLE offsets AS FROM range(20);
+
+statement ok
+ANALYZE;
+
+statement ok
+CREATE VIEW shifted AS SELECT i - 1 AS pos FROM range(1, 601) t(i);
+
+statement ok
+CREATE VIEW steps AS SELECT range AS d FROM range(600);
+
+# Each offset d matches 6000 - d positions in the full sequence.
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+# Row removal and constant translations preserve distinctness. The INTEGER operand is widened in the sum.
+foreach input range(6000) narrowed series
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+endloop
+
+foreach input limited translated
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"500000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+100000
+
+endloop
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN filtered a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"120000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN filtered a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+102694
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos = add({lhs}, {rhs});
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos = add({lhs}, {rhs});
+----
+119810
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos IS NOT DISTINCT FROM {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN range(6000) b(pos) ON b.pos IS NOT DISTINCT FROM {lhs} + {rhs};
+----
+119810
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM offsets c(d)
+CROSS JOIN positions a(pos)
+JOIN positions b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"120000".*
+
+query I
+SELECT count(*)
+FROM offsets c(d)
+CROSS JOIN positions a(pos)
+JOIN positions b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+# Equal domains with different scan provenance must also agree across FROM orders.
+foreach first,alias1,second,alias2 shifted,a,steps,c steps,c,shifted,a
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} {alias1}
+CROSS JOIN {second} {alias2}
+JOIN range(1200) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"3600000".*
+
+query I
+SELECT count(*)
+FROM {first} {alias1}
+CROSS JOIN {second} {alias2}
+JOIN range(1200) b(pos) ON b.pos = {lhs} + {rhs};
+----
+360000
+
+endloop
+
+# Adding a constant to a repeated key does not make it unique.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT i + 1 FROM (SELECT i % 20 AS i FROM range(6000) t(i))) a(pos)
+JOIN (SELECT i + 1 FROM (SELECT i % 20 AS i FROM range(6000) t(i))) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
+
+endloop
+
+# Translating a sequence preserves distinctness, also with subtraction on the left.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT i - 1 FROM range(1, 6001) t(i)) a(pos)
+JOIN (SELECT i - 1 FROM range(1, 6001) t(i)) b(pos) ON a.pos - c.d = b.pos;
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"120000".*

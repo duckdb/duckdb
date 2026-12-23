@@ -1,0 +1,95 @@
+# name: test/sql/create/create_local_temp.test
+# description: CREATE LOCAL TEMP[ORARY] creates a temporary entry, CREATE UNLOGGED is not supported
+# group: [create]
+
+statement ok
+CREATE LOCAL TEMP TABLE t1(i INTEGER);
+
+statement ok
+CREATE OR REPLACE LOCAL TEMPORARY TABLE t2(i INTEGER);
+
+statement ok
+CREATE LOCAL TEMP TABLE IF NOT EXISTS t3 AS SELECT 42 AS i;
+
+statement ok
+CREATE TABLE t4(i INTEGER);
+
+query II
+SELECT table_name, temporary FROM duckdb_tables() ORDER BY ALL;
+----
+t1	true
+t2	true
+t3	true
+t4	false
+
+statement ok
+CREATE LOCAL TEMP VIEW v1 AS SELECT 42 AS i;
+
+query II
+SELECT view_name, temporary FROM duckdb_views() WHERE NOT internal ORDER BY ALL;
+----
+v1	true
+
+statement ok
+CREATE LOCAL TEMPORARY SEQUENCE s1;
+
+query II
+SELECT sequence_name, temporary FROM duckdb_sequences() ORDER BY ALL;
+----
+s1	true
+
+# LOCAL has to be followed by TEMP or TEMPORARY
+statement error
+CREATE LOCAL TABLE t5(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "TABLE".*
+
+statement error
+CREATE LOCAL PERSISTENT TABLE t5(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "PERSISTENT".*
+
+statement error
+CREATE GLOBAL TEMP TABLE t5(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "GLOBAL".*
+
+statement error
+CREATE LOCAL TEMP INDEX idx ON t4(i);
+----
+<REGEX>:Parser Error:.*Temporary indexes are not supported.*
+
+# there are no unlogged tables: UNLOGGED is not accepted and ignored
+statement error
+CREATE UNLOGGED TABLE t5(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported.*
+
+statement error
+CREATE UNLOGGED TABLE t5 AS SELECT 42 AS i;
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported.*
+
+statement error
+CREATE UNLOGGED VIEW v2 AS SELECT 42 AS i;
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported.*
+
+statement error
+CREATE UNLOGGED SEQUENCE s2;
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported.*
+
+statement error
+CREATE TEMP UNLOGGED TABLE t5(i INTEGER);
+----
+<REGEX>:Parser Error:.*syntax error at or near "UNLOGGED".*
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name = 't5';
+----
+0
+
+# both remain usable as identifiers
+statement ok
+CREATE TABLE local(unlogged INTEGER);

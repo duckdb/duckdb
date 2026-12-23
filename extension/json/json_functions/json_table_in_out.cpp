@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "json_common.hpp"
 #include "json_functions.hpp"

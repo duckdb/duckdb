@@ -1,4 +1,5 @@
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
@@ -50,9 +51,16 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "mbedtls_wrapper.hpp"
 
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/file_system.hpp"
+
 #ifndef DUCKDB_NO_THREADS
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
 #endif
 
 namespace duckdb {

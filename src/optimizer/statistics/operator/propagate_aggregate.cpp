@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/column_index.hpp"
@@ -557,9 +558,13 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 }
 
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggregate &aggr,
-                                                                     unique_ptr<LogicalOperator> &node_ptr) {
+                                                                     unique_ptr<LogicalOperator> &node_ptr,
+                                                                     optional_idx &input_max_cardinality) {
 	// first propagate statistics in the child node
 	node_stats = PropagateStatistics(aggr.children[0]);
+	if (node_stats && node_stats->has_max_cardinality) {
+		input_max_cardinality = node_stats->max_cardinality;
+	}
 
 	// handle the groups: simply propagate statistics and assign the stats to the group binding
 	aggr.group_stats.resize(aggr.groups.size());

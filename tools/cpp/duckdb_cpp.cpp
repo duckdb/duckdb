@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstring>
+#include <deque>
 #include <memory>
 
 // The V2 extension header. By default, (client library, or extension statically linked into DuckDB) this library binds
@@ -27,6 +28,7 @@
 DUCKDB_EXTENSION_EXTERN
 
 #include <type_traits>
+#include <unordered_set>
 
 namespace duckdb {
 namespace cxx {
@@ -2796,6 +2798,436 @@ auto DataChunk::GetVector(idx_t index) const -> Vector {
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+// VARIANT vectors
+//----------------------------------------------------------------------------------------------------------------------
+
+struct VariantNode::Data {
+	explicit Data(Value value_p) : value(std::move(value_p)) {
+		type_id = value.IsNull() ? LogicalTypeId::SQLNULL : value.GetLogicalType().GetTypeId();
+		std::vector<std::pair<std::string, idx_t>> fields;
+		if (type_id == LogicalTypeId::VARCHAR) {
+			text = std::string(value.Get<varchar_t>().view());
+		} else if (type_id == LogicalTypeId::BLOB) {
+			text = std::string(value.Get<blob_t>().view());
+		} else if (type_id == LogicalTypeId::STRUCT) {
+			auto type = value.GetLogicalType();
+			auto count = type.GetStructChildCount();
+			fields.reserve(count);
+			for (idx_t i = 0; i < count; i++) {
+				fields.emplace_back(type.GetStructChildName(i), i);
+			}
+		} else if (type_id == LogicalTypeId::MAP) {
+			//! an OBJECT whose only key is empty converts to a MAP, as a STRUCT field cannot be unnamed
+			is_map = true;
+			type_id = LogicalTypeId::STRUCT;
+			auto count = value.GetChildCount() / 2;
+			fields.reserve(count);
+			for (idx_t i = 0; i < count; i++) {
+				fields.emplace_back(value.GetChild(2 * i).ToText(), i);
+			}
+		}
+		std::sort(fields.begin(), fields.end());
+		for (auto &field : fields) {
+			keys.push_back(std::move(field.first));
+			order.push_back(field.second);
+		}
+	}
+
+	//! The OBJECT field at `index` in key order
+	auto GetField(idx_t index) const -> Value {
+		return is_map ? value.GetChild(2 * order[index] + 1) : value.GetChild(order[index]);
+	}
+
+	Value value;
+	LogicalTypeId type_id;
+	//! The OBJECT is stored as a MAP of its entries
+	bool is_map = false;
+	//! VARCHAR / BLOB: the bytes
+	std::string text;
+	//! OBJECT: the field names and field indexes, sorted by name
+	std::vector<std::string> keys;
+	std::vector<idx_t> order;
+};
+
+namespace {
+
+[[noreturn]] void ThrowVariantType(const char *what, const Value &value) {
+	auto type = value.IsNull() ? std::string("NULL") : value.GetLogicalType().ToText();
+	throw InvalidInputException(std::string(what) + " cannot read a VARIANT value of type " + type);
+}
+
+auto UnwrapVariant(Value value) -> Value {
+	if (!value.IsNull() && value.GetLogicalType().GetTypeId() == LogicalTypeId::VARIANT) {
+		return value.VariantToValue();
+	}
+	return value;
+}
+
+} // namespace
+
+VariantNode::VariantNode(Value value) : data(std::make_shared<const Data>(UnwrapVariant(std::move(value)))) {
+}
+
+auto VariantNode::GetTypeId() const -> LogicalTypeId {
+	return data->type_id;
+}
+
+auto VariantNode::IsNull() const -> bool {
+	return data->type_id == LogicalTypeId::SQLNULL;
+}
+
+auto VariantNode::GetBool() const -> bool {
+	if (data->type_id != LogicalTypeId::BOOLEAN) {
+		ThrowVariantType("GetBool", data->value);
+	}
+	return data->value.Get<bool>();
+}
+
+auto VariantNode::GetInt64() const -> int64_t {
+	switch (data->type_id) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+		return data->value.Get<int64_t>();
+	default:
+		ThrowVariantType("GetInt64", data->value);
+	}
+}
+
+auto VariantNode::GetUInt64() const -> uint64_t {
+	switch (data->type_id) {
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+		return data->value.Get<uint64_t>();
+	default:
+		ThrowVariantType("GetUInt64", data->value);
+	}
+}
+
+auto VariantNode::GetDouble() const -> double {
+	if (data->type_id != LogicalTypeId::FLOAT && data->type_id != LogicalTypeId::DOUBLE) {
+		ThrowVariantType("GetDouble", data->value);
+	}
+	return data->value.Get<double>();
+}
+
+auto VariantNode::GetString() const -> std::string_view {
+	if (data->type_id != LogicalTypeId::VARCHAR && data->type_id != LogicalTypeId::BLOB) {
+		ThrowVariantType("GetString", data->value);
+	}
+	return data->text;
+}
+
+auto VariantNode::GetValue() const -> const Value & {
+	return data->value;
+}
+
+auto VariantNode::GetChildCount() const -> idx_t {
+	if (data->type_id == LogicalTypeId::STRUCT) {
+		return data->keys.size();
+	}
+	if (data->type_id == LogicalTypeId::LIST) {
+		return data->value.GetChildCount();
+	}
+	return 0;
+}
+
+auto VariantNode::GetChild(idx_t index) const -> VariantNode {
+	auto count = GetChildCount();
+	if (index >= count) {
+		throw InvalidInputException("child index " + std::to_string(index) +
+		                            " is out of range for a VARIANT value with " + std::to_string(count) + " children");
+	}
+	if (data->type_id == LogicalTypeId::STRUCT) {
+		return VariantNode(data->GetField(index));
+	}
+	return VariantNode(data->value.GetChild(index));
+}
+
+auto VariantNode::GetChildKey(idx_t index) const -> const std::string & {
+	if (data->type_id != LogicalTypeId::STRUCT) {
+		ThrowVariantType("GetChildKey", data->value);
+	}
+	if (index >= data->keys.size()) {
+		throw InvalidInputException("child index " + std::to_string(index) +
+		                            " is out of range for a VARIANT value with " + std::to_string(data->keys.size()) +
+		                            " children");
+	}
+	return data->keys[index];
+}
+
+auto VariantNode::FindChild(std::string_view key) const -> std::optional<VariantNode> {
+	if (data->type_id != LogicalTypeId::STRUCT) {
+		ThrowVariantType("FindChild", data->value);
+	}
+	auto &keys = data->keys;
+	auto entry = std::lower_bound(keys.begin(), keys.end(), key,
+	                              [](const std::string &a, std::string_view b) { return std::string_view(a) < b; });
+	if (entry == keys.end() || *entry != key) {
+		return std::nullopt;
+	}
+	return VariantNode(data->GetField(static_cast<idx_t>(entry - keys.begin())));
+}
+
+VariantReader::VariantReader(const Vector &vector) : vector(vector) {
+	if (vector.GetLogicalType().GetTypeId() != LogicalTypeId::VARIANT) {
+		throw InvalidInputException("VariantReader expects a VARIANT vector");
+	}
+}
+
+auto VariantReader::GetSize() const -> idx_t {
+	return vector.GetSize();
+}
+
+auto VariantReader::Read(idx_t row) const -> std::optional<VariantNode> {
+	auto value = vector.GetValue(row);
+	if (value.IsNull()) {
+		return std::nullopt;
+	}
+	return VariantNode(std::move(value));
+}
+
+struct VariantWriter::State {
+	struct Frame {
+		bool is_object;
+		idx_t count;
+		std::vector<std::pair<std::string, Value>> fields;
+		std::vector<Value> elements;
+		std::optional<std::string> key;
+		std::unordered_set<std::string> keys;
+
+		auto Size() const -> idx_t {
+			return is_object ? fields.size() : elements.size();
+		}
+	};
+
+	State(Factory &factory, Vector &vector, idx_t count, idx_t offset)
+	    : factory(factory), vector(vector), variant_type(factory.ParseType("VARIANT")), offset(offset), count(count) {
+	}
+
+	Factory &factory;
+	Vector &vector;
+	LogicalType variant_type;
+	idx_t offset;
+	idx_t count;
+	idx_t written = 0;
+	bool finished = false;
+	bool failed = false;
+	std::deque<Frame> stack;
+
+	auto CheckUsable() const -> void {
+		if (finished) {
+			throw InvalidInputException("the VARIANT writer is already finished");
+		}
+		if (failed) {
+			throw InvalidInputException("the VARIANT writer failed to close an OBJECT or ARRAY and cannot continue");
+		}
+	}
+
+	auto CheckWritable() const -> void {
+		CheckUsable();
+		if (stack.empty() && written >= count) {
+			throw InvalidInputException("the VARIANT writer already wrote all of its " + std::to_string(count) +
+			                            " rows");
+		}
+		if (!stack.empty() && stack.back().is_object && !stack.back().key) {
+			throw InvalidInputException("every child of a VARIANT OBJECT needs a key: call AppendKey first");
+		}
+	}
+
+	auto ToVariant(const Value &value) -> Value {
+		return value.Cast(factory, variant_type);
+	}
+
+	//! Places a complete VARIANT value: as a row, or as the next child of the open container
+	auto Emit(Value value) -> void {
+		while (!stack.empty()) {
+			auto &frame = stack.back();
+			if (frame.is_object) {
+				if (!frame.key) {
+					throw InvalidInputException("every child of a VARIANT OBJECT needs a key: call AppendKey first");
+				}
+				frame.fields.emplace_back(std::move(*frame.key), std::move(value));
+				frame.key.reset();
+			} else {
+				frame.elements.push_back(std::move(value));
+			}
+			if (frame.Size() < frame.count) {
+				return;
+			}
+			try {
+				value = Close(frame);
+			} catch (...) {
+				//! the row cannot be completed: a later value must not fill the container that failed to close
+				stack.clear();
+				failed = true;
+				throw;
+			}
+			stack.pop_back();
+		}
+		vector.SetValue(offset + written, value);
+		written++;
+	}
+
+	auto Close(Frame &frame) -> Value {
+		if (frame.is_object) {
+			return ToVariant(Value::CreateStruct(factory, frame.fields));
+		}
+		return ToVariant(Value::CreateList(factory, frame.elements));
+	}
+
+	auto Begin(bool is_object, idx_t child_count) -> void {
+		CheckWritable();
+		if (child_count == 0) {
+			try {
+				Emit(is_object ? ToVariant(Value::CreateStruct(factory))
+				               : ToVariant(Value::CreateList(factory, variant_type)));
+			} catch (...) {
+				stack.clear();
+				failed = true;
+				throw;
+			}
+			return;
+		}
+		stack.push_back(Frame {is_object, child_count, {}, {}, std::nullopt, {}});
+	}
+};
+
+VariantWriter::VariantWriter(Factory &factory, Vector &vector, idx_t count, idx_t offset)
+    : state(std::make_unique<State>(factory, vector, count, offset)) {
+	if (vector.GetLogicalType().GetTypeId() != LogicalTypeId::VARIANT) {
+		throw InvalidInputException("VariantWriter expects a VARIANT vector");
+	}
+	if (offset > vector.GetSize()) {
+		throw InvalidInputException("VariantWriter: offset " + std::to_string(offset) +
+		                            " is beyond the end of a vector of " + std::to_string(vector.GetSize()) + " rows");
+	}
+	if (vector.GetSize() < offset + count) {
+		vector.SetSize(offset + count);
+	}
+}
+
+VariantWriter::~VariantWriter() {
+	if (!state || state->finished) {
+		return;
+	}
+	try {
+		auto null_value = Value::CreateNull(state->factory, state->variant_type);
+		for (auto row = state->written; row < state->count; row++) {
+			state->vector.SetValue(state->offset + row, null_value);
+		}
+	} catch (...) { // NOLINT: a destructor must not throw
+	}
+}
+
+auto VariantWriter::WriteNull() -> void {
+	if (!state->stack.empty()) {
+		throw InvalidInputException(
+		    "WriteNull writes a SQL NULL row, but a row is being written: use AppendNull for a VARIANT null child");
+	}
+	state->CheckWritable();
+	state->Emit(Value::CreateNull(state->factory, state->variant_type));
+}
+
+auto VariantWriter::AppendNull() -> void {
+	state->CheckWritable();
+	state->Emit(Value::CreateNull(state->factory, state->variant_type));
+}
+
+auto VariantWriter::AppendValue(const Value &value) -> void {
+	state->CheckWritable();
+	state->Emit(state->ToVariant(value));
+}
+
+auto VariantWriter::AppendBool(bool value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendInt64(int64_t value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendDouble(double value) -> void {
+	AppendValue(Value::Create(state->factory, value));
+}
+
+auto VariantWriter::AppendVarchar(std::string_view text) -> void {
+	ValidateUTF8(text);
+	AppendValue(Value::Create(state->factory, varchar_t(text)));
+}
+
+auto VariantWriter::AppendNode(const VariantNode &node) -> void {
+	//! containers are copied child by child: a cast of the whole value would retype its children
+	switch (node.GetTypeId()) {
+	case LogicalTypeId::SQLNULL:
+		AppendNull();
+		return;
+	case LogicalTypeId::STRUCT: {
+		auto count = node.GetChildCount();
+		BeginObject(count);
+		for (idx_t i = 0; i < count; i++) {
+			AppendKey(node.GetChildKey(i));
+			AppendNode(node.GetChild(i));
+		}
+		return;
+	}
+	case LogicalTypeId::LIST: {
+		auto count = node.GetChildCount();
+		BeginArray(count);
+		for (idx_t i = 0; i < count; i++) {
+			AppendNode(node.GetChild(i));
+		}
+		return;
+	}
+	default:
+		AppendValue(node.GetValue());
+	}
+}
+
+auto VariantWriter::BeginObject(idx_t child_count) -> void {
+	state->Begin(true, child_count);
+}
+
+auto VariantWriter::AppendKey(std::string_view key) -> void {
+	state->CheckUsable();
+	if (state->stack.empty() || !state->stack.back().is_object) {
+		throw InvalidInputException("AppendKey is only valid inside an OBJECT");
+	}
+	auto &frame = state->stack.back();
+	if (frame.key) {
+		throw InvalidInputException("AppendKey was called twice without a child value in between");
+	}
+	ValidateUTF8(key);
+	std::string name(key);
+	if (!frame.keys.insert(name).second) {
+		throw InvalidInputException("duplicate key \"" + name + "\" in a VARIANT OBJECT");
+	}
+	frame.key = std::move(name);
+}
+
+auto VariantWriter::BeginArray(idx_t element_count) -> void {
+	state->Begin(false, element_count);
+}
+
+auto VariantWriter::Finish() -> void {
+	state->CheckUsable();
+	if (!state->stack.empty()) {
+		throw InvalidInputException("VariantWriter::Finish: the last row is incomplete");
+	}
+	if (state->written != state->count) {
+		throw InvalidInputException("VariantWriter::Finish: " + std::to_string(state->written) + " of " +
+		                            std::to_string(state->count) + " rows were written");
+	}
+	state->finished = true;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 // Column Data Collection
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -5143,6 +5575,28 @@ auto TableFunction::BindInput::GetInputColumnName(idx_t index) const -> std::str
 	return std::string(name, length);
 }
 
+auto TableFunction::BindInput::GetExpectedColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_count,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &count);
+	return count;
+}
+
+auto TableFunction::BindInput::GetExpectedColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t length = 0;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_name,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &name, &length);
+	return std::string(name, length);
+}
+
+auto TableFunction::BindInput::GetExpectedColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_column_type,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
 auto TableFunction::BindInput::SetCardinality(idx_t cardinality, bool is_exact) -> void {
 	CheckedAPICall(duckdb_v2_table_function_bind_set_cardinality,
 	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), cardinality, is_exact);
@@ -6231,11 +6685,6 @@ struct CopyFunctionInfo {
 	CopyFunction::CopyToFinalizeCallback copy_to_finalize_callback = nullptr;
 	CopyFunction::CopyToStatisticsCallback copy_to_statistics_callback = nullptr;
 	CopyFunction::CopyToFileSizeCallback copy_to_file_size_callback = nullptr;
-	CopyFunction::CopyFromBindCallback copy_from_bind_callback = nullptr;
-	CopyFunction::CopyFromInitGlobalCallback copy_from_init_global_callback = nullptr;
-	CopyFunction::CopyFromInitLocalCallback copy_from_init_local_callback = nullptr;
-	CopyFunction::CopyFromExecCallback copy_from_exec_callback = nullptr;
-	CopyFunction::CopyFromProgressCallback copy_from_progress_callback = nullptr;
 	detail::UserData user_data;
 
 	CopyFunctionInfo(CopyFunction::CopyToBindCallback copy_to_bind_callback,
@@ -6244,20 +6693,11 @@ struct CopyFunctionInfo {
 	                 CopyFunction::CopyToBatchCallback copy_to_batch_callback,
 	                 CopyFunction::CopyToFlushCallback copy_to_flush_callback,
 	                 CopyFunction::CopyToFinalizeCallback copy_to_finalize_callback,
-	                 CopyFunction::CopyToStatisticsCallback copy_to_statistics_callback,
-	                 CopyFunction::CopyFromBindCallback copy_from_bind_callback,
-	                 CopyFunction::CopyFromInitGlobalCallback copy_from_init_global_callback,
-	                 CopyFunction::CopyFromInitLocalCallback copy_from_init_local_callback,
-	                 CopyFunction::CopyFromExecCallback copy_from_exec_callback,
-	                 CopyFunction::CopyFromProgressCallback copy_from_progress_callback, detail::UserData user_data)
+	                 CopyFunction::CopyToStatisticsCallback copy_to_statistics_callback, detail::UserData user_data)
 	    : copy_to_bind_callback(copy_to_bind_callback), copy_to_batch_size_callback(copy_to_batch_size_callback),
 	      copy_to_init_callback(copy_to_init_callback), copy_to_batch_callback(copy_to_batch_callback),
 	      copy_to_flush_callback(copy_to_flush_callback), copy_to_finalize_callback(copy_to_finalize_callback),
-	      copy_to_statistics_callback(copy_to_statistics_callback), copy_from_bind_callback(copy_from_bind_callback),
-	      copy_from_init_global_callback(copy_from_init_global_callback),
-	      copy_from_init_local_callback(copy_from_init_local_callback),
-	      copy_from_exec_callback(copy_from_exec_callback), copy_from_progress_callback(copy_from_progress_callback),
-	      user_data(std::move(user_data)) {
+	      copy_to_statistics_callback(copy_to_statistics_callback), user_data(std::move(user_data)) {
 	}
 
 	bool operator==(const CopyFunctionInfo &other) const {
@@ -6269,11 +6709,6 @@ struct CopyFunctionInfo {
 		       copy_to_finalize_callback == other.copy_to_finalize_callback &&
 		       copy_to_statistics_callback == other.copy_to_statistics_callback &&
 		       copy_to_file_size_callback == other.copy_to_file_size_callback &&
-		       copy_from_bind_callback == other.copy_from_bind_callback &&
-		       copy_from_init_global_callback == other.copy_from_init_global_callback &&
-		       copy_from_init_local_callback == other.copy_from_init_local_callback &&
-		       copy_from_exec_callback == other.copy_from_exec_callback &&
-		       copy_from_progress_callback == other.copy_from_progress_callback &&
 		       user_data.get() == other.user_data.get();
 	}
 };
@@ -6311,24 +6746,6 @@ void *RequireCopyBatchData(void *ptr) {
 	return ptr;
 }
 
-// Guard for the inputs' GetGlobalState: a clear error instead of a null deref.
-void *RequireCopyGlobalState(void *ptr) {
-	if (!ptr) {
-		throw InvalidInputException(
-		    "no global state was set; call CopyFromInitGlobalInput::SetGlobalState in the global init callback");
-	}
-	return ptr;
-}
-
-// Guard for the inputs' GetLocalState: a clear error instead of a null deref.
-void *RequireCopyLocalState(void *ptr) {
-	if (!ptr) {
-		throw InvalidInputException(
-		    "no local state was set; call CopyFromInitLocalInput::SetLocalState in the local init callback");
-	}
-	return ptr;
-}
-
 } // namespace
 
 CopyFunction::CopyFunction(void *impl) : detail::Handle<CopyFunction>(impl) {
@@ -6343,17 +6760,7 @@ auto CopyFunction::Create(Factory &factory) -> CopyFunction {
 	duckdb_v2_copy_function_handle _h = nullptr;
 	CheckedAPICall(duckdb_v2_copy_function_create, factory.handle(), &_h);
 	auto result = detail::HandleFactory::Make<CopyFunction>(_h);
-	duckdb_v2_data_source_handle source = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_create, factory.handle(), &source);
-	result.data_source = std::shared_ptr<void>(source, [](void *ptr) {
-		auto source_handle = static_cast<duckdb_v2_data_source_handle>(ptr);
-		duckdb_v2_data_source_destroy(&source_handle);
-	});
 	return result;
-}
-
-auto CopyFunction::DataSourceHandle() -> void * {
-	return data_source.get();
 }
 
 auto CopyFunction::SetName(const std::string &name) & -> CopyFunction & {
@@ -6572,136 +6979,9 @@ auto CopyFunction::SetCopyToStatisticsCallback(CopyToStatisticsCallback callback
 	return *this;
 }
 
-auto CopyFunction::SetCopyFromBindCallback(CopyFromBindCallback callback) & -> CopyFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_copy_from_set_bind_callback, handle(), nullptr);
-		copy_from_bind_callback = nullptr;
-		return *this;
-	}
-
-	static auto trampoline = [](duckdb_v2_copy_from_bind_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_copy_from_bind_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
-
-			auto input =
-			    detail::HandleFactory::Make<CopyFromBindInput>(static_cast<void *>(info), static_cast<void *>(context));
-			function.copy_from_bind_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_copy_from_set_bind_callback, handle(), trampoline);
-	copy_from_bind_callback = callback;
-	return *this;
-}
-
-auto CopyFunction::SetCopyFromInitGlobalCallback(CopyFromInitGlobalCallback callback) & -> CopyFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_data_source_set_init_global_callback,
-		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), nullptr);
-		copy_from_init_global_callback = nullptr;
-		return *this;
-	}
-
-	static auto trampoline = [](duckdb_v2_data_source_init_global_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_data_source_init_global_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
-
-			auto input = detail::HandleFactory::Make<CopyFromInitGlobalInput>(static_cast<void *>(info),
-			                                                                  static_cast<void *>(context));
-			function.copy_from_init_global_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_data_source_set_init_global_callback,
-	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), trampoline);
-	copy_from_init_global_callback = callback;
-	return *this;
-}
-
-auto CopyFunction::SetCopyFromInitLocalCallback(CopyFromInitLocalCallback callback) & -> CopyFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_data_source_set_init_local_callback,
-		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), nullptr);
-		copy_from_init_local_callback = nullptr;
-		return *this;
-	}
-
-	static auto trampoline = [](duckdb_v2_data_source_init_local_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_data_source_init_local_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
-
-			auto input = detail::HandleFactory::Make<CopyFromInitLocalInput>(static_cast<void *>(info),
-			                                                                 static_cast<void *>(context));
-			function.copy_from_init_local_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_data_source_set_init_local_callback,
-	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), trampoline);
-	copy_from_init_local_callback = callback;
-	return *this;
-}
-
-auto CopyFunction::SetCopyFromExecCallback(CopyFromExecCallback callback) & -> CopyFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_data_source_set_exec_callback,
-		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), nullptr);
-		copy_from_exec_callback = nullptr;
-		return *this;
-	}
-
-	static auto trampoline = [](duckdb_v2_data_source_exec_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_data_source_exec_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
-
-			auto input =
-			    detail::HandleFactory::Make<CopyFromExecInput>(static_cast<void *>(info), static_cast<void *>(context));
-			function.copy_from_exec_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_data_source_set_exec_callback,
-	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), trampoline);
-	copy_from_exec_callback = callback;
-	return *this;
-}
-
-auto CopyFunction::SetCopyFromProgressCallback(CopyFromProgressCallback callback) & -> CopyFunction & {
-	if (!callback) {
-		CheckedAPICall(duckdb_v2_data_source_set_progress_callback,
-		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), nullptr);
-		copy_from_progress_callback = nullptr;
-		return *this;
-	}
-
-	static auto trampoline = [](duckdb_v2_data_source_progress_info_handle info, duckdb_v2_context_handle context,
-	                            duckdb_v2_error_info_handle *err) {
-		WithExceptionGuard(err, [&]() {
-			void *user_data = nullptr;
-			CheckedAPICall(duckdb_v2_data_source_progress_get_user_data, info, &user_data);
-			const auto &function = *static_cast<CopyFunctionInfo *>(user_data);
-
-			auto input = detail::HandleFactory::Make<CopyFromProgressInput>(static_cast<void *>(info),
-			                                                                static_cast<void *>(context));
-			function.copy_from_progress_callback(input);
-		});
-	};
-
-	CheckedAPICall(duckdb_v2_data_source_set_progress_callback,
-	               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()), trampoline);
-	copy_from_progress_callback = callback;
+auto CopyFunction::SetCopyFromTableFunction(const std::string &name) & -> CopyFunction & {
+	auto view = ToStr(name);
+	CheckedAPICall(duckdb_v2_copy_from_set_table_function, handle(), view.data(), view.size());
 	return *this;
 }
 
@@ -6710,21 +6990,12 @@ auto CopyFunction::PrepareRegistration() -> void {
 	// it; the user's own data (SetUserData, moved out here) rides inside it.
 	auto info = std::unique_ptr<CopyFunctionInfo>(new CopyFunctionInfo(
 	    copy_to_bind_callback, copy_to_batch_size_callback, copy_to_init_callback, copy_to_batch_callback,
-	    copy_to_flush_callback, copy_to_finalize_callback, copy_to_statistics_callback, copy_from_bind_callback,
-	    copy_from_init_global_callback, copy_from_init_local_callback, copy_from_exec_callback,
-	    copy_from_progress_callback, std::move(user_data)));
+	    copy_to_flush_callback, copy_to_finalize_callback, copy_to_statistics_callback, std::move(user_data)));
 	info->copy_to_file_size_callback = copy_to_file_size_callback;
 	duckdb_v2_opaque opaque {info.get(), detail::TypedDelete<CopyFunctionInfo>, detail::TypedEquals<CopyFunctionInfo>};
 	CheckedAPICall(duckdb_v2_copy_function_set_user_data, handle(), &opaque);
 	// The function owns the table now.
 	info.release(); // NOLINT(bugprone-unused-return-value)
-	// The scan callbacks of the COPY FROM side live in the data source, which only that side takes. It is attached
-	// anew on every registration, so the function scans with the callbacks set now.
-	if (copy_from_bind_callback || copy_from_init_global_callback || copy_from_init_local_callback ||
-	    copy_from_exec_callback || copy_from_progress_callback) {
-		CheckedAPICall(duckdb_v2_copy_from_set_data_source, handle(),
-		               static_cast<duckdb_v2_data_source_handle>(DataSourceHandle()));
-	}
 }
 
 void *CopyFunction::CopyToBindInput::GetUserDataInternal() const {
@@ -7022,216 +7293,6 @@ auto CopyFunction::CopyToStatisticsInput::SetExtraInfo(const std::string &name, 
 }
 
 auto CopyFunction::CopyToStatisticsInput::GetContext() -> Context & {
-	return context;
-}
-
-void *CopyFunction::CopyFromBindInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_user_data, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               &user_data);
-	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
-	return RequireCopyUserData(function.user_data);
-}
-
-void CopyFunction::CopyFromBindInput::SetBindDataInternal(void *data, bool (*equals)(void *a, void *b),
-                                                          void (*destructor)(void *)) {
-	duckdb_v2_opaque opaque {data, destructor, equals};
-	CheckedAPICall(duckdb_v2_copy_from_bind_set_bind_data, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               &opaque);
-}
-
-auto CopyFunction::CopyFromBindInput::GetFilePath() const -> std::string {
-	const char *path = nullptr;
-	idx_t path_length = 0;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_file_path, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               &path, &path_length);
-	return std::string(FromStr(path, path_length));
-}
-
-auto CopyFunction::CopyFromBindInput::GetColumnCount() const -> idx_t {
-	idx_t count = 0;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_column_count, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               &count);
-	return count;
-}
-
-auto CopyFunction::CopyFromBindInput::GetColumnName(idx_t index) const -> std::string {
-	const char *name = nullptr;
-	idx_t name_length = 0;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_column_name, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               index, &name, &name_length);
-	return std::string(FromStr(name, name_length));
-}
-
-auto CopyFunction::CopyFromBindInput::GetColumnType(idx_t index) const -> LogicalType {
-	duckdb_v2_logical_type_handle type = nullptr;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_column_type, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               index, &type);
-	return detail::HandleFactory::Make<LogicalType>(type);
-}
-
-auto CopyFunction::CopyFromBindInput::GetOptionCount() const -> idx_t {
-	idx_t count = 0;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_option_count, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               &count);
-	return count;
-}
-
-auto CopyFunction::CopyFromBindInput::GetOptionName(idx_t index) const -> std::string {
-	const char *name = nullptr;
-	idx_t name_length = 0;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_option_name, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               index, &name, &name_length);
-	return std::string(FromStr(name, name_length));
-}
-
-auto CopyFunction::CopyFromBindInput::GetOptionValue(idx_t index) const -> Value {
-	duckdb_v2_value_handle value = nullptr;
-	CheckedAPICall(duckdb_v2_copy_from_bind_get_option_value, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               index, &value);
-	return detail::HandleFactory::Make<Value>(value);
-}
-
-auto CopyFunction::CopyFromBindInput::SetCardinality(idx_t cardinality, bool is_exact) -> void {
-	CheckedAPICall(duckdb_v2_copy_from_bind_set_cardinality, static_cast<duckdb_v2_copy_from_bind_info_handle>(args),
-	               cardinality, is_exact);
-}
-
-auto CopyFunction::CopyFromBindInput::GetContext() -> Context & {
-	return context;
-}
-
-void CopyFunction::CopyFromInitGlobalInput::SetGlobalStateInternal(void *data, void (*destructor)(void *)) {
-	duckdb_v2_opaque opaque {data, destructor, nullptr};
-	CheckedAPICall(duckdb_v2_data_source_init_global_set_global_state,
-	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &opaque);
-}
-
-void *CopyFunction::CopyFromInitGlobalInput::GetBindDataInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_init_global_get_bind_data,
-	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &data);
-	return RequireCopyBindData(data);
-}
-
-void *CopyFunction::CopyFromInitGlobalInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_init_global_get_user_data,
-	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), &user_data);
-	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
-	return RequireCopyUserData(function.user_data);
-}
-
-auto CopyFunction::CopyFromInitGlobalInput::SetMaxThreads(idx_t max_threads) -> void {
-	CheckedAPICall(duckdb_v2_data_source_init_global_set_max_threads,
-	               static_cast<duckdb_v2_data_source_init_global_info_handle>(args), max_threads);
-}
-
-auto CopyFunction::CopyFromInitGlobalInput::GetContext() -> Context & {
-	return context;
-}
-
-void CopyFunction::CopyFromInitLocalInput::SetLocalStateInternal(void *data, void (*destructor)(void *)) {
-	duckdb_v2_opaque opaque {data, destructor, nullptr};
-	CheckedAPICall(duckdb_v2_data_source_init_local_set_local_state,
-	               static_cast<duckdb_v2_data_source_init_local_info_handle>(args), &opaque);
-}
-
-void *CopyFunction::CopyFromInitLocalInput::GetBindDataInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_init_local_get_bind_data,
-	               static_cast<duckdb_v2_data_source_init_local_info_handle>(args), &data);
-	return RequireCopyBindData(data);
-}
-
-void *CopyFunction::CopyFromInitLocalInput::GetGlobalStateInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_init_local_get_global_state,
-	               static_cast<duckdb_v2_data_source_init_local_info_handle>(args), &data);
-	return RequireCopyGlobalState(data);
-}
-
-void *CopyFunction::CopyFromInitLocalInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_init_local_get_user_data,
-	               static_cast<duckdb_v2_data_source_init_local_info_handle>(args), &user_data);
-	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
-	return RequireCopyUserData(function.user_data);
-}
-
-auto CopyFunction::CopyFromInitLocalInput::GetContext() -> Context & {
-	return context;
-}
-
-void *CopyFunction::CopyFromExecInput::GetBindDataInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_exec_get_bind_data, static_cast<duckdb_v2_data_source_exec_info_handle>(args),
-	               &data);
-	return RequireCopyBindData(data);
-}
-
-void *CopyFunction::CopyFromExecInput::GetGlobalStateInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_exec_get_global_state,
-	               static_cast<duckdb_v2_data_source_exec_info_handle>(args), &data);
-	return RequireCopyGlobalState(data);
-}
-
-void *CopyFunction::CopyFromExecInput::GetLocalStateInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_exec_get_local_state,
-	               static_cast<duckdb_v2_data_source_exec_info_handle>(args), &data);
-	return RequireCopyLocalState(data);
-}
-
-void *CopyFunction::CopyFromExecInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_exec_get_user_data, static_cast<duckdb_v2_data_source_exec_info_handle>(args),
-	               &user_data);
-	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
-	return RequireCopyUserData(function.user_data);
-}
-
-auto CopyFunction::CopyFromExecInput::GetOutputChunk() const -> DataChunk {
-	duckdb_v2_data_chunk_handle chunk = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_exec_get_output_chunk,
-	               static_cast<duckdb_v2_data_source_exec_info_handle>(args), &chunk);
-	// Borrowed: the engine owns the chunk and reuses it across invocations.
-	return detail::HandleFactory::Make<DataChunk>(chunk, false);
-}
-
-auto CopyFunction::CopyFromExecInput::GetContext() -> Context & {
-	return context;
-}
-
-void *CopyFunction::CopyFromProgressInput::GetBindDataInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_progress_get_bind_data,
-	               static_cast<duckdb_v2_data_source_progress_info_handle>(args), &data);
-	return RequireCopyBindData(data);
-}
-
-void *CopyFunction::CopyFromProgressInput::GetGlobalStateInternal() const {
-	void *data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_progress_get_global_state,
-	               static_cast<duckdb_v2_data_source_progress_info_handle>(args), &data);
-	return RequireCopyGlobalState(data);
-}
-
-void *CopyFunction::CopyFromProgressInput::GetUserDataInternal() const {
-	void *user_data = nullptr;
-	CheckedAPICall(duckdb_v2_data_source_progress_get_user_data,
-	               static_cast<duckdb_v2_data_source_progress_info_handle>(args), &user_data);
-	const auto &function = *static_cast<const CopyFunctionInfo *>(user_data);
-	return RequireCopyUserData(function.user_data);
-}
-
-auto CopyFunction::CopyFromProgressInput::SetProgress(double progress) -> void {
-	CheckedAPICall(duckdb_v2_data_source_progress_set_progress,
-	               static_cast<duckdb_v2_data_source_progress_info_handle>(args), progress);
-}
-
-auto CopyFunction::CopyFromProgressInput::GetContext() -> Context & {
 	return context;
 }
 

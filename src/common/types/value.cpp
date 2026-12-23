@@ -1,8 +1,9 @@
+#include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
-#include "duckdb/common/types/value.hpp"
 
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -244,6 +245,19 @@ Value &Value::operator=(Value &&other) noexcept {
 	value_ = other.value_;
 	value_info_ = std::move(other.value_info_);
 	return *this;
+}
+
+bool Value::FitsInIntegralType(const LogicalType &target) const {
+	D_ASSERT(!IsNull());
+	D_ASSERT(type_.IsIntegral());
+	if (!target.IsIntegral()) {
+		return false;
+	}
+	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
+	if (type_.IsSigned() && GetValue<hugeint_t>() < hugeint_t(0)) {
+		return Value::MinimumValue(target).GetValue<hugeint_t>() <= GetValue<hugeint_t>();
+	}
+	return GetValue<uhugeint_t>() <= Value::MaximumValue(target).GetValue<uhugeint_t>();
 }
 
 Value Value::MinimumValue(const LogicalType &type) {

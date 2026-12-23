@@ -126,12 +126,16 @@ VariantIterator::VariantIterator(const Vector &unshredded_vec, const Vector &shr
 //===--------------------------------------------------------------------===//
 // ShreddedVariantIterator
 //===--------------------------------------------------------------------===//
-void ShreddedVariantIterator::Build(const Vector &vec) {
+void ShreddedVariantIterator::Build(const Vector &vec, bool is_wrapper) {
+	source = vec;
 	vec.ToUnifiedFormat(unified);
 	logical_type = vec.GetType();
 	type_size = GetTypeIdSize(unified.physical_type);
 	type_id = ResolveShreddedTypeId(logical_type, has_fixed_type_id);
 
+	children.clear();
+	sorted_fields.clear();
+	fields_built = true;
 	switch (vec.GetType().InternalType()) {
 	case PhysicalType::LIST:
 		children.resize(1);
@@ -142,24 +146,51 @@ void ShreddedVariantIterator::Build(const Vector &vec) {
 		children[0].Build(ArrayVector::GetChild(vec));
 		break;
 	case PhysicalType::STRUCT: {
-		auto &entries = StructVector::GetEntries(vec);
 		auto &fields = StructType::GetChildTypes(logical_type);
-		children.resize(entries.size());
-		field_names.resize(entries.size());
-		sorted_fields.resize(entries.size());
-		for (idx_t i = 0; i < entries.size(); i++) {
-			children[i].Build(entries[i]);
+		children.resize(fields.size());
+		field_names.resize(fields.size());
+		for (idx_t i = 0; i < fields.size(); i++) {
 			auto &name = fields[i].first;
 			field_names[i] = string_t(name.c_str(), NumericCast<uint32_t>(name.size()));
-			sorted_fields[i] = i;
 		}
-		std::sort(sorted_fields.begin(), sorted_fields.end(),
-		          [&](idx_t a, idx_t b) { return field_names[a] < field_names[b]; });
+		if (is_wrapper) {
+			//! typed_value and untyped_value_index are read for every value of the wrapper
+			auto &entries = StructVector::GetEntries(vec);
+			for (idx_t i = 0; i < entries.size(); i++) {
+				children[i].Build(entries[i], false);
+			}
+		} else {
+			fields_built = children.empty();
+		}
 		break;
 	}
 	default:
 		break;
 	}
+}
+
+void ShreddedVariantIterator::BuildField(idx_t field_idx) const {
+	D_ASSERT(source && source->GetType().InternalType() == PhysicalType::STRUCT);
+	//! Every field of an object is a wrapper
+	children[field_idx].Build(StructVector::GetEntries(*source)[field_idx]);
+}
+
+void ShreddedVariantIterator::BuildAllFields() const {
+	for (idx_t field_idx = 0; field_idx < children.size(); field_idx++) {
+		if (!children[field_idx].source) {
+			BuildField(field_idx);
+		}
+	}
+	fields_built = true;
+}
+
+void ShreddedVariantIterator::SortFields() const {
+	sorted_fields.resize(field_names.size());
+	for (idx_t i = 0; i < sorted_fields.size(); i++) {
+		sorted_fields[i] = i;
+	}
+	std::sort(sorted_fields.begin(), sorted_fields.end(),
+	          [&](idx_t a, idx_t b) { return field_names[a] < field_names[b]; });
 }
 
 //===--------------------------------------------------------------------===//
@@ -224,10 +255,10 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 	for (auto &component : path) {
 		auto &object = layer.get();
 		if (component.lookup_mode != VariantChildLookupMode::BY_KEY ||
-		    object.logical_type.id() != LogicalTypeId::STRUCT || object.children.empty()) {
+		    object.logical_type.id() != LogicalTypeId::STRUCT || object.ChildCount() == 0) {
 			return VariantTypedPath();
 		}
-		auto &typed_value = object.children[TYPED_VALUE_INDEX];
+		auto &typed_value = object.GetChild(TYPED_VALUE_INDEX);
 		if (typed_value.logical_type.id() != LogicalTypeId::STRUCT) {
 			return VariantTypedPath();
 		}
@@ -238,7 +269,7 @@ VariantTypedPath VariantIterator::ResolveTypedPath(const vector<VariantPathCompo
 		}
 		//! The fields of an object that is not typed in a row are in the unshredded component
 		CombineShreddedValidity(result.typed_rows, typed_value, count);
-		layer = typed_value.children[field.GetIndex()];
+		layer = typed_value.GetField(field.GetIndex());
 	}
 	result.target = layer.get();
 	return result;
@@ -300,8 +331,8 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 	}
 
 	//! A "STRUCT(typed_value, [untyped_value_index])" wrapper
-	auto &typed_value = node.children[TYPED_VALUE_INDEX];
-	const bool has_overlay = node.children.size() > 1;
+	auto &typed_value = node.GetChild(TYPED_VALUE_INDEX);
+	const bool has_overlay = node.ChildCount() > 1;
 
 	if (ShreddedIsValid(typed_value, index)) {
 		//! The value is (at least partially) shredded. The untyped_value_index (overlay) is only relevant
@@ -311,7 +342,7 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 			return MakeShredded(state, typed_value, index, row, 0);
 		}
 		//! OBJECT: read the overlay - either NULL (fully shredded) or a 1-based index to the leftover object
-		auto &untyped = node.children[UNTYPED_VALUE_INDEX];
+		auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
 		auto untyped_sel = untyped.unified.sel->get_index(index);
 		uint32_t overlay = 0;
 		if (untyped.unified.validity.RowIsValid(untyped_sel)) {
@@ -325,7 +356,7 @@ VariantNode VariantNode::ResolveShredded(const VariantIterator &state, const Shr
 		//! No unshredded value -> VARIANT_NULL
 		return MakeNull(state);
 	}
-	auto &untyped = node.children[UNTYPED_VALUE_INDEX];
+	auto &untyped = node.GetChild(UNTYPED_VALUE_INDEX);
 	auto untyped_sel = untyped.unified.sel->get_index(index);
 	if (!untyped.unified.validity.RowIsValid(untyped_sel)) {
 		//! NULL untyped value -> VARIANT_NULL
@@ -463,7 +494,7 @@ VariantArrayIterator::VariantArrayIterator(const VariantNode &array)
 	auto &entry = list_data[content.unified.sel->get_index(array.shredded_index)];
 	base = entry.offset;
 	length = entry.length;
-	element_node = content.children[0];
+	element_node = content.GetChild(0);
 }
 
 VariantNode VariantArrayIterator::operator[](idx_t i) const {
@@ -498,7 +529,8 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 		//! Shredded object: the typed struct fields, followed by the leftover (overlay) object's fields
 		content = object.shredded_format;
 		shredded_index = object.shredded_index;
-		typed_field_count = content->children.size();
+		content->BuildFields();
+		typed_field_count = content->ChildCount();
 		raw_count = typed_field_count;
 		if (object.overlay_value_index != 0) {
 			auto overlay_value_index = object.overlay_value_index - 1;
@@ -520,7 +552,7 @@ VariantObjectIterator::VariantObjectIterator(const VariantNode &object, VariantI
 	idx_t untyped_from = 0;
 	if (shredded) {
 		//! The typed fields are sorted once per vector, so only the leftover fields are sorted per object
-		for (const auto field : content->sorted_fields) {
+		for (const auto field : content->GetSortedFields()) {
 			auto entry = RawEntry(field);
 			if (!entry.value.IsMissing()) {
 				ordered_entries.push_back(entry);

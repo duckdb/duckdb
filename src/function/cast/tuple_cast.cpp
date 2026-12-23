@@ -1,5 +1,7 @@
+#include "duckdb/function/cast/nested_to_varchar_cast.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/cast/bound_cast_data.hpp"
+#include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -92,9 +94,12 @@ BoundCastInfo DefaultCasts::TupleCastSwitch(BindCastInput &input, const LogicalT
 	// a TUPLE is an unnamed struct - all casts are positional, and share the physical struct cast operators
 	switch (target.id()) {
 	case LogicalTypeId::TUPLE:
-	case LogicalTypeId::STRUCT:
-		return StructBoundCastData::BindStructToStructCast(input, source, target,
-		                                                   StructBoundCastData::StructToStructCast);
+	case LogicalTypeId::STRUCT: {
+		auto result =
+		    StructBoundCastData::BindStructToStructCast(input, source, target, StructBoundCastData::StructToStructCast);
+		result.SetStatisticsCallback(CastStatistics::PropagateStructToStruct);
+		return result;
+	}
 	case LogicalTypeId::VARCHAR: {
 		// bind a cast in which we convert all child entries to VARCHAR entries
 		auto &tuple_children = StructType::GetChildTypes(source);
@@ -103,7 +108,13 @@ BoundCastInfo DefaultCasts::TupleCastSwitch(BindCastInput &input, const LogicalT
 			varchar_children.push_back(make_pair(child_entry.first, LogicalType::VARCHAR));
 		}
 		auto varchar_type = LogicalType::TUPLE(std::move(varchar_children));
-		return StructBoundCastData::BindStructToStructCast(input, source, varchar_type, TupleToVarcharCast);
+		auto result = StructBoundCastData::BindStructToStructCast(input, source, varchar_type, TupleToVarcharCast);
+		auto &tuple_cast_data = result.GetCastData()->Cast<StructBoundCastData>();
+		for (idx_t i = 0; i < result.ChildCastCount(); i++) {
+			NestedToVarcharCast::WrapChildCast(result.GetChildCastMutable(i),
+			                                   tuple_children[tuple_cast_data.source_indexes[i]].second);
+		}
+		return result;
 	}
 	case LogicalTypeId::MAP:
 		// a TUPLE is unnamed, so (unlike a named STRUCT) it cannot be cast to a MAP
