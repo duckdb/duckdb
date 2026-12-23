@@ -1,0 +1,50 @@
+# name: test/optimizer/joins/commuted_sum_source_observed_sources.test
+# description: An addend with two observed sources cannot use the Parquet min/max domain
+# group: [joins]
+
+require parquet
+
+# the estimate is not stable with a vector size of 2
+require vector_size 2048
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The earlier join gives a.pos two observed sources. Only c.pos can use the Parquet min/max domain.
+statement ok
+CREATE TABLE x AS SELECT (i % 20)::INTEGER AS pos FROM range(1000) t(i);
+
+statement ok
+CREATE TABLE y AS SELECT i::INTEGER AS pos FROM range(20) t(i);
+
+statement ok
+CREATE TABLE c AS SELECT (i % 20)::INTEGER AS pos FROM range(1000) t(i);
+
+statement ok
+ANALYZE;
+
+statement ok
+CREATE VIEW a AS SELECT x.pos, row_number() OVER () AS rn FROM x JOIN y ON x.pos = y.pos;
+
+foreach first,second a,c c,a
+
+foreach lhs,rhs a.pos,c.pos c.pos,a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('data/parquet-testing/userdata1.parquet') b ON b.id = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"909090".*
+
+query I
+SELECT count(*)
+FROM {first} CROSS JOIN {second}
+JOIN read_parquet('data/parquet-testing/userdata1.parquet') b ON b.id = {lhs} + {rhs};
+----
+997500
+
+endloop
+
+endloop
