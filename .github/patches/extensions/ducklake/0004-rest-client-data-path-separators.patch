@@ -1,0 +1,64 @@
+diff --git a/src/rest/ducklake_rest_codec.cpp b/src/rest/ducklake_rest_codec.cpp
+index b55f057f4..058fd6bba 100644
+--- a/src/rest/ducklake_rest_codec.cpp
++++ b/src/rest/ducklake_rest_codec.cpp
+@@ -61,7 +61,12 @@ string RESTPathMapper::Map(const string &path, const string &from, const string
+ 	}
+ 	// the data path without its trailing separator, a path can continue it with either separator (e.g. on Windows)
+ 	auto prefix = from.substr(0, from.size() - 1);
+-	if (!StringUtil::StartsWith(path, prefix)) {
++	if (from.back() == '\\') {
++		// a data path on Windows can mix slashes and backslashes, and the paths below it can have other ones
++		if (!StringUtil::StartsWith(StringUtil::Replace(path, "/", "\\"), StringUtil::Replace(prefix, "/", "\\"))) {
++			return path;
++		}
++	} else if (!StringUtil::StartsWith(path, prefix)) {
+ 		return path;
+ 	}
+ 	if (path.size() == prefix.size()) {
+diff --git a/test/sql/rest/rest_connect.test b/test/sql/rest/rest_connect.test
+index 0f6bd0e12..04c35e93d 100644
+--- a/test/sql/rest/rest_connect.test
++++ b/test/sql/rest/rest_connect.test
+@@ -79,6 +79,41 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+ ----
+ 0
+ 
++# the paths of a schema, of a table in it and of an added file are mapped as well
++statement ok
++BEGIN
++
++statement ok
++CREATE SCHEMA dl.s
++
++statement ok
++CREATE TABLE dl.s.t AS SELECT 43 AS i
++
++statement ok
++COMMIT
++
++statement ok
++COPY (SELECT 44 AS i) TO '{TEST_DIR}/rest_connect_client_files/added.parquet' (FORMAT parquet)
++
++statement ok
++CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/rest_connect_client_files/added.parquet', schema => 's')
++
++query I
++SELECT i FROM dl.s.t ORDER BY i
++----
++43
++44
++
++# the server stores no path of the client
++query I rest_db:rest_server_con
++SELECT count(*) FROM (
++	SELECT path FROM __ducklake_metadata_rest_lake.ducklake_schema
++	UNION ALL SELECT path FROM __ducklake_metadata_rest_lake.ducklake_table
++	UNION ALL SELECT path FROM __ducklake_metadata_rest_lake.ducklake_data_file)
++WHERE path LIKE '%client_files%'
++----
++0
++
+ statement ok
+ DETACH dl
+ 
