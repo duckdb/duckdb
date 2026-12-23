@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "test_helpers.hpp"
 
@@ -158,5 +159,73 @@ TEST_CASE("Multi-file projection retains mapped filter inputs until selection", 
 	REQUIRE(result->RowCount() == 2);
 	CHECK(result->Collection().GetValue(0, 0) == Value::INTEGER(4));
 	CHECK(result->Collection().GetValue(0, 1) == Value::INTEGER(19));
+	con.Rollback();
+}
+
+namespace {
+
+//! Drops the rows below 10000 itself, with a filter on the file's reader or in FinalizeChunk.
+template <bool FILTER_ON_READER>
+struct RowDroppingReader : public MultiFileReader {
+	static unique_ptr<MultiFileReader> Create(const BoundTableFunction &) {
+		return make_uniq<RowDroppingReader>();
+	}
+	ReaderInitializeType InitializeReader(MultiFileReaderData &reader_data, const MultiFileBindData &bind_data,
+	                                      const vector<MultiFileColumnDefinition> &columns,
+	                                      const vector<ColumnIndex> &column_ids, optional_ptr<TableFilterSet> filters,
+	                                      ClientContext &context, MultiFileGlobalState &state) override {
+		auto result =
+		    MultiFileReader::InitializeReader(reader_data, bind_data, columns, column_ids, filters, context, state);
+		if (FILTER_ON_READER) {
+			reader_data.reader->filters = make_uniq<TableFilterSet>();
+			reader_data.reader->filters->PushFilter(
+			    ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(
+			                            ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(10000)));
+		}
+		return result;
+	}
+	void FinalizeChunk(ClientContext &context, const MultiFileBindData &bind_data, BaseFileReader &reader,
+	                   const MultiFileReaderData &reader_data, DataChunk &input, DataChunk &output,
+	                   ExpressionExecutor &executor, optional_ptr<MultiFileReaderGlobalState> state) override {
+		MultiFileReader::FinalizeChunk(context, bind_data, reader, reader_data, input, output, executor, state);
+		if (!FILTER_ON_READER) {
+			SelectionVector sel(STANDARD_VECTOR_SIZE);
+			idx_t count = 0;
+			for (idx_t row = 0; row < input.size(); row++) {
+				if (output.data[0].GetValue(row).GetValue<int64_t>() >= 10000) {
+					sel.set_index(count++, row);
+				}
+			}
+			output.Slice(sel, count);
+		}
+	}
+};
+
+} // namespace
+
+TEST_CASE("LIMIT over a multi-file reader that drops rows itself", "[api][multi_file][parquet]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = TestCreatePath("dropped_rows");
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(10000)) TO '" + path + "_0.parquet'"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(10000, 20000)) TO '" + path + "_1.parquet'"));
+	con.BeginTransaction();
+	auto &entry =
+	    Catalog::GetEntry<TableFunctionCatalogEntry>(*con.context, QualifiedName("system", "main", "read_parquet"));
+	auto function = *entry.functions.GetFunctionByArguments(*con.context, {LogicalType::LIST(LogicalType::VARCHAR)});
+	ExtensionLoader loader(*db.instance, "dropped_rows");
+	function.SetQualifiedName(QualifiedName("filter_on_reader"));
+	function.get_multi_file_reader = RowDroppingReader<true>::Create;
+	loader.RegisterFunction(function);
+	function.SetQualifiedName(QualifiedName("drop_in_finalize"));
+	function.get_multi_file_reader = RowDroppingReader<false>::Create;
+	loader.RegisterFunction(function);
+	for (string name : {"filter_on_reader", "drop_in_finalize"}) {
+		auto files = "(['" + path + "_0.parquet', '" + path + "_1.parquet'])";
+		auto result = con.Query("SELECT count(i), min(i) FROM (SELECT i FROM " + name + files + " LIMIT 10)");
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(10));
+		CHECK(result->Collection().GetValue(1, 0).ToString() == "10000");
+	}
 	con.Rollback();
 }

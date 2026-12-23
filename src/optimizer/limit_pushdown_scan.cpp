@@ -25,6 +25,11 @@ void LimitPushdownScan::TryPushLimit(LogicalOperator &limit_op) {
 		// the function does not act on the hint
 		return;
 	}
+	if (get.function.get_multi_file_reader) {
+		// a replaced multi-file reader may drop rows the scan has already counted. Such functions inherit
+		// row_limit_pushdown from the function they copy, so they get no hint until they can opt in themselves.
+		return;
+	}
 	if (!get.children.empty()) {
 		// in-out functions emit several rows per input row
 		return;
