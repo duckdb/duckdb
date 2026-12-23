@@ -29,6 +29,9 @@ class MatchStack {
 public:
 	MatchStack();
 	~MatchStack();
+	//! The stack owns the frames it links
+	MatchStack(const MatchStack &) = delete;
+	MatchStack &operator=(const MatchStack &) = delete;
 
 	MatcherResult Execute(MatchInput input);
 

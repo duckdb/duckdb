@@ -27,6 +27,7 @@ public:
 	//! `behavior.sql`, so Source() is always the string their offsets index into. That string has to outlive the
 	//! iterator and its children, the behavior itself does not.
 	DUCKDB_API explicit TokenIterator(TokenizerBehavior &behavior);
+	//! Borrows the tokens: the vector must not change size while the iterator or a copy of it is used
 	DUCKDB_API explicit TokenIterator(vector<MatcherToken> &tokens);
 	DUCKDB_API TokenIterator(const TokenIterator &other)
 	    : tokens(other.tokens), source(other.source), position(other.position) {
@@ -106,6 +107,7 @@ public:
 		if (tokens.data() != other.tokens.data()) {
 			ThrowCollectionError();
 		}
+		D_ASSERT(tokens.size() == other.tokens.size());
 		position = other.position;
 	}
 	void SetPreviousTokenType(TokenType type) {

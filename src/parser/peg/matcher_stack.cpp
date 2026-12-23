@@ -990,6 +990,8 @@ MatcherResult MatchStack::Execute(MatchInput input) {
 
 template <MatchDriver DRIVER>
 MatcherResult MatchStack::ExecuteFrames(MatchInput input) {
+	auto &arena = input.state.context.process_allocator;
+	auto mark = arena.GetPosition();
 	try {
 		auto immediate = PushFrame<DRIVER>(input);
 		if (immediate) {
@@ -998,6 +1000,8 @@ MatcherResult MatchStack::ExecuteFrames(MatchInput input) {
 		return ExecuteInternal<DRIVER>(this, *top, nullopt).GetResult();
 	} catch (...) {
 		Clear();
+		// a frame that failed before it was linked still takes space
+		arena.Rewind(mark);
 		throw;
 	}
 }
