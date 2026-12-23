@@ -15,6 +15,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/constraints/bound_check_constraint.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
