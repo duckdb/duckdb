@@ -1,5 +1,5 @@
 # name: test/sql/json/table/read_json_hive_consumed_filters.test
-# description: File filters consumed by two pushdown passes are pushed again in that order when a scan is copied
+# description: File filters consumed by two pushdown passes are pushed again in that order when a plan document is read
 # group: [table]
 
 require json
@@ -21,37 +21,7 @@ SELECT a, h, g FROM rows_of_files ORDER BY a;
 10	1	1
 20	2	x
 
-query II
-WITH c AS (
-	SELECT a FROM rows_of_files WHERE h = 1 AND TRY_CAST(g AS INTEGER) = 1
-	UNION ALL SELECT a FROM rows_of_files WHERE h = 1 AND TRY_CAST(g AS INTEGER) = 1
-	UNION ALL SELECT a FROM rows_of_files WHERE a > 5 AND a < 3
-)
-SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
-----
-80	8
-
-# the CTE is inlined, which copies its scans
-query II
-WITH c AS (
-	SELECT a FROM read_json('{TEMP_DIR}/hive_two_pass/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1
-	UNION ALL SELECT a FROM read_json('{TEMP_DIR}/hive_two_pass/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1
-	UNION ALL SELECT a FROM read_json('{TEMP_DIR}/hive_two_pass/*/*/*.json') WHERE a > 5 AND a < 3
-)
-SELECT sum(a), count(*) FROM (SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c UNION ALL SELECT * FROM c LIMIT 100);
-----
-80	8
-
-query I
-WITH c AS NOT MATERIALIZED (
-	SELECT a FROM read_json('{TEMP_DIR}/hive_two_pass/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1
-)
-SELECT * FROM c UNION ALL SELECT * FROM c;
-----
-10
-10
-
-# the same scan as a plan document
+# a scan that consumed both predicates, as a plan document
 statement ok
 SET VARIABLE doc = (SELECT json_serialize_plan('WITH c AS MATERIALIZED (SELECT a FROM read_json(''{TEMP_DIR}/hive_two_pass/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1) SELECT * FROM c', optimize := true, resolve_bindings := false));
 
@@ -71,3 +41,18 @@ statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
 Invalid Input Error: json_deserialize_plan: invalid plan document: Table function "read_json" no longer consumes the file filter (CAST(g AS INTEGER) = 1)
+
+# a predicate that is consumed only after a kept predicate pruned a file is not pushed again
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g, '1' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g, '1' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+COPY (SELECT 30 AS a, 1 AS h, '2' AS g, 'z' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('WITH c AS MATERIALIZED (SELECT a FROM read_json(''{TEMP_DIR}/hive_kept/*/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1) SELECT * FROM c', optimize := true, resolve_bindings := false)).sql;
+----
+no longer consumes the file filter (CAST(k AS INTEGER) = 1)

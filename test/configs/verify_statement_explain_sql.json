@@ -17,12 +17,6 @@
       ]
     },
     {
-      "reason": "The query only runs because a Hive predicate prunes the file whose rows fail a kept cast, and the generated SQL evaluates that cast on them",
-      "paths": [
-        "test/sql/json/table/read_json_scan_copy_pruned_cast.test"
-      ]
-    },
-    {
       "reason": "The generated SQL changes the query pipelines whose tasks the fixture counts",
       "paths": [
         "test/sql/json/table/json_table_in_out_threads.test"

@@ -224,3 +224,9 @@ statement error
 SELECT json_deserialize_plan(getvariable('doc')).sql;
 ----
 Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 2 was serialized with name "b", but now has name "a"
+
+# a call with an alias list binds again under it: this function makes duplicate names unique only without one
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT y FROM json_execute_serialized_sql(json_serialize_sql(''SELECT 1 AS a, 2 AS a'')) AS r(x, y)', resolve_bindings := false)).sql LIKE '%json_execute_serialized_sql%';
+----
+true
