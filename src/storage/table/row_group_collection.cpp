@@ -1973,7 +1973,9 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 
 	// no errors - finalize the row groups
 	// if the table already exists on disk - check if all row groups have stayed the same
-	if (Settings::Get<ExperimentalMetadataReuseSetting>(writer.GetDatabase()) && metadata_pointer.IsValid()) {
+	// a forced full metadata write rewrites the table pointer even when nothing changed
+	if (Settings::Get<ExperimentalMetadataReuseSetting>(writer.GetDatabase()) && metadata_pointer.IsValid() &&
+	    !writer.GetCheckpointOptions().force_full_metadata_write) {
 		bool table_has_changes = false;
 		for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
 			if (checkpoint_state.SegmentIsDropped(segment_idx)) {
