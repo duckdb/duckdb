@@ -284,6 +284,9 @@ public:
 	DUCKDB_API optional<Value> DefaultTryCastAs(const LogicalType &target_type, string *error_message = nullptr,
 	                                            bool strict = false) const;
 
+	//! Returns whether this integral value fits within the range of the given integral target type
+	DUCKDB_API bool FitsInIntegralType(const LogicalType &target) const;
+
 	//! Returns a copy of this value with its type replaced - the underlying value is reinterpreted, not cast
 	DUCKDB_API Value WithType(LogicalType new_type) const;
 

@@ -1,4 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/gzip/gzip_stream.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
@@ -14,7 +16,8 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
@@ -239,7 +242,7 @@ static unique_ptr<HTTPResponse> RequestExtension(DatabaseInstance &db, optional_
 	params.skip_external_access_check = true;
 
 	GetRequestInfo get_request(url, headers, params, nullptr, nullptr);
-	get_request.try_request = true;
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 
 	return session.Request(get_request);
 }

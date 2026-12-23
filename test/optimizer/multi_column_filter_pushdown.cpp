@@ -1,4 +1,7 @@
 #include "catch.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
@@ -1458,9 +1461,15 @@ TEST_CASE("Mapped verification annotations follow reordered conjunction children
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto &get = projection.children[0]->Cast<LogicalGet>();
-	get.function.pushdown_expression =
-	    accepted ? [](ClientContext &, const LogicalGet &, Expression &) { return true; }
-	             : [](ClientContext &, const LogicalGet &, Expression &) { return false; };
+	if (accepted) {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
+			return true;
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
+			return false;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
@@ -1519,15 +1528,17 @@ TEST_CASE("Mapped scan predicates specialize arithmetic on the original input bo
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto root = std::move(projection.children[0]);
 	auto &get = root->Cast<LogicalGet>();
-	get.function.pushdown_expression =
-	    accepted ? [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		    REQUIRE_FALSE(expression.CanThrow());
-		    return true;
-	    }
-	             : [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		           REQUIRE_FALSE(expression.CanThrow());
-		           return false;
-	             };
+	if (accepted) {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return true;
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return false;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
@@ -1579,11 +1590,15 @@ TEST_CASE("Arithmetic specialization preserves scan admission and sibling errors
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto root = std::move(projection.children[0]);
 	auto &get = root->Cast<LogicalGet>();
-	get.function.pushdown_expression = mode == "provider"
-	                                      ? [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		                                      return expression.CanThrow();
-	                                      }
-	                                      : [](ClientContext &, const LogicalGet &, Expression &) { return true; };
+	if (mode == "provider") {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			return expression.CanThrow();
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &, Expression &) {
+			return true;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));

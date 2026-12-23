@@ -1,4 +1,5 @@
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -25,7 +26,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -212,7 +213,7 @@ public:
 	//! Synchronize changes to the global index scan state.
 	mutex index_scan_lock;
 	//! Keep index rowids and row-group trees paired while rowid-shifting index vacuum can run.
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 
 public:
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
@@ -406,9 +407,9 @@ public:
 		// add the entry first: commits up to its commit are scanned, later ones reach its deltas,
 		// and the scan range fixed after this covers every row of those commits
 		if (bind_data.index_template) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_template);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_template);
 		} else if (bind_data.index_build_info) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_build_info);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_build_info);
 		}
 	}
 
@@ -902,7 +903,7 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &context, TableFunctionInitInput &input,
                                                              const TableScanBindData &bind_data,
                                                              unsafe_vector<row_t> &&row_ids,
-                                                             unique_ptr<StorageLockKey> vacuum_lock) {
+                                                             StorageLockKey vacuum_lock) {
 	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids));
 	g_state->vacuum_lock = std::move(vacuum_lock);
 
@@ -991,7 +992,7 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	// Exclude rowid-shifting vacuum from the index probe until the index scan finishes: collected rowids must be
 	// fetched against the matching row-group tree. Falling back to a table scan releases the lock on return.
-	unique_ptr<StorageLockKey> vacuum_lock;
+	StorageLockKey vacuum_lock;
 	auto &attached = storage.GetAttached();
 	const bool indexed_vacuum_may_move_rowids = attached.GetVacuumRebuildIndexThreshold() > 0 ||
 	                                            StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps();

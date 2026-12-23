@@ -292,6 +292,22 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	}
 }
 
+static void VerifyTableNotModified(DuckTableEntry &table, transaction_t transaction_id) {
+	if (!table.HasParent()) {
+		return;
+	}
+	// CatalogSet::Undo runs outside transaction_lock and can unlink and destroy the parent under catalog_lock.
+	D_ASSERT(table.set);
+	lock_guard<mutex> read_lock(table.set->GetCatalogLock());
+	if (table.HasParent() && table.Parent().timestamp != transaction_id) {
+		auto &storage = table.GetStorage();
+		auto table_name = storage.GetTableName();
+		auto table_modification = storage.TableModification();
+		throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
+		                           table_name, table_modification);
+	}
+}
+
 void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commit_info) {
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
@@ -381,13 +397,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::INSERT_TUPLE: {
 		// append:
 		auto info = reinterpret_cast<AppendInfo *>(data);
-		if (info->table->HasParent() && info->table->Parent().timestamp != transaction.GetTransactionId()) {
-			auto &storage = info->table->GetStorage();
-			auto table_name = storage.GetTableName();
-			auto table_modification = storage.TableModification();
-			throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
-			                           table_name, table_modification);
-		}
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
 		// mark the tuples as committed
 		info->table->GetStorage().CommitAppend(commit_id, info->start_row, info->count);
 		break;
@@ -395,13 +405,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::DELETE_TUPLE: {
 		// deletion:
 		auto info = reinterpret_cast<DeleteInfo *>(data);
-		if (info->table->HasParent() && info->table->Parent().timestamp != transaction.GetTransactionId()) {
-			auto &storage = info->table->GetStorage();
-			auto table_name = storage.GetTableName();
-			auto table_modification = storage.TableModification();
-			throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
-			                           table_name, table_modification);
-		}
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
 		if (CommitDelete(*info, transaction.GetTransactionId())) {
 			commit_info.has_index_deletes = true;
 		}
@@ -410,13 +414,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 	case UndoFlags::UPDATE_TUPLE: {
 		// update:
 		auto info = reinterpret_cast<UpdateInfo *>(data);
-		if (info->table->HasParent() && info->table->Parent().timestamp != transaction.GetTransactionId()) {
-			auto &storage = info->table->GetStorage();
-			auto table_name = storage.GetTableName();
-			auto table_modification = storage.TableModification();
-			throw TransactionException("Attempting to modify table %s but another transaction has %s this table",
-			                           table_name, table_modification);
-		}
+		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
 		info->version_number = commit_id;
 		break;
 	}
@@ -457,7 +455,7 @@ void CommitState::RevertCommit(UndoFlags type, data_ptr_t data) {
 	case UndoFlags::INSERT_TUPLE: {
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		// revert this append
-		info->table->GetStorage().RevertAppend(transaction, info->start_row, info->count);
+		info->table->GetStorage().RevertAppend(info->start_row, info->count);
 		break;
 	}
 	case UndoFlags::DELETE_TUPLE: {

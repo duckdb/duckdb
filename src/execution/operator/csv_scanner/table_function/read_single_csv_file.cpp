@@ -1,4 +1,6 @@
 #include "duckdb/common/compression/compressed_file_reader.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
@@ -296,7 +298,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
-			best_schema.MergeSchemas(schema, first_file->options.null_padding);
+			best_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
 		}
 	}
 	if (!first_file) {
@@ -368,6 +370,8 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 		}
 	}
 	file_scan.InitializeFileNamesTypes();
+	// the scan starts with the rows it skips, the sniffer before it returned to the buffers it had read
+	file_scan.buffer_manager->SetSingleScanner(result->state.FileSingleThreaded(file_scan));
 	file_scan.SetStart();
 
 	if (!result->state.SingleThreadedRead()) {
@@ -568,9 +572,8 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	TableFunctionMultiFileSettings settings;
 	settings.glob_input = FileGlobInput(FileGlobOptions::FALLBACK_GLOB, "csv");
 	settings.reader_type = "CSV";
-	// like read_csv, the schema is determined by combining the schemas of up to "files_to_sniff" files
-	settings.maximum_sample_files = 10;
-	settings.sample_files_parameter = "files_to_sniff";
+	// the schema is determined by combining the schemas of up to "maximum_sample_files" files
+	settings.maximum_sample_files = 32;
 	// the schemas of the sampled files are reconciled with one another - every file must have every column
 	settings.sampled_schema_is_union = false;
 	settings.combine_schema = ReadSingleCSVFileCombineSchema;
@@ -582,7 +585,12 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
 	settings.supports_cast_map = true;
 	settings.reports_bytes_scanned = true;
-	return TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	auto result =
+	    TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	// deprecated alias of "maximum_sample_files", only accepted by the CSV reader
+	result.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("files_to_sniff", LogicalType::BIGINT); });
+	return result;
 }
 
 } // namespace duckdb

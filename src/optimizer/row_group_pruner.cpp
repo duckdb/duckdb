@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/row_group_pruner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
@@ -140,9 +141,9 @@ optional_ptr<LogicalGet> RowGroupPruner::FindLogicalGet(const LogicalOrder &logi
 	const auto &primary_order = logical_order.orders[0];
 	auto &colref = primary_order.expression->Cast<BoundColumnRefExpression>();
 
-	JoinFilterPushdownColumn column;
+	JoinFilterPushdownBinding column;
 	column.probe_column_index = colref.Binding();
-	vector<JoinFilterPushdownColumn> columns;
+	vector<JoinFilterPushdownBinding> columns;
 	columns.push_back(std::move(column));
 	vector<PushdownFilterTarget> pushdown_targets;
 	JoinFilterPushdownOptimizer::GetPushdownFilterTargets(*logical_order.children[0], columns, pushdown_targets);

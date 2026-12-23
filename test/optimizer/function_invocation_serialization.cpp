@@ -1,3 +1,5 @@
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
@@ -246,7 +248,7 @@ TEST_CASE("Compressed materialization functions retain their identity across cop
 	DuckDB db(nullptr);
 	Connection connection(db);
 	REQUIRE_NO_FAIL(connection.Query("SET threads=1; CREATE TABLE compression_input AS "
-	                                 "SELECT i::BIGINT i, i::VARCHAR s FROM range(100) r(i)"));
+	                                 "SELECT (i % 100)::BIGINT i, (i % 100)::VARCHAR s FROM range(3000) r(i)"));
 	connection.BeginTransaction();
 	vector<bool> seen(4, false);
 	for (const auto &sql :
