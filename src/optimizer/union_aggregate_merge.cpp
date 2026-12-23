@@ -3,6 +3,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -346,6 +347,17 @@ private:
 			}
 		}
 		return count >= 2;
+	}
+
+	//! A hash of the tree of operator types below a child, which children with the same signature share. It is
+	//! computed without serializing anything, so that a child whose tree no other child has is not serialized
+	static hash_t Skeleton(const LogicalOperator &op) {
+		auto result =
+		    CombineHashScalar(Hash<uint64_t>(static_cast<uint64_t>(op.type)), Hash<uint64_t>(op.children.size()));
+		for (auto &child : op.children) {
+			result = CombineHashScalar(result, Skeleton(*child));
+		}
+		return result;
 	}
 
 	//! The signature of the input of an aggregate. The table filters of the scans that are reached through inner
@@ -1675,10 +1687,23 @@ private:
 		if (op->children.size() < 2) {
 			return;
 		}
+		// the skeletons of the aggregate children, as only a child whose skeleton another child has can be merged
+		vector<hash_t> skeletons(op->children.size());
+		unordered_map<hash_t, idx_t> skeleton_counts;
+		for (idx_t i = 0; i < op->children.size(); i++) {
+			if (BranchAggregate(*op->children[i])) {
+				skeletons[i] = Skeleton(*op->children[i]);
+				skeleton_counts[skeletons[i]]++;
+			}
+		}
 		// the children by signature, in the order of the first child of each
 		unordered_map<reference<const PlanSignature>, idx_t, PlanSignatureHash, PlanSignatureEquality> signature_groups;
 		vector<vector<Branch>> groups;
 		for (idx_t i = 0; i < op->children.size(); i++) {
+			auto skeleton_count = skeleton_counts.find(skeletons[i]);
+			if (skeleton_count == skeleton_counts.end() || skeleton_count->second < 2) {
+				continue;
+			}
 			Branch branch(i);
 			auto signature = BranchSignature(op->children[i], branch, order_discarded);
 			if (!signature) {
