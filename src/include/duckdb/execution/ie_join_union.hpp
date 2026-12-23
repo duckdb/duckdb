@@ -207,6 +207,7 @@ struct IEJoinUnion {
 
 	//! Li
 	IEJoinCursor<int64_t> li;
+	IEJoinCursor<int64_t> output_li;
 	//! P
 	IEJoinCursor<idx_t, int64_t> p;
 };
