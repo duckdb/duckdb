@@ -106,3 +106,59 @@ statement error
 PIVOT Cities ON (SELECT COUNTRY) USING SUM(Population) GROUP BY Year;
 ----
 Cannot pivot on subquery
+
+statement error
+PIVOT Cities ON 1 IN (1) USING SUM(Population) GROUP BY Year;
+----
+Cannot pivot on constant value
+
+# the PIVOT table clause has the same restrictions
+foreach constant NULL 1 'Country' (1+1) random()
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR {constant} IN ('NL', 'US') GROUP BY Year);
+----
+Cannot pivot on constant value
+
+endloop
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR Country IN ('NL', 'US') 1 IN (1) GROUP BY Year);
+----
+Cannot pivot on constant value
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR (Country, 1) IN (('NL', 1), ('US', 1)) GROUP BY Year);
+----
+Cannot pivot on constant value
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR (SELECT 1) IN (1) GROUP BY Year);
+----
+Cannot pivot on subquery
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR (SELECT Country) IN ('NL', 'US') GROUP BY Year);
+----
+Cannot pivot on subquery
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR (Country || (SELECT 'x')) IN ('NLx', 'USx') GROUP BY Year);
+----
+Cannot pivot on subquery
+
+statement ok
+CREATE TYPE country_enum AS ENUM ('NL', 'US');
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR 'Country' IN country_enum GROUP BY Year);
+----
+Cannot pivot on constant value
+
+# expressions over columns are allowed
+query III rowsort
+FROM Cities PIVOT (SUM(Population) FOR lower(Country) IN ('nl', 'us') GROUP BY Year);
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510

@@ -21,6 +21,20 @@ void PEGTransformerFactory::AddPivotEntry(PEGTransformer &transformer, string en
 	transformer.pivot_entries.push_back(std::move(result));
 }
 
+void PEGTransformerFactory::VerifyPivotExpressions(const vector<PivotColumn> &pivot_columns) {
+	for (auto &col : pivot_columns) {
+		for (auto &expr : col.pivot_expressions) {
+			if (expr->IsScalar()) {
+				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on constant value \"%s\"",
+				                      expr->ToString());
+			}
+			if (expr->HasSubquery()) {
+				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on subquery \"%s\"", expr->ToString());
+			}
+		}
+	}
+}
+
 vector<PivotColumn> PEGTransformerFactory::TransformPivotOn(PEGTransformer &transformer,
                                                             vector<PivotColumn> pivot_column_list) {
 	return pivot_column_list;
@@ -45,16 +59,8 @@ vector<PivotColumn> PEGTransformerFactory::TransformPivotColumnList(PEGTransform
 				col.pivot_expressions.push_back(std::move(row_function));
 			}
 		}
-		for (auto &expr : col.pivot_expressions) {
-			if (expr->IsScalar()) {
-				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on constant value \"%s\"",
-				                      expr->ToString());
-			}
-			if (expr->HasSubquery()) {
-				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on subquery \"%s\"", expr->ToString());
-			}
-		}
 	}
+	VerifyPivotExpressions(pivot_column_entry);
 	return pivot_column_entry;
 }
 

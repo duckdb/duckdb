@@ -552,6 +552,7 @@ static bool PivotEntryIsTuple(const PivotColumnEntry &entry) {
 unique_ptr<TableRef> PEGTransformerFactory::TransformTablePivotClauseBody(
     PEGTransformer &transformer, vector<unique_ptr<ParsedExpression>> target_list, vector<PivotColumn> pivot_value_list,
     const optional<vector<string>> &pivot_group_by_list) {
+	VerifyPivotExpressions(pivot_value_list);
 	auto result = make_uniq<PivotRef>();
 	result->aggregates = std::move(target_list);
 	result->pivots = std::move(pivot_value_list);
