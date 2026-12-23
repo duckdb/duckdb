@@ -34,6 +34,8 @@ public:
 
 	//! Whether the entry satisfies every filter present; a missing filter accepts everything.
 	bool Accepts(ClientContext &context, const CatalogEntry &entry) const;
+	//! Whether an entry with the given name satisfies the pushed-down name filter.
+	bool AcceptsName(ClientContext &context, const string &entry_name) const;
 
 private:
 	optional_ptr<const TableFilter> name;

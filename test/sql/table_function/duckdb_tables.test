@@ -47,3 +47,36 @@ statement error
 SELECT * FROM temp.duckdb_tables
 ----
 main.duckdb_tables
+
+# Projection pushdown and names-only scan checks
+query II
+EXPLAIN SELECT table_name FROM duckdb_tables() WHERE table_name = 'pk';
+----
+physical_plan	<REGEX>:[\s\S]*Projections: table_name[\s\S]*Filters: table_name = 'pk'[\s\S]*
+
+query TTT
+SELECT database_name = current_database(), schema_name, table_name
+FROM duckdb_tables()
+WHERE table_name = 'pk';
+----
+true	main	pk
+
+query I
+SELECT count(*)
+FROM duckdb_tables()
+WHERE table_name = 'pk';
+----
+1
+
+query TII
+SELECT table_name, (table_oid IS NOT NULL)::INTEGER, column_count
+FROM duckdb_tables()
+WHERE table_name = 'pk';
+----
+pk	1	2
+
+query T
+SELECT table_name
+FROM duckdb_tables()
+WHERE table_oid < 0;
+----
