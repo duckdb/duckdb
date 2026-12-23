@@ -716,8 +716,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		for (idx_t i = 0; i < group_expressions.size(); i++) {
 			// bind the groups
 			LogicalType group_type;
-			// Keep GROUP BY occurrences separate from SELECT entries across collation rebinds.
-			ExpressionBinder::AggregateScope group_scope(group_binder, bind_state, statement.select_list.size() + i);
 			auto bound_expr = group_binder.Bind(*group_expressions[i], &group_type);
 			if (bound_expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {
 				throw BinderException("UNNEST of struct cannot be used in GROUP BY clause");
@@ -735,7 +733,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
 			if (requires_collation && contains_subquery) {
 				// bound subqueries cannot be copied, so bind the group a second time
-				group_scope.position = 0;
 				uncollated_expr = group_binder.Bind(*group_expressions[i]);
 			}
 			if (requires_collation) {
@@ -791,7 +788,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
 			expr = select_binder.BindGroupReference(*statement.select_list[i], group_entry->second, &result_type);
 		} else {
-			ExpressionBinder::AggregateScope entry_scope(select_binder, bind_state, i);
 			expr = select_binder.Bind(*statement.select_list[i], &result_type, true);
 		}
 		select_binder.SetTransportTryErrors(false);
@@ -876,7 +872,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 				if (contains_subquery) {
 					// bound subqueries cannot be copied, so bind the select-list expression again
 					auto bound_column_count = select_binder.GetBoundColumns().size();
-					ExpressionBinder::AggregateScope entry_scope(select_binder, bind_state, group_by_all_index);
 					uncollated_expr = select_binder.Bind(*bind_state.original_expressions[group_by_all_index]);
 					select_binder.TruncateBoundColumns(bound_column_count);
 				}

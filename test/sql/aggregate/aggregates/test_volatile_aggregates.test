@@ -309,3 +309,164 @@ query I
 SELECT currval('s_having_qualify')
 ----
 6
+
+# nullif is a macro that uses its argument twice, both copies are the same call
+statement ok
+CREATE SEQUENCE s_nullif
+
+query I
+SELECT 10 // nullif(count(*) FILTER (WHERE nextval('s_nullif') <= 3), 0) FROM range(3)
+----
+3
+
+query I
+SELECT currval('s_nullif')
+----
+3
+
+# WHERE and GROUP BY refer to the same select entry
+statement ok
+CREATE SEQUENCE s_where_group_alias
+
+query I
+SELECT (SELECT max(t.i + nextval('s_where_group_alias')) AS a FROM range(1) r(x) WHERE a = 1 GROUP BY a) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_where_group_alias')
+----
+1
+
+statement ok
+CREATE SEQUENCE s_where_group_position
+
+query I
+SELECT (SELECT max(t.i + nextval('s_where_group_position')) AS a FROM range(1) r(x) WHERE a = 1 GROUP BY 1) FROM range(1) t(i)
+----
+1
+
+query I
+SELECT currval('s_where_group_position')
+----
+1
+
+# separate calls of a macro are independent, and so are the aggregates in its body
+statement ok
+CREATE SEQUENCE s_macro
+
+statement ok
+CREATE MACRO volatile_sum() AS sum(nextval('s_macro'))
+
+query II
+SELECT a + b, a <> b FROM (SELECT volatile_sum() AS a, volatile_sum() AS b FROM range(3))
+----
+21	true
+
+query I
+SELECT currval('s_macro')
+----
+6
+
+statement ok
+CREATE SEQUENCE s_nested_macro
+
+statement ok
+CREATE MACRO inner_sum() AS sum(nextval('s_nested_macro'))
+
+statement ok
+CREATE MACRO outer_sum() AS inner_sum() + inner_sum()
+
+query III
+SELECT a + b, a <> b, c = a + 1 FROM (SELECT outer_sum() AS a, outer_sum() AS b, a + 1 AS c FROM range(3))
+----
+78	true	true
+
+query I
+SELECT currval('s_nested_macro')
+----
+12
+
+# the aggregate in a subquery of a macro can belong to the calling query
+statement ok
+CREATE SEQUENCE s_macro_subquery
+
+statement ok
+CREATE MACRO subquery_sum(x) AS (SELECT sum(x + nextval('s_macro_subquery')))
+
+statement ok
+CREATE MACRO table_sum(x) AS TABLE SELECT sum(x + nextval('s_macro_subquery')) AS v
+
+query II
+SELECT a + b, a <> b FROM (SELECT subquery_sum(t.i) AS a, subquery_sum(t.i) AS b FROM range(1) t(i))
+----
+3	true
+
+query II
+SELECT a + b, a <> b FROM (
+	SELECT (SELECT v FROM table_sum(t.i)) AS a, (SELECT v FROM table_sum(t.i)) AS b FROM range(1) t(i)
+)
+----
+7	true
+
+# other places that bind an alias again
+statement ok
+CREATE SEQUENCE s_alias_window
+
+query II
+SELECT sum(nextval('s_alias_window')) AS a, sum(a) OVER () FROM range(3)
+----
+6	6
+
+query I
+SELECT currval('s_alias_window')
+----
+3
+
+statement ok
+CREATE SEQUENCE s_distinct_on
+
+query I
+SELECT DISTINCT ON (a + 1) sum(nextval('s_distinct_on')) AS a FROM range(3)
+----
+6
+
+query I
+SELECT currval('s_distinct_on')
+----
+3
+
+statement ok
+CREATE SEQUENCE s_having_subquery
+
+query I
+SELECT sum(nextval('s_having_subquery')) + (SELECT 0) AS k FROM range(3) HAVING k = 6
+----
+6
+
+query I
+SELECT sum(nextval('s_having_subquery')) + grouping(i) AS k FROM range(1) t(i) GROUP BY i HAVING k = 4
+----
+4
+
+query I
+SELECT currval('s_having_subquery')
+----
+4
+
+# the lambda of list_reduce is bound twice, without the optimizer an unused aggregate would still run
+statement ok
+CREATE SEQUENCE s_reduce
+
+statement ok
+PRAGMA disable_optimizer
+
+query I
+SELECT list_reduce([0], lambda acc, elem: sum(nextval('s_reduce')), 0)
+----
+1
+
+query I
+SELECT currval('s_reduce')
+----
+1

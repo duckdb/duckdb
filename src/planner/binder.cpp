@@ -782,6 +782,44 @@ void Binder::MarkCatalogOwned(ParsedExpression &expr) {
 	}
 }
 
+static void SetMacroCall(hash_t macro_call, QueryNode &node);
+
+static void SetMacroCall(hash_t macro_call, ParsedExpression &expr) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<ParsedExpression>> work;
+	work.emplace_back(expr);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			current.Cast<FunctionExpression>().SetMacroCall(macro_call);
+		} else if (current.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			SetMacroCall(macro_call, *current.Cast<SubqueryExpression>().Subquery()->node);
+		}
+		ParsedExpressionIterator::EnumerateChildren(current,
+		                                            [&](ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+static void SetMacroCall(hash_t macro_call, QueryNode &node) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { SetMacroCall(macro_call, *child); });
+}
+
+static hash_t HashMacroCall(const FunctionExpression &macro_call) {
+	auto location = macro_call.GetQueryLocation();
+	auto location_hash = CombineHash(duckdb::Hash(location.offset), duckdb::Hash(location.length));
+	return CombineHash(location_hash, macro_call.GetMacroCall());
+}
+
+void Binder::MarkMacroCall(const FunctionExpression &macro_call, ParsedExpression &body) {
+	SetMacroCall(HashMacroCall(macro_call), body);
+}
+
+void Binder::MarkMacroCall(const FunctionExpression &macro_call, QueryNode &body) {
+	SetMacroCall(HashMacroCall(macro_call), body);
+}
+
 void Binder::BeginCatalogOwnedBinding() {
 	catalog_owned_binding_depth++;
 }

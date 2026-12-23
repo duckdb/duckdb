@@ -36,7 +36,6 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 		                      alias_name);
 	}
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
-	ExpressionBinder::AggregateScope entry_scope(*this, node.bind_state, alias_index);
 	result = BindExpression(*copied_unbound, depth, false);
 	return true;
 }

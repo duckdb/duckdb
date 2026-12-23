@@ -122,27 +122,20 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 }
 
-static ProjectionIndex BindVolatileAggregate(BoundSelectNode &node,
-                                             optional_ptr<ExpressionBinder::AggregateScope> scope,
+static ProjectionIndex BindVolatileAggregate(BoundSelectNode &node, const FunctionExpression &aggr,
                                              unique_ptr<Expression> aggregate) {
-	if (!scope) {
-		return ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-	}
-	auto &bindings = scope->state.volatile_aggregates[scope->index];
-	auto position = scope->position++;
-	if (position == bindings.size()) {
-		bindings.emplace_back();
-	}
-	for (auto &binding : bindings[position]) {
-		if (binding.table_index == node.aggregate_index &&
-		    Expression::Equals(node.aggregates[binding.column_index], aggregate)) {
-			return binding.column_index;
+	auto &volatile_aggregates = node.bind_state.volatile_aggregates;
+	auto location = aggr.GetQueryLocation();
+	auto macro_call = aggr.GetMacroCall();
+	for (auto &entry : volatile_aggregates) {
+		// copies of a call can resolve differently, e.g. in QUALIFY and in the SELECT list
+		if (entry.location == location && entry.macro_call == macro_call &&
+		    Expression::Equals(node.aggregates[entry.index], aggregate)) {
+			return entry.index;
 		}
 	}
-	// A rebound subquery can find the occurrence in an enclosing entry.
-	auto outer = &scope->state != &node.bind_state ? scope->previous : nullptr;
-	auto index = BindVolatileAggregate(node, outer, std::move(aggregate));
-	bindings[position].emplace_back(node.aggregate_index, index);
+	auto index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+	volatile_aggregates.push_back({location, macro_call, index});
 	return index;
 }
 
@@ -374,8 +367,8 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
 	if (aggregate->IsVolatile()) {
-		// Only references to the same select entry may share a volatile aggregate.
-		aggr_index = BindVolatileAggregate(node, aggregate_scope, std::move(aggregate));
+		// separately written volatile aggregates are evaluated independently
+		aggr_index = BindVolatileAggregate(node, aggr, std::move(aggregate));
 	} else {
 		auto entry = node.aggregate_map.find(*aggregate);
 		if (entry == node.aggregate_map.end()) {

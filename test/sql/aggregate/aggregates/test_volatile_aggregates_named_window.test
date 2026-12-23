@@ -1,0 +1,21 @@
+# name: test/sql/aggregate/aggregates/test_volatile_aggregates_named_window.test
+# description: Uses of a named window share its volatile aggregates
+# group: [aggregates]
+
+# every use of a named window orders by the same aggregate
+statement ok
+CREATE SEQUENCE s_window
+
+query II
+SELECT i % 2 AS g, row_number() OVER w AS rn
+FROM range(4) t(i)
+GROUP BY g
+WINDOW w AS (ORDER BY sum(nextval('s_window') % 6))
+QUALIFY row_number() OVER w = 1
+----
+0	1
+
+query I
+SELECT currval('s_window')
+----
+4
