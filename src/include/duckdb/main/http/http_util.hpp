@@ -292,6 +292,8 @@ struct BaseRequest {
 	HTTPParams &params;
 	//! Final failure reporting after retries. Exceptions from execution always propagate.
 	HTTPErrorPolicy error_policy = HTTPErrorPolicy::THROW_ALL_ERRORS;
+	//! Allow automatic retries under core's default policy.
+	bool automatic_retries = true;
 	//! Borrowed operation-local budget; it must outlive all participating requests.
 	optional_ptr<HTTPRetryBudget> retry_budget;
 	//! Callback support depends on the provider and request method.
