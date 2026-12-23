@@ -156,6 +156,21 @@ TEST_CASE("Arrow scan of a list view whose sizes exceed the child array", "[arro
 	REQUIRE(StringUtil::Contains(result.error, "Arrow list view entries must lie within the child array"));
 }
 
+TEST_CASE("Arrow scan of a list view whose offset exceeds the child array", "[arrow]") {
+	// the size fits the child array, but the offset it starts from is past the end
+	OffsetBoundsColumn<uint32_t> list_column({5}, {1}, {0, 1, 2, 3});
+	auto result = ScanOffsetBoundsColumn(list_column.schema, list_column.array);
+	REQUIRE(result.failed);
+	REQUIRE(StringUtil::Contains(result.error, "Arrow list view entries must lie within the child array"));
+}
+
+TEST_CASE("Arrow scan of a large list view whose offset exceeds the child array", "[arrow]") {
+	OffsetBoundsColumn<uint64_t> large_list_column({5}, {1}, {0, 1, 2, 3});
+	auto result = ScanOffsetBoundsColumn(large_list_column.schema, large_list_column.array);
+	REQUIRE(result.failed);
+	REQUIRE(StringUtil::Contains(result.error, "Arrow list view entries must lie within the child array"));
+}
+
 TEST_CASE("Arrow scan of a list view whose offset and size exceed the child array together", "[arrow]") {
 	// the offset and the size are each within the child array, but their sum is not
 	OffsetBoundsColumn<uint32_t> list_column({1}, {4}, {0, 1, 2, 3});
