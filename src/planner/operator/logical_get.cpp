@@ -502,11 +502,13 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(217, "table_filters_by_projection", true);
 	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
-	// a scan that is bound again is checked against the names of its first binding
-	serializer.WritePropertyWithDefault(220, "bound_names",
-	                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_names);
-	serializer.WritePropertyWithDefault(221, "bound_aliases",
-	                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_aliases);
+	// a scan that is bound again is checked against the names of its first binding: older readers fail on the fields
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault(220, "bound_names",
+		                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_names);
+		serializer.WritePropertyWithDefault(
+		    221, "bound_aliases", function.HasSerializationCallbacks() ? vector<Identifier>() : bound_aliases);
+	}
 }
 
 //! A scan bound again from its call arguments has the full file list. File predicates the first binding consumed
