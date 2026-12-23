@@ -9,6 +9,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/parser/tableref.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

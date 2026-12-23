@@ -23,6 +23,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include <numeric>
 
 namespace duckdb {

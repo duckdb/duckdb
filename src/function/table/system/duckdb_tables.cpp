@@ -12,6 +12,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -52,6 +52,8 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 
 namespace duckdb {
 

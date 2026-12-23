@@ -3,6 +3,7 @@
 
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

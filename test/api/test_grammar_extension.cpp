@@ -14,12 +14,14 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
+#include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher/identifier_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -285,6 +287,26 @@ TEST_CASE("Literal IDs and opaque flags are independent", "[api][grammar_extensi
 		accumulated.AddCategories(keyword_categories_t());
 		REQUIRE(accumulated == before);
 	}
+}
+
+TEST_CASE("Keyword categories match the grammar literal table", "[api][grammar_extension]") {
+	auto &keyword_helper = DuckDBKeywordHelper::Instance();
+	auto keywords = keyword_helper.KeywordList();
+	REQUIRE(!keywords.empty());
+	for (auto &keyword : keywords) {
+		auto mixed_case = StringUtil::Lower(keyword.name);
+		mixed_case[0] = StringUtil::CharacterToUpper(mixed_case[0]);
+		for (auto &word : {StringUtil::Lower(keyword.name), StringUtil::Upper(keyword.name), mixed_case}) {
+			INFO(word);
+			auto expected = DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword(word));
+			REQUIRE(expected != KeywordCategory::KEYWORD_NONE);
+			REQUIRE(KeywordHelper::KeywordCategoryType(word) == expected);
+		}
+	}
+	// a grammar literal that is not a keyword
+	REQUIRE(keyword_helper.IsGrammarWord("REPOSITORY"));
+	REQUIRE(KeywordHelper::KeywordCategoryType("REPOSITORY") == KeywordCategory::KEYWORD_NONE);
+	REQUIRE(KeywordHelper::KeywordCategoryType("my_column") == KeywordCategory::KEYWORD_NONE);
 }
 
 TEST_CASE("Default keyword categories decode independently of literal IDs", "[api][grammar_extension]") {

@@ -9,6 +9,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
