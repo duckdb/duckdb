@@ -56,6 +56,8 @@ public:
 	virtual bool IsConsistent() const;
 	virtual bool PropagatesNullValues() const;
 	virtual bool IsFoldable() const;
+	//! Throws if a CASE, a conjunction or an operator has another result type than its operands give
+	void VerifyOperandTypes() const;
 	virtual bool CanThrow() const;
 	//! Whether a function or a cast of the expression can return another result in another query, so a statement that
 	//! contains it must be bound again
