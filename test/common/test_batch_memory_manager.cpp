@@ -10,7 +10,7 @@ using namespace duckdb; // NOLINT
 
 static constexpr idx_t BATCH_MEMORY_PER_THREAD = 4ULL * 1024ULL * 1024ULL;
 
-TEST_CASE("BatchMemoryManager reserves memory only once it is requested", "[storage][batch_memory_manager]") {
+TEST_CASE("BatchMemoryManager holds one block until memory is requested", "[storage][batch_memory_manager]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &context = *con.context;
@@ -18,8 +18,8 @@ TEST_CASE("BatchMemoryManager reserves memory only once it is requested", "[stor
 	REQUIRE(temporary_memory_manager.GetActiveStateCount() == 0);
 
 	BatchMemoryManager memory_manager(context, BATCH_MEMORY_PER_THREAD);
-	REQUIRE(temporary_memory_manager.GetActiveStateCount() == 0);
-	REQUIRE(temporary_memory_manager.GetTotalReservation() == 0);
+	REQUIRE(temporary_memory_manager.GetActiveStateCount() == 1);
+	REQUIRE(temporary_memory_manager.GetTotalReservation() == DEFAULT_BLOCK_ALLOC_SIZE);
 	REQUIRE(memory_manager.AvailableMemory() == 0);
 
 	REQUIRE(memory_manager.MaxThreads(4) >= 1);
@@ -56,6 +56,24 @@ TEST_CASE("BatchMemoryManager reserves memory when a sink runs out without sched
 	REQUIRE(temporary_memory_manager.GetTotalReservation() == 0);
 }
 #endif
+
+TEST_CASE("A sort that runs before a batch sink leaves it memory", "[storage][batch_memory_manager]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=8"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='1GB'"));
+	auto &context = *con.context;
+
+	// the sink's global state is created before the sort starts
+	BatchMemoryManager memory_manager(context, 8 * BATCH_MEMORY_PER_THREAD);
+	// sorts double their request until they're refused and keep what they got until their output is drained
+	auto sort_state = TemporaryMemoryManager::Get(context).Register(context);
+	do {
+		sort_state->SetRemainingSizeAndUpdateReservation(context, sort_state->GetRemainingSize() * 2);
+	} while (sort_state->GetReservation() == sort_state->GetRemainingSize());
+
+	REQUIRE(memory_manager.MaxThreads(8) == 8);
+}
 
 TEST_CASE("Batch insert in a CTE releases its reservation before the query ends", "[storage][batch_memory_manager]") {
 	DuckDB db(nullptr);
@@ -120,15 +138,15 @@ TEST_CASE("Batch sinks release their reservation before the query ends", "[stora
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dst (i BIGINT, s VARCHAR)"));
 
 	auto copy = TraceReservation(con, "COPY src TO '" + TestCreatePath("batch_release.parquet") + "' (FORMAT parquet)");
-	REQUIRE(copy.max_reservation > 0);
+	REQUIRE(copy.max_reservation > DEFAULT_BLOCK_ALLOC_SIZE);
 	REQUIRE(copy.last_reservation == 0);
 
 	auto large_insert = TraceReservation(con, "INSERT INTO dst FROM src");
-	REQUIRE(large_insert.max_reservation > 0);
+	REQUIRE(large_insert.max_reservation > DEFAULT_BLOCK_ALLOC_SIZE);
 	REQUIRE(large_insert.last_reservation == 0);
 
 	auto small_insert = TraceReservation(con, "INSERT INTO dst FROM small");
-	REQUIRE(small_insert.max_reservation > 0);
+	REQUIRE(small_insert.max_reservation > DEFAULT_BLOCK_ALLOC_SIZE);
 	REQUIRE(small_insert.last_reservation == 0);
 }
 
@@ -151,7 +169,7 @@ TEST_CASE("Batch copy reserves memory when its pipeline can't run in parallel", 
 		INFO(query);
 		auto copy = TraceReservation(con, "COPY (" + query + ") TO '" + TestCreatePath("batch_serial.parquet") +
 		                                      "' (FORMAT parquet)");
-		REQUIRE(copy.max_reservation > 0);
+		REQUIRE(copy.max_reservation > DEFAULT_BLOCK_ALLOC_SIZE);
 		REQUIRE(copy.last_reservation == 0);
 	}
 }

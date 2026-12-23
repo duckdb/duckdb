@@ -18,11 +18,13 @@ namespace duckdb {
 
 class BatchMemoryManager : public StateWithBlockableTasks {
 public:
-	//! Registers with the temporary memory manager only when the memory is first requested, so a sink whose pipeline
-	//! has not started does not hold a reservation
+	//! Holds one block until memory is first requested. Being registered at all stops a sort that runs before us from
+	//! taking almost everything, and holding any more would starve the other sinks in an EXPORT DATABASE.
 	BatchMemoryManager(ClientContext &context, idx_t initial_memory_request)
 	    : context(context), initial_memory_request(initial_memory_request), unflushed_memory_usage(0),
 	      min_batch_index(0), available_memory(0), can_increase_memory(true) {
+		memory_state = TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext());
+		memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), DEFAULT_BLOCK_ALLOC_SIZE);
 	}
 
 private:
@@ -50,14 +52,11 @@ private:
 		idx_t request_cap = total_max_memory / 4;
 
 		size = MinValue<idx_t>(size, request_cap);
-		if (!memory_state) {
-			memory_state = TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext());
-			size = MaxValue<idx_t>(size, MinValue<idx_t>(initial_memory_request, request_cap));
-		}
 		if (size <= available_memory) {
 			return;
 		}
 
+		D_ASSERT(memory_state); // nothing asks for memory after Release()
 		memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), size);
 		auto next_reservation = memory_state->GetReservation();
 		if (available_memory >= next_reservation) {
