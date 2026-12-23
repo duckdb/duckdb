@@ -553,6 +553,13 @@ EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM big WHERE month = 1 UNI
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# a predicate that all branches share (batch = 0) leaves one row group, which every branch would read for itself: one
+# pass over it reads a third, and the rows that reach the aggregates are at most its rows
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount), count(*) FROM big WHERE month = 1 AND batch = 0 UNION ALL SELECT 'feb', sum(amount), count(*) FROM big WHERE month = 2 AND batch = 0 UNION ALL SELECT 'mar', sum(amount), count(*) FROM big WHERE month = 3 AND batch = 0;
+----
+physical_plan	<!REGEX>:.*Union.*
+
 # a constant per branch next to many groups: the list of the branches would be joined to every row of the result
 query II
 EXPLAIN SELECT 'jan' AS name, amount, count(*) AS c FROM big WHERE month = 1 GROUP BY amount UNION ALL SELECT 'feb', amount, count(*) FROM big WHERE month = 2 GROUP BY amount ORDER BY ALL;

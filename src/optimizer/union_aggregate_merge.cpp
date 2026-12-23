@@ -1357,11 +1357,11 @@ private:
 			branch_rows = merged_rows = double(get.EstimateCardinality(context));
 			merged_tasks = ScanTasks(get, merged_rows);
 		}
-		// the rows that reach the aggregates are at most the rows of the row groups that the branches read, where
-		// nothing but filters is between the scan and the aggregates. The estimates of the branches do not know
-		// the row groups that the optional filters skip
+		// the rows that reach the aggregates are at most the rows of the row groups that any branch reads, as a row
+		// holds the constants of one branch at most, where nothing but filters is between the scan and the
+		// aggregates. The estimates of the branches do not know the row groups that the shared filters skip
 		const bool rows_bounded = row_groups_known && OnlyFiltersBetween(aggregate, get);
-		const double read_rows = branch_rows;
+		const double read_rows = merged_rows;
 		double branch_tasks = branch_count * merged_tasks;
 		// the rows of the varying table that the filters of the branches select, for all branches together, as every
 		// branch estimates them for itself. A scan joined to the varying scan reads the part of its table whose keys
