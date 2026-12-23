@@ -207,6 +207,7 @@ struct IEJoinUnion {
 
 	//! Li
 	IEJoinCursor<int64_t> li;
+	//! Li for emitting matches, which keeps its position apart from the row lookups in NextRow
 	IEJoinCursor<int64_t> output_li;
 	//! P
 	IEJoinCursor<idx_t, int64_t> p;
