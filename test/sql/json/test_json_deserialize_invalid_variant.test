@@ -576,6 +576,39 @@ SELECT * FROM json_execute_serialized_sql(statement_of('{"type":' || replace(var
 ----
 type VARIANT does not have the child types of its storage layout
 
+# a retyped VARIANT inside the type of a NULL list and of an empty list
+statement ok
+CREATE MACRO retyped_list() AS replace((json_serialize_plan('SELECT NULL::VARIANT[]') -> '$.plans[0].expressions[0].return_type')::VARCHAR, '"UTINYINT"', '"BIGINT"');
+
+statement error
+SELECT json_deserialize_sql(statement_of('{"type":' || retyped_list() || ',"is_null":true}')::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+statement error
+SELECT json_deserialize_sql(statement_of('{"type":' || retyped_list() || ',"is_null":false,"value":{"children":[]}}')::JSON);
+----
+type VARIANT does not have the child types of its storage layout
+
+# a column of a retyped VARIANT without rows
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT v')::VARCHAR, '"type":"EMPTY","alias":""',
+	'"type":"COLUMN_DATA","alias":"t","expected_names":["v"],"collection":{"types":[' || replace(variant_type(), '"UTINYINT"', '"BIGINT"') || '],"values":[[]]}'));
+----
+a vector cannot hold the type VARIANT
+
+# the lists themselves are read
+query I
+SELECT v::VARCHAR FROM json_execute_serialized_sql(folded('SELECT []::VARIANT[]'));
+----
+[]
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT v')::VARCHAR, '"type":"EMPTY","alias":""',
+	'"type":"COLUMN_DATA","alias":"t","expected_names":["v"],"collection":{"types":[' || variant_type() || '],"values":[[]]}'));
+----
+0
+
 # a VARIANT inside a list
 statement error
 SELECT json_deserialize_sql(statement_of('{"type":{"id":"LIST","type_info":{"type":"LIST_TYPE_INFO","alias":"","extension_info":null,"child_type":' || variant_type() || '}},"is_null":false,"value":{"children":[' || variant_fields(no_keys(), no_children(), [[5, 4000000000]], '\\x2A\\x00\\x00\\x00') || ']}}')::JSON);
