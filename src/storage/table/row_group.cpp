@@ -786,33 +786,44 @@ static bool CheckPruningFilters(const RowGroup &row_group, optional_ptr<ClientCo
 	return true;
 }
 
+static bool ApplyZonemapResult(ScanFilterInfo &filters, idx_t filter_idx, const TableFilter &filter,
+                               FilterPropagateResult prune_result) {
+	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		return false;
+	}
+	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+	    ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter)) {
+		filters.SetFilterAlwaysTrue(filter_idx);
+	}
+	return true;
+}
+
 bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
 	auto &filter_list = filters.GetFilterList();
 	// new row group - label all filters as up for grabs again
 	filters.CheckAllFilters();
+	// Check lock-free rowid filters first to prune before loading columns or locking statistics.
 	for (idx_t i = 0; i < filter_list.size(); i++) {
 		auto &entry = filter_list[i];
-		auto &filter = entry.filter;
-		const auto &base_column_index = entry.table_column_index;
-
-		FilterPropagateResult prune_result;
-		if (base_column_index.IsRowIdColumn()) {
-			// the row ids in this row group span exactly [row_start, row_start + count)
-			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
-		} else {
-			prune_result = GetColumn(base_column_index).CheckZonemap(context, base_column_index, filter);
+		const auto &column_index = entry.table_column_index;
+		if (!column_index.IsRowIdColumn()) {
+			continue;
 		}
-		if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
+		auto prune_result = CheckRowIdFilter(entry.filter, row_start, row_start + count);
+		if (!ApplyZonemapResult(filters, i, entry.filter, prune_result)) {
 			return false;
 		}
-		if (ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter)) {
-			// these are only for pruning, set as always true so we don't execute them
-			filters.SetFilterAlwaysTrue(i);
-		} else if (prune_result == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
-			// filter is always true - no need to check it
-			// label the filter as always true so we don't need to check it anymore
-			filters.SetFilterAlwaysTrue(i);
+	}
+	for (idx_t i = 0; i < filter_list.size(); i++) {
+		auto &entry = filter_list[i];
+		const auto &column_index = entry.table_column_index;
+		if (column_index.IsRowIdColumn()) {
+			continue;
+		}
+		auto prune_result = GetColumn(column_index).CheckZonemap(context, column_index, entry.filter);
+		if (!ApplyZonemapResult(filters, i, entry.filter, prune_result)) {
+			return false;
 		}
 	}
 	// A single column can rule out the group before we collect statistics for a multi-column predicate.
@@ -1112,6 +1123,11 @@ static void SetUpdateScanType(ColumnScanState &state, UpdateScanType update_type
 	}
 }
 
+static bool CanSkipUnprojectedColumn(optional_ptr<const ProjectedScanColumns> projection,
+                                     const ColumnScanState &column_scan, idx_t scan_index) {
+	return projection && !projection->ReturnsColumn(scan_index) && !HasScanCast(column_scan);
+}
+
 // Row positions for one vector. Column filters operate on physical rows. A multi-column predicate can
 // also operate on compact inputs when a decoder gathers only the rows that passed the column filters.
 struct RowGroup::FilteredScan {
@@ -1241,7 +1257,7 @@ private:
 						result.data[i].Slice(gathered ? compact_selection : physical_rows, count);
 					}
 				}
-			} else if (count == 0) {
+			} else if (count == 0 || CanSkipUnprojectedColumn(projection, state.column_scans[i], i)) {
 				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
 			} else {
 				ReadColumn(i);
@@ -1279,7 +1295,8 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
                                    optional_ptr<ProjectedScanColumns> projection) {
 	if (projection) {
 		projection->scratch.Reset();
-		if (projection->NeedsFullValidation() || state.GetFilterInfo().HasMultiColumnRowFilters()) {
+		if (projection->NeedsFullValidation() || state.GetFilterInfo().HasMultiColumnRowFilters() ||
+		    options.update_type == UpdateScanType::DISALLOW_UPDATES) {
 			ProcessPreparedScan(options, state, projection->scratch);
 			result.ReferenceColumns(projection->scratch, projection->column_ids);
 			return;
@@ -1304,6 +1321,10 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		for (idx_t i = 0; i < column_ids.size(); i++) {
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
+			if (CanSkipUnprojectedColumn(projection.get(), state.column_scans[i], i)) {
+				col_data.Skip(state.column_scans[i]);
+				continue;
+			}
 			SetUpdateScanType(state.column_scans[i], options.update_type);
 			// pass max_count explicitly, concurrent inserts can grow the column past the count captured at scan init
 			col_data.Scan(transaction, state.vector_index, state.column_scans[i], columns.data[i], max_count);

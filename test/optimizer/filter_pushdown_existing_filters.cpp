@@ -39,6 +39,7 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 
@@ -585,6 +586,213 @@ TEST_CASE("Projected scans must validate ENUM elements in dropped LIST columns",
 	const vector<idx_t> returned {0};
 	ProjectedScanColumns projection(*con.context, columns->GetTypes(), returned);
 	REQUIRE(projection.NeedsFullValidation());
+}
+
+TEST_CASE("Projected native scans skip unprojected columns with always-true filters", "[storage][filter_pushdown]") {
+	const auto with_active_filter = GENERATE(false, true);
+	const idx_t row_count = 2 * STANDARD_VECTOR_SIZE + 5;
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE skip_unprojected AS SELECT i::INTEGER AS a, (i % 7)::INTEGER AS b, "
+	                          "(i % 10)::INTEGER AS c FROM range(" +
+	                          to_string(row_count) + ") r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("skip_unprojected"));
+	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
+	auto &collection = *table.GetStorage().GetRowGroupCollection();
+
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1), StorageIndex(2)};
+	TableFilterSet filters;
+	auto optional_pred = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(3));
+	optional_pred->expr = CreateOptionalFilterExpression(std::move(optional_pred->expr), LogicalType::INTEGER);
+	filters.PushFilter(ProjectionIndex(1), std::move(optional_pred));
+	if (with_active_filter) {
+		filters.PushFilter(ProjectionIndex(2), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_LESSTHAN, Value::INTEGER(5)));
+	}
+
+	TableScanState reader;
+	reader.Initialize(columns, *con.context, &filters);
+	collection.InitializeScan(con.context->GetContext(), reader.table_state, columns, &filters);
+	REQUIRE(reader.GetFilterInfo().HasActiveSingleColumnFilters() == with_active_filter);
+
+	const vector<idx_t> returned {0};
+	ProjectedScanColumns projection(*con.context, table.GetStorage().GetTypes(), returned);
+	DataChunk output;
+	output.Initialize(*con.context, {LogicalType::INTEGER});
+
+	auto row_group_node = reader.table_state.GetRowGroup();
+	REQUIRE(row_group_node);
+	auto &row_group = row_group_node->GetNode();
+	ScanOptions options {TransactionData(transaction)};
+
+	idx_t total_rows = 0;
+	int64_t total_sum = 0;
+	while (row_group.PrepareScan(options, reader.table_state)) {
+		output.Reset();
+		row_group.ProcessPreparedScan(options, reader.table_state, output, &projection);
+		REQUIRE_FALSE(reader.table_state.column_scans[1].initialized);
+		REQUIRE(reader.table_state.column_scans[1].offset_in_column ==
+		        reader.table_state.vector_index * STANDARD_VECTOR_SIZE);
+		if (!with_active_filter) {
+			REQUIRE_FALSE(reader.table_state.column_scans[2].initialized);
+			REQUIRE(reader.table_state.column_scans[2].offset_in_column ==
+			        reader.table_state.vector_index * STANDARD_VECTOR_SIZE);
+		}
+		for (idx_t row = 0; row < output.size(); row++) {
+			total_sum += output.GetValue(0, row).GetValue<int32_t>();
+			total_rows++;
+		}
+	}
+
+	idx_t expected_rows = 0;
+	int64_t expected_sum = 0;
+	for (idx_t i = 0; i < row_count; i++) {
+		if (!with_active_filter || i % 10 < 5) {
+			expected_rows++;
+			expected_sum += NumericCast<int64_t>(i);
+		}
+	}
+	REQUIRE(total_rows == expected_rows);
+	REQUIRE(total_sum == expected_sum);
+	con.Rollback();
+}
+
+TEST_CASE("Projected native scans do not skip unprojected columns with scan casts", "[storage][filter_pushdown]") {
+	const auto with_active_filter = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE skip_cast (a INTEGER, s STRUCT(x VARCHAR), c INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO skip_cast VALUES (1, {'x': 'bad'}, 1), (2, {'x': '10'}, 10)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("skip_cast"));
+	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
+	auto &collection = *table.GetStorage().GetRowGroupCollection();
+
+	ColumnIndex cast_col(1);
+	cast_col.AddChildIndex(ColumnIndex(0));
+	const LogicalType cast_type = LogicalType::INTEGER;
+	cast_col.SetPushdownExtractType(table.GetStorage().GetTypes()[1], &cast_type);
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex::FromColumnIndex(cast_col), StorageIndex(2)};
+
+	TableFilterSet filters;
+	auto optional_pred = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1));
+	optional_pred->expr = CreateOptionalFilterExpression(std::move(optional_pred->expr), LogicalType::INTEGER);
+	filters.PushFilter(ProjectionIndex(1), std::move(optional_pred));
+	if (with_active_filter) {
+		filters.PushFilter(ProjectionIndex(2), ExpressionFilter::CreateComparisonFilter(
+		                                           ExpressionType::COMPARE_LESSTHAN, Value::INTEGER(5)));
+	}
+
+	TableScanState reader;
+	reader.Initialize(columns, *con.context, &filters);
+	collection.InitializeScan(con.context->GetContext(), reader.table_state, columns, &filters);
+	REQUIRE(reader.GetFilterInfo().HasActiveSingleColumnFilters() == with_active_filter);
+
+	const vector<LogicalType> scanned_types {LogicalType::INTEGER, LogicalType::INTEGER, LogicalType::INTEGER};
+	const vector<idx_t> returned {0};
+	ProjectedScanColumns projection(*con.context, scanned_types, returned);
+	REQUIRE_FALSE(projection.NeedsFullValidation());
+	DataChunk output;
+	output.Initialize(*con.context, {LogicalType::INTEGER});
+
+	auto row_group_node = reader.table_state.GetRowGroup();
+	REQUIRE(row_group_node);
+	auto &row_group = row_group_node->GetNode();
+	ScanOptions options {TransactionData(transaction)};
+	REQUIRE(row_group.PrepareScan(options, reader.table_state));
+	REQUIRE_THROWS_MATCHES(row_group.ProcessPreparedScan(options, reader.table_state, output, &projection),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::CONVERSION, Catch::Contains("Could not convert string")));
+	con.Rollback();
+}
+
+TEST_CASE("Projected native scans disallow skipping unprojected columns with DISALLOW_UPDATES",
+          "[storage][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE skip_disallow_updates (a INTEGER, b INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO skip_disallow_updates VALUES (1, 10), (2, 20)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	Connection writer(db);
+	writer.BeginTransaction();
+	REQUIRE_NO_FAIL(writer.Query("UPDATE skip_disallow_updates SET b = 99 WHERE a = 1"));
+
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("skip_disallow_updates"));
+	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
+	auto &collection = *table.GetStorage().GetRowGroupCollection();
+
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1)};
+	TableFilterSet filters;
+	auto optional_pred = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(10));
+	optional_pred->expr = CreateOptionalFilterExpression(std::move(optional_pred->expr), LogicalType::INTEGER);
+	filters.PushFilter(ProjectionIndex(1), std::move(optional_pred));
+
+	TableScanState reader;
+	reader.Initialize(columns, *con.context, &filters);
+	collection.InitializeScan(con.context->GetContext(), reader.table_state, columns, &filters);
+	REQUIRE_FALSE(reader.GetFilterInfo().HasActiveSingleColumnFilters());
+
+	const vector<idx_t> returned {0};
+	ProjectedScanColumns projection(*con.context, table.GetStorage().GetTypes(), returned);
+	DataChunk output;
+	output.Initialize(*con.context, {LogicalType::INTEGER});
+
+	auto row_group_node = reader.table_state.GetRowGroup();
+	REQUIRE(row_group_node);
+	auto &row_group = row_group_node->GetNode();
+	ScanOptions options {TransactionData(transaction)};
+	options.update_type = UpdateScanType::DISALLOW_UPDATES;
+	REQUIRE(row_group.PrepareScan(options, reader.table_state));
+	REQUIRE_THROWS_MATCHES(row_group.ProcessPreparedScan(options, reader.table_state, output, &projection),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("outstanding updates")));
+	con.Rollback();
+	writer.Rollback();
+}
+
+TEST_CASE("RowGroup::CheckZonemap evaluates rowid filters before column filters", "[storage][filter_pushdown]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rowid_zonemap AS SELECT i::INTEGER AS a FROM range(100) r(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("rowid_zonemap"));
+	auto &collection = *table.GetStorage().GetRowGroupCollection();
+	auto row_groups = collection.GetRowGroups();
+	auto row_group = row_groups->GetRootSegment();
+	REQUIRE(row_group);
+
+	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(COLUMN_IDENTIFIER_ROW_ID)};
+	TableFilterSet prune_filters;
+	auto opt_filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1));
+	opt_filter->expr = CreateOptionalFilterExpression(std::move(opt_filter->expr), LogicalType::INTEGER);
+	prune_filters.PushFilter(ProjectionIndex(0), std::move(opt_filter));
+	prune_filters.PushFilter(
+	    ProjectionIndex(1),
+	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(1000)));
+	TableScanState prune_reader;
+	prune_reader.Initialize(columns, *con.context, &prune_filters);
+	REQUIRE_FALSE(
+	    row_group->GetNode().CheckZonemap(*con.context, prune_reader.GetFilterInfo(), row_group->GetRowStart()));
+	// Rejecting on rowid returns before checking or marking column 0's optional filter.
+	REQUIRE(prune_reader.GetFilterInfo().ColumnHasFilters(0));
+
+	TableFilterSet keep_filters;
+	auto keep_opt = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1));
+	keep_opt->expr = CreateOptionalFilterExpression(std::move(keep_opt->expr), LogicalType::INTEGER);
+	keep_filters.PushFilter(ProjectionIndex(0), std::move(keep_opt));
+	keep_filters.PushFilter(ProjectionIndex(1), ExpressionFilter::CreateComparisonFilter(
+	                                                ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(0)));
+	TableScanState keep_reader;
+	keep_reader.Initialize(columns, *con.context, &keep_filters);
+	REQUIRE(row_group->GetNode().CheckZonemap(*con.context, keep_reader.GetFilterInfo(), row_group->GetRowStart()));
+	REQUIRE_FALSE(keep_reader.GetFilterInfo().ColumnHasFilters(0));
+	REQUIRE_FALSE(keep_reader.GetFilterInfo().ColumnHasFilters(1));
+	con.Rollback();
 }
 
 TEST_CASE("Mapped scans preserve sampled rows and dense row numbers", "[storage][filter_pushdown]") {
