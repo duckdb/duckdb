@@ -350,7 +350,7 @@ vector<TableIndex> LogicalOperator::GetTableIndex() const {
 static void CopyPushdown(const LogicalOperator &source, LogicalOperator &copy) {
 	if (source.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = copy.Cast<LogicalGet>();
-		if (get.function.copy_pushdown) {
+		if (get.function.copy_pushdown && !get.function.HasSerializationCallbacks()) {
 			get.function.copy_pushdown(source.Cast<LogicalGet>(), get);
 		}
 	}
@@ -378,7 +378,7 @@ unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const 
 	stream.Rewind();
 	bound_parameter_map_t parameters;
 	auto op_copy = BinaryDeserializer::Deserialize<LogicalOperator>(stream, context, parameters);
-	// a scan without serialize callbacks was bound again from its arguments
+	// a scan without serialize callbacks was bound again from its arguments, not restored by its deserialize
 	CopyPushdown(*this, *op_copy);
 	return op_copy;
 }
