@@ -89,7 +89,7 @@ struct DebugDecimalAsNumericSetting {
 	static constexpr bool IsDeprecated = false;
 	static constexpr const char *DefaultValue = "false";
 	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_DEFAULT;
-	static constexpr idx_t SettingIndex = 182;
+	static constexpr idx_t SettingIndex = 183;
 };
 
 struct DebugDeltaOnlyVariantEncodingEnabledSetting {

@@ -438,7 +438,7 @@
         "default_scope": "global",
         "default_value": "false",
         "is_debug": true,
-        "index": 182
+        "index": 183
     },
     {
         "name": "debug_delta_only_variant_encoding_enabled",
