@@ -287,6 +287,16 @@ unique_ptr<TableFilter> TableFilterSet::TableFilterIteratorEntry::TakeFilter() {
 bool TableFilterSet::HasFilters() const {
 	return !filters.empty();
 }
+
+bool TableFilterSet::CanReorder() const {
+	for (const auto &filter : filters) {
+		if (!filter->Cast<ExpressionFilter>().CanReorder()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 idx_t TableFilterSet::ColumnFilterCount() const {
 	return column_filter_count;
 }
@@ -556,6 +566,12 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	auto index = FindColumnFilter(column);
 	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
 		auto &current = filters[index]->Cast<ExpressionFilter>();
+		if (current.expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			// Keep one flat AND per column
+			auto &conjunction = current.expr->Cast<BoundConjunctionExpression>();
+			conjunction.GetChildrenMutable().push_back(std::move(filter->Cast<ExpressionFilter>().expr));
+			return;
+		}
 		auto conjunction = make_uniq<BoundConjunctionExpression>(
 		    ExpressionType::CONJUNCTION_AND, std::move(current.expr), std::move(filter->Cast<ExpressionFilter>().expr));
 		filter = make_uniq<ExpressionFilter>(std::move(conjunction), std::move(filter->column_indexes));
@@ -720,8 +736,13 @@ void TableFilterSet::RemapColumns(const std::function<ProjectionIndex(Projection
 
 vector<shared_ptr<DynamicTableFilterSet>> DynamicTableFilterSet::AddDisjunction(ProjectionIndex column,
                                                                                 idx_t alternative_count) {
-	D_ASSERT(alternative_count > 1);
-	FilterDisjunction disjunction {column, {}};
+	return AddDisjunction(vector<ProjectionIndex> {column}, alternative_count);
+}
+
+vector<shared_ptr<DynamicTableFilterSet>> DynamicTableFilterSet::AddDisjunction(vector<ProjectionIndex> columns,
+                                                                                idx_t alternative_count) {
+	D_ASSERT(!columns.empty() && alternative_count > 1);
+	FilterDisjunction disjunction {std::move(columns), {}};
 	for (idx_t i = 0; i < alternative_count; i++) {
 		disjunction.alternatives.push_back(make_shared_ptr<DynamicTableFilterSet>());
 	}
@@ -739,13 +760,14 @@ vector<reference<DynamicTableFilterSet>> DynamicTableFilterSet::GetDisjunctionFi
 	return result;
 }
 
-unique_ptr<Expression> DynamicTableFilterSet::CopyColumnFilter(ProjectionIndex column) const {
+unique_ptr<Expression> DynamicTableFilterSet::CopyFilterOnColumns(const vector<ProjectionIndex> &columns) const {
 	lock_guard<mutex> l(lock);
 	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 	for (auto &entry : filters) {
-		auto filter = entry.second->TryGetFilterByColumnIndex(column);
-		if (filter) {
-			conjunction->GetChildrenMutable().push_back(filter->Cast<ExpressionFilter>().expr->Copy());
+		for (auto filter : entry.second->GetFilters()) {
+			if (filter->GetColumnIndexes() == columns) {
+				conjunction->GetChildrenMutable().push_back(filter->Cast<ExpressionFilter>().expr->Copy());
+			}
 		}
 	}
 	if (conjunction->GetChildren().empty()) {
@@ -765,16 +787,20 @@ void DynamicTableFilterSet::ClearFilters(const PhysicalOperator &op) {
 void DynamicTableFilterSet::PushFilter(const PhysicalOperator &op, ProjectionIndex column_index,
                                        unique_ptr<TableFilter> filter) {
 	lock_guard<mutex> l(lock);
+	GetOrCreateFilters(op).PushFilter(column_index, std::move(filter));
+}
+
+void DynamicTableFilterSet::PushFilter(const PhysicalOperator &op, unique_ptr<TableFilter> filter) {
+	lock_guard<mutex> l(lock);
+	GetOrCreateFilters(op).PushFilter(std::move(filter));
+}
+
+TableFilterSet &DynamicTableFilterSet::GetOrCreateFilters(const PhysicalOperator &op) {
 	auto entry = filters.find(op);
-	optional_ptr<TableFilterSet> filter_ptr;
 	if (entry == filters.end()) {
-		auto filter_set = make_uniq<TableFilterSet>();
-		filter_ptr = filter_set.get();
-		filters[op] = std::move(filter_set);
-	} else {
-		filter_ptr = entry->second.get();
+		entry = filters.emplace(op, make_uniq<TableFilterSet>()).first;
 	}
-	filter_ptr->PushFilter(column_index, std::move(filter));
+	return *entry->second;
 }
 
 bool DynamicTableFilterSet::HasFilters() const {
@@ -800,15 +826,15 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 	lock_guard<mutex> l(lock);
 	auto result = existing_filters ? existing_filters->CopyForExecution() : make_uniq<TableFilterSet>();
 	for (auto &entry : filters) {
-		for (auto &filter_entry : entry.second->ColumnFilters()) {
-			result->PushFilter(filter_entry.GetIndex(), filter_entry.Filter().Cast<ExpressionFilter>().Copy());
+		for (auto filter : entry.second->GetFilters()) {
+			result->PushFilter(filter->Cast<ExpressionFilter>().Copy());
 		}
 	}
 	for (auto &group : disjunctions) {
 		auto disjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR);
 		bool complete = true;
 		for (auto &alternative : group.alternatives) {
-			auto expression = alternative->CopyColumnFilter(group.column);
+			auto expression = alternative->CopyFilterOnColumns(group.columns);
 			if (!expression) {
 				complete = false;
 				break;
@@ -816,7 +842,7 @@ DynamicTableFilterSet::GetFinalTableFilters(const PhysicalTableScan &scan,
 			disjunction->GetChildrenMutable().push_back(std::move(expression));
 		}
 		if (complete) {
-			result->PushFilter(group.column, make_uniq<ExpressionFilter>(std::move(disjunction)));
+			result->PushFilter(make_uniq<ExpressionFilter>(std::move(disjunction), group.columns));
 		}
 	}
 	if (!result->HasFilters()) {

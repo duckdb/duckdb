@@ -31,7 +31,8 @@ unique_ptr<QueryNode> PEGTransformerFactory::ToRecursiveCTE(unique_ptr<QueryNode
 	recursive_node->union_all = owned_set_node->setop_all;
 
 	for (auto &modifier : owned_set_node->modifiers) {
-		if (modifier->type == ResultModifierType::LIMIT_MODIFIER) {
+		if (modifier->type == ResultModifierType::LIMIT_MODIFIER ||
+		    modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
 			throw ParserException("LIMIT or OFFSET in a recursive query is not allowed");
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
@@ -96,6 +97,7 @@ PEGTransformerFactory::TransformCreateViewStmt(PEGTransformer &transformer, cons
                                                optional<case_insensitive_map_t<unique_ptr<ParsedExpression>>> with_list,
                                                unique_ptr<SelectStatement> select_statement_internal) {
 	auto result = make_uniq<CreateStatement>();
+	VerifyNonEmptyName(qualified_name.Name(), "view");
 	auto info = make_uniq<CreateViewInfo>();
 	info->on_conflict = if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 	info->SetQualifiedName(qualified_name);

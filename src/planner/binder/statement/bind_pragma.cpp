@@ -10,7 +10,7 @@
 
 namespace duckdb {
 
-unique_ptr<BoundPragmaInfo> Binder::BindPragma(PragmaInfo &info, QueryErrorContext error_context) {
+unique_ptr<BoundPragmaInfo> Binder::BindPragma(const PragmaInfo &info, QueryErrorContext error_context) {
 	// the arguments are bound here and folded to constants only after the overload has been chosen, so that a
 	// literal keeps its literal type for overload selection - as for every other function kind
 	vector<unique_ptr<Expression>> positional_arguments;
@@ -18,10 +18,10 @@ unique_ptr<BoundPragmaInfo> Binder::BindPragma(PragmaInfo &info, QueryErrorConte
 
 	ConstantBinder pragma_binder(*this, context, "PRAGMA value");
 	for (auto &param : info.parameters) {
-		positional_arguments.push_back(pragma_binder.Bind(param));
+		positional_arguments.push_back(pragma_binder.Bind(*param));
 	}
 	for (auto &entry : info.named_parameters) {
-		named_arguments.emplace_back(Identifier(entry.first), pragma_binder.Bind(entry.second));
+		named_arguments.emplace_back(Identifier(entry.first), pragma_binder.Bind(*entry.second));
 	}
 
 	// bind the pragma function

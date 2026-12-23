@@ -12,7 +12,7 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -284,6 +284,7 @@ public:
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
 		auto options = interface->InitializeOptions(context, input.info);
+		MultiFileReader::VerifySampleFilesOptions(input.named_parameters);
 		for (auto &kv : input.named_parameters) {
 			if (multi_file_reader->ParseOption(kv.first, kv.second, file_options, context)) {
 				continue;
@@ -718,7 +719,13 @@ public:
 
 		auto &executor = lstate.executor;
 		executor.ClearExpressions();
-		if (!projection_ids.empty()) {
+		lstate.filter_after_mapping.reset();
+		lstate.filter_projection.reset();
+		auto filter = reader_data.filter_after_mapping.get();
+		if (filter && !projection_ids.empty()) {
+			lstate.filter_projection = make_uniq<MultiFileFilterProjection>(context, reader_data, gstate, executor);
+			filter = lstate.filter_projection->filter.get();
+		} else if (!projection_ids.empty()) {
 			for (auto &id : projection_ids) {
 				executor.AddExpression(*reader_data.expressions[id]);
 			}
@@ -726,6 +733,9 @@ public:
 			for (auto &expr : reader_data.expressions) {
 				executor.AddExpression(*expr);
 			}
+		}
+		if (filter) {
+			lstate.filter_after_mapping = make_uniq<ScanFilterExecutor>(context.GetContext(), *filter);
 		}
 		lstate.scan_chunk_file_index = job.file_index;
 	}
@@ -1035,9 +1045,26 @@ public:
 		output.SetChildCardinality(scan_chunk.size());
 		if (scan_chunk.size() > 0) {
 			data.rows_scanned += scan_chunk.size();
+			auto &mapped = data.filter_projection ? data.filter_projection->chunk : output;
+			if (data.filter_projection) {
+				mapped.Reset();
+				mapped.SetChildCardinality(scan_chunk.size());
+			}
 			bind_data.multi_file_reader->FinalizeChunk(context, bind_data, *job.reader, *job.reader_data, scan_chunk,
-			                                           output, data.executor, gstate.multi_file_reader_state);
-			output.SetChildCardinality(output.size());
+			                                           mapped, data.executor, gstate.multi_file_reader_state);
+			mapped.SetChildCardinality(mapped.size());
+			if (data.filter_after_mapping) {
+				SelectionVector selection;
+				auto count = data.filter_after_mapping->Select(mapped, selection, mapped.size());
+				if (!count) {
+					mapped.Reset();
+				} else if (count < mapped.size()) {
+					mapped.Slice(selection, count);
+				}
+				if (data.filter_projection) {
+					output.ReferenceColumns(mapped, data.filter_projection->output_columns);
+				}
+			}
 		}
 		if (res.GetResultType() == AsyncResultType::HAVE_MORE_OUTPUT) {
 			// More chunks left on this batch, lets keep going

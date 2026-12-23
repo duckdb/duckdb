@@ -1,4 +1,5 @@
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/extension/external_extension_provider.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
@@ -49,9 +51,16 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "mbedtls_wrapper.hpp"
 
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/file_system.hpp"
+
 #ifndef DUCKDB_NO_THREADS
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
 #endif
 
 namespace duckdb {
@@ -537,6 +546,7 @@ Allocator &Allocator::Get(AttachedDatabase &db) {
 
 void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path) {
 	config.file_system = std::move(new_config.file_system);
+	config.file_system->SetCompressedFileSystem(make_uniq<CompressedStreamFileSystem>());
 	new_config.file_system = make_uniq<VirtualFileSystem>();
 	config.options = new_config.options;
 	config.SetDisabledOptimizers(config.options.disabled_optimizers);

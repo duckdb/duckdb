@@ -1504,6 +1504,11 @@ bool TryCast::Operation(timestamp_ns_t input, timestamp_ms_t &result, bool stric
 }
 
 template <>
+bool TryCast::Operation(timestamp_ns_t input, timestamp_sec_t &result, bool strict) {
+	return TryCastTimestampBase<timestamp_ns_t, timestamp_sec_t>(input, result, strict);
+}
+
+template <>
 bool TryCast::Operation(timestamp_ns_t input, timestamp_t &result, bool strict) {
 	return TryCastTimestampBase<timestamp_ns_t, timestamp_t>(input, result, strict);
 }
@@ -1944,10 +1949,14 @@ bool TryCastErrorMessage::Operation(string_t input, date_t &result, CastParamete
 	case DateCastResult::SUCCESS:
 		break;
 	case DateCastResult::ERROR_INCORRECT_FORMAT:
-		HandleCastError::AssignError(Date::FormatError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Date::FormatError(input), parameters);
+		}
 		return false;
 	case DateCastResult::ERROR_RANGE:
-		HandleCastError::AssignError(Date::RangeError(input), parameters);
+		if (parameters.NeedsErrorMessage()) {
+			HandleCastError::AssignError(Date::RangeError(input), parameters);
+		}
 		return false;
 	}
 	return true;
@@ -2629,8 +2638,10 @@ bool StandardNumericToDecimalCast(SRC input, DST &result, CastParameters &parame
 	// check for overflow
 	DST max_width = UnsafeNumericCast<DST>(NumericHelper::POWERS_OF_TEN[width - scale]);
 	if (OP::template Operation<SRC, DST>(input, max_width)) {
-		string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
-		HandleCastError::AssignError(error, parameters);
+		if (parameters.NeedsErrorMessage()) {
+			string error = StringUtil::Format("Could not cast value %d to DECIMAL(%d,%d)", input, width, scale);
+			HandleCastError::AssignError(error, parameters);
+		}
 		return false;
 	}
 	result = UnsafeNumericCast<DST>(DST(input) * NumericHelper::POWERS_OF_TEN[scale]);

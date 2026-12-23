@@ -16,9 +16,30 @@
 namespace duckdb {
 class Optimizer;
 class LogicalCTERef;
+class LogicalFilter;
 class LogicalRecursiveCTE;
 class LogicalAggregate;
 class FilterTargetCacheState;
+
+//! A single-column expression traced through the plan. Only BindTarget can turn it into a runtime filter input.
+struct JoinFilterPushdownBinding {
+	JoinFilterPushdownBinding() = default;
+	explicit JoinFilterPushdownBinding(JoinFilterPushdownColumn column);
+
+	JoinFilterPushdownBinding Copy() const;
+	bool Pushdown(const Expression &expr);
+	optional<JoinFilterPushdownColumn> BindTarget(const LogicalType &type) const;
+
+	idx_t join_filter_idx = DConstants::INVALID_INDEX;
+	ColumnBinding probe_column_index;
+
+private:
+	friend struct FilterColumnHash;
+	friend struct FilterColumnEquality;
+
+	JoinFilterPushdownMode mode = JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION;
+	unique_ptr<Expression> input_expression;
+};
 
 //! Scan-target availability for grouping keys in the current logical plan.
 class JoinFilterTargetCache {
@@ -49,7 +70,7 @@ public:
 	//! Equality propagation can return multiple equivalent columns per scan; single-column callers leave it disabled.
 	//! Only the join filter pushdown continues into secure views (cross_secure_views): the other callers act on what
 	//! they find, e.g. a target's estimated cardinality, which must not depend on a view's contents
-	static void GetPushdownFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
+	static void GetPushdownFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownBinding> &columns,
 	                                     vector<PushdownFilterTarget> &targets,
 	                                     EqualityPropagation equality_propagation = EqualityPropagation::DISABLED,
 	                                     bool cross_secure_views = false);
@@ -61,8 +82,9 @@ private:
 	class CTEFilterCollector;
 	void GenerateCTEFilters(LogicalOperator &op);
 	void GenerateJoinFilters(LogicalComparisonJoin &join);
+	void GenerateLeftJoinAlternatives(LogicalFilter &filter);
 	static bool CanGenerateJoinFilters(const LogicalComparisonJoin &join);
-	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownColumn> &columns,
+	static void GetCTEFilterTargets(LogicalOperator &op, const vector<JoinFilterPushdownBinding> &columns,
 	                                reference_map_t<LogicalCTERef, vector<JoinFilterPushdownColumn>> &targets);
 
 private:

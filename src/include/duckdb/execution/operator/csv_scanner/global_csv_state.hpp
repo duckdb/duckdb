@@ -67,6 +67,8 @@ public:
 	bool SingleThreadedRead() const {
 		return single_threaded;
 	}
+	//! Whether one scanner reads the file on its own
+	bool FileSingleThreaded(const CSVFileScan &file) const;
 
 private:
 	//! Reference to the client context that created this scan

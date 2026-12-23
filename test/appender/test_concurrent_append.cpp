@@ -5,7 +5,7 @@
 #include <atomic>
 #include <thread>
 #include <vector>
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 using namespace duckdb;
 
