@@ -2534,17 +2534,8 @@ static bool ValueIsValidShallow(const Value &value) {
 		}
 	}
 	case LogicalTypeId::BIT: {
-		// a padding byte followed by at least one data byte, with the padding bits set
 		auto &bits = StringValue::Get(value);
-		if (bits.size() < 2) {
-			return false;
-		}
-		const auto padding = static_cast<uint8_t>(bits[0]);
-		if (padding >= 8) {
-			return false;
-		}
-		const auto padding_mask = static_cast<uint8_t>(0xFF << (8 - padding));
-		return padding == 0 || (static_cast<uint8_t>(bits[1]) & padding_mask) == padding_mask;
+		return Bit::IsValid(bits.data(), bits.size());
 	}
 	case LogicalTypeId::UNION: {
 		auto &children = StructValue::GetChildren(value);

@@ -504,6 +504,18 @@ void Bit::BitwiseNot(const bitstring_t &input, bitstring_t &result) {
 	Bit::Finalize(result);
 }
 
+bool Bit::IsValid(const char *data, idx_t size) {
+	if (size < 2) {
+		return false;
+	}
+	const auto padding = static_cast<uint8_t>(data[0]);
+	if (padding >= 8) {
+		return false;
+	}
+	const auto padding_mask = static_cast<uint8_t>(0xFF << (8 - padding));
+	return padding == 0 || (static_cast<uint8_t>(data[1]) & padding_mask) == padding_mask;
+}
+
 void Bit::Verify(const bitstring_t &input) {
 #ifdef DEBUG
 	// bit strings require all padding bits to be set to 1

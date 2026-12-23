@@ -84,6 +84,8 @@ public:
 	DUCKDB_API static void BitwiseNot(const bitstring_t &rhs, bitstring_t &result);
 
 	DUCKDB_API static void Verify(const bitstring_t &input);
+	//! Whether the bytes are a bit string: a padding byte followed by at least one data byte, with the padding bits set
+	DUCKDB_API static bool IsValid(const char *data, idx_t size);
 
 private:
 	static void Finalize(bitstring_t &str);
