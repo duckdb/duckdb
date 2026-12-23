@@ -1,5 +1,6 @@
 
 #include "duckdb/optimizer/rule/enum_comparison.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"
