@@ -63,3 +63,33 @@ SELECT count(*), count(k), sum(total_v) FROM (
 ) groups;
 ----
 1500000	1499999	383999744
+
+# Repeated short keys hide distinct long keys in the average stored row width.
+statement ok
+RESET memory_limit;
+
+statement ok
+COPY (SELECT k FROM (
+    SELECT md5((i % 50000)::VARCHAR) AS k, i AS o FROM range(800000) t(i)
+    UNION ALL
+    SELECT 'w' || (i % 8) || '_' || i || '_' || repeat('x', 4000), (i // 8) * 320 + 159 FROM range(20000) t(i)
+) ORDER BY o) TO '{TEST_DIR}/grouped_union_width.csv' (HEADER);
+
+statement ok
+SET memory_limit='64MB';
+CREATE MACRO wide_keys(b) AS TABLE
+    SELECT k FROM read_csv('{TEST_DIR}/grouped_union_width.csv', header=true, auto_detect=false,
+                           columns={'k':'VARCHAR'}, buffer_size=2097152)
+    WHERE k[1] <> 'w' OR k[2] = b;
+
+query III
+SELECT count(*), sum(total_v), sum(n) FROM (
+    SELECT k, sum(length(k)) AS total_v, count(*) AS n FROM (
+        FROM wide_keys('0') UNION ALL FROM wide_keys('1') UNION ALL
+        FROM wide_keys('2') UNION ALL FROM wide_keys('3') UNION ALL
+        FROM wide_keys('4') UNION ALL FROM wide_keys('5') UNION ALL
+        FROM wide_keys('6') UNION ALL FROM wide_keys('7')
+    ) GROUP BY k
+);
+----
+70000	284968890	6420000

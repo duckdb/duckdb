@@ -388,7 +388,9 @@ public:
 		auto &group = *event->Cast<PipelineEvent>().scan_group;
 		if (!requested) {
 			requested = true;
-			if (!group.TryStart(InterruptState(shared_from_this()))) {
+			// Give the sink a completed scan to estimate the cost of additional workers.
+			const auto wait_for_sample = additional && !pipeline.GetSink()->sink_state->CanStartAdditionalScan();
+			if (!group.TryStart(InterruptState(shared_from_this()), wait_for_sample)) {
 				return TaskExecutionResult::TASK_BLOCKED;
 			}
 		}

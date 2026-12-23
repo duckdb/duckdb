@@ -3,9 +3,9 @@
 
 namespace duckdb {
 
-bool ScanGroup::TryStart(const InterruptState &interrupt) {
+bool ScanGroup::TryStart(const InterruptState &interrupt, bool wait_for_sample) {
 	lock_guard<mutex> guard(lock);
-	if (active < workers) {
+	if (active < workers && (first_finished || !wait_for_sample)) {
 		active++;
 		return true;
 	}
@@ -14,19 +14,22 @@ bool ScanGroup::TryStart(const InterruptState &interrupt) {
 }
 
 void ScanGroup::Finish() {
-	InterruptState next;
+	vector<InterruptState> ready;
 	{
 		lock_guard<mutex> guard(lock);
 		D_ASSERT(active);
-		if (waiting.empty()) {
-			active--;
-			return;
+		active--;
+		first_finished = true;
+		// The first completion may also release helpers that waited despite an idle slot.
+		while (active < workers && !waiting.empty()) {
+			ready.push_back(waiting.front());
+			waiting.pop_front();
+			active++;
 		}
-		// Transfer the slot directly to the oldest waiter.
-		next = waiting.front();
-		waiting.pop_front();
 	}
-	next.Callback();
+	for (auto &task : ready) {
+		task.Callback();
+	}
 }
 
 PipelineEvent::PipelineEvent(shared_ptr<Pipeline> pipeline_p) : BasePipelineEvent(std::move(pipeline_p)) {

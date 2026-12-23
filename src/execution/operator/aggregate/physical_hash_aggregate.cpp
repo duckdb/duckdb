@@ -203,7 +203,7 @@ public:
 		}
 		// Extra producers duplicate native aggregate states even when hits cannot update in place.
 		const annotated_lock_guard<annotated_mutex> guard {state.lock};
-		if (state.IsExternal() || state.live_memory->deferred_bytes.load()) {
+		if (state.contributions.empty() || state.IsExternal() || state.live_memory->deferred_bytes.load()) {
 			return false;
 		}
 		// Use completed arenas as a conservative estimate of the cost of another local table.

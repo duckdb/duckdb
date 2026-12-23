@@ -27,6 +27,40 @@ SELECT *, 2 FROM file_rows UNION ALL SELECT *, 3 FROM file_rows UNION ALL
 SELECT *, 4 FROM file_rows UNION ALL SELECT *, 5 FROM file_rows UNION ALL
 SELECT *, 6 FROM file_rows UNION ALL SELECT *, 7 FROM file_rows;
 
+# A failed task must not leave other scans waiting for a worker.
+foreach worker_count 2 8
+
+statement ok
+SET threads={worker_count};
+
+statement error
+SELECT k, sum(CASE WHEN branch = 2 AND k = 49999 THEN error('scan failed') ELSE k END)
+FROM (FROM scan_rows UNION ALL SELECT *, 8 FROM file_rows UNION ALL SELECT *, 9 FROM file_rows)
+GROUP BY k;
+----
+scan failed
+
+query II
+SELECT count(*), sum(total) FROM (
+    SELECT k, sum(k) AS total FROM scan_rows WHERE branch < 3 GROUP BY k
+);
+----
+50000	29999400000
+
+endloop
+
+statement ok
+SET threads=2;
+SET max_execution_time=20;
+
+statement error
+SELECT k, sum(k) FROM scan_rows GROUP BY k;
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
 # The groups fit in memory even when deferred rows would exhaust the temporary directory.
 foreach worker_count,memory_limit,temp_limit 2,1GB,0B 2,768MB,64MB 2,768MB,128MB 2,512MB,640MB 1,768MB,512MB 2,768MB,512MB
 

@@ -19,7 +19,7 @@ public:
 	ScanGroup(idx_t workers_p, idx_t scan_count_p) : workers(workers_p), scan_count(scan_count_p) {
 	}
 
-	bool TryStart(const InterruptState &interrupt);
+	bool TryStart(const InterruptState &interrupt, bool wait_for_sample);
 	void Finish();
 
 	const idx_t workers;
@@ -28,6 +28,7 @@ public:
 private:
 	mutex lock;
 	idx_t active = 0;
+	bool first_finished = false;
 	deque<InterruptState> waiting;
 };
 

@@ -143,7 +143,11 @@ static void ObserveHashes(ClientContext &context, TupleDataCollection &rows, Hyp
 }
 
 idx_t RadixHTConfig::FinalizeRadixBits(idx_t bits) const {
-	if (sink.sink_mode != RadixHTSinkMode::COMPACT_EXTERNAL || sink.spill_plan) {
+	// Individually small scans can leave more variable-width data than one final table can hold.
+	const auto variable = !sink.radix_ht.GetLayout().AllConstant();
+	const auto native = !sink.IsExternal() && variable && sink.live_memory &&
+	                    sink.contributions.size() > sink.number_of_threads && !sink.retained_arena_size.load();
+	if (sink.spill_plan || (!native && sink.sink_mode != RadixHTSinkMode::COMPACT_EXTERNAL)) {
 		return bits;
 	}
 	const auto limit = MaxValue(bits, ExternalRadixBits(true));
@@ -166,7 +170,7 @@ idx_t RadixHTConfig::FinalizeRadixBits(idx_t bits) const {
 					auto &source = data->Rows();
 					rows += source.Count();
 					bytes += source.SizeInBytes();
-					if (!input->in_combined_hll) {
+					if (!variable && !input->in_combined_hll) {
 						ObserveHashes(sink.context, source, hll);
 					}
 				}
@@ -176,9 +180,13 @@ idx_t RadixHTConfig::FinalizeRadixBits(idx_t bits) const {
 	if (!rows) {
 		return bits;
 	}
-	const auto budget = UsableMemory(MinValue(sink.memory_limit, sink.temporary_memory_state->GetReservation()));
+	const auto budget = UsableMemory(
+	    native ? sink.memory_limit : MinValue(sink.memory_limit, sink.temporary_memory_state->GetReservation()));
+	// Repeated short keys can hide distinct long keys. Only discount repeats for fixed-width rows.
 	const auto estimate =
-	    MinValue(rows, LossyNumericCast<idx_t>(FINALIZE_DISTINCT_HEADROOM * static_cast<double>(hll.Count())));
+	    variable
+	        ? rows
+	        : MinValue(rows, LossyNumericCast<idx_t>(FINALIZE_DISTINCT_HEADROOM * static_cast<double>(hll.Count())));
 	const auto row_size = bytes / rows + (bytes % rows != 0);
 	while (bits < limit) {
 		const auto count = (estimate + RadixPartitioning::NumberOfPartitions(bits) - 1) >> bits;

@@ -175,6 +175,25 @@ static idx_t InputWriterSize(const RadixHTGlobalSinkState &gstate, const DataChu
 	return blocks * gstate.block_alloc_size;
 }
 
+static bool ShouldDeferNewTable(const RadixHTGlobalSinkState &gstate) {
+	if (!gstate.retained_arena_size.load() || gstate.spill_plan || gstate.live_memory->stop_deferring) {
+		return false;
+	}
+	// A larger grant cannot reclaim arenas retained by earlier scans.
+	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	const auto retained = gstate.retained_arena_size.load();
+	const auto budget = RadixHTConfig::UsableMemory(gstate.memory_limit);
+	const auto tables = gstate.live_memory->tables.load();
+	if (gstate.contributions.empty() ||
+	    retained / gstate.contributions.size() <= (budget - MinValue(budget, retained)) / tables) {
+		return false;
+	}
+	// Avoid speculative replay when temporary space is tighter than memory.
+	auto &manager = BufferManager::GetBufferManager(gstate.context);
+	const auto limit = manager.GetMaxSwap();
+	return !limit.IsValid() || (limit.GetIndex() >= budget && manager.GetUsedSwap() <= limit.GetIndex() - budget);
+}
+
 RadixHTSharedPressure RadixHTLocalSinkState::CheckSharedPressure(const RadixHTGlobalSinkState &gstate,
                                                                  idx_t additional_bytes,
                                                                  optional_ptr<const DataChunk> payload) {
@@ -786,7 +805,10 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 	lstate.ResumeNativeSinkIfNeeded(gstate);
 	bool buffer_input = false;
-	if (!lstate.raw_hasher && lstate.TrackLiveMemory(gstate)) {
+	const auto track_memory = !lstate.raw_hasher && lstate.TrackLiveMemory(gstate);
+	if (track_memory && !lstate.ht && ShouldDeferNewTable(gstate)) {
+		buffer_input = true;
+	} else if (track_memory) {
 		const auto pressure =
 		    lstate.CheckSharedPressure(gstate, EstimateChunkGrowth(gstate, lstate, chunk.size()), payload_input);
 		if (pressure != RadixHTSharedPressure::NONE && gstate.live_memory->arena_bytes.load()) {
