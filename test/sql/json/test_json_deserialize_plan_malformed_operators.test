@@ -152,3 +152,15 @@ SELECT bool_and(json_deserialize_plan(json_serialize_plan(query, resolve_binding
 ) v(query);
 ----
 true
+
+# a lambda in the place of a constant argument has no value: the bind of regexp_matches does not read one
+statement error
+SELECT json_deserialize_plan(replace(json_serialize_plan('SELECT regexp_matches(''a'', coalesce(''b'', ''c''))', resolve_bindings := false)::VARCHAR, '"expression_class":"BOUND_OPERATOR"', '"expression_class":"BOUND_LAMBDA"'));
+----
+invalid plan document
+
+# a lambda where a function takes one is read
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT list_transform([a, 2], lambda x: x + a) FROM t', resolve_bindings := false)).sql IS NOT NULL;
+----
+true

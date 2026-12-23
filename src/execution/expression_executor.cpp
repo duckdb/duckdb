@@ -211,7 +211,8 @@ bool ExpressionExecutor::TryEvaluateScalar(Context &context, const Expression &e
 //! Whether the vector has the type of the expression. A lambda has no value of its own: its vector holds the
 //! captures as a TUPLE instead
 static bool ResultTypeMatches(const Expression &expr, const Vector &result) {
-	if (expr.GetReturnType().id() == LogicalTypeId::LAMBDA) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_LAMBDA ||
+	    expr.GetReturnType().id() == LogicalTypeId::LAMBDA) {
 		return result.GetType().id() == LogicalTypeId::TUPLE;
 	}
 	return result.GetType().id() == expr.GetReturnType().id();
