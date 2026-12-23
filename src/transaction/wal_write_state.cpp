@@ -11,6 +11,7 @@
 #include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -34,8 +35,13 @@ WALWriteState::WALWriteState(DuckTransaction &transaction_p, WriteAheadLog &log,
     : transaction(transaction_p), log(log), commit_state(commit_state), current_table_entry(nullptr) {
 }
 
+WALWriteState::~WALWriteState() {
+	D_ASSERT(Exception::UncaughtException() || !delete_chunk || delete_chunk->size() == 0);
+}
+
 void WALWriteState::SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op) {
 	if (current_table_entry.get() != &table_entry) {
+		Flush();
 		// write the current table to the log
 		log.WriteSetTable(QualifiedName(table_entry.schema.GetSchemaPath(), table_entry.name));
 		current_table_entry = table_entry;
@@ -189,28 +195,43 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 	}
 }
 
+void WALWriteState::Flush() {
+	if (!delete_chunk || delete_chunk->size() == 0) {
+		return;
+	}
+	log.WriteDelete(*delete_chunk);
+	delete_chunk->Reset();
+}
+
 void WALWriteState::WriteDelete(DeleteInfo &info) {
+	if (info.count == 0) {
+		return;
+	}
 	// switch to the current table, if necessary
 	SwitchTable(*info.table, UndoFlags::DELETE_TUPLE);
 
+	D_ASSERT(info.count <= STANDARD_VECTOR_SIZE);
 	if (!delete_chunk) {
 		delete_chunk = make_uniq<DataChunk>();
 		vector<LogicalType> delete_types = {LogicalType::ROW_TYPE};
 		delete_chunk->Initialize(Allocator::DefaultAllocator(), delete_types);
 	}
-	auto rows = FlatVector::GetDataMutable<row_t>(delete_chunk->data[0]);
+	auto offset = delete_chunk->size();
+	if (offset + info.count > STANDARD_VECTOR_SIZE) {
+		Flush();
+		offset = 0;
+	}
+	auto writer = FlatVector::Writer<row_t>(delete_chunk->data[0], info.count, offset);
 	if (info.is_consecutive) {
 		for (idx_t i = 0; i < info.count; i++) {
-			rows[i] = UnsafeNumericCast<int64_t>(info.base_row + i);
+			writer.WriteValue(UnsafeNumericCast<row_t>(info.base_row + i));
 		}
 	} else {
 		auto delete_rows = info.GetRows();
 		for (idx_t i = 0; i < info.count; i++) {
-			rows[i] = UnsafeNumericCast<int64_t>(info.base_row) + delete_rows[i];
+			writer.WriteValue(UnsafeNumericCast<row_t>(info.base_row + delete_rows[i]));
 		}
 	}
-	delete_chunk->SetChildCardinality(info.count);
-	log.WriteDelete(*delete_chunk);
 }
 
 void WALWriteState::WriteUpdate(UpdateInfo &info) {
@@ -273,6 +294,9 @@ static bool SequenceIsDropped(const DuckTransaction &transaction, SequenceCatalo
 }
 
 void WALWriteState::CommitEntry(UndoFlags type, data_ptr_t data) {
+	if (type != UndoFlags::DELETE_TUPLE) {
+		Flush();
+	}
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
 		// set the commit timestamp of the catalog entry to the given id

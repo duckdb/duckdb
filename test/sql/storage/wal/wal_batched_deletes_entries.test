@@ -1,0 +1,102 @@
+# name: test/sql/storage/wal/wal_batched_deletes_entries.test
+# description: Verify that sparse cross-vector deletes are batched into a single DELETE_TUPLE WAL entry
+# group: [wal]
+
+require vector_size 2048
+
+require noforcestorage
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_batched_deletes_entries.db' AS batched_del_db;
+
+statement ok
+CREATE TABLE batched_del_db.t (id INTEGER);
+
+statement ok
+CREATE TABLE batched_del_db.probe (x INTEGER);
+
+statement ok
+INSERT INTO batched_del_db.t SELECT i FROM range(20480) r(i);
+
+statement ok
+CHECKPOINT batched_del_db;
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_del_db';
+----
+0 bytes
+
+# Each single-table batched delete txn writes 3 WAL entries: USE_TABLE, 1 DELETE_TUPLE, WAL_FLUSH.
+# A threshold of 4 proves exactly 1 DELETE_TUPLE entry was written (2+ entries would reach >= 4 and checkpoint on the first probe).
+statement ok
+SET wal_autocheckpoint_entries=4;
+
+# Case 1: Single-statement sparse delete across 10 vectors (3 WAL entries)
+statement ok
+DELETE FROM batched_del_db.t WHERE id % 2048 = 7;
+
+# First probe insert sees 3 < 4 entries (no checkpoint) and appends 3 more (total 6)
+statement ok
+INSERT INTO batched_del_db.probe VALUES (1);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_del_db';
+----
+true
+
+# Second probe insert sees 6 >= 4 entries and triggers auto-checkpoint
+statement ok
+INSERT INTO batched_del_db.probe VALUES (2);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_del_db';
+----
+0 bytes
+
+# Case 2: Multiple same-table sparse DELETE statements in one transaction across 10 vectors (still 3 WAL entries)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+DELETE FROM batched_del_db.t WHERE id IN (10, 2058, 4106, 6154);
+
+statement ok
+DELETE FROM batched_del_db.t WHERE id IN (8202, 10250, 12298);
+
+statement ok
+DELETE FROM batched_del_db.t WHERE id IN (14346, 16394, 18442);
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO batched_del_db.probe VALUES (3);
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'batched_del_db';
+----
+true
+
+statement ok
+INSERT INTO batched_del_db.probe VALUES (4);
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'batched_del_db';
+----
+0 bytes
+
+query II
+SELECT count(*), (SELECT count(*) FROM batched_del_db.probe) FROM batched_del_db.t;
+----
+20460	4
+
+statement ok
+DETACH batched_del_db;
