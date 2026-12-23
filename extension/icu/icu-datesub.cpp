@@ -244,18 +244,20 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		ICUDateFunc::Bind(input);
 	}
 
-	static int64_t DifferenceEra(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
+	static int64_t DifferenceField(Calendar *calendar, CalendarField field, timestamp_tz_t start_date,
+	                               timestamp_tz_t end_date) {
 		SetTime(calendar, start_date);
-		const auto start_era = ExtractField(calendar, CAL_ERA);
+		const auto start_value = ExtractField(calendar, field);
 		SetTime(calendar, end_date);
-		return int64_t(ExtractField(calendar, CAL_ERA)) - start_era;
+		return int64_t(ExtractField(calendar, field)) - start_value;
 	}
 
-	static int64_t DifferenceEra(Calendar *calendar, timestamp_tz_ns_t start_date, timestamp_tz_ns_t end_date) {
+	static int64_t DifferenceField(Calendar *calendar, CalendarField field, timestamp_tz_ns_t start_date,
+	                               timestamp_tz_ns_t end_date) {
 		SetTimeNS(calendar, start_date);
-		const auto start_era = ExtractField(calendar, CAL_ERA);
+		const auto start_value = ExtractField(calendar, field);
 		SetTimeNS(calendar, end_date);
-		return int64_t(ExtractField(calendar, CAL_ERA)) - start_era;
+		return int64_t(ExtractField(calendar, field)) - start_value;
 	}
 
 	static timestamp_tz_t TruncateForDiff(Calendar *calendar, timestamp_tz_t date, part_trunc_t trunc_func) {
@@ -299,6 +301,7 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
+		const bool gregorian = info.cal_setting.empty() || StringUtil::CIEquals(info.cal_setting, "gregorian");
 
 		auto part_arg = input.GetArg(0);
 		bool constant_part = false;
@@ -324,11 +327,15 @@ struct ICUCalendarDiff : public ICUDateFunc {
 				    part = GetDatePartSpecifier(specifier);
 			    }
 			    if (part == DatePartSpecifier::ERA) {
-				    return DifferenceEra(calendar, start_date, end_date);
+				    return DifferenceField(calendar, CAL_ERA, start_date, end_date);
 			    }
 			    if (!constant_part) {
 				    trunc_func = DiffTruncationFactory(part);
 				    sub_func = SubtractFactory(part);
+			    }
+			    // A missing midnight can leave the truncated dates less than a whole calendar day apart.
+			    if (gregorian && sub_func == ICUCalendarSub::SubtractDay) {
+				    return DifferenceField(calendar, CAL_JULIAN_DAY, start_date, end_date);
 			    }
 			    return DifferenceFunc(calendar, start_date, end_date, trunc_func, sub_func);
 		    });
