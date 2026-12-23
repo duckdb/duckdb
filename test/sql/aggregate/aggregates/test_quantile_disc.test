@@ -365,3 +365,9 @@ query I
 SELECT quantile_disc((SELECT x), 0.25 ORDER BY (SELECT x) DESC) FROM qr
 ----
 4
+
+# A real conversion of the input is a different expression, so DESC is ignored
+query I
+SELECT quantile_disc(x, 0.25 ORDER BY x::BIGINT DESC) FROM quantile_order
+----
+1
