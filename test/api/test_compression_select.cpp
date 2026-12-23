@@ -26,6 +26,8 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/standard_column_data.hpp"
+#include "duckdb/transaction/transaction_data.hpp"
 
 using namespace duckdb;
 
@@ -667,5 +669,521 @@ TEST_CASE("Constant selection preserves the surrounding flat result", "[storage]
 				REQUIRE(values[i].GetValue() == int32_t(i));
 			}
 		}
+	}
+}
+
+static StandardColumnData &GetRowGroupColumn(Connection &con, const string &table_name, idx_t col_idx) {
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, table_name))
+	        .Cast<DuckTableEntry>();
+	return table.GetStorage()
+	    .GetRowGroupCollection()
+	    ->GetRowGroup(0)
+	    ->GetRawColumnData(col_idx)
+	    .Cast<StandardColumnData>();
+}
+
+TEST_CASE("Mixed-segment columns use specialized Filter and Select per segment", "[storage][compression]") {
+	if (STANDARD_VECTOR_SIZE < 128) {
+		return;
+	}
+	const idx_t base_rows = STANDARD_VECTOR_SIZE * 2 + 100;
+
+	SECTION("Filter dispatches per segment on DICT_FSST with appended transient tail") {
+		auto path = TestCreatePath("mixed_segment_dict_fsst_filter.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='dict_fsst'"));
+		const string pad = "_padding_padding_padding_padding";
+		const string target = "val_0" + pad;
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, 'val_' || (i % 4)::VARCHAR || '" + pad + "' FROM range(" +
+		                          std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		// Appending with a primary key keeps row ids and adds a transient uncompressed segment to row group 0.
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", '" + target + "')"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		auto &root = root_node->GetNode();
+		REQUIRE(root.GetCompressionFunction().type == CompressionType::COMPRESSION_DICT_FSST);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+		REQUIRE(root.count == base_rows);
+		REQUIRE(column.GetSegmentTree().GetSegmentCount() == 2);
+		REQUIRE_FALSE(column.GetCompressionFunction());
+		REQUIRE_FALSE(column.GetValidityData().GetCompressionFunction());
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value(target));
+		auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+
+		// Vector 0 lies inside the DICT_FSST segment and should use DictFSSTFilter.
+		{
+			Vector result(LogicalType::VARCHAR);
+			SelectionVector sel;
+			idx_t count = STANDARD_VECTOR_SIZE;
+			column.Filter(TransactionData::Unversioned(), 0, state, result, sel, count, *filter, *filter_state);
+			REQUIRE(state.scan_state);
+			REQUIRE(state.scan_state->Cast<dict_fsst::CompressedStringScanState>().filter_cache);
+			REQUIRE(count == STANDARD_VECTOR_SIZE / 4);
+			for (idx_t i = 0; i < count; i++) {
+				const auto row = sel.get_index(i);
+				REQUIRE(row == i * 4);
+				REQUIRE(result.GetValue(row) == Value(target));
+			}
+		}
+
+		// Vector 2 crosses the segment boundary and falls back cleanly.
+		column.Skip(state, STANDARD_VECTOR_SIZE);
+		{
+			Vector result(LogicalType::VARCHAR);
+			SelectionVector sel;
+			idx_t count = 101;
+			column.Filter(TransactionData::Unversioned(), 2, state, result, sel, count, *filter, *filter_state);
+			REQUIRE(count == 26);
+			REQUIRE(sel.get_index(25) == 100);
+			for (idx_t i = 0; i < count; i++) {
+				REQUIRE(result.GetValue(sel.get_index(i)) == Value(target));
+			}
+		}
+		con.Commit();
+	}
+
+	SECTION("Filter dispatches per segment on RLE with appended transient tail") {
+		auto path = TestCreatePath("mixed_segment_rle_filter.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='rle'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("INSERT INTO t SELECT i, (i // 32) % 4 FROM range(" + std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", 0)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		auto &root = root_node->GetNode();
+		REQUIRE(root.GetCompressionFunction().type == CompressionType::COMPRESSION_RLE);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+		REQUIRE(root.count == base_rows);
+		REQUIRE(column.GetSegmentTree().GetSegmentCount() == 2);
+		REQUIRE_FALSE(column.GetCompressionFunction());
+		auto validity_root = column.GetValidityData().GetSegmentTree().GetRootSegment();
+		REQUIRE(validity_root);
+		REQUIRE(validity_root->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_CONSTANT);
+		REQUIRE_FALSE(column.GetValidityData().GetCompressionFunction());
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(0));
+		auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+
+		// Vector 0 lies inside the RLE + CONSTANT validity segments and should use RLEFilter (flat output, not dict).
+		{
+			Vector result(LogicalType::INTEGER);
+			SelectionVector sel;
+			idx_t count = STANDARD_VECTOR_SIZE;
+			column.Filter(TransactionData::Unversioned(), 0, state, result, sel, count, *filter, *filter_state);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+			REQUIRE(count == STANDARD_VECTOR_SIZE / 4);
+			for (idx_t i = 0; i < count; i++) {
+				const auto row = sel.get_index(i);
+				REQUIRE(row == (i / 32) * 128 + (i % 32));
+				REQUIRE(result.GetValue(row) == Value::INTEGER(0));
+			}
+		}
+
+		// Vector 2 crosses the segment boundary and falls back cleanly.
+		column.Skip(state, STANDARD_VECTOR_SIZE);
+		{
+			Vector result(LogicalType::INTEGER);
+			SelectionVector sel;
+			idx_t count = 101;
+			column.Filter(TransactionData::Unversioned(), 2, state, result, sel, count, *filter, *filter_state);
+			REQUIRE(count == 33);
+			REQUIRE(sel.get_index(32) == 100);
+			for (idx_t i = 0; i < count; i++) {
+				REQUIRE(result.GetValue(sel.get_index(i)) == Value::INTEGER(0));
+			}
+		}
+		con.Commit();
+	}
+
+	SECTION("Filter falls back safely when RLE segment has NULLs") {
+		auto path = TestCreatePath("mixed_segment_rle_null_filter.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='rle'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, CASE WHEN i = 10 THEN NULL ELSE (i // 32) % 4 END "
+		                          "FROM range(" +
+		                          std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", 0)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_RLE);
+		REQUIRE(root_node->GetNode().GetStats().CanHaveNull());
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(0));
+		auto filter_state = TableFilterState::Initialize(*con.context, *filter);
+
+		Vector result(LogicalType::INTEGER);
+		SelectionVector sel;
+		idx_t count = STANDARD_VECTOR_SIZE;
+		column.Filter(TransactionData::Unversioned(), 0, state, result, sel, count, *filter, *filter_state);
+		REQUIRE(count == STANDARD_VECTOR_SIZE / 4 - 1);
+		for (idx_t i = 0; i < count; i++) {
+			const auto row = sel.get_index(i);
+			REQUIRE(row != 10);
+			REQUIRE(result.GetValue(row) == Value::INTEGER(0));
+		}
+		con.Commit();
+	}
+
+	SECTION("Freshly checkpointed single-segment column uses specialized Select with CONSTANT validity") {
+		auto path = TestCreatePath("post_checkpoint_single_segment_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='bitpacking'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (v INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i * 3 FROM range(" + std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 0);
+		REQUIRE(column.GetSegmentTree().GetSegmentCount() == 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_BITPACKING);
+		auto validity_root = column.GetValidityData().GetSegmentTree().GetRootSegment();
+		REQUIRE(validity_root);
+		REQUIRE(validity_root->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_CONSTANT);
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+
+		SelectionVector sel(3);
+		sel.set_index(0, 0);
+		sel.set_index(1, 5);
+		sel.set_index(2, 127);
+		Vector result(LogicalType::INTEGER);
+		column.Select(TransactionData::Unversioned(), 0, state, result, sel, 3);
+		REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::INTEGER(0));
+		REQUIRE(result.GetValue(1) == Value::INTEGER(15));
+		REQUIRE(result.GetValue(2) == Value::INTEGER(381));
+		con.Commit();
+	}
+
+	SECTION("Select dispatches per segment on BITPACKING with appended transient tail") {
+		auto path = TestCreatePath("mixed_segment_bitpacking_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='bitpacking'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, i * 3 FROM range(" + std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", -1)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		auto &root = root_node->GetNode();
+		REQUIRE(root.GetCompressionFunction().type == CompressionType::COMPRESSION_BITPACKING);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+		REQUIRE(root.count == base_rows);
+		REQUIRE(column.GetSegmentTree().GetSegmentCount() == 2);
+		REQUIRE_FALSE(column.GetCompressionFunction());
+		REQUIRE_FALSE(column.GetValidityData().GetCompressionFunction());
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+
+		// Vector 0 lies inside the BITPACKING segment and should gather directly into a flat vector.
+		{
+			SelectionVector sel(4);
+			sel.set_index(0, 0);
+			sel.set_index(1, 5);
+			sel.set_index(2, 64);
+			sel.set_index(3, 127);
+			Vector result(LogicalType::INTEGER);
+			column.Select(TransactionData::Unversioned(), 0, state, result, sel, 4);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+			REQUIRE(result.GetValue(0) == Value::INTEGER(0));
+			REQUIRE(result.GetValue(1) == Value::INTEGER(15));
+			REQUIRE(result.GetValue(2) == Value::INTEGER(192));
+			REQUIRE(result.GetValue(3) == Value::INTEGER(381));
+		}
+
+		// Vector 2 crosses BITPACKING and UNCOMPRESSED segments; both support Select and gather into a flat vector.
+		column.Skip(state, STANDARD_VECTOR_SIZE);
+		{
+			SelectionVector sel(2);
+			sel.set_index(0, 0);
+			sel.set_index(1, 100);
+			Vector result(LogicalType::INTEGER);
+			column.Select(TransactionData::Unversioned(), 2, state, result, sel, 2);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+			REQUIRE(result.GetValue(0) == Value::INTEGER(NumericCast<int32_t>(STANDARD_VECTOR_SIZE * 2 * 3)));
+			REQUIRE(result.GetValue(1) == Value::INTEGER(-1));
+		}
+		con.Commit();
+	}
+
+	SECTION("Select across DICT_FSST and transient tail preserves NULLs") {
+		auto path = TestCreatePath("mixed_segment_dict_fsst_null_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='dict_fsst'"));
+		const string pad = "_padding_padding_padding_padding";
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, s VARCHAR)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, CASE WHEN i % 8 = 0 THEN NULL "
+		                          "ELSE 'val_' || (i % 4)::VARCHAR || '" +
+		                          pad + "' END FROM range(" + std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", NULL), (" +
+		                          std::to_string(base_rows + 1) + ", 'tail_val')"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_DICT_FSST);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+		auto validity_root = column.GetValidityData().GetSegmentTree().GetRootSegment();
+		REQUIRE(validity_root);
+		REQUIRE(validity_root->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_EMPTY);
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+
+		// Vector 0 lies inside the DICT_FSST segment.
+		{
+			SelectionVector sel(4);
+			sel.set_index(0, 0);
+			sel.set_index(1, 1);
+			sel.set_index(2, 8);
+			sel.set_index(3, 9);
+			Vector result(LogicalType::VARCHAR);
+			column.Select(TransactionData::Unversioned(), 0, state, result, sel, 4);
+			REQUIRE(result.GetValue(0).IsNull());
+			REQUIRE(result.GetValue(1) == Value("val_1" + pad));
+			REQUIRE(result.GetValue(2).IsNull());
+			REQUIRE(result.GetValue(3) == Value("val_1" + pad));
+		}
+
+		// Vector 2 crosses DICT_FSST (EMPTY validity) into UNCOMPRESSED (UNCOMPRESSED validity) with NULLs on both
+		// sides.
+		column.Skip(state, STANDARD_VECTOR_SIZE);
+		{
+			SelectionVector sel(4);
+			sel.set_index(0, 0);
+			sel.set_index(1, 1);
+			sel.set_index(2, 100);
+			sel.set_index(3, 101);
+			Vector result(LogicalType::VARCHAR);
+			column.Select(TransactionData::Unversioned(), 2, state, result, sel, 4);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+			REQUIRE(result.GetValue(0).IsNull());
+			REQUIRE(result.GetValue(1) == Value("val_1" + pad));
+			REQUIRE(result.GetValue(2).IsNull());
+			REQUIRE(result.GetValue(3) == Value("tail_val"));
+		}
+		con.Commit();
+	}
+
+	SECTION("Select falls back across ALP + UNCOMPRESSED boundary") {
+		auto path = TestCreatePath("mixed_segment_alp_boundary_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='alp'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v DOUBLE)"));
+		REQUIRE_NO_FAIL(
+		    con.Query("INSERT INTO t SELECT i, (i::DOUBLE) / 10.0 FROM range(" + std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", 1000.5)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_ALP);
+		REQUIRE_FALSE(root_node->GetNode().GetCompressionFunction().select);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		column.Skip(state, STANDARD_VECTOR_SIZE * 2);
+
+		// Vector 2 crosses ALP (no Select) into UNCOMPRESSED and must fall back cleanly.
+		SelectionVector sel(2);
+		sel.set_index(0, 0);
+		sel.set_index(1, 100);
+		Vector result(LogicalType::DOUBLE);
+		column.Select(TransactionData::Unversioned(), 2, state, result, sel, 2);
+		REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::DOUBLE(static_cast<double>(STANDARD_VECTOR_SIZE * 2) / 10.0));
+		REQUIRE(result.GetValue(1) == Value::DOUBLE(1000.5));
+		con.Commit();
+	}
+
+	SECTION("Select falls back when validity uses ROARING across segment boundary") {
+		auto path = TestCreatePath("mixed_segment_roaring_validity_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='roaring'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, CASE WHEN i % 100 = 0 THEN NULL ELSE i * 3 END FROM range(" +
+		                          std::to_string(base_rows) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + std::to_string(base_rows) + ", NULL), (" +
+		                          std::to_string(base_rows + 1) + ", -1)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().select != nullptr);
+		auto validity_root = column.GetValidityData().GetSegmentTree().GetRootSegment();
+		REQUIRE(validity_root);
+		auto validity_tail = column.GetValidityData().GetSegmentTree().GetNextSegment(*validity_root);
+		REQUIRE(validity_tail);
+		REQUIRE(validity_root->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_ROARING);
+		REQUIRE_FALSE(validity_root->GetNode().GetCompressionFunction().select);
+		REQUIRE(validity_tail->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+
+		// Vector 0 lies inside the ROARING validity segment (no Select) and must fall back cleanly.
+		{
+			SelectionVector sel(2);
+			sel.set_index(0, 0);
+			sel.set_index(1, 5);
+			Vector result(LogicalType::INTEGER);
+			column.Select(TransactionData::Unversioned(), 0, state, result, sel, 2);
+			REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+			REQUIRE(result.GetValue(0).IsNull());
+			REQUIRE(result.GetValue(1) == Value::INTEGER(15));
+		}
+
+		// Vector 2 crosses ROARING validity into UNCOMPRESSED validity and must fall back cleanly.
+		column.Skip(state, STANDARD_VECTOR_SIZE);
+		{
+			SelectionVector sel(3);
+			sel.set_index(0, 1);
+			sel.set_index(1, 100);
+			sel.set_index(2, 101);
+			Vector result(LogicalType::INTEGER);
+			column.Select(TransactionData::Unversioned(), 2, state, result, sel, 3);
+			REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+			const auto row1 = STANDARD_VECTOR_SIZE * 2 + 1;
+			REQUIRE(result.GetValue(0) == Value::INTEGER(NumericCast<int32_t>(row1 * 3)));
+			REQUIRE(result.GetValue(1).IsNull());
+			REQUIRE(result.GetValue(2) == Value::INTEGER(-1));
+		}
+		con.Commit();
+	}
+
+	SECTION("Select skips exhausted segment lacking Select at exact vector boundary") {
+		auto path = TestCreatePath("mixed_segment_alp_exact_boundary_select.db");
+		DeleteDatabase(path);
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("SET force_compression='alp'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (id INTEGER PRIMARY KEY, v DOUBLE)"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT i, (i::DOUBLE) / 10.0 FROM range(" +
+		                          std::to_string(STANDARD_VECTOR_SIZE) + ") r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO t SELECT " + std::to_string(STANDARD_VECTOR_SIZE) +
+		                          " + i, 1000.5 + i FROM range(10) r(i)"));
+
+		con.BeginTransaction();
+		auto &column = GetRowGroupColumn(con, "t", 1);
+		auto root_node = column.GetSegmentTree().GetRootSegment();
+		REQUIRE(root_node);
+		auto tail_node = column.GetSegmentTree().GetNextSegment(*root_node);
+		REQUIRE(tail_node);
+		REQUIRE(root_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_ALP);
+		REQUIRE_FALSE(root_node->GetNode().GetCompressionFunction().select);
+		REQUIRE(tail_node->GetNode().GetCompressionFunction().type == CompressionType::COMPRESSION_UNCOMPRESSED);
+		REQUIRE(root_node->GetNode().count == STANDARD_VECTOR_SIZE);
+
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+
+		// Vector 0 lies in the ALP segment (no Select) and falls back to Scan + Slice (dictionary output).
+		{
+			SelectionVector sel(2);
+			sel.set_index(0, 0);
+			sel.set_index(1, 5);
+			Vector result(LogicalType::DOUBLE);
+			column.Select(TransactionData::Unversioned(), 0, state, result, sel, 2);
+			REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+			REQUIRE(result.GetValue(0) == Value::DOUBLE(0.0));
+			REQUIRE(result.GetValue(1) == Value::DOUBLE(0.5));
+		}
+
+		// state.current still sits at the end of the exhausted ALP segment; Vector 1 lies entirely in the UNCOMPRESSED
+		// tail and should skip the exhausted segment to use specialized Select directly.
+		REQUIRE(state.current == root_node);
+		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
+		{
+			SelectionVector sel(1);
+			sel.set_index(0, 3);
+			Vector result(LogicalType::DOUBLE);
+			column.Select(TransactionData::Unversioned(), 1, state, result, sel, 1);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+			REQUIRE(result.GetValue(0) == Value::DOUBLE(1003.5));
+		}
+		con.Commit();
 	}
 }
