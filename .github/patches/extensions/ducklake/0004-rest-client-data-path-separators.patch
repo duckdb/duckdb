@@ -30,34 +30,55 @@ index b55f057f4..f293cc388 100644
  	return path; // LCOV_EXCL_LINE: a path that merely starts with the name of the data path
  }
 diff --git a/src/storage/ducklake_initializer.cpp b/src/storage/ducklake_initializer.cpp
-index f021fdd9b..049735c70 100644
+index f021fdd9b..e765cf194 100644
 --- a/src/storage/ducklake_initializer.cpp
 +++ b/src/storage/ducklake_initializer.cpp
-@@ -425,8 +425,13 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
+@@ -425,8 +425,9 @@ void DuckLakeInitializer::LoadExistingDuckLake(DuckLakeTransaction &transaction)
  			} else {
  				// the client of a REST catalog can have another view of the data path than the server
  				bool is_rest = catalog.MetadataType() == "rest";
 -				if (is_rest && options.data_path != metadata_manager.LoadPath(tag.value)) {
 -					catalog.GetRESTClient().SetPathMapping(options.data_path, metadata_manager.LoadPath(tag.value));
-+				if (is_rest) {
-+					// the server gets paths with its own separator, the last character of its data path
-+					auto server_path =
-+					    StringUtil::EndsWith(tag.value, "\\") ? StringUtil::Replace(tag.value, "/", "\\") : tag.value;
-+					if (options.data_path != server_path) {
-+						catalog.GetRESTClient().SetPathMapping(options.data_path, server_path);
-+					}
++				if (is_rest && options.data_path != tag.value) {
++					// the data path of the server keeps its separators, the client can run on another system
++					catalog.GetRESTClient().SetPathMapping(options.data_path, tag.value);
  				}
  				// verify that they match if override_data_path is not set to true
  				if (metadata_manager.StorePath(options.data_path) != tag.value && !options.override_data_path &&
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index 4e282009b..1ad27d560 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -7943,7 +7943,8 @@ string DuckLakeMetadataManager::FromRelativePath(const DuckLakePath &path, const
+ DuckLakePath DuckLakeMetadataManager::GetRelativePath(const string &path, const string &data_path,
+                                                       const string &separator) {
+ 	DuckLakePath result;
+-	if (StringUtil::StartsWith(path, data_path)) {
++	// on Windows both can have slashes and backslashes
++	if (StringUtil::StartsWith(LoadPath(path, separator), LoadPath(data_path, separator))) {
+ 		result.path = path.substr(data_path.size());
+ 		result.path_is_relative = true;
+ 	} else {
 diff --git a/test/sql/rest/rest_connect.test b/test/sql/rest/rest_connect.test
-index 0f6bd0e12..04c35e93d 100644
+index 0f6bd0e12..a6e76df96 100644
 --- a/test/sql/rest/rest_connect.test
 +++ b/test/sql/rest/rest_connect.test
-@@ -79,6 +79,41 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
+@@ -79,6 +79,58 @@ SELECT count(*) FROM glob('{TEST_DIR}/{BASE_TEST_NAME}_rest_files/**/*.parquet')
  ----
  0
  
-+# the paths of a schema, of a table in it and of an added file are mapped as well
++# the paths of a schema, of a table in it and of an added file are mapped as well, on Windows also with slashes
++statement ok
++DETACH dl
++
++statement ok
++SET VARIABLE client_files = replace('{TEST_DIR}/rest_connect_client_files', '\', '/')
++
++set variable client_files <variable:client_files>
++
++statement ok
++ATTACH 'ducklake:rest:{rest_server}' AS dl (DATA_PATH '{client_files}', DATA_INLINING_ROW_LIMIT 0)
++
 +statement ok
 +BEGIN
 +
@@ -71,10 +92,10 @@ index 0f6bd0e12..04c35e93d 100644
 +COMMIT
 +
 +statement ok
-+COPY (SELECT 44 AS i) TO '{TEST_DIR}/rest_connect_client_files/added.parquet' (FORMAT parquet)
++COPY (SELECT 44 AS i) TO '{client_files}/added.parquet' (FORMAT parquet)
 +
 +statement ok
-+CALL ducklake_add_data_files('dl', 't', '{TEST_DIR}/rest_connect_client_files/added.parquet', schema => 's')
++CALL ducklake_add_data_files('dl', 't', '{client_files}/added.parquet', schema => 's')
 +
 +query I
 +SELECT i FROM dl.s.t ORDER BY i
@@ -82,15 +103,21 @@ index 0f6bd0e12..04c35e93d 100644
 +43
 +44
 +
-+# the server stores no path of the client
-+query I rest_db:rest_server_con
-+SELECT count(*) FROM (
-+	SELECT path FROM __ducklake_metadata_rest_lake.ducklake_schema
-+	UNION ALL SELECT path FROM __ducklake_metadata_rest_lake.ducklake_table
-+	UNION ALL SELECT path FROM __ducklake_metadata_rest_lake.ducklake_data_file)
-+WHERE path LIKE '%client_files%'
++# the server stores its own paths, relative to the data path, the schema or the table that they are in
++query II rest_db:rest_server_con
++SELECT regexp_replace(regexp_replace(path, '[0-9a-f]{8}-[0-9a-f-]{27}', 'UUID'), '^.*{BASE_TEST_NAME}_rest_files', 'DATA_PATH'), path_is_relative::BOOLEAN
++FROM (
++	SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_schema
++	UNION ALL SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_table
++	UNION ALL SELECT path, path_is_relative FROM __ducklake_metadata_rest_lake.ducklake_data_file)
++ORDER BY ALL
 +----
-+0
++DATA_PATH/added.parquet	false
++ducklake-UUID.parquet	true
++main/	true
++s/	true
++t/	true
++t/	true
 +
  statement ok
  DETACH dl
