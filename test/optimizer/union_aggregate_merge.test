@@ -340,6 +340,25 @@ SELECT store, sum(amount) FROM sales WHERE month = 1 AND year = 2001 AND amount 
 3	2120
 4	2950
 
+# so does a short IN list on another column, which the scans check as an optional filter. Stores 1 and 3 are outside
+# of the list, month 4 has no rows
+
+query II
+SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 AND store IN (0, 2, 4) UNION ALL SELECT 'apr', sum(amount) FROM sales WHERE month = 4 AND store IN (0, 2, 4) UNION ALL SELECT 'feb', sum(amount) FROM sales WHERE month = 2 AND store IN (0, 2, 4) UNION ALL SELECT 'mar', sum(amount) FROM sales WHERE month = 3 AND store IN (0, 2, 4);
+----
+jan	4800
+apr	NULL
+feb	8050
+mar	4800
+
+query II
+SELECT store, sum(amount) FROM sales WHERE month = 1 AND (store = 0 OR store = 2) GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 AND (store = 0 OR store = 2) GROUP BY store ORDER BY ALL;
+----
+0	2750
+0	NULL
+2	2350
+2	2600
+
 # keys of other types
 
 query II

@@ -154,6 +154,30 @@ EXPLAIN SELECT store, sum(amount) FROM sales WHERE month = 1 AND year = 2001 AND
 ----
 physical_plan	<!REGEX>:.*Union.*
 
+# so does a short IN list, or an OR of equalities, on another column, which the scans check as an optional filter
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 AND store IN (0, 2, 4) UNION ALL SELECT 'feb', sum(amount) FROM sales WHERE month = 2 AND store IN (0, 2, 4) UNION ALL SELECT 'mar', sum(amount) FROM sales WHERE month = 3 AND store IN (0, 2, 4);
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 AND store IN (0, 2, 4) UNION ALL SELECT 'feb', sum(amount) FROM sales WHERE month = 2 AND store IN (0, 2, 4) UNION ALL SELECT 'mar', sum(amount) FROM sales WHERE month = 3 AND store IN (0, 2, 4);
+----
+physical_plan	<REGEX>:.*optional: \(store IN \(0, 2, 4\)\).*
+
+query II
+EXPLAIN SELECT store, sum(amount) FROM sales WHERE month = 1 AND (store = 0 OR store = 2) GROUP BY store UNION ALL SELECT store, sum(amount) FROM sales WHERE month = 2 AND (store = 0 OR store = 2) GROUP BY store ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+# branches whose lists differ stay apart
+
+query II
+EXPLAIN SELECT 'jan' AS name, sum(amount) FROM sales WHERE month = 1 AND store IN (0, 2, 4) UNION ALL SELECT 'feb', sum(amount) FROM sales WHERE month = 2 AND store IN (0, 2, 3);
+----
+physical_plan	<REGEX>:.*Union.*
+
 # keys of other types
 
 query II

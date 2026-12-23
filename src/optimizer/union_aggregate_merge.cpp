@@ -388,8 +388,7 @@ private:
 		}
 		for (auto &entry : get.table_filters.ColumnFilters()) {
 			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "UnionAggregateMerge");
-			if (ExpressionFilter::IsOptionalFilter(filter) || filter.expr->HasParameter() ||
-			    ExpressionBarrier::Contains(*filter.expr)) {
+			if (filter.expr->HasParameter() || ExpressionBarrier::Contains(*filter.expr)) {
 				return create();
 			}
 		}
