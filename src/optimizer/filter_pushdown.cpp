@@ -82,8 +82,7 @@ unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> 
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 		auto join_type = op->Cast<LogicalJoin>().join_type;
-		if (preserve_join_filter_evaluation &&
-		    (join_type == JoinType::SEMI || join_type == JoinType::ANTI || join_type == JoinType::MARK)) {
+		if (preserve_join_filter_evaluation && (join_type == JoinType::SEMI || join_type == JoinType::ANTI)) {
 			// A membership filter must remove rows before a residual can observe them.
 			for (auto &filter : filters) {
 				if (filter->filter->IsVolatile() || filter->filter->CanThrow()) {
