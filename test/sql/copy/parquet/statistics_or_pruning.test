@@ -1,0 +1,29 @@
+# name: test/sql/copy/parquet/statistics_or_pruning.test
+# description: Push a predicate exposed by statistics into the Parquet scan
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads = 1;
+
+statement ok
+COPY (SELECT (i % 100)::INTEGER AS top_val, (i // 2048)::DOUBLE AS score FROM range(20480) t(i))
+TO '{TEST_DIR}/statistics_or.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048);
+
+query II
+EXPLAIN ANALYZE SELECT sum(top_val) FROM '{TEST_DIR}/statistics_or.parquet'
+WHERE top_val > 999 OR score = 1.0;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 10.*
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/statistics_or.parquet' WHERE top_val > 999 OR score = 1.0;
+----
+2048
+
+# A live branch still admits rows from the other groups.
+query I
+SELECT count(*) FROM '{TEST_DIR}/statistics_or.parquet' WHERE top_val >= 0 OR score = 1.0;
+----
+20480

@@ -3,11 +3,11 @@
 
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/arg_properties.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -245,11 +245,12 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(C
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFallibilityProbe(unique_ptr<Expression> &expr) {
-	if (expr->IsVolatile() || ExpressionBarrier::Contains(*expr)) {
-		return nullptr;
-	}
+	// SimplifyFallibleComparison already excluded volatility and barriers for the entire comparison.
 	if (!expr->CanThrow()) {
 		return PropagateExpression(expr);
+	}
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+		return PropagateExpression(expr->Cast<BoundCaseExpression>(), true);
 	}
 	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return nullptr;

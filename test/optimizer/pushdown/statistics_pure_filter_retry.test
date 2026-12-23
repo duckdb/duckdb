@@ -100,3 +100,81 @@ SELECT k, 0 FROM (
 ) t WHERE CAST(h AS INTEGER) = 1;
 ----
 Could not convert string 'bad' to INT32
+
+# Removing the volatile ANTI join early can expose the unmatched row to the ON cast.
+statement ok
+CREATE TABLE matches AS SELECT i::INTEGER AS k, 3 AS v FROM range(1, 100) t(i) WHERE i <> 2;
+
+query I
+SELECT q.k
+FROM (SELECT a.k, a.x, m.v FROM a LEFT JOIN matches m ON a.k = m.k AND CAST(a.p AS INTEGER) > 0) q
+ANTI JOIN matches z ON (q.x > 999 AND random() > 0) OR q.x < 0
+WHERE q.v = 3
+ORDER BY 1;
+----
+1
+3
+
+statement ok
+INSERT INTO matches VALUES (2, 3);
+
+statement error
+SELECT q.k
+FROM (SELECT a.k, a.x, m.v FROM a LEFT JOIN matches m ON a.k = m.k AND CAST(a.p AS INTEGER) > 0) q
+ANTI JOIN matches z ON (q.x > 999 AND random() > 0) OR q.x < 0
+WHERE q.v = 3
+ORDER BY 1;
+----
+Could not convert string 'bad' to INT32
+
+# A throwing conjunct must not let the pure filter move past nextval.
+statement ok
+CREATE SEQUENCE anti_calls;
+
+query II
+SELECT q.k, q.v > 0
+FROM (SELECT k, x, nextval('anti_calls') AS v FROM a) q
+ANTI JOIN b ON (q.x > 999 AND random() > 0) OR q.x < 0
+WHERE q.k = 3 AND CAST(q.v::VARCHAR AS INTEGER) > 0;
+----
+3	true
+
+query I
+SELECT currval('anti_calls');
+----
+3
+
+statement ok
+CREATE SEQUENCE projection_calls;
+
+query II
+SELECT g, v > 0 FROM (
+	SELECT CASE WHEN (x > 999 AND random() > 0) OR x > 0 THEN k END AS g, nextval('projection_calls') AS v FROM a
+) q WHERE g = 3 AND CAST(v::VARCHAR AS INTEGER) > 0;
+----
+3	true
+
+query I
+SELECT currval('projection_calls');
+----
+3
+
+# CTE pushdown must still see the original partition expression.
+statement ok
+CREATE TABLE partitions AS SELECT x, k <> 2 AS flag FROM a;
+
+statement ok
+CREATE SEQUENCE window_calls;
+
+query II
+WITH m AS MATERIALIZED (SELECT * FROM partitions)
+SELECT count(*), min(v) > 0 FROM (
+	SELECT flag, sum(nextval('window_calls')) OVER (PARTITION BY (x > 999 AND random() > 0) OR flag) AS v FROM m
+) q WHERE flag;
+----
+2	true
+
+query I
+SELECT currval('window_calls');
+----
+3

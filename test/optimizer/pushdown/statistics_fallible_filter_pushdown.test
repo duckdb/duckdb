@@ -60,6 +60,26 @@ WHERE a.x * a.x BETWEEN 100000 AND a.x + 2147483647 OR b.y = 1;
 ----
 Overflow in addition of INT32
 
+# Once the first comparison is proven false, the next disjunct still needs statistics.
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id)
+WHERE abs(a.x - 50) > 1000 OR a.x > 999 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+# The probe must prove both CASE branches safe.
+query II
+EXPLAIN (FORMAT JSON) SELECT a.id FROM a LEFT JOIN b USING (id)
+WHERE CASE WHEN a.x >= 0 THEN abs(a.x - 50) ELSE 1 END > 1000 OR b.y = 1;
+----
+physical_plan	<REGEX>:(?s).*"Table": "[^"]*\.b"[^}]*"Filters": "\(y = 1\)".*"Join Type": "INNER".*
+
+statement error
+SELECT count(*) FROM a LEFT JOIN b USING (id)
+WHERE CASE WHEN a.x = 2 THEN a.x + 2147483647 ELSE 1 END > 1000 OR b.y = 1;
+----
+Overflow in addition of INT32
+
 statement ok
 INSERT INTO a VALUES (0, -2147483648);
 

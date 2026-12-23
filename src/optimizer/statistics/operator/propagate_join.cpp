@@ -2,6 +2,7 @@
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -452,18 +453,20 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalJoin
 		ResetAdditiveStatistics(join.children[1]->GetColumnBindings());
 	}
 
-	// then propagate into the join conditions
-	switch (join.type) {
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
-	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
-		PropagateStatistics(join.Cast<LogicalComparisonJoin>(), node_ptr);
-		break;
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
-		PropagateStatistics(join.Cast<LogicalAnyJoin>(), node_ptr);
-		break;
-	default:
-		break;
+	// A volatile join blocks filters from reaching its inputs during a pushdown retry.
+	if (mode != StatisticsPropagationMode::FILTER_SIMPLIFICATION || !JoinToSemiJoin::HasVolatileExpression(join)) {
+		switch (join.type) {
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+			PropagateStatistics(join.Cast<LogicalComparisonJoin>(), node_ptr);
+			break;
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+			PropagateStatistics(join.Cast<LogicalAnyJoin>(), node_ptr);
+			break;
+		default:
+			break;
+		}
 	}
 
 	if (adds_null_on_right) {

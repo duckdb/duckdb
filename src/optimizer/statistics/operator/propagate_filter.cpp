@@ -345,8 +345,14 @@ void StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 	auto &children = conjunction.GetChildrenMutable();
 	const auto is_and = conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
 
+	bool resume_propagation = false;
 	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 		auto &child = children[child_idx];
+		if (resume_propagation) {
+			PropagateExpression(child);
+		}
+		// Conjunction propagation stopped at the first fallible child. Continue only if it simplifies safely.
+		resume_propagation = resume_propagation || child->CanThrow();
 		SimplifyFilter(child);
 		if (!IsRemovable(*child)) {
 			// Later constants must not erase this effect.

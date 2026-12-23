@@ -19,7 +19,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 		over_expr.PartitionsStatsMutable().clear();
 		over_expr.ExprStatsMutable().clear();
 		for (auto &expr : over_expr.PartitionsMutable()) {
-			over_expr.PartitionsStatsMutable().push_back(PropagateExpression(expr));
+			over_expr.PartitionsStatsMutable().push_back(PropagatePushdownBinding(expr));
 		}
 		for (auto &bound_order : over_expr.OrderByMutable()) {
 			bound_order.stats = PropagateExpression(bound_order.expression);

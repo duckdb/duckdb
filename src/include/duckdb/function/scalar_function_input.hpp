@@ -54,7 +54,8 @@ struct FunctionStatisticsPruneInput {
 struct FunctionStatisticsInput {
 	FunctionStatisticsInput(BoundFunctionExpression &expr_p, cow_ptr<FunctionData> &bind_data_p,
 	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p,
-	                        optional_ptr<StatisticsPropagator> propagator_p = nullptr, bool is_fallibility_probe_p = false)
+	                        optional_ptr<StatisticsPropagator> propagator_p = nullptr,
+	                        bool is_fallibility_probe_p = false)
 	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p),
 	      propagator(propagator_p), is_fallibility_probe(is_fallibility_probe_p) {
 	}

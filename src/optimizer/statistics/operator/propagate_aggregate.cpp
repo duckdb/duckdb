@@ -572,12 +572,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalAggr
 	const bool group_rows_can_repeat = aggr.grouping_sets.size() > 1;
 	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
 		auto &group = aggr.groups[group_idx];
-		// Keep the original key for CanInlineGroupBindings if another filter triggers pushdown.
-		unique_ptr<Expression> copy;
-		if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION && (group->IsVolatile() || group->CanThrow())) {
-			copy = group->Copy();
-		}
-		auto stats = PropagateExpression(copy ? copy : group);
+		auto stats = PropagatePushdownBinding(group);
 		if (stats && GroupingSetCanIntroduceNull(aggr, group_idx)) {
 			stats->Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 		}

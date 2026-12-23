@@ -4,15 +4,17 @@
 namespace duckdb {
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundCaseExpression &bound_case,
-                                                                     unique_ptr<Expression> &expr_ptr) {
-	// propagate in all the children
+                                                                     bool probe_fallible) {
+	auto propagate = [&](unique_ptr<Expression> &child) {
+		return probe_fallible ? PropagateFallibilityProbe(child) : PropagateExpression(child);
+	};
 	if (bound_case.Operand()) {
-		PropagateExpression(bound_case.OperandMutable());
+		propagate(bound_case.OperandMutable());
 	}
-	auto result_stats = PropagateExpression(bound_case.ElseMutable());
+	auto result_stats = propagate(bound_case.ElseMutable());
 	for (auto &case_check : bound_case.CaseChecksMutable()) {
-		PropagateExpression(case_check.when_expr);
-		auto then_stats = PropagateExpression(case_check.then_expr);
+		propagate(case_check.when_expr);
+		auto then_stats = propagate(case_check.then_expr);
 		if (!then_stats) {
 			result_stats.reset();
 		} else if (result_stats) {
