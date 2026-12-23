@@ -334,6 +334,38 @@ public:
 		return result;
 	}
 
+	//! Whether two types are equal apart from aliases and the coordinate system of a GEOMETRY
+	static bool EqualsIgnoringAlias(const LogicalType &left, const LogicalType &right) {
+		if (left.id() != right.id() || left.InternalType() != right.InternalType()) {
+			return false;
+		}
+		if (left.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+		switch (left.InternalType()) {
+		case PhysicalType::STRUCT: {
+			auto &left_children = StructType::GetChildTypes(left);
+			auto &right_children = StructType::GetChildTypes(right);
+			if (left_children.size() != right_children.size()) {
+				return false;
+			}
+			for (idx_t child_idx = 0; child_idx < left_children.size(); child_idx++) {
+				if (!EqualsIgnoringAlias(left_children[child_idx].second, right_children[child_idx].second)) {
+					return false;
+				}
+			}
+			return true;
+		}
+		case PhysicalType::LIST:
+			return EqualsIgnoringAlias(ListType::GetChildType(left), ListType::GetChildType(right));
+		case PhysicalType::ARRAY:
+			return ArrayType::GetSize(left) == ArrayType::GetSize(right) &&
+			       EqualsIgnoringAlias(ArrayType::GetChildType(left), ArrayType::GetChildType(right));
+		default:
+			return left.WithAlias(string()) == right.WithAlias(string());
+		}
+	}
+
 	static bool TypeRequiresAssignment(const LogicalType &type) {
 		switch (type.id()) {
 		case LogicalTypeId::SQLNULL:
@@ -489,7 +521,8 @@ public:
 				                             qualified_name.ToString(), arguments.size(), children.size());
 			}
 			for (idx_t arg_idx = 0; arg_idx < arguments.size(); arg_idx++) {
-				if (arguments[arg_idx].IsComplete() && children[arg_idx]->GetReturnType() != arguments[arg_idx]) {
+				if (arguments[arg_idx].IsComplete() &&
+				    !EqualsIgnoringAlias(children[arg_idx]->GetReturnType(), arguments[arg_idx])) {
 					throw SerializationException("Function %s states type %s for argument %llu, which has type %s",
 					                             qualified_name.ToString(), arguments[arg_idx].ToString(), arg_idx + 1,
 					                             children[arg_idx]->GetReturnType().ToString());
