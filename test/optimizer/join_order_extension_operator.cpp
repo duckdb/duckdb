@@ -144,13 +144,13 @@ public:
 		switch (marker) {
 		case ExtensionMarker::SOURCE: {
 			auto rows = make_uniq<ColumnDataCollection>(context, types);
-			DataChunk chunk;
-			chunk.Initialize(context, types);
 			for (idx_t row = 0; row < 3; row++) {
+				DataChunk chunk;
+				chunk.Initialize(context, types);
 				chunk.data[0].Append(Value::BIGINT(NumericCast<int64_t>(row)));
+				chunk.CheckCardinality(1);
+				rows->Append(chunk);
 			}
-			chunk.CheckCardinality(3);
-			rows->Append(chunk);
 			return planner.Make<PhysicalColumnDataScan>(types, PhysicalOperatorType::COLUMN_DATA_SCAN,
 			                                            estimated_cardinality, std::move(rows));
 		}
@@ -247,6 +247,19 @@ idx_t CountOperators(LogicalOperator &op, LogicalOperatorType type) {
 	return result;
 }
 
+optional_ptr<LogicalOperator> FindOperator(LogicalOperator &op, LogicalOperatorType type) {
+	if (op.type == type) {
+		return op;
+	}
+	for (auto &child : op.children) {
+		auto result = FindOperator(*child, type);
+		if (result) {
+			return result;
+		}
+	}
+	return nullptr;
+}
+
 struct ExtensionOperatorTest {
 	ExtensionOperatorTest() : db(nullptr), con(db) {
 		OptimizerExtension extension;
@@ -259,9 +272,7 @@ struct ExtensionOperatorTest {
 		                          "SELECT i % 2000 AS message, i % 200 AS tag FROM range(4000) t(i)"));
 	}
 
-	//! Check the result, and that the extension operator survives in a plan without cross products
-	void Check(const string &query, const vector<Value> &expected) {
-		INFO(query);
+	unique_ptr<LogicalOperator> GetPlan(const string &query) {
 		con.BeginTransaction();
 		Parser parser(*con.context);
 		parser.ParseQuery(query);
@@ -270,6 +281,23 @@ struct ExtensionOperatorTest {
 		Optimizer optimizer(*planner.binder, *con.context);
 		auto plan = optimizer.Optimize(std::move(planner.plan));
 		con.Commit();
+		return plan;
+	}
+
+	//! The estimated cardinality of the first operator of this type in the plan
+	idx_t GetEstimate(const string &query, LogicalOperatorType type) {
+		INFO(query);
+		auto plan = GetPlan(query);
+		INFO(plan->ToString());
+		auto op = FindOperator(*plan, type);
+		REQUIRE(op);
+		return op->estimated_cardinality;
+	}
+
+	//! Check the result, and that the extension operator survives in a plan without cross products
+	void Check(const string &query, const vector<Value> &expected) {
+		INFO(query);
+		auto plan = GetPlan(query);
 		INFO(plan->ToString());
 		CHECK(CountOperators(*plan, LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) == 1);
 		CHECK(CountOperators(*plan, LogicalOperatorType::LOGICAL_CROSS_PRODUCT) == 0);
@@ -379,4 +407,28 @@ TEST_CASE("Filters and relations do not move across an extension operator",
 	           {20, 4000, 4000});
 	test.Check("SELECT count(*), min(n), max(n) FROM tag t JOIN " + subquery + " ON t.id = f.id WHERE t.id < 5",
 	           {20, 4000, 4000});
+}
+
+TEST_CASE("Estimates of joins with an extension operator", "[optimizer][join_order][extension_operator]") {
+	ExtensionOperatorTest test;
+	const auto join = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+	SECTION("the cardinality and distinct counts of the child pass through") {
+		const string query = "SELECT count(*) FROM (SELECT creator FROM message%s) f "
+		                     "JOIN (SELECT creator FROM message%s) g ON f.creator = g.creator";
+		const string marker = " LIMIT 4200000001";
+		CHECK(test.GetEstimate(StringUtil::Format(query, marker, marker), join) ==
+		      test.GetEstimate(StringUtil::Format(query, "", ""), join));
+	}
+	SECTION("an estimate made before join ordering is not kept") {
+		// EXCEPT ALL estimates its inputs before join ordering, when the filter is not yet accounted for
+		CHECK(test.GetEstimate("SELECT m.id FROM message m JOIN "
+		                       "(SELECT id FROM person WHERE id = 5 LIMIT 4200000001) f "
+		                       "ON m.creator = f.id EXCEPT ALL SELECT id FROM tag",
+		                       join) < 100);
+	}
+	SECTION("an operator without children is not estimated to be empty") {
+		CHECK(test.GetEstimate("SELECT count(*) FROM message m JOIN "
+		                       "(SELECT id FROM person LIMIT 4200000005) f ON m.creator = f.id",
+		                       join) > 10);
+	}
 }
