@@ -39,7 +39,7 @@ false
 statement error
 CALL register_external_resource('mock@local', 'r1', MAP {'id': 'abc'}, deleter_function := 'other_destroy');
 ----
-<REGEX>:.*external resource "r1" is already registered with uri := 'quack:localhost:9494', attached_db_type := 'quack' and deleter_function := 'mock_destroy'. A record cannot be changed in place: run deregister_external_resource\('r1', type := 'mock@local', handle := MAP \{'id': 'abc'\}::MAP\(VARCHAR, VARCHAR\)\) to free it, then register again.*
+<REGEX>:.*external resource "r1" is already registered with uri := 'quack:localhost:9494', attached_db_type := 'quack' and deleter_function := 'mock_destroy'. A record cannot be changed in place: run CALL deregister_external_resource\('r1', type := 'mock@local', handle := MAP \{'id': 'abc'\}::MAP\(VARCHAR, VARCHAR\)\) to free it, then register again.*
 
 # Also when the stored record has no metadata and the new registration brings some.
 statement error

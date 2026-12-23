@@ -1,0 +1,56 @@
+# name: test/sql/attach/external_resource_reregister_lazy.test
+# description: register_external_resource over a REGISTER record is refused: the record cannot lose its derived teardown in place
+# group: [attach]
+
+statement ok
+CREATE SEQUENCE destroy_calls;
+
+statement ok
+CREATE MACRO p_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO p_destroy(h) AS TABLE SELECT nextval('destroy_calls') AS n;
+
+statement ok
+CALL register_external_resource_type('p@t', kind := 'catalog', create_function := 'noop',
+    status_function := 'p_status', destroy_function := 'p_destroy');
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'p@t' AS shared FROM MAP {'id': 'a'};
+
+# The REGISTER record is lazy: DESTROY derives its teardown from the type. register_external_resource without
+# deleter_function says there is none - that cannot be changed in place, so it is refused, not a silent no-op.
+statement error
+CALL register_external_resource('p@t', 'shared', MAP {'id': 'a'});
+----
+<REGEX>:.*external resource "shared" is already registered by REGISTER.*cannot be changed in place.*
+
+query TTTT
+DESTROY EXTERNAL RESOURCE shared;
+----
+destroyed	shared	p@t	{id=a}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+1
+
+# The other direction stays a no-op: a lazy record carries no metadata, so an existing explicit record covers it.
+statement ok
+CALL register_external_resource('p@t', 'explicit', MAP {'id': 'b'});
+
+query TTTT
+REGISTER EXTERNAL RESOURCE 'p@t' AS explicit FROM MAP {'id': 'b'};
+----
+pre-existing	explicit	p@t	{id=b}
+
+# The record stayed explicit: DESTROY removes it without deriving a teardown.
+query TTTT
+DESTROY EXTERNAL RESOURCE explicit;
+----
+deregistered	explicit	p@t	{id=b}
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
+----
+1

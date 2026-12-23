@@ -37,14 +37,15 @@ SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'destroy_calls';
 ----
 1
 
-# register_external_resource without deleter_function says there is no teardown: DESTROY only removes the record.
+# register_external_resource without deleter_function says there is no teardown: DESTROY only removes the
+# record, and says so.
 statement ok
 CALL register_external_resource('lz@dd', 'adopted', MAP {'id': 'b'});
 
 query TTTT
 DESTROY EXTERNAL RESOURCE adopted;
 ----
-destroyed	adopted	lz@dd	{id=b}
+deregistered	adopted	lz@dd	{id=b}
 
 # The destroy callback did not run again.
 query I

@@ -127,6 +127,22 @@ string QualifyTableCallback(ClientContext &context, const string &name) {
 	return QualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name).ToString();
 }
 
+Value ExternalResourcesManager::NormalizeHandle(const Value &handle) {
+	if (handle.IsNull() || handle.type().id() != LogicalTypeId::MAP) {
+		return handle;
+	}
+	vector<Value> keys, values;
+	for (auto &entry : MapValue::GetChildren(handle)) {
+		auto &kv = StructValue::GetChildren(entry);
+		if (kv[1].IsNull()) {
+			continue;
+		}
+		keys.push_back(kv[0]);
+		values.push_back(kv[1]);
+	}
+	return Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(keys), std::move(values));
+}
+
 ExternalResourcesManager &ExternalResourcesManager::Get(DatabaseInstance &db) {
 	return db.GetExternalResourcesManager();
 }
@@ -142,6 +158,8 @@ void ExternalResourcesManager::Add(ExternalResource instance) {
 	if (instance.type.empty()) {
 		throw InvalidInputException("external resource \"%s\": a type is required", instance.name);
 	}
+	instance.handle = NormalizeHandle(instance.handle);
+	instance.deleter_payload = NormalizeHandle(instance.deleter_payload);
 	lock_guard<mutex> guard(lock);
 	for (auto &existing : instances) {
 		if (existing.name == instance.name) {
@@ -155,9 +173,9 @@ static bool SameRecord(const ExternalResource &a, const ExternalResource &b) {
 	return a.name == b.name && a.type == b.type && Value::NotDistinctFrom(a.handle, b.handle);
 }
 
-//! The deregister call that removes exactly this record, quoted so it can be run as given.
+//! The deregister statement that removes exactly this record, quoted so it can be run as given.
 static string DeregisterCall(const ExternalResource &record) {
-	return StringUtil::Format("deregister_external_resource(%s, type := %s, handle := %s)",
+	return StringUtil::Format("CALL deregister_external_resource(%s, type := %s, handle := %s)",
 	                          Value(record.name).ToSQLString(), Value(record.type).ToSQLString(),
 	                          record.handle.ToSQLString());
 }
@@ -169,6 +187,8 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 	if (instance.type.empty()) {
 		throw InvalidInputException("external resource \"%s\": a type is required", instance.name);
 	}
+	instance.handle = NormalizeHandle(instance.handle);
+	instance.deleter_payload = NormalizeHandle(instance.deleter_payload);
 	lock_guard<mutex> guard(lock);
 	for (auto &existing : instances) {
 		if (!SameRecord(existing, instance)) {
@@ -177,6 +197,16 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 		// A lazy record carries no metadata of its own, so an existing record covers it. An explicit
 		// registration must not silently drop metadata that differs from the stored record: the record
 		// cannot be changed in place, so that is an error, not a no-op.
+		if (!instance.lazy && existing.lazy) {
+			// Lazy-ness is metadata too: a lazy record lets DESTROY derive its teardown from the type,
+			// an explicit one says the caller decides. Leaving the record lazy would silently keep a
+			// teardown the caller did not ask for.
+			throw InvalidInputException(
+			    "external resource \"%s\" is already registered by REGISTER, which lets DESTROY derive its "
+			    "teardown from the type. A record cannot be changed in place: run %s to free it, then register "
+			    "again",
+			    instance.name, DeregisterCall(existing));
+		}
 		if (!instance.lazy && (existing.uri != instance.uri || existing.attached_db_type != instance.attached_db_type ||
 		                       existing.deleter_function != instance.deleter_function)) {
 			// An unset field was registered as NULL, so it is named as NULL, not as an empty string.
@@ -240,8 +270,10 @@ static int64_t FindUnique(const vector<ExternalResource> &instances, const strin
 
 unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name, const string &type,
                                                               const Value &handle) {
+	// The selector meets the same normalization the records got on the way in.
+	auto handle_selector = NormalizeHandle(handle);
 	lock_guard<mutex> guard(lock);
-	auto index = FindUnique(instances, name, type, handle);
+	auto index = FindUnique(instances, name, type, handle_selector);
 	if (index < 0) {
 		return nullptr;
 	}

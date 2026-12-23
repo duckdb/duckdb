@@ -22,6 +22,7 @@
       "paths": [
         "test/sql/table_function/external_resource_types.test",
         "test/sql/table_function/create_external_resource.test",
+        "test/sql/table_function/create_external_resource_timeout.test_slow",
         "test/sql/table_function/register_external_resource.test",
         "test/sql/table_function/external_resource_logging.test",
         "test/sql/table_function/external_resource_discovery.test",
@@ -203,6 +204,7 @@
         "test/sql/attach/external_resource_destroy_deleter.test",
         "test/sql/attach/external_resource_destroy_catalog.test",
         "test/sql/attach/external_resource_reregister_lazy.test",
+        "test/sql/attach/external_resource_json_handle.test",
         "test/sql/attach/external_resource_register_records.test",
         "test/sql/attach/external_resource_register_from.test",
         "test/sql/attach/external_resource_statements.test",
