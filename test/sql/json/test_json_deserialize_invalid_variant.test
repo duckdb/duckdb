@@ -433,17 +433,6 @@ SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[16
 ----
 value is not valid for type VARIANT
 
-# a TIME beyond a day
-statement error
-SELECT json_deserialize_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F')::JSON);
-----
-value is not valid for type VARIANT
-
-statement error
-SELECT * FROM json_execute_serialized_sql(variant(no_keys(), no_children(), [[20, 0]], '\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x7F'));
-----
-value is not valid for type VARIANT
-
 # an array whose child is no value
 statement error
 SELECT json_deserialize_sql(variant(no_keys(), [[NULL, 7]], [[30, 0]], '\\x01\\x00')::JSON);

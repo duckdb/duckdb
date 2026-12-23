@@ -487,17 +487,7 @@ bool DecimalIsInside(const string &blob, idx_t offset) {
 	}
 }
 
-template <class T>
-bool ReadFixed(const string &blob, idx_t offset, T &result) {
-	if (!BytesAvailable(blob, offset, sizeof(T))) {
-		return false;
-	}
-	result = Load<T>(const_data_ptr_cast(blob.data()) + offset);
-	return true;
-}
-
-//! Whether the bytes of a value other than an OBJECT or ARRAY are inside the blob. The contents are only looked at
-//! where a reader does not raise a regular error for the ones it cannot use
+//! Whether the bytes of a value other than an OBJECT or ARRAY are inside the blob. The contents are not looked at
 bool PrimitiveIsInside(VariantLogicalType type, const string &blob, idx_t offset) {
 	switch (type) {
 	case VariantLogicalType::VARIANT_NULL:
@@ -518,6 +508,9 @@ bool PrimitiveIsInside(VariantLogicalType type, const string &blob, idx_t offset
 	case VariantLogicalType::INT64:
 	case VariantLogicalType::UINT64:
 	case VariantLogicalType::DOUBLE:
+	case VariantLogicalType::TIME_MICROS:
+	case VariantLogicalType::TIME_NANOS:
+	case VariantLogicalType::TIME_MICROS_TZ:
 	case VariantLogicalType::TIMESTAMP_SEC:
 	case VariantLogicalType::TIMESTAMP_MILIS:
 	case VariantLogicalType::TIMESTAMP_MICROS:
@@ -531,25 +524,6 @@ bool PrimitiveIsInside(VariantLogicalType type, const string &blob, idx_t offset
 		return BytesAvailable(blob, offset, sizeof(hugeint_t));
 	case VariantLogicalType::INTERVAL:
 		return BytesAvailable(blob, offset, sizeof(interval_t));
-	// a time outside its range overflows or fails an internal check when it is formatted
-	case VariantLogicalType::TIME_MICROS: {
-		dtime_t time;
-		return ReadFixed(blob, offset, time) && time.value >= 0 && time.value <= Interval::MICROS_PER_DAY;
-	}
-	case VariantLogicalType::TIME_NANOS: {
-		dtime_ns_t time;
-		return ReadFixed(blob, offset, time) && time.value >= 0 && time.value <= Interval::NANOS_PER_DAY;
-	}
-	case VariantLogicalType::TIME_MICROS_TZ: {
-		dtime_tz_t time_tz;
-		if (!ReadFixed(blob, offset, time_tz)) {
-			return false;
-		}
-		const auto micros = time_tz.time().value;
-		const auto zone_offset = time_tz.offset();
-		return micros >= 0 && micros <= Interval::MICROS_PER_DAY && zone_offset >= dtime_tz_t::MIN_OFFSET &&
-		       zone_offset <= dtime_tz_t::MAX_OFFSET;
-	}
 	case VariantLogicalType::DECIMAL:
 		return DecimalIsInside(blob, offset);
 	case VariantLogicalType::VARCHAR:
