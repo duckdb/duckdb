@@ -38,12 +38,6 @@ BracketKind TokenBracket(const MatcherToken &token) {
 	return BracketKind::NONE;
 }
 
-//! String literals also carry the WORD class for name positions; alphabets mark string consumption with STRING.
-//! Read from the class: a matcher that consumed the token changed its type, also when it was backtracked over
-uint8_t TailTokenClass(const MatcherToken &token) {
-	return (token.token_class & MatcherTokenClass::STRING) ? MatcherTokenClass::STRING : token.token_class;
-}
-
 //! A skipped sequence could have come as far as the token that stopped the scan
 bool RejectTail(MatchState &state, idx_t stop_position) {
 	if (stop_position > state.context.tail_rejected_until) {
@@ -150,7 +144,8 @@ bool MatcherSequenceCheck::MightMatchTail(MatchState &state) const {
 		if (depth > 0) {
 			continue;
 		}
-		auto token_class = TailTokenClass(*token);
+		// not from the type: a matcher that consumed the token changed it, also when it was backtracked over
+		auto token_class = token->token_class;
 		if (token_class & alphabet.class_mask) {
 			continue;
 		}
@@ -222,15 +217,6 @@ uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info, const Tok
 		}
 	}
 	return token_class;
-}
-
-//! The set has the WORD class without the STRING class: its tokens include string literals, which are words too
-bool WordsWithoutStrings(const MatcherTokenSet &tokens) {
-	return (tokens.class_mask & MatcherTokenClass::WORD) && !(tokens.class_mask & MatcherTokenClass::STRING);
-}
-
-bool WordsWithoutStrings(const MatcherFirstSet &first) {
-	return WordsWithoutStrings(static_cast<const MatcherTokenSet &>(first)) || WordsWithoutStrings(first.second);
 }
 
 template <class FUN>
@@ -356,8 +342,6 @@ private:
 	BracketKind SingleBracket(const MatcherFirstSet &first, idx_t &pair_idx) const;
 	//! Whether a bracket is among the literals of a token set
 	bool HasBracket(const MatcherTokenSet &tokens) const;
-	//! The classes of the tokens an element with this FIRST set can start with, as the tail scan sees them
-	uint8_t RequiredClasses(const MatcherTokenSet &first) const;
 	//! Merges the tokens children[covered, end) consume outside of the bracket pairs among them into prefix, which
 	//! holds those of children[0, covered). False while a bracket pair is still open at end
 	bool ExtendPrefix(const NodeChildren &children, idx_t end, idx_t &covered, ConsumedTokens &prefix, bool &changed);
@@ -389,7 +373,7 @@ private:
 		return result;
 	}
 	//! No token can be consumed by the prefix and start the element, whose FIRST set has the literals of required
-	bool Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required, uint8_t required_classes) const;
+	bool Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required) const;
 
 private:
 	//! The number of bits of a token class
@@ -401,8 +385,6 @@ private:
 
 	const GrammarLiteralTable &table;
 	vector<SequenceCheckNode> nodes;
-	//! a matcher whose tokens are not known may consume a string literal through the WORD class of its sets alone
-	bool strings_match_words = false;
 	//! literal ids of the brackets of each pair of BRACKET_PAIRS
 	vector<uint16_t> open_literals;
 	vector<uint16_t> close_literals;
@@ -494,8 +476,6 @@ SequenceCheckAnalysis::SequenceCheckAnalysis(const vector<unique_ptr<Matcher>> &
 			} else {
 				child_array.resize(offset);
 				node.consumed.MarkUnbalanced();
-				// what the missing child does with a string is not known here
-				strings_match_words = strings_match_words || WordsWithoutStrings(matcher.first_set);
 			}
 		} else {
 			InitializeLeaf(node);
@@ -509,14 +489,12 @@ void SequenceCheckAnalysis::InitializeLeaf(SequenceCheckNode &node) {
 	if (!matcher.IsAtomic()) {
 		// a matcher with a match process of its own can consume anything
 		node.consumed.MarkUnbalanced();
-		strings_match_words = strings_match_words || WordsWithoutStrings(first);
 		return;
 	}
 	auto &atomic = static_cast<const AtomicMatcher &>(matcher);
 	// the sets only bound the first two tokens: the matcher has to state that it consumes nothing else
 	const bool tokens_known = !first.any && !first.one.any && !first.second.any && atomic.FirstSetsListAllTokens();
 	if (!tokens_known) {
-		strings_match_words = strings_match_words || WordsWithoutStrings(first);
 		if (atomic.ConsumesBrackets()) {
 			node.consumed.MarkUnbalanced();
 		} else {
@@ -542,13 +520,6 @@ bool SequenceCheckAnalysis::HasBracket(const MatcherTokenSet &tokens) const {
 		}
 	}
 	return false;
-}
-
-uint8_t SequenceCheckAnalysis::RequiredClasses(const MatcherTokenSet &first) const {
-	if (strings_match_words && (first.class_mask & MatcherTokenClass::WORD)) {
-		return first.class_mask | MatcherTokenClass::STRING;
-	}
-	return first.class_mask;
 }
 
 idx_t SequenceCheckAnalysis::UnwrapRules(idx_t node_index) const {
@@ -821,8 +792,7 @@ bool SequenceCheckAnalysis::Update(idx_t node_index) {
 	return changed;
 }
 
-bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required,
-                                     uint8_t required_classes) const {
+bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const MatcherTokenSet &required) const {
 	auto alphabet_base = prefix.slot * literal_words;
 	// A token's class can have two bits (an identifier is WORD | IDENTIFIER), so two masks without a common bit can
 	// still accept the same token. Test every class the tokenizer assigns (ComputeMatcherTokenClass) instead.
@@ -831,7 +801,7 @@ bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const Matcher
 	    MatcherTokenClass::STRING,   MatcherTokenClass::NUMBER,
 	    MatcherTokenClass::OPERATOR, MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR};
 	for (auto token_class : TOKEN_CLASSES) {
-		if ((token_class & prefix.class_mask) && (token_class & required_classes)) {
+		if ((token_class & prefix.class_mask) && (token_class & required.class_mask)) {
 			return false;
 		}
 	}
@@ -850,7 +820,7 @@ bool SequenceCheckAnalysis::Disjoint(const ConsumedTokens &prefix, const Matcher
 		}
 	}
 	for (idx_t word = 0; word < literal_words; word++) {
-		if (literal_pool[alphabet_base + word] & ClassLiterals(required_classes, word)) {
+		if (literal_pool[alphabet_base + word] & ClassLiterals(required.class_mask, word)) {
 			return false;
 		}
 	}
@@ -925,13 +895,11 @@ vector<CheckedSequence> SequenceCheckAnalysis::CreateSequenceChecks() {
 				// the element is inside a bracket pair of the prefix
 				continue;
 			}
-			const auto required_classes = RequiredClasses(element_first);
-			if (!Disjoint(prefix, element_first, required_classes)) {
+			if (!Disjoint(prefix, element_first)) {
 				continue;
 			}
 			// the element has to start with a token of its FIRST set
 			MatcherTokenSet required(static_cast<const MatcherTokenSet &>(element_first));
-			required.class_mask = required_classes;
 			MatcherTokenSet alphabet;
 			alphabet.class_mask = prefix.class_mask;
 			alphabet.literals.reserve(literal_words);

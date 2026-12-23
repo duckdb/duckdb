@@ -6496,10 +6496,9 @@ public:
 	}
 };
 
-enum class ProbeToken { OPEN_BRACKET, OPTIONAL_PARENTHESIS, WORD };
+enum class ProbeToken { OPEN_BRACKET, OPTIONAL_PARENTHESIS };
 
-//! Consumes one token: '(' or '[', a '(' when there is one, or a token with the WORD class, which string literals
-//! have as well
+//! Consumes one token: '(' or '[', or a '(' when there is one
 class SingleTokenProbeMatcher final : public AtomicMatcher {
 public:
 	explicit SingleTokenProbeMatcher(ProbeToken probe_token_p)
@@ -6518,9 +6517,6 @@ public:
 			break;
 		case ProbeToken::OPTIONAL_PARENTHESIS:
 			matches = token->text == "(";
-			break;
-		case ProbeToken::WORD:
-			matches = (token->token_class & MatcherTokenClass::WORD) != 0;
 			break;
 		}
 		auto start_offset = optional_idx(token->offset);
@@ -6550,15 +6546,11 @@ public:
 			first_set.AddLiteral(table.Lookup("(").LiteralId());
 			first_set.nullable = true;
 			break;
-		case ProbeToken::WORD:
-			first_set.class_mask = MatcherTokenClass::WORD;
-			break;
 		}
 		first_set.SetSingleToken();
 	}
 	bool FirstSetsListAllTokens() const override {
-		// a string literal is not in the sets of the matcher of words
-		return probe_token != ProbeToken::WORD;
+		return true;
 	}
 
 private:
@@ -6616,10 +6608,6 @@ unique_ptr<Matcher> CreateOpenBracketMatcher(const PEGKeywordHelper &) {
 
 unique_ptr<Matcher> CreateOptionalParenthesisMatcher(const PEGKeywordHelper &) {
 	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::OPTIONAL_PARENTHESIS);
-}
-
-unique_ptr<Matcher> CreateWordMatcher(const PEGKeywordHelper &) {
-	return make_uniq<SingleTokenProbeMatcher>(ProbeToken::WORD);
 }
 
 //! The value the statement returns with the rules active, or its error
@@ -6685,22 +6673,6 @@ TEST_CASE("Sequence checks accept the statements of grammar extensions", "[api][
 		                            "ProbeNChoice <- ProbeNDecoy / ProbeNSeq"};
 		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEO foo ) 'x'", CreateOptionalParenthesisMatcher) == "42");
 		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEO ( foo ) 'x'", CreateOptionalParenthesisMatcher) == "42");
-	}
-	SECTION("A matcher of words consumes a string") {
-		const vector<string> rules {
-		    "ProbeWord <- 'PROBEWORDRULE'", "ProbeWordDecoy <- 'PROBEWORD' 'PROBEWORDX'? StringLiteral 'DECOY'",
-		    "ProbeWordSeq <- 'PROBEWORD' ProbeWord NumberLiteral", "ProbeWordChoice <- ProbeWordDecoy / ProbeWordSeq"};
-		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEWORD 'x' 42", CreateWordMatcher) == "42");
-		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBEWORD abc 42", CreateWordMatcher) == "42");
-	}
-	SECTION("A string can start an element that starts with a matcher of words") {
-		const vector<string> rules {"ProbeWord <- 'PROBEWORDRULE'",
-		                            "ProbeTailDecoy <- 'PROBETAIL' 'PROBETAILX'? NumberLiteral NumberLiteral 'DECOY'",
-		                            "ProbeTailInner <- NumberLiteral+ ProbeWord 'PROBEEND'",
-		                            "ProbeTailSeq <- 'PROBETAIL' ProbeTailInner",
-		                            "ProbeTailChoice <- ProbeTailDecoy / ProbeTailSeq"};
-		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBETAIL 1 2 'x' PROBEEND", CreateWordMatcher) == "42");
-		REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBETAIL 1 2 abc PROBEEND", CreateWordMatcher) == "42");
 	}
 	SECTION("A literal that is a quoted identifier is consumed as an identifier of the prefix") {
 		REQUIRE(QueryWithSequenceCheckTestRules({"ProbeQuoteSel <- 'SELECT' ColId '\"foo\"' 'FROM' ColId"},
