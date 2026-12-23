@@ -110,10 +110,10 @@ index 0000000..8bac77a
 +endloop
 diff --git a/test/sql/storage/attach_long_path_windows.test b/test/sql/storage/attach_long_path_windows.test
 new file mode 100644
-index 0000000..b86fff6
+index 0000000..794b87e
 --- /dev/null
 +++ b/test/sql/storage/attach_long_path_windows.test
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,45 @@
 +# name: test/sql/storage/attach_long_path_windows.test
 +# description: Attach SQLite databases by a path with the long path prefix of Windows and by a path of more than 1040 bytes
 +# group: [storage]
@@ -137,6 +137,11 @@ index 0000000..b86fff6
 +
 +query I
 +SELECT i FROM sqlite_scan('{TEST_DIR}/{NAME}.db', 't')
++----
++42
++
++query I
++SELECT i FROM sqlite_scan('\\?\' || replace('{TEMP_DIR_ABSOLUTE}/{NAME}.db', '/', '\'), 't')
 +----
 +42
 +
