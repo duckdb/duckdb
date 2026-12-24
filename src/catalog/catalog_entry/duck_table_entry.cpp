@@ -401,7 +401,7 @@ unique_ptr<CatalogEntry> DuckTableEntry::AlterEntry(ClientContext &context, Alte
 		if (foreign_key_constraint_info.type == AlterForeignKeyType::AFT_ADD) {
 			return AddForeignKeyConstraint(foreign_key_constraint_info);
 		} else {
-			return DropForeignKeyConstraint(context, foreign_key_constraint_info);
+			return DropForeignKeyConstraint(foreign_key_constraint_info);
 		}
 	}
 	case AlterTableType::SET_NOT_NULL: {
@@ -1410,28 +1410,24 @@ unique_ptr<CatalogEntry> DuckTableEntry::AddForeignKeyConstraint(AlterForeignKey
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
-unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(ClientContext &context, AlterForeignKeyInfo &info) {
+unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(AlterForeignKeyInfo &info) {
 	D_ASSERT(info.type == AlterForeignKeyType::AFT_DELETE);
-	auto create_info = make_uniq<CreateTableInfo>(schema, name);
-	create_info->temporary = temporary;
-	create_info->comment = comment;
-	create_info->tags = tags;
-
-	create_info->columns = columns.Copy();
-	for (idx_t i = 0; i < constraints.size(); i++) {
-		auto constraint = constraints[i]->Copy();
+	auto create_info = GetInfo();
+	auto &table_constraints = create_info->Cast<CreateTableInfo>().constraints;
+	vector<unique_ptr<Constraint>> remaining_constraints;
+	remaining_constraints.reserve(table_constraints.size());
+	for (auto &constraint : table_constraints) {
 		if (constraint->type == ConstraintType::FOREIGN_KEY) {
-			ForeignKeyConstraint &fk = constraint->Cast<ForeignKeyConstraint>();
+			auto &fk = constraint->Cast<ForeignKeyConstraint>();
 			if (fk.info.type == ForeignKeyType::FK_TYPE_PRIMARY_KEY_TABLE && fk.info.table == info.fk_table) {
 				continue;
 			}
 		}
-		create_info->constraints.push_back(std::move(constraint));
+		remaining_constraints.push_back(std::move(constraint));
 	}
+	table_constraints = std::move(remaining_constraints);
 
-	auto binder = Binder::CreateBinder(context);
-	auto bound_create_info = binder->BindCreateTableInfo(std::move(create_info), schema, info.bind_mode);
-	SetAlterDependencies(context, *bound_create_info, info);
+	auto bound_create_info = Binder::BindCreateTableCheckpoint(std::move(create_info), schema);
 	return make_uniq<DuckTableEntry>(catalog, schema, *bound_create_info, storage, triggers);
 }
 
