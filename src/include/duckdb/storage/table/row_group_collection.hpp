@@ -224,6 +224,9 @@ public:
 	                                         TransactionData transaction);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);
+	//! Scans a column and the row ids of the first row_count rows, including rows the transaction cannot see
+	void ScanColumnWithRowIds(DuckTransaction &transaction, idx_t column_index, idx_t row_count,
+	                          const std::function<void(DataChunk &chunk)> &function);
 
 	void CopyStats(TableStatistics &stats);
 	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &column_id);

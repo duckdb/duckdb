@@ -14,6 +14,8 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -40,6 +42,62 @@ void WALWriteState::SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op) {
 		log.WriteSetTable(QualifiedName(table_entry.schema.GetSchemaPath(), table_entry.name));
 		current_table_entry = table_entry;
 	}
+}
+
+bool WALWriteState::WriteAlterColumnType(DuckTableEntry &old_table, DuckTableEntry &new_table,
+                                         const ChangeColumnTypeInfo &info) {
+	// Replaying the conversion would run its expression again, which can give other values than this run did
+	// (settings, volatile functions, casts of extensions that are not loaded). Write the converted values instead: as
+	// a column that is added, filled, used as the conversion and dropped again.
+	auto data = info.GetAlterEntryData();
+	auto &column = new_table.GetColumn(info.column_path[0]);
+	if (!column.Type().SupportsRegularUpdate() || column.Type().InternalType() == PhysicalType::STRUCT) {
+		// only the values of a column that is updated as a whole are written as an update
+		return false;
+	}
+	string values_name = "__duckdb_alter_type_values";
+	while (old_table.ColumnExists(Identifier(values_name))) {
+		values_name += "_";
+	}
+	const Identifier values_identifier(values_name);
+
+	AddColumnInfo add_values(data, ColumnDefinition(values_identifier, column.Type()), false, AddColumnConstraints());
+	log.WriteAlter(old_table, add_values);
+
+	log.WriteSetTable(QualifiedName(old_table.schema.GetSchemaPath(), old_table.name));
+	current_table_entry = nullptr;
+	// the values and their validity are separate updates, as they are for an UPDATE
+	const vector<column_t> values_column {old_table.GetColumns().PhysicalColumnCount()};
+	const vector<column_t> validity_column {values_column[0], 0};
+	DataChunk validity_chunk;
+	validity_chunk.Initialize(Allocator::DefaultAllocator(), {LogicalType::BOOLEAN, LogicalType::ROW_TYPE});
+	new_table.GetStorage().ScanColumnWithRowIds(
+	    transaction, column.StorageOid(), old_table.GetStorage().GetNextRowId(), [&](DataChunk &chunk) {
+		    chunk.Flatten();
+		    log.WriteUpdate(chunk, values_column);
+
+		    validity_chunk.Reset();
+		    auto validity_writer = FlatVector::Writer<bool>(validity_chunk.data[0], chunk.size());
+		    auto validity = chunk.data[0].Validity();
+		    for (idx_t i = 0; i < validity.size(); i++) {
+			    if (validity.IsValid(i)) {
+				    validity_writer.WriteValue(true);
+			    } else {
+				    validity_writer.WriteNull();
+			    }
+		    }
+		    validity_chunk.data[1].Reference(chunk.data[1]);
+		    validity_chunk.CheckCardinality(chunk.size());
+		    log.WriteUpdate(validity_chunk, validity_column);
+	    });
+
+	ChangeColumnTypeInfo use_values(data, info.column_path, column.Type(),
+	                                make_uniq<ColumnRefExpression>(values_identifier));
+	log.WriteAlter(old_table, use_values);
+
+	RemoveColumnInfo drop_values(data, values_name, false, false);
+	log.WriteAlter(old_table, drop_values);
+	return true;
 }
 
 void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
@@ -79,6 +137,12 @@ void WALWriteState::WriteCatalogEntry(CatalogEntry &entry, data_ptr_t dataptr) {
 			deserializer.End();
 
 			auto &alter_info = parse_info->Cast<AlterInfo>();
+			if (parent.type == CatalogType::TABLE_ENTRY && alter_info.type == AlterType::ALTER_TABLE &&
+			    alter_info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+			    WriteAlterColumnType(entry.Cast<DuckTableEntry>(), parent.Cast<DuckTableEntry>(),
+			                         alter_info.Cast<AlterTableInfo>().Cast<ChangeColumnTypeInfo>())) {
+				break;
+			}
 			log.WriteAlter(entry, alter_info);
 		} else {
 			switch (parent.type) {

@@ -2630,6 +2630,41 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 	}
 }
 
+void RowGroupCollection::ScanColumnWithRowIds(DuckTransaction &transaction, idx_t column_index, idx_t row_count,
+                                              const std::function<void(DataChunk &chunk)> &function) {
+	D_ASSERT(column_index < types.size());
+	vector<StorageIndex> column_ids;
+	column_ids.emplace_back(column_index);
+	column_ids.emplace_back(COLUMN_IDENTIFIER_ROW_ID);
+	vector<LogicalType> scan_types {types[column_index], LogicalType::ROW_TYPE};
+	DataChunk scan_chunk;
+	scan_chunk.Initialize(GetAllocator(), scan_types);
+
+	CreateIndexScanState state;
+	state.Initialize(column_ids, nullptr);
+	auto &scan_state = state.table_state;
+	scan_state.row_groups = GetRowGroups();
+	scan_state.max_row = scan_state.row_groups->GetBaseRowId() + MinValue<idx_t>(row_count, next_row_id.load());
+	scan_state.Initialize(GetAttached().GetContext(), GetTypes());
+	auto row_group = scan_state.GetRootSegment();
+	while (row_group && !row_group->GetNode().InitializeScan(scan_state, *row_group)) {
+		row_group = scan_state.GetNextRowGroup(*row_group);
+	}
+	InitializeCreateIndexScan(state);
+
+	ScanOptions scan_options {TransactionData(transaction)};
+	scan_options.insert_type = InsertedScanType::ALL_ROWS;
+	scan_options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	while (true) {
+		scan_chunk.Reset();
+		scan_state.Scan(scan_options, scan_chunk, state.segment_lock);
+		if (scan_chunk.size() == 0) {
+			break;
+		}
+		function(scan_chunk);
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Statistics
 //===---------------------------------------------------------------r-----===//

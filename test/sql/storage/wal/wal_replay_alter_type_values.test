@@ -1,0 +1,133 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_values.test
+# description: Replaying ALTER TABLE ... TYPE restores the converted values instead of converting again
+# group: [wal]
+
+load {TEST_DIR}/wal_replay_alter_type_values.db
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+# a volatile expression
+statement ok
+CREATE TABLE volatile_tbl AS SELECT range AS i, 0.0::DOUBLE AS v FROM range(300000);
+
+statement ok
+ALTER TABLE volatile_tbl ALTER v TYPE DOUBLE USING random();
+
+statement ok
+CREATE TABLE volatile_expected AS SELECT i, v FROM volatile_tbl;
+
+# an expression that depends on the state of the connection
+statement ok
+SET VARIABLE suffix = '_converted';
+
+statement ok
+CREATE TABLE variable_tbl (id INTEGER PRIMARY KEY, v INTEGER NOT NULL, w INTEGER);
+
+statement ok
+INSERT INTO variable_tbl VALUES (1, 10, 100), (2, 20, NULL), (3, 30, 300);
+
+statement ok
+DELETE FROM variable_tbl WHERE id = 2;
+
+statement ok
+ALTER TABLE variable_tbl ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+ALTER TABLE variable_tbl ALTER w TYPE VARCHAR USING w || getvariable('suffix');
+
+# several conversions next to other changes of the same transaction
+statement ok
+CREATE TABLE mixed_tbl (id INTEGER, v INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO mixed_tbl VALUES (1, 10, 100), (2, 20, 200);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO mixed_tbl VALUES (3, 30, 300);
+
+statement ok
+UPDATE mixed_tbl SET v = 11 WHERE id = 1;
+
+statement ok
+ALTER TABLE mixed_tbl ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+statement ok
+INSERT INTO mixed_tbl VALUES (4, 'inserted', 400);
+
+statement ok
+UPDATE mixed_tbl SET v = 'updated' WHERE id = 2;
+
+statement ok
+ALTER TABLE mixed_tbl ALTER w TYPE VARCHAR USING w || getvariable('suffix');
+
+statement ok
+DELETE FROM mixed_tbl WHERE id = 3;
+
+statement ok
+COMMIT;
+
+# the name of the column that holds the values during replay is taken
+statement ok
+CREATE TABLE taken_tbl (v INTEGER, __duckdb_alter_type_values INTEGER);
+
+statement ok
+INSERT INTO taken_tbl VALUES (1, 2);
+
+statement ok
+ALTER TABLE taken_tbl ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+# types that cannot be updated in place replay the expression
+statement ok
+CREATE TABLE nested_tbl (l VARCHAR, s VARCHAR);
+
+statement ok
+INSERT INTO nested_tbl VALUES ('[1, 2]', '{a: 2}');
+
+statement ok
+ALTER TABLE nested_tbl ALTER l TYPE INTEGER[];
+
+statement ok
+ALTER TABLE nested_tbl ALTER s TYPE STRUCT(a INTEGER);
+
+# the connection that replays the WAL does not have the variable
+restart
+
+query I
+SELECT count(*) FROM volatile_tbl JOIN volatile_expected USING (i, v);
+----
+300000
+
+query ITT
+SELECT * FROM variable_tbl ORDER BY id;
+----
+1	10_converted	100_converted
+3	30_converted	300_converted
+
+statement error
+INSERT INTO variable_tbl VALUES (4, NULL, NULL);
+----
+NOT NULL constraint failed
+
+query ITT
+SELECT * FROM mixed_tbl ORDER BY id;
+----
+1	11_converted	100_converted
+2	updated	200_converted
+4	inserted	400_converted
+
+query TI
+SELECT * FROM taken_tbl;
+----
+1_converted	2
+
+query TT
+SELECT * FROM nested_tbl;
+----
+[1, 2]	{'a': 2}
