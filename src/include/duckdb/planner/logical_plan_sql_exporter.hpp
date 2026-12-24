@@ -60,7 +60,11 @@ public:
 
 	//! Export an already resolved plan using owned SQL relations at explicit subtree boundaries.
 	//! Checks existing binding/type metadata without re-resolving the input. Each replacement preserves
-	//! the replaced subtree's visible bindings and types. Its materialization policy applies only to the
+	//! the replaced subtree's visible bindings and types. A relation whose columns state other collations than
+	//! the subtree, or none, gives its own types in its fields: each such column is read under the subtree's
+	//! collations. A VARCHAR column that states a collation where the subtree states none is refused. A field
+	//! with an optimizer type is read as it is, and that type is the subtree's, collations included.
+	//! A replacement's materialization policy applies only to the
 	//! generated source CTE, leaving CTEs inside the relation or the input plan unchanged.
 	//! Replacements must be disjoint, reachable subtrees. Neither the plan nor replacement ASTs are consumed.
 	DUCKDB_API static LogicalPlanSQLExportResult

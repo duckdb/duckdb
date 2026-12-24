@@ -12,20 +12,25 @@
 
 namespace duckdb {
 
+bool BoundCastExpression::CastIsElided(const LogicalType &source_type, const LogicalType &target_type) {
+	if (source_type == target_type) {
+		return true;
+	}
+	// the cast is a no-op for lists of the same child type, unless one of them has extension info
+	if (target_type.id() == LogicalTypeId::LIST && source_type.id() == LogicalTypeId::LIST &&
+	    !target_type.HasExtensionInfo() && !source_type.HasExtensionInfo()) {
+		auto &target_list = ListType::GetChildType(target_type);
+		auto &source_list = ListType::GetChildType(source_type);
+		return target_list.id() == LogicalTypeId::ANY || source_list == target_list;
+	}
+	return false;
+}
+
 static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> expr, const LogicalType &target_type,
                                                         BoundCastInfo bound_cast, bool try_cast) {
-	if (ExpressionBinder::GetExpressionReturnType(*expr) == target_type) {
+	// the type of a literal differs from its return type for a string and an integer alone, and neither is a list
+	if (BoundCastExpression::CastIsElided(ExpressionBinder::GetExpressionReturnType(*expr), target_type)) {
 		return expr;
-	}
-	auto &expr_type = expr->GetReturnType();
-	// the cast is a no-op for lists of the same child type, unless one of them has extension info
-	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST &&
-	    !target_type.HasExtensionInfo() && !expr_type.HasExtensionInfo()) {
-		auto &target_list = ListType::GetChildType(target_type);
-		auto &expr_list = ListType::GetChildType(expr_type);
-		if (target_list.id() == LogicalTypeId::ANY || expr_list == target_list) {
-			return expr;
-		}
 	}
 	return BoundCastExpression::Create(std::move(expr), target_type, std::move(bound_cast), try_cast);
 }
