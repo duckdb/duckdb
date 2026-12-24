@@ -98,6 +98,7 @@ TEST_CASE("Batch insert in a CTE releases its reservation before the query ends"
 }
 
 struct ReservationTrace {
+	idx_t first_reservation = 0;
 	idx_t max_reservation = 0;
 	idx_t last_reservation = 0;
 };
@@ -123,6 +124,9 @@ static ReservationTrace TraceReservation(Connection &con, const string &query) {
 		}
 		trace.last_reservation = temporary_memory_manager.GetTotalReservation();
 		trace.max_reservation = MaxValue(trace.max_reservation, trace.last_reservation);
+		if (trace.first_reservation == 0) {
+			trace.first_reservation = trace.last_reservation;
+		}
 	}
 }
 
@@ -148,6 +152,27 @@ TEST_CASE("Batch sinks release their reservation before the query ends", "[stora
 	auto small_insert = TraceReservation(con, "INSERT INTO dst FROM small");
 	REQUIRE(small_insert.max_reservation > DEFAULT_BLOCK_ALLOC_SIZE);
 	REQUIRE(small_insert.last_reservation == 0);
+}
+
+TEST_CASE("Batch sinks reserve memory for a thread before a sort starts", "[storage][batch_memory_manager]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET external_threads=2"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE src AS SELECT i, i::VARCHAR AS s FROM range(150000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dst (i BIGINT, s VARCHAR)"));
+
+	const string sort = "FROM src ORDER BY s";
+	// the copy's own pipeline starts at the CTE scan, so the sort is on another branch of the plan
+	const string cte = "WITH t AS MATERIALIZED (" + sort + ") FROM t";
+	for (auto &query : {sort, cte}) {
+		INFO(query);
+		auto copy = TraceReservation(con, "COPY (" + query + ") TO '" + TestCreatePath("batch_sorted.parquet") +
+		                                      "' (FORMAT parquet)");
+		REQUIRE(copy.first_reservation == 2 * BATCH_MEMORY_PER_THREAD);
+	}
+	auto insert = TraceReservation(con, "INSERT INTO dst " + sort);
+	REQUIRE(insert.first_reservation == 2 * BATCH_MEMORY_PER_THREAD);
 }
 
 TEST_CASE("Batch copy reserves memory when its pipeline can't run in parallel", "[storage][batch_memory_manager]") {

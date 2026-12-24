@@ -620,6 +620,7 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 	auto minimum_memory_per_thread =
 	    FixedBatchCopyGlobalState::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
 	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread);
+	result->memory_manager.ReserveBeforePlan(children[0].get());
 	if (Rotate()) {
 		D_ASSERT(!use_tmp_file);
 		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, result->output_lifecycle);

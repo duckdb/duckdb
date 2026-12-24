@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -18,8 +19,7 @@ namespace duckdb {
 
 class BatchMemoryManager : public StateWithBlockableTasks {
 public:
-	//! Holds one block until memory is first requested. Being registered at all stops a sort that runs before us from
-	//! taking almost everything, and holding any more would starve the other sinks in an EXPORT DATABASE.
+	//! Holds one block until memory is first requested, any more starves the other sinks in an EXPORT DATABASE
 	BatchMemoryManager(ClientContext &context, idx_t minimum_memory_per_thread)
 	    : context(context), minimum_memory_per_thread(minimum_memory_per_thread), unflushed_memory_usage(0),
 	      min_batch_index(0), available_memory(0), can_increase_memory(true) {
@@ -74,7 +74,26 @@ private:
 		SetMemorySize(MaxValue<idx_t>(available_memory * 2, minimum_memory_per_thread));
 	}
 
+	static bool HasSink(const PhysicalOperator &op) {
+		if (op.IsSink()) {
+			return true;
+		}
+		for (auto &child : op.GetChildren()) {
+			if (HasSink(child.get())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 public:
+	//! Reserves memory for one thread if the plan below us has a sink, like a sort, that could take most of it first
+	void ReserveBeforePlan(const PhysicalOperator &plan) {
+		if (HasSink(plan)) {
+			MaxThreads(1);
+		}
+	}
+
 	//! Requests memory for the given number of threads and returns how many threads that memory supports
 	idx_t MaxThreads(idx_t source_max_threads) {
 		const annotated_lock_guard<annotated_mutex> guard(reservation_lock);
