@@ -151,6 +151,7 @@ static bool VisitCTEBodies(const LogicalOperator &op, bool in_body, const FUNC &
 	return false;
 }
 
+// A top-level DML statement is not flagged. COPY TO does not invalidate table statistics.
 bool LogicalOperator::CTEContainsDML() const {
 	return VisitCTEBodies(*this, false, [](const LogicalOperator &op) { return GetDMLTarget(op) != nullptr; });
 }
