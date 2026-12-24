@@ -32,6 +32,7 @@ class ViewCatalogEntry;
 class TriggerCatalogEntry;
 class TypeCatalogEntry;
 class TableCatalogEntry;
+class SerializationOptions;
 class Transaction;
 class TransactionManager;
 class WriteAheadLogDeserializer;
@@ -57,6 +58,7 @@ public:
 
 	AttachedDatabase &GetDatabase();
 	StorageManager &GetStorageManager();
+	const SerializationOptions &GetSerializationOptions() const;
 
 	const string &GetPath() const {
 		return wal_path;
@@ -163,6 +165,7 @@ private:
 
 private:
 	unique_ptr<BufferedFileWriter> writer;
+	unique_ptr<SerializationOptions> serialization_options;
 	//! Tracked WAL file size baseline, updated on initialization and truncation
 	idx_t base_file_size = 0;
 	idx_t base_written = 0;

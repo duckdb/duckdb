@@ -35,7 +35,8 @@ constexpr uint64_t WAL_ENCRYPTED_VERSION_NUMBER = 3;
 WriteAheadLog::WriteAheadLog(StorageManager &storage_manager, const string &wal_path, idx_t wal_size,
                              WALInitState init_state, optional_idx checkpoint_iteration)
     : storage_manager(storage_manager), wal_path(wal_path), init_state(init_state),
-      checkpoint_iteration(checkpoint_iteration) {
+      checkpoint_iteration(checkpoint_iteration),
+      serialization_options(make_uniq<SerializationOptions>(storage_manager.GetAttached())) {
 	storage_manager.SetWALSize(wal_size);
 	storage_manager.ResetWALEntriesCount();
 }
@@ -49,6 +50,10 @@ AttachedDatabase &WriteAheadLog::GetDatabase() {
 
 StorageManager &WriteAheadLog::GetStorageManager() {
 	return storage_manager;
+}
+
+const SerializationOptions &WriteAheadLog::GetSerializationOptions() const {
+	return *serialization_options;
 }
 
 WriteStream &WriteAheadLog::Initialize() {
@@ -249,7 +254,7 @@ private:
 class WriteAheadLogSerializer {
 public:
 	WriteAheadLogSerializer(WriteAheadLog &wal, WALType wal_type)
-	    : checksum_writer(wal), serializer(checksum_writer, SerializationOptions(wal.GetDatabase())) {
+	    : checksum_writer(wal), serializer(checksum_writer, wal.GetSerializationOptions()) {
 		if (!wal.Initialized()) {
 			wal.Initialize();
 		}
@@ -283,7 +288,6 @@ public:
 
 private:
 	ChecksumWriter checksum_writer;
-	SerializationOptions options;
 	BinarySerializer serializer;
 };
 

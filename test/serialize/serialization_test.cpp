@@ -421,4 +421,27 @@ TEST_CASE("Test refresh metadata redaction with legacy redaction lists", "[seria
 	check_redaction(restored->Cast<KeyValueSecret>());
 }
 
+TEST_CASE("Test lazy SerializationData on Serializer", "[serialization]") {
+	Allocator allocator;
+	MemoryStream stream(allocator);
+	BinarySerializer serializer(stream);
+
+	// Lazy allocation via GetSerializationData
+	auto &data = serializer.GetSerializationData();
+	data.Set<ExpressionType>(ExpressionType::COMPARE_EQUAL);
+	REQUIRE(serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_EQUAL);
+	data.Unset<ExpressionType>();
+
+	// Replacing via SetSerializationData
+	SerializationData other;
+	other.Set<ExpressionType>(ExpressionType::COMPARE_NOTEQUAL);
+	serializer.SetSerializationData(other);
+	REQUIRE(serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_NOTEQUAL);
+
+	// Setting directly on a fresh serializer without prior GetSerializationData
+	BinarySerializer fresh_serializer(stream);
+	fresh_serializer.SetSerializationData(other);
+	REQUIRE(fresh_serializer.GetSerializationData().Get<ExpressionType>() == ExpressionType::COMPARE_NOTEQUAL);
+}
+
 } // namespace duckdb
