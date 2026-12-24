@@ -34,6 +34,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/types/string.hpp"
 #include "duckdb/common/types/value_map.hpp"
@@ -2546,6 +2547,8 @@ static bool ValueIsValidShallow(const Value &value) {
 		const auto padding_mask = static_cast<uint8_t>(0xFF << (8 - padding));
 		return padding == 0 || (static_cast<uint8_t>(bits[1]) & padding_mask) == padding_mask;
 	}
+	case LogicalTypeId::VARIANT:
+		return VariantUtils::ValueIsValid(value);
 	case LogicalTypeId::UNION: {
 		auto &children = StructValue::GetChildren(value);
 		if (children.size() != UnionType::GetMemberCount(type) + 1 ||
@@ -2623,14 +2626,28 @@ bool Value::IsValid() const {
 	return true;
 }
 
+static bool HoldsVariantWithoutLayout(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARIANT && !child.HasPhysicalType();
+	});
+}
+
 Value Value::Deserialize(Deserializer &deserializer) {
 	auto type = deserializer.ReadPropertyWithExplicitDefault<LogicalType>(100, "type", LogicalTypeId::INVALID);
-	if (type.InternalType() == PhysicalType::INVALID) {
+	const bool from_document = type.InternalType() != PhysicalType::INVALID;
+	if (!from_document) {
 		if (type.id() != LogicalTypeId::INVALID) {
 			throw SerializationException("Failed to deserialize value: type %s is missing its type info",
 			                             EnumUtil::ToString(type.id()));
 		}
 		type = deserializer.Get<const LogicalType &>();
+	}
+	// a type that is read here is looked through once, the values inside it get theirs from it
+	if (from_document ? HoldsVariantWithoutLayout(type)
+	                  : type.id() == LogicalTypeId::VARIANT && !type.HasPhysicalType()) {
+		// also for a NULL or an empty list: a vector of the type is read by the layout
+		throw SerializationException("Failed to deserialize value: type VARIANT does not have the child types of its "
+		                             "storage layout");
 	}
 	auto is_null = deserializer.ReadProperty<bool>(101, "is_null");
 	Value new_value = Value(type);

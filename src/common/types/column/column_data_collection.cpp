@@ -8,6 +8,7 @@
 #include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "duckdb/common/printer.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -2463,6 +2464,14 @@ void ColumnDataCollection::Serialize(Serializer &serializer) const {
 unique_ptr<ColumnDataCollection> ColumnDataCollection::Deserialize(Deserializer &deserializer) {
 	auto types = deserializer.ReadProperty<vector<LogicalType>>(100, "types");
 	auto values = deserializer.ReadProperty<vector<vector<Value>>>(101, "values");
+
+	for (auto &type : types) {
+		if (!type.HasPhysicalType()) {
+			// the type is named by its id: it can lack the type info that ToString reads
+			throw SerializationException("Failed to deserialize column data: a vector cannot hold the type %s",
+			                             EnumUtil::ToString(type.id()));
+		}
+	}
 
 	auto collection = make_uniq<ColumnDataCollection>(Allocator::DefaultAllocator(), types);
 	if (values.empty()) {
