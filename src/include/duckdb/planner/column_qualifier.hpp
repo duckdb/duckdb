@@ -23,6 +23,9 @@ public:
 
 	//! The function a bare SQL value function name (e.g. current_timestamp) converts to, or empty
 	static Identifier SQLValueFunctionName(const Identifier &column_name);
+	//! The qualification of names[table_index] by the non-empty names before it, names[0] being the catalog if
+	//! has_catalog is set. A qualified reference tries the catalog form first, then the schema path alone
+	static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_t table_index, bool has_catalog);
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);

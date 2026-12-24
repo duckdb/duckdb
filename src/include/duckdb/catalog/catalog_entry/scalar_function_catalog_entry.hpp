@@ -29,6 +29,10 @@ public:
 
 public:
 	unique_ptr<CatalogEntry> AlterEntry(CatalogTransaction transaction, AlterInfo &info) override;
+	//! The owner after overloads are added: the existing one, unless the added overloads declare the language. Call it
+	//! before the declaration is merged
+	static Identifier MergedExtensionName(const ScalarFunctionCatalogEntry &existing, const ScalarFunctionSet &incoming,
+	                                      const Identifier &incoming_extension_name);
 
 private:
 	friend class ExtensionLoader;

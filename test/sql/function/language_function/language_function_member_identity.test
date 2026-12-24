@@ -1,0 +1,198 @@
+# name: test/sql/function/language_function/language_function_member_identity.test
+# description: Which committed changes of a function invalidate a dependent created on an older snapshot
+# group: [language_function]
+
+# Language function tests manage their own storage version (persistent entries need v2.1.0+)
+require noforcestorage
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+# language members need storage v2.1.0: the in-memory database holds them under every test config, including those
+# whose default database is persistent with an older storage version
+statement ok
+USE memory;
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/language_function_demo.duckdb_extension';
+
+statement ok con1
+USE memory;
+
+statement ok con2
+USE memory;
+
+statement ok
+CREATE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '1';
+
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+# a comment chain keeps the members: the index created on the older snapshot commits
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT h();
+
+statement ok con1
+COMMENT ON MACRO h IS 'first';
+
+statement ok con1
+COMMENT ON MACRO h IS 'second';
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con2
+COMMIT;
+
+statement ok
+DROP INDEX ix;
+
+# a member change followed by a comment: the dependency check compares with the version the index bound against,
+# several alters back, so the comment does not hide the change
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT h();
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '2';
+
+statement ok con1
+COMMENT ON MACRO h IS 'third';
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement error con2
+COMMIT;
+----
+<REGEX>:.*Could not commit creation of dependency, subject "h" was altered incompatibly by another transaction.*
+
+query I
+SELECT count(*) FROM duckdb_indexes() WHERE index_name = 'ix';
+----
+0
+
+# a byte-identical replacement keeps the members
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT h();
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '2';
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con2
+COMMIT;
+
+statement ok
+DROP INDEX ix;
+
+# replacements that restore the definition the index bound against keep the members too
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT h();
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '3';
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '2';
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con2
+COMMIT;
+
+statement ok
+DROP INDEX ix;
+
+# a rolled back member change leaves the version the index bound against in place
+statement ok con2
+BEGIN;
+
+statement ok con2
+SELECT h();
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '4';
+
+statement ok con1
+ROLLBACK;
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con2
+COMMIT;
+
+query I
+SELECT h();
+----
+2
+
+statement ok
+DROP INDEX ix;
+
+# the other commit order: the index commits first, and the altering transaction holds the older snapshot. A comment
+# does not race the index, a member change does
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT h();
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con1
+COMMENT ON MACRO h IS 'fourth';
+
+statement ok con1
+COMMIT;
+
+statement ok
+DROP INDEX ix;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+SELECT h();
+
+statement ok con2
+CREATE UNIQUE INDEX ix ON t((i + h()));
+
+statement ok con1
+COMMENT ON MACRO h IS 'fifth';
+
+statement ok con1
+CREATE OR REPLACE FUNCTION h() RETURNS INTEGER LANGUAGE testlang AS '5';
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Could not commit DROP of "h" because a dependency was created after the transaction started.*
+
+query II
+SELECT h(), comment FROM duckdb_functions() WHERE function_name = 'h';
+----
+2	fourth

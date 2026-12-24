@@ -49,6 +49,7 @@ class LogicalAggregate;
 
 struct TrySubqueryPlanIndexes;
 struct DummyBinding;
+struct LanguageArgumentState;
 struct SelectBindState;
 
 struct BoundColumnReferenceInfo {
@@ -258,6 +259,8 @@ public:
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
 	//! vector.
 	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
+	//! Replace the parameters of a macro body with the arguments the binding carries
+	void SubstituteMacroParameters(unique_ptr<ParsedExpression> &expr, DummyBinding &binding);
 
 	static LogicalType GetExpressionReturnType(const Expression &expr);
 
@@ -367,6 +370,22 @@ protected:
 	MacroFunction &UnfoldMacroExpression(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
 	                                     optional_ptr<const WindowExpression> window, idx_t depth,
 	                                     unique_ptr<ParsedExpression> &result);
+	//! Bind a call of a language member: the language replaces the call with an expression bound like a macro body
+	BindResult BindLanguageMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func, idx_t depth,
+	                             optional_ptr<const WindowExpression> window);
+	//! Bind a language replacement whose errors get the language's note appended
+	BindResult BindLanguageReplacement(const ParsedExpression &expr, idx_t depth, const string &error_note);
+	//! Replace a call of a language member with the language's expression. Returns before it binds, like
+	//! UnfoldMacroExpression, so its locals stay off the stack of nested expansions
+	MacroFunction &UnfoldLanguageMacro(const FunctionExpression &function, ScalarMacroCatalogEntry &macro_func,
+	                                   optional_ptr<const WindowExpression> window, idx_t depth,
+	                                   unique_ptr<ParsedExpression> &result, string &error_note);
+	//! The syntax of a language member call's argument, without binding it
+	void ReadLanguageArgumentSyntax(ParsedExpression &argument, const LogicalType &parameter_type,
+	                                LanguageArgumentState &state);
+	//! Bind a language member call's argument on its own, for its callback inputs
+	void ProbeLanguageArgument(ParsedExpression &argument, const LogicalType &parameter_type,
+	                           LanguageArgumentState &state);
 
 	virtual string UnsupportedAggregateMessage();
 	virtual string UnsupportedWindowMessage();
