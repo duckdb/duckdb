@@ -47,6 +47,10 @@ public:
 		first_set.SetSingleToken();
 	}
 
+	bool FirstSetsListAllTokens() const override {
+		return IsBuiltIn();
+	}
+
 	//! Whether the matcher accepts the token text; the tokenizer uses this to classify number tokens
 	static bool IsNumberLiteral(const string &token_text) {
 		if (token_text.empty() || !Tokenizer::CharacterIsInitialNumber(token_text[0])) {

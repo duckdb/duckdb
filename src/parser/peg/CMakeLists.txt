@@ -21,7 +21,8 @@ add_library_unity(
   parsed_grammar.cpp
   peg_rule_id.cpp
   passthrough_dialect.cpp
-  sql_formatter.cpp)
+  sql_formatter.cpp
+  matcher_sequence_check.cpp)
 add_library_unity(duckdb_parser_peg_syntax_error OBJECT syntax_error.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_parser_peg>

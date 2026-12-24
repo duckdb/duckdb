@@ -457,3 +457,14 @@ statement error
 SELECT a FROM t1 JOIN t2 USING (a) PIVT
 ----
 <REGEX>:(?s).*syntax error at or near "PIVT"\n"PIVT" is not a keyword here; "PIVOT" is spelled alike\n\nLINE 1:.*
+
+# a prefixed string is not a table name: the error is at the string, not behind it
+statement error
+EXPLAIN UPDATE e'my_schema'.tbl SET a = 1;
+----
+<REGEX>:(?s).*syntax error at or near "e'my_schema'"\nExpected one of: .*a schema name, a table name.*
+
+statement error
+EXPLAIN COPY e'my_schema'.tbl TO 'f.csv';
+----
+<REGEX>:(?s).*syntax error at or near "e'my_schema'"\n.*

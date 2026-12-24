@@ -140,6 +140,9 @@ terminal_rule_overrides_t ParsedGrammar::BuildTerminalRuleOverrides(const PEGKey
 	//===--------------------------------------------------------------------===//
 
 	AddTerminalRuleOverride(overrides, "EndOfInput", make_uniq<EndOfInputMatcher>());
+	for (auto &entry : overrides) {
+		entry.second->SetBuiltIn();
+	}
 	for (auto &callback : terminal_rule_override_callbacks) {
 		callback(keyword_helper, overrides);
 	}
@@ -701,6 +704,7 @@ shared_ptr<CompiledGrammar> CompiledGrammar::Create(const vector<reference<Gramm
 	auto &program_matcher = factory.CreateRootMatcher("Program");
 	auto &top_level_statement_matcher = factory.GetMatcher("TopLevelStatement");
 	ComputeFirstSets(program_matcher, keyword_helper->GetLiteralTable());
+	allocator.InitializeSequenceChecks(keyword_helper->GetLiteralTable(), *tokenizer);
 	allocator.InitializeListChains();
 
 	auto new_matcher = shared_ptr<CompiledGrammar>(new CompiledGrammar(std::move(allocator), std::move(keyword_helper),

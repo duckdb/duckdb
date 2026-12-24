@@ -41,6 +41,10 @@ public:
 		first_set.SetSingleToken();
 	}
 
+	bool FirstSetsListAllTokens() const override {
+		return IsBuiltIn();
+	}
+
 private:
 	bool MatchArithmeticOperator(MatchState &state) const {
 		auto token = state.token_iterator.Current();

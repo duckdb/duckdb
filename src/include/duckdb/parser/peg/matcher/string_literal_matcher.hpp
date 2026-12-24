@@ -75,6 +75,11 @@ public:
 		first_set.second.class_mask = MatcherTokenClass::STRING;
 	}
 
+	bool FirstSetsListAllTokens() const override {
+		// every continuation is a string literal
+		return IsBuiltIn();
+	}
+
 private:
 	static bool IsStringLiteral(const MatcherToken &token, const SpecialStringInfo &string_info) {
 		idx_t dollar_quote_delimiter_length;
@@ -141,7 +146,7 @@ private:
 		if (token->preceded_by_block_comment) {
 			return false;
 		}
-		if (token->type != TokenType::STRING_LITERAL) {
+		if (token->tokenizer_type != TokenType::STRING_LITERAL) {
 			return false;
 		}
 		auto string_info = GetSpecialStringInfo(token->text);
