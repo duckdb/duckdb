@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -173,13 +174,14 @@ public:
 		D_ASSERT(sealed);
 		return useful;
 	}
+	//! A join that hands this filter to several scans marks it again while earlier scans may read it
 	bool IsPublished() const {
-		return published;
+		return published.load(std::memory_order_acquire);
 	}
 	//! Marks the filter as handed to a probe-side consumer: it must stay immutable afterwards
 	void MarkPublished() {
 		D_ASSERT(initialized && sealed);
-		published = true;
+		published.store(true, std::memory_order_release);
 	}
 
 	static idx_t GetNumberOfSectors(idx_t number_of_rows);
@@ -200,7 +202,7 @@ private:
 	bool initialized = false;
 	bool sealed = false;
 	bool useful = false;
-	bool published = false;
+	atomic<bool> published {false};
 	Initialization initialization = Initialization::IMMEDIATE;
 	HugeAllocation buf_;
 	uint64_t *bf;
@@ -267,12 +269,13 @@ public:
 	                         idx_t count) const = 0;
 	virtual FilterPropagateResult LookupRange(const Value &lower_bound, const Value &upper_bound) const = 0;
 	virtual bool IsInitialized() const = 0;
+	//! A join that hands this filter to several scans marks it again while earlier scans may read it
 	bool IsPublished() const {
-		return published;
+		return published.load(std::memory_order_acquire);
 	}
 	void MarkPublished() {
 		D_ASSERT(IsInitialized());
-		published = true;
+		published.store(true, std::memory_order_release);
 	}
 	//! Read a completed perfect-hash membership bitmap without copying its words.
 	static unique_ptr<PrefixRangeFilter> FromMembershipBitmap(const Value &min, idx_t domain_size,
@@ -284,7 +287,7 @@ public:
 	static bool TryComputeSpan(const Value &lower_bound, const Value &upper_bound, uhugeint_t &result);
 
 private:
-	bool published = false;
+	atomic<bool> published {false};
 };
 
 enum class PrefixRangeFilterMode {
