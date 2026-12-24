@@ -1,0 +1,113 @@
+# name: test/optimizer/partial_aggregate_pushdown_dml_cte.test
+# description: Data-modifying CTEs can invalidate aggregate argument statistics
+# group: [optimizer]
+
+require vector_size 2048
+
+# Keep both tables used by the trigger in the temp catalog for pre-v2.0 storage.
+statement ok
+CREATE TEMP TABLE fact AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(60) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT i::INTEGER AS id, i % 5 AS a, i % 3 AS b FROM range(15) t(i)
+
+query II
+EXPLAIN WITH ins AS (INSERT INTO fact VALUES (50, 0) RETURNING id)
+SELECT a, b, sum(den) FROM fact JOIN dim USING (id) GROUP BY a, b
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+# A write to a different table preserves the bounds on fact.den.
+statement ok
+CREATE TEMP TABLE audit (id INTEGER)
+
+query II
+EXPLAIN WITH ins AS (INSERT INTO audit VALUES (50) RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+statement ok
+BEGIN TRANSACTION
+
+query III
+WITH ins AS (INSERT INTO fact VALUES (50, 0) RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0
+
+statement ok
+ROLLBACK
+
+# Collect every write target, including a fact write after an unrelated audit write.
+statement ok
+BEGIN TRANSACTION
+
+query III
+WITH logged AS (INSERT INTO audit VALUES (50) RETURNING id),
+     added AS (INSERT INTO fact VALUES (50, 9223372036854775807) RETURNING id)
+SELECT a, b, sum(den * 2) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	188
+0	1	268
+0	2	228
+
+statement ok
+ROLLBACK
+
+# An indirect write from an audit trigger also invalidates the bounds on fact.
+statement ok
+CREATE TRIGGER insert_zero AFTER INSERT ON audit FOR EACH STATEMENT INSERT INTO fact VALUES (50, 0)
+
+statement ok
+BEGIN TRANSACTION
+
+query III
+WITH logged AS (INSERT INTO audit VALUES (50) RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0
+
+statement ok
+ROLLBACK
+
+query III
+WITH upd AS (UPDATE fact SET id = 50, den = 0 WHERE den = 60 RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0
+
+# An upsert plans as a MERGE.
+statement ok
+CREATE TABLE keyed AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(60) t(i)
+
+statement ok
+ALTER TABLE keyed ADD PRIMARY KEY (den)
+
+query III
+WITH upserted AS (INSERT INTO keyed VALUES (50, 60) ON CONFLICT DO UPDATE SET id = 50, den = 0 RETURNING id)
+SELECT a, b, sum(1 // den) FROM keyed JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0
+
+# Both join inputs repeat the key, so both sides are aggregated below the join.
+statement ok
+CREATE TABLE fact2 AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(300) t(i)
+
+statement ok
+CREATE TABLE dim2 AS SELECT (i % 15)::INTEGER AS id, i % 5 AS a FROM range(300) t(i)
+
+query II
+WITH added AS (INSERT INTO fact2 VALUES (50, 0) RETURNING id)
+SELECT a, sum(1 // den) FROM fact2 JOIN dim2 USING (id) GROUP BY a ORDER BY a LIMIT 2
+----
+0	20
+1	0

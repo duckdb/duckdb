@@ -27,7 +27,8 @@
 
 namespace duckdb {
 
-PartialAggregatePushdown::PartialAggregatePushdown(Optimizer &optimizer_p) : optimizer(optimizer_p) {
+PartialAggregatePushdown::PartialAggregatePushdown(Optimizer &optimizer_p, const LogicalOperator &root)
+    : optimizer(optimizer_p), write_targets(root) {
 }
 
 //===--------------------------------------------------------------------===//
@@ -133,10 +134,11 @@ static bool OwnsTableIndex(const LogicalOperator &op, TableIndex table_index) {
 
 // The statistics of the base table column behind a binding, found through the operators that pass it on unchanged
 static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context, LogicalOperator &op,
-                                                          ColumnBinding binding) {
+                                                          ColumnBinding binding,
+                                                          optional_ptr<const CTEWriteTargets> write_targets = nullptr) {
 	if (!OwnsTableIndex(op, binding.table_index)) {
 		for (auto &child : op.children) {
-			auto stats = GetBaseColumnStatistics(context, *child, binding);
+			auto stats = GetBaseColumnStatistics(context, *child, binding, write_targets);
 			if (stats) {
 				return stats;
 			}
@@ -149,12 +151,15 @@ static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context
 		if (!GetColumnBinding(*op.Cast<LogicalProjection>().expressions[column_index], child_binding)) {
 			return nullptr;
 		}
-		return GetBaseColumnStatistics(context, *op.children[0], child_binding);
+		return GetBaseColumnStatistics(context, *op.children[0], child_binding, write_targets);
 	}
 	if (op.type != LogicalOperatorType::LOGICAL_GET) {
 		return nullptr;
 	}
 	auto &get = op.Cast<LogicalGet>();
+	if (write_targets && !write_targets->CanUseStatistics(get)) {
+		return nullptr;
+	}
 	auto &column_ids = get.GetColumnIds();
 	if (column_index >= column_ids.size()) {
 		return nullptr;
@@ -174,7 +179,8 @@ static unique_ptr<BaseStatistics> GetBaseColumnStatistics(ClientContext &context
 }
 
 // An argument that can throw is safe when the bounds of the base table columns it references prove it cannot fail
-static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &aggr, const Expression &argument) {
+static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &aggr, const Expression &argument,
+                             const CTEWriteTargets &write_targets) {
 	if (!argument.CanThrow()) {
 		return false;
 	}
@@ -183,7 +189,7 @@ static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &
 		if (column_statistics.find(ref.Binding()) != column_statistics.end()) {
 			return;
 		}
-		auto stats = GetBaseColumnStatistics(optimizer.context, *aggr->children[0], ref.Binding());
+		auto stats = GetBaseColumnStatistics(optimizer.context, *aggr->children[0], ref.Binding(), write_targets);
 		if (stats) {
 			column_statistics[ref.Binding()] = std::move(stats);
 		}
@@ -198,11 +204,11 @@ static bool ArgumentCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &
 }
 
 // Below an inner join a throwing argument would also run on the rows the join removes
-static bool AggregateArgumentsCanThrow(Optimizer &optimizer, unique_ptr<LogicalOperator> &op) {
+bool PartialAggregatePushdown::AggregateArgumentsCanThrow(unique_ptr<LogicalOperator> &op) {
 	auto &aggr = op->Cast<LogicalAggregate>();
 	for (auto &expr : aggr.expressions) {
 		for (auto &child : expr->Cast<BoundAggregateExpression>().GetChildren()) {
-			if (ArgumentCanThrow(optimizer, op, *child)) {
+			if (ArgumentCanThrow(optimizer, op, *child, write_targets)) {
 				return true;
 			}
 		}
@@ -1043,7 +1049,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	if (!DEEstimateCollapse(extractor, join, sides, lower_cardinalities, join_cardinality)) {
 		return false;
 	}
-	if (AggregateArgumentsCanThrow(optimizer, op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
+	if (AggregateArgumentsCanThrow(op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
 		return false;
 	}
 
@@ -1326,8 +1332,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 		return false;
 	}
 	// A preserved side of an outer join keeps every row, so the argument is evaluated on all of them either way.
-	if (join->join_type == JoinType::INNER &&
-	    (ExportedAggregatesCanThrow(*aggr) || AggregateArgumentsCanThrow(optimizer, op))) {
+	if (join->join_type == JoinType::INNER && (ExportedAggregatesCanThrow(*aggr) || AggregateArgumentsCanThrow(op))) {
 		return false;
 	}
 
