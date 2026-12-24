@@ -1,3 +1,4 @@
+#include "grego.hpp"
 #include "icu-casts.hpp"
 #include "icu-datefunc.hpp"
 
@@ -154,6 +155,16 @@ static void ICUTimeZoneFunction(cxx::TableFunction::ExecInput &input) {
 // From naive timestamps
 //===--------------------------------------------------------------------===//
 struct ICUFromNaiveTimestamp : public ICUDateFunc {
+	//! Bounds in milliseconds, which can be wider than the shifts of the local times in the interval
+	static void GetShiftRange(const TimeZone &tz, int64_t start_millis, int64_t end_millis, int64_t &lo_shift,
+	                          int64_t &hi_shift) {
+		int32_t min_offset;
+		int32_t max_offset;
+		tz.GetOffsetRangeFromLocal(start_millis, end_millis, min_offset, max_offset);
+		lo_shift = -int64_t(max_offset);
+		hi_shift = -int64_t(min_offset);
+	}
+
 	//! Shared by both forms: push the naive parts into the calendar, and recover the sub-millisecond remainder.
 	static uint64_t SetTimeParts(Calendar *calendar, timestamp_t naive) {
 		date_t local_date;
@@ -197,15 +208,16 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(naive.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
 		timestamp_tz_t cast;
-		if (!TryOperation(calendar, micros, cast, error)) {
+		if (!TryOperation(calendar, timestamp_t {micros}, cast, error)) {
 			return false;
 		}
 
 		timestamp_ns_t scaled;
-		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, nanos, scaled)) {
+		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, int32_t(nanos), scaled)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
@@ -226,12 +238,13 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			return timestamp_tz_ns_t {naive.nanos};
 		}
 
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
-		timestamp_t cast {Operation(calendar, micros).micros};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(naive.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
+		timestamp_t cast {Operation(calendar, timestamp_t {micros}).micros};
 
 		timestamp_ns_t result;
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
+		if (!Timestamp::TryFromTimestampNanos(cast, int32_t(nanos), result)) {
 			throw ConversionException("ICU date overflows timestamp_ns range");
 		}
 		return timestamp_tz_ns_t {result.nanos};
@@ -287,6 +300,16 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 // To naive timestamps
 //===--------------------------------------------------------------------===//
 struct ICUToNaiveTimestamp : public ICUDateFunc {
+	//! The smallest and largest shift in milliseconds over the interval of instants
+	static void GetShiftRange(const TimeZone &tz, int64_t start_millis, int64_t end_millis, int64_t &lo_shift,
+	                          int64_t &hi_shift) {
+		int32_t min_offset;
+		int32_t max_offset;
+		tz.GetOffsetRange(start_millis, end_millis, min_offset, max_offset);
+		lo_shift = min_offset;
+		hi_shift = max_offset;
+	}
+
 	//! Non-throwing form, so a TRY_CAST can turn the failure into NULL rather than an error. The error text is
 	//! returned for the throwing form, keeping both spellings identical.
 	static bool TryOperation(Calendar *calendar, timestamp_tz_t instant, timestamp_t &naive, string &error) {
@@ -340,14 +363,15 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(instant.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_tz_t micros {instant.nanos / Interval::NANOS_PER_MICRO};
+		int64_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(instant.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
 		timestamp_t cast;
-		if (!TryOperation(calendar, micros, cast, error)) {
+		if (!TryOperation(calendar, timestamp_tz_t {micros}, cast, error)) {
 			return false;
 		}
 
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
+		if (!Timestamp::TryFromTimestampNanos(cast, int32_t(nanos), result)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
@@ -366,15 +390,9 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 	//! Rounds the local time micros * 1000 + nanos to microseconds, away from zero on ties like the other casts.
 	//! The nanosecond value is not formed, as it can overflow int64 where the microsecond value does not.
 	static timestamp_t RoundToMicros(timestamp_t micros, int32_t nanos) {
-		auto value = micros.micros;
-		if (value == 0) {
-			value = nanos >= 500 ? 1 : (nanos <= -500 ? -1 : 0);
-		} else if (value > 0) {
-			value += nanos >= 0 ? (nanos >= 500 ? 1 : 0) : (nanos < -500 ? -1 : 0);
-		} else {
-			value += nanos <= 0 ? (nanos <= -500 ? -1 : 0) : (nanos > 500 ? 1 : 0);
-		}
-		return timestamp_t {value};
+		// the nanoseconds are never negative, so a tie below zero stays on its microsecond to round away from zero
+		const auto round_up = micros.micros >= 0 ? nanos >= 500 : nanos > 500;
+		return timestamp_t {micros.micros + (round_up ? 1 : 0)};
 	}
 
 	template <class SRC, class DST>
@@ -387,12 +405,13 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 				if (IsFinite(value)) {
 					// shift in microseconds: the local time can lie outside the timestamp_ns range
 					timestamp_t micros_naive;
-					const auto nanos = int32_t(value.nanos % Interval::NANOS_PER_MICRO);
-					const timestamp_tz_t micros {value.nanos / Interval::NANOS_PER_MICRO};
-					if (!TryOperation(calendar.get(), micros, micros_naive, error)) {
+					int64_t micros;
+					int64_t nanos;
+					Timestamp::SplitTime(value.nanos, Interval::NANOS_PER_MICRO, micros, nanos);
+					if (!TryOperation(calendar.get(), timestamp_tz_t {micros}, micros_naive, error)) {
 						return false;
 					}
-					result = RoundToMicros(micros_naive, nanos);
+					result = RoundToMicros(micros_naive, int32_t(nanos));
 					return true;
 				}
 			}
@@ -571,6 +590,69 @@ void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
 // timezone(zone, ts)
 //===--------------------------------------------------------------------===//
 struct ICUTimeZoneFunc : public ICUDateFunc {
+	//! The zone of an argument whose statistics hold a single name, nullptr if they do not or it is unknown
+	static unique_ptr<TimeZone> GetConstantTimeZone(const cxx::Stats &stats) {
+		auto value = stats.GetValue();
+		auto min = GetStatsField(value, "min");
+		auto max = GetStatsField(value, "max");
+		auto max_length = GetStatsField(value, "max_string_length");
+		if (!min || !max || !max_length || min->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::VARCHAR ||
+		    max->GetLogicalType().GetTypeId() != cxx::LogicalTypeId::VARCHAR) {
+			return nullptr;
+		}
+		// equal bounds can be truncated prefixes of longer names
+		string tz_name(min->Get<cxx::varchar_t>().view());
+		if (tz_name != max->Get<cxx::varchar_t>().view() || max_length->Get<uint64_t>() != tz_name.size()) {
+			return nullptr;
+		}
+		string error;
+		return ICUHelpers::GetTimeZone(tz_name, &error);
+	}
+
+	template <typename OP, typename SRC, typename DST>
+	static void PropagateStatistics(cxx::ScalarFunction::StatsInput &input) {
+		int64_t min;
+		int64_t max;
+		// infinite arguments pass through unshifted, and -infinity can lie between finite bounds
+		if (!TryGetTimestampBounds(input.GetArgStats(1), min, max) || !IsFinite(Make<SRC>(min)) ||
+		    !IsFinite(Make<SRC>(max)) || max < min || HoldsNegativeInfinity(min, max)) {
+			return;
+		}
+		// the result is built from calendar fields, which only the Gregorian calendar maps back to a shift
+		auto &info = input.GetBindData<BindData>();
+		if (!StringUtil::Equals(info.calendar->GetType(), "gregorian")) {
+			return;
+		}
+		auto tz = GetConstantTimeZone(input.GetArgStats(0));
+		if (!tz) {
+			return;
+		}
+
+		// a value is shifted with the offset of the microsecond that holds it, and the offsets change on whole seconds
+		constexpr auto PER_MILLI = TimestampTraits<SRC>::PRECISION / Interval::MSECS_PER_SEC;
+		int64_t lo_shift;
+		int64_t hi_shift;
+		OP::GetShiftRange(*tz, datetime::FloorDiv::Divide(min, PER_MILLI), datetime::FloorDiv::Divide(max, PER_MILLI),
+		                  lo_shift, hi_shift);
+		int64_t lo;
+		int64_t hi;
+		if (!TryAdd(min, lo_shift * PER_MILLI, lo) || !TryAdd(max, hi_shift * PER_MILLI, hi) ||
+		    !IsFinite(Make<DST>(lo)) || !IsFinite(Make<DST>(hi))) {
+			return;
+		}
+		// a shift onto -infinity is an error rather than a value
+		if (HoldsNegativeInfinity(lo, hi)) {
+			return;
+		}
+		auto &factory = input.GetContext().GetFactory();
+		vector<pair<string, cxx::Value>> bounds;
+		bounds.emplace_back("min", cxx::Value::Create(factory, Make<DST>(lo)));
+		bounds.emplace_back("max", cxx::Value::Create(factory, Make<DST>(hi)));
+		auto result = input.GetResultStats();
+		result.SetValue(cxx::Value::CreateStruct(factory, bounds));
+		result.SetCanHaveNull(input.GetArgStats(0).CanHaveNull() || input.GetArgStats(1).CanHaveNull());
+	}
+
 	template <typename OP, typename SRC, typename DST>
 	static void Execute(cxx::ScalarFunction::ExecInput &input) {
 		auto &cache = input.GetInitData<CalendarCacheState>();
@@ -606,19 +688,26 @@ struct ICUTimeZoneFunc : public ICUDateFunc {
 
 	static void AddFunction(const ICURegistration &reg, const string &name) {
 		auto add = [&](const string &param, const string &type, const string &result_type,
-		               cxx::ScalarFunction::ExecCallback exec) {
+		               cxx::ScalarFunction::ExecCallback exec, cxx::ScalarFunction::StatsCallback stats = nullptr) {
 			auto function = reg.Scalar(name, {{"timezone", "VARCHAR"}, {param, type}}, result_type);
 			function.SetBindCallback(Bind).SetInitCallback(InitCalendarCache).SetExecCallback(exec);
+			if (stats) {
+				function.SetStatsCallback(stats);
+			}
 			function.SetStability(cxx::FunctionStability::CONSISTENT_WITHIN_QUERY);
 			reg.extension.Register(function);
 		};
-		add("timestamp", "TIMESTAMP", "TIMESTAMPTZ", Execute<ICUFromNaiveTimestamp, timestamp_t, timestamp_tz_t>);
-		add("timestamp", "TIMESTAMPTZ", "TIMESTAMP", Execute<ICUToNaiveTimestamp, timestamp_tz_t, timestamp_t>);
+		add("timestamp", "TIMESTAMP", "TIMESTAMPTZ", Execute<ICUFromNaiveTimestamp, timestamp_t, timestamp_tz_t>,
+		    PropagateStatistics<ICUFromNaiveTimestamp, timestamp_t, timestamp_tz_t>);
+		add("timestamp", "TIMESTAMPTZ", "TIMESTAMP", Execute<ICUToNaiveTimestamp, timestamp_tz_t, timestamp_t>,
+		    PropagateStatistics<ICUToNaiveTimestamp, timestamp_tz_t, timestamp_t>);
 		add("timestamp", "TIMETZ", "TIMETZ", ExecuteTimeTZ);
 		add("timestamp", "TIMESTAMP_NS", "TIMESTAMPTZ_NS",
-		    Execute<ICUFromNaiveTimestamp, timestamp_ns_t, timestamp_tz_ns_t>);
+		    Execute<ICUFromNaiveTimestamp, timestamp_ns_t, timestamp_tz_ns_t>,
+		    PropagateStatistics<ICUFromNaiveTimestamp, timestamp_ns_t, timestamp_tz_ns_t>);
 		add("timestamp", "TIMESTAMPTZ_NS", "TIMESTAMP_NS",
-		    Execute<ICUToNaiveTimestamp, timestamp_tz_ns_t, timestamp_ns_t>);
+		    Execute<ICUToNaiveTimestamp, timestamp_tz_ns_t, timestamp_ns_t>,
+		    PropagateStatistics<ICUToNaiveTimestamp, timestamp_tz_ns_t, timestamp_ns_t>);
 		add("date", "DATE", "TIMESTAMPTZ", ExecuteDate);
 	}
 
