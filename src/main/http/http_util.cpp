@@ -13,6 +13,7 @@
 #include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
 #include "duckdb/main/settings/http.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

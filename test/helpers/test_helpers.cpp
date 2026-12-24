@@ -1,5 +1,6 @@
 // #define CATCH_CONFIG_RUNNER
 #include "test_reporter.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "bound_file_system.hpp"
 
 #include "duckdb/common/file_system.hpp"

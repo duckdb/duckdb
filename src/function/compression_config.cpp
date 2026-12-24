@@ -1,4 +1,5 @@
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/compression/compression.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/main/config.hpp"

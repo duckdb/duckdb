@@ -1,4 +1,5 @@
 #include "duckdb/parser/constraints/list.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"

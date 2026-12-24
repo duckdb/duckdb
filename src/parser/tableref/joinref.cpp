@@ -1,4 +1,5 @@
 #include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/serializer/serializer.hpp"

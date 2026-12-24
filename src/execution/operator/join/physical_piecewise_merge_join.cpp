@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_piecewise_merge_join.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include <algorithm>
 #include <numeric>

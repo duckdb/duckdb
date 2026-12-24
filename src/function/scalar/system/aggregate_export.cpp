@@ -32,6 +32,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

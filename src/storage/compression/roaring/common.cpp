@@ -1,4 +1,5 @@
 #include "duckdb/storage/compression/roaring/roaring.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/function/compression/compression.hpp"

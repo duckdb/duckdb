@@ -1,6 +1,7 @@
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/scalar/variant_path_function.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

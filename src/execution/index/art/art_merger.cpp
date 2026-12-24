@@ -1,4 +1,5 @@
 #include "duckdb/execution/index/art/art_merger.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/swap.hpp"

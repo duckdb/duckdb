@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "test_helpers.hpp"
 
 #include "duckdb/parser/common_table_expression_info.hpp"
