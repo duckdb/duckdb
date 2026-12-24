@@ -207,3 +207,11 @@ TEST_CASE("Arrow scan of a list with valid offsets", "[arrow]") {
 	REQUIRE(!result.failed);
 	REQUIRE(result.rows == "[0, 1];[2, 3, 4];");
 }
+
+TEST_CASE("Arrow scan of a list view that ends with an empty list", "[arrow]") {
+	// the last entry starts at the end of the child array, which is valid for a size of 0
+	OffsetBoundsColumn<uint32_t> list_column({0, 4}, {4, 0}, {0, 1, 2, 3});
+	auto result = ScanOffsetBoundsColumn(list_column.schema, list_column.array);
+	REQUIRE(!result.failed);
+	REQUIRE(result.rows == "[0, 1, 2, 3];[];");
+}
