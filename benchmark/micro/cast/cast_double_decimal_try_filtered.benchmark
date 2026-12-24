@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/cast_double_decimal_try_filtered.benchmark
+# description: TRY_CAST DOUBLE -> DECIMAL(18,6) after a filter (dictionary input), one NaN per 2048 rows
+# group: [cast]
+
+name TRY_CAST DOUBLE -> DECIMAL (filtered, NaN)
+group cast
+
+load
+CREATE TABLE doubles AS SELECT i, CASE WHEN i % 2048 = 1 THEN 'nan'::DOUBLE ELSE (i % 1000003) * 1.25 - 500000 END AS d FROM range(0, 10000000) tbl(i);
+
+run
+SELECT count(TRY_CAST(d AS DECIMAL(18,6))), sum(TRY_CAST(d AS DECIMAL(18,6))) FROM doubles WHERE i % 8 <> 3
+
+result II
+8745117	1093135561296.250000
