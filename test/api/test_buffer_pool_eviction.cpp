@@ -699,3 +699,69 @@ TEST_CASE("Concurrent first spills and temporary buffer cleanup", "[storage][buf
 }
 
 #endif
+
+TEST_CASE("Tiny buffer pin and unpin are lock-free no-ops", "[storage][buffer_pool]") {
+	DuckDB db;
+	auto &bm = BufferManager::GetBufferManager(*db.instance);
+	const auto initial_used = bm.GetUsedMemory();
+	constexpr idx_t tiny_size = 1024;
+	REQUIRE(tiny_size < bm.GetBlockSize());
+
+	auto block = bm.RegisterSmallMemory(MemoryTag::EXTENSION, tiny_size);
+	auto &memory = block->GetMemory();
+	REQUIRE(memory.GetBufferType() == FileBufferType::TINY_BUFFER);
+	REQUIRE(memory.GetState() == BlockState::BLOCK_LOADED);
+	REQUIRE(memory.GetReaders() == 0);
+	REQUIRE(bm.GetUsedMemory() == initial_used + tiny_size);
+
+	{
+		auto pin = bm.Pin(block);
+		auto resident = block->TryPinResident();
+		REQUIRE(pin.IsValid());
+		REQUIRE(resident.IsValid());
+		REQUIRE(pin.Ptr() == resident.Ptr());
+		REQUIRE(memory.GetReaders() == 0);
+
+		memset(pin.GetDataMutable(), 0x5a, tiny_size);
+		REQUIRE(resident.Ptr()[0] == 0x5a);
+		REQUIRE(resident.Ptr()[tiny_size - 1] == 0x5a);
+
+		pin.Destroy();
+		REQUIRE_FALSE(pin.IsValid());
+		REQUIRE(memory.GetReaders() == 0);
+	}
+	bm.Unpin(block);
+	REQUIRE(memory.GetReaders() == 0);
+	REQUIRE(memory.GetState() == BlockState::BLOCK_LOADED);
+	{
+		auto lock = memory.GetLock();
+		REQUIRE_FALSE(memory.HasLiveQueueEntry(lock));
+	}
+
+#ifndef DUCKDB_NO_THREADS
+	{
+		// Pin, TryPinResident, Unpin, and Destroy must not acquire the block lock.
+		auto lock = memory.GetLock();
+		bool worker_ok = false;
+		thread worker([&]() {
+			auto pin = bm.Pin(block);
+			auto resident = block->TryPinResident();
+			worker_ok = pin.IsValid() && resident.IsValid() && pin.Ptr() == resident.Ptr() && pin.Ptr()[0] == 0x5a &&
+			            memory.GetReaders() == 0;
+			pin.Destroy();
+			bm.Unpin(block);
+		});
+		worker.join();
+		REQUIRE(worker_ok);
+		REQUIRE(memory.GetReaders() == 0);
+	}
+#endif
+
+	// A BufferHandle keeps the tiny buffer alive after the caller drops its BlockHandle.
+	auto last_pin = bm.Pin(block);
+	block.reset();
+	REQUIRE(bm.GetUsedMemory() == initial_used + tiny_size);
+	REQUIRE(last_pin.Ptr()[0] == 0x5a);
+	last_pin.Destroy();
+	REQUIRE(bm.GetUsedMemory() == initial_used);
+}

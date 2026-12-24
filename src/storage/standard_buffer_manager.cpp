@@ -377,16 +377,23 @@ BufferHandle StandardBufferManager::Pin(shared_ptr<BlockHandle> &handle) {
 }
 
 BufferHandle StandardBufferManager::Pin(Context &context, shared_ptr<BlockHandle> &handle) {
+	auto &block_memory = handle->GetMemory();
+	if (block_memory.GetBufferType() == FileBufferType::TINY_BUFFER) {
+		D_ASSERT(block_memory.GetState() == BlockState::BLOCK_LOADED);
+		D_ASSERT(block_memory.GetBuffer());
+		D_ASSERT(block_memory.GetReaders() == 0);
+		return BufferHandle(handle, block_memory.GetBuffer());
+	}
+	if (block_memory.TryIncrementPinnedReaders()) {
+		return BufferHandle(handle, block_memory.GetBuffer());
+	}
+
 	// we need to be careful not to return the BufferHandle to this block while holding the BlockHandle's lock
 	// as exiting this function's scope may cause the destructor of the BufferHandle to be called while holding the lock
 	// the destructor calls Unpin, which grabs the BlockHandle's lock again, causing a deadlock
 	BufferHandle buf;
 
 	idx_t required_memory;
-	auto &block_memory = handle->GetMemory();
-	if (block_memory.TryIncrementPinnedReaders()) {
-		return BufferHandle(handle, block_memory.GetBuffer());
-	}
 	{
 		// lock the block
 		auto lock = block_memory.GetLock();
@@ -444,6 +451,7 @@ void StandardBufferManager::PurgeQueue(const BlockHandle &handle) {
 }
 
 void StandardBufferManager::AddToEvictionQueue(shared_ptr<BlockHandle> &handle) {
+	D_ASSERT(handle->GetMemory().GetBufferType() != FileBufferType::TINY_BUFFER);
 	auto lock = handle->GetMemory().GetLock();
 	buffer_pool.AddToEvictionQueue(lock, handle);
 }
@@ -473,18 +481,23 @@ void StandardBufferManager::VerifyZeroReaders(BlockLock &lock, shared_ptr<BlockH
 }
 
 void StandardBufferManager::Unpin(shared_ptr<BlockHandle> &handle) {
-	bool purge = false;
 	auto &block_memory = handle->GetMemory();
+	if (block_memory.GetBufferType() == FileBufferType::TINY_BUFFER) {
+		D_ASSERT(block_memory.GetState() == BlockState::BLOCK_LOADED);
+		D_ASSERT(block_memory.GetBuffer());
+		D_ASSERT(block_memory.GetReaders() == 0);
+		return;
+	}
 	if (block_memory.TryDecrementPinnedReaders()) {
 		return;
 	}
+	bool purge = false;
 	{
 		auto lock = block_memory.GetLock();
 		D_ASSERT(block_memory.GetReaders() > 0);
 		auto new_readers = block_memory.DecrementReaders(lock);
-		// Tiny buffers are never evicted, and a block converted to a persistent block has no buffer left
-		if (new_readers == 0 && block_memory.GetBuffer(lock) &&
-		    block_memory.GetBufferType() != FileBufferType::TINY_BUFFER) {
+		// A block converted to a persistent block has no buffer left
+		if (new_readers == 0 && block_memory.GetBuffer(lock)) {
 			VerifyZeroReaders(lock, handle);
 			if (block_memory.MustAddToEvictionQueue()) {
 				purge = buffer_pool.AddToEvictionQueue(lock, handle);

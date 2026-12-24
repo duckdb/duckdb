@@ -71,6 +71,7 @@ void BlockMemory::ChangeMemoryUsage(BlockLock &l, int64_t delta) {
 
 void BlockMemory::ConvertToPersistent(BlockLock &l, BlockHandle &new_block, unique_ptr<FileBuffer> new_buffer) {
 	VerifyMutex(l);
+	D_ASSERT(GetBufferType() != FileBufferType::TINY_BUFFER);
 
 	auto &new_block_memory = new_block.GetMemory();
 	D_ASSERT(GetMemoryTag() == memory_charge.tag);
@@ -96,6 +97,7 @@ void BlockMemory::ConvertToPersistent(BlockLock &l, BlockHandle &new_block, uniq
 void BlockMemory::ResizeBuffer(BlockLock &l, idx_t block_size, idx_t block_header_size, int64_t memory_delta) {
 	// Resize and adjust the current memory.
 	VerifyMutex(l);
+	D_ASSERT(GetBufferType() != FileBufferType::TINY_BUFFER);
 	D_ASSERT(buffer);
 	buffer->Resize(block_size, block_header_size);
 	const auto new_memory_usage = NumericCast<idx_t>(NumericCast<int64_t>(memory_usage.load()) + memory_delta);
@@ -123,6 +125,7 @@ CanUnloadResult BlockMemory::CanUnload() const {
 
 unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, Context &context) {
 	VerifyMutex(l);
+	D_ASSERT(GetBufferType() != FileBufferType::TINY_BUFFER);
 
 	if (GetState() == BlockState::BLOCK_UNLOADED) {
 		// The block was already unloaded: nothing to do.
@@ -221,6 +224,12 @@ BufferHandle BlockHandle::LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_p
 }
 
 BufferHandle BlockHandle::TryPinResident() {
+	if (memory.GetBufferType() == FileBufferType::TINY_BUFFER) {
+		D_ASSERT(memory.GetState() == BlockState::BLOCK_LOADED);
+		D_ASSERT(memory.GetBuffer());
+		D_ASSERT(memory.GetReaders() == 0);
+		return BufferHandle(shared_from_this(), memory.GetBuffer());
+	}
 	BufferHandle result;
 	{
 		BlockLock lock(memory.lock, std::try_to_lock);
@@ -235,6 +244,7 @@ BufferHandle BlockHandle::TryPinResident() {
 
 BufferHandle BlockHandle::Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> reusable_buffer) {
 	memory.VerifyMutex(l);
+	D_ASSERT(memory.GetBufferType() != FileBufferType::TINY_BUFFER);
 	if (memory.GetState() == BlockState::BLOCK_LOADED) {
 		// The block has already been loaded.
 		D_ASSERT(memory.GetBuffer());

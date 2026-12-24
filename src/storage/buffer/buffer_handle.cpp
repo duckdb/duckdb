@@ -36,7 +36,10 @@ void BufferHandle::Destroy() {
 	if (!handle || !IsValid()) {
 		return;
 	}
-	handle->GetMemory().GetBufferManager().Unpin(handle);
+	auto &memory = handle->GetMemory();
+	if (memory.GetBufferType() != FileBufferType::TINY_BUFFER) {
+		memory.GetBufferManager().Unpin(handle);
+	}
 	handle.reset();
 	node = nullptr;
 }
