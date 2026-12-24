@@ -1,0 +1,84 @@
+# name: test/sql/attach/external_resource_handle_canonical.test
+# description: Handles have one canonical form everywhere: NULL entries dropped and keys sorted
+# group: [attach]
+
+# A list callback returning a handle with a NULL entry matches the record registered without it, so a
+# registered resource is not also listed as discovered.
+statement ok
+CREATE MACRO list_b(opts) AS TABLE
+    SELECT MAP {'id': 'b1', 'region': NULL} AS handle, 'b1' AS name, NULL AS reference, 'ready' AS state;
+
+statement ok
+CALL register_external_resource_type('b@hc', kind := 'catalog', create_function := 'noop_create', list_function := 'list_b');
+
+statement ok
+CALL register_external_resource('b@hc', 'b1', MAP {'id': 'b1', 'region': NULL});
+
+query TTT
+SELECT name, managed, handle FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'b@hc');
+----
+b1	true	{id=b1}
+
+# Key order does not make two registrations of the same handle distinct.
+statement ok
+REGISTER EXTERNAL RESOURCE 'k@hc' AS k1 FROM MAP {'region': 'us', 'name': 's1'};
+
+query TTTT
+REGISTER EXTERNAL RESOURCE 'k@hc' AS k1 FROM MAP {'name': 's1', 'region': 'us'};
+----
+pre-existing	k1	k@hc	{name=s1, region=us}
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name = 'k1';
+----
+1
+
+# A record is stored and echoed with its keys sorted.
+query TTTT
+REGISTER EXTERNAL RESOURCE 'k@hc' AS k2 FROM MAP {'z': '1', 'a': '2'};
+----
+registered	k2	k@hc	{a=2, z=1}
+
+# CREATE returns the same form the record got.
+statement ok
+CREATE MACRO u_create(p) AS TABLE SELECT MAP {'z': '1', 'a': '2', 'n': NULL} AS handle;
+
+statement ok
+CREATE MACRO u_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO u_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('u@hc', kind := 'catalog', create_function := 'u_create',
+    status_function := 'u_status', destroy_function := 'u_destroy');
+
+query TTTT
+CREATE EXTERNAL RESOURCE 'u@hc' AS created;
+----
+created	created	u@hc	{a=2, z=1}
+
+query T
+SELECT handle FROM duckdb_external_resources() WHERE name = 'created';
+----
+{a=2, z=1}
+
+# The selector normalizes the same way: a NULL entry and another key order still select the record.
+statement ok
+CALL deregister_external_resource('k1', handle := MAP {'region': 'us', 'name': 's1', 'extra': NULL});
+
+query TTTT
+DESTROY EXTERNAL RESOURCE created;
+----
+destroyed	created	u@hc	{a=2, z=1}
+
+statement ok
+CALL deregister_external_resource('k2');
+
+statement ok
+CALL deregister_external_resource('b1');
+
+query I
+SELECT count(*) FROM duckdb_external_resources();
+----
+0

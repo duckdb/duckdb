@@ -107,12 +107,17 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		// handle. The callback's rows are aliased with its name, so a binder error about a missing column names it.
 		auto type_literal = Value(type.name).ToSQLString();
 		auto alias = KeywordHelper::WriteQuotedAndEscaped(type.list_function, '"');
+		// The callback's handle in the registry's canonical form (NULL entries dropped, keys sorted, see
+		// NormalizeHandle), so it compares and displays as the record it may have been registered as.
+		auto handle = StringUtil::Format("map_from_entries(list_sort(list_filter(map_entries("
+		                                 "%s.handle::MAP(VARCHAR, VARCHAR)), lambda e: e.value IS NOT NULL)))",
+		                                 alias);
 		branches.push_back(StringUtil::Format(
 		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, %s.state::VARCHAR AS state, "
 		    "%s.reference::VARCHAR AS reference, NULL::VARCHAR AS uri, NULL::VARCHAR AS attached_db_type, "
-		    "%s.handle::MAP(VARCHAR, VARCHAR) AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
-		    "ANTI JOIN %s AS registry ON %s.handle = registry.handle",
-		    alias, type_literal, alias, alias, alias, callback, alias, RegistryScan(type.name), alias));
+		    "%s AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
+		    "ANTI JOIN %s AS registry ON %s = registry.handle",
+		    alias, type_literal, alias, alias, handle, callback, alias, RegistryScan(type.name), handle));
 	}
 	// A type nothing provides but the registry knows (its extension is not loaded, or it was registered as an
 	// opaque type) has nothing to discover, like a type without a list callback. A type neither knows is most

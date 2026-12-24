@@ -46,7 +46,9 @@ static ExternalResource CreateExternalResource(ClientContext &client, const Boun
 	ExternalResource resource;
 	resource.name = data.name;
 	resource.type = data.type;
-	resource.handle = launched.deleter_payload; // the create handle (== deleter payload)
+	// The create handle (== deleter payload), in the registry's canonical form so the returned row
+	// matches the record.
+	resource.handle = ExternalResourcesManager::NormalizeHandle(launched.deleter_payload);
 	resource.uri = launched.uri;
 	resource.attached_db_type = launched.attached_db_type;
 	resource.deleter_function = launched.deleter_function;
