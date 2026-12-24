@@ -1221,11 +1221,15 @@ void RemoveUnusedColumns::WritePushdownExtractColumns(
 	}
 }
 
-static unique_ptr<Expression> ConstructStructExtractFromPath(ClientContext &context, unique_ptr<Expression> target,
-                                                             const ColumnIndex &path) {
-	auto &struct_type = target->GetReturnType();
-	D_ASSERT(struct_type.id() == LogicalTypeId::STRUCT);
-	reference<const LogicalType> type_iter(struct_type);
+static bool SupportsProjectionExtract(const LogicalType &type) {
+	return type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::VARIANT;
+}
+
+static unique_ptr<Expression> ConstructExtractFromPath(ClientContext &context, unique_ptr<Expression> target,
+                                                       const ColumnIndex &path) {
+	auto &column_type = target->GetReturnType();
+	D_ASSERT(SupportsProjectionExtract(column_type));
+	reference<const LogicalType> type_iter(column_type);
 	reference<const ColumnIndex> path_iter(path);
 	while (true) {
 		vector<unique_ptr<Expression>> arguments(2);
@@ -1295,7 +1299,7 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 			    }
 			    // binding does not exist - create it
 			    auto target = make_uniq<BoundColumnRefExpression>(expr.GetAlias(), column_type, original_binding);
-			    auto new_extract = ConstructStructExtractFromPath(context, std::move(target), extract_path);
+			    auto new_extract = ConstructExtractFromPath(context, std::move(target), extract_path);
 			    if (cast_type) {
 				    auto cast = BoundCastExpression::AddCastToType(context, std::move(new_extract), *cast_type);
 				    new_extract = std::move(cast);
@@ -1375,8 +1379,7 @@ void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
 				//! Not a column reference, can't pull up the extract
 				continue;
 			}
-			if (expr.GetReturnType().id() != LogicalTypeId::STRUCT) {
-				//! Extract pull up only supported for STRUCT currently
+			if (!SupportsProjectionExtract(expr.GetReturnType())) {
 				continue;
 			}
 			if (col.supports_pushdown_extract == PushdownExtractSupport::DISABLED) {

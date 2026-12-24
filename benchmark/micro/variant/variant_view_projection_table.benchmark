@@ -1,0 +1,7 @@
+# name: benchmark/micro/variant/variant_view_projection_table.benchmark
+# description: Extract eight VARIANT keys through a view over an in-memory table
+# group: [variant]
+
+template benchmark/micro/variant/variant_view_projection.benchmark.in
+LAYOUT=table
+SETUP=CREATE VIEW v AS FROM t;

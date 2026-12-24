@@ -1,0 +1,145 @@
+# name: test/parquet/variant/pushdown/variant_projection_mixed_stats.test_slow
+# description: Push multiple VARIANT paths down with missing or mixed scan statistics
+# group: [pushdown]
+
+require parquet
+
+statement ok
+ATTACH '{TEST_DIR}/variant_mixed.db' AS d (ROW_GROUP_SIZE 2048);
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE d.t AS SELECT {'x': i, 'y': i + 1}::VARIANT AS data FROM range(2048) t(i);
+
+statement ok
+CHECKPOINT d;
+
+# Leave the appended row group unshredded.
+statement ok
+RESET variant_minimum_shredding_size;
+
+statement ok
+INSERT INTO d.t VALUES ({'x': 2048::BIGINT, 'y': 2049::BIGINT}::VARIANT);
+
+statement ok
+CHECKPOINT d;
+
+# Only the shredded group stores the fields in BIGINT segments.
+query II
+SELECT row_group_id, bool_or(segment_type = 'BIGINT')
+FROM pragma_storage_info('d.t')
+GROUP BY row_group_id ORDER BY row_group_id;
+----
+0	true
+1	false
+
+# Both files are shredded, but the multi-file scan lacks global statistics.
+statement ok
+COPY (SELECT * FROM d.t WHERE data.x::BIGINT < 1024) TO '{TEST_DIR}/variant_part0.parquet';
+
+statement ok
+COPY (SELECT * FROM d.t WHERE data.x::BIGINT >= 1024) TO '{TEST_DIR}/variant_part1.parquet';
+
+statement ok
+CREATE TEMP VIEW v_files AS SELECT * FROM read_parquet('{TEST_DIR}/variant_part*.parquet');
+
+statement ok
+CREATE TEMP VIEW v_table AS SELECT * FROM d.t;
+
+foreach source read_parquet('{TEST_DIR}/variant_part*.parquet') v_files d.t v_table
+
+query I
+SELECT sum(data.x::BIGINT + data.y::BIGINT) FROM {source};
+----
+4198401
+
+query II
+EXPLAIN SELECT sum(data.x::BIGINT + data.y::BIGINT) FROM {source};
+----
+physical_plan	<REGEX>:.*Projections: data\.x.*data\.y.*
+
+endloop
+
+# Keep fallback batches separate across columns, skipped vectors and row groups.
+statement ok
+CREATE TEMP TABLE raw_input AS SELECT i, {'x': i, 'y': -i}::VARIANT AS a,
+    {'x': 2*i, 'y': 3*i}::VARIANT AS b FROM range(9001) t(i);
+
+statement ok
+COPY raw_input TO '{TEST_DIR}/variant_raw.parquet' (SHREDDING {'a': 'NULL', 'b': 'NULL'}, ROW_GROUP_SIZE 4096);
+
+foreach source raw_input read_parquet('{TEST_DIR}/variant_raw.parquet')
+
+query IIII
+SELECT sum(a.x::BIGINT), sum(a.y::BIGINT), sum(b.x::BIGINT), sum(b.y::BIGINT)
+FROM {source} WHERE i < 100 OR i >= 8192;
+----
+6959114	-6959114	13918228	20877342
+
+endloop
+
+# Only the second vector of each row group has y. Mixed types keep x and y on the
+# shared fallback path while z can be read directly from typed_value.
+statement ok
+CREATE TEMP TABLE sparse AS SELECT i AS id, CASE WHEN (i // 2048) % 2 = 1
+    THEN {'x': CASE WHEN i % 5 = 0 THEN ('s' || i)::VARIANT ELSE i::VARIANT END,
+          'y': CASE WHEN i % 2 = 0 THEN i::VARIANT ELSE ('t' || i)::VARIANT END, 'z': i}::VARIANT
+    ELSE {'x': i, 'z': i}::VARIANT END AS data
+FROM range(8192) t(i);
+
+statement ok
+COPY sparse TO '{TEST_DIR}/variant_sparse.parquet' (ROW_GROUP_SIZE 4096);
+
+statement ok
+ATTACH '{TEST_DIR}/variant_sparse.db' AS s (ROW_GROUP_SIZE 4096);
+
+# Keep the two full row groups unshredded. Force shredding only on a small mixed sample.
+statement ok
+CREATE TABLE s.t AS FROM sparse;
+
+statement ok
+CHECKPOINT s;
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE s.sample AS SELECT data FROM sparse WHERE id BETWEEN 2032 AND 2063;
+
+statement ok
+CHECKPOINT s;
+
+statement ok
+RESET variant_minimum_shredding_size;
+
+query I
+SELECT bool_or(segment_type = 'BIGINT') FROM pragma_storage_info('s.sample');
+----
+true
+
+query III
+SELECT count(*), sum(try_cast(data.x AS BIGINT)), sum(data.z::BIGINT) FROM s.sample WHERE data.y IS NOT NULL;
+----
+16	26723	32888
+
+statement ok
+CREATE TEMP VIEW v_sparse_file AS SELECT * FROM read_parquet('{TEST_DIR}/variant_sparse.parquet');
+
+statement ok
+CREATE TEMP VIEW v_sparse_table AS SELECT * FROM s.t;
+
+foreach source read_parquet('{TEST_DIR}/variant_sparse.parquet') v_sparse_file s.t v_sparse_table
+
+query II
+EXPLAIN SELECT sum(try_cast(data.x AS BIGINT)), sum(data.z::BIGINT) FROM {source} WHERE data.y IS NOT NULL;
+----
+physical_plan	<REGEX>:.*Projections:.*data\.x.*Filters: data\.y IS NOT NULL.*
+
+query III
+SELECT count(*), sum(try_cast(data.x AS BIGINT)), sum(data.z::BIGINT) FROM {source} WHERE data.y IS NOT NULL;
+----
+4096	16771072	20969472
+
+endloop
