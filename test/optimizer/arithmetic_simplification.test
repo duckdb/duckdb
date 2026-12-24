@@ -55,3 +55,25 @@ query I nosort xnull
 EXPLAIN SELECT X//0 FROM test
 ----
 
+# volatile LHS must still be evaluated when simplifying x // 0 with error_on_division_by_zero disabled
+statement ok
+CREATE SEQUENCE s_div_zero;
+
+query I
+SELECT nextval('s_div_zero') // 0 FROM range(3);
+----
+NULL
+NULL
+NULL
+
+query I
+SELECT nextval('s_div_zero');
+----
+4
+
+# throwing LHS must still raise when error_on_division_by_zero is disabled
+statement error
+SELECT CAST(v AS INTEGER) // 0 FROM (VALUES ('not_a_number')) t(v);
+----
+<REGEX>:.*Conversion Error.*
+
