@@ -114,7 +114,14 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 		if (values.empty()) {
 			throw BinderException("Empty list in percentile not allowed");
 		}
-		bound = make_uniq<BoundConstantExpression>(Value::LIST(std::move(values)), bound->GetAlias(),
+		// negation can change the type of some fractions, the list has the type of the first one
+		const auto list_type = values[0].type();
+		for (auto &val : values) {
+			if (val.type() != list_type) {
+				val = val.DefaultCastAs(list_type);
+			}
+		}
+		bound = make_uniq<BoundConstantExpression>(Value::LIST(list_type, std::move(values)), bound->GetAlias(),
 		                                           bound->GetQueryLocation());
 	} else {
 		bound = make_uniq<BoundConstantExpression>(NegatePercentileValue(value, desc), bound->GetAlias(),

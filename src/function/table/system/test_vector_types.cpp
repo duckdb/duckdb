@@ -70,7 +70,7 @@ struct TestVectorFlat {
 		vector<Value> result;
 		switch (type.InternalType()) {
 		case PhysicalType::STRUCT: {
-			vector<child_list_t<Value>> struct_children;
+			vector<vector<Value>> struct_children;
 			auto &child_types = StructType::GetChildTypes(type);
 
 			struct_children.resize(TEST_VECTOR_CARDINALITY);
@@ -78,11 +78,11 @@ struct TestVectorFlat {
 				auto child_values = GenerateValues(info, child_type.second);
 
 				for (idx_t i = 0; i < child_values.size(); i++) {
-					struct_children[i].push_back(make_pair(child_type.first, std::move(child_values[i])));
+					struct_children[i].push_back(std::move(child_values[i]));
 				}
 			}
 			for (auto &struct_child : struct_children) {
-				result.push_back(Value::STRUCT(std::move(struct_child)));
+				result.push_back(Value::STRUCT(type, std::move(struct_child)));
 			}
 			break;
 		}
@@ -90,17 +90,17 @@ struct TestVectorFlat {
 			if (type.id() == LogicalTypeId::MAP) {
 				auto &child_type = ListType::GetChildType(type);
 				auto child_values = GenerateValues(info, child_type);
-				result.push_back(Value::MAP(child_type, {child_values[0]}));
+				result.push_back(Value::MAP(child_type, {child_values[0]}).WithType(type));
 				result.push_back(Value(type));
-				result.push_back(Value::MAP(child_type, {child_values[1]}));
+				result.push_back(Value::MAP(child_type, {child_values[1]}).WithType(type));
 				break;
 			}
 			auto &child_type = ListType::GetChildType(type);
 			auto child_values = GenerateValues(info, child_type);
 
-			result.push_back(Value::LIST(child_type, {child_values[0], child_values[1]}));
-			result.push_back(Value::LIST(child_type, {}));
-			result.push_back(Value::LIST(child_type, {child_values[2]}));
+			result.push_back(Value::LIST(child_type, {child_values[0], child_values[1]}).WithType(type));
+			result.push_back(Value::LIST(child_type, {}).WithType(type));
+			result.push_back(Value::LIST(child_type, {child_values[2]}).WithType(type));
 			break;
 		}
 		default: {
@@ -274,7 +274,8 @@ static unique_ptr<FunctionData> TestVectorTypesBind(ClientContext &context, Tabl
 			name += to_string(i + 1);
 		}
 		auto &input_val = input.inputs[i];
-		if (TypeVisitor::Contains(input_val.type(), LogicalTypeId::VARIANT)) {
+		if (TypeVisitor::Contains(input_val.type(), LogicalTypeId::VARIANT) ||
+		    TypeVisitor::Contains(input_val.type(), LogicalTypeId::UNION)) {
 			throw NotImplementedException("Unimplemented type for test_vector_types");
 		}
 
