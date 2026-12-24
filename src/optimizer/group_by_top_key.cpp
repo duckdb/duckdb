@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/group_by_top_key.hpp"
 
 #include "duckdb/optimizer/column_binding_replacer.hpp"
+#include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/topn_optimizer.hpp"
@@ -37,11 +38,6 @@ bool LimitIsSelective(const LogicalAggregate &aggregate, idx_t limit) {
 		return true;
 	}
 	return limit <= aggregate.estimated_cardinality / MIN_GROUPS_PER_KEY;
-}
-
-bool IsInputColumn(const Expression &expr) {
-	return expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-	       expr.Cast<BoundColumnRefExpression>().Depth() == 0;
 }
 
 //! Whether the expression has the same value whenever it is evaluated on the same input
@@ -147,8 +143,8 @@ bool IsSupportedKeyType(const LogicalType &type, bool exact) {
 //! The column that a projection expression forwards in a way that preserves its order: the column itself, an integral
 //! cast of it or the decompression of a compressed materialization (which preserves the order)
 bool TryGetForwardedColumn(const Expression &expr, ColumnBinding &result) {
-	if (IsInputColumn(expr)) {
-		result = expr.Cast<BoundColumnRefExpression>().Binding();
+	if (auto column = DomainExpression::DirectColumn(expr)) {
+		result = column->Binding();
 		return true;
 	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
@@ -163,10 +159,14 @@ bool TryGetForwardedColumn(const Expression &expr, ColumnBinding &result) {
 	} else if (!StringUtil::StartsWith(function.Function().GetName().GetIdentifierName(), "__internal_decompress_")) {
 		return false;
 	}
-	if (function.GetChildren().empty() || !IsInputColumn(*function.GetChildren()[0])) {
+	if (function.GetChildren().empty()) {
 		return false;
 	}
-	result = function.GetChildren()[0]->Cast<BoundColumnRefExpression>().Binding();
+	auto input_column = DomainExpression::DirectColumn(*function.GetChildren()[0]);
+	if (!input_column) {
+		return false;
+	}
+	result = input_column->Binding();
 	return true;
 }
 
@@ -177,7 +177,7 @@ unique_ptr<Expression> GetGroupKey(const LogicalAggregate &aggregate, const Colu
 		return nullptr;
 	}
 	auto &group = *aggregate.groups[binding.column_index.GetIndex()];
-	if (!IsInputColumn(group) && !IsDeterministic(group)) {
+	if (!DomainExpression::DirectColumn(group) && !IsDeterministic(group)) {
 		return nullptr;
 	}
 	return group.Copy();
@@ -300,7 +300,7 @@ unique_ptr<LogicalOperator> GroupByTopKey::LimitToTopN(unique_ptr<LogicalOperato
 	optional_idx key_idx;
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 		auto &group = *aggregate.groups[group_idx];
-		if (!IsInputColumn(group)) {
+		if (!DomainExpression::DirectColumn(group)) {
 			continue;
 		}
 		auto &type = group.GetReturnType();
@@ -399,10 +399,9 @@ bool GroupByTopKey::TryMatch(LogicalOperator &op, TopKeyMatch &match) {
 	// the longest prefix of the ORDER BY that consists of keys over the group keys
 	for (auto &order : topn.orders) {
 		unique_ptr<Expression> key;
-		if (IsInputColumn(*order.expression)) {
+		if (auto column = DomainExpression::DirectColumn(*order.expression)) {
 			// forwarded by order-preserving projections only: the group key itself, in the order of the Top-N
-			key =
-			    ResolveColumn(order.expression->Cast<BoundColumnRefExpression>().Binding(), 0, projections, aggregate);
+			key = ResolveColumn(column->Binding(), 0, projections, aggregate);
 		}
 		bool exact_group_keys = true;
 		if (!key) {
@@ -450,7 +449,7 @@ unique_ptr<LogicalOperator> GroupByTopKey::MaterializeKeys(LogicalAggregate &agg
 	}
 	// append the keys that are expressions
 	for (auto &key : keys) {
-		if (IsInputColumn(*key.expression)) {
+		if (DomainExpression::DirectColumn(*key.expression)) {
 			replacer.VisitExpression(&key.expression);
 			continue;
 		}
@@ -480,7 +479,7 @@ void GroupByTopKey::Rewrite(LogicalAggregate &aggregate, TopKeyMatch &match) {
 	auto input = std::move(aggregate.children[0]);
 	bool needs_projection = false;
 	for (auto &key : match.prefix) {
-		needs_projection = needs_projection || !IsInputColumn(*key.expression);
+		needs_projection = needs_projection || !DomainExpression::DirectColumn(*key.expression);
 	}
 	if (needs_projection) {
 		input = MaterializeKeys(aggregate, std::move(input), match.prefix);

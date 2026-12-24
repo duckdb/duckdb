@@ -338,7 +338,7 @@ bool TopNHeap::CanOptimize(idx_t limit, idx_t cardinality) {
 	auto child_card = static_cast<double>(cardinality);
 
 	// if the limit is > 0.7% of the child cardinality, sorting the whole table is faster
-	bool limit_is_large = constant_limit > 5000;
+	bool limit_is_large = constant_limit > SMALL_TOP_N_THRESHOLD;
 	if (constant_limit > child_card * 0.007 && limit_is_large) {
 		return false;
 	}
