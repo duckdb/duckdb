@@ -207,7 +207,7 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 	idx_t scan_count;
 	if (!state.storage_index.IsPushdownExtract()) {
 		// if we are scanning the entire struct we need to scan the validity
-		scan_count = validity->ScanCount(state.child_states[0], result, count);
+		scan_count = validity->ScanCount(state.child_states[0], result, count, result_offset);
 	}
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
@@ -509,6 +509,18 @@ bool StructColumnData::HasAnyChanges() const {
 	}
 	for (auto &child_col : sub_columns) {
 		if (child_col->HasAnyChanges()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool StructColumnData::HasAnyUpdates() const {
+	if (validity->HasAnyUpdates()) {
+		return true;
+	}
+	for (auto &child_col : sub_columns) {
+		if (child_col->HasAnyUpdates()) {
 			return true;
 		}
 	}

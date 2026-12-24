@@ -1,4 +1,5 @@
 #include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 
@@ -6,7 +7,7 @@
 #include "duckdb/common/render_tree.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/tree_renderer.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -158,6 +159,11 @@ OperatorPartitionData PhysicalOperator::GetPartitionData(ExecutionContext &conte
 
 TableFunctionParallelism PhysicalOperator::SourceParallelism() const {
 	return TableFunctionParallelism::SELF_MANAGED_PARALLELISM;
+}
+
+ProgressData PhysicalOperator::GetOperatorProgress(ClientContext &context, GlobalOperatorState &gstate,
+                                                   const ProgressData upstream_progress) const {
+	return upstream_progress;
 }
 
 ProgressData PhysicalOperator::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {

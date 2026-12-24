@@ -9,6 +9,7 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/storage/data_pointer.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 
 namespace duckdb {
@@ -301,6 +302,29 @@ TEST_CASE("Test DataPointer byte size storage version compatibility", "[serializ
 	stream.Rewind();
 	auto legacy = DeserializeDataPointer(stream, type);
 	REQUIRE(!legacy.byte_size);
+}
+
+TEST_CASE("Test the empty member name STRUCT marker is only written for v2.1.0 readers", "[serialization]") {
+	// readers before v2.1.0 fail on the unknown marker, and read a STRUCT with only empty member names as a TUPLE
+	child_list_t<LogicalType> children;
+	children.emplace_back(Identifier(string()), LogicalType::INTEGER);
+	auto type = LogicalType::STRUCT(children);
+	REQUIRE(type.id() == LogicalTypeId::STRUCT);
+	for (auto version : {StorageVersion::V1_5_0, StorageVersion::V2_0_0, StorageVersion::V2_1_0}) {
+		INFO(GetStorageVersionName(version, false));
+		Allocator allocator;
+		MemoryStream stream(allocator);
+		SerializationOptions options;
+		options.storage_compatibility.storage_version = version;
+		BinarySerializer::Serialize(type, stream, options);
+		stream.Rewind();
+		BinaryDeserializer deserializer(stream);
+		deserializer.Begin();
+		auto copy = LogicalType::Deserialize(deserializer);
+		deserializer.End();
+		auto expected = version >= StorageVersion::V2_1_0 ? LogicalTypeId::STRUCT : LogicalTypeId::TUPLE;
+		REQUIRE(copy.id() == expected);
+	}
 }
 
 TEST_CASE("Constraint check mode survives serialization", "[serialization][deferred]") {

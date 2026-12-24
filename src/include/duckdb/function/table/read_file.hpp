@@ -11,6 +11,7 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "utf8proc_wrapper.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -31,7 +32,10 @@ struct ReadFileGlobalState : public GlobalTableFunctionState {
 	vector<idx_t> column_ids;
 	bool requires_file_open = false;
 	bool requires_file_metadata = false;
+};
 
+struct ReadFileLocalState : public LocalTableFunctionState {
+	//! Buffer the file content is read into, reused across files scanned by this thread
 	unique_ptr<MemoryStream> stream;
 };
 

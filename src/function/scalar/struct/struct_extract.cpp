@@ -1,9 +1,13 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/struct_functions.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -31,9 +35,6 @@ enum class StructExtractKey : uint8_t { NAME, INDEX, INDEX_AT };
 //! Looks up the entry with the given name, returns its index and sets the type of the entry
 static idx_t ResolveStructEntryByName(const LogicalType &struct_type, const string &key_str, LogicalType &entry_type) {
 	auto &struct_children = StructType::GetChildTypes(struct_type);
-	if (key_str.empty()) {
-		throw BinderException("Key name for struct_extract must not be empty");
-	}
 	auto key = Identifier(key_str);
 	for (idx_t i = 0; i < struct_children.size(); i++) {
 		if (struct_children[i].first == key) {
@@ -105,6 +106,9 @@ static unique_ptr<FunctionData> StructExtractBind(BindScalarFunctionInput &input
 	auto &bound_function = input.GetBoundFunction();
 	auto key_val = input.GetNonNullConstant(1);
 	D_ASSERT(key_val.type().id() == LogicalTypeId::VARCHAR);
+	if (StringValue::Get(key_val).empty() && input.HasBinder()) {
+		input.GetBinder().SetExtractsEmptyMemberName();
+	}
 
 	LogicalType return_type;
 	auto key_index = ResolveStructEntryByName(bound_function.GetArguments()[0], StringValue::Get(key_val), return_type);

@@ -1,4 +1,7 @@
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/built_in_functions.hpp"
@@ -47,7 +50,7 @@ unique_ptr<FunctionData> WriteBlobBind(ClientContext &context, CopyFunctionBindI
 				throw BinderException("COPY (FORMAT BLOB) option %s requires a value", SQLIdentifier(option_name));
 			}
 			auto compression_str = ParseStringOption(option_values[0], option_name);
-			result->compression_type = FileCompressionType(compression_str);
+			result->compression_type = FileCompressionFunction::ParseCompression(context, compression_str);
 		} else {
 			throw BinderException("Unrecognized option for COPY (FORMAT BLOB): %s", SQLIdentifier(option_name));
 		}

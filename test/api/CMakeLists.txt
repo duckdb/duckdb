@@ -17,13 +17,19 @@ set(TEST_API_OBJECTS
     test_temporary_file_owner.cpp
     test_task_error_out_of_memory.cpp
     test_bind_statement.cpp
+    test_bind_parsed_expression_immutable.cpp
     test_function_binding.cpp
     test_monotone_preimage.cpp
+    test_client_context_register_function.cpp
+    test_compressed_file_reader.cpp
+    test_type_info_identity.cpp
     test_singleton_group_statistics.cpp
     test_runtime_filter_input.cpp
+    test_state_layout_finalize.cpp
     test_function_signature_variadic.cpp
     test_scalar_function_decimal_return.cpp
     test_aggregate_state_bind_data.cpp
+    test_function_transaction.cpp
     test_config.cpp
     test_context.cpp
     test_shared_transaction.cpp
@@ -32,7 +38,9 @@ set(TEST_API_OBJECTS
     test_shared_transaction_concurrency.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
+    test_nested_schema_plan_serialization.cpp
     test_remote_pushdown_macro_arguments.cpp
+    test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
     test_os_util.cpp
     test_compression_select.cpp
@@ -48,7 +56,7 @@ set(TEST_API_OBJECTS
     test_external_extension_provider.cpp
     test_extension_setting_autoload.cpp
     test_instance_cache.cpp
-    test_metadata_pin_race.cpp
+    test_block_registration.cpp
     test_metadata_chain_old_readers.cpp
     test_storage_extension_alias.cpp
     test_storage_extension_remote_path.cpp
@@ -59,9 +67,11 @@ set(TEST_API_OBJECTS
     test_get_table_names.cpp
     test_prepared_api.cpp
     test_table_info.cpp
+    test_index_scan.cpp
     test_appender_api.cpp
     test_lifecycle_hooks.cpp
     test_extension_schema_api.cpp
+    test_simple_table_function.cpp
     test_pending_query.cpp
     test_query_result.cpp
     test_query_result_arrow.cpp
@@ -78,6 +88,7 @@ set(TEST_API_OBJECTS
     test_extension_metrics.cpp
     test_read_ahead_abandon.cpp
     test_read_ahead_progress.cpp
+    test_read_head_affinity.cpp
     test_native_scan.cpp
     test_read_ahead_failure.cpp
     test_row_id_deduplicator.cpp
@@ -89,6 +100,7 @@ set(TEST_API_OBJECTS
     test_query_node_copy.cpp
     test_statement_tostring.cpp
     test_grammar_extension.cpp
+    test_recovery_rule_overlap.cpp
     test_parser_query_completeness.cpp
     test_passthrough_dialect.cpp
     test_passthrough_token_matcher.cpp
@@ -109,26 +121,33 @@ set(TEST_API_OBJECTS
     test_block_allocator_tls.cpp
     test_rollback_delete_checkpoint_flag.cpp
     test_constant_vector_reference.cpp
+    test_reservoir_sample_serialization.cpp
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
-    test_data_table_scan_without_row_groups.cpp)
+    test_data_table_scan_without_row_groups.cpp
+    test_no_destructor.cpp
+    test_task_executor_query.cpp)
 
 if(NOT WIN32)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_read_only.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
-  include_directories(../../extension/tpch/include)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp
                        serialized_plans/test_plan_serialization_bwc.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
-  include_directories(../../extension/tpcds/include)
   set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpcds_with_streaming.cpp)
 endif()
 
 add_library(test_api OBJECT ${TEST_API_OBJECTS})
+set_source_files_properties(
+  test_read_head_affinity.cpp
+  PROPERTIES
+    INCLUDE_DIRECTORIES
+    "${PROJECT_SOURCE_DIR}/extension/parquet/include;${PROJECT_SOURCE_DIR}/third_party/thrift"
+)
 set(UNITTEST_OBJECT_FILES
     ${UNITTEST_OBJECT_FILES} $<TARGET_OBJECTS:test_api>
     PARENT_SCOPE)

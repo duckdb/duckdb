@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/storage/table/array_column_data.hpp"
 #include "duckdb/storage/statistics/array_stats.hpp"
@@ -370,6 +371,10 @@ bool ArrayColumnData::IsPersistent() {
 
 bool ArrayColumnData::HasAnyChanges() const {
 	return child_column->HasAnyChanges() || validity->HasAnyChanges();
+}
+
+bool ArrayColumnData::HasAnyUpdates() const {
+	return child_column->HasAnyUpdates() || validity->HasAnyUpdates();
 }
 
 PersistentColumnData ArrayColumnData::Serialize() {

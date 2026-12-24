@@ -4,6 +4,12 @@
   "skip_compiled": "true",
   "skip_tests": [
     {
+      "reason": "The ORDER BY expression is cast to VARIANT, so the sort does not size a fixed-size key from the string statistics that the test corrupts.",
+      "paths": [
+        "test/sql/order/sort_key_exceeds_statistics.test"
+      ]
+    },
+    {
       "reason": "VARIANT does not carry the VARCHAR collation, so ORDER BY on collated strings orders by the raw (binary) value instead of the collation.",
       "paths": [
         "test/sql/attach/attach_icu_collation.test",
@@ -17,7 +23,9 @@
         "test/sql/collate/test_icu_collate.test",
         "test/sql/settings/setting_collation.test",
         "test/sql/storage/icu_collation.test",
-        "test/sql/types/struct/unnest_struct_mix.test"
+        "test/sql/types/struct/unnest_struct_mix.test",
+        "test/sql/order/order_by_collate_alias_struct_unnest.test",
+        "test/sql/order/order_by_positional_struct_unnest.test"
       ]
     },
     {
@@ -33,7 +41,8 @@
       "paths": [
         "test/sql/export/export_database.test",
         "test/sql/types/enum/test_enum_table.test",
-        "test/optimizer/group_by_top_key_dictionary.test"
+        "test/optimizer/group_by_top_key_dictionary.test",
+        "test/sql/subquery/any_all/any_all_cast_keeps_order.test"
       ]
     },
     {
@@ -48,13 +57,45 @@
         "test/sql/topn/test_top_n_nulls_first_offset_row_group_pruner.test",
         "test/sql/topn/test_top_n_nulls_row_group_pruner_extensive.test",
         "test/sql/topn/top_n_pruning.test",
+        "test/sql/topn/topn_dynamic_filter_cast.test",
         "test/sql/topn/topn_nulls_first.test",
         "test/optimizer/remove_redundant_order_keys.test",
+        "test/sql/sql_export/top_key_filter.test",
         "test/optimizer/group_by_top_key.test",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_key_types.test",
         "test/optimizer/group_by_top_key_partitioned.test",
-        "test/sql/optimizer/secure_view_join_filter_pushdown.test"
+        "test/optimizer/group_by_top_key_dictionary_bound.test",
+        "test/sql/optimizer/secure_view_join_filter_pushdown.test",
+        "test/optimizer/partitioned_execution_dml_cte.test",
+        "test/optimizer/compressed_materialization.test_slow",
+        "test/optimizer/compressed_materialization_variant.test",
+        "test/optimizer/partitioned_execution.test_slow",
+        "test/optimizer/partitioned_execution_coverage.test",
+        "test/optimizer/pushdown/join_filter_pushdown_any_join.test",
+        "test/optimizer/remove_redundant_order_keys_deferred.test",
+        "test/sql/multi_file/multi_file_schema_filter_casts.test",
+        "test/optimizer/compressed_materialization_integral_range_plan.test",
+        "test/sql/explain/order_by_topn_explain_fqn.test",
+        "test/sql/sql_export/composition_plan.test",
+        "test/sql/sql_export/composition_q1_plan.test",
+        "test/sql/sql_export/compression_fallbacks_plan.test",
+        "test/sql/sql_export/result_modifiers_plan.test"
+      ]
+    },
+    {
+      "reason": "This test pins the Top-N row group pruning result with parquet_can_have_nan false, which loses the NaN row; the injected CAST to VARIANT keeps the Top-N dynamic filter out of the Parquet scan, so the NaN row is kept.",
+      "paths": [
+        "test/sql/copy/parquet/parquet_nan_setting.test"
+      ]
+    },
+    {
+      "reason": "These tests assert the Parquet prefetch log of a Top-N query; the Top-N dynamic filter is not pushed into the scan when the sort key is the injected CAST to VARIANT, so no filter runs and nothing is logged.",
+      "paths": [
+        "test/sql/copy/parquet/read_ahead/readahead_dynamic_pruning.test",
+        "test/sql/copy/parquet/read_ahead/readahead_dynamic_pruning.test_slow",
+        "test/sql/copy/parquet/read_ahead/readahead_dynamic_pruning_nulls_first.test",
+        "test/sql/copy/parquet/read_ahead/recheck_prefetch_log.test"
       ]
     },
     {

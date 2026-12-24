@@ -1,6 +1,6 @@
 #include "calendar.hpp"
 
-#include "duckdb/common/string_util.hpp"
+#include "icu_common.hpp"
 #include "grego.hpp"
 #include "coptic.hpp"
 #include "gregorian.hpp"
@@ -13,7 +13,7 @@
 #include <chrono>
 #include <cmath>
 
-namespace duckdb {
+namespace duckdb_icu {
 namespace datetime {
 
 //===--------------------------------------------------------------------===//
@@ -1392,12 +1392,12 @@ unique_ptr<Calendar> Calendar::TryCreate(const string &type, unique_ptr<TimeZone
 }
 
 const vector<string> &Calendar::GetAvailableTypes() {
-	static const vector<string> TYPES = {
-	    "buddhist",     "chinese",          "coptic",  "dangi",    "ethiopic",      "ethiopic-amete-alem",
-	    "gregorian",    "hebrew",           "indian",  "islamic",  "islamic-civil", "islamic-rgsa",
-	    "islamic-tbla", "islamic-umalqura", "iso8601", "japanese", "persian",       "roc"};
-	return TYPES;
+	static const NoDestructor<vector<string>> TYPES(
+	    vector<string> {"buddhist", "chinese", "coptic", "dangi", "ethiopic", "ethiopic-amete-alem", "gregorian",
+	                    "hebrew", "indian", "islamic", "islamic-civil", "islamic-rgsa", "islamic-tbla",
+	                    "islamic-umalqura", "iso8601", "japanese", "persian", "roc"});
+	return *TYPES;
 }
 
 } // namespace datetime
-} // namespace duckdb
+} // namespace duckdb_icu

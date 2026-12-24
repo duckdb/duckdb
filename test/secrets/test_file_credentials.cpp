@@ -1,4 +1,7 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/file_lookup_info.hpp"
@@ -350,15 +353,8 @@ struct CredentialsFixture {
 };
 
 void RequireThrowsWith(const std::function<void()> &call, const string &message) {
-	try {
-		call();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		INFO(error.Message());
-		REQUIRE(StringUtil::Contains(error.Message(), message));
-		return;
-	}
-	FAIL("expected an error containing: " << message);
+	REQUIRE_THROWS_MATCHES(call(), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_CONFIGURATION, Catch::Contains(message)));
 }
 
 } // namespace

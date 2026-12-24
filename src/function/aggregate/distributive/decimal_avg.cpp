@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hugeint.hpp"
@@ -172,7 +174,7 @@ static void WideDecimalAvgExportState(Vector &state_vector, AggregateFinalizeInp
 
 static void WideDecimalAvgImportState(AggregateImportInputData &input) {
 	auto entries = input.input_vec.Values<VectorStructType<string_t, uint64_t>>();
-	for (idx_t i = 0; i < input.input_vec.size(); i++) {
+	for (idx_t i = 0; i < entries.size(); i++) {
 		auto &state = *reinterpret_cast<BignumAvgState *>(input.dest_buffer + i * input.layout.total_state_size);
 		BignumAvgOperation::Initialize(state);
 		const auto entry = entries[i];

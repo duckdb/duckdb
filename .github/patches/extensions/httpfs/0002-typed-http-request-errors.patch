@@ -1,0 +1,870 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index de0d1b7..612ae50 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -1,6 +1,5 @@
+ #include "http/httpfs.hpp"
+ 
+-#include "duckdb/common/error_data.hpp"
+ #include "duckdb/common/exception/http_exception.hpp"
+ #include "duckdb/common/helper.hpp"
+ #include "duckdb/common/types/time.hpp"
+@@ -302,12 +301,8 @@ void HTTPFSUtil::ThrowIfRequestError(const HTTPResponse &response, RequestType r
+ 		return;
+ 	}
+ 	auto &request_error = response.GetRequestError();
+-	// Core may return a serialized exception instead of a transport error.
+-	const ErrorData error(request_error);
+-	if (error.Type() != ExceptionType::INVALID) {
+-		error.Throw();
+-	}
+-	throw IOException("%s error for HTTP %s to '%s'", request_error, GetRequestMethod(request_type), display_url);
++	throw IOException("%s error for HTTP %s to '%s'", request_error.ToString(), GetRequestMethod(request_type),
++	                  display_url);
+ }
+ 
+ HTTPException HTTPFSUtil::GetHTTPStatusError(const HTTPResponse &response, RequestType request_type,
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index d21182d..f035378 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -761,6 +761,33 @@ private:
+ 		request_info->response_code = 0;
+ 	}
+ 
++	static HTTPRequestErrorType ClassifyRequestError(CURLcode error) {
++		switch (error) {
++		case CURLE_OK:
++			return HTTPRequestErrorType::NONE;
++		case CURLE_OPERATION_TIMEDOUT:
++			return HTTPRequestErrorType::TIMEOUT;
++		case CURLE_COULDNT_RESOLVE_PROXY:
++		case CURLE_COULDNT_RESOLVE_HOST:
++		case CURLE_COULDNT_CONNECT:
++			return HTTPRequestErrorType::CONNECT;
++		case CURLE_SSL_CONNECT_ERROR:
++		case CURLE_PEER_FAILED_VERIFICATION:
++		case CURLE_SSL_ISSUER_ERROR:
++		case CURLE_SSL_PINNEDPUBKEYNOTMATCH:
++		case CURLE_SSL_INVALIDCERTSTATUS:
++		case CURLE_SSL_CLIENTCERT:
++			return HTTPRequestErrorType::TLS;
++		case CURLE_SEND_ERROR:
++		case CURLE_RECV_ERROR:
++		case CURLE_GOT_NOTHING:
++		case CURLE_PARTIAL_FILE:
++			return HTTPRequestErrorType::TRANSPORT;
++		default:
++			return HTTPRequestErrorType::UNKNOWN;
++		}
++	}
++
+ 	unique_ptr<HTTPResponse> TransformResponseCurl(CURLcode res, bool include_body = true) {
+ 		auto status_code = HTTPUtil::ToStatusCode(request_info->response_code);
+ 		auto response = make_uniq<HTTPResponse>(status_code);
+@@ -770,15 +797,17 @@ private:
+ 			if (os_errno == 0) {
+ 				os_errno = curl->GetExecuteErrno();
+ 			}
+-			response->request_error =
+-			    HTTPFSUtil::DescribeRequestError(curl_easy_strerror(res), static_cast<int>(os_errno));
++			response->request_error = {
++			    ClassifyRequestError(res),
++			    HTTPFSUtil::DescribeRequestError(curl_easy_strerror(res), static_cast<int>(os_errno))};
+ 			return response;
+ 		}
+ 		if (request_info->response_code == 0) {
+ 			// curl reported success without a status line: the connection ended before a response arrived
+ 			response->url = request_info->url;
+-			response->request_error =
+-			    HTTPFSUtil::DescribeRequestError("the connection ended before a response arrived");
++			response->request_error = {
++			    HTTPRequestErrorType::TRANSPORT,
++			    HTTPFSUtil::DescribeRequestError("the connection ended before a response arrived")};
+ 			return response;
+ 		}
+ 		if (include_body) {
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index 8534f03..58a5d57 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -50,15 +50,19 @@ private:
+ 
+ 		unique_ptr<HTTPResponse> Finish(duckdb_httplib_openssl::Result result) {
+ 			request.bytes_received = total_bytes;
++			if (stopped_response) {
++				return std::move(stopped_response);
++			}
++			// Error headers can arrive before the body transfer fails.
++			if (result.error() != duckdb_httplib_openssl::Error::Success) {
++				return client.TransformResult(result, std::move(deferred_response));
++			}
+ 			if (deferred_response) {
+ 				if (request.response_handler) {
+ 					request.response_handler(*deferred_response);
+ 				}
+ 				return std::move(deferred_response);
+ 			}
+-			if (stopped_response) {
+-				return std::move(stopped_response);
+-			}
+ 			return client.TransformResult(result);
+ 		}
+ 
+@@ -277,15 +281,41 @@ private:
+ 		return result;
+ 	}
+ 
+-	static unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib_openssl::Result &res) {
++	static HTTPRequestErrorType ClassifyRequestError(duckdb_httplib_openssl::Error error) {
++		switch (error) {
++		case duckdb_httplib_openssl::Error::Success:
++			return HTTPRequestErrorType::NONE;
++		case duckdb_httplib_openssl::Error::ConnectionTimeout:
++		case duckdb_httplib_openssl::Error::Timeout:
++			return HTTPRequestErrorType::TIMEOUT;
++		case duckdb_httplib_openssl::Error::Connection:
++		case duckdb_httplib_openssl::Error::ProxyConnection:
++			return HTTPRequestErrorType::CONNECT;
++		case duckdb_httplib_openssl::Error::SSLConnection:
++		case duckdb_httplib_openssl::Error::SSLServerVerification:
++		case duckdb_httplib_openssl::Error::SSLServerHostnameVerification:
++			return HTTPRequestErrorType::TLS;
++		case duckdb_httplib_openssl::Error::ConnectionClosed:
++			return HTTPRequestErrorType::TRANSPORT;
++		default:
++			// Read also covers malformed responses and client-side limits.
++			return HTTPRequestErrorType::UNKNOWN;
++		}
++	}
++
++	static unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib_openssl::Result &res,
++	                                                unique_ptr<HTTPResponse> response = nullptr) {
+ 		const auto os_errno = errno;
+ 		if (res.error() == duckdb_httplib_openssl::Error::Success) {
+-			auto &response = res.value();
+-			return TransformResponse(response);
++			D_ASSERT(!response);
++			return TransformResponse(res.value());
+ 		} else {
+-			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+-			result->request_error = HTTPFSUtil::DescribeRequestError(to_string(res.error()), os_errno);
+-			return result;
++			if (!response) {
++				response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
++			}
++			response->request_error = {ClassifyRequestError(res.error()),
++			                           HTTPFSUtil::DescribeRequestError(to_string(res.error()), os_errno)};
++			return response;
+ 		}
+ 	}
+ 
+diff --git a/src/http/httpfs_transport.cpp b/src/http/httpfs_transport.cpp
+index 5d7e399..13126ec 100644
+--- a/src/http/httpfs_transport.cpp
++++ b/src/http/httpfs_transport.cpp
+@@ -130,9 +130,9 @@ string HTTPFSUtil::DescribeRequestError(const string &client_error, int os_errno
+ 	}
+ #endif
+ 	if (os_errno != 0) {
+-		return StringUtil::Format("transport failure: %s, errno %d", described, os_errno);
++		return StringUtil::Format("%s, errno %d", described, os_errno);
+ 	}
+-	return "transport failure: " + described;
++	return described;
+ }
+ 
+ } // namespace duckdb
+diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
+index 3a67beb..c2bf5f0 100644
+--- a/src/include/http/httpfs_client.hpp
++++ b/src/include/http/httpfs_client.hpp
+@@ -114,7 +114,7 @@ public:
+ 
+ 	static HTTPUtil &GetHTTPUtil(Context &context);
+ 	static const char *GetRequestMethod(RequestType request_type);
+-	//! Preserve serialized exceptions and report plain request errors as IO errors.
++	//! Report transport failures as IO errors with request context.
+ 	static void ThrowIfRequestError(const HTTPResponse &response, RequestType request_type, const string &display_url);
+ 	static HTTPException GetHTTPStatusError(const HTTPResponse &response, RequestType request_type,
+ 	                                        const string &operation, const string &display_url,
+diff --git a/src/s3/s3_request.cpp b/src/s3/s3_request.cpp
+index a23da11..0dd54d1 100644
+--- a/src/s3/s3_request.cpp
++++ b/src/s3/s3_request.cpp
+@@ -634,17 +634,6 @@ bool S3RequestUtil::IsRetryableReceivedResponse(const HTTPResponse &response) {
+ 	       error.code == "ServiceUnavailable" || error.code == "TooManyRequests" || error.code == "RequestTimeout";
+ }
+ 
+-static bool IsS3RequestTimeoutError(const ErrorData &error) {
+-	auto &extra_info = error.ExtraInfo();
+-	auto status_entry = extra_info.find("status_code");
+-	auto body_entry = extra_info.find("response_body");
+-	if (status_entry == extra_info.end() || status_entry->second != "400" || body_entry == extra_info.end()) {
+-		return false;
+-	}
+-	S3XMLError s3_error;
+-	return S3XMLResponseParser::TryParseError(body_entry->second, s3_error) && s3_error.code == "RequestTimeout";
+-}
+-
+ static bool ShouldRetryReceivedResponse(const S3RequestData &request_data, const HTTPResponse &response) {
+ 	if (response.HasRequestError()) {
+ 		return false;
+@@ -872,19 +861,11 @@ unique_ptr<HTTPResponse> S3RequestExecutor::SendSessionRequest(HTTPRequestSessio
+ 	request.retry_budget = request_data.retry_budget;
+ 	// Return failures for S3 recovery and caller-side reporting.
+ 	request.try_request = true;
+-	try {
+-		auto response = session.Request(request);
+-		auto request_timeout = response && S3RequestUtil::IsRequestTimeout(*response);
+-		if (request_timeout) {
+-			InvalidateSessionConnections(session);
+-		}
+-		return response;
+-	} catch (std::exception &ex) {
+-		if (IsS3RequestTimeoutError(ErrorData(ex))) {
+-			InvalidateSessionConnections(session);
+-		}
+-		throw;
++	auto response = session.Request(request);
++	if (response && S3RequestUtil::IsRequestTimeout(*response)) {
++		InvalidateSessionConnections(session);
+ 	}
++	return response;
+ }
+ 
+ unique_ptr<HTTPResponse> S3RequestExecutor::SendHandleRequest(S3FileHandle &s3_handle, S3RequestData &request_data,
+diff --git a/test/extension/autoloading_filesystems.test b/test/extension/autoloading_filesystems.test
+index 53bdb3b..97fce86 100644
+--- a/test/extension/autoloading_filesystems.test
++++ b/test/extension/autoloading_filesystems.test
+@@ -41,7 +41,9 @@ set autoinstall_extension_repository='{LOCAL_EXTENSION_REPO}';
+ statement ok
+ SET s3_endpoint='false_endpoint';
+ 
++set ignore_error_messages
++
+ statement error
+ SELECT * FROM 's3://some-bucket/a-file.csv'
+ ----
+-<REGEX>:.*transport failure.*(Could not establish connection|resolve host).*HTTP HEAD to 'https://some-bucket.false_endpoint/a-file.csv'.*
++<REGEX>:.*IO Error: CONNECT: .*(Could not establish connection|resolve host).*HTTP HEAD to 's3://some-bucket/a-file.csv'.*
+diff --git a/test/sql/httpfs/get_transport_error.test b/test/sql/httpfs/get_transport_error.test
+index 103e2f8..e0337d5 100644
+--- a/test/sql/httpfs/get_transport_error.test
++++ b/test/sql/httpfs/get_transport_error.test
+@@ -28,18 +28,18 @@ SET s3_enable_deprecated_url_parameters=true;
+ statement error
+ SELECT * FROM read_blob('http://127.0.0.1:1/full-download-transport-error');
+ ----
+-<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 'http://127\.0\.0\.1:1/full-download-transport-error'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 'http://127\.0\.0\.1:1/full-download-transport-error'.*
+ 
+ statement error
+ SELECT * FROM read_blob('s3://transport-errors/file.bin');
+ ----
+-<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
+ 
+ # Diagnostics must not expose credentials passed in a legacy URL parameter.
+ statement error
+ SELECT * FROM read_blob('s3://transport-errors/file.bin?s3_secret_access_key=private-parameter');
+ ----
+-<REGEX>:.*IO Error: transport failure: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP GET to 's3://transport-errors/file.bin'.*
+ 
+ statement error
+ SELECT * FROM read_blob('s3://transport-errors/file.bin?s3_secret_access_key=private-parameter');
+diff --git a/test/sql/httpfs/head_transport_error.test b/test/sql/httpfs/head_transport_error.test
+index b68f480..453da4f 100644
+--- a/test/sql/httpfs/head_transport_error.test
++++ b/test/sql/httpfs/head_transport_error.test
+@@ -30,7 +30,7 @@ CALL enable_logging('HTTP');
+ statement error
+ SELECT * FROM read_blob('s3://transport-errors/head.bin?s3_secret_access_key=private-parameter');
+ ----
+-<REGEX>:.*IO Error: transport failure: .* error for HTTP HEAD to 's3://transport-errors/head.bin'.*
++<REGEX>:.*IO Error: .* error for HTTP HEAD to 's3://transport-errors/head.bin'.*
+ 
+ query TI
+ SELECT request.type, count(*) FROM duckdb_logs_parsed('HTTP')
+diff --git a/test/sql/httpfs_transport_error.test b/test/sql/httpfs_transport_error.test
+index 0a27850..ebe1b5e 100644
+--- a/test/sql/httpfs_transport_error.test
++++ b/test/sql/httpfs_transport_error.test
+@@ -24,17 +24,16 @@ foreach client curl httplib
+ statement ok
+ SET httpfs_client_implementation='{client}';
+ 
+-# connection refused on a closed localhost port: the message names the transport failure, not an HTTP status
++# connection refusal and DNS failures retain their cause under the CONNECT category
+ statement error
+ FROM read_blob('http://127.0.0.1:1/x.parquet');
+ ----
+-<REGEX>:.*transport failure.*onnect.*
++<REGEX>:.*IO Error: CONNECT: .*onnect.*
+ 
+-# a DNS failure names the transport failure as well
+ statement error
+ FROM read_blob('http://nonexistent.invalid/x.parquet');
+ ----
+-<REGEX>:.*transport failure.*(resolve|onnect).*
++<REGEX>:.*IO Error: CONNECT: .*(resolve|onnect).*
+ 
+ endloop
+ 
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index 2d62573..c07e3aa 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -5,6 +5,7 @@
+ #include "http/http_request_session.hpp"
+ #include "http/http_state.hpp"
+ #include "http/httpfs_client.hpp"
++#include "duckdb/common/string_util.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/main/http/http_transport_manager.hpp"
+ 
+@@ -56,6 +57,7 @@ static void RunCurlTerminalTransportErrorIsNotReused() {
+ 	auto failed_response = session.Request(failed_request);
+ 	REQUIRE(failed_response);
+ 	REQUIRE(failed_response->HasRequestError());
++	CHECK(failed_response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
+ 
+ 	HeadRequestInfo completed_error_request(server.HTTPPath(), HTTPHeaders(), params);
+ 	auto completed_error_response = session.Request(completed_error_request);
+@@ -376,6 +378,107 @@ TEST_CASE("Curl terminal transport errors are not reused", "[httpfs][request-ses
+ 	RunCurlTerminalTransportErrorIsNotReused();
+ }
+ 
++TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	const auto truncate = GENERATE(false, true);
++	const idx_t retries = GENERATE(0, 1);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName(), truncate, retries);
++
++	MockS3ServerConfig config;
++	config.failures.transient_get_failures = 1;
++	config.failures.failure_is_request_timeout = false;
++	config.failures.truncate_failure_transfer = truncate;
++	const auto object_data = config.object.data;
++	MockS3Server server(std::move(config));
++
++	HTTPFSParams params(http_util);
++	params.retries = retries;
++	params.retry_wait_ms = 0;
++	params.timeout = 5;
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	HTTPStatusCode callback_status = HTTPStatusCode::INVALID;
++	string callback_body;
++	string content;
++	GetRequestInfo request(
++	    server.HTTPPath(), HTTPHeaders(), params,
++	    [&](const HTTPResponse &response) {
++		    response_calls++;
++		    callback_status = response.status;
++		    callback_body = response.body;
++		    return true;
++	    },
++	    [&](const_data_ptr_t data, idx_t size) {
++		    content_calls++;
++		    content.append(const_char_ptr_cast(data), size);
++		    return true;
++	    });
++	request.try_request = true;
++	auto response = http_util.Request(request);
++	REQUIRE(response);
++	const bool retried = truncate && retries > 0;
++	const bool failed_transfer = truncate && !retried;
++	CHECK(response->HasRequestError() == failed_transfer);
++	CHECK(response->status == (retried ? HTTPStatusCode::OK_200 : HTTPStatusCode::BadRequest_400));
++	CHECK(response->Success() == retried);
++	CHECK(response_calls == (failed_transfer ? 0 : 1));
++	CHECK(content == (retried ? object_data : string()));
++	CHECK(server.Observations().size() == (retried ? 2 : 1));
++	if (failed_transfer) {
++		CHECK_FALSE(response->GetRequestError().GetMessage().empty());
++		if (!use_curl) {
++			CHECK(response->HasHeader("Content-Length"));
++			CHECK(response->body == "<");
++		}
++	} else {
++		CHECK(callback_status == response->status);
++		if (!retried) {
++			CHECK(StringUtil::Contains(callback_body, "InvalidRequest"));
++			CHECK(response->body == callback_body);
++		}
++	}
++	if (!retried) {
++		CHECK(content_calls == 0);
++	}
++}
++
++TEST_CASE("HTTP GET response handlers can stop before reading the body", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName());
++	MockS3Server server {MockS3ServerConfig()};
++	HTTPFSParams params(http_util);
++	params.retries = 1;
++	params.retry_wait_ms = 0;
++	params.timeout = 5;
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	GetRequestInfo request(
++	    server.HTTPPath(), HTTPHeaders(), params,
++	    [&](const HTTPResponse &) {
++		    response_calls++;
++		    return false;
++	    },
++	    [&](const_data_ptr_t, idx_t) {
++		    content_calls++;
++		    return true;
++	    });
++	request.try_request = true;
++	auto response = http_util.Request(request);
++	REQUIRE(response);
++	CHECK_FALSE(response->HasRequestError());
++	CHECK(response->Success());
++	CHECK(response->status == HTTPStatusCode::OK_200);
++	CHECK(response_calls == 1);
++	CHECK(content_calls == 0);
++	CHECK(server.Observations().size() == 1);
++}
++
+ TEST_CASE("Curl response headers accept exact empty fields", "[httpfs][curl][headers]") {
+ 	RunCurlExactEmptyResponseHeaderScenario();
+ }
+diff --git a/test/unittest/http/hffs_test.cpp b/test/unittest/http/hffs_test.cpp
+index 732f291..8fb1d04 100644
+--- a/test/unittest/http/hffs_test.cpp
++++ b/test/unittest/http/hffs_test.cpp
+@@ -172,14 +172,16 @@ TEST_CASE("Hugging Face list status errors preserve HTTP metadata", "[httpfs][hf
+ 	CHECK(MockS3HeaderValues(observations[0], "X-HF-Test") == vector<string> {"present"});
+ }
+ 
+-TEST_CASE("Hugging Face list request errors preserve exception types", "[httpfs][hffs][error]") {
++TEST_CASE("Hugging Face list reports exception-shaped request errors as text", "[httpfs][hffs][error]") {
+ 	class FailingHTTPUtil : public HTTPFSCurlUtil {
+ 	public:
+ 		unique_ptr<HTTPResponse> SendRequest(BaseRequest &, unique_ptr<HTTPClient> &) override {
+ 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+-			response->request_error = InvalidInputException("listing failed").what();
++			response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+ 			return response;
+ 		}
++
++		string request_error = InvalidInputException("listing failed").what();
+ 	};
+ 	FailingHTTPUtil http_util;
+ 	HTTPFSParams params(http_util);
+@@ -189,8 +191,10 @@ TEST_CASE("Hugging Face list request errors preserve exception types", "[httpfs]
+ 	url.endpoint = "http://127.0.0.1:1";
+ 	auto next_page_url = url.endpoint + "/listing";
+ 
++	const auto expected_message =
++	    "UNKNOWN: " + http_util.request_error + " error for HTTP GET to '" + next_page_url + "'";
+ 	REQUIRE_THROWS_MATCHES(TestHuggingFaceFileSystem::ListHFRequest(url, session, next_page_url), std::exception,
+-	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Equals("listing failed")));
++	                       ExceptionMatches(ExceptionType::IO, Catch::Equals(expected_message)));
+ }
+ 
+ TEST_CASE("Hugging Face list retries discard partial listing data and pagination", "[httpfs][hffs][retry]") {
+diff --git a/test/unittest/http/http_request_session_test.cpp b/test/unittest/http/http_request_session_test.cpp
+index ff26cf9..cf8250f 100644
+--- a/test/unittest/http/http_request_session_test.cpp
++++ b/test/unittest/http/http_request_session_test.cpp
+@@ -184,7 +184,7 @@ TEST_CASE("HTTP transport retries bypass the client cache", "[httpfs][request-se
+ 		requests++;
+ 		if (requests == 1) {
+ 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+-			response->request_error = "stale connection";
++			response->request_error = {HTTPRequestErrorType::UNKNOWN, "stale connection"};
+ 			return response;
+ 		}
+ 		REQUIRE(lifecycle.extended_client_initializations == 1);
+diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
+index 24f57fc..be0bdab 100644
+--- a/test/unittest/http/range_read_test.cpp
++++ b/test/unittest/http/range_read_test.cpp
+@@ -135,7 +135,7 @@ static void RunPersistentShortRead(bool metadata_probe) {
+ 	INFO(error.Message());
+ 	CHECK(error.Type() == ExceptionType::IO);
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "error for HTTP GET to '" + server.HTTPPath() + "'"));
+-	CHECK(StringUtil::Contains(error.RawMessage(), "transport failure"));
++	CHECK(StringUtil::StartsWith(error.RawMessage(), "TRANSPORT: "));
+ 	CHECK(HTTPTestHelper::CountRequests(observations, "GET", 206, metadata_probe ? "bytes=0-1" : expected_range) == 4);
+ }
+ 
+@@ -390,7 +390,7 @@ TEST_CASE("HTTP metadata requests reject failed HEAD outcomes before using their
+ 				}
+ 				auto response = make_uniq<HTTPResponse>(failed_status);
+ 				response->headers.Set("Content-Length", "1234");
+-				response->request_error = "incomplete HEAD response";
++				response->request_error = {HTTPRequestErrorType::UNKNOWN, "incomplete HEAD response"};
+ 				return response;
+ 			}
+ 			REQUIRE(request.type == RequestType::GET_REQUEST);
+@@ -426,7 +426,7 @@ TEST_CASE("HTTP metadata requests reject failed HEAD outcomes before using their
+ 	    fs.OpenFile("http://127.0.0.1:1/metadata",
+ 	                FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS),
+ 	    std::exception,
+-	    ExceptionMatches(ExceptionType::IO, Catch::Equals("incomplete HEAD response error for HTTP HEAD "
++	    ExceptionMatches(ExceptionType::IO, Catch::Equals("UNKNOWN: incomplete HEAD response error for HTTP HEAD "
+ 	                                                      "to 'http://127.0.0.1:1/metadata'")));
+ 	CHECK(provider->head_requests == (provider->probe_first ? 2 : 1));
+ 	CHECK(provider->get_requests == (provider->probe_first ? 1 : 0));
+@@ -578,7 +578,7 @@ TEST_CASE("HTTP metadata probes only follow eligible HEAD responses", "[httpfs][
+ 	con.Rollback();
+ }
+ 
+-TEST_CASE("HTTP request error reporting preserves error types and context", "[httpfs][errors]") {
++TEST_CASE("HTTP request errors preserve diagnostics and request context", "[httpfs][errors]") {
+ 	HTTPResponse response(HTTPStatusCode::OK_200);
+ 	const string display_url = "s3://bucket/object";
+ 
+@@ -588,29 +588,31 @@ TEST_CASE("HTTP request error reporting preserves error types and context", "[ht
+ 	}
+ 	SECTION("plain request errors take precedence over a successful status") {
+ 		response.url = "https://endpoint.invalid/object?private-parameter";
+-		response.request_error = "connection closed";
++		response.request_error = {HTTPRequestErrorType::UNKNOWN, "connection closed"};
+ 		REQUIRE_THROWS_MATCHES(
+ 		    HTTPFSUtil::ThrowIfRequestError(response, RequestType::DELETE_REQUEST, display_url), std::exception,
+-		    ExceptionMatches(ExceptionType::IO,
+-		                     Catch::Equals("connection closed error for HTTP DELETE to 's3://bucket/object'")));
++		    ExceptionMatches(
++		        ExceptionType::IO,
++		        Catch::Equals("UNKNOWN: connection closed error for HTTP DELETE to 's3://bucket/object'")));
+ 	}
+-	SECTION("serialized exceptions retain their type and metadata") {
++	SECTION("exception-shaped request errors are reported as plain text") {
+ 		const auto type = GENERATE(ExceptionType::IO, ExceptionType::HTTP, ExceptionType::INVALID_INPUT);
+ 		const unordered_map<string, string> extra_info = {
+ 		    {"status_code", "503"}, {"response_body", "response details"}, {"header_x-request-id", "request-42"}};
+ 		const Exception original(extra_info, type, "callback failed");
+-		const ErrorData expected(original);
+-		response.request_error = original.what();
++		response.request_error = {HTTPRequestErrorType::UNKNOWN, original.what()};
++		const string expected_message =
++		    "UNKNOWN: " + string(original.what()) + " error for HTTP GET to 's3://bucket/object'";
+ 		auto report_error = [&]() {
+ 			try {
+ 				HTTPFSUtil::ThrowIfRequestError(response, RequestType::GET_REQUEST, display_url);
+ 			} catch (const std::exception &ex) {
+-				CHECK(ErrorData(ex).ExtraInfo() == expected.ExtraInfo());
++				CHECK(ErrorData(ex).ExtraInfo().empty());
+ 				throw;
+ 			}
+ 		};
+ 		REQUIRE_THROWS_MATCHES(report_error(), std::exception,
+-		                       ExceptionMatches(type, Catch::Equals("callback failed")));
++		                       ExceptionMatches(ExceptionType::IO, Catch::Equals(expected_message)));
+ 	}
+ }
+ 
+@@ -681,8 +683,9 @@ TEST_CASE("HTTP GET request errors take precedence over precondition failures",
+ 			auto response = make_uniq<HTTPResponse>(HTTPStatusCode::PreconditionFailed_412);
+ 			response->success = false;
+ 			if (request_error) {
+-				response->request_error =
+-				    serialized ? IOException("incomplete response").what() : "incomplete response";
++				response->request_error = {HTTPRequestErrorType::UNKNOWN,
++				                           serialized ? IOException("incomplete response").what()
++				                                      : "incomplete response"};
+ 			}
+ 			return response;
+ 		}
+diff --git a/test/unittest/s3/mock_s3_server.cpp b/test/unittest/s3/mock_s3_server.cpp
+index b1ae3cc..a505a55 100644
+--- a/test/unittest/s3/mock_s3_server.cpp
++++ b/test/unittest/s3/mock_s3_server.cpp
+@@ -722,6 +722,14 @@ public:
+ 			                     "<Error><Code>InvalidRequest</Code><Message>malformed request</Message></Error>",
+ 			                     "application/xml");
+ 		}
++		if (config.failures.truncate_failure_transfer) {
++			response.set_content_provider(response.body.size(), "application/xml",
++			                              [](size_t, size_t, httplib::DataSink &sink) {
++				                              sink.write("<", 1);
++				                              return false;
++			                              });
++			response.body.clear();
++		}
+ 		Record(request, response.status);
+ 	}
+ 
+diff --git a/test/unittest/s3/mock_s3_server.hpp b/test/unittest/s3/mock_s3_server.hpp
+index c1cbe3e..a100803 100644
+--- a/test/unittest/s3/mock_s3_server.hpp
++++ b/test/unittest/s3/mock_s3_server.hpp
+@@ -153,6 +153,8 @@ struct MockS3FailureConfig {
+ 	bool failure_is_request_timeout = true;
+ 	//! Whether injected 400 bodies are truncated mid-XML (an open <Code> with no closing tag)
+ 	bool truncated_failure_body = false;
++	//! Disconnect during an injected HTTP 400 body
++	bool truncate_failure_transfer = false;
+ };
+ 
+ struct MockS3ListConfig {
+diff --git a/test/unittest/s3/s3_request_test.cpp b/test/unittest/s3/s3_request_test.cpp
+index e24b319..63db222 100644
+--- a/test/unittest/s3/s3_request_test.cpp
++++ b/test/unittest/s3/s3_request_test.cpp
+@@ -938,7 +938,8 @@ static void RunDirectDeleteErrorScenario(const string &client_implementation, bo
+ 	REQUIRE(threw);
+ 	if (disconnect) {
+ 		REQUIRE(error.Type() == ExceptionType::IO);
+-		CHECK(StringUtil::Contains(error.RawMessage(), "transport failure"));
++		CHECK(
++		    StringUtil::StartsWith(error.RawMessage(), client_implementation == "curl" ? "TRANSPORT: " : "UNKNOWN: "));
+ 	} else {
+ 		REQUIRE(error.Type() == ExceptionType::HTTP);
+ 		REQUIRE(error.ExtraInfo().at("status_code") == "404");
+@@ -2366,7 +2367,7 @@ TEST_CASE("S3 repairs returned authentication failures but not exceptions", "[ht
+ 		}
+ 		auto response = make_uniq<HTTPResponse>(HTTPStatusCode::Forbidden_403);
+ 		if (request_error) {
+-			response->request_error = "incomplete response";
++			response->request_error = {HTTPRequestErrorType::UNKNOWN, "incomplete response"};
+ 		}
+ 		if (throw_failure) {
+ 			throw HTTPException(*response, "authentication failure");
+diff --git a/test/unittest/s3/s3_retry_test.cpp b/test/unittest/s3/s3_retry_test.cpp
+index 65c5346..fa22e8c 100644
+--- a/test/unittest/s3/s3_retry_test.cpp
++++ b/test/unittest/s3/s3_retry_test.cpp
+@@ -1739,7 +1739,7 @@ TEST_CASE("S3 parallel glob does not reissue thrown throttling errors", "[httpfs
+ 	CHECK(CountShrinkWarnings(con) == 0);
+ }
+ 
+-TEST_CASE("S3 parallel glob preserves serialized request errors without reissuing", "[httpfs][s3][retry]") {
++TEST_CASE("S3 parallel glob reports request-error text without reissuing", "[httpfs][s3][retry]") {
+ 	class FailingListHTTPUtil : public HTTPFSCurlUtil {
+ 	public:
+ 		explicit FailingListHTTPUtil(DatabaseInstance &db) : HTTPFSCurlUtil(false, &db) {
+@@ -1750,7 +1750,7 @@ TEST_CASE("S3 parallel glob preserves serialized request errors without reissuin
+ 				// Inject a final outcome, bypassing core's transport retries.
+ 				prefix_attempts++;
+ 				auto response = make_uniq<HTTPResponse>(HTTPStatusCode::ServiceUnavailable_503);
+-				response->request_error = request_error;
++				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+ 				return response;
+ 			}
+ 			return HTTPFSCurlUtil::SendRequest(request, client);
+@@ -1760,10 +1760,8 @@ TEST_CASE("S3 parallel glob preserves serialized request errors without reissuin
+ 		std::atomic<idx_t> prefix_attempts {0};
+ 	};
+ 
+-	const auto type = ExceptionType::HTTP;
+-	const Exception original({{"status_code", "503"}, {"header_x-request-id", "listing-42"}}, type,
++	const Exception original({{"status_code", "503"}, {"header_x-request-id", "listing-42"}}, ExceptionType::HTTP,
+ 	                         "injected listing failure");
+-	const ErrorData expected(original);
+ 	MockS3Server server(MakeTreeListConfig());
+ 	DuckDB db(nullptr);
+ 	Connection con(db);
+@@ -1778,11 +1776,13 @@ TEST_CASE("S3 parallel glob preserves serialized request errors without reissuin
+ 		try {
+ 			files->GetAllFiles();
+ 		} catch (const std::exception &ex) {
+-			CHECK(ErrorData(ex).ExtraInfo() == expected.ExtraInfo());
++			CHECK(ErrorData(ex).ExtraInfo().empty());
+ 			throw;
+ 		}
+ 	};
+-	REQUIRE_THROWS_MATCHES(list(), std::exception, ExceptionMatches(type, Catch::Equals("injected listing failure")));
++	REQUIRE_THROWS_MATCHES(list(), std::exception,
++	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith("UNKNOWN: " + provider->request_error +
++	                                                                             " error for HTTP GET to '")));
+ 	CHECK(provider->prefix_attempts.load() == 1);
+ 	con.Rollback();
+ 	CHECK(CountShrinkWarnings(con) == 0);
+diff --git a/test/unittest/s3/s3_upload_lifecycle_test.cpp b/test/unittest/s3/s3_upload_lifecycle_test.cpp
+index b6260b6..772488f 100644
+--- a/test/unittest/s3/s3_upload_lifecycle_test.cpp
++++ b/test/unittest/s3/s3_upload_lifecycle_test.cpp
+@@ -621,6 +621,7 @@ struct S3UploadLifecycleTest {
+ 	}
+ 
+ 	static void Run(const string &client_implementation) {
++		const auto transfer_error_prefix = client_implementation == "curl" ? "TRANSPORT: " : "UNKNOWN: ";
+ 		SECTION("abort before initialization does not publish") {
+ 			RunAbortBeforeInitialization(client_implementation);
+ 		}
+@@ -647,11 +648,11 @@ struct S3UploadLifecycleTest {
+ 		}
+ 		SECTION("completion transport loss is ambiguous") {
+ 			RunAmbiguousCompletion(client_implementation, MockS3MultipartCompletionBehavior::COMMIT_THEN_DISCONNECT,
+-			                       "transport failure");
++			                       transfer_error_prefix);
+ 		}
+ 		SECTION("a retryable completion response followed by transport loss is ambiguous") {
+ 			RunAmbiguousCompletion(client_implementation, MockS3MultipartCompletionBehavior::COMMIT_THEN_DISCONNECT,
+-			                       "transport failure", true);
++			                       transfer_error_prefix, true);
+ 		}
+ 		SECTION("empty completion success is ambiguous") {
+ 			RunAmbiguousCompletion(client_implementation, MockS3MultipartCompletionBehavior::EMPTY_SUCCESS,
+@@ -668,7 +669,7 @@ struct S3UploadLifecycleTest {
+ 		SECTION("initialization transport loss is ambiguous") {
+ 			RunAmbiguousInitialization(client_implementation,
+ 			                           MockS3MultipartInitializationBehavior::CREATE_THEN_DISCONNECT,
+-			                           "transport failure");
++			                           transfer_error_prefix);
+ 		}
+ 		SECTION("malformed initialization success is ambiguous") {
+ 			RunAmbiguousInitialization(client_implementation, MockS3MultipartInitializationBehavior::MALFORMED_SUCCESS,
+@@ -710,7 +711,7 @@ TEST_CASE("S3 upload-part request errors survive failure cleanup", "[httpfs][s3]
+ 				// Inject a final failed outcome with a status the caller would otherwise accept.
+ 				attempts++;
+ 				auto response = make_uniq<HTTPResponse>(HTTPStatusCode::OK_200);
+-				response->request_error = request_error;
++				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+ 				return response;
+ 			}
+ 			if (request.type == RequestType::DELETE_REQUEST) {
+@@ -754,18 +755,20 @@ TEST_CASE("S3 upload-part request errors survive failure cleanup", "[httpfs][s3]
+ 			handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size());
+ 		} catch (const std::exception &ex) {
+ 			first_error = ex.what();
+-			CHECK(ErrorData(ex).ExtraInfo() == extra_info);
++			CHECK(ErrorData(ex).ExtraInfo().empty());
+ 			throw;
+ 		}
+ 	};
++	const auto request_message =
++	    "UNKNOWN: " + provider->request_error + " error for HTTP PUT to '" + S3TestHelper::S3_PATH + "'";
+ 	REQUIRE_THROWS_MATCHES(write(), std::exception,
+-	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::StartsWith("part processing failed")));
++	                       ExceptionMatches(ExceptionType::IO, Catch::StartsWith(request_message)));
+ 	const auto message = ErrorData(first_error).RawMessage();
+ 	if (provider->fail_abort) {
+ 		CHECK(StringUtil::Contains(message, "Additionally, Failed to abort S3 multipart upload"));
+ 		CHECK(StringUtil::Contains(message, "abort processing failed"));
+ 	} else {
+-		CHECK(message == "part processing failed");
++		CHECK(message == request_message);
+ 	}
+ 	S3UploadLifecycleTest::RequireStableError(*handle, first_error);
+ 	handle.reset();
+@@ -778,7 +781,7 @@ TEST_CASE("S3 upload-part request errors survive failure cleanup", "[httpfs][s3]
+ 	CHECK(S3UploadLifecycleTest::Count(observations, "POST", "uploadId") == 0);
+ }
+ 
+-TEST_CASE("S3 multipart processing errors preserve their cause without aborting", "[httpfs][s3][upload][errors]") {
++TEST_CASE("S3 multipart failures preserve their cause without aborting", "[httpfs][s3][upload][errors]") {
+ 	class FailedMultipartHTTPUtil : public HTTPFSCurlUtil {
+ 	public:
+ 		explicit FailedMultipartHTTPUtil(DatabaseInstance &db) : HTTPFSCurlUtil(false, &db) {
+@@ -791,17 +794,19 @@ TEST_CASE("S3 multipart processing errors preserve their cause without aborting"
+ 				// Fail only after the server has received and completed the request.
+ 				attempts++;
+ 				auto error = Exception(extra_info, ExceptionType::INVALID_INPUT, "multipart processing failed");
+-				if (!serialized_error) {
++				if (!return_request_error) {
+ 					throw error;
+ 				}
+-				response->request_error = error.what();
++				request_error = error.what();
++				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+ 			}
+ 			return response;
+ 		}
+ 
+ 		const unordered_map<string, string> extra_info = {{"detail", "multipart callback"}};
++		string request_error;
+ 		bool initialization = false;
+-		bool serialized_error = false;
++		bool return_request_error = false;
+ 		idx_t attempts = 0;
+ 	};
+ 
+@@ -815,12 +820,12 @@ TEST_CASE("S3 multipart processing errors preserve their cause without aborting"
+ 	auto provider = make_shared_ptr<FailedMultipartHTTPUtil>(*db.instance);
+ 	SECTION("escaping completion processing exception") {
+ 	}
+-	SECTION("serialized completion processing exception") {
+-		provider->serialized_error = true;
++	SECTION("exception-shaped completion request error") {
++		provider->return_request_error = true;
+ 	}
+-	SECTION("serialized initialization processing exception") {
++	SECTION("exception-shaped initialization request error") {
+ 		provider->initialization = true;
+-		provider->serialized_error = true;
++		provider->return_request_error = true;
+ 	}
+ 	db.instance->config.SetHTTPUtil(provider);
+ 	con.BeginTransaction();
+@@ -833,9 +838,17 @@ TEST_CASE("S3 multipart processing errors preserve their cause without aborting"
+ 		    handle->Sync();
+ 	    },
+ 	    error);
+-	CHECK(error.Type() == ExceptionType::INVALID_INPUT);
+-	CHECK(error.ExtraInfo() == provider->extra_info);
+-	CHECK(StringUtil::StartsWith(error.RawMessage(), "multipart processing failed"));
++	if (provider->return_request_error) {
++		CHECK(error.Type() == ExceptionType::IO);
++		CHECK(error.ExtraInfo().empty());
++		CHECK(StringUtil::StartsWith(error.RawMessage(), "UNKNOWN: " + provider->request_error +
++		                                                     " error for HTTP POST to '" + S3TestHelper::S3_PATH +
++		                                                     "'"));
++	} else {
++		CHECK(error.Type() == ExceptionType::INVALID_INPUT);
++		CHECK(error.ExtraInfo() == provider->extra_info);
++		CHECK(StringUtil::StartsWith(error.RawMessage(), "multipart processing failed"));
++	}
+ 	const auto context = provider->initialization ? "cannot be aborted without an upload ID"
+ 	                                              : "No further completion or abort request will be issued";
+ 	CHECK(StringUtil::Contains(error.RawMessage(), context));
+@@ -870,7 +883,7 @@ TEST_CASE("S3 multipart abort rejects returned request errors", "[httpfs][s3][up
+ 			if (request.type == RequestType::DELETE_REQUEST) {
+ 				abort_attempts++;
+ 				auto response = make_uniq<HTTPResponse>(HTTPStatusCode::NoContent_204);
+-				response->request_error = request_error;
++				response->request_error = {HTTPRequestErrorType::UNKNOWN, request_error};
+ 				return response;
+ 			}
+ 			return HTTPFSCurlUtil::SendRequest(request, client);
+@@ -887,14 +900,11 @@ TEST_CASE("S3 multipart abort rejects returned request errors", "[httpfs][s3][up
+ 	Connection con(db);
+ 	S3UploadLifecycleTest::Configure(db, con, server, "curl");
+ 	auto provider = make_shared_ptr<FailedAbortHTTPUtil>(*db.instance);
+-	auto expected_type = ExceptionType::IO;
+-	unordered_map<string, string> expected_extra_info;
+ 	SECTION("plain request errors retain their cause") {
+ 	}
+-	SECTION("serialized request errors retain their type and metadata") {
+-		expected_type = ExceptionType::INVALID_INPUT;
+-		expected_extra_info = {{"detail", "abort callback"}};
+-		provider->request_error = Exception(expected_extra_info, expected_type, "incomplete abort response").what();
++	SECTION("exception-shaped request errors retain their text") {
++		provider->request_error =
++		    Exception({{"detail", "abort callback"}}, ExceptionType::INVALID_INPUT, "incomplete abort response").what();
+ 	}
+ 	db.instance->config.SetHTTPUtil(provider);
+ 	con.BeginTransaction();
+@@ -903,12 +913,11 @@ TEST_CASE("S3 multipart abort rejects returned request errors", "[httpfs][s3][up
+ 	handle->Write(*con.context, data_ptr_cast(payload.data()), payload.size());
+ 	ErrorData error;
+ 	S3UploadLifecycleTest::RequireError([&]() { handle->AbortWrite(); }, error);
+-	CHECK(error.Type() == expected_type);
+-	CHECK(error.ExtraInfo() == expected_extra_info);
++	CHECK(error.Type() == ExceptionType::IO);
++	CHECK(error.ExtraInfo().empty());
+ 	CHECK(StringUtil::Contains(error.RawMessage(), "Failed to abort S3 multipart upload"));
+-	CHECK(StringUtil::Contains(error.RawMessage(), S3TestHelper::S3_PATH));
+-	CHECK(StringUtil::Contains(error.RawMessage(), "incomplete abort response"));
+-	CHECK_FALSE(StringUtil::Contains(error.RawMessage(), "exception_type"));
++	CHECK(StringUtil::Contains(error.RawMessage(), "UNKNOWN: " + provider->request_error +
++	                                                   " error for HTTP DELETE to '" + S3TestHelper::S3_PATH + "'"));
+ 	handle->AbortWrite();
+ 	CHECK(provider->abort_attempts == 1);
+ 	CHECK(StringUtil::Contains(S3UploadLifecycleTest::RequireError([&]() { handle->Close(); }),

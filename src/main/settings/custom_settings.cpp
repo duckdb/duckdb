@@ -9,6 +9,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/settings.hpp"
 
@@ -217,8 +219,7 @@ void AllowPersistentSecretsSetting::SetGlobal(DatabaseInstance *db, DBConfig &co
 	if (input.IsNull()) {
 		throw InvalidInputException("%s setting cannot be NULL", AllowPersistentSecretsSetting::Name);
 	}
-	auto value = input.DefaultCastAs(LogicalType::BOOLEAN);
-	config.secret_manager->SetEnablePersistentSecrets(value.GetValue<bool>());
+	config.secret_manager->SetEnablePersistentSecrets(input.GetValue<bool>());
 }
 
 void AllowPersistentSecretsSetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
@@ -1553,7 +1554,7 @@ void SchemaSetting::ResetLocal(ClientContext &context) {
 
 Value SchemaSetting::GetSetting(const ClientContext &context) {
 	auto &client_data = ClientData::Get(context);
-	return Value(client_data.catalog_search_path->GetDefault().GetSchemaName());
+	return Value(client_data.catalog_search_path->GetDefault().SchemaToString());
 }
 
 //===----------------------------------------------------------------------===//
@@ -1652,8 +1653,8 @@ void TempDirectorySetting::ResetGlobal(DatabaseInstance *db, DBConfig &config) {
 	if (!Settings::Get<EnableExternalAccessSetting>(config)) {
 		throw PermissionException("Modifying the temp_directory has been disabled by configuration");
 	}
-	config.SetDefaultTempDirectory();
 	config.options.use_temporary_directory = DBConfigOptions().use_temporary_directory;
+	config.SetDefaultTempDirectory();
 	if (db) {
 		auto &buffer_manager = BufferManager::GetBufferManager(*db);
 		buffer_manager.SetTemporaryDirectory(config.options.temporary_directory);

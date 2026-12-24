@@ -1,4 +1,5 @@
 #include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/context.hpp"
@@ -11,7 +12,9 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -21,7 +24,8 @@ namespace duckdb {
 //! LambdaExecuteInfo holds information for executing the lambda expression on an input chunk and
 //! a resulting lambda chunk.
 struct LambdaExecuteInfo {
-	LambdaExecuteInfo(Context &context, const Expression &lambda_expr, const DataChunk &args, const bool has_index,
+	LambdaExecuteInfo(Context &context, const Expression &lambda_expr,
+	                  const vector<LambdaFunctions::ColumnInfo> &column_infos, const bool has_index,
 	                  const Vector &child_vector)
 	    : has_index(has_index) {
 		expr_executor = make_uniq<ExpressionExecutor>(context, lambda_expr);
@@ -32,12 +36,8 @@ struct LambdaExecuteInfo {
 			input_types.push_back(LogicalType::BIGINT);
 		}
 		input_types.push_back(child_vector.GetType());
-		for (idx_t i = 1; i < args.ColumnCount(); i++) {
-			if (args.data[i].GetType().id() == LogicalTypeId::LAMBDA) {
-				// placeholder slot for the lambda argument itself
-				continue;
-			}
-			input_types.push_back(args.data[i].GetType());
+		for (auto &column_info : column_infos) {
+			input_types.push_back(column_info.vector.get().GetType());
 		}
 
 		// get the result types
@@ -168,15 +168,20 @@ struct ListFilterFunctor {
 	}
 };
 
-vector<LambdaFunctions::ColumnInfo> LambdaFunctions::GetColumnInfo(DataChunk &args, const idx_t row_count) {
+vector<LambdaFunctions::ColumnInfo> LambdaFunctions::GetColumnInfo(DataChunk &args, const idx_t lambda_idx) {
 	vector<ColumnInfo> data;
-	// skip the input list and the lambda placeholder, then insert all remaining input vectors
+	// skip the input list, then insert the remaining arguments
 	for (idx_t i = 1; i < args.ColumnCount(); i++) {
-		if (args.data[i].GetType().id() == LogicalTypeId::LAMBDA) {
+		if (i == lambda_idx) {
 			continue;
 		}
 		data.emplace_back(args.data[i]);
 		args.data[i].ToUnifiedFormat(data.back().format);
+	}
+	// the slot of the lambda holds the captures
+	for (auto &capture : GetCaptures(args.data[lambda_idx])) {
+		data.emplace_back(capture);
+		capture.ToUnifiedFormat(data.back().format);
 	}
 	return data;
 }
@@ -229,7 +234,7 @@ void ListLambdaBindData::Serialize(Serializer &serializer, const optional_ptr<co
                                    const BoundScalarFunction &) {
 	auto &bind_data = bind_data_p->Cast<ListLambdaBindData>();
 	serializer.WriteProperty(100, "return_type", bind_data.return_type);
-	serializer.WritePropertyWithDefault(101, "lambda_expr", bind_data.lambda_expr, unique_ptr<Expression>());
+	serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(101, "lambda_expr", bind_data.lambda_expr);
 	serializer.WriteProperty(102, "has_index", bind_data.has_index);
 	serializer.WritePropertyWithDefault<bool>(103, "has_initial", bind_data.has_initial, false);
 }
@@ -293,7 +298,8 @@ static void ExecuteLambda(DataChunk &args, ExpressionState &state, Vector &resul
 	info.child_vector->ToUnifiedFormat(child_info.format);
 
 	// get the expression executor
-	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda_expr, args, info.has_index, *info.child_vector);
+	LambdaExecuteInfo execute_info(state.GetContext(), *info.lambda_expr, info.column_infos, info.has_index,
+	                               *info.child_vector);
 
 	// get list_filter specific info
 	ListFilterInfo list_filter_info;
@@ -406,6 +412,40 @@ unique_ptr<FunctionData> LambdaFunctions::ListLambdaBind(ClientContext &context,
 	}
 
 	return make_uniq<ListLambdaBindData>(bound_function.GetReturnType(), std::move(lambda_expr), has_index);
+}
+
+//! The parameters of the lambda body are [index?, element, accumulator?], see LambdaExecuteInfo
+static unique_ptr<BaseStatistics> PropagateLambdaStats(ClientContext &context, FunctionStatisticsInput &input,
+                                                       const idx_t accumulator_count) {
+	auto &children = input.expr.GetChildren();
+	// only the rewrite of the body is of use here, which needs the statistics propagator
+	if (!input.propagator || !input.bind_data || children.size() <= LambdaFunctions::LIST_LAMBDA_INDEX ||
+	    children[LambdaFunctions::LIST_LAMBDA_INDEX]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+		return nullptr;
+	}
+	auto &bind_data = input.bind_data->Cast<ListLambdaBindData>();
+	if (!bind_data.lambda_expr) {
+		return nullptr;
+	}
+	auto &list_stats = input.child_stats[0];
+
+	const idx_t element_index = bind_data.has_index ? 1 : 0;
+	vector<unique_ptr<BaseStatistics>> parameter_stats(element_index + 1 + accumulator_count);
+	if (list_stats.GetStatsType() == StatisticsType::LIST_STATS) {
+		parameter_stats[element_index] = ListStats::GetChildStats(list_stats).ToUnique();
+	}
+	auto capture_stats = LambdaFunctions::GetCaptureStats(input.child_stats[LambdaFunctions::LIST_LAMBDA_INDEX]);
+	input.TryPropagateLambdaStats(context, LambdaFunctions::LIST_LAMBDA_INDEX, std::move(parameter_stats),
+	                              std::move(capture_stats));
+	return nullptr;
+}
+
+unique_ptr<BaseStatistics> LambdaFunctions::ListLambdaStats(ClientContext &context, FunctionStatisticsInput &input) {
+	return PropagateLambdaStats(context, input, 0);
+}
+
+unique_ptr<BaseStatistics> LambdaFunctions::ListReduceStats(ClientContext &context, FunctionStatisticsInput &input) {
+	return PropagateLambdaStats(context, input, 1);
 }
 
 void LambdaFunctions::ListTransformFunction(DataChunk &args, ExpressionState &state, Vector &result) {

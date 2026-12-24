@@ -14,26 +14,31 @@ NeighborInfo::NeighborInfo(optional_ptr<JoinRelationSet> neighbor, optional_ptr<
 }
 
 // LCOV_EXCL_START
-static string QueryEdgeToString(const QueryEdge *info, vector<RelationIndex> prefix) {
-	string result = "";
-	string source = "[";
-	for (idx_t i = 0; i < prefix.size(); i++) {
-		source += StringUtil::Format("%llu%s", prefix[i].index, i < prefix.size() - 1 ? ", " : "");
-	}
-	source += "]";
-	for (auto &entry : info->neighbors) {
-		result += StringUtil::Format("%s -> %s\n", source.c_str(), entry->neighbor->ToString().c_str());
-	}
-	for (auto &entry : info->children) {
-		vector<RelationIndex> new_prefix = prefix;
-		new_prefix.push_back(entry.first);
-		result += QueryEdgeToString(entry.second.get(), new_prefix);
+string QueryGraphEdges::ToString() const {
+	struct EdgeTraversal {
+		reference<const QueryEdge> edge;
+		unordered_map<RelationIndex, optional_ptr<QueryEdge>>::const_iterator next_child;
+	};
+	vector<EdgeTraversal> pending {{root, root.children.begin()}};
+	string result;
+	while (!pending.empty()) {
+		auto &frame = pending.back();
+		if (frame.next_child == frame.edge.get().children.end()) {
+			pending.pop_back();
+			continue;
+		}
+		auto &edge = *frame.next_child->second;
+		++frame.next_child;
+		if (!edge.neighbors.empty()) {
+			D_ASSERT(edge.relations);
+			auto source = edge.relations->ToString();
+			for (auto &neighbor : edge.neighbors) {
+				result += StringUtil::Format("%s -> %s\n", source.c_str(), neighbor->neighbor->ToString().c_str());
+			}
+		}
+		pending.push_back({edge, edge.children.begin()});
 	}
 	return result;
-}
-
-string QueryGraphEdges::ToString() const {
-	return QueryEdgeToString(&root, {});
 }
 
 void QueryGraphEdges::Print() {
@@ -49,7 +54,8 @@ optional_ptr<QueryEdge> QueryGraphEdges::GetQueryEdge(JoinRelationSet &left) {
 		auto entry = info.get()->children.find(left.relations[i]);
 		if (entry == info.get()->children.end()) {
 			// node not found, create it
-			auto insert_it = info.get()->children.insert(make_pair(left.relations[i], make_uniq<QueryEdge>()));
+			owned_edges.push_back(make_uniq<QueryEdge>());
+			auto insert_it = info.get()->children.emplace(left.relations[i], owned_edges.back().get());
 			entry = insert_it.first;
 		}
 		// move to the next node
@@ -100,30 +106,40 @@ void QueryGraphEdges::EnumerateEdges(const std::function<bool(JoinRelationSet &,
 	}
 }
 
-void QueryGraphEdges::EnumerateNeighborsDFS(JoinRelationSet &node, reference<QueryEdge> info, idx_t index,
-                                            const std::function<bool(NeighborInfo &)> &callback) const {
-	for (auto &neighbor : info.get().neighbors) {
-		if (callback(*neighbor)) {
-			return;
-		}
-	}
-
-	for (idx_t node_index = index; node_index < node.count; ++node_index) {
-		auto iter = info.get().children.find(node.relations[node_index]);
-		if (iter != info.get().children.end()) {
-			reference<QueryEdge> new_info = *iter->second;
-			EnumerateNeighborsDFS(node, new_info, node_index + 1, callback);
-		}
-	}
-}
-
 void QueryGraphEdges::EnumerateNeighbors(JoinRelationSet &node,
                                          const std::function<bool(NeighborInfo &)> &callback) const {
-	for (idx_t j = 0; j < node.count; j++) {
-		auto iter = root.children.find(node.relations[j]);
-		if (iter != root.children.end()) {
-			reference<QueryEdge> new_info = *iter->second;
-			EnumerateNeighborsDFS(node, new_info, j + 1, callback);
+	struct NeighborTraversal {
+		reference<const QueryEdge> edge;
+		idx_t next_relation;
+	};
+	vector<NeighborTraversal> pending;
+	NeighborTraversal frame {root, 0};
+	while (true) {
+		if (frame.next_relation == node.count) {
+			if (pending.empty()) {
+				break;
+			}
+			frame = pending.back();
+			pending.pop_back();
+			continue;
+		}
+		auto index = frame.next_relation++;
+		auto iter = frame.edge.get().children.find(node.relations[index]);
+		if (iter == frame.edge.get().children.end()) {
+			continue;
+		}
+		auto &edge = *iter->second;
+		bool descend = true;
+		for (auto &neighbor : edge.neighbors) {
+			if (callback(*neighbor)) {
+				// Preserve the recursive traversal's pruning of this prefix, not its siblings.
+				descend = false;
+				break;
+			}
+		}
+		if (descend && !edge.children.empty()) {
+			pending.push_back(frame);
+			frame = {edge, index + 1};
 		}
 	}
 }

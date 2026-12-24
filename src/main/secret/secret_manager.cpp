@@ -1,4 +1,6 @@
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/planner/bound_statement.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 
 #include "duckdb/catalog/catalog_entry.hpp"
@@ -17,7 +19,7 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/main/secret/default_secrets.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/parser/parsed_data/create_secret_info.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/planner/operator/logical_create_secret.hpp"
@@ -871,6 +873,7 @@ unique_ptr<CatalogEntry> DefaultSecretGenerator::CreateDefaultEntryInternal(cons
 			    "corrupt, please remove the file, restart and try again. (error message: '%s')",
 			    secret_path, error.RawMessage());
 		case ExceptionType::IO:
+		case ExceptionType::FILE_NOT_FOUND:
 			throw IOException(
 			    "Failed to open the persistent secret file: '%s'. Some other process may have removed it, "
 			    "please restart and try again. (error message: '%s')",

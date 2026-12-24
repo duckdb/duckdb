@@ -144,6 +144,8 @@ public:
 
 	//! Whether or not the column has ANY changes, including in child columns
 	virtual bool HasAnyChanges() const;
+	//! Whether or not the column has ANY updates, including in child columns
+	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector
 	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result);
 
@@ -268,9 +270,10 @@ protected:
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
 	                  UpdateScanType update_type);
 	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
-	void UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-	                    Vector &update_vector, row_t *row_ids, idx_t update_count, const Vector &base_vector,
-	                    idx_t row_group_start);
+	//! Returns false without modifying state if base_vector is null and the target vector has no update node yet.
+	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
+	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);

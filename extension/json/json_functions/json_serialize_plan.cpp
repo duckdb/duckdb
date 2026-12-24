@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -210,6 +212,8 @@ ScalarFunctionSet JSONFunctions::GetSerializePlanFunction() {
 	ScalarFunction func({}, LogicalType::JSON(), JsonSerializePlanFunction, JsonSerializePlanBind, nullptr,
 	                    JSONFunctionLocalState::Init);
 	func.GetProperties().SetRequiresExpressionNames(true);
+	// the plan depends on the catalog and the data at the time of the query
+	func.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
 
 	func.GetSignature()
 	    .AddParameter("sql", LogicalType::VARCHAR)

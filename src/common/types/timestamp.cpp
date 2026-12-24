@@ -272,8 +272,12 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	}
 	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
 		// no MM specifier
+		if (colons_used) {
+			// a trailing colon is not an offset: leave the position untouched for the caller
+			return false;
+		}
 		pos = curpos;
-		return colons_used ? false : true;
+		return true;
 	}
 	// we have an MM specifier: parse it
 	mm = (str[curpos++] - '0');
@@ -296,9 +300,8 @@ bool Timestamp::TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int &h
 	// Skip colon and read seconds
 	curpos++;
 	if (curpos + minlen > len || !StringUtil::CharacterIsDigit(str[curpos])) {
-		// no SS specifier
-		pos = curpos;
-		return colons_used ? false : true;
+		// no SS specifier - we only get here after a colon, which must be followed by SS
+		return false;
 	}
 	// we have an SS specifier: parse it
 	ss = (str[curpos++] - '0');

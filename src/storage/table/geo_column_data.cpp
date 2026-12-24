@@ -11,7 +11,7 @@
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/column_checkpoint_state.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
@@ -56,6 +56,15 @@ void GeoColumnData::InitializeScan(ColumnScanState &state) {
 void GeoColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) {
 	InitializeChildScanStates(state);
 	return base_column->InitializeScanWithOffset(state, row_idx);
+}
+
+FilterPropagateResult GeoColumnData::CheckZonemap(ColumnScanState &state, const ScanFilter &filter,
+                                                  optional_idx &checked_end) {
+	// Only the outer validity of an encoded geometry describes the logical rows.
+	if (storage_type != GeometryStorageType::WKB && !IsDirectNullCheckFilter(filter.filter)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	return base_column->CheckZonemap(state, filter, checked_end);
 }
 
 idx_t GeoColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,

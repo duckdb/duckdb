@@ -1,4 +1,5 @@
 #include "duckdb/main/database.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/arrow/arrow_type_extension.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/extension/external_extension_provider.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
@@ -49,9 +51,16 @@
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "mbedtls_wrapper.hpp"
 
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/file_system.hpp"
+
 #ifndef DUCKDB_NO_THREADS
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
 #endif
 
 namespace duckdb {
@@ -537,9 +546,11 @@ Allocator &Allocator::Get(AttachedDatabase &db) {
 
 void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path) {
 	config.file_system = std::move(new_config.file_system);
+	config.file_system->SetCompressedFileSystem(make_uniq<CompressedStreamFileSystem>());
 	new_config.file_system = make_uniq<VirtualFileSystem>();
 	config.options = new_config.options;
 	config.SetDisabledOptimizers(config.options.disabled_optimizers);
+	config.SetDisabledCompressionMethods(new_config.GetDisabledCompressionMethods());
 	config.user_settings = new_config.user_settings;
 	os_util = make_uniq<OSUtil>(*this, config.options.configuration_env);
 	// carry over a capability set handed to us, so a database created by code with its own copy of
@@ -593,7 +604,8 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		new_config.callback_manager = make_uniq<ExtensionCallbackManager>();
 	}
 	// This is used to open e.g. parquet files. See DBPathAndType::CheckMagicBytes
-	config.callback_manager->Register("__open_file__", OpenFileStorageExtension::Create());
+	// registered as internal: it is provided by DuckDB, not registered by an extension
+	config.callback_manager->Register("__open_file__", OpenFileStorageExtension::Create(), string(), true);
 
 	config.error_manager = std::move(new_config.error_manager);
 	if (!config.error_manager) {
@@ -610,6 +622,7 @@ void DatabaseInstance::Configure(DBConfig &new_config, const char *database_path
 		    Settings::Get<BufferManagerTrackEvictionTimestampsSetting>(config),
 		    DBConfig::ParseMemoryLimitOrMaximum(Settings::Get<AllocatorBulkDeallocationFlushThresholdSetting>(config)));
 	}
+	config.block_allocator->SetBufferPool(config.buffer_pool);
 	config.db_cache_entry = std::move(new_config.db_cache_entry);
 	config.path_manager = std::move(new_config.path_manager);
 }

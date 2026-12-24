@@ -1,8 +1,10 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/capi_v2/capi_v2_data_source_internal.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/partition_info.hpp"
 #include "duckdb/function/partition_stats.hpp"
@@ -18,6 +20,7 @@
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb::capiv2 {
 
@@ -311,6 +314,9 @@ static auto CV2VirtualColumnIndex(column_t engine_id) -> column_t {
 	if (engine_id == MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER) {
 		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_FILE_ROW_NUMBER;
 	}
+	if (engine_id == COLUMN_IDENTIFIER_EMPTY) {
+		return CV2_VIRTUAL_COLUMN_START + DUCKDB_V2_TABLE_VIRTUAL_COLUMN_EMPTY;
+	}
 	throw InternalException("Unsupported virtual column %llu in a table function scan", engine_id);
 }
 
@@ -333,7 +339,11 @@ static auto CV2TableScanColumns(const CV2DataSourceBindData &bind_data, const Ta
     -> vector<column_t> {
 	if (bind_data.scan->projection_pushdown) {
 		if (input.column_ids.empty()) {
-			// the scan only produces rows (e.g. for count(*)) - the function produces them through its first column
+			// the scan only produces rows (e.g. for count(*)), which the function produces through the empty column if
+			// it has one, and through its first column otherwise
+			if (bind_data.scan->empty_column) {
+				return {CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)};
+			}
 			return {0};
 		}
 		const auto &virtual_columns = TableFunctionFileInitInput::Get(input).virtual_columns;
@@ -378,7 +388,7 @@ static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<
 	if (!input.filters) {
 		return result;
 	}
-	for (auto &entry : *input.filters) {
+	for (auto &entry : input.filters->ColumnFilters()) {
 		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "CV2TableFilters");
 		result.emplace_back(entry.GetIndex().GetIndex(), &unwrap(*filter.expr));
 	}
@@ -489,7 +499,12 @@ static auto CV2TableInitConvertedColumns(ClientContext &context, const CV2DataSo
 	}
 	vector<LogicalType> file_types;
 	for (auto column : scan_columns) {
-		file_types.push_back(IsVirtualColumn(column) ? LogicalType::BIGINT : bind_data.column_types[column]);
+		if (!IsVirtualColumn(column)) {
+			file_types.push_back(bind_data.column_types[column]);
+		} else {
+			file_types.push_back(column == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY) ? LogicalType::BOOLEAN
+			                                                                              : LogicalType::BIGINT);
+		}
 	}
 	for (auto &entry : *expression_map) {
 		const auto position = entry.first.GetIndex();
@@ -544,7 +559,7 @@ auto CV2DataSourceInitLocal(ExecutionContext &context, TableFunctionInitInput &i
 	auto result = make_uniq<CV2DataSourceLocalState>();
 	if (bind_data.scan->ReadsFilters() && input.filters) {
 		// The function only reads the filters, so it is left to the engine to apply them to what it produces
-		for (auto &entry : *input.filters) {
+		for (auto &entry : input.filters->ColumnFilters()) {
 			result->filters.emplace_back(entry.GetIndex().GetIndex(),
 			                             TableFilterState::Initialize(context.client, entry.Filter()));
 		}
@@ -677,7 +692,7 @@ static auto CheckDeclaredResult(const CV2DataSourceLocalState &local_state, idx_
 	}
 }
 
-auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+static auto CV2DataSourceExecScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
 	auto &local_state = input.local_state->Cast<CV2DataSourceLocalState>();
 	while (true) {
 		// a pass that claims no batch does not invoke the callback, and declares nothing
@@ -708,6 +723,26 @@ auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataCh
 			return;
 		}
 	}
+}
+
+//! The EMPTY virtual column carries rows, not values, so the engine gets a constant NULL in place of the buffer the
+//! function left unwritten. Substituted only on the way out, after the exec callback's last run on this chunk, so a
+//! re-entered callback sees the flat vector it writes into, never the constant.
+static auto CV2TableReferenceEmptyColumns(TableFunctionInput &input, DataChunk &output) -> void {
+	if (!input.global_state) {
+		return;
+	}
+	const auto &scan_columns = input.global_state->Cast<CV2DataSourceGlobalState>().scan_columns;
+	for (idx_t i = 0; i < scan_columns.size() && i < output.ColumnCount(); i++) {
+		if (scan_columns[i] == CV2VirtualColumnIndex(COLUMN_IDENTIFIER_EMPTY)) {
+			output.data[i].Reference(Value(output.data[i].GetType()), count_t(output.size()));
+		}
+	}
+}
+
+auto CV2DataSourceExec(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void {
+	CV2DataSourceExecScan(context, input, output);
+	CV2TableReferenceEmptyColumns(input, output);
 }
 
 static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &input, DataChunk &output) -> void;
@@ -804,20 +839,26 @@ static auto CV2TableExecBatchOnce(ClientContext &context, TableFunctionInput &in
 		return;
 	}
 	output.SetChildCardinality(row_count);
+	for (auto &column : output.data) {
+		FlatVector::DropAllValidMasks(column);
+	}
 }
 
 static auto CV2DataSourceProgress(ClientContext &context, const FunctionData *bind_data,
                                   const GlobalTableFunctionState *global_state) -> double {
-	const auto &data = bind_data->Cast<CV2DataSourceBindData>();
+	// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
+	void *state = global_state ? global_state->Cast<CV2DataSourceGlobalState>().handle->GetData() : nullptr;
+	return CV2DataSourceReportProgress(context, bind_data->Cast<CV2DataSourceBindData>(), state);
+}
+
+auto CV2DataSourceReportProgress(ClientContext &context, const CV2DataSourceBindData &data, void *global_state)
+    -> double {
 	const auto &info = *data.source;
 
 	CV2TableProgressInfo args = {};
 	args.in_user_data = info.user_data ? info.user_data->GetData() : nullptr;
 	args.in_bind_data = data.handle ? data.handle->GetData() : nullptr;
-	if (global_state) {
-		// The callback runs concurrently with the scan, so the state it reads is the shared one, unsynchronized.
-		args.in_global_state = global_state->Cast<CV2DataSourceGlobalState>().handle->GetData();
-	}
+	args.in_global_state = global_state;
 
 	CV2ErrorInfo err = {};
 	auto err_ptr = Convert(&err);

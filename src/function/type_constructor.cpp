@@ -1,4 +1,5 @@
 #include "duckdb/function/type_constructor.hpp"
+#include "duckdb/planner/expression.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -144,7 +145,7 @@ vector<TypeArgument> NormalizeArguments(const Identifier &type_name, const TypeC
 		if (!arg.HasName()) {
 			continue;
 		}
-		auto name = Identifier(arg.GetName());
+		const auto &name = arg.GetName();
 		auto param_idx = sig.GetParameterIndexByName(name);
 		if (!param_idx.IsValid()) {
 			// not a declared parameter - it can only be a named vararg

@@ -659,10 +659,6 @@ option(DEBUG_STACKTRACE
        FALSE)
 option(DEBUG_MOVE "Debug setting: Ensure std::move is being used" FALSE)
 option(
-  VERIFY_VECTOR
-  "Debug setting: verify vectors (options: dictionary_expression, dictionary_operator, constant_operator, sequence_operator, nested_shuffle, variant_vector)"
-  "none")
-option(
   CLANG_TIDY
   "Enable build for clang-tidy, this disables all source files excluding the core database. This does not produce a working build."
   FALSE)
@@ -701,6 +697,10 @@ option(FORCE_ASSERT "Enable checking of assertions, even in release mode" FALSE)
 option(FORCE_DEBUG "Force adding a debug define, even in release mode" FALSE)
 
 option(TREAT_WARNINGS_AS_ERRORS "Treat warnings as errors" FALSE)
+option(
+  STATIC_LIFETIME_WARNINGS
+  "Error on statics with an exit-time destructor or a global constructor (needs clang)"
+  FALSE)
 option(EXPORT_DLL_SYMBOLS "Export dll symbols on Windows, else import" TRUE)
 option(WINDOWS_STATIC_LIBRARY_EXPORTS
        "Keep core DLL exports in self-contained Windows extensions" OFF)
@@ -867,10 +867,6 @@ if(HASH_ZERO)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_HASH_ZERO")
 endif()
 
-if(LATEST_STORAGE)
-  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_LATEST_STORAGE")
-endif()
-
 if(DEBUG_ALLOCATION)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_DEBUG_ALLOCATION")
 endif()
@@ -881,6 +877,14 @@ endif()
 
 if(CLANG_TIDY)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_CLANG_TIDY")
+endif()
+
+# Queries can still run on other threads while static destructors run at exit.
+# Third-party targets compile with -w, tests and benchmarks are exempt.
+if(STATIC_LIFETIME_WARNINGS)
+  set(CMAKE_CXX_FLAGS
+      "${CMAKE_CXX_FLAGS} -Werror=exit-time-destructors -Werror=global-constructors"
+  )
 endif()
 
 # Parse the feature registry in smaller_binary.hpp, which is the single source
@@ -1144,12 +1148,10 @@ if(NOT EXTENSION_CONFIG_BUILD)
   include_directories(third_party/fsst)
   include_directories(third_party/fmt/include)
   include_directories(third_party/hyperloglog)
-  include_directories(third_party/fastpforlib)
   include_directories(third_party/skiplist)
   include_directories(third_party/ska_sort)
   include_directories(third_party/fast_float)
   include_directories(third_party/re2)
-  include_directories(third_party/miniz)
   include_directories(third_party/utf8proc/include)
   include_directories(third_party/concurrentqueue)
   include_directories(third_party/pcg)
@@ -1240,7 +1242,31 @@ endfunction(enable_unity_build)
 function(add_library_unity NAME MODE)
   set(SRCS ${ARGN})
   if(NOT DISABLE_UNITY)
-    enable_unity_build(${NAME} SRCS)
+    set(UNITY_GROUPS)
+    set(UNITY_SRCS)
+    foreach(SOURCE IN LISTS SRCS)
+      get_source_file_property(SKIP_UNITY ${SOURCE} SKIP_UNITY_BUILD_INCLUSION)
+      get_source_file_property(GROUP ${SOURCE} UNITY_GROUP)
+      if(SKIP_UNITY)
+        list(APPEND UNITY_SRCS ${SOURCE})
+      else()
+        if(NOT GROUP)
+          set(GROUP default)
+        endif()
+        list(APPEND UNITY_GROUPS ${GROUP})
+        list(APPEND UNITY_GROUP_${GROUP} ${SOURCE})
+      endif()
+    endforeach()
+    list(REMOVE_DUPLICATES UNITY_GROUPS)
+    foreach(GROUP IN LISTS UNITY_GROUPS)
+      if(GROUP STREQUAL "default")
+        enable_unity_build(${NAME} UNITY_GROUP_${GROUP})
+      else()
+        enable_unity_build(${NAME}_${GROUP} UNITY_GROUP_${GROUP})
+      endif()
+      list(APPEND UNITY_SRCS ${UNITY_GROUP_${GROUP}})
+    endforeach()
+    set(SRCS ${UNITY_SRCS})
   endif()
   add_library(${NAME} OBJECT ${SRCS})
   if(MSVC)
@@ -1380,12 +1406,10 @@ if(PREBUILT_BINARY)
 
   foreach(
     DUCKDB_PREBUILT_THIRD_PARTY
-    fastpforlib
     fmt
     fsst
     hyperloglog
     mbedtls
-    miniz
     re2
     skiplist
     utf8proc
@@ -1410,12 +1434,10 @@ if(NOT EXTENSION_CONFIG_BUILD)
   if(PREBUILT_BINARY)
     message(STATUS "Prebuilt DuckDB helper libraries are built on demand")
   else()
-    add_third_party(fastpforlib)
     add_third_party(fmt)
     add_third_party(fsst)
     add_third_party(hyperloglog)
     add_third_party(mbedtls)
-    add_third_party(miniz)
     add_third_party(re2)
     add_third_party(skiplist)
     add_third_party(utf8proc)

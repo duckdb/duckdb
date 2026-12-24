@@ -15,13 +15,19 @@
 
 namespace duckdb {
 
-//! Keeps track of the byte leading to the currently active child of the node.
+//! Keeps track of the active child byte of a node and how many key bytes it pushed onto the iterator key.
 struct IteratorEntry {
-	IteratorEntry(NodePtr node_ptr, uint8_t byte) : node_ptr(node_ptr), byte(byte) {
+	IteratorEntry(NodePtr node_ptr, uint8_t byte) : node_ptr(node_ptr), byte(byte), byte_count(1) {
+		D_ASSERT(node_ptr.GetType() != NType::PREFIX);
+	}
+	IteratorEntry(NodePtr node_ptr, uint8_t byte, uint8_t byte_count)
+	    : node_ptr(node_ptr), byte(byte), byte_count(byte_count) {
+		D_ASSERT(node_ptr.GetType() == NType::PREFIX || byte_count == 1);
 	}
 
 	NodePtr node_ptr;
 	uint8_t byte = 0;
+	uint8_t byte_count = 1;
 };
 
 //! Keeps track of the current key in the iterator leading down to the top node in the stack.
@@ -33,6 +39,7 @@ public:
 	}
 	//! Pops n bytes from the current key.
 	inline void Pop(const idx_t n) {
+		D_ASSERT(key_bytes.size() >= n);
 		key_bytes.resize(key_bytes.size() - n);
 	}
 	//! Returns the byte at idx.
@@ -83,7 +90,7 @@ struct RowIdSetOutput {
 	}
 };
 
-//! Stores Row IDs in an unsafe_vector with sorting and deduplication.
+//! Stores Row IDs in an unsafe_vector, deduplicating them when the capacity is reached.
 class RowIdVectorOutput {
 public:
 	explicit RowIdVectorOutput(idx_t capacity);
@@ -93,10 +100,15 @@ public:
 		// No-op: we don't need keys for row ID output.
 	}
 
-	//! Clear all collection state while retaining reusable vector storage.
-	void Reset();
-	//! Normalize and transfer ownership of the contiguous Row IDs.
-	unsafe_vector<row_t> TakeRows();
+	//! Begin a scan; deduplication stays enabled unless the scan guarantees unique row IDs on an empty collector.
+	void BeginScan(bool guarantees_unique_row_ids) {
+		may_have_duplicates = !guarantees_unique_row_ids || !row_ids.empty();
+	}
+
+	//! The Row IDs collected so far, unordered and possibly repeated.
+	const unsafe_vector<row_t> &Rows() const {
+		return row_ids;
+	}
 
 private:
 	void Normalize();
@@ -104,6 +116,8 @@ private:
 private:
 	unsafe_vector<row_t> row_ids;
 	const idx_t capacity;
+	bool strictly_increasing = true;
+	bool may_have_duplicates = true;
 };
 
 //! Output policy for scanning keys and row IDs.

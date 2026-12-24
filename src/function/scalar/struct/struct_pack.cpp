@@ -1,3 +1,6 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -81,7 +84,8 @@ static unique_ptr<ParsedExpression> StructPackUnbind(FunctionUnbindInput &input)
 	auto &expression = input.expression;
 	vector<FunctionArgument> arguments;
 	for (idx_t i = 0; i < input.children.size(); i++) {
-		auto name = IS_STRUCT_PACK ? StructType::GetChildName(expression.GetReturnType(), i) : Identifier();
+		// a member is always passed as a named argument, also when its name is empty
+		auto name = IS_STRUCT_PACK ? StructType::GetChildName(expression.GetReturnType(), i).AsSet() : Identifier();
 		arguments.emplace_back(std::move(name), std::move(input.children[i]));
 	}
 	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),

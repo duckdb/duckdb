@@ -5,6 +5,18 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
+      "paths": [
+        "test/parquet/selected_dlba_validation.test"
+      ]
+    },
+    {
+      "reason": "Checks scan filters and join plans produced by constant propagation.",
+      "paths": [
+        "test/optimizer/pushdown/pushdown_constant_row_plan.test"
+      ]
+    },
+    {
       "reason": "Relies on the optimizer folding a BETWEEN on a constant NULL input before its bounds overflow.",
       "paths": [
         "test/optimizer/between_null_input.test"
@@ -41,6 +53,13 @@
       ]
     },
     {
+      "reason": "Checks input-filter extraction and placement for ungrouped aggregates.",
+      "paths": [
+        "test/sql/aggregate/distinct/rewrite/distinct_ungrouped_filter_plan.test",
+        "test/sql/optimizer/aggregate_filter_pushdown_plan.test"
+      ]
+    },
+    {
       "reason": "Rejecting corrupt Parquet geometry statistics requires optimizer statistics propagation.",
       "paths": [
         "test/parquet/corrupt/geometry_add_wkb_type_oob.test"
@@ -50,7 +69,8 @@
       "reason": "Counts the evaluations of volatile filters that only the optimizer pushes down or keeps above.",
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",
-        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test"
+        "test/optimizer/pushdown/volatile_filter_aggregate_distinct.test",
+        "test/optimizer/pushdown/guaranteed_join_filters_volatile.test"
       ]
     },
     {
@@ -137,6 +157,12 @@
       ]
     },
     {
+      "reason": "Checks optimized DISTINCT LIST plans and collation-aware list lengths produced by the aggregate rewrites.",
+      "paths": [
+        "test/sql/aggregate/distinct/rewrite/distinct_list_length_optimized.test"
+      ]
+    },
+    {
       "reason": "Value-returning DISTINCT collation handling requires the multi-stage aggregate rewrite.",
       "paths": [
         "test/sql/collate/collate_distinct_aggregate.test",
@@ -191,7 +217,8 @@
         "test/sql/limit/test_limit0.test",
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
-        "test/sql/update/update_unordered_row_ids.test"
+        "test/sql/update/update_unordered_row_ids.test",
+        "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
     {

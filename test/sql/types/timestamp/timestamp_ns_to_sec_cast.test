@@ -1,0 +1,59 @@
+# name: test/sql/types/timestamp/timestamp_ns_to_sec_cast.test
+# description: Cast TIMESTAMP_NS to TIMESTAMP_S
+# group: [timestamp]
+
+query I
+SELECT TIMESTAMP_NS '2025-01-01 00:00:00'::TIMESTAMP_S;
+----
+2025-01-01 00:00:00
+
+query I
+SELECT TRY_CAST(TIMESTAMP_NS '2025-01-01 00:00:00' AS TIMESTAMP_S);
+----
+2025-01-01 00:00:00
+
+query I
+SELECT typeof(TIMESTAMP_NS '2025-01-01 00:00:00'::TIMESTAMP_S);
+----
+TIMESTAMP_S
+
+# rounds half away from the epoch
+query II
+SELECT t, t::TIMESTAMP_S
+FROM (VALUES
+	(TIMESTAMP_NS '2025-01-01 00:00:00.499999999'),
+	(TIMESTAMP_NS '2025-01-01 00:00:00.5'),
+	(TIMESTAMP_NS '1969-12-31 23:59:59.6'),
+	(TIMESTAMP_NS '1969-12-31 23:59:59.5'),
+	(TIMESTAMP_NS '1969-12-31 23:59:59.4'),
+	(NULL)
+) tbl(t);
+----
+2025-01-01 00:00:00.499999999	2025-01-01 00:00:00
+2025-01-01 00:00:00.5	2025-01-01 00:00:01
+1969-12-31 23:59:59.6	1970-01-01 00:00:00
+1969-12-31 23:59:59.5	1969-12-31 23:59:59
+1969-12-31 23:59:59.4	1969-12-31 23:59:59
+NULL	NULL
+
+# same rounding as TIMESTAMP_MS -> TIMESTAMP_S
+query I
+SELECT bool_and(t::TIMESTAMP_S = t::TIMESTAMP_MS::TIMESTAMP_S)
+FROM (
+	SELECT make_timestamp_ns(i * 250000000) AS t
+	FROM range(-20, 20) r(i)
+);
+----
+true
+
+query II
+SELECT TIMESTAMP_NS 'infinity'::TIMESTAMP_S, TIMESTAMP_NS '-infinity'::TIMESTAMP_S;
+----
+infinity	-infinity
+
+# range limits of TIMESTAMP_NS
+query II
+SELECT make_timestamp_ns(9223372036854775806::BIGINT)::TIMESTAMP_S,
+       make_timestamp_ns(-9223372036854775807::BIGINT - 1)::TIMESTAMP_S;
+----
+2262-04-11 23:47:17	1677-09-21 00:12:43

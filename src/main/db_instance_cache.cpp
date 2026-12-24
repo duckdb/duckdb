@@ -1,4 +1,5 @@
 #include "duckdb/main/db_instance_cache.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/extension_helper.hpp"

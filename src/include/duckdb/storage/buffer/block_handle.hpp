@@ -172,9 +172,7 @@ public:
 		return destroy_buffer_upon == DestroyBufferUpon::BLOCK;
 	}
 	//! Returns true, if the buffer can be loaded again after it was destroyed, i.e., it is backed
-	//! by its disk block or kept alive in a temporary file. False for buffers that are destroyed
-	//! upon eviction/unpin - including replaced persistent handles whose disk block may be
-	//! rewritten in place and must not be read through them again.
+	//! by its disk block or kept alive in a temporary file.
 	bool CanReload() const {
 		return destroy_buffer_upon == DestroyBufferUpon::BLOCK;
 	}
@@ -232,6 +230,8 @@ public:
 	void Unload(BlockLock &l);
 
 private:
+	friend class BlockHandle;
+
 	//! A reference to the buffer manager.
 	BufferManager &buffer_manager;
 	//! The block id of the block.
@@ -312,6 +312,9 @@ public:
 	}
 
 public:
+	//! Pin resident memory without loading an unloaded block.
+	//! Returns an invalid handle if the block is unloaded or its lock is contended.
+	BufferHandle TryPinResident();
 	BufferHandle LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_ptr<FileBuffer> reusable_buffer,
 	                            BufferPoolReservation reservation);
 	BufferHandle Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> buffer = nullptr);

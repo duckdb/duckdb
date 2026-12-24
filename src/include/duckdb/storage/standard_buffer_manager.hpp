@@ -116,10 +116,9 @@ public:
 	bool HasFilesInTemporaryDirectory() const final;
 
 protected:
-	//! Helper
-	template <typename... ARGS>
+	//! Evicts blocks to fit memory_delta, or throws "<error_prefix> of size <memory_delta> (<used>/<max> used)"
 	TempBufferPoolReservation EvictBlocksOrThrow(Context &context, MemoryTag tag, idx_t memory_delta,
-	                                             unique_ptr<FileBuffer> *buffer, const ARGS &...);
+	                                             unique_ptr<FileBuffer> *buffer, const char *error_prefix);
 
 	//! Register an in-memory buffer of arbitrary size, as long as it is >= BLOCK_SIZE. can_destroy signifies whether or
 	//! not the buffer can be destroyed instead of evicted,
@@ -202,7 +201,7 @@ protected:
 	//! The variables related to temporary file management
 	TemporaryFileData temporary_directory;
 	//! The temporary id used for managed buffers
-	atomic<block_id_t> temporary_id;
+	PaddedAtomic<block_id_t> temporary_id;
 	//! Allocator associated with the buffer manager, that passes all allocations through this buffer manager
 	BufferAllocator buffer_allocator;
 	//! Block manager for temp data

@@ -1,7 +1,13 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/list_stats.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/shared_child_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -150,6 +156,43 @@ struct ListConcatInputData {
 	VectorIterator<list_entry_t> list_data;
 };
 
+//! Extend a single-row concat result in the shared storage its first input views instead of copying the prefix.
+//! Returns false if the inputs do not fit that shape.
+bool TryExtendSharedListChild(Context &context, const vector<ListConcatInputData> &input_data, Vector &result,
+                              idx_t count) {
+	if (count != 1 || input_data.size() < 2) {
+		return false;
+	}
+	auto &prefix = input_data[0];
+	auto prefix_val = prefix.list_data[0];
+	if (!prefix_val.IsValid()) {
+		return false;
+	}
+	vector<SharedChildExtra> extras;
+	for (idx_t input_idx = 1; input_idx < input_data.size(); input_idx++) {
+		auto &input = input_data[input_idx];
+		auto entry_val = input.list_data[0];
+		if (!entry_val.IsValid()) {
+			return false;
+		}
+		extras.push_back(SharedChildExtra {input.child_vec, entry_val.GetValue()});
+	}
+	const auto prefix_entry = prefix_val.GetValue();
+	idx_t result_offset;
+	auto &result_child = ListVector::GetChildMutable(result);
+	if (!SharedChildVector::TryExtend(context.GetBufferManager(), prefix.child_vec, prefix_entry, extras, result_child,
+	                                  result_offset)) {
+		return false;
+	}
+	idx_t result_length = prefix_entry.length;
+	for (auto &extra : extras) {
+		result_length += extra.entry.length;
+	}
+	auto writer = FlatVector::Writer<list_entry_t>(result, count);
+	writer.WriteValue(list_entry_t {result_offset, result_length});
+	return true;
+}
+
 void ListConcatFunction(DataChunk &args, ExpressionState &state, Vector &result, bool is_operator) {
 	auto count = args.size();
 
@@ -161,6 +204,13 @@ void ListConcatFunction(DataChunk &args, ExpressionState &state, Vector &result,
 		}
 		input_data.emplace_back(input, count);
 	}
+
+	if (TryExtendSharedListChild(state.GetContext(), input_data, result, count)) {
+		return;
+	}
+
+	// a previous fast-path result may have left a view in the reused result vector, its values are discarded
+	FlatVector::PrepareForOverwrite(ListVector::GetChildMutable(result), STANDARD_VECTOR_SIZE);
 
 	// the || operator yields NULL whenever any input is NULL, while list_concat skips NULLs
 	vector<bool> row_invalid(count, false);
@@ -344,6 +394,11 @@ unique_ptr<BaseStatistics> ListConcatStats(ClientContext &context, FunctionStati
 	for (idx_t i = 1; i < child_stats.size(); i++) {
 		stats->Merge(child_stats[i]);
 	}
+	const auto &bind_data = input.bind_data->Cast<ConcatFunctionData>();
+	if (!bind_data.is_operator) {
+		stats->Set(StatsInfo::CAN_HAVE_VALID_VALUES);
+		stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
 	// NULL lists are skipped, so the result length is the sum of the input lengths
 	idx_t min_length = 0;
 	optional_idx max_length = 0;
@@ -381,8 +436,7 @@ unique_ptr<BaseStatistics> ConcatStats(ClientContext &context, FunctionStatistic
 
 ScalarFunction ListConcatFun::GetFunction() {
 	// The arguments and return types are set in the binder function.
-	auto fun =
-	    ScalarFunction({}, LogicalType::LIST(LogicalType::ANY), ConcatFunction, BindConcatFunction, ListConcatStats);
+	auto fun = ScalarFunction({}, LogicalType::LIST(LogicalType::ANY), ConcatFunction, BindConcatFunction, ConcatStats);
 	fun.GetSignature().AddArgs("args", LogicalType::LIST(LogicalType::ANY));
 	fun.SetResolveTypesCallback(ConcatFunctionResolveTypes);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);

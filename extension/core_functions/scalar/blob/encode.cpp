@@ -1,3 +1,7 @@
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/planner/expression.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/blob_functions.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/function/encoding_function.hpp"

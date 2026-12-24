@@ -1,7 +1,8 @@
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
-#include "duckdb/execution/operator/projection/physical_pivot.hpp"
 
+#include "duckdb/execution/operator/projection/physical_pivot.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 
@@ -60,7 +61,8 @@ OperatorResultType PhysicalPivot::Execute(ExecutionContext &context, DataChunk &
 	}
 
 	// move the pivots to the given columns
-	for (idx_t r = 0; r < input.size(); r++) {
+	const auto row_count = input.size();
+	for (idx_t r = 0; r < row_count; r++) {
 		auto list = pivot_column_lists[r];
 		for (idx_t l = 0; l < list.length; l++) {
 			// figure out the column value number of this list
