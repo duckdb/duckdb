@@ -68,6 +68,7 @@ const FileOpenFlags FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS =
 const FileOpenFlags FileFlags::FILE_FLAGS_DISABLE_LOGGING = FileOpenFlags(FileOpenFlags::FILE_FLAGS_DISABLE_LOGGING);
 const FileOpenFlags FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL =
     FileOpenFlags(FileOpenFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
+const FileOpenFlags FileFlags::FILE_FLAGS_NONFATAL_SYNC = FileOpenFlags(FileOpenFlags::FILE_FLAGS_NONFATAL_SYNC);
 
 void FileOpenFlags::Verify() {
 #ifdef DEBUG
@@ -688,6 +689,9 @@ void BaseFileSystem::FileSync(FileHandle &handle) {
 	throw NotImplementedException("%s: FileSync is not implemented!", GetName());
 }
 
+void BaseFileSystem::SyncDirectory(Context &context, const string &directory) {
+}
+
 void BaseFileSystem::AbortFileWrite(FileHandle &handle) {
 	handle.Close();
 }
@@ -922,7 +926,20 @@ idx_t FileHandle::GetFileSize() {
 }
 
 void FileHandle::Sync() {
-	file_system.FileSync(*this);
+	if (!flags.NonFatalSync()) {
+		file_system.FileSync(*this);
+		return;
+	}
+	// the file system may report a failed sync as a fatal error
+	try {
+		file_system.FileSync(*this);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (!Exception::InvalidatesDatabase(error.Type())) {
+			throw;
+		}
+		throw IOException("Could not sync file \"%s\": %s", path, error.RawMessage());
+	}
 }
 
 void FileHandle::Truncate(int64_t new_size) {

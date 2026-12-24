@@ -240,6 +240,10 @@ bool CachingFileSystemWrapper::RemoveDirectoryExtended(Context &context, const s
 	return underlying_file_system.RemoveDirectoryExtended(directory, options);
 }
 
+void CachingFileSystemWrapper::SyncDirectory(Context &context, const string &directory) {
+	underlying_file_system.SyncDirectory(directory);
+}
+
 bool CachingFileSystemWrapper::ListFiles(Context &context, const string &directory,
                                          const std::function<void(const string &, bool)> &callback) {
 	return underlying_file_system.ListFiles(directory, callback);

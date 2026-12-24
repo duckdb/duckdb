@@ -251,7 +251,8 @@ public:
 static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, const string &file_path) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	// the file is opened as it is stored, a CompressedFileWriter compresses it
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
+	auto flags =
+	    FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | FileFlags::FILE_FLAGS_NONFATAL_SYNC;
 	// checking a remote path costs a request, so a remote output is opened like one that may exist
 	if (!fs.IsRemoteFile(file_path) && !fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
@@ -306,6 +307,10 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	void Close() {
 		if (compressed_writer) {
 			compressed_writer->Finish();
+		}
+		// synced once the last compressed frame is in the file writer
+		if (fsync) {
+			file_writer->Sync();
 		}
 		file_writer->Close();
 	}
@@ -476,6 +481,7 @@ void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	info.copy_to_combine = WriteCSVCombine;
 	info.copy_to_finalize = WriteCSVFinalize;
 	info.execution_mode = WriteCSVExecutionMode;
+	info.supports_fsync = true;
 
 	info.prepare_batch = WriteCSVPrepareBatch;
 	info.flush_batch = WriteCSVFlushBatch;
