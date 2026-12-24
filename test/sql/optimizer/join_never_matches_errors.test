@@ -1,0 +1,30 @@
+# name: test/sql/optimizer/join_never_matches_errors.test
+# description: Preserve required expression evaluation when pruning a disjoint join
+# group: [optimizer]
+
+statement ok
+CREATE TABLE tags(t VARCHAR);
+
+statement ok
+INSERT INTO tags VALUES ('a');
+
+statement ok
+CREATE TABLE ints(i INTEGER);
+
+statement ok
+INSERT INTO ints VALUES (1), (2);
+
+statement error
+SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i % 0, 'z' FROM ints;
+----
+Division by zero
+
+statement error
+SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i, 'z' FROM ints WHERE i % 0 = 0;
+----
+Division by zero
+
+query IT
+SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i, 'z' FROM ints WHERE i = 1;
+----
+NULL	a
