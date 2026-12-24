@@ -757,48 +757,59 @@ static inline double BignumCastPowerOfTwo(idx_t exponent) {
 	return result;
 }
 
-bool Bignum::BignumToDouble(const bignum_t &blob, double &result, bool &strict) {
-	result = 0;
+void Bignum::BignumToSignificand(const bignum_t &blob, uint64_t &significand, idx_t &dropped_bits, bool &is_negative) {
 	const idx_t blob_size = blob.data.GetSize();
 	if (blob_size < BIGNUM_HEADER_SIZE + 1) {
 		throw InvalidInputException("Invalid blob size.");
 	}
 	auto data = const_data_ptr_cast(blob.data.GetData());
-	const bool is_negative = (data[0] & 0x80) == 0;
+	is_negative = (data[0] & 0x80) == 0;
 	idx_t data_byte_size = blob_size - BIGNUM_HEADER_SIZE;
 	auto first = data + BIGNUM_HEADER_SIZE;
 
-	double magnitude;
-	if (data_byte_size <= BignumLimb::BYTES) {
-		// the conversion of a 64-bit integer rounds correctly
-		magnitude = static_cast<double>(BignumLimb::LoadMagnitudePartial(first, data_byte_size, is_negative));
-	} else {
+	if (data_byte_size > BignumLimb::BYTES) {
 		// a well-formed BIGNUM has no leading zero bytes (0xFF under the complement of a negative value), tolerate them
 		const data_t zero = is_negative ? 0xFF : 0;
 		while (data_byte_size > BignumLimb::BYTES && *first == zero) {
 			first++;
 			data_byte_size--;
 		}
-		// 2^1024 and above do not fit a double, that is at least 129 bytes
-		constexpr idx_t MAX_DOUBLE_BYTES = 1024 / 8;
-		if (data_byte_size > MAX_DOUBLE_BYTES) {
-			return false;
-		}
-		// round the top 64 bits of the magnitude; the lower bytes only matter when they break a tie, which the sticky
-		// bit folded into the lowest of the 64 bits takes care of (the top bits hold at least 57 significant bits, so
-		// the sticky bit is always among the bits that the conversion to a 53-bit mantissa discards)
-		uint64_t top = BignumLimb::LoadMagnitude(first, is_negative);
-		const idx_t remaining_bytes = data_byte_size - BignumLimb::BYTES;
-		auto rest = first + BignumLimb::BYTES;
-		for (idx_t i = 0; i < remaining_bytes; i++) {
-			if (rest[i] != zero) {
-				top |= 1;
-				break;
-			}
-		}
-		// scaling by a power of two is exact, unless the value exceeds the range of a double
-		magnitude = static_cast<double>(top) * BignumCastPowerOfTwo(8 * remaining_bytes);
 	}
+	if (data_byte_size <= BignumLimb::BYTES) {
+		// the whole magnitude is the significand, with no dropped bits
+		significand = BignumLimb::LoadMagnitudePartial(first, data_byte_size, is_negative);
+		dropped_bits = 0;
+		return;
+	}
+	// round the top 64 bits of the magnitude; the lower bytes only matter when they break a tie, which the sticky
+	// bit folded into the lowest of the 64 bits takes care of (the top bits hold at least 57 significant bits, so
+	// the sticky bit is always among the bits that the conversion to a 53-bit mantissa discards)
+	const data_t zero = is_negative ? 0xFF : 0;
+	significand = BignumLimb::LoadMagnitude(first, is_negative);
+	const idx_t remaining_bytes = data_byte_size - BignumLimb::BYTES;
+	auto rest = first + BignumLimb::BYTES;
+	for (idx_t i = 0; i < remaining_bytes; i++) {
+		if (rest[i] != zero) {
+			significand |= 1;
+			break;
+		}
+	}
+	dropped_bits = 8 * remaining_bytes;
+}
+
+bool Bignum::BignumToDouble(const bignum_t &blob, double &result, bool &strict) {
+	result = 0;
+	uint64_t significand;
+	idx_t dropped_bits;
+	bool is_negative;
+	BignumToSignificand(blob, significand, dropped_bits, is_negative);
+	// 2^1024 and above do not fit a double: at least 129 magnitude bytes means more than 960 dropped bits
+	constexpr idx_t MAX_DOUBLE_BITS = 8 * (1024 / 8 - BignumLimb::BYTES);
+	if (dropped_bits > MAX_DOUBLE_BITS) {
+		return false;
+	}
+	// scaling by a power of two is exact, unless the value exceeds the range of a double
+	const auto magnitude = static_cast<double>(significand) * BignumCastPowerOfTwo(dropped_bits);
 	result = is_negative ? -magnitude : magnitude;
 	// the value does not fit in a double
 	return std::isfinite(result);

@@ -1,6 +1,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/window_function_input.hpp"
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/function/window/window_executor.hpp"
@@ -1394,10 +1395,16 @@ double LossyFillCast(uhugeint_t val) {
 	return d;
 }
 
-//! The bignum_t tier of decimals interpolates on the unscaled value, like the fixed-size tiers
-template <>
-double LossyFillCast(bignum_t val) {
-	return DecimalHelper<bignum_t>::ToDouble(val, 0);
+// Keep enough leading bits for a double and account for the omitted bits in the ratio. The sticky bit shared with
+// BignumToDouble keeps the tie information that rounding 64 bits down to 53 needs for exact midpoints.
+static double FillSignificand(const bignum_t &value, int32_t &exponent) {
+	uint64_t significand;
+	idx_t dropped_bits;
+	bool is_negative;
+	Bignum::BignumToSignificand(value, significand, dropped_bits, is_negative);
+	exponent = NumericCast<int32_t>(dropped_bits);
+	const auto magnitude = LossyNumericCast<double>(significand);
+	return is_negative ? -magnitude : magnitude;
 }
 
 struct FillSlope {
@@ -1405,6 +1412,29 @@ struct FillSlope {
 	hugeint_t numerator = 0;
 	hugeint_t denominator = 0;
 };
+
+static FillSlope FillSlopeBignum(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
+	// Subtract before converting so nearby keys remain distinct even with a large common offset.
+	// A cursor seek can release the previous key's backing page.
+	StringHeap heap;
+	const bignum_t x0 {heap.AddBlob(cursor.GetCell<bignum_t>(0, prev_valid).data)};
+	const BignumIntermediate origin(x0);
+	const auto x1 = cursor.GetCell<bignum_t>(0, next_valid);
+	const bignum_t den {BignumIntermediate::Add(heap, BignumIntermediate(x1), origin, true)};
+	if (DecimalHelper<bignum_t>::IsZero(den)) {
+		return {0};
+	}
+	const auto x = cursor.GetCell<bignum_t>(0, row_idx);
+	const bignum_t num {BignumIntermediate::Add(heap, BignumIntermediate(x), origin, true)};
+	int32_t num_exp, den_exp;
+	const auto ratio = FillSignificand(num, num_exp) / FillSignificand(den, den_exp);
+	const auto slope = std::ldexp(ratio, num_exp - den_exp);
+	if (!std::isfinite(slope) || (ratio != 0 && std::fabs(slope) < std::numeric_limits<double>::min())) {
+		// The slope leaves the DOUBLE range, so there is no representable value to interpolate with
+		return {std::numeric_limits<double>::quiet_NaN()};
+	}
+	return {slope};
+}
 
 template <typename T>
 static FillSlope FillSlopeFunc(WindowCursor &cursor, idx_t row_idx, idx_t prev_valid, idx_t next_valid) {
@@ -1468,7 +1498,7 @@ static fill_slope_t GetFillSlopeFunction(const LogicalType &type) {
 	case PhysicalType::DOUBLE:
 		return FillSlopeFunc<double>;
 	case PhysicalType::VARCHAR:
-		return FillSlopeFunc<bignum_t>;
+		return FillSlopeBignum;
 	default:
 		throw InternalException("Unsupported FILL slope type.");
 	}
