@@ -118,7 +118,7 @@ SELECT json_transform('{"": 1, "a": 2}', '{"a": "INTEGER", "": "INTEGER"}')
 ----
 Empty key in object in JSON structure
 
-# JSON auto-detection falls back to a MAP for objects with an empty key
+# JSON auto-detection falls back to MAP or JSON when the only key is empty
 query I
 SELECT typeof(a) FROM read_json('data/json/internal_3813.json', map_inference_threshold=10)
 ----
