@@ -256,10 +256,10 @@ public:
 	bool AddedBefore(VisibilityBound bound) const {
 		return last_commit < bound;
 	}
-	//! Whether the bound sees every commit that removed rows from the index: if not, an index without deltas can
-	//! miss rows the bound still sees. Requires a handle to the entry.
+	//! Whether the bound sees every untracked removal from the index: if not, the index can miss rows the
+	//! bound still sees because they were not retained in deleted_rows_in_use. Requires a handle to the entry.
 	bool RemovalsVisibleTo(VisibilityBound bound) const {
-		return last_removal_commit < bound;
+		return last_untracked_removal_commit < bound;
 	}
 
 private:
@@ -297,8 +297,8 @@ private:
 	idx_t build_changed_rows = 0;
 	//! The first error a commit hit while writing the deltas of a building entry: fails the build, not the commit
 	ErrorData build_error;
-	//! The latest commit that removed rows from the index (0 if none)
-	transaction_t last_removal_commit = 0;
+	//! The latest commit that removed rows from the index without retaining them in deleted_rows_in_use (0 if none)
+	transaction_t last_untracked_removal_commit = 0;
 };
 
 template <class TARGET>
