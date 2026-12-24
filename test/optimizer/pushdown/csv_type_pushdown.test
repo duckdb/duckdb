@@ -412,6 +412,11 @@ FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
 ----
 123.45	123.45
 
+# Disable CSE so both repeated casts stay in the same projection and actually
+# exercise the non-top-level -> top-level promotion branch in CastCollect.
+statement ok
+SET disabled_optimizers = 'common_subexpressions';
+
 query II
 EXPLAIN SELECT CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE), CAST(c AS DECIMAL(9, 2))
 FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
@@ -423,3 +428,6 @@ EXPLAIN SELECT CAST(c AS DECIMAL(9, 2)), CAST(CAST(c AS DECIMAL(9, 2)) AS DOUBLE
 FROM read_csv('{TEST_DIR}/repro_30229.csv', types={'c': 'VARCHAR'});
 ----
 physical_plan	<!REGEX>:.*DECIMAL.*
+
+statement ok
+RESET disabled_optimizers;
