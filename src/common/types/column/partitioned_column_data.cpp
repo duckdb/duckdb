@@ -33,6 +33,26 @@ void PartitionedColumnData::InitializeAppendState(PartitionedColumnDataAppendSta
 	InitializeAppendStateInternal(state);
 }
 
+void PartitionedColumnData::FlushPartitionBuffer(PartitionedColumnDataAppendState &state, idx_t partition_index) {
+	if (partition_index >= state.partition_buffers.size() || !state.partition_buffers[partition_index]) {
+		return;
+	}
+	auto &buffer = *state.partition_buffers[partition_index];
+	if (buffer.size() == 0) {
+		return;
+	}
+	buffered_rows -= buffer.size();
+	partitions[partition_index]->Append(*state.partition_append_states[partition_index], buffer);
+	buffer.Reset();
+}
+
+void PartitionedColumnData::FlushAppendState(PartitionedColumnDataAppendState &state) {
+	for (idx_t i = 0; i < state.partition_buffers.size(); i++) {
+		FlushPartitionBuffer(state, i);
+	}
+	D_ASSERT(buffered_rows == 0);
+}
+
 bool PartitionedColumnData::UseFixedSizeMap() const {
 	return MaxPartitionIndex() < PartitionSelectionState::MAP_THRESHOLD;
 }
@@ -47,6 +67,8 @@ void PartitionedColumnData::Append(PartitionedColumnDataAppendState &state, Data
 	// Early out: check if everything belongs to a single partition
 	const auto partition_index = state.GetPartitionIndexIfSinglePartition(UseFixedSizeMap());
 	if (partition_index.IsValid()) {
+		// the rows its buffer holds came first
+		FlushPartitionBuffer(state, partition_index.GetIndex());
 		auto &partition = *partitions[partition_index.GetIndex()];
 		auto &partition_append_state = *state.partition_append_states[partition_index.GetIndex()];
 		partition.Append(partition_append_state, input);
@@ -65,12 +87,35 @@ void PartitionedColumnData::AppendInternal(PartitionedColumnDataAppendState &sta
 	using GETTER = TemplatedMapGetter<list_entry_t, fixed>;
 	const auto &partition_entries = state.GetMap<fixed>();
 
-	// Each partition receives its stretch of the partition selection, all in one append.
+	// buffer a partition's few rows, and any rows that fit while its buffer holds some
+	const idx_t half_buffer = BufferSize() / 2;
+	const idx_t small_rows = MinValue<idx_t>(SMALL_APPEND_ROWS, half_buffer);
 	auto &targets = state.partition_targets;
 	targets.clear();
+	SelectionVector stretch;
 	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
 		const auto partition_index = GETTER::GetKey(it);
 		const auto &entry = GETTER::GetValue(it);
+		if (state.partition_buffers.size() <= partition_index) {
+			state.partition_buffers.resize(partition_index + 1);
+		}
+		auto &buffer = state.partition_buffers[partition_index];
+		const idx_t buffered = buffer ? buffer->size() : 0;
+		if (entry.length < small_rows || (buffered > 0 && buffered + entry.length <= BufferSize())) {
+			if (!buffer) {
+				buffer = make_uniq<DataChunk>();
+				buffer->Initialize(BufferAllocator::Get(context), types, BufferSize());
+			}
+			stretch.Initialize(state.partition_sel.data() + entry.offset,
+			                   state.partition_sel.Capacity() - entry.offset);
+			buffer->Append(input, stretch, entry.length);
+			buffered_rows += entry.length;
+			if (buffer->size() >= half_buffer) {
+				FlushPartitionBuffer(state, partition_index);
+			}
+			continue;
+		}
+		FlushPartitionBuffer(state, partition_index);
 		targets.push_back({*partitions[partition_index], *state.partition_append_states[partition_index], entry.offset,
 		                   entry.offset + entry.length});
 	}
@@ -78,6 +123,9 @@ void PartitionedColumnData::AppendInternal(PartitionedColumnDataAppendState &sta
 }
 
 void PartitionedColumnData::Combine(PartitionedColumnData &other) {
+	if (other.buffered_rows != 0) {
+		throw InternalException("PartitionedColumnData::Combine: rows are still buffered, call FlushAppendState first");
+	}
 	// Now combine the state's partitions into this
 	lock_guard<mutex> guard(lock);
 

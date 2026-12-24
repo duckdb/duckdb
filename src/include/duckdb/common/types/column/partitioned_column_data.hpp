@@ -19,6 +19,8 @@ struct PartitionedColumnDataAppendState : public PartitionSelectionState {
 	vector<unique_ptr<ColumnDataAppendState>> partition_append_states;
 	//! The partitions an append writes to, reused by the next append
 	vector<ColumnDataSelectionTarget> partition_targets;
+	//! Per partition, a buffer for appends of few rows, created on first use
+	vector<unique_ptr<DataChunk>> partition_buffers;
 };
 
 enum class PartitionedColumnDataType : uint8_t {
@@ -47,6 +49,8 @@ public:
 	void InitializeAppendState(PartitionedColumnDataAppendState &state) const;
 	//! Appends a DataChunk to this PartitionedColumnData
 	void Append(PartitionedColumnDataAppendState &state, DataChunk &input);
+	//! Flushes any remaining data in the append state into this PartitionedColumnData
+	void FlushAppendState(PartitionedColumnDataAppendState &state);
 	//! Combine another PartitionedColumnData into this PartitionedColumnData
 	void Combine(PartitionedColumnData &other);
 	//! Get the partitions in this PartitionedColumnData
@@ -56,6 +60,10 @@ protected:
 	//===--------------------------------------------------------------------===//
 	// Partitioning type implementation interface
 	//===--------------------------------------------------------------------===//
+	//! Size of the buffers in the append states for this type of partitioning (default 128)
+	virtual idx_t BufferSize() const {
+		return MinValue<idx_t>(128, STANDARD_VECTOR_SIZE);
+	}
 	//! Initialize a PartitionedColumnDataAppendState for this type of partitioning (optional)
 	virtual void InitializeAppendStateInternal(PartitionedColumnDataAppendState &state) const {
 	}
@@ -84,6 +92,10 @@ protected:
 	//! Appends a DataChunk to this PartitionedColumnData
 	template <bool fixed>
 	void AppendInternal(PartitionedColumnDataAppendState &state, DataChunk &input);
+	//! A partition's rows of a chunk are buffered when there are fewer than this
+	static constexpr idx_t SMALL_APPEND_ROWS = 32;
+	//! Appends partition `partition_index`'s buffered rows to its collection
+	void FlushPartitionBuffer(PartitionedColumnDataAppendState &state, idx_t partition_index);
 	//! Create a collection for a specific a partition
 	unique_ptr<ColumnDataCollection> CreatePartitionCollection(idx_t partition_index) const {
 		return make_uniq<ColumnDataCollection>(allocators->allocators[partition_index], types);
@@ -97,6 +109,8 @@ protected:
 	mutex lock;
 	shared_ptr<PartitionColumnDataAllocators> allocators;
 	vector<unique_ptr<ColumnDataCollection>> partitions;
+	//! The rows held in the partition buffers of this PartitionedColumnData's append states
+	idx_t buffered_rows = 0;
 
 public:
 	template <class TARGET>
