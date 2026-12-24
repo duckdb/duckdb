@@ -1113,10 +1113,12 @@ TEST_CASE("HTTP setup failures are terminal", "[http]") {
 		CHECK(attempts == 1);
 	}
 	SECTION("missing client") {
-		unique_ptr<HTTPClient> client;
-		REQUIRE_THROWS_WITH(http_util.HTTPUtil::SendRequest(request, client),
+		HTTPUtil no_client_util;
+		HTTPParams no_client_params(no_client_util);
+		GetRequestInfo no_client_request(url, HTTPHeaders(), no_client_params);
+		no_client_request.error_policy = request.error_policy;
+		REQUIRE_THROWS_WITH(no_client_util.Request(no_client_request),
 		                    Catch::Contains("has no HTTP client") && Catch::Contains("'" + url + "'"));
-		CHECK(attempts == 0);
 	}
 }
 

@@ -551,8 +551,6 @@ public:
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
-	//! Perform one attempt, retries belong to the checked Request wrappers.
-	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
 	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
@@ -573,6 +571,10 @@ public:
 	static bool IsHTTPProtocol(const string &url);
 	static void BumpToSecureProtocol(string &url);
 	static string CreateSignatureV4(EncryptionUtil &encryption_util, const SignatureV4Params &sig_params);
+
+protected:
+	//! Perform one unchecked attempt. Request handles access checks, retries and final error reporting.
+	virtual unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
 private:
 	//! Execute without final error reporting so the manager can decide whether to retain the client.
