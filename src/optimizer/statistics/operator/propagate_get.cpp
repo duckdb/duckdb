@@ -127,14 +127,7 @@ static bool IsNullOnlyForNullColumn(Expression &expr) {
 
 unique_ptr<BaseStatistics> StatisticsPropagator::GetColumnStatistics(ClientContext &context, LogicalGet &get,
                                                                      const ColumnIndex &column_index) {
-	if (get.function.statistics_extended) {
-		TableFunctionGetStatisticsInput input(get.bind_data.get(), column_index);
-		return get.function.statistics_extended(context, input);
-	}
-	if (get.function.statistics) {
-		return get.function.statistics(context, get.bind_data.get(), column_index.GetPrimaryIndex());
-	}
-	return nullptr;
+	return get.GetColumnStatistics(context, column_index);
 }
 
 static FilterPropagateResult
