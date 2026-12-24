@@ -1,0 +1,38 @@
+diff --git a/database-connector/src/attached/attached_table.cpp b/database-connector/src/attached/attached_table.cpp
+--- a/database-connector/src/attached/attached_table.cpp
++++ b/database-connector/src/attached/attached_table.cpp
+@@ -1,4 +1,5 @@
+ #include "dbconnector/attached/attached_table.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+ #include "duckdb/catalog/catalog_transaction.hpp"
+diff --git a/src/storage/sqlite_insert.cpp b/src/storage/sqlite_insert.cpp
+--- a/src/storage/sqlite_insert.cpp
++++ b/src/storage/sqlite_insert.cpp
+@@ -1,4 +1,5 @@
+ #include "storage/sqlite_insert.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+ #include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/sqlite_catalog.hpp"
+ #include "storage/sqlite_transaction.hpp"
+diff --git a/src/storage/sqlite_table_entry.cpp b/src/storage/sqlite_table_entry.cpp
+--- a/src/storage/sqlite_table_entry.cpp
++++ b/src/storage/sqlite_table_entry.cpp
+@@ -1,4 +1,5 @@
+ #include "storage/sqlite_catalog.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+ #include "storage/sqlite_table_entry.hpp"
+ #include "storage/sqlite_transaction.hpp"
+ #include "duckdb/storage/statistics/base_statistics.hpp"
+diff --git a/src/include/sqlite_db.hpp b/src/include/sqlite_db.hpp
+--- a/src/include/sqlite_db.hpp
++++ b/src/include/sqlite_db.hpp
+@@ -15,6 +15,7 @@
+ #include "duckdb/parser/column_list.hpp"
+
+ namespace duckdb {
++class Constraint;
+ class SQLiteStatement;
+ struct IndexInfo;
+ class ClientContext;
