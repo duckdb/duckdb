@@ -1601,6 +1601,53 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 	if (!found_all) {
 		return false;
 	}
+	// Do not substitute non-equality domain bindings if any ancestor above target_op observes them as values
+	// (e.g. inside an output expression like t1.b + t2.c in #30316).
+	vector<ColumnBinding> non_eq_bindings;
+	for (auto &join_condition : join_conditions) {
+		if (!join_condition.IsComparison() || IsEqualityJoinCondition(join_condition)) {
+			continue;
+		}
+		auto &dedup_side = dedup_idx == 0 ? join_condition.GetLHS() : join_condition.GetRHS();
+		ColumnBinding binding;
+		if (GetBoundColumnRefBinding(dedup_side, binding)) {
+			non_eq_bindings.push_back(binding);
+		}
+	}
+	if (!non_eq_bindings.empty()) {
+		vector<ColumnBinding> active_keys = non_eq_bindings;
+		for (auto entry = consumer_path.rbegin(); entry != consumer_path.rend(); ++entry) {
+			auto &op = entry->first.get();
+			if (&op == &delim_join) {
+				for (auto &expr : delim_join.expressions) {
+					if (!DoesNotObserveKeys(*expr, active_keys)) {
+						return false;
+					}
+				}
+				break;
+			}
+			if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+				auto outputs = op.GetColumnBindings();
+				vector<ColumnBinding> next_keys;
+				for (idx_t i = 0; i < op.expressions.size(); i++) {
+					ColumnBinding ref;
+					if (GetBoundColumnRefBinding(*op.expressions[i], ref) &&
+					    FindBindingIndex(active_keys, ref).IsValid()) {
+						next_keys.push_back(outputs[i]);
+					} else if (!DoesNotObserveKeys(*op.expressions[i], active_keys)) {
+						return false;
+					}
+				}
+				active_keys = std::move(next_keys);
+			} else if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+				for (auto &expr : op.expressions) {
+					if (!DoesNotObserveKeys(*expr, active_keys)) {
+						return false;
+					}
+				}
+			}
+		}
+	}
 	delim_join.conditions = std::move(rewritten_conditions);
 	return true;
 }
