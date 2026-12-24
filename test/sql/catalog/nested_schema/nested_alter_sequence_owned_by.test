@@ -1,0 +1,149 @@
+# name: test/sql/catalog/nested_schema/nested_alter_sequence_owned_by.test
+# description: ALTER SEQUENCE ... OWNED BY an entry in a nested schema
+# group: [nested_schema]
+
+require skip_reload
+
+statement ok
+SET debug_verify_serializer=true;
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s1.child;
+
+statement ok
+CREATE SCHEMA s1.child.inner_s;
+
+# a top-level schema with the name of the nested schema
+statement ok
+CREATE SCHEMA child;
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE SCHEMA db2.s1;
+
+statement ok
+CREATE SCHEMA db2.s1.child;
+
+statement ok
+CREATE SCHEMA db2.child;
+
+# the statements also run after they are copied, and after they are printed and parsed again
+foreach mode NONE COPY_STATEMENT REPARSE_STATEMENT
+
+statement ok
+SET debug_verify_statement='{mode}'
+
+# the nested schema and the top-level schema hold a table of the same name
+statement ok
+CREATE TABLE s1.child.t (i INTEGER);
+
+statement ok
+CREATE TABLE child.t (i INTEGER);
+
+statement ok
+CREATE SEQUENCE s1.child.seq1;
+
+statement ok
+CREATE SEQUENCE child.seq2;
+
+statement ok
+CREATE SEQUENCE s1.child.seq3;
+
+statement ok
+ALTER SEQUENCE s1.child.seq1 OWNED BY s1.child.t;
+
+# the sequence and its owner are in different schemas
+statement ok
+ALTER SEQUENCE child.seq2 OWNED BY s1.child.t;
+
+statement ok
+ALTER SEQUENCE s1.child.seq3 OWNED BY child.t;
+
+statement ok
+DROP TABLE child.t;
+
+query I
+SELECT sequence_name FROM duckdb_sequences() ORDER BY sequence_name;
+----
+seq1
+seq2
+
+statement ok
+DROP TABLE s1.child.t;
+
+query I
+SELECT count(*) FROM duckdb_sequences();
+----
+0
+
+# three schema levels
+statement ok
+CREATE TABLE s1.child.inner_s.t (i INTEGER);
+
+statement ok
+CREATE SEQUENCE s1.child.inner_s.seq;
+
+statement ok
+ALTER SEQUENCE s1.child.inner_s.seq OWNED BY s1.child.inner_s.t;
+
+statement ok
+DROP TABLE s1.child.inner_s.t;
+
+query I
+SELECT count(*) FROM duckdb_sequences();
+----
+0
+
+# an owner that does not exist
+statement ok
+CREATE SEQUENCE s1.child.seq;
+
+statement error
+ALTER SEQUENCE s1.child.seq OWNED BY s1.child.missing;
+----
+<REGEX>:.*Catalog Error.*"s1.child.missing" does not exist.*
+
+statement ok
+DROP SEQUENCE s1.child.seq;
+
+# the owner is qualified with its catalog, in a nested schema and in a top-level schema
+statement ok
+CREATE TABLE db2.s1.child.t (i INTEGER);
+
+statement ok
+CREATE TABLE db2.child.t (i INTEGER);
+
+statement ok
+CREATE SEQUENCE db2.s1.child.seq1;
+
+statement ok
+CREATE SEQUENCE db2.child.seq2;
+
+statement ok
+ALTER SEQUENCE db2.s1.child.seq1 OWNED BY db2.s1.child.t;
+
+statement ok
+ALTER SEQUENCE db2.child.seq2 OWNED BY db2.child.t;
+
+statement ok
+DROP TABLE db2.child.t;
+
+query I
+SELECT sequence_name FROM duckdb_sequences();
+----
+seq1
+
+statement ok
+DROP TABLE db2.s1.child.t;
+
+query I
+SELECT count(*) FROM duckdb_sequences();
+----
+0
+
+endloop

@@ -197,9 +197,11 @@ PEGTransformerFactory::TransformSetSequenceOption(PEGTransformer &transformer,
 			auto owned_by = unique_ptr_cast<SequenceOption, QualifiedSequenceOption>(std::move(seq_option.second));
 			auto schema = owned_by->qualified_name.Schema().empty() ? Identifier::DefaultSchema()
 			                                                        : owned_by->qualified_name.Schema();
-			owned_info =
+			auto ownership =
 			    make_uniq<ChangeOwnershipInfo>(CatalogType::SEQUENCE_ENTRY, "", "", "", schema,
 			                                   owned_by->qualified_name.Name(), OnEntryNotFound::THROW_EXCEPTION);
+			ownership->owner = owned_by->qualified_name;
+			owned_info = std::move(ownership);
 		}
 	}
 	if (owned_info) {
