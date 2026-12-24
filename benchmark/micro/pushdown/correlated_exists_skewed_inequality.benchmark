@@ -1,0 +1,21 @@
+# name: benchmark/micro/pushdown/correlated_exists_skewed_inequality.benchmark
+# description: Correlated EXISTS with a nullable <> correlation over one large key group with a single value
+# group: [pushdown]
+
+name CorrelatedExistsSkewedInequality
+group micro
+subgroup pushdown
+
+load
+CREATE TABLE skew AS
+SELECT CASE WHEN i < 20000 THEN 1 ELSE i END AS k,
+       CASE WHEN i < 20000 THEN 7 WHEN i = 20000 THEN 8 ELSE NULL END AS w
+FROM range(20002) t(i);
+
+run
+SELECT count(*)
+FROM skew s1
+WHERE EXISTS (SELECT 1 FROM skew s2 WHERE s2.k = s1.k AND s2.w <> s1.w);
+
+result I
+0
