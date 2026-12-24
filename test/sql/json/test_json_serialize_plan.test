@@ -138,3 +138,63 @@ query I
 EXECUTE plan_renamed
 ----
 false
+
+# wide DECIMAL, BIGNUM and BIT constants hold raw bytes, which are written as blob text
+statement ok
+CREATE TABLE wide_decimals AS SELECT i::DECIMAL(15,2) AS x FROM range(10) r(i);
+
+query II
+SELECT plan ->> 'error', plan::VARCHAR LIKE '%"bytes_as_text":true%'
+FROM (SELECT json_serialize_plan('SELECT sum(x) * 100.00 FROM wide_decimals', optimize := true) AS plan);
+----
+false	true
+
+query II
+SELECT plan ->> 'error', plan::VARCHAR LIKE '%"bytes_as_text":true%'
+FROM (SELECT json_serialize_plan('SELECT 123456789012345678901234567890123456789012345::BIGNUM') AS plan);
+----
+false	true
+
+query II
+SELECT plan ->> 'error', plan::VARCHAR LIKE '%"bytes_as_text":true%'
+FROM (SELECT json_serialize_plan('SELECT B''101''') AS plan);
+----
+false	true
+
+# such a plan survives a round trip
+statement ok
+SET debug_verify_serializer=true;
+
+query I
+SELECT sum(x) * 100.00 FROM wide_decimals;
+----
+4500.0000
+
+query I
+SELECT 123456789012345678901234567890123456789012345::BIGNUM + 1;
+----
+123456789012345678901234567890123456789012346
+
+query I
+SELECT B'11101' | B'00010';
+----
+11111
+
+# an older target writes the raw bytes without the marker, and the reader takes them as they are
+statement ok
+SET storage_compatibility_version='v2.0.0';
+
+query I
+SELECT sum(x) * 100.00 FROM wide_decimals;
+----
+4500.0000
+
+query I
+SELECT 123456789012345678901234567890123456789012345::BIGNUM + 1;
+----
+123456789012345678901234567890123456789012346
+
+query I
+SELECT B'11101' | B'00010';
+----
+11111
