@@ -1,0 +1,288 @@
+# name: test/sql/copy/parquet/parquet_cardinality_file_sizes.test
+# description: A scan of files of very different sizes is estimated from their bytes, not the first file's rows
+# group: [parquet]
+
+require parquet
+
+require json
+
+# the file cache serves a file's bytes without opening it, so the opens below are counted without it
+statement ok
+SET enable_external_file_cache = false;
+
+# partitions of very different sizes, the first nearly empty as the first dates of a table partitioned by date
+statement ok
+COPY (SELECT CASE WHEN i < 2 THEN 0 ELSE 1 + i % 3 END AS p, i AS v, i * 7 AS w FROM range(0, 30002) t(i))
+TO '{TEST_DIR}/skewed' (FORMAT PARQUET, PARTITION_BY (p));
+
+# files within a factor of two of each other, with 10,000 short strings in the first file and 300 md5 strings in a
+# larger one, so their rows per byte differ
+statement ok
+COPY (SELECT 0 AS p, (i % 1000)::VARCHAR AS s FROM range(0, 10000) t(i)) TO '{TEST_DIR}/even' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT 1 AS p, md5(i::VARCHAR) AS s FROM range(0, 300) t(i)) TO '{TEST_DIR}/even' (FORMAT PARQUET, PARTITION_BY (p), APPEND true);
+
+query I
+SELECT max(size) > min(size) AND max(size) <= 2 * min(size) FROM read_blob('{TEST_DIR}/even/*/*.parquet')
+----
+true
+
+statement ok
+CALL enable_logging('FileSystem');
+
+# the skewed files are estimated from the rows per byte of the largest, where the first file's rows gave 2 rows times 4
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~(29|30),[0-9]{3} rows.*
+
+# files of similar sizes keep the first file's rows times the file count
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/even/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~20,000 rows.*
+
+statement ok
+CALL disable_logging();
+
+# planning opened the first and the largest of the skewed files, and only the first of the similar ones
+query III
+SELECT count(*) FILTER (path LIKE '%/skewed/p=0/%'), count(*) FILTER (path LIKE '%/skewed/%' AND path NOT LIKE '%/p=0/%'),
+       count(*) FILTER (path LIKE '%/even/p=0/%') || '/' || count(*) FILTER (path LIKE '%/even/%')
+FROM duckdb_logs_parsed('FileSystem') WHERE op = 'OPEN'
+----
+1	1	1/1
+
+# the scan reads the largest file with the reader planning opened it with, so a query opens each file but the first,
+# which the schema is read from, once
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query I
+SELECT sum(v) FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet')
+----
+450045001
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT count(*), count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'OPEN' AND path NOT LIKE '%/p=0/%'
+----
+3	3
+
+# with union_by_name every file is opened at bind, once, and their row counts are the estimate
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet', union_by_name = true)
+----
+physical_plan	<REGEX>:.*~30,002 rows.*
+
+statement ok
+CALL disable_logging();
+
+query II
+SELECT count(*), count(DISTINCT path) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'OPEN'
+----
+4	4
+
+# the same when maximum_files_for_stats opens every file
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet', maximum_files_for_stats = 10)
+----
+physical_plan	<REGEX>:.*~30,002 rows.*
+
+# a largest file that cannot be opened leaves the first file's rows per byte
+statement ok
+COPY (SELECT 0 AS p, i AS v, i * 7 AS w FROM range(0, 1000) t(i)) TO '{TEST_DIR}/broken' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT 1 AS p, repeat('x', 200000) AS junk) TO '{TEST_DIR}/broken'
+(FORMAT CSV, HEADER false, PARTITION_BY (p), FILE_EXTENSION 'parquet', APPEND true);
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/broken/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~[0-9]{2},[0-9]{3} rows.*
+
+# JSON's count for a file bound with a known schema is a placeholder, so the first file gives the rows per byte
+statement ok
+COPY (SELECT CASE WHEN i < 2 THEN 0 ELSE 1 + i % 3 END AS p, i AS v, i * 7 AS w FROM range(0, 30002) t(i))
+TO '{TEST_DIR}/skewed_json' (FORMAT JSON, PARTITION_BY (p));
+
+query II
+EXPLAIN SELECT * FROM read_json('{TEST_DIR}/skewed_json/*/*.json')
+----
+physical_plan	<REGEX>:.*~[3-6][0-9],[0-9]{3} rows.*
+
+# a first file of one wide row would price the others at a few rows each, so the bytes floor the estimate at 100 a row
+statement ok
+COPY (SELECT CASE WHEN i < 1 THEN 0 ELSE 1 + i % 3 END AS p, CASE WHEN i < 1 THEN repeat('x', 10000) ELSE 'y' END AS s
+      FROM range(0, 30001) t(i)) TO '{TEST_DIR}/wide_json' (FORMAT JSON, PARTITION_BY (p));
+
+query II
+EXPLAIN SELECT * FROM read_json('{TEST_DIR}/wide_json/*/*.json')
+----
+physical_plan	<REGEX>:.*~[0-9],[0-9]{3} rows.*
+
+# CSV estimates each file from its bytes, and its first file of 10 rows gives too few rows per byte, so the floor of 100
+# bytes a row is the estimate, here for 30,010 rows of about 130 bytes
+statement ok
+COPY (SELECT CASE WHEN i < 10 THEN 0 ELSE 1 + i % 3 END AS p,
+             i * 1 AS c1, i * 2 AS c2, i * 3 AS c3, i * 4 AS c4, i * 5 AS c5,
+             i * 6 AS c6, i * 7 AS c7, i * 8 AS c8, i * 9 AS c9, i * 10 AS c10,
+             i * 11 AS c11, i * 12 AS c12, i * 13 AS c13, i * 14 AS c14, i * 15 AS c15,
+             i * 16 AS c16, i * 17 AS c17, i * 18 AS c18, i * 19 AS c19, i * 20 AS c20
+      FROM range(0, 30010) t(i)) TO '{TEST_DIR}/skewed_csv' (FORMAT CSV, PARTITION_BY (p));
+
+query I
+SELECT sum(size) / 30010 BETWEEN 120 AND 140 FROM read_blob('{TEST_DIR}/skewed_csv/*/*.csv')
+----
+true
+
+query II
+EXPLAIN SELECT * FROM read_csv('{TEST_DIR}/skewed_csv/*/*.csv')
+----
+physical_plan	<REGEX>:.*~3[6-9],[0-9]{3} rows.*
+
+# a list of files gives their sizes too
+query II
+EXPLAIN SELECT * FROM read_parquet(['{TEST_DIR}/skewed/p=0/data_0.parquet', '{TEST_DIR}/skewed/p=1/data_0.parquet'])
+----
+physical_plan	<REGEX>:.*~(9|10),[0-9]{3} rows.*
+
+# sizes given with the files set the 2x boundary exactly, as both entries are the same 1,000-row file with declared
+# sizes, and past it the estimate is the total declared size times the rows per byte of the largest entry
+statement ok
+COPY (SELECT i AS v FROM range(0, 1000) t(i)) TO '{TEST_DIR}/sized.parquet';
+
+statement ok
+SET VARIABLE sized = (SELECT size FROM read_blob('{TEST_DIR}/sized.parquet'));
+
+# exactly twice the size keeps the first file's rows times the count
+query II
+EXPLAIN SELECT * FROM read_parquet([{filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized')},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized') * 2}])
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+# one byte more gives the bytes, (1 + 2) / 2 x 1,000
+query II
+EXPLAIN SELECT * FROM read_parquet([{filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized')},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized') * 2 + 1}])
+----
+physical_plan	<REGEX>:.*~1,500 rows.*
+
+# a listed file without a size keeps the first file's rows times the count, also beside one four times the size
+query II
+EXPLAIN SELECT * FROM read_parquet([{filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized')},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: NULL},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: getvariable('sized') * 4}])
+----
+physical_plan	<REGEX>:.*~3,000 rows.*
+
+# declared sizes near the top of the range, the second 1.5 times the first, are within 2x of each other without the
+# check overflowing, so only the first file is opened
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('FileSystem');
+
+query II
+EXPLAIN SELECT * FROM read_parquet([{filename: '{TEST_DIR}/sized.parquet', file_size: 9223372036854775808::UBIGINT},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: 13835058055282163712::UBIGINT}])
+----
+physical_plan	<REGEX>:.*~2,000 rows.*
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'OPEN'
+----
+1
+
+# declared sizes whose sum is past the range of idx_t, (2^63 + 2^63 + 2^61) / 3 x 3 x 1,000 / 2^63 rows
+query II
+EXPLAIN SELECT * FROM read_parquet([{filename: '{TEST_DIR}/sized.parquet', file_size: 9223372036854775808::UBIGINT},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: 9223372036854775808::UBIGINT},
+                                    {filename: '{TEST_DIR}/sized.parquet', file_size: 2305843009213693952::UBIGINT}])
+----
+physical_plan	<REGEX>:.*~2,250 rows.*
+
+# a filter that prunes the first file and one other leaves two files of similar sizes, and the first file's size still
+# makes the estimate their bytes rather than its 2 rows times 2
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet', hive_partitioning = true) WHERE p >= 2
+----
+physical_plan	<REGEX>:.*~(19|20),[0-9]{3} rows.*
+
+# rows much wider than the floor's 100 bytes keep the rows per byte of the largest file
+statement ok
+COPY (SELECT CASE WHEN i < 2 THEN 0 ELSE 1 + i % 3 END AS p,
+             array_to_string(list_transform(range(64), lambda k: md5((i * 64 + k)::VARCHAR)), '') AS s
+      FROM range(0, 602) t(i)) TO '{TEST_DIR}/wide' (FORMAT PARQUET, PARTITION_BY (p));
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/wide/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~(5[5-9][0-9]|6[0-4][0-9]) rows.*
+
+# the same when the first file is the largest, whose own count is measured, so the floor does not apply
+statement ok
+COPY (SELECT CASE WHEN i < 600 THEN 0 ELSE 1 END AS p,
+             array_to_string(list_transform(range(64), lambda k: md5((i * 64 + k)::VARCHAR)), '') AS s
+      FROM range(0, 800) t(i)) TO '{TEST_DIR}/wide_first' (FORMAT PARQUET, PARTITION_BY (p));
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/wide_first/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~(7[5-9][0-9]|8[0-4][0-9]) rows.*
+
+# explicit_cardinality is still the estimate
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet', explicit_cardinality = 1234)
+----
+physical_plan	<REGEX>:.*~1,234 rows.*
+
+# a first file of 2 wide rows makes the bytes imply more rows than the files hold
+statement ok
+COPY (SELECT 0 AS p, i AS v, i * 7 AS w,
+             array_to_string(list_transform(range(300), lambda k: md5((i * 300 + k)::VARCHAR)), '') AS s
+      FROM range(0, 2) t(i)) TO '{TEST_DIR}/overestimated' (FORMAT PARQUET, PARTITION_BY (p));
+
+statement ok
+COPY (SELECT 1 + i % 3 AS p, i AS v, i * 7 AS w, NULL::VARCHAR AS s FROM range(0, 30000) t(i))
+TO '{TEST_DIR}/overestimated' (FORMAT PARQUET, PARTITION_BY (p), APPEND true);
+
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/overestimated/*/*.parquet')
+----
+physical_plan	<REGEX>:.*~3[1-4],[0-9]{3} rows.*
+
+# a single file is estimated at its rows
+query II
+EXPLAIN SELECT * FROM read_parquet('{TEST_DIR}/skewed/p=1/*.parquet')
+----
+physical_plan	<REGEX>:.*~10,000 rows.*
+
+# the results are unaffected, also through the reader planning opened when the scan filters and reads partition columns
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet')
+----
+30002
+
+query III
+SELECT count(*), sum(v), sum(p) FROM read_parquet('{TEST_DIR}/skewed/*/*.parquet', hive_partitioning = true) WHERE w % 3 = 1
+----
+10001	150025001	20000

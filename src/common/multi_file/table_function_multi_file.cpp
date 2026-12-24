@@ -3,8 +3,10 @@
 #include "duckdb/common/operator/add.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "duckdb/common/bind_helpers.hpp"
+#include "duckdb/common/error_data.hpp"
 
 #include "duckdb/execution/execution_context.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -618,6 +620,7 @@ void TableFunctionMultiFileWrapper::FinalizeBindData(MultiFileBindData &multi_fi
 		// the cardinality estimate comes from the first file - keep it, as a filter pushdown can prune that file's
 		// reader before the optimizer asks for the estimate
 		data.cardinality = multi_file_data.initial_reader->Cast<TableFunctionFileReader>().GetCardinality();
+		data.cardinality_file_size = MultiFileList::GetFileSize(multi_file_data.initial_reader->file);
 		if (multi_file_data.union_readers.empty()) {
 			auto file = multi_file_data.initial_reader->GetUnionData(0);
 			file->reader.reset();
@@ -741,6 +744,14 @@ shared_ptr<BaseFileReader> TableFunctionMultiFileWrapper::CreateReader(ClientCon
                                                                        const OpenFileInfo &file, idx_t,
                                                                        const MultiFileBindData &bind_data) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	{
+		lock_guard<mutex> guard(data.rows_per_byte_lock);
+		// the same list entry, as a path listed twice can be opened with different options
+		if (data.measured_reader && data.measured_reader->GetFileName() == file.path &&
+		    data.measured_reader->file.extended_info == file.extended_info) {
+			return std::move(data.measured_reader);
+		}
+	}
 	auto result = make_shared_ptr<TableFunctionFileReader>(function, file, data.options.named_parameters, settings);
 	result->BindFunction(context, data.options, bind_data.file_options);
 	return std::move(result);
@@ -779,6 +790,93 @@ static optional_idx ExplicitCardinality(Context &context, const TableFunctionMul
 	return optional_idx(cardinality);
 }
 
+//! Files within this factor of each other's size are estimated at the first file's rows times the file count
+static constexpr double SIMILAR_FILE_SIZE_RATIO = 2;
+//! The most bytes a row is taken to have when no file's row count was read, as a first file is mostly metadata
+static constexpr idx_t MAX_ESTIMATED_BYTES_PER_ROW = 100;
+//! The largest estimate, well inside idx_t so that rounding the double does not overflow it
+static constexpr double MAX_SCALED_CARDINALITY = double(NumericLimits<idx_t>::Maximum()) / 2;
+
+double TableFunctionMultiFileWrapper::MeasuredRowsPerByte(ClientContext &context, const MultiFileBindData &bind_data,
+                                                          const OpenFileInfo &largest, idx_t largest_size,
+                                                          bool &measured) {
+	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	lock_guard<mutex> guard(data.rows_per_byte_lock);
+	measured = data.rows_per_byte_measured;
+	if (data.rows_per_byte > 0) {
+		return data.rows_per_byte;
+	}
+	if (!data.cardinality.IsValid() || !data.cardinality_file_size.IsValid() ||
+	    data.cardinality_file_size.GetIndex() == 0) {
+		return 0;
+	}
+	idx_t rows = data.cardinality.GetIndex();
+	idx_t bytes = data.cardinality_file_size.GetIndex();
+	if (settings.file_cardinality_is_row_count && largest_size <= bytes) {
+		// no listed file is larger than the first, whose count is already a measurement
+		data.rows_per_byte_measured = true;
+	} else if (settings.file_cardinality_is_row_count) {
+		// the largest file holds the most rows per byte of fixed metadata, so measure it
+		try {
+			// bound to be read, so the scan of this file can take it over
+			auto reader =
+			    make_shared_ptr<TableFunctionFileReader>(function, largest, data.options.named_parameters, settings);
+			reader->BindFunction(context, data.options, bind_data.file_options);
+			auto largest_rows = reader->GetCardinality();
+			if (largest_rows.IsValid()) {
+				rows = largest_rows.GetIndex();
+				bytes = largest_size;
+				data.rows_per_byte_measured = true;
+				data.measured_reader = std::move(reader);
+			}
+		} catch (std::exception &ex) {
+			// a file that cannot be read leaves the first file's ratio, which is still an estimate
+			const auto type = ErrorData(ex).Type();
+			if (type == ExceptionType::INTERRUPT || type == ExceptionType::INTERNAL ||
+			    type == ExceptionType::OUT_OF_MEMORY || Exception::InvalidatesDatabase(type)) {
+				throw;
+			}
+		}
+	}
+	data.rows_per_byte = double(MaxValue<idx_t>(rows, 1)) / double(bytes);
+	measured = data.rows_per_byte_measured;
+	return data.rows_per_byte;
+}
+
+optional_idx TableFunctionMultiFileWrapper::SizeScaledCardinality(ClientContext &context,
+                                                                  const MultiFileBindData &bind_data,
+                                                                  idx_t file_count) {
+	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	if (!data.cardinality_file_size.IsValid()) {
+		return optional_idx();
+	}
+	const auto sizes = bind_data.file_list->GetListedFileSizes();
+	if (!sizes.has_sizes) {
+		return optional_idx();
+	}
+	// the first file counts too, since a filter may have pruned it from the list
+	const auto first_size = data.cardinality_file_size.GetIndex();
+	const auto min = MinValue(sizes.min, first_size);
+	const auto max = MaxValue(sizes.max, first_size);
+	if (double(max) <= double(min) * SIMILAR_FILE_SIZE_RATIO) {
+		return optional_idx();
+	}
+	bool measured;
+	auto rows_per_byte = MeasuredRowsPerByte(context, bind_data, sizes.largest, sizes.max, measured);
+	if (rows_per_byte <= 0) {
+		return optional_idx();
+	}
+	// the files not listed yet are taken to be the average size of those that are
+	const auto bytes = sizes.total / double(sizes.count) * double(file_count);
+	auto rows = bytes * rows_per_byte;
+	if (!measured) {
+		rows = MaxValue<double>(rows, bytes / double(MAX_ESTIMATED_BYTES_PER_ROW));
+	}
+	// a footer's row count is not checked, so bound the estimate before converting it
+	rows = MinValue<double>(std::round(rows), MAX_SCALED_CARDINALITY);
+	return optional_idx(MaxValue<idx_t>(LossyNumericCast<idx_t>(rows), file_count));
+}
+
 unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientContext &context,
                                                                          const MultiFileBindData &bind_data,
                                                                          idx_t file_count) {
@@ -787,22 +885,6 @@ unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientC
 	}
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
 	auto result = make_uniq<NodeStatistics>();
-	auto explicit_cardinality = ExplicitCardinality(context.GetContext(), data);
-	if (explicit_cardinality.IsValid()) {
-		result->has_estimated_cardinality = true;
-		result->estimated_cardinality = explicit_cardinality.GetIndex();
-	} else if (data.cardinality.IsValid()) {
-		result->has_estimated_cardinality = true;
-		result->estimated_cardinality = data.cardinality.GetIndex() * file_count;
-	} else {
-		// no file was opened at bind (e.g. because the schema was given): estimate from the sizes of the files, when
-		// the file list carries them (a local glob, or a list of {filename, file_size} structs)
-		auto rows_per_file = bind_data.file_list->EstimateRowsPerFile(MIN_ESTIMATED_BYTES_PER_ROW);
-		if (rows_per_file.IsValid()) {
-			result->has_estimated_cardinality = true;
-			result->estimated_cardinality = rows_per_file.GetIndex() * file_count;
-		}
-	}
 	const bool single_file_opened =
 	    !bind_data.file_options.union_by_name && bind_data.union_readers.size() == 1 &&
 	    bind_data.file_list->GetExpandResult() == FileExpandResult::SINGLE_FILE &&
@@ -826,6 +908,28 @@ unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientC
 		if (has_maximum) {
 			result->has_max_cardinality = true;
 			result->max_cardinality = maximum;
+		}
+	}
+	auto explicit_cardinality = ExplicitCardinality(context.GetContext(), data);
+	if (explicit_cardinality.IsValid()) {
+		result->has_estimated_cardinality = true;
+		result->estimated_cardinality = explicit_cardinality.GetIndex();
+	} else if (all_files_opened && result->has_max_cardinality) {
+		// every file was opened at bind, so their row counts are the estimate
+		result->has_estimated_cardinality = true;
+		result->estimated_cardinality = result->max_cardinality;
+	} else if (data.cardinality.IsValid()) {
+		// files of very different sizes, such as the partitions of a table by date, are estimated from their bytes
+		auto scaled = SizeScaledCardinality(context, bind_data, file_count);
+		result->has_estimated_cardinality = true;
+		result->estimated_cardinality = scaled.IsValid() ? scaled.GetIndex() : data.cardinality.GetIndex() * file_count;
+	} else {
+		// no file was opened at bind (e.g. because the schema was given): estimate from the sizes of the files, when
+		// the file list carries them (a local glob, or a list of {filename, file_size} structs)
+		auto rows_per_file = bind_data.file_list->EstimateRowsPerFile(MIN_ESTIMATED_BYTES_PER_ROW);
+		if (rows_per_file.IsValid()) {
+			result->has_estimated_cardinality = true;
+			result->estimated_cardinality = rows_per_file.GetIndex() * file_count;
 		}
 	}
 	if (!result->has_estimated_cardinality && !result->has_max_cardinality) {

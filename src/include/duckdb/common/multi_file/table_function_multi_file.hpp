@@ -172,6 +172,16 @@ struct TableFunctionMultiFileData : public TableFunctionData {
 	TableFunctionFileReaderOptions options;
 	//! The cardinality estimate of the first file, kept here because its reader can be released or pruned
 	optional_idx cardinality;
+	//! The size of that file, when the file list gave it
+	optional_idx cardinality_file_size;
+	//! Guards the fields MeasuredRowsPerByte sets
+	mutable mutex rows_per_byte_lock;
+	//! The rows per byte the estimate scales the sizes of the files by
+	mutable double rows_per_byte = 0;
+	//! Whether rows_per_byte comes from a file's row count rather than an estimate
+	mutable bool rows_per_byte_measured = false;
+	//! The reader the largest file was measured with, which the scan of that file takes over
+	mutable shared_ptr<BaseFileReader> measured_reader;
 
 	//! Whether the schema every file is read with is known upfront - because it was combined from several files,
 	//! taken from the file the schema was determined on, or given by COPY from the target table
@@ -183,6 +193,12 @@ struct TableFunctionMultiFileData : public TableFunctionData {
 		auto result = make_uniq<TableFunctionMultiFileData>();
 		result->options = options;
 		result->cardinality = cardinality;
+		result->cardinality_file_size = cardinality_file_size;
+		{
+			lock_guard<mutex> guard(rows_per_byte_lock);
+			result->rows_per_byte = rows_per_byte;
+			result->rows_per_byte_measured = rows_per_byte_measured;
+		}
 		return std::move(result);
 	}
 };
@@ -220,6 +236,8 @@ struct TableFunctionMultiFileSettings {
 	bool supports_cast_map = false;
 	//! Whether the function counts the bytes it scans, reported as operator.bytes_scanned of the scan
 	bool reports_bytes_scanned = false;
+	//! Whether the cardinality reported for a file is its row count, whatever schema the file is bound with
+	bool file_cardinality_is_row_count = false;
 	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
 	bool supports_deletion_filter = false;
 };
@@ -468,6 +486,11 @@ private:
 	optional<pair<Identifier, LogicalType>> GetDeclaredOption(const Identifier &key) const;
 	//! Release the per-file bind data that is only needed while combining schemas
 	static void ReleaseBindData(const vector<shared_ptr<BaseUnionData>> &union_data);
+	//! The estimate from the bytes of the files, when their sizes are known and differ by more than a factor of two
+	optional_idx SizeScaledCardinality(ClientContext &context, const MultiFileBindData &bind_data, idx_t file_count);
+	//! The rows per byte of the largest listed file, else of the first file, measured once and 0 without a size
+	double MeasuredRowsPerByte(ClientContext &context, const MultiFileBindData &bind_data, const OpenFileInfo &largest,
+	                           idx_t largest_size, bool &measured);
 
 public:
 	//! The single-file table function that is wrapped
