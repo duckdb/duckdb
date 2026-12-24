@@ -1,5 +1,5 @@
 # name: test/sql/function/timestamp/test_icu_datediff_midnight.test
-# description: Count local day boundaries across a missing midnight
+# description: Count local days and weeks across missing midnights and skipped dates
 # group: [timestamp]
 
 require icu
@@ -31,6 +31,43 @@ day	1
 dayofyear	1
 hour	26
 julian	1
+
+# Seven local days form a week even when the first day starts at 01:00.
+query II
+SELECT date_diff('week', a, b), date_diff('week', b, a)
+FROM (SELECT TIMESTAMPTZ '2015-10-18 12:00' AS a, TIMESTAMPTZ '2015-10-25 12:00' AS b);
+----
+1	-1
+
+statement ok
+SET Calendar = 'iso8601';
+
+query II
+SELECT date_diff('day', a, b), date_diff('day', b, a) FROM dates;
+----
+1	-1
+
+# A partial week truncates toward zero in both directions.
+query TII rowsort
+SELECT part, date_diff(part, a, b), date_diff(part, b, a)
+FROM (SELECT TIMESTAMPTZ_NS '2015-10-18 12:00' AS a, TIMESTAMPTZ_NS '2015-10-24 12:00' AS b),
+     (VALUES ('day'), ('week')) parts(part);
+----
+day	6	-6
+week	0	0
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'Pacific/Apia';
+
+# The entire local date 2011-12-30 was skipped.
+query II
+SELECT date_diff('day', a, b), date_diff('day', b, a)
+FROM (SELECT TIMESTAMPTZ '2011-12-29 12:00' AS a, TIMESTAMPTZ '2011-12-31 12:00' AS b);
+----
+2	-2
 
 statement ok
 SET TimeZone = 'UTC';

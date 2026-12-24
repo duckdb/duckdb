@@ -285,23 +285,11 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		return sub_func(calendar, start_micros, end_micros);
 	}
 
-	static part_trunc_t DiffTruncationFactory(DatePartSpecifier type) {
-		switch (type) {
-		case DatePartSpecifier::WEEK:
-			//	Weeks are computed without anchors
-			return TruncationFactory(DatePartSpecifier::DAY);
-		default:
-			break;
-		}
-		return TruncationFactory(type);
-	}
-
 	template <typename T>
 	static void ICUDateDiffFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
 		CalendarPtr calendar_ptr(info.calendar->Copy());
 		auto calendar = calendar_ptr.get();
-		const bool gregorian = info.cal_setting.empty() || StringUtil::CIEquals(info.cal_setting, "gregorian");
 
 		auto part_arg = input.GetArg(0);
 		bool constant_part = false;
@@ -314,7 +302,7 @@ struct ICUCalendarDiff : public ICUDateFunc {
 			if (part_reader.IsValid(0)) {
 				constant_part = true;
 				part = GetDatePartSpecifier(part_reader.Get(0));
-				trunc_func = DiffTruncationFactory(part);
+				trunc_func = TruncationFactory(part);
 				sub_func = SubtractFactory(part);
 			}
 		}
@@ -330,12 +318,16 @@ struct ICUCalendarDiff : public ICUDateFunc {
 				    return DifferenceField(calendar, CAL_ERA, start_date, end_date);
 			    }
 			    if (!constant_part) {
-				    trunc_func = DiffTruncationFactory(part);
+				    trunc_func = TruncationFactory(part);
 				    sub_func = SubtractFactory(part);
 			    }
 			    // A missing midnight can leave the truncated dates less than a whole calendar day apart.
-			    if (gregorian && sub_func == ICUCalendarSub::SubtractDay) {
+			    if (sub_func == ICUCalendarSub::SubtractDay) {
 				    return DifferenceField(calendar, CAL_JULIAN_DAY, start_date, end_date);
+			    }
+			    // Weeks count complete seven-day spans without a weekday anchor.
+			    if (part == DatePartSpecifier::WEEK) {
+				    return DifferenceField(calendar, CAL_JULIAN_DAY, start_date, end_date) / Interval::DAYS_PER_WEEK;
 			    }
 			    return DifferenceFunc(calendar, start_date, end_date, trunc_func, sub_func);
 		    });
