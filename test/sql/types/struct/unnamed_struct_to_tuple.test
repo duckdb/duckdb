@@ -118,15 +118,16 @@ SELECT json_transform('{"": 1, "a": 2}', '{"a": "INTEGER", "": "INTEGER"}')
 ----
 Empty key in object in JSON structure
 
-# JSON auto-detection preserves an empty member name in a nested STRUCT
-foreach threshold 10 -1
-
-query TI
-SELECT typeof(a), a.l1k2."" FROM read_json('data/json/internal_3813.json', map_inference_threshold={threshold})
+# JSON auto-detection falls back to MAP or JSON when the only key is empty
+query I
+SELECT typeof(a) FROM read_json('data/json/internal_3813.json', map_inference_threshold=10)
 ----
-STRUCT(l1k2 STRUCT("" BIGINT))	1
+STRUCT(l1k2 MAP(VARCHAR, BIGINT))
 
-endloop
+query I
+SELECT typeof(a) FROM read_json('data/json/internal_3813.json', map_inference_threshold=-1)
+----
+STRUCT(l1k2 JSON)
 
 # a VARIANT object with a single empty key is not converted to a TUPLE
 query II
