@@ -5654,6 +5654,27 @@ TEST_CASE("Derived matchers can forward to built-in processes through deep heap 
 	}
 }
 
+TEST_CASE("A root process whose constructor throws leaves the process arena where it was", "[api][grammar_extension]") {
+	vector<MatcherToken> tokens;
+	TokenIterator iterator(tokens);
+	vector<MatcherSuggestion> suggestions;
+	ParseResultAllocator allocator;
+	idx_t max_token_index = 0;
+	ArenaAllocator processes(Allocator::DefaultAllocator());
+	MatchContext context(suggestions, allocator, processes, max_token_index);
+	MatchState state(iterator, context);
+	MatchProcessLifetimeState lifetime;
+	lifetime.depth = 1;
+	lifetime.throw_in_constructor = true;
+	ArenaNestedTestMatcher matcher(lifetime);
+	processes.Make<uint64_t>(0);
+	auto parent_bytes = processes.SizeInBytes();
+	MatchStack stack;
+	REQUIRE_THROWS_WITH(stack.Execute({matcher, state}), Catch::Contains("Nested process constructor failure"));
+	REQUIRE(lifetime.active == 0);
+	REQUIRE(processes.SizeInBytes() == parent_bytes);
+}
+
 TEST_CASE("Packrat cache preserves entries across indexed and fallback growth", "[api][grammar_extension]") {
 	MatcherAllocator matchers;
 	auto &first = matchers.Allocate(make_uniq<NumberLiteralMatcher>());
