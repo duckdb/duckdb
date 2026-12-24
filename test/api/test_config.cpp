@@ -1,10 +1,12 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/extension_type_info.hpp"
+#include "duckdb/function/compression_function.hpp"
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/main/generated_setting_info.hpp"
 #include "duckdb/common/types/interval.hpp"
@@ -650,6 +652,27 @@ TEST_CASE("Test secret_directory configuration update after secret creation", "[
 	// Try to update the secret directory and expect failure as the secret manager is already initialized
 	auto update_secret_directory = con.Query("SET secret_directory='new_secret_dir';");
 	REQUIRE_FAIL(update_secret_directory);
+}
+
+TEST_CASE("Test disabled_compression_methods in the startup config", "[api][settings]") {
+	DBConfig config;
+	config.SetOptionByName("disabled_compression_methods", "rle");
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	// Check the compression candidates used by the checkpointer.
+	auto has_rle = [&]() {
+		auto &db_config = DBConfig::GetConfig(*db.instance);
+		for (auto &function : db_config.GetCompressionFunctions(PhysicalType::INT32)) {
+			if (function.get().type == CompressionType::COMPRESSION_RLE) {
+				return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE_FALSE(has_rle());
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_compression_methods"));
+	REQUIRE(has_rle());
 }
 
 TEST_CASE("Test warnings_as_errors in the startup config", "[api]") {

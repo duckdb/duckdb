@@ -19,6 +19,7 @@
 #include "duckdb/planner/bound_expression_sql_exporter.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

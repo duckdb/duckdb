@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "json_common.hpp"
 #include "json_functions.hpp"
 #include "json_stack.hpp"

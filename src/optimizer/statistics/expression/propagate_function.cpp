@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"
@@ -285,7 +286,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 		return constant_stats;
 	}
 	if (func.Function().HasStatisticsCallback()) {
-		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr);
+		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr, this);
 		return func.Function().GetStatisticsCallback()(context, input);
 	}
 	return PropagateMonotoneBounds(context, func, stats);

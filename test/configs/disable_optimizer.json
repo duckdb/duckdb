@@ -359,6 +359,12 @@
       "paths": [
         "test/sql/join/nearest/nearest_memory_top_n.test"
       ]
+    },
+    {
+      "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
+      "paths": [
+        "test/sql/json/issues/issue30624_projection_pushdown.test"
+      ]
     }
   ]
 }

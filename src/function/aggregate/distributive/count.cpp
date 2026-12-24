@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/add.hpp"
@@ -272,7 +274,7 @@ AggregateStateLayout GetCountStateType(AggregateLayoutInput &input) {
 
 unique_ptr<BaseStatistics> CountPropagateStats(ClientContext &context, BoundAggregateExpression &expr,
                                                AggregateStatisticsInput &input) {
-	if (!expr.IsDistinct() && !input.child_stats[0].CanHaveNull()) {
+	if (!expr.IsDistinct() && !input.child_stats[0].CanHaveNull() && !expr.GetChildren()[0]->IsVolatile()) {
 		// count on a column without null values: use count star
 		expr.FunctionMutable() = BoundAggregateFunction(CountStarFun::GetFunction());
 		expr.GetChildrenMutable().clear();

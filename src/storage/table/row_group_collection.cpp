@@ -1,4 +1,5 @@
 #include "duckdb/storage/table/row_group_collection.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 
@@ -155,13 +156,25 @@ RowGroupCollection::RowGroupCollection(shared_ptr<DataTableInfo> info_p, BlockMa
       next_row_id(total_rows_p), info(std::move(info_p)), types(std::move(types_p)),
       owned_row_groups(make_shared_ptr<RowGroupSegmentTree>(*this, row_start)), allocation_size(0),
       row_group_append_mode(RowGroupAppendMode::APPEND_TO_EXISTING) {
-	// If the table contains shredded types (variant / geometry) then we can't append to an existing row group
 	for (auto &type : types) {
-		if (TypeVisitor::Contains(type, LogicalTypeId::VARIANT) ||
-		    TypeVisitor::Contains(type, LogicalTypeId::GEOMETRY) ||
-		    TypeVisitor::Contains(type, LogicalTypeId::GEOGRAPHY)) {
-			row_group_append_mode = RowGroupAppendMode::REQUIRE_NEW;
-			can_append_to_checkpointed_row_group = false;
+		TypeVisitor::Contains(type, [&](const LogicalType &child) {
+			switch (child.id()) {
+			case LogicalTypeId::VARIANT:
+			case LogicalTypeId::GEOMETRY:
+			case LogicalTypeId::GEOGRAPHY:
+				// Shredded types (variant / geometry) cannot append to an existing row group
+				row_group_append_mode = RowGroupAppendMode::REQUIRE_NEW;
+				can_append_to_checkpointed_row_group = false;
+				break;
+			default:
+				break;
+			}
+			if (RowGroup::RequiresScannedValueVerification(child.id())) {
+				requires_scanned_value_verification = true;
+			}
+			return !can_append_to_checkpointed_row_group && requires_scanned_value_verification;
+		});
+		if (!can_append_to_checkpointed_row_group && requires_scanned_value_verification) {
 			break;
 		}
 	}
@@ -1972,7 +1985,9 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 
 	// no errors - finalize the row groups
 	// if the table already exists on disk - check if all row groups have stayed the same
-	if (Settings::Get<ExperimentalMetadataReuseSetting>(writer.GetDatabase()) && metadata_pointer.IsValid()) {
+	// a forced full metadata write rewrites the table pointer even when nothing changed
+	if (Settings::Get<ExperimentalMetadataReuseSetting>(writer.GetDatabase()) && metadata_pointer.IsValid() &&
+	    !writer.GetCheckpointOptions().force_full_metadata_write) {
 		bool table_has_changes = false;
 		for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
 			if (checkpoint_state.SegmentIsDropped(segment_idx)) {
