@@ -43,6 +43,11 @@ public:
 	vector<idx_t> old_row_columns;
 	//! Set to true, if we are updating an index column.
 	bool index_update;
+	//! Positions in columns that are not index columns. An in-place update writes only these, because it only
+	//! contains the index columns as read-only "i=i" updates for RETURNING
+	vector<column_t> non_index_write_positions;
+	//! The columns at non_index_write_positions
+	vector<PhysicalIndex> non_index_write_columns;
 
 public:
 	// Source interface
