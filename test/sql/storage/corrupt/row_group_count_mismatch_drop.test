@@ -1,0 +1,163 @@
+# name: test/sql/storage/corrupt/row_group_count_mismatch_drop.test
+# description: A table with a corrupted column count can still be dropped, replaced, altered and checkpointed
+# group: [corrupt]
+
+require vector_size 2048
+
+# dropping a table only needs the corrupted column's block ids, so it must work
+# whether or not a scan has already reported the corruption
+
+# DROP TABLE after a scan reported the corruption
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/drop_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/drop_scanned.db' AS c1;
+
+statement error
+SELECT * FROM c1.t;
+----
+did not match count of row group 201
+
+statement ok
+DROP TABLE c1.t;
+
+statement ok
+DETACH c1;
+
+# DROP TABLE without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/drop_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/drop_unscanned.db' AS c2;
+
+statement ok
+DROP TABLE c2.t;
+
+statement ok
+DETACH c2;
+
+# CREATE OR REPLACE TABLE after a scan reported the corruption
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/replace_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/replace_scanned.db' AS c3;
+
+statement error
+SELECT * FROM c3.t;
+----
+did not match count of row group 201
+
+statement ok
+CREATE OR REPLACE TABLE c3.t AS SELECT 42::BIGINT AS a;
+
+query I
+SELECT * FROM c3.t;
+----
+42
+
+statement ok
+DETACH c3;
+
+# CREATE OR REPLACE TABLE without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/replace_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/replace_unscanned.db' AS c4;
+
+statement ok
+CREATE OR REPLACE TABLE c4.t AS SELECT 42::BIGINT AS a;
+
+query I
+SELECT * FROM c4.t;
+----
+42
+
+statement ok
+DETACH c4;
+
+# ALTER TABLE DROP COLUMN of the corrupted column after a scan reported the corruption
+# the fixture's table has a single column, so add a healthy one before dropping the corrupted one
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/alter_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/alter_scanned.db' AS c5;
+
+statement error
+SELECT * FROM c5.t;
+----
+did not match count of row group 201
+
+statement ok
+ALTER TABLE c5.t ADD COLUMN b INTEGER;
+
+statement ok
+ALTER TABLE c5.t DROP COLUMN a;
+
+query I
+SELECT count(*) FROM c5.t;
+----
+201
+
+statement ok
+DETACH c5;
+
+# ALTER TABLE DROP COLUMN of the corrupted column without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/alter_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/alter_unscanned.db' AS c6;
+
+statement ok
+ALTER TABLE c6.t ADD COLUMN b INTEGER;
+
+statement ok
+ALTER TABLE c6.t DROP COLUMN a;
+
+statement ok
+DETACH c6;
+
+# DELETE + CHECKPOINT after a scan reported the corruption: the emptied row group is
+# dropped by the checkpoint, which must not invalidate the database
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/delete_scanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/delete_scanned.db' AS c7;
+
+statement error
+SELECT * FROM c7.t;
+----
+did not match count of row group 201
+
+statement ok
+DELETE FROM c7.t;
+
+statement ok
+CHECKPOINT c7;
+
+query I
+SELECT count(*) FROM c7.t;
+----
+0
+
+statement ok
+DETACH c7;
+
+# DELETE + CHECKPOINT without a prior scan
+unzip data/storage/corrupt/row_group_count_mismatch.db.gz {TEST_DIR}/delete_unscanned.db
+
+statement ok
+ATTACH '{TEST_DIR}/delete_unscanned.db' AS c8;
+
+statement ok
+DELETE FROM c8.t;
+
+statement ok
+CHECKPOINT c8;
+
+query I
+SELECT count(*) FROM c8.t;
+----
+0
+
+statement ok
+DETACH c8;

@@ -209,6 +209,18 @@ void RowGroup::LoadColumn(storage_t c) const {
 		return;
 	}
 	// load the column
+	auto loaded_column = DeserializeColumn(c);
+	if (loaded_column->count != this->count) {
+		// a loaded column is not checked again, so the row count is checked first
+		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
+		                              "not match count of row group %llu",
+		                              c, loaded_column->count.load(), this->count.load());
+	}
+	this->columns[c] = std::move(loaded_column);
+	is_loaded[c] = true;
+}
+
+shared_ptr<ColumnData> RowGroup::DeserializeColumn(storage_t c) const {
 	if (column_pointers.size() != columns.size()) {
 		throw InternalException("Lazy loading a column but the pointer was not set");
 	}
@@ -216,16 +228,7 @@ void RowGroup::LoadColumn(storage_t c) const {
 	auto &types = GetCollection().GetTypes();
 	auto &block_pointer = column_pointers[c];
 	MetadataReader column_data_reader(metadata_manager, block_pointer);
-	auto loaded_column = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
-	if (loaded_column->count != this->count) {
-		// validate before publishing: a column published as loaded is never re-checked, so a retried
-		// scan after this throw would read past the column's actual count
-		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
-		                              "not match count of row group %llu",
-		                              c, loaded_column->count.load(), this->count.load());
-	}
-	this->columns[c] = std::move(loaded_column);
-	is_loaded[c] = true;
+	return ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
 }
 
 void RowGroup::UnloadColumn(storage_t c) {
@@ -666,8 +669,18 @@ struct BlockIdDropper : public BlockIdVisitor {
 };
 
 void RowGroup::CommitDropColumn(const idx_t column_index, CommitDropState &drop_state) {
-	auto &column = GetColumn(column_index);
 	BlockIdDropper dropper(drop_state);
+	if (!ColumnIsLoaded(column_index)) {
+		lock_guard<mutex> l(row_group_lock);
+		if (!columns[column_index]) {
+			// dropping needs only the column's block ids - deserialize without the row-count check,
+			// so a column whose persisted count is corrupted can still be dropped
+			auto unloaded_column = DeserializeColumn(column_index);
+			unloaded_column->VisitBlockIds(dropper);
+			return;
+		}
+	}
+	auto &column = GetColumn(column_index);
 	column.VisitBlockIds(dropper);
 }
 
