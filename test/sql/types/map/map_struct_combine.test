@@ -1,0 +1,153 @@
+# name: test/sql/types/map/map_struct_combine.test
+# description: Maps combine with structs in plain SQL expressions
+# group: [map]
+
+# an all-NULL map is an empty object, so it combines with a struct by becoming the struct
+query I
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'b': 1}) t;
+----
+STRUCT(b INTEGER)
+
+query II
+SELECT m.b IS NULL, m.b FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'b': 1}) t
+ORDER BY 1 DESC;
+----
+true	NULL
+false	1
+
+# a map that holds entries cannot become a struct without losing them
+statement error
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': NULL} AS m UNION ALL SELECT {'b': 1}) t;
+----
+<REGEX>:.*only an empty map can be cast to a struct.*
+
+# a map that holds values combines with a struct as well, as long as the field types can be cast to the map value type
+query I
+SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': 1} AS m UNION ALL SELECT {'b': 2}) t;
+----
+MAP(VARCHAR, INTEGER)
+
+# strict callers raise a binder error when a struct field type cannot be combined with the map value type
+statement error
+SELECT COALESCE(MAP {'k': 1}, {'a': [1]});
+----
+Cannot mix values of type MAP(VARCHAR, INTEGER) and STRUCT(a INTEGER[])
+
+# forcing callers raise a conversion error when a value cannot be cast to the combined map value type
+statement error
+SELECT m FROM (SELECT MAP {'k': 'hello'} AS m UNION ALL SELECT {'a': [1, 2]});
+----
+can't be cast to the destination type INTEGER[]
+
+# COALESCE and CASE use the same combine rules
+query I
+SELECT typeof(COALESCE(MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}));
+----
+STRUCT(b INTEGER)
+
+query I
+SELECT COALESCE(MAP {}::MAP(VARCHAR, "NULL"), {'b': 1});
+----
+{'b': NULL}
+
+query I
+SELECT typeof(CASE WHEN TRUE THEN MAP {}::MAP(VARCHAR, "NULL") ELSE {'b': 1} END);
+----
+STRUCT(b INTEGER)
+
+# a struct with differently typed fields still combines with a map that holds values
+query I
+SELECT typeof(COALESCE({'n': true}, {'n': 1::BIGINT}, MAP {'k': 0::BIGINT}));
+----
+MAP(VARCHAR, BIGINT)
+
+query I
+SELECT typeof(COALESCE(MAP {'k': 0::BIGINT}, {'n': true}, {'n': 1::BIGINT}));
+----
+MAP(VARCHAR, BIGINT)
+
+# struct fields widen the map value type in both orders
+query I
+SELECT typeof(COALESCE(MAP {'k': 1}, {'a': 1.5::DOUBLE}));
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof(COALESCE({'a': 1.5::DOUBLE}, MAP {'k': 1}));
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof(CASE WHEN TRUE THEN MAP {'k': 1} ELSE {'a': 1.5::DOUBLE} END);
+----
+MAP(VARCHAR, DOUBLE)
+
+query I
+SELECT typeof([MAP {'k': 1}, {'a': 1.5::DOUBLE}]);
+----
+MAP(VARCHAR, DOUBLE)[]
+
+# list literals and comparisons use the same combine rules
+query I
+SELECT typeof([MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}]);
+----
+STRUCT(b INTEGER)[]
+
+query I
+SELECT [MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}];
+----
+[{'b': NULL}, {'b': 1}]
+
+query I
+SELECT MAP {}::MAP(VARCHAR, "NULL") = {'b': 1};
+----
+false
+
+# an empty VARCHAR-keyed map gives way to a struct whose field types cannot all become the map value type
+query II
+SELECT typeof(m), m.x IS NULL FROM (SELECT MAP {}::MAP(VARCHAR, "NULL") AS m UNION ALL SELECT {'x': 1, 'y': [1, 2]}) t
+ORDER BY 2 DESC;
+----
+STRUCT(x INTEGER, y INTEGER[])	true
+STRUCT(x INTEGER, y INTEGER[])	false
+
+# an empty map casts to a struct whose fields are all NULL
+query I
+SELECT MAP {}::STRUCT(x INTEGER);
+----
+{'x': NULL}
+
+# a map that holds entries cannot be cast to a struct without losing them
+statement error
+SELECT MAP {'a': NULL}::STRUCT(x INTEGER);
+----
+Failed to cast map to struct: only an empty map can be cast to a struct
+
+query I
+SELECT TRY_CAST(MAP {'a': NULL} AS STRUCT(x INTEGER)) IS NULL;
+----
+true
+
+statement ok
+SET debug_verification_mode = 'verify_vectors'
+
+# nested struct fields, VARIANT fields and NULL maps all become NULL fields
+query II
+SELECT r IS NULL, r.s IS NULL FROM (SELECT CAST(m AS STRUCT(s STRUCT(x INTEGER))) AS r FROM (VALUES (MAP {}::MAP(VARCHAR, "NULL")), (NULL)) AS inputs(m)) t
+ORDER BY 1, 2;
+----
+false	true
+true	true
+
+query II
+SELECT r IS NULL, r.v IS NULL FROM (SELECT CAST(MAP {}::MAP(VARCHAR, "NULL") AS STRUCT(v VARIANT)) AS r) t;
+----
+false	true
+
+query II
+SELECT r IS NULL, r.s IS NULL FROM (SELECT TRY_CAST(MAP {'a': NULL} AS STRUCT(s STRUCT(x INTEGER))) AS r) t;
+----
+true	true
+
+statement ok
+RESET debug_verification_mode

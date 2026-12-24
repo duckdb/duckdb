@@ -258,19 +258,22 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 static ColumnMapResult MapColumn(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                  const ColumnIndex &global_index,
                                  const vector<MultiFileColumnDefinition> &local_columns, const ColumnMapper &mapper,
+                                 bool validate_null_columns,
                                  MultiFileLocalIndex top_level_index = MultiFileLocalIndex());
 
 //! Map a global column to the local column the mapper found for it (invalid if the file does not have it)
 static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                         const ColumnIndex &global_index,
                                         const vector<MultiFileColumnDefinition> &local_columns,
-                                        const ColumnMapper &mapper, MultiFileLocalIndex local_idx,
+                                        const ColumnMapper &mapper, bool validate_null_columns,
+                                        MultiFileLocalIndex local_idx,
                                         MultiFileLocalIndex top_level_index = MultiFileLocalIndex());
 
 static ColumnMapResult MapColumnList(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                      const ColumnIndex &global_index, const MultiFileColumnDefinition &local_column,
                                      const MultiFileLocalIndex &local_id, const ColumnMapper &mapper,
-                                     unique_ptr<MultiFileIndexMapping> mapping, const bool is_root) {
+                                     bool validate_null_columns, unique_ptr<MultiFileIndexMapping> mapping,
+                                     const bool is_root) {
 	const idx_t expected_list_children = 1;
 	if (global_column.children.size() != expected_list_children) {
 		throw InvalidInputException(
@@ -308,7 +311,7 @@ static ColumnMapResult MapColumnList(ClientContext &context, const MultiFileColu
 	ColumnMapResult child_map;
 	if (is_selected) {
 		child_map = MapColumnToLocal(context, global_child, global_child_index.get(), local_column.children,
-		                             *nested_mapper, nested_mapper->FindListChild(global_child));
+		                             *nested_mapper, validate_null_columns, nested_mapper->FindListChild(global_child));
 	} else {
 		// column is not relevant for the query - push a NULL value
 		child_map.default_value = make_uniq<BoundConstantExpression>(Value(global_child.type));
@@ -353,11 +356,10 @@ static ColumnMapResult MapColumnList(ClientContext &context, const MultiFileColu
 	return result;
 }
 
-static ColumnMapResult
-MapColumnMapComponent(ClientContext &context,
-                      const unordered_map<idx_t, const_reference<ColumnIndex>> &selected_children,
-                      const ColumnIndex &global_index, const ColumnMapper &nested_mapper, idx_t component_idx,
-                      const MultiFileColumnDefinition &component, const MultiFileColumnDefinition &local_map_column) {
+static ColumnMapResult MapColumnMapComponent(
+    ClientContext &context, const unordered_map<idx_t, const_reference<ColumnIndex>> &selected_children,
+    const ColumnIndex &global_index, const ColumnMapper &nested_mapper, bool validate_null_columns, idx_t component_idx,
+    const MultiFileColumnDefinition &component, const MultiFileColumnDefinition &local_map_column) {
 	bool is_selected = true;
 	const_reference<ColumnIndex> child_index = global_index;
 	if (!selected_children.empty()) {
@@ -373,7 +375,8 @@ MapColumnMapComponent(ClientContext &context,
 
 	ColumnMapResult child_map;
 	if (is_selected) {
-		child_map = MapColumn(context, component, child_index.get(), local_map_column.children, nested_mapper);
+		child_map = MapColumn(context, component, child_index.get(), local_map_column.children, nested_mapper,
+		                      validate_null_columns);
 	} else {
 		// column is not relevant for the query - push a NULL value
 		child_map.default_value = make_uniq<BoundConstantExpression>(Value(component.type));
@@ -396,7 +399,8 @@ static bool IsInvalidMapKeyDefault(const ColumnMapResult &mapping) {
 static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                     const ColumnIndex &global_index, const MultiFileColumnDefinition &local_column,
                                     const MultiFileLocalIndex &local_id, const ColumnMapper &mapper,
-                                    unique_ptr<MultiFileIndexMapping> mapping, const bool is_root) {
+                                    bool validate_null_columns, unique_ptr<MultiFileIndexMapping> mapping,
+                                    const bool is_root) {
 	const idx_t expected_map_children = 2;
 	if (global_column.children.size() != expected_map_children) {
 		throw InvalidInputException(
@@ -431,8 +435,8 @@ static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColum
 		auto &name = map_components[i].first;
 		auto &global_component = map_components[i].second;
 
-		auto map_result = MapColumnMapComponent(context, selected_children, global_index, *nested_mapper, i,
-		                                        global_component, local_key_value);
+		auto map_result = MapColumnMapComponent(context, selected_children, global_index, *nested_mapper,
+		                                        validate_null_columns, i, global_component, local_key_value);
 		if (name == "key" && IsInvalidMapKeyDefault(map_result)) {
 			throw InvalidInputException(
 			    "'key' of MAP did not map to a value and the registered DEFAULT is NULL, which is not allowed");
@@ -483,7 +487,8 @@ static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColum
 static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                        const ColumnIndex &global_index, const MultiFileColumnDefinition &local_column,
                                        const MultiFileLocalIndex &local_id, const ColumnMapper &mapper,
-                                       unique_ptr<MultiFileIndexMapping> mapping, const bool is_root) {
+                                       bool validate_null_columns, unique_ptr<MultiFileIndexMapping> mapping,
+                                       const bool is_root) {
 	auto &struct_children = StructType::GetChildTypes(global_column.type);
 	if (struct_children.size() != global_column.children.size()) {
 		throw InvalidInputException(
@@ -495,7 +500,8 @@ static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileCo
 	if (global_index.IsPushdownExtract()) {
 		auto &child_index = global_index.GetChildIndexes()[0];
 		auto &child_column = global_column.children[child_index.GetPrimaryIndex()];
-		auto child_mapping = MapColumn(context, child_column, child_index, local_column.children, *nested_mapper);
+		auto child_mapping =
+		    MapColumn(context, child_column, child_index, local_column.children, *nested_mapper, validate_null_columns);
 
 		if (child_mapping.column_index) {
 			auto &child_column_index = *child_mapping.column_index;
@@ -548,8 +554,8 @@ static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileCo
 		auto &global_child = global_column.children[i];
 		ColumnMapResult child_map;
 		if (is_selected) {
-			child_map =
-			    MapColumn(context, global_child, global_child_index.get(), local_column.children, *nested_mapper);
+			child_map = MapColumn(context, global_child, global_child_index.get(), local_column.children,
+			                      *nested_mapper, validate_null_columns);
 		} else {
 			// column is not relevant for the query - push a NULL value
 			child_map.default_value = make_uniq<BoundConstantExpression>(Value(global_child.type));
@@ -600,16 +606,16 @@ static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileCo
 static ColumnMapResult MapColumn(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                  const ColumnIndex &global_index,
                                  const vector<MultiFileColumnDefinition> &local_columns, const ColumnMapper &mapper,
-                                 MultiFileLocalIndex top_level_index) {
-	return MapColumnToLocal(context, global_column, global_index, local_columns, mapper, mapper.Find(global_column),
-	                        top_level_index);
+                                 bool validate_null_columns, MultiFileLocalIndex top_level_index) {
+	return MapColumnToLocal(context, global_column, global_index, local_columns, mapper, validate_null_columns,
+	                        mapper.Find(global_column), top_level_index);
 }
 
 static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                         const ColumnIndex &global_index,
                                         const vector<MultiFileColumnDefinition> &local_columns,
-                                        const ColumnMapper &mapper, MultiFileLocalIndex local_idx,
-                                        MultiFileLocalIndex top_level_index) {
+                                        const ColumnMapper &mapper, bool validate_null_columns,
+                                        MultiFileLocalIndex local_idx, MultiFileLocalIndex top_level_index) {
 	bool is_root = top_level_index.IsValid();
 	ColumnMapResult result;
 	if (!local_idx.IsValid()) {
@@ -619,7 +625,7 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	}
 	// the field exists! get the local column
 	auto &local_column = local_columns[local_idx];
-	if (local_column.type.id() == LogicalTypeId::SQLNULL) {
+	if (local_column.type.id() == LogicalTypeId::SQLNULL && !validate_null_columns) {
 		// An explicitly NULL field can represent any result type, including a nested field.
 		// Do not feed it into remap_struct, which requires matching nested source types.
 		auto &type = (is_root || global_index.IsPushdownExtract()) && global_index.HasType()
@@ -642,6 +648,15 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	// nested type - check if the field identifiers match and if we need to remap
 	D_ASSERT(global_column.type.IsNested());
 	if (global_column.type.id() != local_column.type.id()) {
+		if (local_column.type.id() == LogicalTypeId::MAP && global_column.type.id() == LogicalTypeId::STRUCT &&
+		    MapType::ValueType(local_column.type).id() == LogicalTypeId::SQLNULL) {
+			// an all-NULL map is an empty object, so read the column as a whole and cast it to the struct
+			result.column_map = Value(local_column.name);
+			result.column_index = make_uniq<ColumnIndex>(global_index.RemapRootIndex(local_idx.GetIndex()));
+			result.mapping = std::move(mapping);
+			result.local_column = local_column;
+			return result;
+		}
 		throw BinderException("Failed to map file-column of type '%s' to result-column of type '%s'", local_column.type,
 		                      global_column.type);
 	}
@@ -649,13 +664,13 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 	switch (global_column.type.id()) {
 	case LogicalTypeId::STRUCT:
 		return MapColumnStruct(context, global_column, global_index, local_column, local_idx, mapper,
-		                       std::move(mapping), is_root);
+		                       validate_null_columns, std::move(mapping), is_root);
 	case LogicalTypeId::LIST:
-		return MapColumnList(context, global_column, global_index, local_column, local_idx, mapper, std::move(mapping),
-		                     is_root);
+		return MapColumnList(context, global_column, global_index, local_column, local_idx, mapper,
+		                     validate_null_columns, std::move(mapping), is_root);
 	case LogicalTypeId::MAP:
-		return MapColumnMap(context, global_column, global_index, local_column, local_idx, mapper, std::move(mapping),
-		                    is_root);
+		return MapColumnMap(context, global_column, global_index, local_column, local_idx, mapper,
+		                    validate_null_columns, std::move(mapping), is_root);
 	case LogicalTypeId::ARRAY: {
 		throw NotImplementedException("Can't map an ARRAY with nested children!");
 	}
@@ -716,8 +731,9 @@ enum class PushdownExtractMapping {
 //! name, as a cast of the whole column does
 static PushdownExtractMapping GetPushdownExtractMappingByName(const LogicalType &global_type,
                                                               const LogicalType &local_type,
-                                                              const ColumnIndex &global_index) {
-	if (local_type.id() == LogicalTypeId::SQLNULL) {
+                                                              const ColumnIndex &global_index,
+                                                              bool validate_null_columns) {
+	if (local_type.id() == LogicalTypeId::SQLNULL && !validate_null_columns) {
 		return PushdownExtractMapping::NULL_VALUE;
 	}
 	if (!global_index.IsPushdownExtract()) {
@@ -748,17 +764,17 @@ static PushdownExtractMapping GetPushdownExtractMappingByName(const LogicalType 
 			// the field is at another position in this file
 			return PushdownExtractMapping::WHOLE_COLUMN;
 		}
-		return GetPushdownExtractMappingByName(field.second, local_children[local_idx].second, child_index);
+		return GetPushdownExtractMappingByName(field.second, local_children[local_idx].second, child_index,
+		                                       validate_null_columns);
 	}
 	// the file lacks the field, which a cast of the whole column fills with NULL
 	return PushdownExtractMapping::NULL_VALUE;
 }
 
-static PushdownExtractMapping GetPushdownExtractMapping(ClientContext &context,
-                                                        const MultiFileColumnDefinition &global_column,
-                                                        const ColumnIndex &global_index,
-                                                        const vector<MultiFileColumnDefinition> &local_columns,
-                                                        const ColumnMapper &mapper, bool is_root) {
+static PushdownExtractMapping
+GetPushdownExtractMapping(ClientContext &context, const MultiFileColumnDefinition &global_column,
+                          const ColumnIndex &global_index, const vector<MultiFileColumnDefinition> &local_columns,
+                          const ColumnMapper &mapper, bool is_root, bool validate_null_columns) {
 	auto local_idx = mapper.Find(global_column);
 	if (!local_idx.IsValid()) {
 		if (is_root) {
@@ -772,7 +788,7 @@ static PushdownExtractMapping GetPushdownExtractMapping(ClientContext &context,
 		return PushdownExtractMapping::WHOLE_COLUMN;
 	}
 	auto &local_column = local_columns[local_idx];
-	if (local_column.type.id() == LogicalTypeId::SQLNULL) {
+	if (local_column.type.id() == LogicalTypeId::SQLNULL && !validate_null_columns) {
 		// an explicitly NULL field is NULL whatever is extracted from it
 		return PushdownExtractMapping::NULL_VALUE;
 	}
@@ -790,7 +806,8 @@ static PushdownExtractMapping GetPushdownExtractMapping(ClientContext &context,
 		return PushdownExtractMapping::PUSHDOWN;
 	}
 	if (global_column.children.empty()) {
-		return GetPushdownExtractMappingByName(global_column.type, local_column.type, global_index);
+		return GetPushdownExtractMappingByName(global_column.type, local_column.type, global_index,
+		                                       validate_null_columns);
 	}
 	auto &child_index = global_index.GetChildIndex(0);
 	if (child_index.GetPrimaryIndex() >= global_column.children.size()) {
@@ -798,7 +815,8 @@ static PushdownExtractMapping GetPushdownExtractMapping(ClientContext &context,
 	}
 	auto &child_column = global_column.children[child_index.GetPrimaryIndex()];
 	auto nested_mapper = mapper.Create(local_column.children);
-	return GetPushdownExtractMapping(context, child_column, child_index, local_column.children, *nested_mapper, false);
+	return GetPushdownExtractMapping(context, child_column, child_index, local_column.children, *nested_mapper, false,
+	                                 validate_null_columns);
 }
 
 //! The type that the field a pushed-down extract selects has in the global schema, before any cast pushed into it
@@ -981,10 +999,11 @@ ResultColumnMapping MultiFileColumnMapper::CreateColumnMappingByMapper(const Col
 			continue;
 		}
 
-		auto extract_mapping =
-		    global_id.IsPushdownExtract()
-		        ? GetPushdownExtractMapping(context, global_column, global_id, local_columns, mapper, true)
-		        : PushdownExtractMapping::PUSHDOWN;
+		const bool validate_null_columns = reader_data.reader->ValidateNullColumns();
+		auto extract_mapping = global_id.IsPushdownExtract()
+		                           ? GetPushdownExtractMapping(context, global_column, global_id, local_columns, mapper,
+		                                                       true, validate_null_columns)
+		                           : PushdownExtractMapping::PUSHDOWN;
 		if (extract_mapping == PushdownExtractMapping::NULL_VALUE) {
 			reader_data.expressions.push_back(make_uniq<BoundConstantExpression>(Value(global_id.GetScanType())));
 			continue;
@@ -992,7 +1011,8 @@ ResultColumnMapping MultiFileColumnMapper::CreateColumnMappingByMapper(const Col
 		if (extract_mapping == PushdownExtractMapping::WHOLE_COLUMN) {
 			// map the whole column and extract from it, so the defaults are the same as when the whole column is read
 			ColumnIndex root_index(global_column_id);
-			auto root_map = MapColumn(context, global_column, root_index, local_columns, mapper, local_idx);
+			auto root_map =
+			    MapColumn(context, global_column, root_index, local_columns, mapper, validate_null_columns, local_idx);
 			if (!root_map.column_index) {
 				auto default_expr = ApplyPushdownExtract(context, std::move(root_map.default_value), global_id);
 				reader_data.expressions.push_back(std::move(default_expr));
@@ -1012,7 +1032,8 @@ ResultColumnMapping MultiFileColumnMapper::CreateColumnMappingByMapper(const Col
 			reader.column_indexes.push_back(std::move(*local_index));
 			continue;
 		}
-		auto column_map = MapColumn(context, global_column, global_id, local_columns, mapper, local_idx);
+		auto column_map =
+		    MapColumn(context, global_column, global_id, local_columns, mapper, validate_null_columns, local_idx);
 		if (!column_map.column_index) {
 			// no columns were emitted
 			reader_data.expressions.push_back(std::move(column_map.default_value));
