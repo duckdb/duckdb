@@ -41,10 +41,10 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 	if (auto_detect_p) {
 		static constexpr const char *const DATE_FORMATS[] = {"%m-%d-%Y", "%m-%d-%y", "%d-%m-%Y",
 		                                                     "%d-%m-%y", "%Y-%m-%d", "%y-%m-%d"};
-		static constexpr const char *const TIMESTAMP_FORMATS[] = {
-		    "%Y-%m-%d %H:%M:%S.%f", "%m-%d-%Y %I:%M:%S %p",  "%m-%d-%y %I:%M:%S %p", "%d-%m-%Y %H:%M:%S",
-		    "%d-%m-%y %H:%M:%S",    "%Y-%m-%d %H:%M:%S",     "%y-%m-%d %H:%M:%S",    "%Y-%m-%dT%H:%M:%S",
-		    "%Y-%m-%dT%H:%M:%SZ",   "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%S%z",  "%Y-%m-%dT%H:%M:%S.%f%z"};
+		// ISO 8601 TIMESTAMP spellings share one unified default-cast candidate (ISO_FORMAT_INDEX)
+		static constexpr const char *const TIMESTAMP_FORMATS[] = {"%m-%d-%Y %I:%M:%S %p", "%m-%d-%y %I:%M:%S %p",
+		                                                          "%d-%m-%Y %H:%M:%S", "%d-%m-%y %H:%M:%S",
+		                                                          "%y-%m-%d %H:%M:%S"};
 		struct FormatTemplate {
 			LogicalTypeId type;
 			StaticStringSet formats;
@@ -64,7 +64,8 @@ void JSONScanData::InitializeFormats(bool auto_detect_p) {
 			}
 		}
 	}
-	date_format_map = make_uniq<DateFormatMap>(std::move(candidate_formats));
+	const bool allow_iso_timestamp = auto_detect_p && options.timestamp_format.empty();
+	date_format_map = make_uniq<DateFormatMap>(std::move(candidate_formats), allow_iso_timestamp);
 }
 
 JSONScanGlobalState::JSONScanGlobalState(ClientContext &context, const JSONScanData &json_data_p,
@@ -421,6 +422,8 @@ void JSONScan::FinalizeBind(JSONScanData &json_data, vector<Identifier> &names) 
 	transform_options.error_unknown_key = options.auto_detect && !options.ignore_errors;
 	transform_options.key_match = options.case_insensitive_keys ? JSONKeyMatch::CASE_INSENSITIVE : JSONKeyMatch::EXACT;
 	transform_options.date_format_map = json_data.date_format_map.get();
+	transform_options.format_node =
+	    json_data.date_format_map ? json_data.date_format_map->GetDetectedFormats() : nullptr;
 	transform_options.delay_error = true;
 	// the readers of this scan parse numbers as text when a column is a DECIMAL (JSONReader::read_flag)
 	transform_options.numbers_as_raw = JSONCommon::NumbersAsRaw(options.sql_type_list);
@@ -478,8 +481,11 @@ static bool TransformGeoJSONFeatures(yyjson_val *values[], yyjson_alc *alc, cons
 			auto &val = values[i];
 			property_values[i] = val && unsafe_yyjson_is_obj(val) ? yyjson_obj_get(val, "properties") : nullptr;
 		}
+		const auto prev_format_node = transform_options.format_node;
+		transform_options.format_node = prev_format_node ? prev_format_node->GetChild("properties") : nullptr;
 		success = JSONTransform::TransformObject(property_values.data(), alc, count, property_names, property_vectors,
 		                                         transform_options, property_indices, false);
+		transform_options.format_node = prev_format_node;
 	}
 	return success;
 }
