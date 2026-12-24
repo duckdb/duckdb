@@ -175,10 +175,9 @@ size_t Utf8Proc::Normalize(const char *s, size_t len, char **normalized_ptr) {
 		options = (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_COMPAT);
 	} else if constexpr (Form == NormalizationForm::NFKD) {
 		options = (utf8proc_option_t)(UTF8PROC_DECOMPOSE | UTF8PROC_COMPAT);
-	} else if constexpr (Form == NormalizationForm::STRIP_ACCENTS) {
-		options = (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_STRIPMARK);
 	} else {
-		static_assert(false, "Should have cases for all forms");
+		static_assert(Form == NormalizationForm::STRIP_ACCENTS, "Should have cases for all forms");
+		options = (utf8proc_option_t)(UTF8PROC_COMPOSE | UTF8PROC_STRIPMARK);
 	}
 	auto normalized_size = utf8proc_map((const utf8proc_uint8_t *)s, (utf8proc_ssize_t)len, (utf8proc_uint8_t **)normalized_ptr, (utf8proc_option_t)(UTF8PROC_STABLE | options));
 	if (normalized_size < 0) {
