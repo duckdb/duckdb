@@ -3,6 +3,7 @@
 #include "duckdb/common/types/numeric_blob.hpp"
 #include "duckdb/common/types/numeric_type.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/vector.hpp"
 #include "duckdb/storage/statistics/stats_struct_fields.hpp"
 
 #include "duckdb/common/serializer/deserializer.hpp"
@@ -24,6 +25,21 @@ void NumericRangeStats::Set(BaseStatistics &stats, const NumericRange &range) {
 	auto &range_stats = Get(stats);
 	range_stats.range = range;
 	range_stats.has_range = true;
+}
+
+void NumericRangeStats::FromConstants(BaseStatistics &stats, const vector<Value> &constants) {
+	if (constants.empty()) {
+		// no constants leave the range empty
+		return;
+	}
+	// the constants hold canonical blobs, which widen the range from a vector
+	Vector canonical(LogicalType::NUMERIC, constants.size());
+	for (idx_t i = 0; i < constants.size(); i++) {
+		canonical.SetValue(i, constants[i]);
+	}
+	NumericRange range;
+	range.UpdateCanonical(canonical, constants.size());
+	Set(stats, range);
 }
 
 optional_ptr<const NumericRange> NumericRangeStats::TryGet(const BaseStatistics &stats) {

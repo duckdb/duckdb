@@ -27,6 +27,8 @@ public:
 
 public:
 	DUCKDB_API static void Set(BaseStatistics &stats, const NumericRange &range);
+	//! Sets the range of empty statistics from the constants of a constant list or array
+	DUCKDB_API static void FromConstants(BaseStatistics &stats, const vector<Value> &constants);
 	//! The range of the statistics, if it is known
 	DUCKDB_API static optional_ptr<const NumericRange> TryGet(const BaseStatistics &stats);
 	//! The representation that holds every value described by the statistics; invalid when it is unknown

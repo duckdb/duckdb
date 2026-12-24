@@ -670,7 +670,12 @@ static void SetElementStats(BaseStatistics &child_stats, const vector<Value> &el
 		return NumericStats::FromConstants(child_stats, elements);
 	}
 	if (child_stats.GetStatsType() == StatisticsType::STRING_STATS) {
-		return StringStats::FromConstants(child_stats, elements);
+		StringStats::FromConstants(child_stats, elements);
+		if (child_stats.GetType().id() == LogicalTypeId::NUMERIC) {
+			// the blobs of NUMERIC elements also set the range of the values
+			NumericRangeStats::FromConstants(child_stats, elements);
+		}
+		return;
 	}
 	for (auto &element : elements) {
 		child_stats.Merge(BaseStatistics::FromConstant(element));
