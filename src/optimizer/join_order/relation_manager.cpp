@@ -18,6 +18,8 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/subquery/has_volatile_expressions.hpp"
 
+#include <iterator>
+
 namespace duckdb {
 
 SingleJoinRelation::SingleJoinRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent)
@@ -678,12 +680,29 @@ static void OptimizeChild(JoinOrderOptimizer &optimizer, LogicalOperator &op, id
 	}
 }
 
+void RelationManager::RemapUnaryProjectionMaps(vector<UnaryProjectionMap> &unary_projection_maps) {
+	// Remap from the innermost skipped operator outward.
+	for (auto entry = unary_projection_maps.rbegin(); entry != unary_projection_maps.rend(); entry++) {
+		auto &unary_op = entry->op.get();
+		auto map = LogicalOperatorVisitor::GetProjectionMap(unary_op, 0);
+		D_ASSERT(map);
+		auto new_bindings = unary_op.children[0]->GetColumnBindings();
+		LogicalOperatorVisitor::RemapProjectionMap(*map, entry->child_bindings, new_bindings);
+		// Keep the latest layout for boundaries that optimize children incrementally.
+		entry->child_bindings = std::move(new_bindings);
+	}
+}
+
 bool RelationManager::AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op,
                                               LogicalOperator &input_op, optional_ptr<LogicalOperator> parent,
-                                              RelationStats &child_stats) {
+                                              RelationStats &child_stats,
+                                              optional_ptr<vector<UnaryProjectionMap>> unary_projection_maps) {
 	D_ASSERT(!op.children.empty());
 	auto child_optimizer = optimizer.CreateChildOptimizer();
 	OptimizeChild(child_optimizer, op, 0, &child_stats);
+	if (unary_projection_maps) {
+		RemapUnaryProjectionMaps(*unary_projection_maps);
+	}
 	vector<reference<const RelationStats>> children_stats {child_stats};
 	auto operator_stats = RelationStatisticsHelper::ExtractOperatorStats(op, context, children_stats);
 	if (!operator_stats) {
@@ -706,19 +725,24 @@ bool RelationManager::ExtractJoinRelations(JoinOrderOptimizer &optimizer, Logica
 	// Keep the join-region walk off the call stack: leaf extraction has a substantial frame, and generated
 	// plans (e.g. many DISTINCT aggregates) can contain hundreds of nested binary joins.
 	vector<PendingRelation> pending_relations {{input_op, parent, false, false}};
+	vector<UnaryProjectionMap> deferred_unary_projection_maps;
 	bool can_reorder = true;
 	while (!pending_relations.empty()) {
 		auto relation = pending_relations.back();
 		pending_relations.pop_back();
-		can_reorder &= ExtractJoinRelation(optimizer, relation, filter_operators, pending_relations);
+		can_reorder &= ExtractJoinRelation(optimizer, relation, filter_operators, pending_relations,
+		                                   deferred_unary_projection_maps);
 	}
+	// Remap after every queued relation has completed its child optimization.
+	RemapUnaryProjectionMaps(deferred_unary_projection_maps);
 	PrepareRelations();
 	return can_reorder;
 }
 
 bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
                                           vector<reference<LogicalOperator>> &filter_operators,
-                                          vector<PendingRelation> &pending_relations) {
+                                          vector<PendingRelation> &pending_relations,
+                                          vector<UnaryProjectionMap> &deferred_unary_projection_maps) {
 	if (relation.optimize_as_leaf) {
 		// The semantic RHS is optimized once, retaining the upstream relation numbering.
 		auto &join = *relation.parent;
@@ -736,10 +760,22 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	auto parent = relation.parent;
 	optional_ptr<LogicalOperator> op = &input_op;
 	vector<reference<LogicalOperator>> unary_filters;
+	vector<UnaryProjectionMap> unary_projection_maps;
+	auto defer_map_remap = [&]() {
+		deferred_unary_projection_maps.insert(deferred_unary_projection_maps.end(),
+		                                      std::make_move_iterator(unary_projection_maps.begin()),
+		                                      std::make_move_iterator(unary_projection_maps.end()));
+		unary_projection_maps.clear();
+	};
 	auto has_throwing_predicate = relation.has_throwing_predicate;
 	// pass through single child operators (but never past a non-reorderable op such as a DML node, which
 	// must be preserved as its own relation rather than skipped over and dropped during reconstruction)
 	while (op->children.size() == 1 && !OperatorNeedsRelation(op->type) && !OperatorIsNonReorderable(*op)) {
+		auto projection_map = LogicalOperatorVisitor::GetProjectionMap(*op, 0);
+		if (projection_map && !projection_map->empty()) {
+			// The child optimizer can change the positional input layout of this skipped operator.
+			unary_projection_maps.push_back({*op, op->children[0]->GetColumnBindings()});
+		}
 		if (op->type == LogicalOperatorType::LOGICAL_FILTER) {
 			// Bind positions before optimizing children can change their output layout.
 			// Read-only extraction binds its copies in ExtractEdges instead.
@@ -792,6 +828,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 			OptimizeChild(child_optimizer, *op, child_index, &stats);
 			children_stats.push_back(std::move(stats));
 		}
+		RemapUnaryProjectionMaps(unary_projection_maps);
 
 		auto combined_stats = CombineNonReorderableStats(*op, children_stats, context);
 		if (!combined_stats) {
@@ -826,6 +863,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		RelationStats child_stats;
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
+		RemapUnaryProjectionMaps(unary_projection_maps);
 		auto &window = op->Cast<LogicalWindow>();
 		auto operator_stats = RelationStatisticsHelper::ExtractWindowStats(window, child_stats);
 		if (!operator_stats) {
@@ -842,6 +880,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		RelationStats child_stats;
 		auto child_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(child_optimizer, *op, 0, &child_stats);
+		RemapUnaryProjectionMaps(unary_projection_maps);
 		auto &secure_view = op->Cast<LogicalSecureView>();
 		RelationStats stats;
 		stats.cardinality = secure_view.EstimateCardinality(context);
@@ -871,9 +910,10 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 	case LogicalOperatorType::LOGICAL_UNNEST: {
 		// optimize children of unnest
 		RelationStats child_stats;
-		return AddRelationWithChildren(optimizer, *op, input_op, parent, child_stats);
+		return AddRelationWithChildren(optimizer, *op, input_op, parent, child_stats, &unary_projection_maps);
 	}
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+		defer_map_remap();
 		auto &join = op->Cast<LogicalComparisonJoin>();
 		for (auto &condition : join.conditions) {
 			has_throwing_predicate |= condition.IsComparison()
@@ -889,6 +929,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
+		defer_map_remap();
 		pending_relations.push_back({*op->children[1], op, false, has_throwing_predicate});
 		pending_relations.push_back({*op->children[0], op, false, has_throwing_predicate});
 		return true;
@@ -982,6 +1023,10 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		}
 		RelationStats rhs_stats;
 		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
+		if (op->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			// Materialized CTEs expose their consumer bindings directly.
+			RemapUnaryProjectionMaps(unary_projection_maps);
+		}
 
 		// create the stats for the CTE
 		auto child_2_card = rhs_stats.stats_initialized ? rhs_stats.cardinality : 0;
@@ -1042,6 +1087,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		RelationStats lhs_stats;
 		auto lhs_optimizer = optimizer.CreateChildOptimizer();
 		OptimizeChild(lhs_optimizer, *op, 0, &lhs_stats);
+		RemapUnaryProjectionMaps(unary_projection_maps);
 
 		// create dummy aggregation for the duplicate elimination
 		auto dummy_aggr = make_uniq<LogicalAggregate>(TableIndex(DConstants::INVALID_INDEX - 1), TableIndex(),
@@ -1063,6 +1109,7 @@ bool RelationManager::ExtractJoinRelation(JoinOrderOptimizer &optimizer, Pending
 		auto rhs_optimizer = optimizer.CreateChildOptimizer();
 		rhs_optimizer.AddDelimScanStats(*lhs_delim_stats);
 		OptimizeChild(rhs_optimizer, *op, 1, &rhs_stats);
+		RemapUnaryProjectionMaps(unary_projection_maps);
 
 		RelationStats dj_stats;
 		switch (delim_join.join_type) {

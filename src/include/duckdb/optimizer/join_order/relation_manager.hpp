@@ -96,6 +96,11 @@ public:
 	void PrintRelationStats();
 
 private:
+	struct UnaryProjectionMap {
+		reference<LogicalOperator> op;
+		vector<ColumnBinding> child_bindings;
+	};
+
 	struct PendingRelation {
 		LogicalOperator &op;
 		optional_ptr<LogicalOperator> parent;
@@ -105,10 +110,13 @@ private:
 
 	bool ExtractJoinRelation(JoinOrderOptimizer &optimizer, PendingRelation relation,
 	                         vector<reference<LogicalOperator>> &filter_operators,
-	                         vector<PendingRelation> &pending_relations);
+	                         vector<PendingRelation> &pending_relations,
+	                         vector<UnaryProjectionMap> &deferred_unary_projection_maps);
 	bool AddRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
+	static void RemapUnaryProjectionMaps(vector<UnaryProjectionMap> &unary_projection_maps);
 	bool AddRelationWithChildren(JoinOrderOptimizer &optimizer, LogicalOperator &op, LogicalOperator &input_op,
-	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats);
+	                             optional_ptr<LogicalOperator> parent, RelationStats &child_stats,
+	                             optional_ptr<vector<UnaryProjectionMap>> unary_projection_maps = nullptr);
 	bool RegisterRelation(LogicalOperator &op, optional_ptr<LogicalOperator> parent, RelationStats stats);
 	optional<RelationStats> AlignStatsWithRelationRoot(LogicalOperator &op, RelationStats stats);
 
