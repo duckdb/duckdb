@@ -5,6 +5,7 @@
 //===--------------------------------------------------------------------===//
 
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/types/variant.hpp"

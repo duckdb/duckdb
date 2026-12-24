@@ -1,4 +1,5 @@
 #include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"

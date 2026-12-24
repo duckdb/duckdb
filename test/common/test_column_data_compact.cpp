@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"

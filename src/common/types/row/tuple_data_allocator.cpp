@@ -1,4 +1,5 @@
 #include "duckdb/common/types/row/tuple_data_allocator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/radix_partitioning.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"

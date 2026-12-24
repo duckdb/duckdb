@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_range_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"

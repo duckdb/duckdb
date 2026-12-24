@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/vector/vector_iterator.hpp"
+
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/common/bitpacking.hpp"

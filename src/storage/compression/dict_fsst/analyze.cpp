@@ -1,4 +1,5 @@
 #include "duckdb/storage/compression/dict_fsst/analyze.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/bitpacking.hpp"
 #include "duckdb/common/types/hash.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/bit.hpp"

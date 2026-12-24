@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function_input.hpp"
 

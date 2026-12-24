@@ -1,4 +1,6 @@
 #include "core_functions/scalar/enum_functions.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"

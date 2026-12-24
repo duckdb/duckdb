@@ -1,4 +1,5 @@
 #include "duckdb/function/window_function_input.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/window/window_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
 #include "duckdb/function/window/window_token_tree.hpp"

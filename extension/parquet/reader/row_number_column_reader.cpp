@@ -1,4 +1,5 @@
 #include "reader/row_number_column_reader.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "parquet_reader.hpp"
 #include "duckdb/storage/table/row_group.hpp"

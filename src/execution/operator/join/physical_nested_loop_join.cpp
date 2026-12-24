@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_nested_loop_join.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/nested_loop_join.hpp"

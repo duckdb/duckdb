@@ -1,4 +1,5 @@
 #include "duckdb/common/hive_partitioning.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/execution/expression_executor.hpp"

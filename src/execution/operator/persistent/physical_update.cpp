@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"

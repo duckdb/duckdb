@@ -1,4 +1,5 @@
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/execution/nested_loop_join.hpp"
 

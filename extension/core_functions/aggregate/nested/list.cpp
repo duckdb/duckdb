@@ -1,4 +1,5 @@
 #include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/aggregate/list_aggregate.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"

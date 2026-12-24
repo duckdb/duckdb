@@ -1,4 +1,5 @@
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/limits.hpp"

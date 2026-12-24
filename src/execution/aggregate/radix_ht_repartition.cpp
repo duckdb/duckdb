@@ -1,4 +1,5 @@
 #include "duckdb/execution/aggregate/aggregate_data.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 
 #include "duckdb/common/radix_partitioning.hpp"

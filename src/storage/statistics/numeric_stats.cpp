@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/numeric_utils.hpp"
