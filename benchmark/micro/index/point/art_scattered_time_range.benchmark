@@ -1,0 +1,18 @@
+# name: benchmark/micro/index/point/art_scattered_time_range.benchmark
+# description: Scattered ART candidates with a time range that prunes row groups
+# group: [point]
+
+name Scattered ART candidates with a selective time range
+group art
+cache art_scattered_candidates.duckdb
+
+init
+SET threads = 1;
+
+load benchmark/micro/index/point/art_scattered.sql
+
+run
+SELECT count(payload) FROM events WHERE k = 42 AND ts >= 19000000;
+
+result I
+10

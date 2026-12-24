@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/storage/table/chunk_info.hpp"
 #include "duckdb/storage/statistics/segment_statistics.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
@@ -234,6 +235,8 @@ public:
 	//! Bulk visibility check. For each offset in [0, count), writes the input index into `visible_sel` if that row is
 	//! visible to the transaction. Returns the number of visible rows.
 	idx_t Fetch(TransactionData transaction, const idx_t *offsets, idx_t count, SelectionVector &visible_sel);
+	//! Prune sorted, visible ART offsets in place and return the number of remaining candidates.
+	idx_t PruneFetchOffsets(const ColumnFetchState &state, idx_t row_start, array_ptr<idx_t> offsets);
 	//! Bulk row fetch. For each `i` in [0, visible_count), fetches the row at `offsets[visible_sel.get_index(i)]`
 	//! and writes every requested column into `result.data[col_idx][result_offset + i]`.
 	void FetchRows(TransactionData transaction, ColumnFetchState &state, const vector<StorageIndex> &column_ids,

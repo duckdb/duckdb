@@ -17,6 +17,7 @@ namespace duckdb {
 
 class ColumnList;
 class IndexEntry;
+class TableFilter;
 class TableFilterSet;
 
 //! The table scan an index scan answers
@@ -39,9 +40,10 @@ public:
 	static bool HasScanCallbacks(const IndexType &index_type);
 	//! Matches the filters against the filter strategies of the index type and collects the sorted, distinct row ids
 	//! of the scan for the matching ones. The rows are a superset of the visible rows satisfying the filters.
+	//! On success, index_filter identifies the single-column ART lookup filter, if any.
 	//! Returns false if the index is not used: it declines, or produces more row ids than the limit it sets.
 	static bool TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-	                    unsafe_vector<row_t> &row_ids);
+	                    unsafe_vector<row_t> &row_ids, optional_ptr<const TableFilter> &index_filter);
 };
 
 } // namespace duckdb
