@@ -60,6 +60,11 @@ static vector<VariantPathComponent> GetVariantExtractPath(const ColumnIndex &ind
 //===--------------------------------------------------------------------===//
 // Variant Column Reader
 //===--------------------------------------------------------------------===//
+//! A 'ColumnIndex' without a pushed-down extract, for the constructor that does not take one
+static ColumnIndex NoExtractColumnIndex() {
+	return ColumnIndex();
+}
+
 VariantColumnReader::VariantColumnReader(ClientContext &context, const ParquetReader &reader,
                                          const ParquetColumnSchema &schema,
                                          vector<unique_ptr<ColumnReader>> child_readers_p,
@@ -95,7 +100,7 @@ VariantColumnReader::VariantColumnReader(ClientContext &context, const ParquetRe
 VariantColumnReader::VariantColumnReader(ClientContext &context, const ParquetReader &reader,
                                          const ParquetColumnSchema &schema,
                                          vector<unique_ptr<ColumnReader>> child_readers_p)
-    : VariantColumnReader(context, reader, schema, std::move(child_readers_p), {}) {
+    : VariantColumnReader(context, reader, schema, std::move(child_readers_p), NoExtractColumnIndex()) {
 }
 
 ColumnReader &VariantColumnReader::GetChildReader(idx_t child_idx) {
@@ -195,6 +200,9 @@ idx_t VariantColumnReader::Read(ColumnReaderInput &input, Vector &result) {
 		}
 	}
 	// convert the actual columns
+	//! With a pushed-down extract only the extracted field can contribute to the result. The pruned shredded siblings
+	//! are left constant NULL by the reader, and 'ShreddedGroupView::Build' skips a constant-NULL field group, so
+	//! 'Convert' rebuilds just the shredded field that the extract reaches
 	Convert(metadata_intermediate, intermediate_group, result, num_values);
 	if (index.IsPushdownExtract()) {
 		D_ASSERT(!extract_path.empty());
