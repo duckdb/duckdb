@@ -11,6 +11,9 @@
 #include "duckdb.hpp"
 #include "duckdb/common/no_destructor.hpp"
 
+//! The C registration interface's executor handle (duckdb_query_executor.h).
+struct duckdb_executor_handle_t;
+
 namespace duckdb {
 
 class SQLLogicTestRunner;
@@ -144,8 +147,8 @@ public:
 	}
 };
 
-//! The executor registry: the baked-in executors plus at most one runtime-registered 'embedder' slot,
-//! all behind the same name lookup.
+//! The executor registry: the baked-in executors plus any runtime-registered ones (the C registration
+//! interface, duckdb_query_executor.h), all behind the same name lookup.
 class QueryExecutorRegistry {
 public:
 	static QueryExecutorRegistry &Instance();
@@ -154,6 +157,9 @@ public:
 	void Register(unique_ptr<QueryExecutor> executor);
 	//! The executor registered under `name`, or nullptr.
 	optional_ptr<QueryExecutor> TryGet(const string &name);
+	//! Removes the executor registered under `name`; it must not be running tests. Returns whether an
+	//! entry was removed.
+	bool Remove(const string &name);
 	//! All registered names, for error messages.
 	vector<string> Names();
 
@@ -161,6 +167,9 @@ private:
 	mutex lock;
 	vector<unique_ptr<QueryExecutor>> executors;
 };
+
+//! The executor behind a C registration handle. Defined with the C executor adapter.
+QueryExecutor &GetQueryExecutorFromHandle(duckdb_executor_handle_t &handle);
 
 //! The executor selected by the test configuration (the "executor" config key). Fails the test run
 //! with the known names when the name is not registered.

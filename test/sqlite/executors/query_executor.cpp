@@ -45,6 +45,17 @@ optional_ptr<QueryExecutor> QueryExecutorRegistry::TryGet(const string &name) {
 	return nullptr;
 }
 
+bool QueryExecutorRegistry::Remove(const string &name) {
+	lock_guard<mutex> guard(lock);
+	for (auto entry = executors.begin(); entry != executors.end(); entry++) {
+		if ((*entry)->Name() == name) {
+			executors.erase(entry);
+			return true;
+		}
+	}
+	return false;
+}
+
 vector<string> QueryExecutorRegistry::Names() {
 	lock_guard<mutex> guard(lock);
 	vector<string> names;
