@@ -256,14 +256,14 @@ public:
 
 	//! Whether pipelines that write to this sink can hand their LocalSinkState to one another instead of each
 	//! combining its own: the state is then combined once, after all of these pipelines have finished executing.
-	//! "source_cardinality" is the estimated cardinality of the source of the pipeline that asks: sinks that keep
-	//! the rows of a pipeline together (sorted runs, the groups of a hash table) only share for small sources.
+	//! "state_rows" is the number of rows written to the LocalSinkState so far: sinks that keep the rows of a
+	//! state together (sorted runs, the groups of a hash table) only hand on a state that is still small.
 	//! A sink that returns true promises that:
 	//! * Combine never blocks
 	//! * Combine can run on another thread than Sink, with another ExecutionContext
 	//! * the LocalSinkState does not refer to the executor or the pipeline that created it
 	//! * a LocalSinkState can be destroyed after the members of the derived GlobalSinkState (when a query fails)
-	virtual bool SupportsSharedLocalSinkStates(idx_t source_cardinality) const {
+	virtual bool SupportsSharedLocalSinkStates(idx_t state_rows) const {
 		return false;
 	}
 

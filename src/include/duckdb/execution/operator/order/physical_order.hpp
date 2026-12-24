@@ -82,8 +82,8 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
-	bool SupportsSharedLocalSinkStates(idx_t source_cardinality) const override {
-		return source_cardinality < DEFAULT_ROW_GROUP_SIZE;
+	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+		return state_rows < DEFAULT_ROW_GROUP_SIZE;
 	}
 	bool SinkOrderDependent() const override {
 		return false;

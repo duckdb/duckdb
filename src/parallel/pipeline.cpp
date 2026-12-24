@@ -451,7 +451,7 @@ void Pipeline::SetSharesSink(bool shares_sink_p) {
 }
 
 bool Pipeline::SharesLocalSinkStates() const {
-	return shares_sink && sink && source && sink->SupportsSharedLocalSinkStates(source->estimated_cardinality) &&
+	return shares_sink && sink && sink->SupportsSharedLocalSinkStates(0) &&
 	       !sink->RequiredPartitionInfo().AnyRequired();
 }
 

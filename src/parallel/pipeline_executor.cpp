@@ -721,7 +721,7 @@ PipelineExecuteResult PipelineExecutor::PushFinalize() {
 		return PipelineExecuteResult::INTERRUPTED;
 	}
 #endif
-	if (shared_local_sink_state) {
+	if (shared_local_sink_state && pipeline.sink->SupportsSharedLocalSinkStates(local_sink_state->sunk_rows)) {
 		// Another pipeline of this sink continues with the state: it is combined once they have all finished
 		pipeline.sink->sink_state->ParkLocalState(std::move(local_sink_state));
 	} else {
@@ -876,7 +876,11 @@ SinkResultType PipelineExecutor::Sink(DataChunk &chunk, OperatorSinkInput &input
 		return SinkResultType::BLOCKED;
 	}
 #endif
-	return pipeline.sink->Sink(context, chunk, input);
+	auto result = pipeline.sink->Sink(context, chunk, input);
+	if (result != SinkResultType::BLOCKED) {
+		local_sink_state->sunk_rows += chunk.size();
+	}
+	return result;
 }
 
 SinkNextBatchType PipelineExecutor::UpdateMinBatchIndex() {

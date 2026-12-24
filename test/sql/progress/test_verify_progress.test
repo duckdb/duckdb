@@ -187,6 +187,21 @@ SELECT count(*) FROM (SELECT * FROM range(1000000) t(i) ORDER BY i DESC)
 statement ok
 RESET debug_force_external
 
+# order by over large UNION ALL branches
+query I
+SELECT i FROM (SELECT i FROM integers UNION ALL SELECT i FROM integers) ORDER BY i LIMIT 1 OFFSET 900000
+----
+450000
+
+statement ok
+CREATE TABLE small AS SELECT i FROM range(100000) t(i)
+
+# a small branch before the large ones
+query I
+SELECT i FROM (SELECT i FROM small UNION ALL SELECT i FROM integers UNION ALL SELECT i FROM integers) ORDER BY i LIMIT 1 OFFSET 1000000
+----
+450000
+
 # window functions report progress
 query I
 SELECT count(*) FROM (SELECT sum(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM range(100000) t(i))

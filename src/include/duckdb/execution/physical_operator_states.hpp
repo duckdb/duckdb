@@ -137,6 +137,8 @@ public:
 
 	//! Source partition info
 	SourcePartitionInfo partition_info;
+	//! Rows written to this state by every pipeline that has used it
+	idx_t sunk_rows = 0;
 
 	virtual bool SupportsReuse() const {
 		return false;
