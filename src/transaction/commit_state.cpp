@@ -55,11 +55,13 @@ void CommitDropState::FreeTables(const vector<shared_ptr<DataTable>> &tables) {
 }
 
 void CommitDropState::FinalizeCommit(DuckTransactionManager &transaction_manager) {
-	// a running checkpoint started before the drop and may still write the tables: it frees them after its header
-	if (!transaction_manager.DeferDroppedTables(dropped_tables)) {
-		FreeTables(dropped_tables);
+	if (!dropped_tables.empty()) {
+		// a running checkpoint started before the drop and may still write the tables: it frees them after its header
+		if (!transaction_manager.DeferDroppedTables(dropped_tables)) {
+			FreeTables(dropped_tables);
+		}
+		dropped_tables.clear();
 	}
-	dropped_tables.clear();
 	FinalizeCommit();
 }
 
