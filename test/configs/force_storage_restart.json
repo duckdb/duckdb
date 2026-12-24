@@ -54,6 +54,8 @@
     {
       "reason": "Logging setting doesn't survive restarts",
       "paths": [
+        "test/sql/copy/partitioned/partitioned_write_single_producer.test",
+        "test/sql/copy/partitioned/partitioned_write_single_producer_memory.test_slow",
         "test/sql/copy/parquet/bloom_filter_coalesced_memory.test_slow",
         "test/sql/copy/parquet/bloom_filter_coalesced_reads.test",
         "test/sql/copy/parquet/bloom_filter_nested_stats_decided.test",

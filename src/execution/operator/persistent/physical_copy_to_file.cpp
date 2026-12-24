@@ -15,6 +15,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -27,6 +28,7 @@
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_batch_slicer.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 #include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
 #include "fmt/format.h"
 
@@ -1300,6 +1302,8 @@ public:
 public:
 	//! The number of rows in the group
 	virtual idx_t Count() const = 0;
+	//! The bytes the buffered rows of the group take before preparation, or 0 if unknown
+	virtual idx_t SizeInBytes() const = 0;
 	//! Preparation steps that run before the rows can be read; every step is split over block ranges
 	virtual idx_t PreparationStepCount() const = 0;
 	virtual void ExecutePreparation(ExecutionContext &context, InterruptState &interrupt, idx_t step, idx_t begin_block,
@@ -1476,11 +1480,20 @@ public:
 	}
 
 	bool ShouldInitiateFlush(const idx_t &local_append_count);
+	//! Of 'helpers' flush helpers, those that the memory reserved for their batches covers
+	idx_t ReserveHelperMemory(idx_t helpers, idx_t &helper_bytes, idx_t &group_bytes) DUCKDB_REQUIRES(lock);
 	bool IsCombineComplete() const DUCKDB_REQUIRES(lock);
 	void CreateTaskList(vector<unique_ptr<PartitionedCopyGroup>> groups) DUCKDB_REQUIRES(lock);
 	bool HasCompleted() const;
 	optional<PartitionedCopyTask> TryAssignTask();
 	void ExecuteTask(ExecutionContext &execution_context, const PartitionedCopyTask &task, InterruptState &interrupt);
+	//! The error of a task that failed: its group can never complete, so the flush fails
+	std::exception_ptr GetTaskError() const;
+	//! Fails the flush with 'error' (keeping the first) and wakes the threads waiting on it
+	void FailFlush(std::exception_ptr error);
+	bool HasTaskError() const {
+		return task_failed.load(std::memory_order_acquire);
+	}
 	vector<vector<Value>> FinishTask(const PartitionedCopyTask &task);
 
 public:
@@ -1501,8 +1514,16 @@ public:
 	unique_ptr<PartitionedCopyInputGlobalState> input_state;
 	//! Whether the input has been finalized into hash groups
 	bool groups_ready DUCKDB_GUARDED_BY(lock) = false;
+	//! The flush helpers the task list is split for, scheduled once the groups are ready
+	idx_t helpers DUCKDB_GUARDED_BY(lock) = 0;
+	//! The memory reserved for the batches the helpers prepare, held until the flush ends
+	unique_ptr<TemporaryMemoryState> helper_memory;
 	//! The error of a failed finalization: it has taken the rows out of the input, so it is not retried
 	std::exception_ptr finalize_error DUCKDB_GUARDED_BY(lock);
+	//! The first error of a failed task, kept for every thread that waits on the flush
+	mutable mutex task_error_lock;
+	std::exception_ptr task_error;
+	atomic<bool> task_failed {false};
 	//! Per-hash-bin processing groups (populated by CreateTaskList)
 	vector<unique_ptr<PartitionedCopyHashGroup>> hash_groups;
 	//! The total number of blocks to process;
@@ -1517,6 +1538,10 @@ public:
 	idx_t locals DUCKDB_GUARDED_BY(lock);
 	//! The number of combined local states
 	idx_t combined DUCKDB_GUARDED_BY(lock);
+
+private:
+	void ExecuteTaskInternal(ExecutionContext &execution_context, const PartitionedCopyTask &task,
+	                         InterruptState &interrupt);
 };
 
 enum class PartitionedCopyCombineType : uint8_t { DURING_SINK, DURING_PIPELINE_COMBINE };
@@ -1537,11 +1562,15 @@ public:
 	void Finalize(Pipeline &pipeline, Event &event, InterruptState &interrupt_state);
 	void Flush(ExecutionContext &execution_context, InterruptState &interrupt_state);
 	void NotifyFlushProgress();
+	idx_t GetFlushProgress();
+	//! Waits until no flush helper is running a task; called once the flush is complete
+	void JoinFlushHelpers();
 
 public:
 	//! Partitioning-specific functions
 	void InitializeFlush() DUCKDB_REQUIRES(lock);
 	void FinalizeState(PartitionedCopyState &state, InterruptState &interrupt_state) DUCKDB_REQUIRES(state.lock);
+	void ScheduleFlushHelpers(const shared_ptr<PartitionedCopyState> &state, idx_t helpers);
 
 	bool HasDelayedPartition(const vector<Value> &values);
 	bool HasDelayedPartitions() const;
@@ -1570,12 +1599,13 @@ public:
 	void TryFinalizePartitionWrite(const vector<Value> &values) DUCKDB_EXCLUDES(copy_gstate.lock);
 	void FinalizeActiveWrites() DUCKDB_EXCLUDES(copy_gstate.lock);
 	void FinalizeFileStates(vector<FileStateHandle> files_to_finalize) DUCKDB_EXCLUDES(copy_gstate.lock);
-
-private:
-	unique_ptr<const PartitionedCopyInput> ConstructInput() const;
+	//! Helps the active flush, then parks the task until it progresses unless 'can_continue'; returns whether parked
 	template <class FUNC>
 	bool TryBlockOnFlush(ExecutionContext &execution_context, InterruptState &interrupt_state, idx_t observed_progress,
 	                     FUNC &&can_continue) DUCKDB_EXCLUDES(lock);
+
+private:
+	unique_ptr<const PartitionedCopyInput> ConstructInput() const;
 	bool TryPrepareSink(ExecutionContext &execution_context, PartitionedCopyLocalState &lstate,
 	                    InterruptState &interrupt_state);
 	bool RequiresSerializedPartitionWrites() const;
@@ -1632,6 +1662,9 @@ public:
 
 	//! Delayed below-threshold partitions
 	DelayedPartitionBuffers delayed_partition_buffers;
+
+	//! The flush helpers running a task, waited for before the files are finalized
+	atomic<idx_t> helper_tasks_running {0};
 };
 
 //===--------------------------------------------------------------------===//
@@ -2263,6 +2296,13 @@ public:
 	idx_t Count() const override {
 		return count;
 	}
+	idx_t SizeInBytes() const override {
+		idx_t result = 0;
+		for (const auto &bin : bins) {
+			result += input.strategy->GetHashGroupSize(bin, *gstate.source);
+		}
+		return result;
+	}
 	idx_t PreparationStepCount() const override {
 		return STEP_COUNT;
 	}
@@ -2723,6 +2763,9 @@ public:
 	idx_t Count() const override {
 		return count;
 	}
+	idx_t SizeInBytes() const override {
+		return data->SizeInBytes();
+	}
 	idx_t PreparationStepCount() const override {
 		return 0;
 	}
@@ -2769,6 +2812,9 @@ public:
 public:
 	idx_t Count() const override {
 		return count;
+	}
+	idx_t SizeInBytes() const override {
+		return overflow ? overflow->SizeInBytes() : 0;
 	}
 	idx_t PreparationStepCount() const override {
 		return STEP_COUNT;
@@ -3590,13 +3636,68 @@ bool PartitionedCopyState::IsCombineComplete() const {
 	return combined == locals;
 }
 
+//! A thread joining a flush has a fixed cost, so a flush gets a thread per ROWS_PER_FLUSH_THREAD rows, up to 'threads'
+static constexpr idx_t ROWS_PER_FLUSH_THREAD = DEFAULT_ROW_GROUP_SIZE;
+static idx_t FlushHelperCount(idx_t threads, idx_t producers, idx_t rows) {
+	const auto flush_threads = MinValue<idx_t>((rows + ROWS_PER_FLUSH_THREAD - 1) / ROWS_PER_FLUSH_THREAD, threads);
+	return flush_threads > producers ? flush_threads - producers : 0;
+}
+
+//! Preparing a batch holds page buffers of up to twice its size and their compressed copies, none spillable
+static constexpr idx_t HELPER_BATCH_COPIES = 3;
+//! As BatchMemoryManager, reserve at most this fraction of the operator memory limit
+static constexpr idx_t HELPER_MEMORY_LIMIT_DIVISOR = 4;
+idx_t PartitionedCopyState::ReserveHelperMemory(idx_t helpers_p, idx_t &helper_bytes, idx_t &group_bytes) {
+	// a batch is the format's batch size of rows of a group, or all of them; size the largest
+	auto &op = partitioned_copy.op;
+	idx_t batch_bytes = 0;
+	for (const auto &hash_group : hash_groups) {
+		if (!hash_group) {
+			continue;
+		}
+		const auto rows = hash_group->count;
+		const auto bytes = hash_group->group->SizeInBytes();
+		if (!bytes) {
+			return 0; // unknown size
+		}
+		const auto batch_rows = op.batch_size.IsValid() ? MinValue(rows, op.batch_size.GetIndex()) : rows;
+		batch_bytes = MaxValue(batch_bytes, batch_rows * (bytes / rows));
+		group_bytes = MaxValue(group_bytes, bytes);
+	}
+	if (op.batch_size_bytes.IsValid()) {
+		batch_bytes = MinValue(batch_bytes, op.batch_size_bytes.GetIndex());
+	}
+	// a helper holds its batches, and a group's prepared batches until the group's last batch is ready
+	helper_bytes = HELPER_BATCH_COPIES * MaxValue<idx_t>(batch_bytes, 1) + group_bytes;
+
+	auto &context = partitioned_copy.context;
+	const auto memory_cap =
+	    BufferManager::GetBufferManager(context).GetOperatorMemoryLimit() / HELPER_MEMORY_LIMIT_DIVISOR;
+	const auto request = MinValue(helpers_p, memory_cap / helper_bytes) * helper_bytes;
+	if (!request) {
+		return 0;
+	}
+	// without the default minimum reservation, only memory the other operators leave is granted
+	helper_memory = TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext());
+	helper_memory->SetMinimumReservation(0);
+	helper_memory->SetZero();
+	helper_memory->SetRemainingSizeAndUpdateReservation(context.GetContext(), request);
+	const auto result = MinValue(helpers_p, helper_memory->GetReservation() / helper_bytes);
+	if (!result) {
+		helper_memory.reset();
+	}
+	return result;
+}
+
 void PartitionedCopyState::CreateTaskList(vector<unique_ptr<PartitionedCopyGroup>> groups) {
 	hash_groups.resize(groups.size());
+	idx_t total_rows = 0;
 	for (idx_t group_idx = 0; group_idx < groups.size(); ++group_idx) {
 		auto &group = groups[group_idx];
 		if (!group || !group->Count()) {
 			continue;
 		}
+		total_rows += group->Count();
 		auto hash_group = make_uniq<PartitionedCopyHashGroup>(partitioned_copy, std::move(group), group_idx);
 		total_blocks += hash_group->blocks;
 		hash_groups[group_idx] = std::move(hash_group);
@@ -3618,7 +3719,23 @@ void PartitionedCopyState::CreateTaskList(vector<unique_ptr<PartitionedCopyGroup
 	auto &ts = TaskScheduler::GetScheduler(partitioned_copy.context);
 	const auto &max_block = partition_blocks.front();
 
-	const auto threads = MinValue<idx_t>(locals, ts.NumberOfThreads());
+	// split for the producers that combined into this state, and the flush helpers that join them
+	const auto scheduler_threads = MaxValue<idx_t>(NumericCast<idx_t>(ts.NumberOfThreads()), 1);
+	const auto producers = MinValue<idx_t>(MaxValue<idx_t>(locals, 1), scheduler_threads);
+	const auto wanted = FlushHelperCount(scheduler_threads, producers, total_rows);
+	if (wanted) {
+		idx_t helper_bytes = 0;
+		idx_t group_bytes = 0;
+		helpers = ReserveHelperMemory(wanted, helper_bytes, group_bytes);
+		DUCKDB_LOG(partitioned_copy.context, PhysicalOperatorLogType, partitioned_copy.op, "PartitionedCopy",
+		           "FlushHelpers",
+		           {{"rows", to_string(total_rows)},
+		            {"wanted", to_string(wanted)},
+		            {"helpers", to_string(helpers)},
+		            {"helper_bytes", to_string(helper_bytes)},
+		            {"group_bytes", to_string(group_bytes)}});
+	}
+	const auto threads = producers + helpers;
 	const auto aligned_scale = MaxValue<idx_t>(ValidityMask::BITS_PER_VALUE / STANDARD_VECTOR_SIZE, 1);
 	const auto aligned_count = PartitionedCopyHashGroup::BinValue(max_block.first, aligned_scale);
 	// Split the largest group over the threads, but with many small groups a task per group keeps the threads on
@@ -3674,8 +3791,37 @@ optional<PartitionedCopyTask> PartitionedCopyState::TryAssignTask() {
 	return nullopt;
 }
 
+std::exception_ptr PartitionedCopyState::GetTaskError() const {
+	if (!HasTaskError()) {
+		return nullptr;
+	}
+	lock_guard<mutex> guard(task_error_lock);
+	return task_error;
+}
+
 void PartitionedCopyState::ExecuteTask(ExecutionContext &execution_context, const PartitionedCopyTask &task,
                                        InterruptState &interrupt) {
+	try {
+		ExecuteTaskInternal(execution_context, task, interrupt);
+	} catch (...) {
+		FailFlush(std::current_exception());
+		throw;
+	}
+}
+
+void PartitionedCopyState::FailFlush(std::exception_ptr error) {
+	{
+		lock_guard<mutex> guard(task_error_lock);
+		if (!task_error) {
+			task_error = std::move(error);
+		}
+	}
+	task_failed.store(true, std::memory_order_release);
+	partitioned_copy.NotifyFlushProgress();
+}
+
+void PartitionedCopyState::ExecuteTaskInternal(ExecutionContext &execution_context, const PartitionedCopyTask &task,
+                                               InterruptState &interrupt) {
 	auto &hash_group = *hash_groups[task.group_idx];
 	switch (task.stage) {
 	case PartitionedCopyStage::PREPARE_INPUT:
@@ -3811,6 +3957,11 @@ void PartitionedCopy::FinalizeState(PartitionedCopyState &state, InterruptState 
 		state.finalize_error = std::current_exception();
 		throw;
 	}
+}
+
+idx_t PartitionedCopy::GetFlushProgress() {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	return flush_progress;
 }
 
 void PartitionedCopy::NotifyFlushProgress() {
@@ -3971,7 +4122,16 @@ public:
 		while (partitioned_copy.flushing.load(std::memory_order_relaxed) || partitioned_copy.HasDelayedPartitions()) {
 			event->GetClientContext().FastInterruptCheck();
 			if (partitioned_copy.flushing.load(std::memory_order_relaxed)) {
-				partitioned_copy.Flush(execution_context, interrupt_state);
+				// park until a task of the flush finishes
+				const auto observed_progress = partitioned_copy.GetFlushProgress();
+				// 'flushing' is atomic, so the check needs no lock
+				auto flush_done = [&]() {
+					return !partitioned_copy.flushing.load();
+				};
+				if (partitioned_copy.TryBlockOnFlush(execution_context, interrupt_state, observed_progress,
+				                                     flush_done)) {
+					return TaskExecutionResult::TASK_BLOCKED;
+				}
 			} else {
 				if (!partitioned_copy.DrainDelayedPartitions(execution_context, interrupt_state)) {
 					TaskScheduler::YieldThread();
@@ -4033,6 +4193,7 @@ public:
 		}
 
 		if (done) {
+			partitioned_copy.JoinFlushHelpers();
 			partitioned_copy.FinalizeActiveWrites();
 			partitioned_copy.copy_gstate.TryFinalizeOwnedFileState();
 			partitioned_copy.copy_gstate.WaitForLifecycleTasks();
@@ -4063,10 +4224,88 @@ void PartitionedCopy::Finalize(Pipeline &pipeline, Event &event, InterruptState 
 	}
 
 	if (should_finalize_writes) {
+		JoinFlushHelpers();
 		FinalizeActiveWrites();
 		copy_gstate.TryFinalizeOwnedFileState();
 		copy_gstate.WaitForLifecycleTasks();
 		copy_gstate.MarkSuccessful();
+	}
+}
+
+//! A task of the query that runs one flush's tasks on an idle thread, parking while none is ready
+class PartitionedCopyFlushHelperTask : public ExecutorTask {
+public:
+	PartitionedCopyFlushHelperTask(PartitionedCopy &partitioned_copy_p, shared_ptr<PartitionedCopyState> state_p)
+	    : ExecutorTask(partitioned_copy_p.context, nullptr, partitioned_copy_p.op),
+	      partitioned_copy(partitioned_copy_p), state(std::move(state_p)) {
+	}
+
+	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override {
+		auto &client = partitioned_copy.context;
+		ExecutionContext execution_context(client, *thread_context, nullptr);
+		InterruptState interrupt_state(shared_from_this());
+		try {
+			while (!executor.HasError() && !state->HasTaskError()) {
+				const auto observed_progress = partitioned_copy.GetFlushProgress();
+				while (auto task = state->TryAssignTask()) {
+					client.InterruptCheck();
+					RunTask(execution_context, *task, interrupt_state);
+				}
+				if (state->HasCompleted()) {
+					break;
+				}
+				annotated_lock_guard<annotated_mutex> guard(partitioned_copy.lock);
+				if (observed_progress == partitioned_copy.flush_progress &&
+				    partitioned_copy.BlockTask(interrupt_state)) {
+					return TaskExecutionResult::TASK_BLOCKED;
+				}
+			}
+			return TaskExecutionResult::TASK_FINISHED;
+		} catch (...) {
+			// the flush cannot complete: fail it so that no producer waits on it
+			state->FailFlush(std::current_exception());
+			throw;
+		}
+	}
+
+	string TaskType() const override {
+		return "PartitionedCopyFlushHelperTask";
+	}
+
+private:
+	void RunTask(ExecutionContext &execution_context, const PartitionedCopyTask &task,
+	             InterruptState &interrupt_state) {
+		partitioned_copy.helper_tasks_running++;
+		try {
+			state->ExecuteTask(execution_context, task, interrupt_state);
+		} catch (...) {
+			partitioned_copy.helper_tasks_running--;
+			throw;
+		}
+		partitioned_copy.helper_tasks_running--;
+	}
+
+	PartitionedCopy &partitioned_copy;
+	shared_ptr<PartitionedCopyState> state;
+};
+
+void PartitionedCopy::ScheduleFlushHelpers(const shared_ptr<PartitionedCopyState> &state, idx_t helpers) {
+	// helpers are optional: the producers run every task they do not
+	try {
+		vector<shared_ptr<Task>> tasks;
+		tasks.reserve(helpers);
+		for (idx_t i = 0; i < helpers; i++) {
+			tasks.push_back(make_shared_ptr<PartitionedCopyFlushHelperTask>(*this, state));
+		}
+		TaskScheduler::GetScheduler(context).ScheduleTasks(Executor::Get(context).GetToken(), tasks);
+	} catch (...) { // NOLINT
+	}
+}
+
+void PartitionedCopy::JoinFlushHelpers() {
+	while (helper_tasks_running.load() > 0) {
+		// a running helper may wait on a lifecycle job, so work on those meanwhile
+		copy_gstate.lifecycle_executor.WorkOnTaskOrYield();
 	}
 }
 
@@ -4080,7 +4319,12 @@ void PartitionedCopy::Flush(ExecutionContext &execution_context, InterruptState 
 	if (!flushing_state_copy) {
 		return; // Finalization not yet complete, nothing to do
 	}
+	if (auto task_error = flushing_state_copy->GetTaskError()) {
+		// a task of the flush failed on another thread
+		std::rethrow_exception(task_error);
+	}
 
+	idx_t helpers = 0;
 	{
 		annotated_lock_guard<annotated_mutex> guard(flushing_state_copy->lock);
 		D_ASSERT(flushing_state_copy->combined <= flushing_state_copy->locals);
@@ -4093,8 +4337,13 @@ void PartitionedCopy::Flush(ExecutionContext &execution_context, InterruptState 
 			if (!flushing_state_copy->groups_ready) {
 				return; // Finalization not yet complete, nothing to do
 			}
+			helpers = flushing_state_copy->helpers;
 		}
 		D_ASSERT(flushing_state_copy->groups_ready);
+	}
+	if (helpers) {
+		// this thread finalized the state, so its tasks exist now
+		ScheduleFlushHelpers(flushing_state_copy, helpers);
 	}
 
 	while (auto task = flushing_state_copy->TryAssignTask()) {
@@ -4112,6 +4361,8 @@ void PartitionedCopy::Flush(ExecutionContext &execution_context, InterruptState 
 			return;
 		}
 		flushing = false;
+		// queued helpers keep the state alive: release its memory now, before the next flush reserves
+		flushing_state->helper_memory.reset();
 		flushing_state.reset();
 		if (!finalized && sinking_state && !sinking_state->CanSink()) {
 			InitializeFlush();
