@@ -44,6 +44,16 @@ static inline string_t ExtractCaptureGroup(const string_t &input, const RE2 &re,
 	return no_match_returns_input ? input : string_t(nullptr, 0);
 }
 
+// Result for one named capture after PartialMatchN. On no match, `k` returns the original input.
+static inline string_t ExtractStructCapture(const string_t &input, const duckdb_re2::StringPiece &extracted, bool match,
+                                            bool no_match_returns_input) {
+	if (!match) {
+		return no_match_returns_input ? input : string_t(nullptr, 0);
+	}
+	VerifyUTF8Result(extracted.data(), extracted.size());
+	return string_t(extracted.data(), UnsafeNumericCast<uint32_t>(extracted.size()));
+}
+
 static bool RegexOptionsEquals(const duckdb_re2::RE2::Options &opt_a, const duckdb_re2::RE2::Options &opt_b) {
 	return opt_a.case_sensitive() == opt_b.case_sensitive();
 }
@@ -319,6 +329,8 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 		throw InternalException("REGEXP_EXTRACT struct variant executed without constant pattern state");
 	}
 	auto &lstate = ExecuteFunctionState::GetFunctionState(state)->Cast<RegexLocalState>();
+	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
+	const auto &info = func_expr.BindInfo()->Cast<RegexpExtractBindData>();
 
 	const auto &input = args.data[0];
 
@@ -352,12 +364,8 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 			for (size_t col = 0; col < child_entries.size(); ++col) {
 				auto &child_entry = child_entries[col];
 				ConstantVector::SetNull(child_entry, false);
-				auto &extracted = ws[col];
-				if (match) {
-					VerifyUTF8Result(extracted.data(), extracted.size());
-				}
 				auto cdata = ConstantVector::GetData<string_t>(child_entry);
-				cdata[0] = string_t(extracted.data(), UnsafeNumericCast<uint32_t>(match ? extracted.size() : 0));
+				cdata[0] = ExtractStructCapture(idata[0], ws[col], match, info.no_match_returns_input);
 			}
 		}
 	} else {
@@ -381,12 +389,8 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 			for (size_t col = 0; col < child_entries.size(); ++col) {
 				auto &child_entry = child_entries[col];
 				auto cdata = FlatVector::GetDataMutable<string_t>(child_entry);
-				auto &extracted = ws[col];
-				if (match) {
-					VerifyUTF8Result(extracted.data(), extracted.size());
-				}
 				cdata[entry.GetIndex()] =
-				    string_t(extracted.data(), UnsafeNumericCast<uint32_t>(match ? extracted.size() : 0));
+				    ExtractStructCapture(entry.GetValue(), ws[col], match, info.no_match_returns_input);
 			}
 		}
 	}
