@@ -387,6 +387,29 @@ SELECT currval('s_nested_macro')
 ----
 12
 
+# nested macros whose calls are written at the same positions
+statement ok
+CREATE SEQUENCE s_macro_position
+
+statement ok
+CREATE MACRO draw1() AS sum(nextval('s_macro_position'))
+
+statement ok
+CREATE MACRO draw2() AS draw1() + draw1()
+
+statement ok
+CREATE MACRO draw4() AS draw2() + draw2()
+
+query I
+SELECT draw4() FROM range(3)
+----
+78
+
+query I
+SELECT currval('s_macro_position')
+----
+12
+
 # the aggregate in a subquery of a macro can belong to the calling query
 statement ok
 CREATE SEQUENCE s_macro_subquery

@@ -808,8 +808,9 @@ static void SetMacroCall(hash_t macro_call, QueryNode &node) {
 
 static hash_t HashMacroCall(const FunctionExpression &macro_call) {
 	auto location = macro_call.GetQueryLocation();
-	auto location_hash = CombineHash(duckdb::Hash(location.offset), duckdb::Hash(location.length));
-	return CombineHash(location_hash, macro_call.GetMacroCall());
+	// the order matters, nested calls can have the same location in their own macro
+	auto hash = CombineHashScalar(macro_call.GetMacroCall(), location.offset);
+	return CombineHashScalar(hash, location.length);
 }
 
 void Binder::MarkMacroCall(const FunctionExpression &macro_call, ParsedExpression &body) {
