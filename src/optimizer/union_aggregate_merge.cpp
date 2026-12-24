@@ -124,7 +124,7 @@ class UnionAggregateMerge {
 	static constexpr double CONJUNCTION_COST = 1.15;
 	//! What comparing a row with the string constants of n branches costs, per constant, relative to the cost of a row
 	//! of the scan of a branch over a checkpointed table (measured like the costs above). Strings that fit into a
-	//! string_t (string_t::INLINE_LENGTH) are compared in place and cost 0.6 per constant. Longer strings are
+	//! string_t (string_t::INLINE_BYTES) are compared in place and cost 0.6 per constant. Longer strings are
 	//! compared through a pointer and, with a long common prefix, over many bytes, and cost up to 1.5 per constant
 	static constexpr double INLINE_STRING_COST = 0.6;
 	static constexpr double LONG_STRING_COST = 1.5;
@@ -1302,7 +1302,7 @@ private:
 	static double StringComparisonCost(const vector<Value> &keys) {
 		double cost_per_constant = INLINE_STRING_COST;
 		for (auto &key : keys) {
-			if (!key.IsNull() && StringValue::Get(key).size() > string_t::INLINE_LENGTH) {
+			if (!key.IsNull() && StringValue::Get(key).size() > string_t::INLINE_BYTES) {
 				cost_per_constant = LONG_STRING_COST;
 			}
 		}
