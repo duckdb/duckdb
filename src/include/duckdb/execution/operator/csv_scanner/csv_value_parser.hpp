@@ -200,7 +200,8 @@ private:
 		return TryDigits(value, size, first, result);
 	}
 
-	//! Digits with at most one separator, behind an optional minus sign
+	//! Digits with at most one separator, behind an optional minus sign. At most 16 characters follow the sign, and if
+	//! there are more than eight, a separator has a digit in front of it and one to eight digits behind it
 	static inline bool TryNumber(const char *value, idx_t size, char separator, Number &result) {
 		result.negative = SkipMinus(value, size);
 		if (size == 0 || size > 2 * SwarWord::SIZE) {

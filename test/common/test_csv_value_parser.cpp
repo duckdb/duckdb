@@ -374,6 +374,11 @@ TEST_CASE("CSV value parser floats", "[csv]") {
 		REQUIRE(result == 0.5);
 		REQUIRE(parse("-16777.216", small_result));
 		REQUIRE(small_result == -16777.216f);
+		// the two limits of a number, 16 characters and eight digits behind a separator in more than eight
+		REQUIRE(CheckFloat<double>("1234567.12345678", '.'));
+		REQUIRE(!CheckFloat<double>("1234567890.123456", '.'));
+		REQUIRE(CheckFloat<double>("0.12345678", '.'));
+		REQUIRE(!CheckFloat<double>("0.123456789", '.'));
 	}
 
 	for (const auto &text : IntegerSpellings()) {
