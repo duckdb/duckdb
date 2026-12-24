@@ -179,8 +179,8 @@ ON EXISTS (
 ----
 1	2
 
-# USING columns retain their normal join-scope precedence on either input.
-query II
+# a bare x in the subquery is ambiguous whether the USING join is on the left or the right
+statement error
 SELECT a.x, r.x
 FROM ((VALUES (1)) a(x) JOIN (VALUES (1)) b(x) USING (x))
 LEFT JOIN (VALUES (1)) r(x)
@@ -189,9 +189,22 @@ ON EXISTS (
 	WHERE x = r.x
 );
 ----
-1	1
+<REGEX>:.*Ambiguous reference to column name "x".*
 
 query II
+SELECT a.x, r.x
+FROM ((VALUES (1), (2)) a(x) JOIN (VALUES (1), (2)) b(x) USING (x))
+LEFT JOIN (VALUES (1)) r(x)
+ON EXISTS (
+	SELECT 1
+	WHERE a.x = r.x
+)
+ORDER BY a.x;
+----
+1	1
+2	NULL
+
+statement error
 SELECT l.x, a.x
 FROM (VALUES (1)) l(x)
 LEFT JOIN ((VALUES (1)) a(x) JOIN (VALUES (1)) b(x) USING (x))
@@ -200,7 +213,20 @@ ON EXISTS (
 	WHERE l.x = x
 );
 ----
+<REGEX>:.*Ambiguous reference to column name "x".*
+
+query II
+SELECT l.x, a.x
+FROM (VALUES (1), (2)) l(x)
+LEFT JOIN ((VALUES (1)) a(x) JOIN (VALUES (1)) b(x) USING (x))
+ON EXISTS (
+	SELECT 1
+	WHERE l.x = a.x
+)
+ORDER BY l.x;
+----
 1	1
+2	NULL
 
 # Distinct USING outputs with the same name are ambiguous in the combined scope.
 statement error

@@ -27,6 +27,40 @@ SELECT * FROM t1 JOIN t2 USING (b) JOIN t3 USING (c) ORDER BY 1, 2, 3, 4;
 ----
 1	2	3	4
 
+# x.c makes an unqualified c ambiguous
+statement error
+SELECT c FROM t2 JOIN t3 USING (c) CROSS JOIN (VALUES (99)) x(c);
+----
+Ambiguous reference to column name "c"
+
+# joining t3 again adds another c under the same alias
+statement error
+SELECT c FROM t2 JOIN t3 USING (c) CROSS JOIN t3;
+----
+Ambiguous reference to column name "c"
+
+query II
+SELECT t2.c, x.c FROM t2 JOIN t3 USING (c) CROSS JOIN (VALUES (99)) x(c);
+----
+3	99
+
+query IIII
+SELECT * FROM t2 JOIN t3 USING (c) CROSS JOIN (VALUES (99)) x(c);
+----
+2	3	4	99
+
+# c still refers to the FULL JOIN key when t1 has no c
+query I
+SELECT c FROM t2 FULL JOIN (VALUES (7)) y(c) USING (c) CROSS JOIN t1 ORDER BY c;
+----
+3
+7
+
+statement error
+SELECT c FROM t2 FULL JOIN (VALUES (7)) y(c) USING (c) CROSS JOIN (VALUES (99)) x(c);
+----
+Ambiguous reference to column name "c"
+
 # column does not exist on left side of join
 statement error
 SELECT * FROM t1 JOIN t2 USING (c)
