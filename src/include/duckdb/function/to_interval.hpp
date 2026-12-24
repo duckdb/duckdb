@@ -10,6 +10,7 @@
 
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/types/interval.hpp"
 
 namespace duckdb {
 

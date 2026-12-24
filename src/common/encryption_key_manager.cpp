@@ -1,4 +1,5 @@
 #include "duckdb/common/encryption_key_manager.hpp"
+#include "duckdb/common/types/string_type.hpp"
 #include "duckdb/main/database.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"

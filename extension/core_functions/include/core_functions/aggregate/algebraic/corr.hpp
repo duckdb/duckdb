@@ -11,6 +11,7 @@
 #include "duckdb/function/aggregate_function.hpp"
 #include "core_functions/aggregate/algebraic/covar.hpp"
 #include "core_functions/aggregate/algebraic/stddev.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 
 namespace duckdb {
 

@@ -1,4 +1,5 @@
 #include "duckdb/common/types/hugeint.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "capi_tester.hpp"
 
 #include <cmath>

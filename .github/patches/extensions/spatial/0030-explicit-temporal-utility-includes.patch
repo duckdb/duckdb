@@ -1,0 +1,19 @@
+diff --git a/src/spatial/modules/gdal/gdal_module.cpp b/src/spatial/modules/gdal/gdal_module.cpp
+--- a/src/spatial/modules/gdal/gdal_module.cpp
++++ b/src/spatial/modules/gdal/gdal_module.cpp
+@@ -1,5 +1,6 @@
+ // Spatial
+ #include "spatial/modules/gdal/gdal_module.hpp"
++#include "duckdb/common/types/timestamp.hpp"
+ #include "spatial/util/function_builder.hpp"
+ 
+ // DUCKDB
+diff --git a/src/spatial/modules/shapefile/shapefile_module.cpp b/src/spatial/modules/shapefile/shapefile_module.cpp
+--- a/src/spatial/modules/shapefile/shapefile_module.cpp
++++ b/src/spatial/modules/shapefile/shapefile_module.cpp
+@@ -1,4 +1,5 @@
+ #include "duckdb/common/vector/map_vector.hpp"
++#include "duckdb/common/types/date.hpp"
+ #include "duckdb/common/vector/struct_vector.hpp"
+ #include "spatial/modules/shapefile/shapefile_module.hpp"
+ #include "spatial/geometry/geometry_serialization.hpp"

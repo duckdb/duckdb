@@ -10,7 +10,7 @@
 
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/aggregate_function_types.hpp"
-#include "duckdb/function/aggregate_state_layout.hpp"
+#include "duckdb/function/aggregate_state_layout_decl.hpp"
 
 namespace duckdb {
 
