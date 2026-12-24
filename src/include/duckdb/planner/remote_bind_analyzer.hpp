@@ -12,6 +12,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/tokens.hpp"
 
@@ -81,6 +82,8 @@ struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
+	//! How many table function calls the statement has inlined
+	idx_t inlined_call_count = 0;
 };
 
 class RemoteBindAnalyzer {
@@ -142,13 +145,18 @@ private:
 	//! Look an entry up in a catalog, defaulting to the main schema when the name carries no schema
 	optional_ptr<CatalogEntry> LookupEntry(const Identifier &catalog_name, const EntryLookupInfo &lookup,
 	                                       const vector<Identifier> &schema_path);
+	//! The first entry in the non-remote catalogs of the search path, of "required_type" unless that is INVALID
+	optional_ptr<CatalogEntry> LookupEntryInLocalCatalogs(const EntryLookupInfo &lookup,
+	                                                      const vector<Identifier> &schema_path,
+	                                                      CatalogType required_type = CatalogType::INVALID);
 	//! Whether any non-remote catalog in the search path holds this entry
 	bool EntryExistsInLocalCatalog(const EntryLookupInfo &lookup, const vector<Identifier> &schema_path);
 	CatalogPushdownResult Rewrite(unique_ptr<TableRef> &ref);
 	CatalogPushdownResult Rewrite(ExpressionListRef &ref);
 	CatalogPushdownResult RewriteNode(RecursiveCTENode &node);
 	CatalogPushdownResult Rewrite(JoinRef &ref);
-	CatalogPushdownResult Rewrite(SubqueryRef &ref);
+	//! "inlined_call" is the table function call the subquery was inlined from, if any
+	CatalogPushdownResult Rewrite(SubqueryRef &ref, optional_ptr<const string> inlined_call = nullptr);
 	CatalogPushdownResult Rewrite(TableFunctionRef &ref);
 	CatalogPushdownResult Rewrite(BaseTableRef &ref);
 
@@ -183,6 +191,17 @@ private:
 
 	CatalogPushdownResult CheckCatalogQualification(const ParsedExpression &expr, const QualifiedName &name);
 	CatalogPushdownResult RewriteTableFunctionOnly(TableFunctionRef &ref);
+	//! The constant_replace callback of the table function the binder resolves the call to, if it has one
+	table_function_constant_replace_t FindConstantReplace(const FunctionExpression &func_expr);
+	//! Replace a table function call with constant arguments, e.g. query('<constant>'), with the subquery its
+	//! constant_replace callback returns, so that the tables it references are visible to the pushdown analysis.
+	//! The arguments may be folded even if the call is kept. Returns whether the call was replaced, setting
+	//! "inlined_call" to the call
+	bool TryInlineTableFunction(unique_ptr<TableRef> &ref, string &inlined_call);
+	//! Whether this analyzer or one enclosing it analyzes a subquery inlined from this table function call
+	bool IsInliningCall(const string &call) const;
+	//! Whether this analyzer or one enclosing it analyzes a subquery inlined from a table function call
+	bool IsInsideInlinedCall() const;
 
 	//! Records a BaseTableRef's name, alias and columns as local for correlated subquery detection
 	void TrackLocalTable(const TableRef &ref);
@@ -200,6 +219,10 @@ private:
 private:
 	Binder &binder;
 	optional_ptr<RemoteBindAnalyzer> parent;
+	//! How many analyzers enclose this one, used to stop inlining calls that expand without bound
+	idx_t depth = 0;
+	//! The table function call this analyzer's subquery was inlined from, if any
+	optional_ptr<const string> inlined_call;
 	unique_ptr<RemotePushdownState> owned_pushdown_state;
 	RemotePushdownState &pushdown_state;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries

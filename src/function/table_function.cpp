@@ -83,6 +83,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	// the behaviour is taken over one member at a time - the declaration stays behind on the definition
 	bind = function.bind;
 	bind_replace = function.bind_replace;
+	constant_replace = function.constant_replace;
 	bind_operator = function.bind_operator;
 	init_global = function.init_global;
 	init_local = function.init_local;
@@ -168,10 +169,11 @@ TableFunction::TableFunction() : TableFunction("", {}, nullptr, nullptr, nullptr
 }
 
 bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
-	return bind == rhs.bind && bind_replace == rhs.bind_replace && bind_operator == rhs.bind_operator &&
-	       init_global == rhs.init_global && init_local == rhs.init_local && function == rhs.function &&
-	       in_out_function == rhs.in_out_function && in_out_function_final == rhs.in_out_function_final &&
-	       statistics == rhs.statistics && dependency == rhs.dependency && cardinality == rhs.cardinality &&
+	return bind == rhs.bind && bind_replace == rhs.bind_replace && constant_replace == rhs.constant_replace &&
+	       bind_operator == rhs.bind_operator && init_global == rhs.init_global && init_local == rhs.init_local &&
+	       function == rhs.function && in_out_function == rhs.in_out_function &&
+	       in_out_function_final == rhs.in_out_function_final && statistics == rhs.statistics &&
+	       dependency == rhs.dependency && cardinality == rhs.cardinality &&
 	       pushdown_complex_filter == rhs.pushdown_complex_filter && pushdown_expression == rhs.pushdown_expression &&
 	       to_string == rhs.to_string && to_sql == rhs.to_sql && table_scan_progress == rhs.table_scan_progress &&
 	       table_in_out_progress == rhs.table_in_out_progress && get_partition_data == rhs.get_partition_data &&

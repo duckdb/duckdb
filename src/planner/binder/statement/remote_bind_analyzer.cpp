@@ -8,6 +8,7 @@
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -70,7 +71,7 @@ RemoteBindAnalyzer::RemoteBindAnalyzer(Binder &binder)
 }
 
 RemoteBindAnalyzer::RemoteBindAnalyzer(optional_ptr<RemoteBindAnalyzer> parent_p)
-    : binder(parent_p->binder), parent(parent_p), pushdown_state(parent->pushdown_state) {
+    : binder(parent_p->binder), parent(parent_p), depth(parent_p->depth + 1), pushdown_state(parent->pushdown_state) {
 	// inherit table / column names from parent (for correlated subquery detection)
 	local_table_names = parent->local_table_names;
 }
@@ -138,16 +139,24 @@ optional_ptr<CatalogEntry> RemoteBindAnalyzer::LookupEntry(const Identifier &cat
 	    OnEntryNotFound::RETURN_NULL);
 }
 
-bool RemoteBindAnalyzer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup,
-                                                   const vector<Identifier> &schema_path) {
+optional_ptr<CatalogEntry> RemoteBindAnalyzer::LookupEntryInLocalCatalogs(const EntryLookupInfo &lookup,
+                                                                          const vector<Identifier> &schema_path,
+                                                                          CatalogType required_type) {
+	FindRemoteCatalogsInSearchPath();
 	for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
 		// if the name specifies a schema use it, otherwise use the search path schema
 		auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
-		if (LookupEntry(local_entry.GetCatalog(), lookup, schema)) {
-			return true;
+		auto entry = LookupEntry(local_entry.GetCatalog(), lookup, schema);
+		if (entry && (required_type == CatalogType::INVALID || entry->type == required_type)) {
+			return entry;
 		}
 	}
-	return false;
+	return nullptr;
+}
+
+bool RemoteBindAnalyzer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup,
+                                                   const vector<Identifier> &schema_path) {
+	return LookupEntryInLocalCatalogs(lookup, schema_path) != nullptr;
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::ResolveRemoteCatalog(const Identifier &catalog_name,
@@ -664,6 +673,10 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(SetOperationNode &node) {
 		// for now just be safe and skip pushdown into individual queries in this scenario
 		return result;
 	}
+	if (IsInsideInlinedCall()) {
+		// an inlined table function call may reference earlier FROM items, which a child pushed on its own cannot see
+		return result;
+	}
 	for (idx_t i = 0; i < node.children.size(); i++) {
 		FinishPushdown(node.children[i], child_results[i]);
 	}
@@ -843,7 +856,146 @@ void RemoteBindAnalyzer::TrackLocalTable(const TableRef &ref) {
 	}
 }
 
+//! The constant_replace callback that every overload of the table function shares, if any
+static table_function_constant_replace_t GetConstantReplace(optional_ptr<CatalogEntry> entry) {
+	if (!entry || entry->type != CatalogType::TABLE_FUNCTION_ENTRY) {
+		return nullptr;
+	}
+	table_function_constant_replace_t result = nullptr;
+	for (auto &function : entry->Cast<TableFunctionCatalogEntry>().functions.functions) {
+		if (!function->constant_replace || (result && result != function->constant_replace)) {
+			return nullptr;
+		}
+		result = function->constant_replace;
+	}
+	return result;
+}
+
+table_function_constant_replace_t RemoteBindAnalyzer::FindConstantReplace(const FunctionExpression &func_expr) {
+	Identifier catalog_name;
+	vector<Identifier> schema_path;
+	if (!ResolveQualification(func_expr.GetQualifiedName(), catalog_name, schema_path)) {
+		return nullptr;
+	}
+	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, func_expr.GetQualifiedName());
+	if (!catalog_name.empty()) {
+		auto catalog = Catalog::GetCatalogEntry(binder.context, catalog_name);
+		if (!catalog || catalog->Supports(RemoteCapability::EXECUTE_QUERY_NODE)) {
+			return nullptr;
+		}
+		// use the qualification as the binder resolves it, e.g. "system.query" names the system catalog
+		return GetConstantReplace(LookupEntry(catalog_name, func_lookup, schema_path));
+	}
+	// spare functions without the callback the lookup below, which may reach a remote catalog
+	EntryLookupInfo local_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
+	if (!GetConstantReplace(LookupEntryInLocalCatalogs(local_lookup, schema_path))) {
+		return nullptr;
+	}
+	// look the name up like the binder does, so an entry earlier in the search path (remote catalogs included)
+	// shadows the function
+	if (schema_path.empty()) {
+		return GetConstantReplace(Catalog::GetEntry(binder.context, func_lookup, OnEntryNotFound::RETURN_NULL));
+	}
+	return GetConstantReplace(LookupEntry(catalog_name, func_lookup, schema_path));
+}
+
+bool RemoteBindAnalyzer::IsInliningCall(const string &call) const {
+	for (auto analyzer = this; analyzer; analyzer = analyzer->parent.get()) {
+		if (analyzer->inlined_call && *analyzer->inlined_call == call) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool RemoteBindAnalyzer::IsInsideInlinedCall() const {
+	for (auto analyzer = this; analyzer; analyzer = analyzer->parent.get()) {
+		if (analyzer->inlined_call) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool RemoteBindAnalyzer::TryInlineTableFunction(unique_ptr<TableRef> &ref, string &inlined_call) {
+	auto &table_function = ref->Cast<TableFunctionRef>();
+	// calls that expand to calls of their own would be inlined without bound, so past the depth limit or the number
+	// of calls the expression depth allows the binder handles the call and reports the error
+	auto max_depth = Settings::Get<MaxExpressionDepthSetting>(binder.context);
+	if (depth > max_depth || pushdown_state.inlined_call_count >= max_depth) {
+		return false;
+	}
+	// the binder ignores WITH ORDINALITY on a call that is replaced, but a subquery cannot carry it
+	if (table_function.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
+		return false;
+	}
+	if (!table_function.function || table_function.function->GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &func_expr = table_function.function->Cast<FunctionExpression>();
+	auto &arguments = func_expr.GetArgumentsMutable();
+	for (auto &argument : arguments) {
+		if (argument.HasName()) {
+			return false;
+		}
+	}
+	auto constant_replace = FindConstantReplace(func_expr);
+	if (!constant_replace) {
+		return false;
+	}
+	vector<Value> values;
+	for (auto &argument : arguments) {
+		auto &expr = argument.GetExpressionMutable();
+		if (expr->GetExpressionClass() != ExpressionClass::CONSTANT) {
+			// fold e.g. 'SELECT ...'::VARCHAR into a constant
+			RewriteTableFunctionArgument(expr);
+			if (expr->GetExpressionClass() != ExpressionClass::CONSTANT) {
+				return false;
+			}
+			// the folded value may come from catalog entries such as macros, which a prepared statement does not
+			// track
+			binder.SetAlwaysRequireRebind();
+		}
+		values.push_back(expr->Cast<ConstantExpression>().GetLiteral().ToValue());
+	}
+	auto call = func_expr.ToString();
+	if (IsInliningCall(call)) {
+		// the call expands to itself, which the binder reports
+		return false;
+	}
+	auto replacement = constant_replace(binder.context, values);
+	if (!replacement || replacement->type != TableReferenceType::SUBQUERY) {
+		return false;
+	}
+	auto &subquery = replacement->Cast<SubqueryRef>();
+	if (subquery.sample && table_function.sample) {
+		// a subquery carries a single sample, the binder applies both
+		return false;
+	}
+	// like the binder, apply the alias, column aliases and TABLESAMPLE of the call to the subquery
+	if (!table_function.alias.empty()) {
+		subquery.alias = table_function.alias;
+	}
+	if (!table_function.column_name_alias.empty()) {
+		subquery.column_name_alias = std::move(table_function.column_name_alias);
+	}
+	if (table_function.sample) {
+		subquery.sample = std::move(table_function.sample);
+	}
+	// the call may reference earlier FROM items, so the exported SQL must keep LATERAL. Binding treats an explicit
+	// LATERAL like a generated subquery. A sampled subquery cannot be LATERAL, and cannot be correlated either
+	if (!subquery.sample) {
+		subquery.lateral = SubqueryLateralType::EXPLICIT;
+	}
+	inlined_call = std::move(call);
+	pushdown_state.inlined_call_count++;
+	ref = std::move(replacement);
+	return true;
+}
+
 CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<TableRef> &ref) {
+	string inlined_call;
+	bool inlined = ref->type == TableReferenceType::TABLE_FUNCTION && TryInlineTableFunction(ref, inlined_call);
 	CatalogPushdownResult result;
 	switch (ref->type) {
 	case TableReferenceType::BASE_TABLE:
@@ -853,7 +1005,7 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<TableRef> &ref) {
 		result = Rewrite(ref->Cast<JoinRef>());
 		break;
 	case TableReferenceType::SUBQUERY:
-		result = Rewrite(ref->Cast<SubqueryRef>());
+		result = Rewrite(ref->Cast<SubqueryRef>(), inlined ? &inlined_call : nullptr);
 		break;
 	case TableReferenceType::EXPRESSION_LIST:
 		result = Rewrite(ref->Cast<ExpressionListRef>());
@@ -892,8 +1044,9 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(ExpressionListRef &ref) {
 	return result;
 }
 
-CatalogPushdownResult RemoteBindAnalyzer::Rewrite(SubqueryRef &ref) {
+CatalogPushdownResult RemoteBindAnalyzer::Rewrite(SubqueryRef &ref, optional_ptr<const string> inlined_call) {
 	RemoteBindAnalyzer child_binder(this);
+	child_binder.inlined_call = inlined_call;
 	auto result = child_binder.Rewrite(*ref.subquery->node);
 	if (result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE) {
 		TrackLocalTable(ref);
@@ -930,34 +1083,30 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteTableFunctionOnly(TableFunction
 	// we have an unqualified table function
 	// this function can either live in a local / system catalog, or in a remote (if it is in the search path)
 	// check the search path
-	FindRemoteCatalogsInSearchPath();
 	EntryLookupInfo func_lookup(CatalogType::TABLE_FUNCTION_ENTRY, QualifiedName(func_expr.FunctionName()));
-	for (auto &local_entry : pushdown_state.local_catalogs_in_search_path) {
-		auto schema = schema_path.empty() ? local_entry.GetSchemaPath() : schema_path;
-		auto entry = LookupEntry(local_entry.GetCatalog(), func_lookup, schema);
-		if (entry && entry->type == CatalogType::TABLE_FUNCTION_ENTRY) {
-			auto &tf_entry = entry->Cast<TableFunctionCatalogEntry>();
-			bool is_set_returning = false;
-			for (auto &func : tf_entry.functions.functions) {
-				if (func->return_type == TableFunctionReturnType::SET_RETURNING_FUNCTION) {
-					is_set_returning = true;
-					break;
-				}
+	auto entry = LookupEntryInLocalCatalogs(func_lookup, schema_path, CatalogType::TABLE_FUNCTION_ENTRY);
+	if (entry) {
+		auto &tf_entry = entry->Cast<TableFunctionCatalogEntry>();
+		bool is_set_returning = false;
+		for (auto &func : tf_entry.functions.functions) {
+			if (func->return_type == TableFunctionReturnType::SET_RETURNING_FUNCTION) {
+				is_set_returning = true;
+				break;
 			}
-			if (!is_set_returning) {
-				// TABLE_RETURNING_FUNCTION - blocks pushdown; track alias so correlated
-				// refs from nested lateral subqueries are detected
-				TrackLocalTable(ref);
-				return CatalogPushdownResult::Unknown();
-			}
-			// SET_RETURNING_FUNCTION: neutral, recurse into args
-			// the generic TableRef dispatch records the function so a remote catalog can veto it
-			auto result = CatalogPushdownResult::NoCatalogReference();
-			for (auto &arg : func_expr.GetArgumentsMutable()) {
-				result = Merge(std::move(result), RewriteTableFunctionArgument(arg.GetExpressionMutable()));
-			}
-			return result;
 		}
+		if (!is_set_returning) {
+			// TABLE_RETURNING_FUNCTION - blocks pushdown; track alias so correlated
+			// refs from nested lateral subqueries are detected
+			TrackLocalTable(ref);
+			return CatalogPushdownResult::Unknown();
+		}
+		// SET_RETURNING_FUNCTION: neutral, recurse into args
+		// the generic TableRef dispatch records the function so a remote catalog can veto it
+		auto result = CatalogPushdownResult::NoCatalogReference();
+		for (auto &arg : func_expr.GetArgumentsMutable()) {
+			result = Merge(std::move(result), RewriteTableFunctionArgument(arg.GetExpressionMutable()));
+		}
+		return result;
 	}
 	// we did not find the table function in a local catalog
 	if (pushdown_state.remote_catalogs_in_search_path.size() == 1) {
