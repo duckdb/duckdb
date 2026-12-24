@@ -149,8 +149,8 @@ private:
 	static string_t AssignString(BaseStatistics &stats, const string_t &input, bool is_min);
 	static void MergeStats(BaseStatistics &stats, string_t &target, StringStatsType &target_type,
 	                       const string_t &source, StringStatsType source_type, bool is_min);
-	//! Merges source into the target min (or max) bound, returns whether source replaced it
-	static inline bool MergeBound(string_t &target, StringStatsType &target_type, const string_t &source,
+	//! Returns whether source replaces the target min (or max) bound, otherwise updates the target type
+	static inline bool MergeBound(const string_t &target, StringStatsType &target_type, const string_t &source,
 	                              StringStatsType source_type, bool is_min);
 };
 
