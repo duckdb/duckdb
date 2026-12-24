@@ -565,7 +565,8 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// which is a different order, so pruning on them silently drops rows - the specification requires readers to
 	// ignore all statistics of such a column, whether it declares TYPE_ORDER or no column order at all.
 	// See test/sql/copy/parquet/int96_invalid_stats.test
-	if (schema.parquet_type == Type::INT96) {
+	// The column order of a column with an unrecognized logical type must be ignored, and so must its statistics
+	if (schema.parquet_type == Type::INT96 || schema.unrecognized_logical_type) {
 		auto unknown_stats = BaseStatistics::CreateUnknown(type);
 		return unknown_stats.ToUnique();
 	}
