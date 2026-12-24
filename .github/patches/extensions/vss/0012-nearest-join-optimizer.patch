@@ -1,5 +1,5 @@
 diff --git a/src/hnsw/hnsw_optimize_join.cpp b/src/hnsw/hnsw_optimize_join.cpp
-index ab50b8d..e71b035 100644
+index ab50b8d..b5a59c9 100644
 --- a/src/hnsw/hnsw_optimize_join.cpp
 +++ b/src/hnsw/hnsw_optimize_join.cpp
 @@ -1,22 +1,18 @@
@@ -33,7 +33,7 @@ index ab50b8d..e71b035 100644
  #include "duckdb/planner/expression_iterator.hpp"
  #include "duckdb/storage/data_table.hpp"
  #include "duckdb/storage/table/scan_state.hpp"
-@@ -197,1321 +193,337 @@ InsertionOrderPreservingMap<string> PhysicalHNSWIndexJoin::ParamsToString() cons
+@@ -197,1321 +193,344 @@ InsertionOrderPreservingMap<string> PhysicalHNSWIndexJoin::ParamsToString() cons
  // Logical Operator
  //------------------------------------------------------------------------------
  
@@ -1185,7 +1185,7 @@ index ab50b8d..e71b035 100644
 -		return false;
 -	}
 -	auto &aggregate = cursor->Cast<LogicalAggregate>();
- 
+-
 -	// A single arg_min aggregate over a single group (the correlation key).
 -	if (aggregate.expressions.size() != 1 || aggregate.groups.size() != 1) {
 -		return false;
@@ -1201,11 +1201,11 @@ index ab50b8d..e71b035 100644
 -	if (agg_expr.GetChildren().size() < 2 || agg_expr.GetChildren().size() > 3) {
 -		return false;
 -	}
--
+ 
 -	int64_t k_value = 1;
 -	if (agg_expr.GetChildren().size() == 3) {
 -		if (agg_expr.GetChildren()[2]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-+		// the target has to be a (projected) scan of a DuckDB table without filters
++		// the target has to be a (projected) scan of a DuckDB table without filters or a sample
 +		vector<reference<LogicalProjection>> projections;
 +		auto get_ptr = GetTargetScan(*join.children[1], projections);
 +		if (!get_ptr) {
@@ -1257,14 +1257,19 @@ index ab50b8d..e71b035 100644
 -	std::function<bool(LogicalOperator &)> has_cte_ref = [&](LogicalOperator &op) -> bool {
 -		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 -			return true;
--		}
++		auto &get = *get_ptr;
++		if (get.function.GetName() != "seq_scan" || get.table_filters.HasFilters() || get.dynamic_filters ||
++		    get.extra_info.sample_options) {
++			return false;
+ 		}
 -		for (auto &c : op.children) {
 -			if (has_cte_ref(*c)) {
 -				return true;
--			}
-+		auto &get = *get_ptr;
-+		if (get.function.GetName() != "seq_scan" || get.table_filters.HasFilters() || get.dynamic_filters) {
-+			return false;
++		// the index join fetches whole columns and row ids only
++		for (auto &column_id : get.GetColumnIds()) {
++			if (column_id.HasChildren() || (column_id.IsVirtualColumn() && !column_id.IsRowIdColumn())) {
++				return false;
+ 			}
  		}
 -		return false;
 -	};
@@ -1601,7 +1606,7 @@ index ab50b8d..e71b035 100644
  //------------------------------------------------------------------------------
  // Register
 diff --git a/test/sql/hnsw/hnsw_lateral_join_plan.test b/test/sql/hnsw/hnsw_lateral_join_plan.test
-index 2c176f4..2156412 100644
+index 2c176f4..067e9af 100644
 --- a/test/sql/hnsw/hnsw_lateral_join_plan.test
 +++ b/test/sql/hnsw/hnsw_lateral_join_plan.test
 @@ -2,13 +2,9 @@
@@ -1621,7 +1626,7 @@ index 2c176f4..2156412 100644
  
  require vss
  
-@@ -107,3 +103,68 @@ ORDER BY a_id, b_str;
+@@ -107,3 +103,133 @@ ORDER BY a_id, b_str;
  1	b	4	B
  2	a	1	A
  2	b	4	B
@@ -1690,3 +1695,68 @@ index 2c176f4..2156412 100644
 +----
 +1	a
 +2	b
++
++# The index join fetches whole columns and row ids only. Single fields of nested columns, sampled targets and
++# row numbers use the regular plan
++statement ok
++CREATE TABLE c AS
++SELECT i AS c_id, {'k': i}::VARIANT AS c_var, {'x': i} AS c_st, [i, i, i]::FLOAT[3] AS c_vec FROM range(1, 7) r(i);
++
++statement ok
++CREATE INDEX c_idx ON c USING HNSW (c_vec);
++
++query II
++EXPLAIN SELECT a_id, c.c_st.x FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, c.c_st.x FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++query II
++EXPLAIN SELECT a_id, c.c_var.k FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query IT
++SELECT a_id, c.c_var.k FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++query II
++EXPLAIN SELECT a_id, c_id FROM a JOIN c TABLESAMPLE system(0%) NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, c_id FROM a JOIN c TABLESAMPLE system(0%) NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++
++query II
++EXPLAIN SELECT a_id, t.rn FROM a JOIN (SELECT row_number() OVER () AS rn, c_vec FROM c) t
++NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.c_vec);
++----
++physical_plan	<!REGEX>:.*HNSW_INDEX_JOIN.*
++
++query II
++SELECT a_id, t.rn FROM a JOIN (SELECT row_number() OVER () AS rn, c_vec FROM c) t
++NEAREST 1 BY DISTANCE array_distance(a.a_vec, t.c_vec) ORDER BY a_id;
++----
++1	2
++2	5
++
++# Whole nested columns and row ids keep using the index
++query II
++EXPLAIN SELECT a_id, c.c_st, c.c_var, c.rowid FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec);
++----
++physical_plan	<REGEX>:.*HNSW_INDEX_JOIN.*
++
++query ITTI
++SELECT a_id, c.c_st, c.c_var, c.rowid FROM a JOIN c NEAREST 1 BY DISTANCE array_distance(a.a_vec, c.c_vec) ORDER BY a_id;
++----
++1	{'x': 2}	{'k': 2}	1
++2	{'x': 5}	{'k': 5}	4
