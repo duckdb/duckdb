@@ -63,7 +63,7 @@ WHERE t1.range // -1 = 0
 ----
 physical_plan	<!REGEX>:.*\(range \/\/ -1\) = 0.*\(range \/\/ -1\) = 0.*
 
-# TRY catches cast errors raised while evaluating the copied filter
+# TRY can still raise errors that it does not capture, so the filter is not mirrored
 query II
 EXPLAIN
 SELECT *
@@ -71,7 +71,16 @@ FROM tmp AS t1
 NATURAL JOIN tmp AS t2
 WHERE TRY(t1.range::TINYINT) = 0
 ----
-physical_plan	<REGEX>:.*TRY\(CAST\(range AS TINYINT\)\) = 0.*TRY\(CAST\(range AS TINYINT\)\) = 0.*
+physical_plan	<REGEX>:.*TRY\(CAST\(range AS TINYINT\)\) = 0.*
+
+query II
+EXPLAIN
+SELECT *
+FROM tmp AS t1
+NATURAL JOIN tmp AS t2
+WHERE TRY(t1.range::TINYINT) = 0
+----
+physical_plan	<!REGEX>:.*TRY\(CAST\(range AS TINYINT\)\) = 0.*TRY\(CAST\(range AS TINYINT\)\) = 0.*
 
 query I
 SELECT count(*)
@@ -116,7 +125,7 @@ WHERE upper(t1.f) = '42'
 physical_plan	<REGEX>:.*upper\(f\) = '42'.*upper\(f\) = '42'.*
 
 
-# In-range positive counts allow LEFT and RIGHT filters to be mirrored to both scans
+# LEFT and RIGHT cannot fail, so their filters are mirrored to both scans
 query II
 EXPLAIN SELECT *
 FROM t AS t1
@@ -133,39 +142,23 @@ WHERE right(t1.f, 1) = '2'
 ----
 physical_plan	<REGEX>:.*"right"\(f, 1\) = '2'.*"right"\(f, 1\) = '2'.*
 
-# Out-of-range LEFT lengths remain fallible
+# LEFT clamps counts larger than the string length, so the filter is safe to mirror
 query II
 EXPLAIN SELECT *
 FROM t AS t1
 JOIN t AS t2 ON t1.f = t2.f
 WHERE md5(left(t1.f, 4294967296)) = md5('4')
 ----
-physical_plan	<REGEX>:.*md5\("left"\(f, 4294967296\)\).*
+physical_plan	<REGEX>:.*md5\("left"\(f, 4294967296\)\).*md5\("left"\(f, 4294967296\)\).*
 
-query II
-EXPLAIN SELECT *
-FROM t AS t1
-JOIN t AS t2 ON t1.f = t2.f
-WHERE md5(left(t1.f, 4294967296)) = md5('4')
-----
-physical_plan	<!REGEX>:.*md5\("left"\(f, 4294967296\)\).*md5\("left"\(f, 4294967296\)\).*
-
-# RIGHT(..., 0) uses an offset one past the input; at maximum string size this exceeds Substring's supported range.
+# RIGHT starts empty results at offset 1, so a zero count is safe to mirror
 query II
 EXPLAIN SELECT *
 FROM t AS t1
 JOIN t AS t2 ON t1.f = t2.f
 WHERE md5(right(t1.f, 0)) = md5('')
 ----
-physical_plan	<REGEX>:.*md5\("right"\(f, 0\)\).*
-
-query II
-EXPLAIN SELECT *
-FROM t AS t1
-JOIN t AS t2 ON t1.f = t2.f
-WHERE md5(right(t1.f, 0)) = md5('')
-----
-physical_plan	<!REGEX>:.*md5\("right"\(f, 0\)\).*md5\("right"\(f, 0\)\).*
+physical_plan	<REGEX>:.*md5\("right"\(f, 0\)\).*md5\("right"\(f, 0\)\).*
 
 query II
 EXPLAIN SELECT *

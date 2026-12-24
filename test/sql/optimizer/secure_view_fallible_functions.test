@@ -82,3 +82,19 @@ query I
 SELECT id FROM visible_secrets WHERE timezone_minute(i) IS NULL
 ----
 2
+
+require icu
+
+statement ok
+CREATE TABLE timezone_secrets AS FROM (VALUES (1, 'salary 90000'), (2, 'UTC')) v(id, note);
+
+statement ok
+CREATE SECURE VIEW visible_timezone_secrets AS
+	SELECT * FROM timezone_secrets WHERE lower(note) NOT LIKE '%salary%';
+
+# TRY does not catch unknown-timezone errors, so the hidden row must not reach this expression.
+query I
+SELECT id FROM visible_timezone_secrets
+WHERE TRY(TIMESTAMP '2026-01-01' AT TIME ZONE note) IS NOT NULL;
+----
+2

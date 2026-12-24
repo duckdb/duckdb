@@ -112,6 +112,17 @@ SELECT * FROM integers i1, integers i2 WHERE i1.i IN ((SELECT * FROM integers)) 
 2	2
 3	3
 
+# A fallible predicate must not be evaluated on rows excluded by another filter.
+statement ok
+CREATE TABLE like_patterns AS FROM (VALUES ('x%'), ('x$')) v(pattern);
+
+query I
+SELECT count(*) FROM like_patterns
+WHERE lower(trim(pattern)) = 'x%'
+	AND TRY('xyz' LIKE pattern ESCAPE '$');
+----
+1
+
 # DELIM join
 # correlated exists: turn into semi join
 query I

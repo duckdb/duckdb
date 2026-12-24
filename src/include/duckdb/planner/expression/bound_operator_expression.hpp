@@ -33,7 +33,6 @@ public:
 	string ToString() const override;
 
 	bool Equals(const BaseExpression &other) const override;
-	bool CanThrow() const override;
 
 	unique_ptr<Expression> Copy() const override;
 
