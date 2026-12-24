@@ -99,6 +99,12 @@ SELECT count(*) FROM (SELECT unnest(['bbbbbbbbbbbbc', 'bbbbbbbbbbbb' || repeat('
 ----
 1
 
+# an exact value that ties with a truncated bound leaves the max truncated
+query I
+SELECT count(*) FROM (SELECT unnest(['bbbbbbbbbbbb', repeat('b', 100001)]) AS x) WHERE x > 'bbbbbbbbbbbb';
+----
+1
+
 # the bounds of TYPE elements are their serialized bytes, also when they are not inlined
 query I
 SELECT count(*) FROM (SELECT unnest([get_type(1), NULL, get_type('a'), get_type({'a': 1, 'b': 'x', 'c': [1.5]})]) AS x) WHERE x = get_type(1);
