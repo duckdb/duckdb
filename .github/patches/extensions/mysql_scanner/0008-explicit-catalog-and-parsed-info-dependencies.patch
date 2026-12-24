@@ -1,0 +1,23 @@
+diff --git a/database-connector/src/attached/attached_table.cpp b/database-connector/src/attached/attached_table.cpp
+--- a/database-connector/src/attached/attached_table.cpp
++++ b/database-connector/src/attached/attached_table.cpp
+@@ -1,6 +1,7 @@
+ #include "dbconnector/attached/attached_table.hpp"
+ 
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
++#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+ #include "duckdb/catalog/catalog_transaction.hpp"
+ 
+ namespace dbconnector {
+diff --git a/src/include/mysql_sql_writer.hpp b/src/include/mysql_sql_writer.hpp
+--- a/src/include/mysql_sql_writer.hpp
++++ b/src/include/mysql_sql_writer.hpp
+@@ -22,6 +22,8 @@
+ #include "mysql_types.hpp"
+ 
+ namespace duckdb {
++struct AlterTableInfo;
++struct DropInfo;
+ class BaseTableRef;
+ class CaseExpression;
+ class TableCatalogEntry;
