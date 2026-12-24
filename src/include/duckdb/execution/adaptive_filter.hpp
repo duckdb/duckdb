@@ -10,7 +10,6 @@
 
 #include "duckdb/planner/table_filter_set.hpp"
 #include "duckdb/common/common.hpp"
-#include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/time_point.hpp"
@@ -52,6 +51,7 @@ public:
 private:
 	vector<pair<string, string>> BuildInitInfo(AdaptiveFilterSource source,
 	                                           const vector<idx_t> &filter_identities) const;
+	void PlanNextSwap();
 
 private:
 	vector<idx_t> permutation;
@@ -68,7 +68,8 @@ private:
 	double prev_mean = 0;
 	bool observe = false;
 	bool warmup = false;
-	unique_ptr<RandomEngine> generator;
+	bool measure_execute = false;
+	uint64_t rng_state = 0;
 	shared_ptr<Logger> logger;
 	string log_file_path;
 };
