@@ -693,3 +693,125 @@ TEST_CASE("Table in-out functions can report progress", "[tablefunction]") {
 	REQUIRE(result->HasError());
 	REQUIRE(StringUtil::Contains(result->GetError(), "UNSUPPORTED_SINK"));
 }
+
+// Echoes a BIGINT and a VARCHAR input row. It keeps a reference to the input vectors of every third row, and an owning
+// copy of the BIGINT input's validity mask of every row (which shares the bitmap, but not the vector buffer). It
+// reports whether the kept vectors and the kept mask still hold the earlier row's values once the operator has set up
+// the next row, and whether those checks ran. With MUTATE, it also turns its BIGINT input vector into a flat vector, as
+// a function may do with its input.
+template <bool MUTATE>
+struct InputRetainingEcho {
+	struct LocalState : public LocalTableFunctionState {
+		idx_t row = 0;
+		unique_ptr<Vector> kept_value;
+		unique_ptr<Vector> kept_label;
+		Value expected_value;
+		Value expected_label;
+		bool has_kept_mask = false;
+		bool kept_mask_valid = false;
+		ValidityMask kept_mask;
+	};
+
+	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,
+	                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
+		return_types.emplace_back(LogicalType::BIGINT);
+		names.emplace_back("value");
+		return_types.emplace_back(LogicalType::VARCHAR);
+		names.emplace_back("label");
+		return_types.emplace_back(LogicalType::BOOLEAN);
+		names.emplace_back("kept_ok");
+		return_types.emplace_back(LogicalType::BOOLEAN);
+		names.emplace_back("kept_checked");
+		return_types.emplace_back(LogicalType::BOOLEAN);
+		names.emplace_back("mask_ok");
+		return make_uniq<TableFunctionData>();
+	}
+
+	static unique_ptr<LocalTableFunctionState> LocalInit(ExecutionContext &context, TableFunctionInitInput &input,
+	                                                     GlobalTableFunctionState *global_state) {
+		return make_uniq<LocalState>();
+	}
+
+	static OperatorResultType Function(ExecutionContext &context, TableFunctionInput &data, DataChunk &input,
+	                                   DataChunk &output) {
+		auto &state = data.local_state->Cast<LocalState>();
+		bool kept_ok = true;
+		bool kept_checked = false;
+		if (state.kept_value) {
+			kept_ok = Value::NotDistinctFrom(state.kept_value->GetValue(0), state.expected_value) &&
+			          Value::NotDistinctFrom(state.kept_label->GetValue(0), state.expected_label);
+			kept_checked = true;
+		}
+		bool mask_ok = !state.has_kept_mask || state.kept_mask.RowIsValid(0) == state.kept_mask_valid;
+		auto value = input.data[0].GetValue(0);
+		auto label = input.data[1].GetValue(0);
+		output.data[0].Append(value);
+		output.data[1].Append(label);
+		output.data[2].Append(Value::BOOLEAN(kept_ok));
+		output.data[3].Append(Value::BOOLEAN(kept_checked));
+		output.data[4].Append(Value::BOOLEAN(mask_ok));
+		output.SetChildCardinality(1);
+
+		state.kept_value.reset();
+		state.kept_label.reset();
+		if (state.row++ % 3 == 1) {
+			state.kept_value = make_uniq<Vector>(LogicalType::BIGINT);
+			state.kept_value->Reference(input.data[0]);
+			state.kept_label = make_uniq<Vector>(LogicalType::VARCHAR);
+			state.kept_label->Reference(input.data[1]);
+			state.expected_value = value;
+			state.expected_label = label;
+		}
+		state.kept_mask = ConstantVector::Validity(input.data[0]);
+		state.kept_mask_valid = !value.IsNull();
+		state.has_kept_mask = true;
+		if (MUTATE) {
+			input.data[0].SetVectorType(VectorType::FLAT_VECTOR);
+		}
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+
+	static void Register(Connection &con, const string &name) {
+		con.BeginTransaction();
+		auto &catalog = Catalog::GetSystemCatalog(*con.context);
+		TableFunction function(Identifier(name), {LogicalType::BIGINT, LogicalType::VARCHAR}, nullptr, Bind, nullptr,
+		                       LocalInit);
+		function.in_out_function = Function;
+		CreateTableFunctionInfo info(function);
+		catalog.CreateTableFunction(*con.context, info);
+		con.Commit();
+	}
+};
+
+TEST_CASE("Lateral table in-out functions may keep references to their input", "[tablefunction]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	InputRetainingEcho<false>::Register(con, "input_keeping_echo");
+	InputRetainingEcho<true>::Register(con, "input_flattening_echo");
+
+	for (auto &function : {"input_keeping_echo", "input_flattening_echo"}) {
+		for (auto &threads : {"1", "4"}) {
+			REQUIRE_NO_FAIL(con.Query(string("SET threads=") + threads));
+			auto result = con.Query(StringUtil::Format(R"(
+				SELECT count(*), sum(echoed.value), sum(length(echoed.label)), bool_and(echoed.kept_ok),
+				       count(*) FILTER (WHERE echoed.value IS DISTINCT FROM v OR echoed.label IS DISTINCT FROM l),
+				       count(*) FILTER (WHERE echoed.kept_checked) > 1000, bool_and(echoed.mask_ok)
+				FROM (
+					SELECT CASE WHEN i %% 7 = 0 THEN NULL ELSE i END AS v,
+					       CASE WHEN i %% 5 = 0 THEN NULL ELSE 'a label longer than twelve ' || i END AS l
+					FROM range(5000) t(i)
+				) outer_rows,
+				LATERAL %s(v, l) echoed
+			)",
+			                                           function));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(CHECK_COLUMN(result, 0, {5000}));
+			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(10710715)}));
+			REQUIRE(CHECK_COLUMN(result, 2, {Value::HUGEINT(123112)}));
+			REQUIRE(CHECK_COLUMN(result, 3, {true}));
+			REQUIRE(CHECK_COLUMN(result, 4, {0}));
+			REQUIRE(CHECK_COLUMN(result, 5, {true}));
+			REQUIRE(CHECK_COLUMN(result, 6, {true}));
+		}
+	}
+}
