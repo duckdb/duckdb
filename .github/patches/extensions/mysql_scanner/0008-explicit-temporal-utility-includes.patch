@@ -1,0 +1,18 @@
+diff --git a/src/mysql_parameter.cpp b/src/mysql_parameter.cpp
+--- a/src/mysql_parameter.cpp
++++ b/src/mysql_parameter.cpp
+@@ -1,4 +1,5 @@
+ #include "mysql_parameter.hpp"
++#include "duckdb/common/types/date.hpp"
+ 
+ #include "duckdb.hpp"
+ #include "duckdb/common/types/datetime.hpp"
+diff --git a/src/mysql_result.cpp b/src/mysql_result.cpp
+--- a/src/mysql_result.cpp
++++ b/src/mysql_result.cpp
+@@ -1,4 +1,5 @@
+ #include "mysql_result.hpp"
++#include "duckdb/common/types/date.hpp"
+ 
+ #include <cstdint>
+ 
