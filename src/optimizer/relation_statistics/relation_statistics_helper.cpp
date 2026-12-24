@@ -431,6 +431,17 @@ shared_ptr<BaseStatistics> RelationStatisticsHelper::DeriveListStats(Expression 
 	return shared_ptr<BaseStatistics>(callback_stats.release());
 }
 
+//! Caps a key's domains by its derived range, keeping HLL/EXACT sources, which SelectTotalDomain ranks above MIN_MAX
+static void CapDomainsByRange(DistinctCount &total_domain, DistinctCount &current_domain, idx_t range) {
+	auto range_count = CardinalityValue(range);
+	if (range_count < total_domain.distinct_count) {
+		auto source = total_domain.source == DistinctCountSource::CARDINALITY ? DistinctCountSource::MIN_MAX
+		                                                                      : total_domain.source;
+		total_domain = DistinctCount(range_count, source);
+	}
+	current_domain.distinct_count = MinValue(current_domain.distinct_count, range_count);
+}
+
 //! Distinct counts of INTERVAL, FLOAT and DOUBLE values fold values that differ (month and day fields, NaN payloads),
 //! and a VARIANT can hold such a value
 static bool CountsFoldedValues(const LogicalType &type) {
@@ -500,8 +511,7 @@ static bool KeepsInputValuesApart(const Expression &expression, ClientContext &c
 }
 
 optional<ExpressionDomain>
-RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, ColumnBinding binding,
-                                                const RelationColumnStatsLookup &child_columns,
+RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, const RelationColumnStatsLookup &child_columns,
                                                 CardinalityValue cardinality, ClientContext &context) {
 	auto expression_binding = GetChildColumnBinding(expression);
 	DistinctCount distinct_count(cardinality, DistinctCountSource::CARDINALITY);
@@ -518,14 +528,19 @@ RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, ColumnBi
 	if (is_column && !child_column) {
 		return {};
 	}
-	// a computed key over a column without statistics has no domain, as on main
+	// a computed key over a column without statistics has no domain
 	if (child_column) {
 		// a computed key can turn a NULL input into a group the input's count leaves out
 		auto input_can_be_null = !child_column->base_stats || child_column->base_stats->CanHaveNull();
 		// a counted value can stand for several values that year(v) or a cast to BIT tell apart
 		auto splits_input_values = CountsFoldedValues(expression_binding.expression->GetReturnType()) &&
 		                           !ReadsColumnsThroughMonotoneFunctions(expression);
-		auto reads_input_domain = !input_can_be_null && !splits_input_values && !IsMultiColumnExpression(expression);
+		// a count that is only the input's row count, or a range at least as wide, says nothing about the key's values
+		auto &input_domain = child_column->total_domain;
+		auto has_input_count = input_domain.IsObserved() ||
+		                       (input_domain.CanEstimateCoverage() && input_domain.distinct_count < cardinality);
+		auto reads_input_domain =
+		    !input_can_be_null && !splits_input_values && has_input_count && !IsMultiColumnExpression(expression);
 		if (is_column || reads_input_domain) {
 			input_column = child_column;
 			has_known_domain = true;
@@ -541,15 +556,7 @@ RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, ColumnBi
 			auto bound =
 			    key_stats && !key_stats->CanHaveNull() ? NumericStatsDistinctCount(*key_stats) : optional_idx();
 			if (bound.IsValid()) {
-				auto bound_count = CardinalityValue(bound.GetIndex());
-				if (bound_count < distinct_count.distinct_count) {
-					// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
-					auto source = distinct_count.source == DistinctCountSource::CARDINALITY
-					                  ? DistinctCountSource::MIN_MAX
-					                  : distinct_count.source;
-					distinct_count = DistinctCount(bound_count, source);
-				}
-				current_domain.distinct_count = MinValue(current_domain.distinct_count, bound_count);
+				CapDomainsByRange(distinct_count, current_domain, bound.GetIndex());
 			}
 		}
 	}
@@ -559,8 +566,9 @@ RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, ColumnBi
 		has_known_domain = true;
 		group_count = DistinctCount(MinValue(cardinality, CardinalityValue(1)), DistinctCountSource::EXACT);
 	}
-	RelationColumnStats stats(binding, distinct_count, current_domain, Identifier(), semi_anti_join_domain_evidence);
-	return ExpressionDomain {std::move(stats), group_count, input_column, has_known_domain, keeps_input_values};
+	return ExpressionDomain {distinct_count,    current_domain, semi_anti_join_domain_evidence,
+	                         group_count,       input_column,   has_known_domain,
+	                         keeps_input_values};
 }
 
 optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(LogicalProjection &projection,
@@ -600,15 +608,7 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 				// cap a derived key (cast or function) by the range of the expression
 				auto bound = DeriveExpressionDomain(expression, child_columns, context);
 				if (bound.IsValid()) {
-					if (bound.GetIndex() < distinct_count.distinct_count) {
-						// keep HLL/EXACT sources, SelectTotalDomain ranks them above MIN_MAX
-						auto source = distinct_count.source == DistinctCountSource::CARDINALITY
-						                  ? DistinctCountSource::MIN_MAX
-						                  : distinct_count.source;
-						distinct_count = DistinctCount(bound.GetIndex(), source);
-					}
-					current_domain.distinct_count =
-					    MinValue(current_domain.distinct_count, CardinalityValue(bound.GetIndex()));
+					CapDomainsByRange(distinct_count, current_domain, bound.GetIndex());
 				} else if (IsMultiColumnExpression(expression)) {
 					// no expression-derived bound and multiple input columns (e.g. COALESCE after
 					// a LEFT join drops base_stats): the single-column estimate is unreliable,

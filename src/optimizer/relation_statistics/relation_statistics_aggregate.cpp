@@ -30,28 +30,48 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
 }
 
-static bool HasComputedKey(const LogicalAggregate &aggregate, const vector<idx_t> &group_indexes) {
-	for (auto group_idx : group_indexes) {
-		if (aggregate.groups[group_idx]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			return true;
-		}
-	}
-	return false;
-}
-
 //! The groups of a set. The count of a key that merges values is only an upper bound, so it counts only next to other
 //! keys that merge values
 static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate, const vector<ExpressionDomain> &keys,
-                                               const vector<idx_t> &group_indexes, CardinalityValue input_cardinality) {
+                                               const vector<idx_t> &group_indexes, const RelationStats &input_stats,
+                                               const column_binding_map_t<idx_t> &positions,
+                                               RelationStatsExtractor &extractor) {
+	auto input_cardinality = input_stats.cardinality;
 	bool has_column_group = false;
+	bool has_computed_key = false;
 	bool keeps_values = false;
 	for (auto group_idx : group_indexes) {
 		const auto &group = *aggregate.groups[group_idx];
-		has_column_group = has_column_group || group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		auto is_column = group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		has_column_group = has_column_group || is_column;
+		has_computed_key = has_computed_key || !is_column;
 		keeps_values = keeps_values || (!group.IsFoldable() && keys[group_idx].keeps_input_values);
 	}
 	vector<DistinctCount> counts;
 	counts.reserve(group_indexes.size());
+	// keys that keep the values of one column vary together, so the column counts once, with the tightest count (plain
+	// keys of a set read distinct columns)
+	vector<pair<ColumnBinding, idx_t>> column_counts;
+	// the input columns of the counted keys, whose group estimate also sees columns a join makes equal
+	vector<idx_t> counted_columns;
+	// the input columns of every key, a cap when each non-constant key has one
+	vector<idx_t> key_columns;
+	bool every_key_has_column = has_computed_key;
+	for (idx_t i = 0; has_computed_key && i < group_indexes.size(); i++) {
+		auto group_idx = group_indexes[i];
+		auto &key = keys[group_idx];
+		if (aggregate.groups[group_idx]->IsFoldable()) {
+			continue;
+		}
+		auto position = key.input_column ? positions.find(key.input_column->binding) : positions.end();
+		if (position == positions.end()) {
+			every_key_has_column = false;
+			break;
+		}
+		if (std::find(key_columns.begin(), key_columns.end(), position->second) == key_columns.end()) {
+			key_columns.push_back(position->second);
+		}
+	}
 	bool missing_known_domain = false;
 	for (auto group_idx : group_indexes) {
 		auto &key = keys[group_idx];
@@ -63,9 +83,43 @@ static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate
 		if (count.distinct_count.IsZero()) {
 			count.distinct_count = CardinalityValue(1);
 		}
+		if (key.input_column && has_computed_key) {
+			auto position = positions.find(key.input_column->binding);
+			if (position != positions.end() &&
+			    std::find(counted_columns.begin(), counted_columns.end(), position->second) == counted_columns.end()) {
+				counted_columns.push_back(position->second);
+			}
+		}
+		if (key.input_column && key.keeps_input_values && has_computed_key) {
+			auto &source = key.input_column->binding;
+			auto entry =
+			    std::find_if(column_counts.begin(), column_counts.end(),
+			                 [&](const pair<ColumnBinding, idx_t> &counted) { return counted.first == source; });
+			if (entry != column_counts.end()) {
+				auto &counted = counts[entry->second];
+				if (count.distinct_count < counted.distinct_count) {
+					counted = count;
+				}
+				continue;
+			}
+			column_counts.emplace_back(source, counts.size());
+		}
 		counts.push_back(count);
 	}
 	auto estimate = RelationStatisticsHelper::EstimateDistinctCardinality(counts, input_cardinality);
+	// the counted keys read every key's columns, so one group estimate serves both caps below
+	auto counted_every_column =
+	    counted_columns.size() == key_columns.size() &&
+	    std::all_of(key_columns.begin(), key_columns.end(), [&](idx_t column) {
+		    return std::find(counted_columns.begin(), counted_columns.end(), column) != counted_columns.end();
+	    });
+	optional<CardinalityValue> counted_cap;
+	// computed keys cannot produce more groups than the input columns they are computed from
+	if (has_computed_key && !counted_columns.empty() && aggregate.children.size() == 1) {
+		counted_cap = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input_stats,
+		                                                                 std::move(counted_columns), extractor);
+		estimate = MinValue(estimate, *counted_cap);
+	}
 	// without a count or a plain key, the half-input fallback is the floor
 	if (missing_known_domain && !has_column_group) {
 		estimate = MaxValue(estimate, input_cardinality / 2);
@@ -74,35 +128,15 @@ static CardinalityValue EstimateSetCardinality(const LogicalAggregate &aggregate
 	if (!keeps_values) {
 		estimate = MinValue(estimate, MaxValue(input_cardinality / 2, CardinalityValue(1)));
 	}
+	// and no key produces more groups than the input columns it is computed from
+	if (has_computed_key && every_key_has_column && !key_columns.empty() && aggregate.children.size() == 1) {
+		auto cap = counted_cap && counted_every_column
+		               ? *counted_cap
+		               : RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input_stats,
+		                                                                    std::move(key_columns), extractor);
+		estimate = MinValue(estimate, cap);
+	}
 	return estimate;
-}
-
-// expressions cannot produce more groups than the distinct input columns they are computed from
-static optional<CardinalityValue>
-EstimateInputColumnGroups(const LogicalAggregate &aggregate, const RelationStats &input_stats,
-                          const column_binding_map_t<idx_t> &positions, const vector<ExpressionDomain> &keys,
-                          const vector<idx_t> &group_indexes, RelationStatsExtractor &extractor) {
-	column_binding_set_t sources;
-	vector<idx_t> groups;
-	for (auto group_idx : group_indexes) {
-		auto &key = keys[group_idx];
-		// constants add no groups
-		if (aggregate.groups[group_idx]->IsFoldable()) {
-			continue;
-		}
-		if (!key.input_column) {
-			return {};
-		}
-		if (sources.insert(key.input_column->binding).second) {
-			groups.push_back(positions.at(key.input_column->binding));
-		}
-	}
-	// an empty column list would give the half-input fallback, not a cap
-	if (groups.empty()) {
-		return {};
-	}
-	return RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], input_stats, std::move(groups),
-	                                                          extractor);
 }
 
 static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate &aggregate,
@@ -117,8 +151,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	bool column_ref_groups = true;
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
 		auto &group = *aggregate.groups[group_idx];
-		auto domain = RelationStatisticsHelper::ExtractGroupKeyDomain(group, bindings[group_idx], child_columns,
-		                                                              child_stats.cardinality, extractor.GetContext());
+		auto domain = RelationStatisticsHelper::ExtractGroupKeyDomain(group, child_columns, child_stats.cardinality,
+		                                                              extractor.GetContext());
 		if (!domain) {
 			return {};
 		}
@@ -150,22 +184,17 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		}
 		set_groups.assign(grouping_set.begin(), grouping_set.end());
 		if (has_multiple_grouping_sets) {
-			if (grouping_set.empty()) {
-				grouping_sets_cardinality += CardinalityValue(1);
-			} else if (aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)) {
-				grouping_sets_cardinality += child_stats.cardinality;
-			} else {
-				auto set_cardinality =
-				    EstimateSetCardinality(aggregate, group_keys, set_groups, child_stats.cardinality);
-				if (aggregate.children.size() == 1 && HasComputedKey(aggregate, set_groups)) {
-					auto cap =
-					    EstimateInputColumnGroups(aggregate, child_stats, positions, group_keys, set_groups, extractor);
-					if (cap) {
-						set_cardinality = MinValue(set_cardinality, *cap);
-					}
+			// the empty set emits one row
+			CardinalityValue set_cardinality(1);
+			if (!grouping_set.empty()) {
+				if (aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)) {
+					set_cardinality = child_stats.cardinality;
+				} else {
+					set_cardinality =
+					    EstimateSetCardinality(aggregate, group_keys, set_groups, child_stats, positions, extractor);
 				}
-				grouping_sets_cardinality += set_cardinality;
 			}
+			grouping_sets_cardinality += set_cardinality;
 		} else {
 			single_set_groups = set_groups;
 		}
@@ -199,15 +228,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	} else {
 		result.cardinality = aggregate.groups.empty() ? 1
 		                                              : EstimateSetCardinality(aggregate, group_keys, single_set_groups,
-		                                                                       child_stats.cardinality);
-		if (!column_ref_groups && preserves_group_evidence && !aggregate.groups.empty() &&
-		    aggregate.children.size() == 1) {
-			auto cap =
-			    EstimateInputColumnGroups(aggregate, child_stats, positions, group_keys, single_set_groups, extractor);
-			if (cap) {
-				result.cardinality = MinValue(result.cardinality, *cap);
-			}
-		}
+		                                                                       child_stats, positions, extractor);
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
@@ -217,20 +238,22 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		}
 	}
 	for (idx_t group_idx = 0; group_idx < aggregate.groups.size(); group_idx++) {
-		auto &key = group_keys[group_idx];
+		const auto &key = group_keys[group_idx];
 		DistinctCount distinct_count(result.cardinality, DistinctCountSource::CARDINALITY);
 		auto current_domain = distinct_count;
 		SemiAntiJoinDomainEvidence semi_anti_join_domain_evidence;
 		auto &group = *aggregate.groups[group_idx];
 		optional_ptr<const BaseStatistics> list_stats;
-		// a constant forms one group, but its single value is no domain for the keys a join compares it with, and a key
-		// that merges values has its input's count only as a bound on its groups
-		if (key.has_known_domain && key.input_column && key.keeps_input_values) {
-			distinct_count = key.stats.total_domain;
-			current_domain = key.stats.current_domain;
+		// a constant's single value is no join domain, a key that merges values has its input's count only as a bound,
+		// and several grouping sets fill a computed key they leave out with NULL, which its input's domain leaves out
+		auto is_column = group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		if (key.has_known_domain && key.input_column && key.keeps_input_values &&
+		    (is_column || preserves_group_evidence)) {
+			distinct_count = key.total_domain;
+			current_domain = key.current_domain;
 		}
 		if (preserves_group_evidence) {
-			semi_anti_join_domain_evidence = key.stats.semi_anti_join_domain_evidence;
+			semi_anti_join_domain_evidence = key.semi_anti_join_domain_evidence;
 			if (group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 			    group.GetReturnType().id() == LogicalTypeId::LIST) {
 				auto &child_column = *key.input_column;

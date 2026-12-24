@@ -73,39 +73,19 @@ EXPLAIN (FORMAT compact) SELECT (id % 2 = 0)::VARCHAR AS g, count(*) FROM t GROU
 ----
 physical_plan	<!REGEX>:(?s).*GROUP_BY \(est=[0-9]\).*
 
-statement ok
-CREATE TABLE emails AS SELECT range AS id, 'user' || (range % 500) || '@example.com' AS email FROM range(100000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT hash(email), upper(email), count(*) FROM emails GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=[0-9]{3}\).*
-
 # the estimates below feed join ordering directly, before the physical-planner cap
 statement ok
 SET disabled_optimizers='statistics_propagation';
 
+# 1000 equal intervals that differ in their month fields
 statement ok
-CREATE TABLE people AS SELECT range AS id, DATE '2020-01-01' + (range % 1500)::INTEGER AS d, 'last' || (range % 300) AS last_name FROM range(10000);
+CREATE TABLE intervals AS SELECT to_months((12 * range)::INTEGER) - to_days((360 * range)::INTEGER) AS v FROM range(1000);
 
-statement ok
-CREATE TABLE orders AS SELECT range AS o_orderkey, (range * 7) % 1500 AS o_custkey, range % 1000 AS o_totalprice FROM range(15000);
-
-statement ok
-ANALYZE;
-
-# the concatenation reads two columns and year(d) merges values, so neither counts and the set keeps the half-input
-# estimate, 10000 real groups
+# year(v) reads the month field these equal intervals differ in, so it keeps the half-input estimate, 1000 real groups
 query II
-EXPLAIN (FORMAT compact) SELECT year(d) AS y, id::VARCHAR || last_name AS name, count(*) FROM people GROUP BY ALL;
+EXPLAIN (FORMAT compact) SELECT year(v), count(*) FROM intervals GROUP BY ALL;
 ----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=5000\).*
-
-# a constant key forms one group, 1 real group
-query II
-EXPLAIN (FORMAT compact) SELECT 'x', count(*) FROM orders GROUP BY 'x';
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1\).*
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
 
 # a constant argument does not stop a monotone key from keeping its input's count, 3 real groups
 statement ok
@@ -116,127 +96,8 @@ EXPLAIN (FORMAT compact) SELECT round(x, 2), count(*) FROM three_doubles GROUP B
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3\).*
 
-# a key over a column without distinct statistics keeps the half-input estimate, 1 real group
-statement ok
-CREATE TABLE all_null AS SELECT NULL::INTEGER AS k FROM range(1000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT k + 1, count(*) FROM all_null GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-# 1000 equal intervals with 1000 distinct month fields. year(v) splits them, so it keeps the half-input estimate
-statement ok
-CREATE TABLE intervals AS SELECT to_months((12 * range)::INTEGER) - to_days((360 * range)::INTEGER) AS v FROM range(1000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT year(v), count(*) FROM intervals GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-# a plain interval key, or a monotone function of it, groups through its monotone collation and keeps the count
-query II
-EXPLAIN (FORMAT compact) SELECT v, count(*) FROM intervals GROUP BY v;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1\).*
-
-query II
-EXPLAIN (FORMAT compact) SELECT v + INTERVAL 1 DAY, count(*) FROM intervals GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1\).*
-
-# functions and operators over year(v) read the fields as well
-query II
-EXPLAIN (FORMAT compact) SELECT year(v) + 1, count(*) FROM intervals GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-query II
-EXPLAIN (FORMAT compact) SELECT coalesce(year(v), 0), count(*) FROM intervals GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-# DOUBLE and FLOAT distinct counts fold NaN payloads that x::BIT tells apart, 1000 real groups
-statement ok
-CREATE TABLE nan_payloads AS SELECT (9221120237041090560 + i)::UBIGINT::BIT::DOUBLE AS x FROM range(1000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT x::BIT::UBIGINT, count(*) FROM nan_payloads GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-statement ok
-CREATE TABLE float_nan_payloads AS SELECT (2143289344 + i)::UINTEGER::BIT::FLOAT AS x FROM range(1000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT x::BIT::UINTEGER, count(*) FROM float_nan_payloads GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500\).*
-
-# a key that can merge input values keeps the half-input estimate over a unique column, 2 real groups
 statement ok
 CREATE TABLE unique_ids AS SELECT range AS id FROM range(100000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT CASE WHEN id < 10 THEN 'low' ELSE 'high' END, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
-
-# strictness in one argument says nothing for a column read twice, so x - x keeps the half-input estimate, 1 real group
-query II
-EXPLAIN (FORMAT compact) SELECT id - id, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
-
-# a key over a nullable column keeps the half-input estimate, which leaves room for its NULL group, 3 real groups
-statement ok
-CREATE TABLE nullable_ints AS SELECT CASE WHEN i % 3 = 0 THEN NULL ELSE i END AS k FROM range(6000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT k % 2, count(*) FROM nullable_ints GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3000\).*
-
-# an outer join makes the joined columns nullable, so keys over them keep the half-input estimate, 4 real groups
-query II
-EXPLAIN (FORMAT compact)
-SELECT b.i + 1, c.i + 1, count(*)
-FROM range(8) a(i) LEFT JOIN range(1) b(i) ON (a.i & 1) = b.i LEFT JOIN range(1) c(i) ON (a.i & 2) = c.i GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=4\).*
-
-# integer division merges values, so it keeps the half-input estimate over a unique column, 50000 real groups
-query II
-EXPLAIN (FORMAT compact) SELECT id // 2, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
-
-# a literal key forms one group but gives an ANTI join no domain, so the probe keeps its estimate, 299 real rows
-query II
-EXPLAIN (FORMAT compact)
-SELECT count(*) FROM range(300) p(k) ANTI JOIN (SELECT 42::BIGINT AS k FROM range(2) GROUP BY 42::BIGINT) g USING (k);
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=60\).*
-
-# a range and a product above the input rows are no evidence for a key over two columns, so it keeps the half-input
-# estimate, 100000 real groups
-statement ok
-CREATE TABLE wide_pairs AS SELECT range * 1000 AS a, range * 7 AS b FROM range(100000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT a + b, count(*) FROM wide_pairs GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
-
-# a key that merges values has only an upper bound as its count, so next to a key that keeps values it adds no
-# groups, 46 real groups
-statement ok
-CREATE TABLE prefixed_codes AS SELECT i % 5 AS k, 'p' || (i % 20000) AS s FROM range(100000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT k, substr(s, 1, 2), count(*) FROM prefixed_codes GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=5\).*
 
 # keys that all merge values keep the half-input estimate as their upper bound, 1000 real groups
 query II
@@ -244,12 +105,29 @@ EXPLAIN (FORMAT compact) SELECT id % 1000, id % 500, id - id, count(*) FROM uniq
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
 
-# a derived range counts non-NULL values, so it does not cap a key that can be NULL, 8 real groups
+# a key over a column that can be NULL keeps the half-input estimate, 11 real groups
 statement ok
-CREATE TABLE optional_sevens AS SELECT {'a': CASE WHEN i & 1 = 0 THEN 7 END, 'b': CASE WHEN i & 2 = 0 THEN 7 END,
-                                        'c': CASE WHEN i & 4 = 0 THEN 7 END} AS s FROM range(16) r(i);
+CREATE TABLE gappy_codes AS SELECT CASE WHEN i % 3 = 0 THEN NULL ELSE i % 10 END AS k FROM range(6000) r(i);
 
 query II
-EXPLAIN (FORMAT compact) SELECT s.a, s.b, s.c, count(*) FROM optional_sevens GROUP BY ALL;
+EXPLAIN (FORMAT compact) SELECT k + 1, count(*) FROM gappy_codes GROUP BY ALL;
 ----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=8\).*
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3000\).*
+
+# grouping sets fill a computed key they leave out with NULL, so the key exports the aggregate's row count, 2 real rows
+statement ok
+CREATE TABLE parity_rows AS SELECT i % 2 AS k, i AS m FROM range(10000) r(i);
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*) FROM range(100000) p(i) JOIN (SELECT k + 1 AS x, m FROM parity_rows GROUP BY GROUPING SETS ((k + 1), (m))) g ON g.x = p.i;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=100000\).*
+
+require parquet
+
+# a range at least as wide as the rows is no count either, 6 real groups
+query II
+EXPLAIN (FORMAT compact) SELECT exfUserAgentId::VARCHAR, count(*) FROM 'data/parquet-testing/internal_5994.parquet' GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=60\).*

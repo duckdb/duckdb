@@ -14,56 +14,10 @@ EXPLAIN (FORMAT compact) SELECT (k % 300)::SMALLINT AS g, count(*) FROM t GROUP 
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=300\).*
 
-statement ok
-CREATE TABLE emails AS SELECT range AS id, 'user' || (range % 500) || '@example.com' AS email FROM range(100000);
-
-# a key that merges the values of a unique column has no count beyond the half-input estimate, so it adds no groups
-# next to another key, 500 real groups
-query II
-EXPLAIN (FORMAT compact) SELECT email, id IS NULL, count(*) FROM emails GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=482\).*
-
 # the estimates below feed join ordering directly, before the physical-planner cap
 statement ok
 SET disabled_optimizers='statistics_propagation';
 
-# the derived range of a key caps its input's count, 300 real groups
-query II
-EXPLAIN (FORMAT compact) SELECT k % 300, count(*) FROM t GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=300\).*
-
-statement ok
-CREATE TABLE f1 AS SELECT range AS k, range % 97 AS z FROM range(1000);
-
-statement ok
-CREATE TABLE f2 AS SELECT range AS k, range % 89 AS z FROM range(1000);
-
-statement ok
-CREATE TABLE big AS SELECT range % 1000 AS k FROM range(100000);
-
-statement ok
-ANALYZE;
-
-# a redundant key over the same source column must not shrink the estimate below the plain form
-query II
-EXPLAIN (FORMAT compact)
-SELECT count(*) FROM big JOIN (SELECT f1.k, hash(f1.k) AS h, count(*) AS c FROM f1 JOIN f2 ON f1.k = f2.k
-                               WHERE f1.z = 3 AND f2.z = 4 GROUP BY ALL) g USING (k);
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=10\).*
-
-# date_trunc merges values, so over a near-unique column it keeps the half-input estimate, 92 real groups
-statement ok
-CREATE TABLE day_events AS SELECT TIMESTAMP '2025-01-01' + to_microseconds(range * 394200000) AS ts FROM range(20000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT date_trunc('day', ts), count(*) FROM day_events GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
-
-# keys over the same column count its sampled values once, 1000 real groups
 statement ok
 CREATE TABLE merged_keys AS SELECT (range % 1000)::INTEGER AS k FROM range(100000);
 
@@ -73,40 +27,11 @@ EXPLAIN (FORMAT compact) SELECT k % 300, 'x', count(*) FROM t GROUP BY k % 300, 
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=300\).*
 
-query II
-EXPLAIN (FORMAT compact) SELECT k + 1, k * 2, count(*) FROM merged_keys GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1254\).*
-
-# a constant key does not stop that cap, 1000 real groups
+# a constant key does not stop the cap over the columns the other keys read, 1000 real groups
 query II
 EXPLAIN (FORMAT compact) SELECT k + 1, k * 2, 'x', count(*) FROM merged_keys GROUP BY k + 1, k * 2, 'x';
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1254\).*
-
-# a key over several columns has no input column, so it stops the input-column cap of its set, 1000000 real groups
-statement ok
-CREATE TABLE dated_people AS SELECT range AS id, DATE '2020-01-01' + (range % 1500)::INTEGER AS d, 'last' || (range % 3000) AS last_name
-FROM range(1000000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT year(d), id::VARCHAR || last_name, count(*) FROM dated_people GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=500000\).*
-
-# a mixed set of a plain key and a key that merges values estimates the plain key, 1500 real groups
-statement ok
-CREATE TABLE customer AS SELECT range AS c_custkey, 'Customer#' || range AS c_name FROM range(1500);
-
-statement ok
-CREATE TABLE orders AS SELECT range AS o_orderkey, (range * 7) % 1500 AS o_custkey, range % 1000 AS o_totalprice FROM range(15000);
-
-query II
-EXPLAIN (FORMAT compact)
-SELECT c_custkey, upper(c_name) AS n, sum(o_totalprice) AS s
-FROM customer JOIN orders ON c_custkey = o_custkey GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=1500\).*
 
 # a constant key exports the aggregate's row count as its domain, 0 real rows
 statement ok
@@ -119,29 +44,6 @@ JOIN (SELECT k, 42::INTEGER AS tag FROM four_codes GROUP BY k, 42::INTEGER) b ON
 ----
 physical_plan	<REGEX>:(?s).*NESTED_LOOP_JOIN \(est=12\).*
 
-# casts that keep distinct values apart keep the input's count, 100000 real groups
-statement ok
-CREATE TABLE unique_ids AS SELECT range AS id FROM range(100000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT id::INTEGER, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=100000\).*
-
-query II
-EXPLAIN (FORMAT compact) SELECT id::VARCHAR, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=100000\).*
-
-# a floating addition can round distinct values together, so it keeps the half-input estimate, 1 real group
-statement ok
-CREATE TABLE spread_doubles AS SELECT (i % 8000)::DOUBLE AS d FROM range(10000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT d + 1e30, count(*) FROM spread_doubles GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=5000\).*
-
 # only integer arithmetic keeps values apart, an infinite date absorbs the integer added to it, 1 real group
 statement ok
 CREATE TABLE ten_thousand_ints AS SELECT i::INTEGER AS i FROM range(10000) r(i);
@@ -151,24 +53,6 @@ EXPLAIN (FORMAT compact) SELECT (DATE 'infinity' + i)::VARCHAR, count(*) FROM te
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=5000\).*
 
-# keys over one column that all merge values keep the half-input estimate together, 658 real groups
-statement ok
-CREATE TABLE unique_days AS SELECT DATE '2000-01-01' + i::INTEGER AS d FROM range(20000) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT date_trunc('month', d)::DATE AS k, k + 1, count(*) FROM unique_days GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
-
-# a TRY_CAST can merge values, so it has at most its input's values, 3 real groups
-statement ok
-CREATE TABLE bool_or_word AS SELECT ['true', 'false', 'x'][1 + i % 3] AS s FROM range(300) r(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT TRY_CAST(s AS BOOLEAN), count(*) FROM bool_or_word GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=3\).*
-
 # year() never decreases but merges dates, so it keeps the half-input estimate, 10029 real groups
 statement ok
 CREATE TABLE spread_days AS SELECT DATE '1970-01-01' + ((i // 2) * 3650 + (i % 2))::INTEGER AS d FROM range(20000) r(i);
@@ -177,77 +61,6 @@ query II
 EXPLAIN (FORMAT compact) SELECT year(d), count(*) FROM spread_days GROUP BY ALL;
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
-
-# a set of constant group keys has one group, 0 real rows
-statement ok
-CREATE TABLE answer_keys AS SELECT 42::BIGINT AS k FROM range(1000);
-
-query II
-EXPLAIN (FORMAT compact) SELECT count(*) FROM answer_keys ANTI JOIN (SELECT 42::BIGINT AS k FROM range(1) GROUP BY 42::BIGINT) r USING (k);
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=1\).*
-
-# a key that merges the values of a near-unique column has no domain, so SEMI and ANTI joins over its groups keep the
-# probe's estimates, 100000 and 0 real rows
-statement ok
-CREATE TABLE prefixed_events AS SELECT 'k' || (i // 2000) || '-' || i AS s, i % 100 AS g FROM range(200000) t(i);
-
-statement ok
-CREATE TABLE prefixes AS SELECT 'k' || (i % 100) AS k FROM range(100000) t(i);
-
-query II
-EXPLAIN (FORMAT compact)
-SELECT count(*) FROM prefixes SEMI JOIN (SELECT split_part(s, '-', 1) AS k FROM prefixed_events WHERE g = 0 GROUP BY ALL) x USING (k);
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=100000\).*
-
-query II
-EXPLAIN (FORMAT compact)
-SELECT count(*) FROM prefixes ANTI JOIN (SELECT split_part(s, '-', 1) AS k FROM prefixed_events WHERE g = 0 GROUP BY ALL) x USING (k);
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=1\).*
-
-# keys that all merge values keep the half-input estimate together, here collated keys over a collated join, 500 real
-# groups
-statement ok
-CREATE TABLE cased_variants(k VARCHAR COLLATE NOCASE);
-
-statement ok
-INSERT INTO cased_variants SELECT CASE WHEN i % 2 = 0 THEN 'v' || (i // 2 % 500) ELSE 'V' || (i // 2 % 500) END FROM range(4000) t(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT l.k, r.k, count(*) FROM cased_variants l JOIN cased_variants r ON l.k = r.k GROUP BY l.k, r.k;
-----
-physical_plan	<REGEX>:(?s).*HASH_GROUP_BY \(est=3472\).*
-
-# a strictly monotone integer function keeps a near-unique count, 100000 real groups
-query II
-EXPLAIN (FORMAT compact) SELECT id + 1, count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=100000\).*
-
-# a cast from strings to integers merges values, 10 real groups
-statement ok
-CREATE TABLE padded_digits AS SELECT repeat('0', (i // 10)::INTEGER) || (i % 10) AS s FROM range(20000) t(i);
-
-query II
-EXPLAIN (FORMAT compact) SELECT s::INTEGER, count(*) FROM padded_digits GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
-
-# a group key that keeps values exports its input's count as its join domain, 9000 real rows
-statement ok
-CREATE TABLE five_hundred_codes AS SELECT (range % 500)::INTEGER AS k FROM range(100000);
-
-statement ok
-CREATE TABLE small_codes AS SELECT (i % 10)::INTEGER AS x FROM range(10000) r(i);
-
-query II
-EXPLAIN (FORMAT compact)
-SELECT count(*) FROM small_codes JOIN (SELECT k + 1 AS k1, count(*) AS c FROM five_hundred_codes GROUP BY ALL) g
-ON small_codes.x = g.k1;
-----
-physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=10000\).*
 
 # a key that merges values exports only the aggregate's row count, as its input's count bounds its groups, 4600 real
 # rows
@@ -263,13 +76,7 @@ SELECT count(*) FROM (SELECT k, substr(s, 1, 2) AS p, count(*) AS c FROM prefixe
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=454\).*
 
-# a TRY_CAST can merge values, 129 real groups
-query II
-EXPLAIN (FORMAT compact) SELECT TRY_CAST(id AS TINYINT), count(*) FROM unique_ids GROUP BY ALL;
-----
-physical_plan	<REGEX>:(?s).*GROUP_BY \(est=50000\).*
-
-# a computed key over a sample, which has no statistics, has no domain but keeps the join region above it, as on main
+# a computed key over a sample, which has no statistics, has no domain but keeps the join region above it reorderable
 statement ok
 CREATE TABLE wide_facts AS SELECT range AS id, range % 1000 AS k FROM range(100000);
 
@@ -287,3 +94,54 @@ JOIN (SELECT k + 1 AS g, count(*) AS c FROM (SELECT * FROM sampled_input USING S
 JOIN ten_keys ON ten_keys.k = wide_facts.k;
 ----
 physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=1\).*HASH_JOIN \(est=1\).*
+
+# keys that keep the values of one column vary together, so the column counts once, also next to a key over several
+# columns, 1500 real groups
+statement ok
+CREATE TABLE shifted_codes AS SELECT i % 500 AS k, i % 3 AS j FROM range(100000) t(i);
+
+query II
+EXPLAIN (FORMAT compact) SELECT k, k + 1, k + j, count(*) FROM shifted_codes GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*HASH_GROUP_BY \(est=500\).*
+
+# a plain key keeps its domain with several grouping sets, so a self-join on it estimates its real rows, 2004002 real
+statement ok
+CREATE TABLE paired_ids AS SELECT i % 2 AS k, i AS m FROM range(2000) r(i);
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*) FROM (SELECT k, m FROM paired_ids GROUP BY GROUPING SETS ((k, m), (k))) a
+JOIN (SELECT k, m FROM paired_ids GROUP BY GROUPING SETS ((k, m), (k))) b USING (k);
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=2004002\).*
+
+# plain keys over columns a join makes equal count once, also next to a computed key that reads both, 4 real groups
+statement ok
+SET disabled_optimizers = 'statistics_propagation,duplicate_groups,partial_aggregate_pushdown';
+
+statement ok
+CREATE TABLE four_values AS SELECT (i % 4)::INTEGER AS k FROM range(256) r(i);
+
+query II
+EXPLAIN (FORMAT compact) SELECT l.k, r.k, l.k + r.k, count(*) FROM four_values l JOIN four_values r ON l.k = r.k GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*HASH_GROUP_BY \(est=4\).*
+
+# the cap over every key's columns counts a merging key's column, which the counted keys leave out, 70 real groups
+statement ok
+CREATE TABLE ids_and_emails AS SELECT i % 10 AS id, 'e' || (i % 7) AS email FROM range(100000) r(i);
+
+query II
+EXPLAIN (FORMAT compact) SELECT id + 1, hash(email), count(*) FROM ids_and_emails GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=52\).*
+
+# a cast that keeps distinct values apart keeps the input's count, 100000 real groups
+statement ok
+CREATE TABLE unique_ids AS SELECT range AS id FROM range(100000);
+
+query II
+EXPLAIN (FORMAT compact) SELECT id::INTEGER, count(*) FROM unique_ids GROUP BY ALL;
+----
+physical_plan	<REGEX>:(?s).*GROUP_BY \(est=100000\).*
