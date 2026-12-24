@@ -1412,8 +1412,9 @@ public:
 		return total_progress / static_cast<double>(total_count);
 	}
 
-	static unique_ptr<NodeStatistics> MultiFileCardinality(ClientContext &context, const FunctionData *bind_data) {
-		auto &data = bind_data->Cast<MultiFileBindData>();
+	static unique_ptr<NodeStatistics> MultiFileCardinality(TableFunctionCardinalityInput &input) {
+		auto &context = input.context;
+		auto &data = input.bind_data->Cast<MultiFileBindData>();
 		if (IsEmptyResult(data)) {
 			return make_uniq<NodeStatistics>(idx_t(0), idx_t(0));
 		}

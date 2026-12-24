@@ -235,11 +235,11 @@ static OperatorResultType RangeFunction(ExecutionContext &context, TableFunction
 	}
 }
 
-unique_ptr<NodeStatistics> RangeCardinality(ClientContext &context, const FunctionData *bind_data_p) {
-	if (!bind_data_p) {
+unique_ptr<NodeStatistics> RangeCardinality(TableFunctionCardinalityInput &input) {
+	if (!input.bind_data) {
 		return nullptr;
 	}
-	auto &bind_data = bind_data_p->Cast<RangeFunctionBindData>();
+	auto &bind_data = input.bind_data->Cast<RangeFunctionBindData>();
 	return make_uniq<NodeStatistics>(bind_data.cardinality, bind_data.cardinality);
 }
 
@@ -292,11 +292,11 @@ static unique_ptr<FunctionData> RangeDateTimeBind(ClientContext &context, TableF
 	return make_uniq<RangeDateTimeBindData>(input.inputs);
 }
 
-unique_ptr<NodeStatistics> RangeDateTimeCardinality(ClientContext &context, const FunctionData *bind_data_p) {
-	if (!bind_data_p) {
+unique_ptr<NodeStatistics> RangeDateTimeCardinality(TableFunctionCardinalityInput &input) {
+	if (!input.bind_data) {
 		return nullptr;
 	}
-	auto &bind_data = bind_data_p->Cast<RangeDateTimeBindData>();
+	auto &bind_data = input.bind_data->Cast<RangeDateTimeBindData>();
 	return make_uniq<NodeStatistics>(bind_data.cardinality);
 }
 

@@ -75,11 +75,11 @@ static unique_ptr<FunctionData> UnnestBind(ClientContext &context, TableFunction
 	return make_uniq<UnnestBindData>(input_type, cardinality);
 }
 
-static unique_ptr<NodeStatistics> UnnestCardinality(ClientContext &, const FunctionData *data) {
-	if (!data) {
+static unique_ptr<NodeStatistics> UnnestCardinality(TableFunctionCardinalityInput &input) {
+	if (!input.bind_data) {
 		return nullptr;
 	}
-	auto cardinality = data->Cast<UnnestBindData>().cardinality;
+	auto cardinality = input.bind_data->Cast<UnnestBindData>().cardinality;
 	if (!cardinality.IsValid()) {
 		return nullptr;
 	}

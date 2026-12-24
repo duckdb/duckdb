@@ -200,7 +200,7 @@ void ArrowTableFunction::ArrowScanFunction(ClientContext &context, TableFunction
 	state.chunk_offset += output.size();
 }
 
-unique_ptr<NodeStatistics> ArrowTableFunction::ArrowScanCardinality(ClientContext &context, const FunctionData *data) {
+unique_ptr<NodeStatistics> ArrowTableFunction::ArrowScanCardinality(TableFunctionCardinalityInput &input) {
 	return make_uniq<NodeStatistics>();
 }
 
