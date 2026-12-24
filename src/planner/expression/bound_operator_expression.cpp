@@ -42,6 +42,15 @@ bool BoundOperatorExpression::Equals(const BaseExpression &other_p) const {
 	return true;
 }
 
+bool BoundOperatorExpression::CanThrow() const {
+	// These operators capture execution errors raised by their child.
+	if (GetExpressionType() == ExpressionType::OPERATOR_TRY ||
+	    GetExpressionType() == ExpressionType::OPERATOR_HAS_ERROR) {
+		return false;
+	}
+	return Expression::CanThrow();
+}
+
 unique_ptr<Expression> BoundOperatorExpression::Copy() const {
 	auto copy = make_uniq<BoundOperatorExpression>(type, return_type);
 	copy->CopyProperties(*this);

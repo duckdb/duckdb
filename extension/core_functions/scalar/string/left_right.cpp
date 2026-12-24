@@ -53,6 +53,32 @@ static void LeftFunction(DataChunk &args, ExpressionState &state, Vector &result
 	    str_vec, pos_vec, result, [&](string_t str, int64_t pos) { return LeftScalarFunction<OP>(result, str, pos); });
 }
 
+static unique_ptr<FunctionData> LeftBind(BindScalarFunctionInput &input) {
+	auto count = input.TryGetConstant(1);
+	if (!count || count->IsNull()) {
+		return nullptr;
+	}
+	auto length = count->CastAs(input.GetClientContext(), LogicalType::BIGINT).GetValue<int64_t>();
+	// Negative counts are clamped to the input length before reaching Substring.
+	if (length <= NumericLimits<uint32_t>::Maximum()) {
+		input.GetBoundFunction().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
+	return nullptr;
+}
+
+static unique_ptr<FunctionData> RightBind(BindScalarFunctionInput &input) {
+	auto count = input.TryGetConstant(1);
+	if (!count || count->IsNull()) {
+		return nullptr;
+	}
+	auto length = count->CastAs(input.GetClientContext(), LogicalType::BIGINT).GetValue<int64_t>();
+	// Positive counts keep the computed substring offset and length within the supported range.
+	if (length > 0) {
+		input.GetBoundFunction().SetErrorMode(FunctionErrors::CANNOT_ERROR);
+	}
+	return nullptr;
+}
+
 static unique_ptr<BaseStatistics> LeftPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &children = input.expr.GetChildren();
 	D_ASSERT(children.size() == 2);
@@ -73,8 +99,7 @@ static unique_ptr<BaseStatistics> LeftPropagateStats(ClientContext &context, Fun
 }
 
 ScalarFunction LeftFun::GetFunction() {
-	ScalarFunction function({}, LogicalType::VARCHAR, LeftFunction<LeftRightUnicode>, /*bind=*/nullptr,
-	                        LeftPropagateStats);
+	ScalarFunction function({}, LogicalType::VARCHAR, LeftFunction<LeftRightUnicode>, LeftBind, LeftPropagateStats);
 	function.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
 	// throws if the resulting substring is out of the supported range
 	function.SetFallible();
@@ -115,7 +140,7 @@ static void RightFunction(DataChunk &args, ExpressionState &state, Vector &resul
 }
 
 ScalarFunction RightFun::GetFunction() {
-	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>);
+	ScalarFunction function({}, LogicalType::VARCHAR, RightFunction<LeftRightUnicode>, RightBind);
 	function.GetSignature().AddParameter("string", LogicalType::VARCHAR).AddParameter("count", LogicalType::BIGINT);
 	// throws if the resulting substring is out of the supported range
 	function.SetFallible();

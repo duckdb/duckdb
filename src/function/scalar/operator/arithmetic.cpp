@@ -1577,6 +1577,17 @@ unique_ptr<FunctionData> BindDivisionByZero(BindScalarFunctionInput &input) {
 	auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 	bound_function.SetFunctionCallback(
 	    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
+
+	auto divisor = input.TryGetConstant(1);
+	if (divisor && !divisor->IsNull() && *divisor != int64_t(0)) {
+		const auto &return_type = bound_function.GetReturnType();
+		// Signed integer division can still overflow for MIN / -1.
+		const auto can_overflow =
+		    std::is_same<OP, DivideOperator>::value && return_type.IsSigned() && *divisor == int64_t(-1);
+		if (!can_overflow) {
+			bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
+		}
+	}
 	return nullptr;
 }
 
