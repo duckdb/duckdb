@@ -122,6 +122,23 @@ static void NegatePercentileFractions(ClientContext &context, unique_ptr<Express
 	}
 }
 
+static ProjectionIndex BindVolatileAggregate(BoundSelectNode &node, const FunctionExpression &aggr,
+                                             unique_ptr<Expression> aggregate) {
+	auto &volatile_aggregates = node.bind_state.volatile_aggregates;
+	auto location = aggr.GetQueryLocation();
+	auto macro_call = aggr.GetMacroCall();
+	for (auto &entry : volatile_aggregates) {
+		// copies of a call can resolve differently, e.g. in QUALIFY and in the SELECT list
+		if (entry.location == location && entry.macro_call == macro_call &&
+		    Expression::Equals(node.aggregates[entry.index], aggregate)) {
+			return entry.index;
+		}
+	}
+	auto index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+	volatile_aggregates.push_back({location, macro_call, index});
+	return index;
+}
+
 BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, AggregateFunctionCatalogEntry &func,
                                            idx_t depth) {
 	unique_ptr<Expression> presence;
@@ -356,15 +373,20 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 
 	// check for all the aggregates if this aggregate already exists
 	ProjectionIndex aggr_index;
-	auto entry = node.aggregate_map.find(*aggregate);
-	if (entry == node.aggregate_map.end()) {
-		// new aggregate: insert into aggregate list
-		auto &aggr_ref = *aggregate;
-		aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
-		node.aggregate_map[aggr_ref] = aggr_index;
+	if (aggregate->IsVolatile()) {
+		// separately written volatile aggregates are evaluated independently
+		aggr_index = BindVolatileAggregate(node, aggr, std::move(aggregate));
 	} else {
-		// duplicate aggregate: simplify refer to this aggregate
-		aggr_index = entry->second;
+		auto entry = node.aggregate_map.find(*aggregate);
+		if (entry == node.aggregate_map.end()) {
+			// new aggregate: insert into aggregate list
+			auto &aggr_ref = *aggregate;
+			aggr_index = ColumnBinding::PushExpression(node.aggregates, std::move(aggregate));
+			node.aggregate_map[aggr_ref] = aggr_index;
+		} else {
+			// duplicate aggregate: simplify refer to this aggregate
+			aggr_index = entry->second;
+		}
 	}
 	auto &bound_aggr = *node.aggregates[aggr_index];
 

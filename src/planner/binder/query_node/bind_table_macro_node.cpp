@@ -43,6 +43,8 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Table
 	vector<identifier_set_t> lambda_params;
 
 	auto node = macro_def.Cast<TableMacroFunction>().query_node->Copy();
+	// before the arguments are substituted, these belong to the caller
+	MarkMacroCall(function, *node);
 	eb.ReplaceMacroParameters(*node, lambda_params);
 
 	return node;

@@ -405,6 +405,9 @@ public:
 	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
 	//! the macros of WITH clauses
 	static void MarkCatalogOwned(ParsedExpression &expr);
+	//! Mark the calls in the body of a macro with the macro call they are expanded from
+	static void MarkMacroCall(const FunctionExpression &macro_call, ParsedExpression &body);
+	static void MarkMacroCall(const FunctionExpression &macro_call, QueryNode &body);
 	//! Hide all WITH clause macros from this binder while it binds a call marked as owned by the catalog
 	void BeginCatalogOwnedBinding();
 	void EndCatalogOwnedBinding();

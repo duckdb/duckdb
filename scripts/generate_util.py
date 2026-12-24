@@ -385,6 +385,7 @@ def generate_subclass_copy(entry):
         lines.append('\tcopy->is_legacy_function_call = is_legacy_function_call;')
     if class_name == 'FunctionExpression':
         lines.append('\tcopy->catalog_owned = catalog_owned;')
+        lines.append('\tcopy->macro_call = macro_call;')
 
     for member in entry.get('members', []):
         if member_should_be_copied(member):

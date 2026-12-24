@@ -212,6 +212,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
+	// before the arguments are substituted, these belong to the caller
+	Binder::MarkMacroCall(function, *macro_body);
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (window) {
