@@ -64,6 +64,7 @@ class ClientContextState;
 class Connection;
 class PhysicalTransaction;
 class RegisteredStateManager;
+class TransactionStatement;
 struct TransactionInfo;
 
 //! A statement parameter: identifier ($1 -> "1"), binding index, and inferred type (UNKNOWN if not inferred).
@@ -398,6 +399,10 @@ private:
 	shared_ptr<PreparedStatementData> CreatePreparedStatement(ClientContextLock &lock,
 	                                                          unique_ptr<SQLStatement> statement,
 	                                                          const QueryParameters &parameters);
+	bool CanExecuteTransactionDirectly(const SQLStatement &statement, bool has_parameters, Retention retention);
+	unique_ptr<QueryResult> ExecuteTransactionStatementInternal(ClientContextLock &lock,
+	                                                            TransactionStatement &statement,
+	                                                            const QueryParameters &parameters);
 	unique_ptr<QueryResult> SubmitStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
 	                                                const QueryParameters &parameters);
 	//! Expands a user statement into the statements it runs as, without the statements of its transaction handling

@@ -1,15 +1,19 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "test_helpers.hpp"
-#include "duckdb/function/table_function_input.hpp"
 
 #include <functional>
 #include <thread>
@@ -722,4 +726,235 @@ TEST_CASE("A fatal StatementEnd error invalidates the database", "[api]") {
 	auto next = conn.Query("SELECT 42");
 	REQUIRE(next->HasError());
 	REQUIRE_THAT(next->GetError(), Contains("invalidated"));
+}
+
+struct TransactionFastPathHookState : ClientContextState {
+	idx_t query_begins = 0;
+	idx_t query_ends = 0;
+	idx_t query_end_errors = 0;
+	idx_t statement_begins = 0;
+	idx_t statement_ends = 0;
+	idx_t txn_begins = 0;
+	idx_t txn_commits = 0;
+	idx_t txn_rollbacks = 0;
+	bool fail_statement_end = false;
+
+	using ClientContextState::QueryEnd;
+	using ClientContextState::StatementEnd;
+	using ClientContextState::TransactionRollback;
+
+	void QueryBegin(ClientContext &) override {
+		query_begins++;
+	}
+	void QueryEnd(ClientContext &, optional_ptr<ErrorData> error) override {
+		query_ends++;
+		if (error && error->HasError()) {
+			query_end_errors++;
+		}
+	}
+	void StatementBegin(ClientContext &) override {
+		statement_begins++;
+	}
+	void StatementEnd(ClientContext &, optional_ptr<ErrorData>) override {
+		statement_ends++;
+		if (fail_statement_end) {
+			throw IOException("statement end failed");
+		}
+	}
+	void TransactionBegin(MetaTransaction &, ClientContext &) override {
+		txn_begins++;
+	}
+	void TransactionCommit(MetaTransaction &, ClientContext &) override {
+		txn_commits++;
+	}
+	void TransactionRollback(MetaTransaction &, ClientContext &, optional_ptr<ErrorData>) override {
+		txn_rollbacks++;
+	}
+};
+
+TEST_CASE("Transaction statement direct execution preserves result metadata and lifecycle hooks", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto state = make_shared_ptr<TransactionFastPathHookState>();
+	con.context->GetContext().GetRegisteredState().Insert("txn_fast_path_hooks", state);
+
+	auto begin_res = con.Query("BEGIN TRANSACTION");
+	REQUIRE_NO_FAIL(*begin_res);
+	REQUIRE(begin_res->GetStatementType() == StatementType::TRANSACTION_STATEMENT);
+	REQUIRE(begin_res->GetStatementProperties().return_type == StatementReturnType::NOTHING);
+	REQUIRE(begin_res->GetNames() == vector<Identifier> {Identifier("Success")});
+	REQUIRE(begin_res->GetTypes() == vector<LogicalType> {LogicalType::BOOLEAN});
+	REQUIRE_FALSE(begin_res->Fetch());
+
+	auto commit_res = con.Query("COMMIT;");
+	REQUIRE_NO_FAIL(*commit_res);
+	REQUIRE(commit_res->GetStatementType() == StatementType::TRANSACTION_STATEMENT);
+	REQUIRE(commit_res->GetStatementProperties().return_type == StatementReturnType::NOTHING);
+	REQUIRE(state->query_begins == 2);
+	REQUIRE(state->query_ends == 2);
+	REQUIRE(state->query_end_errors == 0);
+	REQUIRE(state->statement_begins == 2);
+	REQUIRE(state->statement_ends == 2);
+	REQUIRE(state->txn_begins == 1);
+	REQUIRE(state->txn_commits == 1);
+	REQUIRE(state->txn_rollbacks == 0);
+
+	// Error path: COMMIT without active transaction fires QueryEnd with error and leaves result uncollected
+	auto err_res = con.Query("COMMIT");
+	REQUIRE_FAIL(err_res);
+	REQUIRE_THAT(err_res->GetError(), Contains("no transaction is active"));
+	REQUIRE(err_res->Poll() == QueryResultState::EXECUTION_ERROR);
+	REQUIRE_THROWS_WITH(err_res->ExecuteTask(), Contains("unsuccessful or closed query result"));
+	REQUIRE(state->query_ends == 3);
+	REQUIRE(state->query_end_errors == 1);
+
+	// Error path: StatementEnd failure reports error and leaves result uncollected
+	state->fail_statement_end = true;
+	auto end_err_res = con.Query("BEGIN TRANSACTION");
+	state->fail_statement_end = false;
+	REQUIRE_FAIL(end_err_res);
+	REQUIRE_THAT(end_err_res->GetError(), Contains("statement end failed"));
+	REQUIRE(end_err_res->Poll() == QueryResultState::EXECUTION_ERROR);
+	REQUIRE_THROWS_WITH(end_err_res->ExecuteTask(), Contains("unsuccessful or closed query result"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	// Submit() with Close() does not execute the transaction statement eagerly
+	auto submitted = con.Submit("BEGIN TRANSACTION");
+	REQUIRE_NO_FAIL(*submitted);
+	submitted->Close();
+	REQUIRE(con.context->transaction.IsAutoCommit());
+	REQUIRE_FALSE(con.context->transaction.HasActiveTransaction());
+
+	// Unexpected bound arguments fall back to the planner/parameter validation path
+	auto excess_args = con.Query("BEGIN TRANSACTION", 42);
+	REQUIRE_FAIL(excess_args);
+	REQUIRE_THAT(excess_args->GetError(), Contains("excess parameters"));
+	REQUIRE(con.context->transaction.IsAutoCommit());
+	REQUIRE_FALSE(con.context->transaction.HasActiveTransaction());
+
+	// Error path: BEGIN inside an aborted transaction reports aborted transaction
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	REQUIRE_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	auto aborted_begin = con.Query("BEGIN TRANSACTION");
+	REQUIRE_FAIL(aborted_begin);
+	REQUIRE_THAT(aborted_begin->GetError(), Contains("Current transaction is aborted"));
+	auto rollbacks_before = state->txn_rollbacks;
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	REQUIRE(state->txn_rollbacks == rollbacks_before + 1);
+
+	// Error path: BEGIN inside an active (non-aborted) transaction fails and invalidates the transaction
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	auto nested_begin = con.Query("BEGIN TRANSACTION");
+	REQUIRE_FAIL(nested_begin);
+	REQUIRE_THAT(nested_begin->GetError(), Contains("cannot start a transaction within a transaction"));
+	auto after_nested = con.Query("SELECT 1");
+	REQUIRE_FAIL(after_nested);
+	REQUIRE_THAT(after_nested->GetError(), Contains("Current transaction is aborted"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	// READ ONLY modifier is preserved on direct execution
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION READ ONLY"));
+	auto ro_insert = con.Query("INSERT INTO t VALUES (2)");
+	REQUIRE_FAIL(ro_insert);
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	// Multi-statement query executes cleanly with direct execution for transaction statements
+	auto multi_res = con.Query("BEGIN TRANSACTION; SELECT 42; COMMIT;");
+	REQUIRE_NO_FAIL(*multi_res);
+	REQUIRE(CHECK_COLUMN(*multi_res, 0, {42}));
+
+	// Profiler enabled falls back seamlessly
+	con.EnableProfiling();
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION READ ONLY"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	con.DisableProfiling();
+}
+
+struct TxnHookPlannerInfo : PlannerExtensionInfo {
+	idx_t pre_bind_calls = 0;
+	idx_t post_bind_calls = 0;
+};
+
+struct TxnHookOptimizerInfo : OptimizerExtensionInfo {
+	idx_t optimize_calls = 0;
+};
+
+struct TxnRebindState : ClientContextState {
+	idx_t finalize_calls = 0;
+
+	bool CanRequestRebind() override {
+		return true;
+	}
+	RebindQueryInfo OnFinalizePrepare(ClientContext &, PreparedStatementData &, PreparedStatementMode) override {
+		finalize_calls++;
+		return RebindQueryInfo::DO_NOT_REBIND;
+	}
+};
+
+TEST_CASE("Transaction statement falls back for planner, optimizer, and rebind hooks", "[api]") {
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto info = make_shared_ptr<TxnHookPlannerInfo>();
+		PlannerExtension ext;
+		ext.planner_info = info;
+		ext.pre_bind_function = [](PlannerExtensionInput &input, SQLStatement &) {
+			static_cast<TxnHookPlannerInfo &>(*input.info).pre_bind_calls++;
+		};
+		ext.post_bind_function = [](PlannerExtensionInput &input, BoundStatement &) {
+			static_cast<TxnHookPlannerInfo &>(*input.info).post_bind_calls++;
+		};
+		PlannerExtension::Register(DBConfig::GetConfig(*con.context), std::move(ext));
+
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		REQUIRE(info->pre_bind_calls == 2);
+		REQUIRE(info->post_bind_calls == 2);
+	}
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto info = make_shared_ptr<TxnHookOptimizerInfo>();
+		OptimizerExtension ext;
+		ext.optimizer_info = info;
+		ext.optimize_function = [](OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &) {
+			static_cast<TxnHookOptimizerInfo &>(*input.info).optimize_calls++;
+		};
+		OptimizerExtension::Register(DBConfig::GetConfig(*con.context), std::move(ext));
+
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+		REQUIRE(info->optimize_calls == 2);
+	}
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		auto state = make_shared_ptr<TxnRebindState>();
+		con.context->GetContext().GetRegisteredState().Insert("txn_rebind_state", state);
+
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		REQUIRE(state->finalize_calls == 2);
+	}
+	{
+		DuckDB db(nullptr);
+		Connection con(db);
+		idx_t collector_calls = 0;
+		auto &config = ClientConfig::GetConfig(*con.context);
+		ScopedConfigSetting setting(
+		    config,
+		    [&](ClientConfig &cfg) {
+			    cfg.get_result_collector = [&](ClientContext &ctx, PreparedStatementData &data) {
+				    collector_calls++;
+				    return PhysicalResultCollector::GetResultCollector(ctx, data);
+			    };
+		    },
+		    [](ClientConfig &cfg) { cfg.get_result_collector = nullptr; });
+
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		REQUIRE_NO_FAIL(con.Query("COMMIT"));
+		REQUIRE(collector_calls == 2);
+	}
 }

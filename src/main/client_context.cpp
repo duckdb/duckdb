@@ -36,8 +36,10 @@
 #include "duckdb/parser/statement/passthrough_statement.hpp"
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/planner.hpp"
+#include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -47,6 +49,7 @@
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/main/settings/extensions.hpp"
 #include "duckdb/main/settings/arrow.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/logging.hpp"
 #include "duckdb/main/settings/transaction.hpp"
 #include "duckdb/main/settings/sql.hpp"
@@ -772,6 +775,66 @@ unique_ptr<PreparedStatement> ClientContext::Prepare(const string &query) {
 	}
 }
 
+bool ClientContext::CanExecuteTransactionDirectly(const SQLStatement &statement, bool has_parameters,
+                                                  Retention retention) {
+	if (statement.type != StatementType::TRANSACTION_STATEMENT || retention != Retention::RETAINED_AT_SUBMISSION ||
+	    has_parameters) {
+		return false;
+	}
+	if (QueryProfiler::Get(*this).IsEnabled() || ClientConfig::GetConfig(*this).get_result_collector ||
+	    Settings::Get<DebugVerifySerializerSetting>(*this)) {
+		return false;
+	}
+	auto planner_exts = PlannerExtension::Iterate(*this);
+	auto optimizer_exts = OptimizerExtension::Iterate(*this);
+	if (planner_exts.begin() != planner_exts.end() || optimizer_exts.begin() != optimizer_exts.end()) {
+		return false;
+	}
+	bool can_request_rebind = false;
+	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		if (state.CanRequestRebind()) {
+			can_request_rebind = true;
+		}
+	});
+	return !can_request_rebind;
+}
+
+unique_ptr<QueryResult> ClientContext::ExecuteTransactionStatementInternal(ClientContextLock &lock,
+                                                                           TransactionStatement &statement,
+                                                                           const QueryParameters &parameters) {
+	QueryProfiler::Get(*this).StartQuery(statement.query);
+	auto &info = *statement.info;
+	const bool requires_valid_transaction = info.type == TransactionType::BEGIN_TRANSACTION;
+	if (requires_valid_transaction && ValidChecker::IsInvalidated(ActiveTransaction())) {
+		throw ErrorManager::InvalidatedTransaction(*this);
+	}
+	StatementProperties properties;
+	properties.requires_valid_transaction = requires_valid_transaction;
+	properties.return_type = StatementReturnType::NOTHING;
+	// Initialize the format and result collection before execution so format errors happen before committing
+	auto result = EmptyResultInternal(StatementType::TRANSACTION_STATEMENT, std::move(properties),
+	                                  {LogicalType::BOOLEAN}, {Identifier("Success")}, parameters.format);
+	try {
+		InterruptCheck();
+		RunTransactionStatementInternal(info);
+	} catch (std::exception &ex) {
+		// Drop the pre-built empty collection so IsCollected() stays false on error
+		result->collection.reset();
+		FailQueryInternal(lock, *result, ErrorData(ex));
+		return result;
+	} catch (...) { // LCOV_EXCL_START
+		result->collection.reset();
+		FailQueryInternal(lock, *result, ErrorData("Unhandled exception in ExecuteTransactionStatementInternal"));
+		return result;
+	} // LCOV_EXCL_STOP
+	auto end_error = EndQueryInternal(lock, true, false, nullptr);
+	if (end_error.HasError()) {
+		result->collection.reset();
+		result->SetError(std::move(end_error));
+	}
+	return result;
+}
+
 unique_ptr<QueryResult> ClientContext::SubmitStatementInternal(ClientContextLock &lock,
                                                                unique_ptr<SQLStatement> statement,
                                                                const QueryParameters &parameters) {
@@ -924,12 +987,16 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 		}
 		auto statement = active_query->TakeNextStatement();
 		NotifyStatementBeginInternal(lock);
-		result = SubmitStatementInternal(lock, std::move(statement), parameters);
-		if (!result && ClientConfig::GetConfig(*this).get_result_collector) {
-			result = RunToResultStatementInternal(lock, *handle);
-		}
-		if (!result) {
-			result = std::move(handle);
+		if (!expands && CanExecuteTransactionDirectly(*statement, has_parameters, retention)) {
+			result = ExecuteTransactionStatementInternal(lock, statement->Cast<TransactionStatement>(), parameters);
+		} else {
+			result = SubmitStatementInternal(lock, std::move(statement), parameters);
+			if (!result && ClientConfig::GetConfig(*this).get_result_collector) {
+				result = RunToResultStatementInternal(lock, *handle);
+			}
+			if (!result) {
+				result = std::move(handle);
+			}
 		}
 	} catch (std::exception &ex) {
 		ErrorData error(ex);
@@ -949,13 +1016,13 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 		handle->context.reset();
 	}
 	if (result->HasError()) {
-		// query failed: abort now, unless a delegated collector's execution already ended it
+		// query failed: abort now, unless a delegated collector or direct execution already ended it
 		if (active_query) {
 			EndQueryInternal(lock, false, invalidate_query, result->GetErrorObject());
 		}
 		return result;
 	}
-	// A collector that builds its own result object finishes the query inside the submission, so
+	// A delegated collector or direct execution finishes the query inside the submission, so
 	// the query it belonged to may already be gone
 	D_ASSERT(!active_query || active_query->IsOpenResult(*result));
 	return result;
