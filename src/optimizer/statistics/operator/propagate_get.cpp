@@ -87,7 +87,8 @@ static bool ArgumentsAreColumnOrConstant(const vector<unique_ptr<Expression>> &c
 }
 
 //! Whether a filter expression is NULL exactly when the filter column is NULL
-static bool IsNullOnlyForNullColumn(Expression &expr) {
+//! "valid_stats" are the statistics of the non-NULL values of the filter column
+static bool IsNullOnlyForNullColumn(ClientContext &context, Expression &expr, const BaseStatistics &valid_stats) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_REF:
 		return true;
@@ -99,12 +100,17 @@ static bool IsNullOnlyForNullColumn(Expression &expr) {
 		if (func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
 			return false;
 		}
-		return ArgumentsAreColumnOrConstant(func.GetChildren(), 0);
+		if (!ArgumentsAreColumnOrConstant(func.GetChildren(), 0)) {
+			return false;
+		}
+		// e.g. struct_extract can be NULL for a non-NULL column
+		return ExpressionFilter::CheckExpressionStatistics(context, func, valid_stats) ==
+		       FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	}
 	case ExpressionClass::BOUND_OPERATOR: {
 		auto &op = expr.Cast<BoundOperatorExpression>();
 		if (op.GetExpressionType() == ExpressionType::OPERATOR_NOT && op.GetChildren().size() == 1) {
-			return IsNullOnlyForNullColumn(*op.GetChildren()[0]);
+			return IsNullOnlyForNullColumn(context, *op.GetChildren()[0], valid_stats);
 		}
 		if (op.GetExpressionType() == ExpressionType::COMPARE_IN) {
 			return op.GetChildren()[0]->GetExpressionType() == ExpressionType::BOUND_REF &&
@@ -114,7 +120,7 @@ static bool IsNullOnlyForNullColumn(Expression &expr) {
 	}
 	case ExpressionClass::BOUND_CONJUNCTION: {
 		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
-			if (!IsNullOnlyForNullColumn(*child)) {
+			if (!IsNullOnlyForNullColumn(context, *child, valid_stats)) {
 				return false;
 			}
 		}
@@ -241,6 +247,12 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 	// Group-pruning evidence from optional hints does not establish the truth of a row condition.
 	auto prune_result = unary_stats ? ExpressionFilter::CheckRowStatistics(context, *filter.expr, *unary_stats)
 	                                : ExpressionFilter::CheckRowStatistics(context, *filter.expr, input_stats);
+	// HandleFilter narrows the statistics to the rows that pass the filter
+	unique_ptr<BaseStatistics> valid_stats;
+	if (unary_stats) {
+		valid_stats = unary_stats->ToUnique();
+		valid_stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+	}
 	auto propagated = HandleFilter(logical);
 	if (propagated != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		prune_result = propagated;
@@ -269,10 +281,10 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 	    prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 		return prune_result;
 	}
-	if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL && columns.size() == 1 &&
+	if (prune_result == FilterPropagateResult::FILTER_TRUE_OR_NULL && valid_stats &&
 	    get.GetExpressionColumn(*logical) == columns[0]) {
 		auto rewritten = ExpressionFilter::ToScanExpression(logical->Copy(), get, columns);
-		if (IsNullOnlyForNullColumn(*rewritten)) {
+		if (IsNullOnlyForNullColumn(context, *rewritten, *valid_stats)) {
 			replacement = make_uniq<ExpressionFilter>(
 			    ExpressionFilter::CreateNullCheckExpression(
 			        make_uniq<BoundReferenceExpression>(get.GetColumnType(get.GetColumnIndex(columns[0])), 0ULL),

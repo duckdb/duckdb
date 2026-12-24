@@ -1,0 +1,91 @@
+# name: test/issues/general/test_30622.test
+# description: Issue 30622: a BOOLEAN struct field used as a filter must reject rows where only the field is NULL
+# group: [general]
+
+statement ok
+CREATE TABLE t (id INTEGER, s STRUCT(b BOOLEAN));
+
+statement ok
+INSERT INTO t VALUES (1, {'b': true}), (2, {'b': NULL}), (3, NULL);
+
+query II
+SELECT * FROM t WHERE s.b;
+----
+1	{'b': true}
+
+query I
+SELECT id FROM t WHERE s.b;
+----
+1
+
+statement ok
+DELETE FROM t WHERE s.b;
+
+query II
+SELECT * FROM t ORDER BY id;
+----
+2	{'b': NULL}
+3	NULL
+
+# list extraction is NULL when the index is out of range or the element is NULL
+statement ok
+CREATE TABLE l (id INTEGER, l BOOLEAN[]);
+
+statement ok
+INSERT INTO l VALUES (1, [true]), (2, []), (3, [NULL]), (4, NULL);
+
+query II
+SELECT * FROM l WHERE l[1];
+----
+1	[true]
+
+# the same filters inside a conjunction
+statement ok
+CREATE TABLE two (id INTEGER, s STRUCT(b BOOLEAN, c BOOLEAN));
+
+statement ok
+INSERT INTO two VALUES (1, {'b': true, 'c': true}), (2, {'b': NULL, 'c': NULL});
+
+query II
+SELECT * FROM two WHERE s.b OR s.c;
+----
+1	{'b': true, 'c': true}
+
+query II
+SELECT * FROM two WHERE s.b AND s.c;
+----
+1	{'b': true, 'c': true}
+
+# nested fields
+statement ok
+CREATE TABLE nested (id INTEGER, s STRUCT(a STRUCT(b BOOLEAN)));
+
+statement ok
+INSERT INTO nested VALUES (1, {'a': {'b': true}}), (2, {'a': {'b': NULL}}), (3, {'a': NULL}), (4, NULL);
+
+query II
+SELECT * FROM nested WHERE s.a.b;
+----
+1	{'a': {'b': true}}
+
+query II
+EXPLAIN SELECT * FROM t WHERE s.b;
+----
+physical_plan	<!REGEX>:.*s IS NOT NULL.*
+
+# filters that are NULL only for a NULL column are still replaced
+statement ok
+CREATE TABLE v (id INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO v VALUES (1, 'a'), (2, NULL);
+
+query II
+SELECT * FROM v WHERE contains(v, 'a');
+----
+1	a
+
+query II
+EXPLAIN SELECT * FROM v WHERE contains(v, 'a');
+----
+physical_plan	<REGEX>:.*v IS NOT NULL.*
