@@ -380,6 +380,11 @@ public:
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
 		auto result = bind_data.multi_file_reader->InitializeReader(
 		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
+		if (result == ReaderInitializeType::INITIALIZED) {
+			// a filter on the mapped output drops rows after the reader. The reader must then emit more rows
+			// than the limit, so only readers without such a filter receive the hint.
+			reader.row_limit = reader_data.filter_after_mapping ? optional_idx() : global_state.row_limit;
+		}
 		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
 			// the file list can describe the rows of a file to scan with its options
 			reader.deletion_filter = DatabaseInstance::GetDatabase(context).CreateFileFilter(context, reader);
@@ -440,9 +445,11 @@ public:
 				// release the reader so its file handle is closed; skipped files are
 				// never scanned, so nothing else needs the reader
 				current_reader_data.reader = nullptr;
+				global_state.CaptureFileRowCount(current_reader_data);
 				return false;
 			}
 			current_reader_data.file_state = MultiFileFileState::OPEN;
+			global_state.CaptureFileRowCount(current_reader_data);
 			return true;
 		} catch (...) {
 			parallel_lock.lock();
@@ -754,6 +761,12 @@ public:
 				return MultiFileClaimResult::EXHAUSTED;
 			}
 
+			//! The files before the current one already cover the row-limit hint, so the scan can end
+			if (gstate.FileIsUnneeded(gstate.file_index)) {
+				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
+				return MultiFileClaimResult::EXHAUSTED;
+			}
+
 			//! If we don't have a file to read, and the MultiFileList has no new file for us - end the scan
 			if (!HasFilesToRead(gstate, parallel_lock) && !TryGetNextFile(gstate, parallel_lock)) {
 				bind_data.interface->FinishReading(context, *gstate.global_state, *job.scan_state);
@@ -930,6 +943,7 @@ public:
 		result->column_indexes = input.column_indexes;
 		result->filters = input.filters.get();
 		result->op = input.op;
+		result->row_limit = input.row_limit;
 		result->global_state = bind_data.interface->InitializeGlobalState(context, bind_data, *result);
 		result->max_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 
@@ -956,6 +970,7 @@ public:
 					reader_data->file_state = MultiFileFileState::SKIPPED;
 					reader_data->reader = nullptr;
 				}
+				result->CaptureFileRowCount(*reader_data);
 			}
 		}
 

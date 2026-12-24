@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -2527,6 +2528,18 @@ idx_t ParquetReader::SkipToPageIndexRows(ParquetReaderScanState &state) {
 
 idx_t ParquetReader::NumRows() const {
 	return NumericCast<idx_t>(GetFileMetadata()->num_rows);
+}
+
+optional_idx ParquetReader::TryGetFileRowCount() const {
+	// a scan emits the rows of the row groups. Sum those. The footer's own total is not validated against them.
+	idx_t total_rows = 0;
+	for (auto &group : GetFileMetadata()->row_groups) {
+		if (group.num_rows < 0 ||
+		    !TryAddOperator::Operation(total_rows, static_cast<idx_t>(group.num_rows), total_rows)) {
+			return optional_idx();
+		}
+	}
+	return total_rows;
 }
 
 idx_t ParquetReader::NumRowGroups() const {

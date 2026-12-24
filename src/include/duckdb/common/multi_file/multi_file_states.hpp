@@ -166,6 +166,9 @@ struct MultiFileReaderData {
 
 	//! (only set when file_state is UNOPENED) the file to be opened
 	OpenFileInfo file_to_be_opened;
+	//! The rows the file is known to emit (zero when rows can be deleted), read from the opened reader's
+	//! metadata. Lets the scan stop at the file level once a row-limit hint is covered.
+	optional_idx known_row_count;
 };
 
 enum class MultiFileScheduling { UNINITIALIZED, DIRECT, ORDERED, AFFINITY };
@@ -207,6 +210,8 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	vector<LogicalType> scanned_types;
 	vector<ColumnIndex> column_indexes;
 	optional_ptr<TableFilterSet> filters;
+	//! A hint that the plan needs at most this many rows (see TableFunctionInitInput::row_limit)
+	optional_idx row_limit;
 
 	unique_ptr<GlobalTableFunctionState> global_state;
 
@@ -224,6 +229,24 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	bool CanRemoveColumns() const {
 		return !projection_ids.empty();
 	}
+
+	//! Whether the row-limit hint can stop the scan at the file level (no filter below the limit drops rows)
+	bool UseFileRowStop() const;
+	//! Record the rows an opened (or skipped) file is known to emit [requires the lock]
+	void CaptureFileRowCount(MultiFileReaderData &reader_data);
+	//! Whether the files before this index are already known to cover the row limit [requires the lock]
+	bool FileIsUnneeded(idx_t file_idx);
+
+private:
+	//! Accumulate the row counts of the files in list order, as they become known [requires the lock]
+	void UpdateCountedFileRows();
+
+	//! Total rows the files before counted_file_index are known to emit
+	idx_t counted_file_rows = 0;
+	//! The first file whose row count has not been accumulated yet
+	idx_t counted_file_index = 0;
+	//! Set when an opened file cannot report a row count, which turns the file-level stop off
+	bool row_counting_broken = false;
 };
 
 //! Lifecycle of the job a scanning thread currently holds

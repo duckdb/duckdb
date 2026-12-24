@@ -1,0 +1,36 @@
+# name: benchmark/micro/parquet/limit_deleted_files.benchmark
+# description: LIMIT over deletion-filtered Parquet files when every file operation waits 10 ms - opening files ahead must not serialize on the unprovable row counts
+# group: [parquet]
+
+name Limit Deleted Files
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (SELECT range AS i FROM range(0, 125000)) TO '${BENCHMARK_DIR}/limit_del_0.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(125000, 250000)) TO '${BENCHMARK_DIR}/limit_del_1.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(250000, 375000)) TO '${BENCHMARK_DIR}/limit_del_2.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(375000, 500000)) TO '${BENCHMARK_DIR}/limit_del_3.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(500000, 625000)) TO '${BENCHMARK_DIR}/limit_del_4.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(625000, 750000)) TO '${BENCHMARK_DIR}/limit_del_5.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(750000, 875000)) TO '${BENCHMARK_DIR}/limit_del_6.parquet' (FORMAT parquet);
+COPY (SELECT range AS i FROM range(875000, 1000000)) TO '${BENCHMARK_DIR}/limit_del_7.parquet' (FORMAT parquet);
+SET GLOBAL debug_local_file_system_delay_ms=10;
+
+run
+SELECT count(*) FROM (
+    SELECT i FROM read_parquet([
+        {'filename': '${BENCHMARK_DIR}/limit_del_0.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_1.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_2.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_3.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_4.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_5.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_6.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'},
+        {'filename': '${BENCHMARK_DIR}/limit_del_7.parquet', 'filter_query': 'SELECT 25000::BIGINT, 125000::BIGINT, NULL::BIT'}
+    ]) LIMIT 750000)
+
+result I
+750000

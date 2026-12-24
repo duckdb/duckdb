@@ -98,6 +98,7 @@ set(OPTIMIZER_ORDERING
     remove_redundant_order.cpp
     remove_redundant_order_keys.cpp
     limit_pushdown.cpp
+    limit_pushdown_scan.cpp
     topn_optimizer.cpp
     topn_window_elimination.cpp
     sampling_pushdown.cpp)

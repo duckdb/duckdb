@@ -192,6 +192,10 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 		    op.returned_types, op.function, std::move(op.bind_data), op.returned_types, column_ids, vector<column_t>(),
 		    IdentifiersToStrings(op.names), std::move(table_filters), op.estimated_cardinality,
 		    std::move(op.extra_info), std::move(op.parameters), std::move(op.virtual_columns));
+		if (!filter) {
+			// a filter above the scan drops rows, so the scan must produce more than limit rows to satisfy it
+			table_scan.Cast<PhysicalTableScan>().scan_row_limit = op.scan_row_limit;
+		}
 		// first check if an additional projection is necessary
 		if (column_ids.size() == op.returned_types.size()) {
 			bool projection_necessary = false;
@@ -245,6 +249,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalGet &op) {
 	auto &cast_table_scan = table_scan.Cast<PhysicalTableScan>();
 	cast_table_scan.dynamic_filters = op.dynamic_filters;
 	if (!filter) {
+		// a filter above the scan drops rows, so the scan must produce more than limit rows to satisfy it
+		cast_table_scan.scan_row_limit = op.scan_row_limit;
 		return table_scan;
 	}
 	filter->children.push_back(table_scan);

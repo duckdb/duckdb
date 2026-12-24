@@ -222,6 +222,10 @@ struct TableFunctionMultiFileSettings {
 	bool reports_bytes_scanned = false;
 	//! Whether the function only produces the rows that TableFunctionFileInitInput::deletion_filter selects
 	bool supports_deletion_filter = false;
+	//! Whether the cardinality the function reports for a file is the exact number of rows a full scan of it
+	//! emits, from the file's own metadata, rather than an estimate. Lets a scan with a row-limit hint stop
+	//! opening files once the row counts of the files before them cover the limit.
+	bool cardinality_is_exact = false;
 };
 
 //! The function info of a multi-file wrapper - holds the single-file function that is wrapped
@@ -298,6 +302,9 @@ public:
 	//! The cardinality of this file (if the wrapped function can provide one)
 	optional_idx GetCardinality() const {
 		return cardinality;
+	}
+	optional_idx TryGetFileRowCount() const override {
+		return settings.cardinality_is_exact ? cardinality : optional_idx();
 	}
 	//! The number of threads the wrapped function can use to scan this file
 	optional_idx MaxThreads(ClientContext &context, GlobalTableFunctionState &gstate);

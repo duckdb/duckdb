@@ -648,12 +648,22 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
 		// scanned all row groups in this file
 		return false;
 	}
+	if (row_limit.IsValid() && !filters && !deletion_filter && gstate.row_group_start >= row_limit.GetIndex()) {
+		// without filters every row is emitted, so the claimed row groups already cover the row limit
+		return false;
+	}
 	// Claims are serialized. Keep the plan with the job before another worker can advance to the next file.
 	if (gstate.row_group_index == 0) {
 		gstate.filter_plan = BindFilterPlan();
 	}
 	lstate.scan_state.SetFilterPlan(gstate.filter_plan);
 	lstate.group_index = gstate.row_group_index;
+	auto &row_group = GetFileMetadata()->row_groups[gstate.row_group_index];
+	if (row_group.num_rows < 0) {
+		throw InvalidInputException("Parquet metadata is corrupt. Row group has invalid number of rows (%lld)",
+		                            row_group.num_rows);
+	}
+	gstate.row_group_start += NumericCast<idx_t>(row_group.num_rows);
 	gstate.row_group_index++;
 	return true;
 }
@@ -684,6 +694,7 @@ AsyncResult ParquetReader::ScheduleIO(ClientContext &context, GlobalTableFunctio
 void ParquetReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate_p) {
 	auto &gstate = gstate_p.Cast<ParquetReadGlobalState>();
 	gstate.row_group_index = 0;
+	gstate.row_group_start = 0;
 }
 
 optional_idx ParquetReader::GetScanAffinity(LocalTableFunctionState &lstate) {

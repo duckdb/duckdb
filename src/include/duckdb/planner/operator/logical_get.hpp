@@ -84,6 +84,10 @@ public:
 	unique_ptr<RowGroupOrderOptions> row_group_order_options;
 	//! Partition indices to scan, empty means scan all
 	vector<idx_t> scan_partition_indices;
+	//! A hint that the plan needs at most this many rows from the scan. The scan may stop early once it has
+	//! emitted this many rows, but emitting more rows stays correct. A limit operator enforces the actual limit.
+	//! A rewrite that inserts an operator that drops rows between the limit and the scan must clear this hint.
+	optional_idx scan_row_limit;
 
 	string GetName() const override;
 	InsertionOrderPreservingMap<string> ParamsToString() const override;

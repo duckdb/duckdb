@@ -40,6 +40,10 @@ public:
 	//! Warns that an OFFSET skips rows of an input whose row order is not guaranteed
 	static void WarnUnorderedOffset(ClientContext &context);
 
+	//! The total number of rows a constant LIMIT (with a constant or absent OFFSET) needs from its child.
+	//! Invalid when the limit or offset is not a constant, or when their sum overflows.
+	optional_idx GetTotalRowsNeeded() const;
+
 	//! Applies a constant LIMIT and OFFSET to the rows of every partition instead of to all rows of the child: a
 	//! filter on a row number that follows the given order
 	static unique_ptr<LogicalOperator> CreatePartitionedLimit(Binder &binder, const BoundLimitNode &limit_val,

@@ -29,6 +29,7 @@
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/limit_pushdown.hpp"
+#include "duckdb/optimizer/limit_pushdown_scan.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
@@ -636,6 +637,10 @@ void Optimizer::RunBuiltInOptimizers() {
 		GroupByTopKey group_by_top_key(*this);
 		plan = group_by_top_key.Optimize(std::move(plan));
 	});
+
+	// push constant limits into the scans below them, as a row-limit hint
+	// runs last, after every rewrite that could change what sits between a limit and its scan
+	RunOptimizer(OptimizerType::LIMIT_PUSHDOWN_SCAN, [&]() { LimitPushdownScan::Optimize(*plan); });
 }
 
 unique_ptr<LogicalOperator> Optimizer::LowerMandatoryAggregateRewrites(unique_ptr<LogicalOperator> plan_p) {
