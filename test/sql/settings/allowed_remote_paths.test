@@ -11,7 +11,7 @@ statement ok
 SET autoinstall_known_extensions=false;
 
 statement ok
-SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'az://cont-public/allowed/', 's3://bucket.name/allowed/', 'custom://bucket.name/allowed/'];
+SET allowed_directories=['{TEST_DIR}', 'http://127.0.0.1:1/allowed/', 'https://127.0.0.1:1/allowed/', 'az://cont-public/allowed/', 's3://bucket.name/allowed/', 'gs://bucket.name/allowed/', 'r2://bucket.name/allowed/', 'custom://bucket.name/allowed/'];
 
 # a remote path is absolute, it is kept as it is written instead of becoming a path in the working directory
 query I
@@ -97,5 +97,30 @@ statement error
 SELECT * FROM glob('http://127.0.0.1:1/allowed/{path}');
 ----
 Permission Error: Cannot access file
+
+endloop
+
+# S3-style object stores send a '%' in a key as "%25", so an escaped separator is part of the key name, as in the
+# Hive partition directory of the value 'a/../b'
+foreach prefix s3://bucket.name gs://bucket.name r2://bucket.name
+
+foreach path p=a%2F..%2Fb/data.parquet p=x%2F../data.parquet p=..%2F..%2F../data.parquet sub%2f..%2f..%2fprivate
+
+statement error
+SELECT * FROM glob('{prefix}/allowed/{path}');
+----
+<REGEX>:.*(requires the extension|has been disabled by configuration).*
+
+endloop
+
+# Literal and encoded-dot parent segments are still refused
+foreach path .. ../private sub/../../private sub%2f../../private .%2e/private %2e%2e/private
+
+statement error
+SELECT * FROM glob('{prefix}/allowed/{path}');
+----
+Permission Error: Cannot access file
+
+endloop
 
 endloop
