@@ -246,8 +246,8 @@ struct IndexScanInitInput {
 	const vector<IndexScanKey> &scan_keys;
 	//! The number of rows in the table
 	idx_t table_rows;
-	//! Set by scan init to have the scan abandoned once it has produced more distinct row ids than this.
-	//! Unset means no limit. The limit of an index covers its deltas as well; a delta cannot set one.
+	//! Set by scan init, or by scan plan, to have the scan abandoned once it has produced more distinct row ids
+	//! than this. Unset means no limit. The limit of an index covers its deltas as well and a delta cannot set one.
 	optional_idx row_limit;
 };
 
@@ -263,6 +263,9 @@ struct IndexScanInput {
 //! Returns the state of a scan that may use any of the scan keys, or nullptr to decline: the index cannot use them
 //! or does not expect the scan to pay off
 typedef unique_ptr<IndexScanState> (*index_scan_init_t)(IndexScanInitInput &input);
+//! Tells at planning time, without starting a scan, whether scan init would scan the index for the scan keys and the
+//! row limit its scan would set
+typedef bool (*index_scan_plan_t)(IndexScanInitInput &input);
 //! Writes up to STANDARD_VECTOR_SIZE row ids into the flat vector and returns their count; 0 ends the scan
 typedef idx_t (*index_scan_t)(IndexScanInput &input, Vector &row_ids);
 
@@ -293,6 +296,8 @@ public:
 	//! Scans of one index may run concurrently with each other, never with a change to the index.
 	index_scan_init_t scan_init = nullptr;
 	index_scan_t scan = nullptr;
+	//! Optional, answers the planner without a scan. An index type without it only answers at scan time.
+	index_scan_plan_t scan_plan = nullptr;
 
 	//! Extension that registered the index type through its loader, else empty
 	string extension_name;

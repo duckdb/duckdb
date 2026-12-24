@@ -2,6 +2,7 @@
 
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -55,6 +56,21 @@ const Expression &LogicalProjection::GetExpression(ColumnBinding binding) const 
 
 const Expression &LogicalProjection::GetExpression(ProjectionIndex proj_index) const {
 	return GetExpression(ColumnBinding(table_index, proj_index));
+}
+
+void LogicalProjection::ReplaceReferences(unique_ptr<Expression> &root) const {
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+	    root, [&](BoundColumnRefExpression &colref, unique_ptr<Expression> &expr) {
+		    D_ASSERT(colref.Depth() == 0);
+		    if (colref.Binding().table_index != table_index) {
+			    return;
+		    }
+		    auto copy = GetExpression(colref.Binding()).Copy();
+		    if (colref.HasAlias()) {
+			    copy->SetAlias(colref.GetAlias());
+		    }
+		    expr = std::move(copy);
+	    });
 }
 
 } // namespace duckdb

@@ -38,6 +38,9 @@ public:
 
 	const Expression &GetExpression(ColumnBinding binding) const;
 	const Expression &GetExpression(ProjectionIndex proj_index) const;
+	//! Replaces the references to this projection in an expression with copies of the referenced expressions,
+	//! keeping the alias of a reference that has one
+	void ReplaceReferences(unique_ptr<Expression> &expr) const;
 
 protected:
 	void ResolveTypes() override;

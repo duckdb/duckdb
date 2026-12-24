@@ -1,0 +1,24 @@
+# name: benchmark/micro/optimizer/union_all_nested_planning.benchmark
+# description: Plan 256 nested UNION ALLs of aggregates that cannot be merged
+# group: [optimizer]
+
+name Union All Nested Planning
+group micro
+subgroup optimizer
+
+load
+SET max_expression_depth = 10000;
+CREATE TABLE planning_t AS SELECT (i % 12 + 1)::INTEGER AS k FROM range(1200) source(i);
+SET VARIABLE nested_sql = (
+	SELECT list_reduce(
+		range(256),
+		lambda q, i: 'SELECT count(*) AS c FROM (' || q || ') nested CROSS JOIN planning_t WHERE planning_t.k = 1 UNION ALL SELECT count(*) FROM planning_t WHERE k = 2',
+		'SELECT 1::BIGINT AS c'
+	)
+);
+
+run
+SELECT count(*) FROM query(getvariable('nested_sql'));
+
+result I
+2

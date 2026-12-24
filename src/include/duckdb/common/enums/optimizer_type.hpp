@@ -74,7 +74,8 @@ enum class OptimizerType : uint32_t {
 	JOIN_TO_SEMI_JOIN = 57,
 	MARK_JOIN_SIMPLIFIER = 58,
 	GROUP_BY_TOP_KEY = 59,
-	CONSTANT_PROPAGATION = 60
+	CONSTANT_PROPAGATION = 60,
+	UNION_AGGREGATE_MERGE = 61
 };
 
 string OptimizerTypeToString(OptimizerType type);

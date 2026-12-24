@@ -969,27 +969,8 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	}
 
 	auto &info = storage.GetDataTableInfo();
-	auto &indexes = info->GetIndexes();
-	if (indexes.Empty()) {
+	if (info->GetIndexes().Empty()) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
-	}
-
-	// Row fetch can produce row IDs, but not other virtual columns such as row_number.
-	for (const auto &column : input.column_indexes) {
-		if (column.IsVirtualColumn() && !column.IsRowIdColumn()) {
-			return DuckTableScanInitGlobal(context, input, storage, bind_data);
-		}
-	}
-
-	// a read does not need an index whose stored keys do not match: it is left unbound and the scan does without it
-	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
-	if (indexes.HasUnbound()) {
-		for (auto &registered_type : index_types.GetIndexTypes()) {
-			auto index_type = index_types.FindByName(registered_type.name);
-			if (index_type && IndexScan::HasScanCallbacks(*index_type)) {
-				info->BindIndexes(context, registered_type.name, true);
-			}
-		}
 	}
 
 	// Exclude rowid-shifting vacuum from the index probe until the index scan finishes: collected rowids must be
@@ -1005,26 +986,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
 	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
 	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
-	bool index_scan = false;
 	unsafe_vector<row_t> row_ids;
-	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND) {
-			continue;
-		}
-		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
-			continue;
-		}
-		auto index_type = index_types.FindByName(entry->GetIndexType());
-		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
-			continue;
-		}
-		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
-		if (index_scan) {
-			// found an index - break
-			break;
-		}
-	}
-
+	const bool index_scan = IndexScan::TryCandidates(scan_input, *info, [&](IndexScanCandidate &candidate) {
+		return IndexScan::Scan(scan_input, candidate, row_ids);
+	});
 	if (!index_scan) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}

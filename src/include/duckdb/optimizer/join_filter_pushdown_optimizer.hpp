@@ -77,6 +77,8 @@ public:
 
 	static bool IsFiltering(const unique_ptr<LogicalOperator> &op,
 	                        GroupingTraversal grouping = GroupingTraversal::DESCEND);
+	//! Whether a join filter is pushed through a cast between these types, integers of at most 64 bits
+	static bool IsIntegralCast(const LogicalType &source, const LogicalType &target);
 
 private:
 	class CTEFilterCollector;
