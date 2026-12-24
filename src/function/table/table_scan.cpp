@@ -937,6 +937,281 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 	return std::move(g_state);
 }
 
+// Column bounds collected from the comparisons of one filter.
+struct NumericBounds {
+	bool has_lower = false;
+	bool has_upper = false;
+	hugeint_t lower = 0;
+	hugeint_t upper = 0;
+	LogicalType type;
+	bool has_type = false;
+};
+
+static bool IsIntegerType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Collect the bounds the filter places on the column. A range that arrives as two comparisons on the
+// same column is one interval, so the bounds intersect instead of multiplying.
+static bool CollectBounds(const Expression &expr, NumericBounds &bounds) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
+		for (auto &child : conjunction.GetChildren()) {
+			if (!CollectBounds(*child, bounds)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return false;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	ExpressionType comparison_type;
+	auto constant_expr = ExpressionFilter::TryGetColumnConstantComparison(comparison, comparison_type);
+	if (!constant_expr) {
+		return false;
+	}
+	const auto *constant = &constant_expr->GetValue();
+	// A NULL constant is not a bound this estimate can use.
+	if (constant->IsNull() || !IsIntegerType(constant->type())) {
+		return false;
+	}
+	if (bounds.has_type && !bounds.type.EqualsIncludingCollation(constant->type())) {
+		return false;
+	}
+	bounds.type = constant->type();
+	bounds.has_type = true;
+	const auto value = constant->GetValue<hugeint_t>();
+
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value) : value;
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value) : value;
+		bounds.has_lower = true;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_LESSTHAN:
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value - 1) : value - 1;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		bounds.upper = bounds.has_upper ? MinValue(bounds.upper, value) : value;
+		bounds.has_upper = true;
+		return true;
+	case ExpressionType::COMPARE_GREATERTHAN:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value + 1) : value + 1;
+		bounds.has_lower = true;
+		return true;
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		bounds.lower = bounds.has_lower ? MaxValue(bounds.lower, value) : value;
+		bounds.has_lower = true;
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Fraction of the column domain the bounds keep, from numeric min/max.
+static bool BoundsFraction(BaseStatistics &stats, const NumericBounds &bounds, double &fraction) {
+	if (!bounds.has_type || stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
+		return false;
+	}
+	auto min_value = NumericStats::Min(stats);
+	auto max_value = NumericStats::Max(stats);
+	if (!min_value.type().EqualsIncludingCollation(bounds.type) ||
+	    !max_value.type().EqualsIncludingCollation(bounds.type)) {
+		return false;
+	}
+	auto lower = min_value.GetValue<hugeint_t>();
+	auto upper = max_value.GetValue<hugeint_t>();
+	if (lower > upper) {
+		return false;
+	}
+	const auto domain = upper - lower + 1;
+	if (bounds.has_lower) {
+		lower = MaxValue(lower, bounds.lower);
+	}
+	if (bounds.has_upper) {
+		upper = MinValue(upper, bounds.upper);
+	}
+	if (lower > upper) {
+		fraction = 0;
+		return true;
+	}
+	if (bounds.has_lower && bounds.has_upper && bounds.lower == bounds.upper) {
+		auto distinct = stats.GetDistinctCount();
+		fraction = distinct > 0 ? 1.0 / static_cast<double>(distinct) : 1.0 / Hugeint::Cast<double>(domain);
+		return true;
+	}
+	fraction = Hugeint::Cast<double>(upper - lower + 1) / Hugeint::Cast<double>(domain);
+	return true;
+}
+
+// Fraction of rows the filter keeps. False when the filter shape or the statistics do not support an
+// estimate, in which case the caller keeps the single-index path.
+static bool EstimateFilterFraction(const Expression &expr, BaseStatistics &stats, double &fraction) {
+	NumericBounds bounds;
+	if (!CollectBounds(expr, bounds)) {
+		return false;
+	}
+	return BoundsFraction(stats, bounds, fraction);
+}
+
+// Expected number of rows the filter on this index's column matches.
+static bool EstimateIndexFilterMatches(const IndexScanTableInput &scan_input,
+                                       const vector<unique_ptr<BaseStatistics>> &column_stats,
+                                       const IndexReadHandle<BoundIndex> &index, idx_t &matches) {
+	if (scan_input.table_rows == 0) {
+		return false;
+	}
+	auto indexed_columns = index->GetColumnIds();
+	if (indexed_columns.size() != 1) {
+		return false;
+	}
+	auto &col = scan_input.columns.GetColumn(PhysicalIndex(indexed_columns[0]));
+	ProjectionIndex storage_index;
+	for (idx_t i = 0; i < scan_input.scan_columns.size(); i++) {
+		if (scan_input.scan_columns[i].ToLogical() == col.Logical()) {
+			storage_index = ProjectionIndex(i);
+			break;
+		}
+	}
+	if (!storage_index.IsValid() || storage_index.GetIndex() >= column_stats.size()) {
+		return false;
+	}
+	auto &stats = column_stats[storage_index.GetIndex()];
+	if (!stats) {
+		return false;
+	}
+	auto filter = scan_input.filters.TryGetFilterByColumnIndex(storage_index);
+	if (!filter) {
+		return false;
+	}
+	auto &expr_filter = ExpressionFilter::GetExpressionFilter(*filter, "EstimateIndexFilterMatches");
+	if (!expr_filter.expr) {
+		return false;
+	}
+	double fraction;
+	if (!EstimateFilterFraction(*expr_filter.expr, *stats, fraction)) {
+		return false;
+	}
+	matches = LossyNumericCast<idx_t>(fraction * double(scan_input.table_rows) + 0.999);
+	return true;
+}
+
+// Scan one single-column index per filtered column and intersect the row-ID sets.
+// The fetched rows still apply every filter, so an unindexed filtered column narrows less and stays correct.
+static bool TryMultiFilterIndexScan(ClientContext &context, DuckTableEntry &duck_table, TableIndexList &indexes,
+                                    const IndexScanTableInput &scan_input, unsafe_vector<row_t> &row_ids) {
+	bool found = false;
+	unordered_set<string> scanned_expressions;
+	// A candidate fetch costs several index emits, so an index is worth probing while
+	// it matches up to twice the candidate set.
+	constexpr idx_t CANDIDATE_PROBE_FACTOR = 2;
+	// Further probes share the row limit of the first scan, so the intersection holds no more row IDs than it.
+	optional_idx row_id_budget;
+
+	// GetStatistics reads transaction-local statistics under the table storage lock. A concurrent first
+	// append holds that lock while it takes the index-list lock this loop holds. Read it before the loop.
+	vector<unique_ptr<BaseStatistics>> column_stats(scan_input.scan_columns.size());
+	for (idx_t i = 0; i < scan_input.scan_columns.size(); i++) {
+		if (!scan_input.filters.TryGetFilterByColumnIndex(ProjectionIndex(i))) {
+			continue;
+		}
+		column_stats[i] = duck_table.GetStatistics(context, duck_table.GetStorageIndex(scan_input.scan_columns[i]));
+	}
+
+	auto &index_types = DBConfig::GetConfig(context).GetIndexTypes();
+	for (auto entry : indexes.BuiltIndexEntries()) {
+		if (found && row_id_budget.IsValid() && row_id_budget.GetIndex() == 0) {
+			break;
+		}
+		if (entry->GetBindState() != IndexBindState::BOUND) {
+			continue;
+		}
+		if (!entry->AddedBefore(scan_input.visibility_bound)) {
+			continue;
+		}
+		auto index_type = index_types.FindByName(entry->GetIndexType());
+		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
+			continue;
+		}
+		const idx_t probe_bound = static_cast<idx_t>(row_ids.size()) * CANDIDATE_PROBE_FACTOR;
+		const auto budget = row_id_budget.IsValid() ? row_id_budget.GetIndex() : probe_bound;
+		const auto capacity = MinValue<idx_t>(budget, probe_bound);
+		string expression;
+		{
+			auto index = entry->GetReadHandle<BoundIndex>();
+			if (index->UnboundExpressionCount() == 1 && index->GetColumnIds().size() == 1) {
+				expression = entry->GetIndexType() + " " + std::to_string(index->GetColumnIds()[0]) + " " +
+				             index->CopyUnboundExpression(0)->ToString();
+			}
+			// A second index on the same column and expression returns the same rows and only spends budget.
+			if (!expression.empty() && scanned_expressions.count(expression) > 0) {
+				continue;
+			}
+			if (found) {
+				// A probe that cannot complete discards the row IDs it collected, so an index expected to match
+				// more rows than its bound spends index work and saves no fetch.
+				idx_t estimated_matches;
+				if (!EstimateIndexFilterMatches(scan_input, column_stats, index, estimated_matches)) {
+					continue;
+				}
+				if (estimated_matches > capacity) {
+					continue;
+				}
+			}
+		}
+		auto probe_input = scan_input;
+		if (found) {
+			// A completing probe collects at most the candidate bound.
+			probe_input.row_limit = capacity;
+		}
+		unsafe_vector<row_t> scanned_rows;
+		optional_idx probe_limit;
+		if (!IndexScan::TryScan(probe_input, *index_type, *entry, scanned_rows, &probe_limit)) {
+			continue;
+		}
+		if (!expression.empty()) {
+			scanned_expressions.insert(std::move(expression));
+		}
+		const auto scanned_count = static_cast<idx_t>(scanned_rows.size());
+		if (!found) {
+			row_ids = std::move(scanned_rows);
+			found = true;
+			row_id_budget = probe_limit;
+		} else {
+			unsafe_vector<row_t> intersected;
+			intersected.reserve(MinValue<idx_t>(row_ids.size(), scanned_rows.size()));
+			std::set_intersection(row_ids.begin(), row_ids.end(), scanned_rows.begin(), scanned_rows.end(),
+			                      std::back_inserter(intersected));
+			row_ids = std::move(intersected);
+		}
+		if (row_id_budget.IsValid()) {
+			const auto remaining = row_id_budget.GetIndex();
+			row_id_budget = remaining - MinValue<idx_t>(remaining, scanned_count);
+		}
+		// a single candidate cannot narrow further, and the residual filters validate it
+		if (row_ids.size() <= 1) {
+			break;
+		}
+	}
+	return found;
+}
+
 unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	D_ASSERT(input.bind_data);
 
@@ -961,7 +1236,9 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	auto &filter_set = *input.filters;
 
-	// Scan one index that matches the filters. The index scan applies all filters to the fetched rows.
+	// Scan one index that matches the filters. For multiple filters, scan the single-column indexes and
+	// intersect the row IDs. The fetched rows apply all filters.
+	// FIXME: The compound-ART variant, a single ART with a compound key of (a, b), remains open.
 	// FIXME: We use the first index within the thresholds, not the most selective one. Each failed probe can scan up
 	// to the row limit of its index before falling back to a table scan.
 	if (!filter_set.HasFilters()) {
@@ -1007,22 +1284,26 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
 	bool index_scan = false;
 	unsafe_vector<row_t> row_ids;
-	for (auto entry : indexes.BuiltIndexEntries()) {
-		if (entry->GetBindState() != IndexBindState::BOUND) {
-			continue;
+	if (filter_set.ColumnFilterCount() <= 1) {
+		for (auto entry : indexes.BuiltIndexEntries()) {
+			if (entry->GetBindState() != IndexBindState::BOUND) {
+				continue;
+			}
+			if (!entry->AddedBefore(transaction.view.visibility_bound)) {
+				continue;
+			}
+			auto index_type = index_types.FindByName(entry->GetIndexType());
+			if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
+				continue;
+			}
+			index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
+			if (index_scan) {
+				// found an index - break
+				break;
+			}
 		}
-		if (!entry->AddedBefore(transaction.view.visibility_bound)) {
-			continue;
-		}
-		auto index_type = index_types.FindByName(entry->GetIndexType());
-		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
-			continue;
-		}
-		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
-		if (index_scan) {
-			// found an index - break
-			break;
-		}
+	} else {
+		index_scan = TryMultiFilterIndexScan(context, duck_table, indexes, scan_input, row_ids);
 	}
 
 	if (!index_scan) {
