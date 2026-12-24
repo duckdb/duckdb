@@ -21,6 +21,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/filter/bloom_filter.hpp"
 #include "duckdb/planner/filter/dynamic_filter.hpp"
@@ -441,6 +442,12 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 			auto cast_stats = BoundCastExpression::PropagateStatistics(func_copy, *child_stats, context_p);
 			if (!cast_stats) {
 				return nullptr;
+			}
+			// a built-in integer cast only has statistics if the whole range fits, so TRY_CAST adds no NULL values
+			if (BoundCastExpression::IsTryCast(func) && !child_stats->CanHaveNull() &&
+			    cast_child.GetReturnType().IsIntegral() && func.GetReturnType().IsIntegral() &&
+			    RuntimeFilterCastUtil::IsBuiltinCast(func)) {
+				cast_stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 			}
 			owned_stats.push_back(std::move(cast_stats));
 			return owned_stats.back().get();
