@@ -72,6 +72,8 @@ public:
 
 	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
 	StorageLockKey GetCheckpointLockForStatement();
+	//! Acquire a shared vacuum lock for a statement, or return an empty key if this transaction excludes vacuum.
+	StorageLockKey GetVacuumLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
@@ -141,6 +143,8 @@ private:
 	StorageLockKey checkpoint_lock;
 	//! Lock that prevents vacuums from starting
 	StorageLockKey vacuum_lock;
+	//! Monotonic flag set once checkpoint_lock or vacuum_lock is held (both exclude vacuum for this transaction)
+	atomic<bool> excludes_vacuum {false};
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
 	//! The value of each sequence used in this transaction, which the sequence's undo entry points to

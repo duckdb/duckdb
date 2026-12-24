@@ -62,7 +62,7 @@ bool StorageCompatibility::Compare(StorageVersion property_version) const {
 }
 
 bool StorageCompatibility::CanPersistRowIdGaps() const {
-	return Compare(StorageVersion::V2_0_0);
+	return CanPersistRowIdGaps(storage_version);
 }
 
 bool StorageCompatibility::CompareVersionString(const string &property_version) const {
