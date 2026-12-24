@@ -105,12 +105,12 @@ static void MergePatchFunction(DataChunk &args, ExpressionState &state, Vector &
 			if (patches[i] == nullptr) {
 				// Next json arg is NULL, obj becomes NULL
 				origs[i] = nullptr;
-			} else if (origs[i] == nullptr) {
-				// Current obj is NULL, obj becomes next json arg
-				origs[i] = patches[i];
-			} else {
+			} else if (origs[i] != nullptr) {
 				// Neither is NULL, merge them
 				origs[i] = MergePatch(doc, origs[i], patches[i]);
+			} else if (arg_idx == 1) {
+				// Only a NULL first json arg is replaced by the next json arg, a NULL patch keeps the result NULL
+				origs[i] = patches[i];
 			}
 		}
 	}
