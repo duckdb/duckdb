@@ -1,0 +1,246 @@
+# name: test/sql/index/art/storage/test_art_small_initial_buffer.test
+# description: Test small initial FixedSizeBuffer allocation, growth, deletion, checkpoint, WAL replay, and vacuum
+# group: [storage]
+
+require noforcestorage
+
+require skip_reload
+
+# 1. Verify small persistent and transaction-local ARTs allocate far less than a 256 KiB block per node type.
+statement ok
+CREATE TEMP TABLE baseline_mem AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+CREATE TABLE small_pk (k BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO small_pk SELECT i FROM range(10);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO small_pk SELECT i FROM range(10, 20);
+
+query I
+SELECT m.memory_usage_bytes - b.bytes < 65536
+FROM duckdb_memory() m, baseline_mem b
+WHERE m.tag = 'ART_INDEX';
+----
+true
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM small_pk;
+----
+20
+
+# 2. Grow past the initial small buffer (including Node256) and delete everything back to empty.
+statement ok
+INSERT INTO small_pk SELECT i FROM range(20, 1200);
+
+statement ok
+DELETE FROM small_pk WHERE k >= 100;
+
+statement ok
+DELETE FROM small_pk;
+
+query I
+SELECT count(*) FROM small_pk;
+----
+0
+
+statement ok
+INSERT INTO small_pk VALUES (42);
+
+statement error
+INSERT INTO small_pk VALUES (42);
+----
+Constraint Error
+
+# 3. Checkpoint and reload both partially-full and full initial buffers, then grow, delete, and vacuum.
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
+
+statement ok
+CREATE TABLE persist_db.tiny (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO persist_db.tiny SELECT 'key-' || i::VARCHAR FROM range(10);
+
+statement ok
+CREATE TABLE persist_db.medium (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO persist_db.medium SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500);
+
+statement ok
+CHECKPOINT persist_db;
+
+statement ok
+DETACH persist_db;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
+
+query II
+SELECT (SELECT count(*) FROM persist_db.tiny), (SELECT count(*) FROM persist_db.medium);
+----
+10	500
+
+statement ok
+INSERT INTO persist_db.tiny SELECT 'key-' || i::VARCHAR FROM range(10, 300);
+
+statement ok
+INSERT INTO persist_db.medium SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600);
+
+statement ok
+DELETE FROM persist_db.medium WHERE k < 'prefix-000550';
+
+statement ok
+VACUUM persist_db.medium;
+
+statement ok
+CHECKPOINT persist_db;
+
+statement ok
+DETACH persist_db;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
+
+query II
+SELECT (SELECT count(*) FROM persist_db.tiny), (SELECT count(*) FROM persist_db.medium);
+----
+300	50
+
+statement error
+INSERT INTO persist_db.tiny VALUES ('key-5');
+----
+Constraint Error
+
+statement error
+INSERT INTO persist_db.medium VALUES ('prefix-000599');
+----
+Constraint Error
+
+statement ok
+DETACH persist_db;
+
+# 4. WAL serialization and replay (read-only and read-write) including a full initial buffer.
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db;
+
+statement ok
+CREATE TABLE wal_db.t (k VARCHAR);
+
+statement ok
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500);
+
+statement ok
+CREATE UNIQUE INDEX wal_idx ON wal_db.t(k);
+
+statement ok
+DETACH wal_db;
+
+statement ok
+SET checkpoint_on_detach = 'DEFAULT';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db_ro (READ_ONLY);
+
+query I
+SELECT k FROM wal_db_ro.t WHERE k = 'prefix-000250';
+----
+prefix-000250
+
+statement ok
+DETACH wal_db_ro;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db;
+
+query I
+SELECT count(*) FROM wal_db.t;
+----
+500
+
+statement ok
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600);
+
+statement ok
+DELETE FROM wal_db.t WHERE k < 'prefix-000550';
+
+statement ok
+VACUUM wal_db.t;
+
+query I
+SELECT count(*) FROM wal_db.t;
+----
+50
+
+statement error
+INSERT INTO wal_db.t VALUES ('prefix-000599');
+----
+Constraint Error
+
+statement ok
+DETACH wal_db;
+
+# 5. Small block size (16 KiB) database, including in-memory VACUUM across mixed small and full buffers.
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_16k.db' AS small_blk_db (BLOCK_SIZE 16384);
+
+statement ok
+CREATE TABLE small_blk_db.t (k BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO small_blk_db.t SELECT i FROM range(500);
+
+statement ok
+CREATE TABLE small_blk_db.v (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO small_blk_db.v SELECT 'p-' || lpad(i::VARCHAR, 6, '0') FROM range(2500);
+
+statement ok
+DELETE FROM small_blk_db.v WHERE k >= 'p-000250';
+
+statement ok
+VACUUM small_blk_db.v;
+
+query I
+SELECT count(*) FROM small_blk_db.v;
+----
+250
+
+statement error
+INSERT INTO small_blk_db.v VALUES ('p-000042');
+----
+Constraint Error
+
+statement ok
+CHECKPOINT small_blk_db;
+
+statement ok
+DELETE FROM small_blk_db.t WHERE k < 450;
+
+statement ok
+VACUUM small_blk_db.t;
+
+query I
+SELECT count(*) FROM small_blk_db.t;
+----
+50
+
+statement ok
+DETACH small_blk_db;
