@@ -6,15 +6,16 @@
 #include "duckdb/optimizer/matcher/type_matcher_id.hpp"
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/common/string_map_set.hpp"
 #include "duckdb/common/unordered_set.hpp"
 
 namespace duckdb {
 
 InClauseSimplificationRule::InClauseSimplificationRule(ExpressionRewriter &rewriter) : Rule(rewriter) {
-	// match on InClauseExpression that has a ConstantExpression as a check
-	auto op = make_uniq<InClauseExpressionMatcher>();
-	op->policy = SetMatcher::Policy::SOME;
+	auto op = make_uniq<ExpressionMatcher>(ExpressionClass::BOUND_OPERATOR);
+	vector<ExpressionType> types {ExpressionType::COMPARE_IN, ExpressionType::COMPARE_NOT_IN};
+	op->expr_type = make_uniq<ManyExpressionTypeMatcher>(types);
 	root = std::move(op);
 }
 
@@ -55,7 +56,21 @@ static unique_ptr<Expression> SimplifyEqualityCast(ClientContext &context, Bound
 unique_ptr<Expression> InClauseSimplificationRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                          bool &changes_made, bool is_root) {
 	auto &expr = bindings[0].get().Cast<BoundOperatorExpression>();
-	if (!BoundCastExpression::IsCast(*expr.GetChildren()[0])) {
+	auto &children = expr.GetChildren();
+	if (children.size() < 2) {
+		return nullptr;
+	}
+	auto &probe = *children[0];
+	const bool all_null = std::all_of(children.begin() + 1, children.end(), [](const unique_ptr<Expression> &child) {
+		return child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		       child->Cast<BoundConstantExpression>().GetValue().IsNull();
+	});
+	// Both IN and NOT IN return NULL here, but folding must not suppress observable probe evaluation.
+	if (all_null && !probe.CanThrow() && !probe.IsVolatile() && !probe.HasParameter() && !probe.HasSubquery() &&
+	    !ExpressionBarrier::Contains(probe)) {
+		return make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
+	}
+	if (expr.GetExpressionType() != ExpressionType::COMPARE_IN || !BoundCastExpression::IsCast(probe)) {
 		return nullptr;
 	}
 	auto &cast_expression = expr.GetChildrenMutable()[0]->Cast<BoundFunctionExpression>();
