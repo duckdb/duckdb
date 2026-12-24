@@ -1416,6 +1416,12 @@ SourceResultType RecursiveCTEKeyedState::GetUsingKeyDataInternal(ExecutionContex
 				return SourceResultType::BLOCKED;
 			}
 			const auto next_count = op.UnionAll() ? intermediate_table.Count() : op.working_table->Count();
+			// The key state holds the accumulated rows, so it is most of the keyed CTE's memory
+			idx_t table_bytes = CurrentInputTable().SizeInBytes() + ht->GetSizeInBytes();
+			if (op.recurring_table) {
+				table_bytes += op.recurring_table->SizeInBytes();
+			}
+			UpdateTableReservation(table_bytes);
 			if (next_count == 0) {
 				ht->InitializeScan(ht_scan_state);
 				source.StartFinalDrain(ht->Count());

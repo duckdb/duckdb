@@ -222,3 +222,159 @@ query II
 SELECT count(*), sum(hash(t)) FROM (SELECT max(repeat(md5(i::VARCHAR), 4), 4) t FROM range(2000000) r(i) GROUP BY ROLLUP(i % 100000, i % 200000));
 ----
 300001	2769537880518079450520417
+
+# an ordered aggregate over few recurring groups exports at a narrow limit instead of running out of memory in the finalize
+# (list ORDER BY is rewritten to list_sort, string_agg ORDER BY is not)
+statement ok
+SET threads=12;
+
+statement ok
+SET memory_limit='300MB';
+
+query II
+SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i) r FROM range(10000000) t(i) GROUP BY k);
+----
+20000	9976363254
+
+query II
+SELECT count(*), sum(hash(r)) FROM (SELECT i%20000 k, string_agg(i::VARCHAR, ',' ORDER BY i DESC) r FROM range(4000000) t(i) GROUP BY k);
+----
+20000	183382131029823601263581
+
+# recurring string_agg states stay resident instead of abandoning for arena growth
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='200MB';
+
+query III
+SELECT count(*), sum(len(x)), sum(len(x) * g) FROM (SELECT i % 30000 g, string_agg(i::VARCHAR, ',') x FROM range(15000000) t(i) GROUP BY g);
+----
+30000	123858890	1858237565505
+
+# the budget leaves room for a join build side that is in memory before the sink starts
+statement ok
+SET threads=16;
+
+statement ok
+SET memory_limit='400MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT a.i % 50000 g, string_agg(b.pad, ',') s FROM range(8000000) a(i) JOIN (SELECT i, md5(i::VARCHAR) pad FROM range(3000000) r(i)) b ON a.i % 3000000 = b.i GROUP BY g);
+----
+50000	263950000
+
+# finalize tasks that copy resident states do not overcommit the grant
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='200MB';
+
+query II
+SELECT count(*), sum(hash(r)%1000003) FROM (SELECT i%20000 k, list(i ORDER BY i) r FROM range(10000000) t(i) GROUP BY k);
+----
+20000	9976363254
+
+# sequential producers retain their arenas until the finalize, so a combine exports once they leave it no room
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='256MB';
+
+statement ok
+CREATE TEMP TABLE u AS SELECT i, (i % 20000) g, md5(i::VARCHAR) s FROM range(500000) t(i);
+
+query II
+SELECT count(*), sum(length(x)) FROM (SELECT g, string_agg(s, ',') x FROM (
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL
+SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u UNION ALL SELECT * FROM u) GROUP BY g);
+----
+20000	197980000
+
+statement ok
+DROP TABLE u;
+
+# one chunk of very wide states can outgrow a whole arena doubling step, so the demand projects the observed growth
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='300MB';
+
+query III
+SELECT count(*), sum(length(m)), count(*) FILTER (WHERE m IS DISTINCT FROM repeat('x', 32768) || '0')
+FROM (SELECT g, min(v) AS m FROM (SELECT i % 3662 AS g, repeat('x', 32768) || (i % 7)::VARCHAR AS v FROM range(29296) t(i)) GROUP BY g);
+----
+3662	120000078	0
+
+# a keyed recursive CTE holds its key state through the query, so its declaration shrinks the aggregate's budget
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='250MB';
+
+query II
+WITH RECURSIVE t(k, p, i) USING KEY (k) AS (SELECT i, repeat('x', 128) || i::VARCHAR, 0 FROM range(500000) s(i) UNION ALL SELECT k, p, i + 1 FROM t WHERE i < 3) SELECT count(*), sum(length(x)) FROM (SELECT k % 2000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+2000	67386890
+
+# two queries that run out of memory before the arena budget
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='100MB';
+
+query II
+SELECT count(*), sum(length(a)) FROM (SELECT (i % 1000000) * 1000003 AS g, string_agg('str_' || v, ',') AS a FROM (SELECT i, i // 1000000 + i AS v FROM range(20000000) t(i)) GROUP BY g);
+----
+1000000	247888899
+
+statement ok
+SET memory_limit='300MB';
+
+query II
+SELECT count(*), sum(length(m)) FROM (SELECT g, min(v) AS m FROM (SELECT CASE WHEN i % 2 = 0 THEN -1 ELSE i % 20000 END AS g, repeat('x', 12500) || ((i * 7919) % 100001)::VARCHAR AS v FROM range(1000000) t(i)) GROUP BY g);
+----
+10001	125061900
+
+# a UNION recursion declares its dedup table, so it shrinks the aggregate's budget
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='250MB';
+
+query II
+WITH RECURSIVE t(k, p, i) AS (SELECT i, repeat('x', 128) || i::VARCHAR, 0 FROM range(200000) s(i) UNION SELECT k, p, i + 1 FROM t WHERE i < 3) SELECT count(*), sum(length(x)) FROM (SELECT k % 2000 g, string_agg(p, ',') x FROM t GROUP BY g);
+----
+2000	107553560
+
+# a thread that exported a giant group keeps exporting it, so the finalize holds partials
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='256MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT g, string_agg(md5(i::VARCHAR), ',') s FROM (SELECT (i % 1)::VARCHAR g, i FROM range(1300000) t(i)) GROUP BY g);
+----
+1	42899999
+
+# the finalize split keeps a child's pins only while they fit the bytes its task budget charges
+statement ok
+SET threads=8;
+
+statement ok
+SET memory_limit='80MB';
+
+query II
+SELECT count(*), sum(length(s)) FROM (SELECT i // 125000 g, string_agg(md5(i::VARCHAR), ',') s FROM range(32000000) t(i) GROUP BY g);
+----
+256	1055999744

@@ -128,6 +128,10 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	detached_tuple_bytes = 0;
 	partitioning = RadixHTConfig::LocalState();
 	size_after_abandon = 0;
+	counted_arena_size = 0;
+	counted_arena_step = 0;
+	counted_row_size = 0;
+	last_arena_delta = 0;
 	adaptivity.Reset();
 	if (contribution) {
 		contribution->Clear();
@@ -164,6 +168,10 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.external = false;
 	gstate.active_threads = 0;
 	gstate.exported_radix_bits = 0;
+	gstate.total_arena_size = 0;
+	gstate.total_arena_step = 0;
+	gstate.total_row_size = 0;
+	gstate.live_sinkers = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
 	gstate.scan_pin_properties = TupleDataPinProperties::DESTROY_AFTER_DONE;
@@ -242,18 +250,23 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	const auto count = MaxValue<idx_t>(data.NativeCount(), 1);
 	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
 	const auto bytes_per_row = MaxValue<idx_t>(arena_size / count + (arena_size % count != 0), 1);
-	const auto budget = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
-	const auto batch_size = MaxValue<idx_t>(MinValue<idx_t>(STANDARD_VECTOR_SIZE, budget / bytes_per_row), 1);
-	data.Export(context, *gstate.spill_plan, batch_size);
-	// Completion refines the exported partitions to the final width.
+	const auto partition_budget = gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	const auto batch_size = MaxValue<idx_t>(MinValue<idx_t>(STANDARD_VECTOR_SIZE, partition_budget / bytes_per_row), 1);
+	// Pick the sink-wide width from the bytes this export adds
+	const auto estimated = data.exported_bytes + arena_size + data.NativeSizeInBytes();
 	auto bits = gstate.exported_radix_bits.load();
-	auto target = bits;
-	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS &&
-	       (data.exported_bytes >> target) > gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
+	auto target = MaxValue<idx_t>(bits, gstate.config.GetRadixBits());
+	while (target < RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS && (estimated >> target) > partition_budget) {
 		target = MinValue(target + RadixHTConfig::REPARTITION_RADIX_BITS, RadixHTConfig::MAXIMUM_FINAL_SINK_RADIX_BITS);
 	}
 	while (bits < target && !gstate.exported_radix_bits.compare_exchange_weak(bits, target)) {
 	}
+	// Route to the sink's partition width, whose partition tails memory holds. Wider routing reloads a tail block at
+	// almost every append, and pays only for one more bit that reaches the sink-wide width and spares the finalize a
+	// split.
+	const auto sink_bits = gstate.config.GetRadixBits();
+	const auto wide_bits = gstate.exported_radix_bits.load();
+	data.Export(context, *gstate.spill_plan, batch_size, wide_bits <= sink_bits + 1 ? wide_bits : sink_bits);
 }
 
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,
@@ -268,18 +281,68 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 		// Combine moved the rows out, no more chunks follow
 		return arena_size;
 	}
-	return arena_size + MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	// Wide states can grow the arena by more than one block per chunk, so also project the last chunk's growth
+	const auto step = MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	return arena_size + MaxValue(step, lstate.last_arena_delta);
+}
+
+// Add the changes in this thread's row and arena sizes to the sink-wide totals
+static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate) {
+	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
+	const auto total_size = lstate.GetSizeInBytes();
+	const auto row_size = total_size - MinValue(total_size, arena_size);
+	lstate.last_arena_delta = arena_size - MinValue(arena_size, lstate.counted_arena_size);
+	const auto arena_step = MaxValue(MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
+	                                                 ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY),
+	                                 lstate.last_arena_delta);
+	if (row_size == lstate.counted_row_size && arena_size == lstate.counted_arena_size &&
+	    arena_step == lstate.counted_arena_step) {
+		// Few-group aggregates stop growing, so skip the shared updates
+		return;
+	}
+	gstate.total_row_size += row_size - lstate.counted_row_size;
+	lstate.counted_row_size = row_size;
+	gstate.total_arena_size += arena_size - lstate.counted_arena_size;
+	gstate.total_arena_step += arena_step - lstate.counted_arena_step;
+	lstate.counted_arena_size = arena_size;
+	lstate.counted_arena_step = arena_step;
+}
+
+idx_t RadixHTGlobalSinkState::ArenaBudget() const {
+	// Keep headroom for the sinks' rows, the next arena blocks, the export batches and one in-flight block per thread,
+	// which sibling operators keep pinning while the rows grow
+	const auto inflight = number_of_threads * block_alloc_size + total_row_size.load();
+	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
+	// Leave out what other operators declared, such as a join build side or a sibling sink.
+	// Declared sizes are database-wide, so they cap against the database limit.
+	auto &buffer_manager = BufferManager::GetBufferManager(context);
+	const auto declared = buffer_manager.GetTemporaryMemoryManager().TotalRemainingSize();
+	const auto own = temporary_memory_state->GetRemainingSize();
+	const auto foreign = declared - MinValue(declared, own);
+	const auto db_limit = buffer_manager.GetMaxMemory();
+	const auto retained = retained_arena_size.load();
+	const auto db_available = db_limit - MinValue(db_limit, foreign + retained);
+	const auto own_limit = memory_limit - MinValue(memory_limit, retained);
+	// The manager already weighed the other declarations when it granted this sink's share, so they shrink the
+	// base only down to that share
+	const auto granted = number_of_threads * GetThreadLimit();
+	const auto base = MinValue(own_limit, MaxValue(db_available, granted));
+	const auto headroom = inflight + total_arena_step.load() + staging;
+	return base - MinValue(base, headroom);
 }
 
 bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &lstate) const {
-	return ArenaDemand(lstate) > GetThreadLimit();
+	// Without temporary storage an export cannot leave memory
+	if (!BufferManager::GetBufferManager(context).HasTemporaryDirectory()) {
+		return false;
+	}
+	// Export once all arenas plus this thread's next chunk no longer fit the budget
+	const auto total = total_arena_size.load();
+	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget();
 }
 
 idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
 	const auto total_size = lstate.GetSizeInBytes();
-	if (spill_plan) {
-		return total_size;
-	}
 	return total_size - MinValue(total_size, lstate.ht->GetAggregateAllocator()->AllocationSize());
 }
 
@@ -291,13 +354,16 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 		// every current state is inline, and exporting would only cost
 		return false;
 	}
-	if (gstate.force_external || gstate.StatePressureExceeded(lstate) || lstate.contribution->exported_bytes != 0) {
+	// A thread whose single states outgrow an export batch keeps exporting them, so a giant group's finalize holds
+	// partials instead of a resident remainder beside its own copy. Abandons clear the table count, so count the live
+	// states as the materialized plus the native ones.
+	const auto states =
+	    MaxValue<idx_t>(ht.GetMaterializedCount() + (lstate.contribution ? lstate.contribution->NativeCount() : 0), 1);
+	if (lstate.contribution && lstate.contribution->exported_bytes != 0 &&
+	    arena_size / states >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
 		return true;
 	}
-	if (!gstate.external) {
-		return false;
-	}
-	return arena_size >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	return gstate.force_external || gstate.StatePressureExceeded(lstate);
 }
 
 static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHashTable &ht) {
@@ -315,7 +381,9 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
                            idx_t total_size) {
 	const auto thread_limit = gstate.GetThreadLimit();
 	if (gstate.spill_plan) {
-		return total_size > thread_limit || gstate.StatePressureExceeded(lstate);
+		// Only a thread with arena bytes can export, others only abandon rows
+		const auto has_arena = ht.GetAggregateAllocator()->AllocationSize() != 0;
+		return gstate.SpillableSize(lstate) > thread_limit || (has_arena && gstate.StatePressureExceeded(lstate));
 	}
 	if (total_size <= thread_limit) {
 		return false;
@@ -333,25 +401,30 @@ static bool MemoryPressure(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState
 }
 
 static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState &gstate, RadixHTLocalSinkState &lstate,
-                                  idx_t total_size) {
+                                  idx_t total_size, bool cover_retained = false) {
 	auto &ht = *lstate.ht;
 	// Include the headroom required by the arena's export threshold.
 	const auto required_size = gstate.spill_plan ? MaxValue(total_size, ArenaDemand(lstate)) : total_size;
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	// A combine that retains its arena always updates, so the grant keeps covering the retained arenas
+	if (!cover_retained && (required_size <= gstate.GetThreadLimit() || gstate.external)) {
 		return;
 	}
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (required_size <= gstate.GetThreadLimit() || gstate.external) {
+	if (!cover_retained && (required_size <= gstate.GetThreadLimit() || gstate.external)) {
 		return;
 	}
 	auto &temporary_memory_state = *gstate.temporary_memory_state;
-	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
+	// Cover the live arenas, and at least this thread's arena for every sinking thread. Retained arenas are in
+	// retained.
+	const auto retained = gstate.retained_arena_size.load();
 	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 +
-	    gstate.retained_arena_size.load();
-	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
-	                                             minimum_reservation);
+	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 + retained;
+	const auto sinkers = MaxValue<idx_t>(gstate.live_sinkers.load(), 1);
+	const auto thread_arenas = ht.GetAggregateAllocator()->AllocationSize() * sinkers;
+	// The total holds live arenas only, since combines move theirs into retained
+	const auto total_arenas = gstate.total_arena_size.load();
+	temporary_memory_state.SetMinimumReservation(MaxValue(total_arenas, thread_arenas) + minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
 	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
@@ -398,6 +471,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 	if (!lstate.registered) {
 		gstate.active_threads++;
+		gstate.live_sinkers++;
 		lstate.registered = true;
 	}
 
@@ -409,6 +483,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.PrepareForSpill(gstate);
 	}
 	ht.AddChunk(group_chunk, payload_input, filter);
+	UpdateTotalArenaSize(gstate, lstate);
 
 	// Row width and aggregate state size can increase without filling the pointer table.
 	const auto total_size = lstate.GetSizeInBytes();
@@ -439,6 +514,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 		lstate.DetachData(gstate.config.GetRadixBits());
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
+		UpdateTotalArenaSize(gstate, lstate);
 		abandoned = true;
 	}
 	if (abandoned) {
@@ -462,17 +538,41 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	gstate.config.AdaptToData(ht);
 	lstate.combined_group_count = ht.Count();
 	lstate.DetachData();
-	if (gstate.spill_plan && ShouldExportStates(gstate, lstate, ht)) {
+	// The finalize copies the retained arenas while they are live, so keep this arena only if
+	// the retained ones, counted twice for that copy, leave room for it
+	const auto combine_arena = ht.GetAggregateAllocator()->AllocationSize();
+	// Without temporary storage an export cannot leave memory
+	const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
+	const auto retention_fits =
+	    !can_export || gstate.retained_arena_size.load() + combine_arena <= gstate.ArenaBudget();
+	if (gstate.spill_plan && combine_arena != 0 && (!retention_fits || ShouldExportStates(gstate, lstate, ht))) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);
 		ht.ReleaseAggregateAllocator();
+		UpdateTotalArenaSize(gstate, lstate);
 	}
-	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	D_ASSERT(!gstate.finalized);
-	gstate.combined_hll_complete =
-	    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
-	gstate.contributions.push_back(std::move(lstate.contribution));
-	gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
+	// This thread is done sinking, so its sizes leave the sink-wide totals
+	gstate.total_row_size -= MinValue(gstate.total_row_size.load(), lstate.counted_row_size);
+	gstate.total_arena_step -= MinValue(gstate.total_arena_step.load(), lstate.counted_arena_step);
+	gstate.total_arena_size -= MinValue(gstate.total_arena_size.load(), lstate.counted_arena_size);
+	lstate.counted_row_size = 0;
+	lstate.counted_arena_step = 0;
+	lstate.counted_arena_size = 0;
+	if (lstate.registered) {
+		gstate.live_sinkers--;
+		lstate.registered = false;
+	}
+	{
+		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+		D_ASSERT(!gstate.finalized);
+		gstate.combined_hll_complete =
+		    gstate.combined_hll_complete && ht.GetAdaptivityState().MergeHLLInto(gstate.combined_hll);
+		gstate.contributions.push_back(std::move(lstate.contribution));
+		gstate.retained_arena_size += ht.GetAggregateAllocator()->AllocationSize();
+	}
+	if (ht.GetAggregateAllocator()->AllocationSize() != 0) {
+		UpdateSinkReservation(context.client, gstate, lstate, lstate.GetSizeInBytes(), true);
+	}
 }
 
 void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState &gstate_p) const {
@@ -528,6 +628,11 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 		gstate.size_before_combining += native_size;
 		auto size =
 		    native_size + GroupedAggregateHashTable::GetCapacityForCount(partition->Count()) * sizeof(ht_entry_t);
+		// The combine copies this partition's share of the resident arenas, plus one more arena block
+		if (!single_ht) {
+			const auto share = gstate.RetainedArenaShare();
+			size += share + MinValue<idx_t>(share, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+		}
 		for (auto &exported : partition->exported_data) {
 			gstate.count_before_combining += exported->Count();
 			gstate.size_before_combining += exported->SizeInBytes();

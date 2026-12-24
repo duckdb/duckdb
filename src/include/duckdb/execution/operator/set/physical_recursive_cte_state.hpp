@@ -9,6 +9,7 @@
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
 #include "duckdb/execution/operator/set/recursive_cte_scheduling.hpp"
+#include "duckdb/storage/temporary_memory_manager.hpp"
 
 namespace duckdb {
 
@@ -116,6 +117,9 @@ public:
 
 	void RecordSinkMetrics(idx_t wait_ns, idx_t work_ns, idx_t rows);
 
+	//! Declare the iteration tables' bytes, so other operators' memory budgets see them
+	void UpdateTableReservation(idx_t table_bytes);
+
 	const PhysicalRecursiveCTE &GetOperator() const {
 		return op;
 	}
@@ -153,6 +157,8 @@ protected:
 	void LogMetrics(const vector<unique_ptr<RecursiveCTEPartialKeyIndex>> &partial_key_indexes);
 
 	const PhysicalRecursiveCTE &op;
+	//! Reservation covering the working, intermediate and recurring tables between iterations
+	unique_ptr<TemporaryMemoryState> temporary_memory_state;
 	ClientContext &context;
 	const bool allow_executor_reuse;
 	RecursiveCTEMetrics metrics;

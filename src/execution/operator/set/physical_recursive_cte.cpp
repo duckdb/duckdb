@@ -40,7 +40,8 @@ idx_t PhysicalRecursiveCTE::NextMetricsInvocation() const {
 // Sink State
 //===--------------------------------------------------------------------===//
 RecursiveCTEState::RecursiveCTEState(ClientContext &context, const PhysicalRecursiveCTE &op)
-    : op(op), context(context), allow_executor_reuse(Settings::Get<EnableCachingOperatorsSetting>(context)),
+    : op(op), temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
+      context(context), allow_executor_reuse(Settings::Get<EnableCachingOperatorsSetting>(context)),
       metrics(context, op), scheduler(op.shared_executor_pool, allow_executor_reuse) {
 	if (metrics.Enabled()) {
 		epoch_metrics = make_uniq<RecursiveCTEEpochMetrics>();
@@ -55,6 +56,10 @@ void RecursiveCTEState::LogMetrics(const vector<unique_ptr<RecursiveCTEPartialKe
 	if (epoch_metrics) {
 		metrics.LogEpochSummary(*epoch_metrics);
 	}
+}
+
+void RecursiveCTEState::UpdateTableReservation(idx_t table_bytes) {
+	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), MaxValue<idx_t>(table_bytes, 1));
 }
 
 void RecursiveCTEState::RecordSinkMetrics(idx_t wait_ns, idx_t work_ns, idx_t rows) {
