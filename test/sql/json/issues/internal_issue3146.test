@@ -9,7 +9,7 @@ require json
 statement ok
 COPY (SELECT '{}') TO '{TEST_DIR}/empty_object.json' (FORMAT CSV, HEADER FALSE)
 
-# for empty JSON objects we default to MAP(VARCHAR, "NULL"): no information on the fields is available,
+# for empty JSON objects we default to MAP(VARCHAR, "NULL") as no information on the fields is available,
 # and the NULL type composes with the field types of objects that do have fields
 query I
 SELECT typeof(json) FROM '{TEST_DIR}/empty_object.json'

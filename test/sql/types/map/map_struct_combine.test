@@ -27,6 +27,18 @@ SELECT DISTINCT typeof(m) FROM (SELECT MAP {'a': 1} AS m UNION ALL SELECT {'b': 
 ----
 MAP(VARCHAR, INTEGER)
 
+# strict callers raise a binder error when a struct field type cannot be combined with the map value type
+statement error
+SELECT COALESCE(MAP {'k': 1}, {'a': [1]});
+----
+Cannot mix values of type MAP(VARCHAR, INTEGER) and STRUCT(a INTEGER[])
+
+# forcing callers raise a conversion error when a value cannot be cast to the combined map value type
+statement error
+SELECT m FROM (SELECT MAP {'k': 'hello'} AS m UNION ALL SELECT {'a': [1, 2]});
+----
+can't be cast to the destination type INTEGER[]
+
 # COALESCE and CASE use the same combine rules
 query I
 SELECT typeof(COALESCE(MAP {}::MAP(VARCHAR, "NULL"), {'b': 1}));
