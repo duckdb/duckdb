@@ -427,9 +427,13 @@ static bool SourceFiltersMatch(const RelationGraph &core, const RelationGraph &p
 	return true;
 }
 
-static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin) {
+static optional_idx FindProducerOutput(LogicalOperator &producer, const TableColumnOrigin &origin,
+                                       const LogicalType &expected_type) {
 	auto bindings = producer.GetColumnBindings();
-	for (idx_t idx = 0; idx < bindings.size(); idx++) {
+	for (idx_t idx = 0; idx < bindings.size() && idx < producer.types.size(); idx++) {
+		if (producer.types[idx] != expected_type) {
+			continue;
+		}
 		auto candidate = ColumnOriginHelper::GetTableColumnOrigin(producer, idx, true);
 		if (candidate && ColumnOriginHelper::SameOrigin(*candidate, origin)) {
 			return optional_idx(idx);
@@ -469,7 +473,7 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 				break;
 			}
 		}
-		auto producer_idx = FindProducerOutput(producer, *origin);
+		auto producer_idx = FindProducerOutput(producer, *origin, expression.GetReturnType());
 		if (!producer_idx.IsValid() || producer_idx.GetIndex() >= cte_ref.types.size()) {
 			success = false;
 			return nullptr;
