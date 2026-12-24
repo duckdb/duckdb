@@ -237,3 +237,13 @@ query I
 SELECT finalize(to_aggregate_state([{'key': 'k', 'value': 1::VARIANT}], 'variant_group_object', ['VARCHAR', 'VARIANT']));
 ----
 {'k': 1}
+
+# Groups with > 128 keys grow seen_keys via the underlying aligned allocator
+query II
+SELECT g, len(variant_group_object(k, v)::VARCHAR) AS len
+FROM (SELECT i // 300 AS g, 'key_' || (i % 300) AS k, i::VARIANT AS v FROM range(900) t(i))
+GROUP BY g ORDER BY g;
+----
+0	4580
+1	4690
+2	4690
