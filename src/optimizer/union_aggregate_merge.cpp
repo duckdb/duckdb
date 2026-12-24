@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/common/in_clause.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/hugeint.hpp"
@@ -135,13 +136,12 @@ class UnionAggregateMerge {
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
-	//! Aggregates that keep the values of their input until they are finalized (median, mode, DISTINCT, an ORDER BY
-	//! of their own) hold the values of all branches at once in the merged plan, where the branches free theirs one
-	//! after the other. The branches are merged only if this many times the estimated size of the values fits within
-	//! the memory limit of an operator
+	//! Aggregates that keep the values of their input until they are finalized (median, DISTINCT, an ORDER BY of
+	//! their own) hold the values of all branches at once in the merged plan, where the branches free theirs one
+	//! after the other. The branches are merged only if this many times the size of the values of every row of the
+	//! varying table fits within the memory limit of an operator. Values without a fixed size (strings, lists) have
+	//! no size estimate and keep the branches
 	static constexpr double COLLECTED_VALUES_HEADROOM = 4;
-	//! The estimated size of a collected string value, in bytes
-	static constexpr double COLLECTED_STRING_BYTES = 32;
 	//! The row group statistics of the varying scan are checked against the constants of the branches for at most
 	//! this many row groups, spread evenly over the table, and with at most this many checks in total (a numeric
 	//! column takes one lookup per row group, other columns one check per branch). With fewer row groups than the
@@ -1387,7 +1387,8 @@ private:
 		return true;
 	}
 
-	//! The estimated size of a value of a type that an aggregate collects, in bytes
+	//! The size of a value of a type that an aggregate collects, in bytes, which is unbounded for a type without a
+	//! fixed size (strings, lists, arrays and structs containing them)
 	static double ValueBytes(const LogicalType &type) {
 		if (type.InternalType() == PhysicalType::STRUCT) {
 			double result = 0;
@@ -1397,7 +1398,7 @@ private:
 			return result;
 		}
 		if (!TypeIsConstantSize(type.InternalType())) {
-			return COLLECTED_STRING_BYTES;
+			return NumericLimits<double>::Maximum();
 		}
 		return double(GetTypeIdSize(type.InternalType()));
 	}
@@ -1483,9 +1484,10 @@ private:
 	//!
 	//! Without statistics of the row groups the branches are assumed to read disjoint parts of the varying table,
 	//! and without an estimate of the rows that reach the aggregate of every branch the branches are kept. So are
-	//! branches whose aggregates keep the values of their input until they are finalized (median, mode, DISTINCT,
-	//! an ORDER BY of their own) where the values of all branches, which the merged aggregate holds at once, are not
-	//! estimated to fit within the memory limit of an operator with room to spare (COLLECTED_VALUES_HEADROOM).
+	//! branches whose aggregates keep the values of their input until they are finalized (median, DISTINCT, an
+	//! ORDER BY of their own) unless the values of all rows of the varying table, of which the merged aggregate
+	//! holds those of all branches at once, fit within the memory limit of an operator with room to spare
+	//! (COLLECTED_VALUES_HEADROOM). Values without a fixed size and rows that a join may multiply keep the branches.
 	bool IsProfitable(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns) {
 		auto &context = optimizer.context;
 		auto &primary = merged[0].get();
@@ -1588,7 +1590,15 @@ private:
 		// whether the constants of the select list are joined to the groups
 		const bool constants_joined = !IsUngrouped(aggregate) && !DifferingConstants(merged).empty();
 		const auto collected_bytes = CollectedRowBytes(aggregate);
-		if (rows_bounded && collected_bytes == 0 && !constants_joined && is_ahead(read_rows)) {
+		if (collected_bytes > 0) {
+			// the merged aggregates hold the values of all branches at once, where every branch frees its own. The
+			// rows that reach them are at most the rows of the table, unless a join multiplies them
+			const auto memory_limit = double(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit());
+			const auto table_rows = double(get.EstimateSourceCardinality(context));
+			if (!rows_bounded || COLLECTED_VALUES_HEADROOM * collected_bytes * table_rows > memory_limit) {
+				return false;
+			}
+		} else if (rows_bounded && !constants_joined && is_ahead(read_rows)) {
 			// ahead even if every row that the scan reads reaches the aggregates, so no estimate can change that
 			return true;
 		}
@@ -1603,13 +1613,6 @@ private:
 		}
 		if (rows_bounded) {
 			input_rows = MinValue(input_rows, read_rows);
-		}
-		if (collected_bytes > 0) {
-			// the merged aggregates hold the values of all branches at once, where every branch frees its own
-			const auto memory_limit = double(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit());
-			if (COLLECTED_VALUES_HEADROOM * collected_bytes * input_rows > memory_limit) {
-				return false;
-			}
 		}
 		if (!is_ahead(input_rows)) {
 			return false;

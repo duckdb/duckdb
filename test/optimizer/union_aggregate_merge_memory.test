@@ -115,5 +115,157 @@ m9	1	1200284.0
 
 endloop
 
+# a list of strings has no size estimate and keeps its branches whatever the limit
+
+statement ok
+SET memory_limit = '1GB';
+
+query II
+EXPLAIN SELECT 'm1' AS name, list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 1 AND store = 1 UNION ALL SELECT 'm2', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 2 AND store = 1 UNION ALL SELECT 'm3', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 3 AND store = 1 UNION ALL SELECT 'm4', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 4 AND store = 1 UNION ALL SELECT 'm5', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 5 AND store = 1 UNION ALL SELECT 'm6', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 6 AND store = 1 UNION ALL SELECT 'm7', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 7 AND store = 1 UNION ALL SELECT 'm8', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 8 AND store = 1 UNION ALL SELECT 'm9', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 9 AND store = 1 UNION ALL SELECT 'm10', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 10 AND store = 1 UNION ALL SELECT 'm11', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 11 AND store = 1 UNION ALL SELECT 'm12', list(amount::VARCHAR ORDER BY amount) FROM mem.sales WHERE month = 12 AND store = 1;
+----
+physical_plan	<REGEX>:.*Union.*
+
+# a frequent key: the estimate of the rows of a branch (24 of 266,667) does not bound the values of the merged
+# aggregate, the rows of the table do. Below a join the rows are not bounded and the branches are kept
+
+statement ok
+CREATE TABLE mem.orders AS SELECT (CASE WHEN i % 3 < 2 THEN (i // 3) % 6 ELSE 100 + i % 100000 END)::INTEGER AS customer, (i % 5)::INTEGER AS region, i::BIGINT AS amount FROM range(2400000) r(i);
+
+statement ok
+CREATE TABLE mem.regions AS SELECT i::INTEGER AS region, 'r' || i AS region_name FROM range(5) r(i);
+
+statement ok
+CHECKPOINT mem;
+
+# the values of the 2.4 million rows of the table (77 MB with headroom) do not fit 64 MB
+
+statement ok
+SET memory_limit = '64MB';
+
+query II
+EXPLAIN SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 0 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 1 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 2 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 3 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 4 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 5 GROUP BY customer, region ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query III
+SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 0 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 1 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 2 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 3 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 4 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 5 GROUP BY customer, region ORDER BY ALL;
+----
+0	0	1199997.5
+0	1	1199988.5
+0	2	1200007.0
+0	3	1199988.0
+0	4	1200006.5
+1	0	1200010.0
+1	1	1199991.0
+1	2	1200009.5
+1	3	1200000.5
+1	4	1199991.5
+2	0	1199995.0
+2	1	1199976.0
+2	2	1199994.5
+2	3	1200013.0
+2	4	1199994.0
+3	0	1199997.5
+3	1	1200016.0
+3	2	1199997.0
+3	3	1199998.0
+3	4	1199979.0
+4	0	1200000.0
+4	1	1200001.0
+4	2	1199982.0
+4	3	1200000.5
+4	4	1200019.0
+5	0	1199985.0
+5	1	1200003.5
+5	2	1200022.0
+5	3	1200003.0
+5	4	1200004.0
+
+statement ok
+SET memory_limit = '1GB';
+
+query II
+EXPLAIN SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 0 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 1 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 2 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 3 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 4 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 5 GROUP BY customer, region ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query III
+SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 0 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 1 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 2 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 3 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 4 GROUP BY customer, region UNION ALL SELECT customer, region, median(amount) FROM mem.orders WHERE customer = 5 GROUP BY customer, region ORDER BY ALL;
+----
+0	0	1199997.5
+0	1	1199988.5
+0	2	1200007.0
+0	3	1199988.0
+0	4	1200006.5
+1	0	1200010.0
+1	1	1199991.0
+1	2	1200009.5
+1	3	1200000.5
+1	4	1199991.5
+2	0	1199995.0
+2	1	1199976.0
+2	2	1199994.5
+2	3	1200013.0
+2	4	1199994.0
+3	0	1199997.5
+3	1	1200016.0
+3	2	1199997.0
+3	3	1199998.0
+3	4	1199979.0
+4	0	1200000.0
+4	1	1200001.0
+4	2	1199982.0
+4	3	1200000.5
+4	4	1200019.0
+5	0	1199985.0
+5	1	1200003.5
+5	2	1200022.0
+5	3	1200003.0
+5	4	1200004.0
+
+query II
+EXPLAIN SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 0 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 1 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 2 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 3 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 4 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 5 GROUP BY customer, region_name ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 0 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 1 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 2 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 3 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 4 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, sum(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 5 GROUP BY customer, region_name ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query III
+SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 0 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 1 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 2 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 3 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 4 GROUP BY customer, region_name UNION ALL SELECT customer, region_name, median(amount) FROM mem.orders JOIN mem.regions USING (region) WHERE customer = 5 GROUP BY customer, region_name ORDER BY ALL;
+----
+0	r0	1199997.5
+0	r1	1199988.5
+0	r2	1200007.0
+0	r3	1199988.0
+0	r4	1200006.5
+1	r0	1200010.0
+1	r1	1199991.0
+1	r2	1200009.5
+1	r3	1200000.5
+1	r4	1199991.5
+2	r0	1199995.0
+2	r1	1199976.0
+2	r2	1199994.5
+2	r3	1200013.0
+2	r4	1199994.0
+3	r0	1199997.5
+3	r1	1200016.0
+3	r2	1199997.0
+3	r3	1199998.0
+3	r4	1199979.0
+4	r0	1200000.0
+4	r1	1200001.0
+4	r2	1199982.0
+4	r3	1200000.5
+4	r4	1200019.0
+5	r0	1199985.0
+5	r1	1200003.5
+5	r2	1200022.0
+5	r3	1200003.0
+5	r4	1200004.0
+
 statement ok
 RESET memory_limit;
