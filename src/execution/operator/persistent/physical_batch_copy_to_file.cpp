@@ -181,10 +181,7 @@ public:
 	}
 
 	idx_t MaxThreads(idx_t source_max_threads) override {
-		// try to request 4MB per column per thread
-		memory_manager.SetMemorySize(source_max_threads * minimum_memory_per_thread);
-		// cap the concurrent threads working on this task based on the amount of available memory
-		return MinValue<idx_t>(source_max_threads, memory_manager.AvailableMemory() / minimum_memory_per_thread + 1);
+		return memory_manager.MaxThreads(source_max_threads);
 	}
 };
 
@@ -285,6 +282,7 @@ SinkFinalizeType PhysicalBatchCopyToFile::FinalFlush(ClientContext &context, Glo
 		throw InternalException("Not all batches were flushed to disk - incomplete file?");
 	}
 	gstate.memory_manager.FinalCheck();
+	gstate.memory_manager.Release();
 	if (function.copy_to_finalize && gstate.global_state) {
 		function.copy_to_finalize(context, *bind_data, *gstate.global_state);
 		if (use_tmp_file) {
@@ -610,6 +608,11 @@ SinkNextBatchType PhysicalBatchCopyToFile::UpdateMinBatchIndex(ExecutionContext 
 }
 
 unique_ptr<LocalSinkState> PhysicalBatchCopyToFile::GetLocalSinkState(ExecutionContext &context) const {
+	auto &memory_manager = sink_state->Cast<FixedBatchCopyGlobalState>().memory_manager;
+	if (memory_manager.AvailableMemory() == 0) {
+		// serial pipelines and CTEs that push straight into us never call MaxThreads, so we reserve here
+		memory_manager.MaxThreads(1);
+	}
 	return make_uniq<FixedBatchCopyLocalState>(function.copy_to_initialize_local(context, *bind_data));
 }
 
@@ -618,6 +621,7 @@ unique_ptr<GlobalSinkState> PhysicalBatchCopyToFile::GetGlobalSinkState(ClientCo
 	auto minimum_memory_per_thread =
 	    FixedBatchCopyGlobalState::MINIMUM_MEMORY_PER_COLUMN_PER_THREAD * children[0].get().GetTypes().size();
 	auto result = make_uniq<FixedBatchCopyGlobalState>(context, minimum_memory_per_thread);
+	result->memory_manager.ReserveBeforePlan(children[0].get());
 	if (Rotate()) {
 		D_ASSERT(!use_tmp_file);
 		PhysicalCopyToFile::PrepareOutputDirectory(context, file_path, overwrite_mode, result->output_lifecycle);
