@@ -1,3 +1,6 @@
+#include <cmath>
+#include <type_traits>
+
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -182,6 +185,14 @@ struct OperationCompare : public std::function<bool(T, T)> {
 	}
 };
 
+template <typename T>
+static inline bool IsInvalidNaNRangeBound(const T &cur_val, const T &val) {
+	if constexpr (std::is_floating_point<T>::value) {
+		return std::isfinite(cur_val) && std::isnan(val);
+	}
+	return false;
+}
+
 template <typename T, typename OP, bool FROM>
 static idx_t FindTypedRangeBound(WindowCursor &range_lo, WindowCursor &range_hi, const idx_t order_begin,
                                  const idx_t order_end, const WindowBoundary range, WindowInputExpression &boundary,
@@ -195,14 +206,14 @@ static idx_t FindTypedRangeBound(WindowCursor &range_lo, WindowCursor &range_hi,
 	if (range == WindowBoundary::EXPR_PRECEDING_RANGE) {
 		//	Preceding but value past the current value
 		const auto cur_val = range_hi.GetCell<T>(0, order_end - 1);
-		if (comp(cur_val, val)) {
+		if (comp(cur_val, val) || IsInvalidNaNRangeBound(cur_val, val)) {
 			throw OutOfRangeException("Invalid RANGE PRECEDING value");
 		}
 	} else {
 		//	Following but value before the current value
 		D_ASSERT(range == WindowBoundary::EXPR_FOLLOWING_RANGE);
 		const auto cur_val = range_lo.GetCell<T>(0, order_begin);
-		if (comp(val, cur_val)) {
+		if (comp(val, cur_val) || IsInvalidNaNRangeBound(cur_val, val)) {
 			throw OutOfRangeException("Invalid RANGE FOLLOWING value");
 		}
 	}
