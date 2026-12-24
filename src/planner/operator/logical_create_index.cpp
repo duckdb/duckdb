@@ -1,10 +1,16 @@
 #include "duckdb/planner/operator/logical_create_index.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/function/function_serialization.hpp"
 
 namespace duckdb {
+
+LogicalCreateIndex::LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
+                                       TableCatalogEntry &table_p)
+    : LogicalCreateIndex(std::move(info_p), std::move(expressions_p), table_p, nullptr) {
+}
 
 LogicalCreateIndex::LogicalCreateIndex(unique_ptr<CreateIndexInfo> info_p, vector<unique_ptr<Expression>> expressions_p,
                                        TableCatalogEntry &table_p, unique_ptr<AlterTableInfo> alter_table_info)
@@ -31,6 +37,8 @@ LogicalCreateIndex::LogicalCreateIndex(ClientContext &context, unique_ptr<Create
 	}
 	expressions = std::move(expressions_p);
 }
+
+LogicalCreateIndex::~LogicalCreateIndex() = default;
 
 void LogicalCreateIndex::ResolveTypes() {
 	types.emplace_back(LogicalType::BIGINT);
