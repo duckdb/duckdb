@@ -1,6 +1,8 @@
 #include "catch.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "test_helpers.hpp"
@@ -26,6 +28,12 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+
+#include <atomic>
+#include <mutex>
+#include <thread>
 
 using namespace duckdb;
 
@@ -464,4 +472,194 @@ TEST_CASE("The catalog API checks the storage version of a stored LIMIT BY", "[a
 		REQUIRE_NO_FAIL(con.Query("DETACH probe"));
 		DeleteDatabase(path);
 	}
+}
+
+static unique_ptr<CreateMacroInfo> UntypedScalarMacro(const string &name, const duckdb::vector<string> &parameters,
+                                                      const string &body) {
+	auto parser = Parser::GetBuiltinParser();
+	auto expressions = parser.ParseExpressionList(body);
+	auto macro = make_uniq<ScalarMacroFunction>(std::move(expressions[0]));
+	for (auto &parameter : parameters) {
+		macro->parameters.push_back(make_uniq<ColumnRefExpression>(duckdb::Identifier(parameter)));
+		macro->types.push_back(LogicalType::UNKNOWN);
+	}
+	auto info = make_uniq<CreateMacroInfo>(CatalogType::MACRO_ENTRY);
+	info->macros.push_back(std::move(macro));
+	info->SetQualifiedName(
+	    QualifiedName(Identifier::InvalidCatalog(), Identifier::DefaultSchema(), duckdb::Identifier(name)));
+	info->internal = true;
+	return info;
+}
+
+TEST_CASE("Test concurrent extension loads adding overloads to one macro", "[api]") {
+	for (idx_t iteration = 0; iteration < 30; iteration++) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		// every other database creates the built-in list_append before the loads
+		const bool used_before = iteration % 2 == 1;
+		if (used_before) {
+			REQUIRE_NO_FAIL(con.Query("SELECT list_append([1], 2)"));
+		}
+		std::mutex error_lock;
+		duckdb::vector<string> errors;
+		auto record_error = [&](const string &error) {
+			std::lock_guard<std::mutex> guard(error_lock);
+			errors.push_back(error);
+		};
+		// each load adds an overload to the built-in list_append and to a macro no other load created yet
+		auto load = [&](const string &extension, duckdb::vector<string> parameters) {
+			try {
+				ExtensionLoader loader(*db.instance, extension);
+				auto list_parameters = parameters;
+				list_parameters.insert(list_parameters.begin(), "l");
+				auto list_info = UntypedScalarMacro("list_append", list_parameters,
+				                                    "list_concat(l, [" + StringUtil::Join(parameters, ", ") + "])");
+				loader.RegisterFunction(*list_info);
+				auto probe_info = UntypedScalarMacro("concurrent_probe", parameters, std::to_string(parameters.size()));
+				loader.RegisterFunction(*probe_info);
+			} catch (std::exception &ex) {
+				record_error(extension + ": " + ErrorData(ex).Message());
+			}
+		};
+		// a query that uses the built-in overload while the loads run never misses the macro
+		std::atomic<bool> loading {true};
+		std::thread reader([&]() {
+			Connection reader_con(db);
+			do {
+				auto result = reader_con.Query("SELECT list_append([1], 2)");
+				if (result->HasError()) {
+					record_error("reader: " + result->GetError());
+				}
+			} while (loading);
+		});
+		std::thread a(load, "ext_a", duckdb::vector<string> {"e1", "e2"});
+		std::thread b(load, "ext_b", duckdb::vector<string> {"e1", "e2", "e3"});
+		a.join();
+		b.join();
+		loading = false;
+		reader.join();
+		INFO("iteration " << iteration << (used_before ? ", built-in used before" : ""));
+		INFO("errors: " << StringUtil::Join(errors, "; "));
+		REQUIRE(errors.empty());
+
+		auto result = con.Query("SELECT list_append([1], 2), list_append([1], 2, 3), list_append([1], 2, 3, 4), "
+		                        "concurrent_probe(1, 1), concurrent_probe(1, 1, 1)");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::LIST({Value::INTEGER(1), Value::INTEGER(2)})}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::LIST({Value::INTEGER(1), Value::INTEGER(2), Value::INTEGER(3)})}));
+		REQUIRE(CHECK_COLUMN(
+		    result, 2, {Value::LIST({Value::INTEGER(1), Value::INTEGER(2), Value::INTEGER(3), Value::INTEGER(4)})}));
+		REQUIRE(CHECK_COLUMN(result, 3, {2}));
+		REQUIRE(CHECK_COLUMN(result, 4, {3}));
+	}
+}
+
+static void ReturnArgumentCount(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(Value::INTEGER(NumericCast<int32_t>(args.ColumnCount())), count_t(args.size()));
+}
+
+static ScalarFunction ArgumentCountFunction(idx_t arguments) {
+	return ScalarFunction("uaf_probe", duckdb::vector<LogicalType>(arguments, LogicalType::INTEGER),
+	                      LogicalType::INTEGER, ReturnArgumentCount);
+}
+
+TEST_CASE("Test concurrent extension loads adding overloads to a scalar function set", "[api]") {
+	for (idx_t iteration = 0; iteration < 30; iteration++) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		// registered after startup, so every load below replaces an entry a query may still be binding
+		ExtensionLoader(*db.instance, "ext_base").RegisterFunction(ArgumentCountFunction(3));
+		std::mutex error_lock;
+		duckdb::vector<string> errors;
+		auto record_error = [&](const string &error) {
+			std::lock_guard<std::mutex> guard(error_lock);
+			errors.push_back(error);
+		};
+		std::atomic<bool> loading {true};
+		std::atomic<idx_t> queries {0};
+		std::thread reader([&]() {
+			Connection reader_con(db);
+			do {
+				auto result = reader_con.Query("SELECT uaf_probe(1, 2, 3)");
+				if (result->HasError()) {
+					record_error("reader: " + result->GetError());
+				} else if (result->Collection().GetValue(0, 0) != Value::INTEGER(3)) {
+					record_error("reader: " + result->Collection().GetValue(0, 0).ToString());
+				}
+				queries++;
+			} while (loading);
+		});
+		// each load adds overloads one by one, so the set is replaced many times while the reader runs
+		std::thread loads([&]() {
+			idx_t arguments = 4;
+			for (auto &extension : {"ext_a", "ext_b", "ext_c"}) {
+				try {
+					ExtensionLoader loader(*db.instance, extension);
+					for (idx_t i = 0; i < 4; i++) {
+						loader.RegisterFunction(ArgumentCountFunction(arguments++));
+					}
+				} catch (std::exception &ex) {
+					record_error(string(extension) + ": " + ErrorData(ex).Message());
+				}
+			}
+		});
+		loads.join();
+		loading = false;
+		reader.join();
+		INFO("iteration " << iteration);
+		INFO("errors: " << StringUtil::Join(errors, "; "));
+		REQUIRE(errors.empty());
+		REQUIRE(queries > 0);
+
+		auto result = con.Query("SELECT uaf_probe(1, 2, 3), uaf_probe(1, 2, 3, 4), "
+		                        "uaf_probe(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {3}));
+		REQUIRE(CHECK_COLUMN(result, 1, {4}));
+		REQUIRE(CHECK_COLUMN(result, 2, {15}));
+	}
+}
+
+TEST_CASE("Test an extension load refuses a macro overload with existing parameter types", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "ext_dup");
+	auto first = UntypedScalarMacro("dup_probe", {"x"}, "x + 1");
+	loader.RegisterFunction(*first);
+	auto second = UntypedScalarMacro("dup_probe", {"y"}, "y + 2");
+	string error;
+	try {
+		loader.RegisterFunction(*second);
+	} catch (std::exception &ex) {
+		error = ErrorData(ex).Message();
+	}
+	REQUIRE(StringUtil::Contains(error, "already has an overload with the same parameter types"));
+	// the refused overload leaves the macro as it was
+	auto result = con.Query("SELECT dup_probe(1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+}
+
+TEST_CASE("Test a query during opening binds a function that an autoload replaces", "[api]") {
+	DBConfig config;
+	// the autoload then loads the copy of core_functions linked into the build
+	config.SetOptionByName("autoinstall_known_extensions", Value::BOOLEAN(false));
+	Value year;
+	string error;
+	LinkedExtension ext;
+	ext.name = "startup_query_probe";
+	ext.load = [&](DuckDB &db) {
+		Connection con(db);
+		// binding date_trunc autoloads core_functions, which replaces the date_part entry being bound
+		auto result = con.Query("SELECT date_part('year', date_trunc('day', TIMESTAMP '2024-05-06 07:08:09'))");
+		if (result->HasError()) {
+			error = result->GetError();
+		} else {
+			year = result->Collection().GetValue(0, 0);
+		}
+	};
+	config.linked_extensions.push_back(ext);
+	DuckDB db(nullptr, &config);
+	INFO(error);
+	REQUIRE(error.empty());
+	REQUIRE(year == Value::BIGINT(2024));
 }

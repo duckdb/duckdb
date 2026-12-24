@@ -582,7 +582,7 @@ void TableFunctionMultiFileWrapper::CombineSchemas(ClientContext &context,
 		if (have_all_bind_data) {
 			// when the function returns bind data, every file is read using it - otherwise the files are bound
 			// individually and reconciled with the schema below
-			TableFunctionCombineSchemaInput input(bind_data, union_by_name);
+			TableFunctionCombineSchemaInput input(bind_data, union_by_name, settings.combine_schema_info.get());
 			combined_bind_data = settings.combine_schema(context, input, return_types, names);
 		}
 	}

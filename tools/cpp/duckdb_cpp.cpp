@@ -167,12 +167,12 @@ struct HandleTraits<AggregateFunction> {
 	using handle = duckdb_v2_aggregate_function_handle;
 };
 template <>
-struct HandleTraits<TableFunction> {
-	using handle = duckdb_v2_table_function_handle;
-};
-template <>
 struct HandleTraits<Operator> {
 	using handle = duckdb_v2_operator_handle;
+};
+template <>
+struct HandleTraits<TableFunction> {
+	using handle = duckdb_v2_table_function_handle;
 };
 template <>
 struct HandleTraits<CopyFunction> {
@@ -253,6 +253,22 @@ struct HandleTraits<FileListingView> {
 template <>
 struct HandleTraits<FileListing> {
 	using handle = duckdb_v2_file_listing_handle;
+};
+template <>
+struct HandleTraits<MemoryReservation> {
+	using handle = duckdb_v2_memory_reservation_handle;
+};
+template <>
+struct HandleTraits<FileDecompressor> {
+	using handle = duckdb_v2_file_decompressor_handle;
+};
+template <>
+struct HandleTraits<FileCompressor> {
+	using handle = duckdb_v2_file_compressor_handle;
+};
+template <>
+struct HandleTraits<FileFrameScanner> {
+	using handle = duckdb_v2_file_frame_scanner_handle;
 };
 template <>
 struct HandleTraits<Stats> {
@@ -1593,6 +1609,132 @@ auto Context::GetFileSystem() const -> FileSystem {
 	return detail::HandleFactory::Make<FileSystem>(fs);
 }
 
+auto Context::ReserveMemory(idx_t size) const -> MemoryReservation {
+	duckdb_v2_memory_reservation_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_context_reserve_memory, handle(), size, &_h);
+	return detail::HandleFactory::Make<MemoryReservation>(_h);
+}
+
+auto Context::CreateFileDecompressor(std::string_view compression, std::string_view path) const
+    -> std::optional<FileDecompressor> {
+	duckdb_v2_file_decompressor_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_decompressor_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileDecompressor>(_h);
+}
+
+auto Context::CreateFileFrameScanner(std::string_view compression, std::string_view path) const
+    -> std::optional<FileFrameScanner> {
+	duckdb_v2_file_frame_scanner_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileFrameScanner>(_h);
+}
+
+auto Context::CreateFileCompressor(std::string_view compression, std::string_view path) const
+    -> std::optional<FileCompressor> {
+	duckdb_v2_file_compressor_handle _h = nullptr;
+	CheckedAPICall(duckdb_v2_file_compressor_create, handle(), compression.data(), compression.size(), path.data(),
+	               path.size(), &_h);
+	if (!_h) {
+		return std::nullopt;
+	}
+	return detail::HandleFactory::Make<FileCompressor>(_h);
+}
+
+FileCompressor::FileCompressor(void *impl) : detail::Handle<FileCompressor>(impl) {
+}
+
+FileCompressor::~FileCompressor() {
+	auto _h = handle();
+	duckdb_v2_file_compressor_destroy(&_h);
+}
+
+auto FileCompressor::Compress(const uint8_t *data, idx_t size) -> std::pair<const uint8_t *, idx_t> {
+	CheckedAPICall(duckdb_v2_file_compressor_compress, handle(), data, size);
+	const uint8_t *output = nullptr;
+	idx_t output_size = 0;
+	CheckedAPICall(duckdb_v2_file_compressor_get_output, handle(), &output, &output_size);
+	return {output, output_size};
+}
+
+FileDecompressor::FileDecompressor(void *impl) : detail::Handle<FileDecompressor>(impl) {
+}
+
+FileDecompressor::~FileDecompressor() {
+	auto _h = handle();
+	duckdb_v2_file_decompressor_destroy(&_h);
+}
+
+auto FileDecompressor::StartStream() -> void {
+	CheckedAPICall(duckdb_v2_file_decompressor_start_stream, handle());
+}
+
+auto FileDecompressor::Decode(const uint8_t *in, idx_t in_size, uint8_t *out, idx_t out_capacity, bool is_last)
+    -> DecodeResult {
+	DecodeResult result;
+	CheckedAPICall(duckdb_v2_file_decompressor_decode, handle(), in, in_size, out, out_capacity, is_last,
+	               &result.consumed, &result.written);
+	return result;
+}
+
+auto FileDecompressor::IsFinished() const -> bool {
+	bool finished = false;
+	CheckedAPICall(duckdb_v2_file_decompressor_is_finished, handle(), &finished);
+	return finished;
+}
+
+FileFrameScanner::FileFrameScanner(void *impl) : detail::Handle<FileFrameScanner>(impl) {
+}
+
+FileFrameScanner::~FileFrameScanner() {
+	auto _h = handle();
+	duckdb_v2_file_frame_scanner_destroy(&_h);
+}
+
+auto FileFrameScanner::Scan(const uint8_t *data, idx_t size, std::vector<CompressionFrame> &frames) -> bool {
+	bool recognized = false;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_scan, handle(), data, size, &recognized);
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_file_frame_scanner_get_frame_count, handle(), &count);
+	for (idx_t i = 0; i < count; i++) {
+		idx_t end = 0, decompressed = 0;
+		bool has_size = false;
+		CheckedAPICall(duckdb_v2_file_frame_scanner_get_frame, handle(), i, &end, &has_size, &decompressed);
+		CompressionFrame frame;
+		frame.compressed_end = end;
+		if (has_size) {
+			frame.decompressed_size = decompressed;
+		}
+		frames.push_back(frame);
+	}
+	return recognized;
+}
+
+MemoryReservation::MemoryReservation(void *impl) : detail::Handle<MemoryReservation>(impl) {
+}
+
+MemoryReservation::~MemoryReservation() {
+	auto _h = handle();
+	duckdb_v2_memory_reservation_destroy(&_h);
+}
+
+auto MemoryReservation::GetSize() const -> idx_t {
+	idx_t size = 0;
+	CheckedAPICall(duckdb_v2_memory_reservation_get_size, handle(), &size);
+	return size;
+}
+
+auto MemoryReservation::Resize(idx_t size) -> void {
+	CheckedAPICall(duckdb_v2_memory_reservation_resize, handle(), size);
+}
+
 auto Connection::GetFileSystem() const -> FileSystem {
 	duckdb_v2_file_system_handle fs = nullptr;
 	CheckedAPICall(duckdb_v2_connection_get_file_system, handle(), &fs);
@@ -1717,6 +1859,7 @@ DUCKDB_CPP_ASSERT_TYPE_ID(UHUGEINT);
 DUCKDB_CPP_ASSERT_TYPE_ID(HUGEINT);
 DUCKDB_CPP_ASSERT_TYPE_ID(UUID);
 DUCKDB_CPP_ASSERT_TYPE_ID(GEOMETRY);
+DUCKDB_CPP_ASSERT_TYPE_ID(GEOGRAPHY);
 DUCKDB_CPP_ASSERT_TYPE_ID(STRUCT);
 DUCKDB_CPP_ASSERT_TYPE_ID(LIST);
 DUCKDB_CPP_ASSERT_TYPE_ID(MAP);
@@ -5602,6 +5745,11 @@ auto TableFunction::BindInput::SetCardinality(idx_t cardinality, bool is_exact) 
 	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), cardinality, is_exact);
 }
 
+auto TableFunction::BindInput::RequireRebind() -> void {
+	CheckedAPICall(duckdb_v2_table_function_bind_set_require_rebind,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result));
+}
+
 static_assert(static_cast<uint8_t>(OrderPreservation::NO_ORDER) == DUCKDB_V2_ORDER_PRESERVATION_NO_ORDER,
               "OrderPreservation::NO_ORDER mismatch");
 static_assert(static_cast<uint8_t>(OrderPreservation::INSERTION_ORDER) == DUCKDB_V2_ORDER_PRESERVATION_INSERTION_ORDER,
@@ -6112,6 +6260,13 @@ auto TableFunction::GetBindInfoInput::SetOption(const std::string &key, const Va
 	               value.handle());
 }
 
+void *TableFunction::BindInput::GetExpectedBindDataInternal() const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_table_function_bind_get_expected_bind_data,
+	               static_cast<duckdb_v2_table_function_bind_info_handle>(result), &bind_data);
+	return bind_data;
+}
+
 auto TableFunction::ClaimBatchInput::GetContext() -> Context & {
 	return context;
 }
@@ -6525,6 +6680,12 @@ auto MultiFileFunction::SetSingleFileFunction(const std::string &name) & -> Mult
 	return *this;
 }
 
+auto MultiFileFunction::SetSingleFileFunction(TableFunction &function) & -> MultiFileFunction & {
+	function.PrepareRegistration();
+	CheckedAPICall(duckdb_v2_multi_file_function_set_single_file_table_function, handle(), function.handle());
+	return *this;
+}
+
 auto MultiFileFunction::SetReaderType(const std::string &reader_type) & -> MultiFileFunction & {
 	auto view = ToStr(reader_type);
 	CheckedAPICall(duckdb_v2_multi_file_function_set_reader_type, handle(), view.data(), view.size());
@@ -6535,6 +6696,101 @@ auto MultiFileFunction::SetFileExtension(const std::string &extension) & -> Mult
 	auto view = ToStr(extension);
 	CheckedAPICall(duckdb_v2_multi_file_function_set_file_extension, handle(), view.data(), view.size());
 	return *this;
+}
+
+namespace {
+// The callback of a multi-file function, reachable from its trampoline as the function's user data.
+struct MultiFileCombineSchemaInfo {
+	MultiFileFunction::CombineSchemaCallback callback;
+};
+} // namespace
+
+auto MultiFileFunction::SetCombineSchemaCallback(CombineSchemaCallback callback) & -> MultiFileFunction & {
+	if (!callback) {
+		CheckedAPICall(duckdb_v2_multi_file_function_set_combine_schema_callback, handle(), nullptr);
+		return *this;
+	}
+
+	static auto trampoline = [](duckdb_v2_multi_file_function_combine_schema_info_handle info,
+	                            duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
+		WithExceptionGuard(err, [&]() {
+			void *user_data = nullptr;
+			CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_user_data, info, &user_data);
+			const auto &function = *static_cast<MultiFileCombineSchemaInfo *>(user_data);
+
+			auto input = detail::HandleFactory::Make<CombineSchemaInput>(static_cast<void *>(info),
+			                                                             static_cast<void *>(context));
+			function.callback(input);
+		});
+	};
+
+	auto *state = new MultiFileCombineSchemaInfo {callback};
+	duckdb_v2_opaque opaque {state, detail::TypedDelete<MultiFileCombineSchemaInfo>, nullptr};
+	CheckedAPICall(duckdb_v2_multi_file_function_set_user_data, handle(), &opaque);
+	CheckedAPICall(duckdb_v2_multi_file_function_set_combine_schema_callback, handle(), trampoline);
+	return *this;
+}
+
+void *MultiFileFunction::CombineSchemaInput::GetBindDataInternal(idx_t index) const {
+	void *bind_data = nullptr;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_bind_data,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), index, &bind_data);
+	return RequireTableBindData(bind_data);
+}
+
+void MultiFileFunction::CombineSchemaInput::SetBindDataInternal(void *data, bool (*equals)(void *a, void *b),
+                                                                void (*destructor)(void *)) {
+	duckdb_v2_opaque opaque {data, destructor, equals};
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_set_bind_data,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), &opaque);
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetFileCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_file_count,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), &count);
+	return count;
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetUnionByName() const -> bool {
+	bool union_by_name = false;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_union_by_name,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), &union_by_name);
+	return union_by_name;
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetCombinedColumnCount() const -> idx_t {
+	idx_t count = 0;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_combined_column_count,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), &count);
+	return count;
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetCombinedColumnName(idx_t index) const -> std::string {
+	const char *name = nullptr;
+	idx_t name_length = 0;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_combined_column_name,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), index, &name,
+	               &name_length);
+	return std::string(FromStr(name, name_length));
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetCombinedColumnType(idx_t index) const -> LogicalType {
+	duckdb_v2_logical_type_handle type = nullptr;
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_get_combined_column_type,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), index, &type);
+	return detail::HandleFactory::Make<LogicalType>(type);
+}
+
+auto MultiFileFunction::CombineSchemaInput::AddResultColumn(const std::string &name, const LogicalType &type) -> void {
+	auto view = ToStr(name);
+	CheckedAPICall(duckdb_v2_multi_file_function_combine_schema_add_result_column,
+	               static_cast<duckdb_v2_multi_file_function_combine_schema_info_handle>(args), view.data(),
+	               view.size(), type.handle());
+}
+
+auto MultiFileFunction::CombineSchemaInput::GetContext() -> Context & {
+	return context;
 }
 
 auto MultiFileFunction::PrepareRegistration() -> void {

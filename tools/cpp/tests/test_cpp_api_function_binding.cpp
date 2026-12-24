@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -171,7 +172,18 @@ struct RepeatState {
 	int64_t emitted = 0;
 };
 
+struct RepeatBindProbe {
+	idx_t arg_count = 0;
+	std::string arg_type;
+	bool arg_constant = false;
+};
+RepeatBindProbe repeat_bind_probe;
+
 void RepeatBind(TableFunction::BindInput &input) {
+	// an input row has a type when the function is bound, but no value
+	repeat_bind_probe.arg_count = input.GetArgCount();
+	repeat_bind_probe.arg_type = input.GetArgType(0).ToText();
+	repeat_bind_probe.arg_constant = input.TryGetConstantArgument(0).has_value();
 	input.AddResultColumn("value", input.GetContext().GetFactory().ParseType("BIGINT"));
 }
 
@@ -210,6 +222,31 @@ void RepeatExecute(Operator::ExecInput &input) {
 
 void RepeatProgress(TableFunction::ProgressInput &input) {
 	input.SetProgress(0.5);
+}
+
+// echo(x) returns its input rows as they arrive, in a column of the argument's type
+std::string echo_arg_type;
+
+void EchoBind(TableFunction::BindInput &input) {
+	echo_arg_type = input.GetArgType(0).ToText();
+	input.AddResultColumn("value", input.GetArgType(0));
+}
+
+void EchoExecute(Operator::ExecInput &input) {
+	auto chunk = input.GetInputChunk();
+	auto output = input.GetOutputChunk();
+	auto out = output.GetVector(0);
+	out.Reference(chunk.GetVector(0));
+	out.SetSize(chunk.GetRowCount());
+	input.SetResult(Operator::Result::NEED_MORE_INPUT);
+}
+
+// The type and the first value of the single column of a query
+std::pair<std::string, std::string> TypeAndFirstValue(QueryResult result) {
+	auto type = result.GetSchema().GetFieldType(0).ToText();
+	auto chunk = result.FetchChunk();
+	REQUIRE(chunk);
+	return {type, chunk.GetVector(0).GetValue(0).ToText()};
 }
 
 } // namespace
@@ -335,11 +372,57 @@ TEST_CASE("Stable C++API: a table in-out function on an operator, with progress"
 
 	// constant arguments
 	REQUIRE(CollectBigints(conn.Execute("SELECT * FROM repeat_each(3)")) == std::vector<int64_t> {3, 3, 3});
+	REQUIRE(repeat_bind_probe.arg_count == 1);
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE(repeat_bind_probe.arg_constant);
 	// lateral arguments, one input row per row of the table
+	repeat_bind_probe = RepeatBindProbe {};
 	REQUIRE(CollectBigints(conn.Execute("SELECT value FROM range(1, 4) t(i), repeat_each(i) ORDER BY ALL")) ==
 	        std::vector<int64_t> {1, 2, 2, 3, 3, 3});
+	REQUIRE(repeat_bind_probe.arg_count == 1);
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE_FALSE(repeat_bind_probe.arg_constant);
+	// the input row of a narrower column has the type of the parameter
+	repeat_bind_probe = RepeatBindProbe {};
+	REQUIRE(CollectBigints(conn.Execute("SELECT value FROM (VALUES (2::INTEGER)) t(i), repeat_each(i)")) ==
+	        std::vector<int64_t> {2, 2});
+	REQUIRE(repeat_bind_probe.arg_type == "BIGINT");
+	REQUIRE_FALSE(repeat_bind_probe.arg_constant);
 	// more rows than fit an output chunk
 	REQUIRE(CollectBigints(conn.Execute("SELECT count(*) FROM repeat_each(5000)")) == std::vector<int64_t> {5000});
+}
+
+TEST_CASE("Stable C++API: the argument types of a table in-out function are the types of its input rows", "[cpp_api]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto &factory = conn.GetFactory();
+
+	auto op = Operator::Create(factory);
+	op.SetExecCallback(EchoExecute);
+	auto echo_any = TableFunction::Create(factory);
+	echo_any.SetName("echo_any").SetBindCallback(EchoBind);
+	echo_any.GetSignature().AddParameter("x", factory.CreateType(LogicalTypeId::ANY),
+	                                     FunctionParameterKind::POSITIONAL_ONLY);
+	echo_any.SetOperator(op, TableFunction::OperatorInput::ARGUMENTS);
+	conn.Register(echo_any);
+	auto echo_list = TableFunction::Create(factory);
+	echo_list.SetName("echo_list").SetBindCallback(EchoBind);
+	echo_list.GetSignature().AddParameter("x", factory.ParseType("BIGINT[]"), FunctionParameterKind::POSITIONAL_ONLY);
+	echo_list.SetOperator(op, TableFunction::OperatorInput::ARGUMENTS);
+	conn.Register(echo_list);
+
+	// an ANY parameter has the type of its argument, constant or lateral
+	auto expected = std::make_pair(std::string("BIGINT"), std::string("3"));
+	REQUIRE(TypeAndFirstValue(conn.Execute("SELECT value FROM echo_any(3::BIGINT)")) == expected);
+	REQUIRE(echo_arg_type == "BIGINT");
+	expected = std::make_pair(std::string("VARCHAR"), std::string("x"));
+	REQUIRE(TypeAndFirstValue(conn.Execute("SELECT value FROM (VALUES ('x')) t(s), echo_any(s)")) == expected);
+	REQUIRE(echo_arg_type == "VARCHAR");
+	// the input rows of a list parameter keep the type of their column
+	expected = std::make_pair(std::string("INTEGER[]"), std::string("[1, 2]"));
+	REQUIRE(TypeAndFirstValue(conn.Execute("SELECT value FROM (VALUES ([1::INTEGER, 2])) t(l), echo_list(l)")) ==
+	        expected);
+	REQUIRE(echo_arg_type == "INTEGER[]");
 }
 
 TEST_CASE("Stable C++API: typed exceptions", "[cpp_api]") {

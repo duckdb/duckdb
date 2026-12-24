@@ -6,6 +6,7 @@
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/main/os_util.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
@@ -107,6 +108,8 @@ ParserCache &DatabaseInstance::GetParserCache() {
 }
 
 DatabaseInstance::~DatabaseInstance() {
+	// free the retained entries before the catalogs they belong to
+	retained_entries.clear();
 	// destroy all attached databases
 	if (db_manager) {
 		db_manager->ResetDatabases();
@@ -432,6 +435,7 @@ DuckDB::DuckDB(const char *path, DBConfig *new_config) : instance(make_shared_pt
 		ExtensionHelper::LoadAllExtensions(*this);
 	}
 	instance->db_manager->FinalizeStartup();
+	instance->FinishStartup();
 }
 
 DuckDB::DuckDB(const string &path, DBConfig *config) : DuckDB(path.c_str(), config) {
@@ -444,6 +448,7 @@ shared_ptr<DuckDB> DuckDB::CreateEmpty(DBConfig *config) {
 	if (instance->config.options.load_extensions) {
 		ExtensionHelper::LoadAllExtensions(*db);
 	}
+	instance->FinishStartup();
 	return db;
 }
 
@@ -451,6 +456,30 @@ DuckDB::DuckDB(DatabaseInstance &instance_p) : instance(instance_p.shared_from_t
 }
 
 DuckDB::~DuckDB() {
+}
+
+bool DatabaseInstance::StartupFinished() const {
+	return startup_finished;
+}
+
+void DatabaseInstance::FinishStartup() {
+	vector<unique_ptr<CatalogEntry>> entries;
+	{
+		lock_guard<mutex> guard(retained_entries_lock);
+		startup_finished = true;
+		entries = std::move(retained_entries);
+	}
+	// freed outside the lock
+	entries.clear();
+}
+
+bool DatabaseInstance::RetainUntilStartup(unique_ptr<CatalogEntry> &entry) {
+	lock_guard<mutex> guard(retained_entries_lock);
+	if (startup_finished) {
+		return false;
+	}
+	retained_entries.push_back(std::move(entry));
+	return true;
 }
 
 SecretManager &DatabaseInstance::GetSecretManager() {

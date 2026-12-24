@@ -557,8 +557,9 @@ functions:
       Sets the concrete return type of the call site being bound.
 
       Overrides the return type declared in the signature. Register the function with an ANY return type and set the
-      concrete type here, derived from the argument types, to build a function whose result type depends on its input.
-      The type is borrowed and copied.
+      concrete type here, derived from the argument types, to build a function whose result type depends on its input. A
+      function with a concrete declared return type may override it here too, e.g. to return a list of it for some
+      arguments; the declared type is what the catalog reports. The type is borrowed and copied.
     parameters:
       info:
         type: scalar_function_resolve_types_info

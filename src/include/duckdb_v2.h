@@ -1198,6 +1198,367 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_column_data_collection_scan(
 /* --- Struct definitions for column_data_collection --- */
 
 /* ============================================================================
+ * MODULE: compression
+ * ============================================================================ */
+
+/* --- Enums for compression --- */
+
+/* --- Struct forward declarations for compression --- */
+
+/* --- Types for compression --- */
+
+/*!
+ * An owned opaque handle that decompresses one stream at a time, created with `duckdb_v2_file_decompressor_create()`.
+ * It keeps the state of the decoder, so one handle is used by one thread, and a thread that decompresses several
+ * independent parts creates a handle of its own. Holds on to the context it was created in: destroy it before that
+ * context ends (a context borrowed in a callback ends when the callback returns).
+ */
+typedef struct _duckdb_v2_file_decompressor {
+	void *internal_ptr;
+} * duckdb_v2_file_decompressor_handle;
+
+/*!
+ * An owned opaque handle that finds the frames of a compressed stream, created with
+ * `duckdb_v2_file_frame_scanner_create()`. A frame is a part of the stream that is decompressed without the data before
+ * it, such as a member of a gzip file written in blocks or a Zstandard frame. Holds on to the context it was created
+ * in: destroy it before that context ends (a context borrowed in a callback ends when the callback returns).
+ */
+typedef struct _duckdb_v2_file_frame_scanner {
+	void *internal_ptr;
+} * duckdb_v2_file_frame_scanner_handle;
+
+/*!
+ * An owned opaque handle that compresses data, created with `duckdb_v2_file_compressor_create()`. One handle is used by
+ * one thread. Holds on to the context it was created in: destroy it before that context ends (a context borrowed in a
+ * callback ends when the callback returns).
+ */
+typedef struct _duckdb_v2_file_compressor {
+	void *internal_ptr;
+} * duckdb_v2_file_compressor_handle;
+
+/* --- Constants for compression --- */
+
+/* --- Function pointer typedefs for compression --- */
+
+/* --- Functions for compression --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Creates a decompressor for the compression of a file.
+ *
+ * `compression` is a name as SQL options such as `COMPRESSION` take it: `auto` determines the codec from the extension
+ * of `path`, and `gzip`, `zstd` or the name of a codec an extension provides names it. If the file is not compressed
+ * (`none`, or `auto` with an extension no codec claims) the call succeeds and `decompressor` is NULL.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param context The context whose codecs to use.
+ * @param compression The name of the compression. Borrowed and copied.
+ * @param compression_length The length of `compression` in bytes.
+ * @param path The path of the file, to detect the codec by and to name it in errors. Borrowed and copied.
+ * @param path_length The length of `path` in bytes.
+ * @param decompressor On success, receives the decompressor, or NULL if the file is not compressed. Owned by the
+ * caller; destroy via `duckdb_v2_file_decompressor_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_create(duckdb_v2_context_handle context,
+                                                                const char *compression, idx_t compression_length,
+                                                                const char *path, idx_t path_length,
+                                                                duckdb_v2_file_decompressor_handle *decompressor,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Starts a new stream: the next `duckdb_v2_file_decompressor_decode()` call decompresses from its beginning, forgetting
+ * what the decompressor had before.
+ *
+ * Required before the first decode, and again after a stream finished (see `duckdb_v2_file_decompressor_is_finished()`)
+ * or failed: decoding without it fails.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param decompressor The decompressor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_start_stream(duckdb_v2_file_decompressor_handle decompressor,
+                                                                      duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Decompresses the next piece of the stream.
+ *
+ * Reads a prefix of `[in, in + in_size)` and writes at most `out_capacity` decompressed bytes, so a call that fills the
+ * output has consumed only part of the input: call again with the rest. A single call also writes only a bounded amount
+ * (some hundreds of KiB) however large `out_capacity` is, so the caller repeats the call, with the input it has not
+ * consumed, until `duckdb_v2_file_decompressor_is_finished()` reports the stream finished. A call may consume less than
+ * it was given and write nothing while the decoder waits for more input. With `is_last` the input ends the stream: the
+ * decompressor then verifies that the stream is complete, and fails if it is not (a truncated file).
+ * `duckdb_v2_file_decompressor_is_finished()` reports whether it was.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param decompressor The decompressor.
+ * @param in The compressed bytes. Borrowed for the call.
+ * @param in_size The number of bytes in `in`.
+ * @param out The buffer receiving the decompressed bytes.
+ * @param out_capacity The number of bytes `out` can hold.
+ * @param is_last Whether the input ends the stream.
+ * @param consumed Receives how many bytes of `in` were used.
+ * @param written Receives how many bytes were written to `out`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`. The error names the file, and says what is wrong with the data.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_decode(duckdb_v2_file_decompressor_handle decompressor,
+                                                                const uint8_t *in, idx_t in_size, uint8_t *out,
+                                                                idx_t out_capacity, bool is_last, idx_t *consumed,
+                                                                idx_t *written, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns whether the stream is finished: its last piece was decoded, was complete, and all output was written.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param decompressor The decompressor.
+ * @param finished Receives whether the stream is finished.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_is_finished(duckdb_v2_file_decompressor_handle decompressor,
+                                                                     bool *finished, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the decompressor.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param decompressor The decompressor to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_decompressor_destroy(duckdb_v2_file_decompressor_handle *decompressor);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Creates a frame scanner for the compression of a file.
+ *
+ * `compression` and `path` select the codec as for `duckdb_v2_file_decompressor_create()`. If the file is not
+ * compressed, or its codec cannot find frames without decompressing, the call succeeds and `scanner` is NULL: the file
+ * is then decompressed as one stream.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param context The context whose codecs to use.
+ * @param compression The name of the compression. Borrowed and copied.
+ * @param compression_length The length of `compression` in bytes.
+ * @param path The path of the file. Borrowed and copied.
+ * @param path_length The length of `path` in bytes.
+ * @param scanner On success, receives the scanner, or NULL. Owned by the caller; destroy via
+ * `duckdb_v2_file_frame_scanner_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_create(duckdb_v2_context_handle context,
+                                                                 const char *compression, idx_t compression_length,
+                                                                 const char *path, idx_t path_length,
+                                                                 duckdb_v2_file_frame_scanner_handle *scanner,
+                                                                 duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Scans the next piece of the compressed stream, in order, for frames.
+ *
+ * The first call starts the stream. The frames that end in the piece replace those of the previous call; read them with
+ * `duckdb_v2_file_frame_scanner_get_frame_count()` and `duckdb_v2_file_frame_scanner_get_frame()`. A frame that ends in
+ * a later piece is reported by the call that reaches its end.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scanner The scanner.
+ * @param data The next compressed bytes. Borrowed for the call.
+ * @param size The number of bytes in `data`.
+ * @param recognized Receives false once the stream is not made of frames the codec knows. The file must then be
+ * decompressed as one stream.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_scan(duckdb_v2_file_frame_scanner_handle scanner,
+                                                               const uint8_t *data, idx_t size, bool *recognized,
+                                                               duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of frames the last `duckdb_v2_file_frame_scanner_scan()` call found.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scanner The scanner.
+ * @param count Receives the number of frames.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_get_frame_count(duckdb_v2_file_frame_scanner_handle scanner,
+                                                                          idx_t *count,
+                                                                          duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns a frame the last `duckdb_v2_file_frame_scanner_scan()` call found.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scanner The scanner.
+ * @param index The index of the frame, below the frame count.
+ * @param compressed_end Receives the offset in the stream at which the frame ends.
+ * @param has_decompressed_size Receives whether the format stores the decompressed size of the frame.
+ * @param decompressed_size Receives the decompressed size of the frame, 0 if it is not stored.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_get_frame(duckdb_v2_file_frame_scanner_handle scanner,
+                                                                    idx_t index, idx_t *compressed_end,
+                                                                    bool *has_decompressed_size,
+                                                                    idx_t *decompressed_size,
+                                                                    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the scanner.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param scanner The scanner to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_frame_scanner_destroy(duckdb_v2_file_frame_scanner_handle *scanner);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Creates a compressor for the compression of a file to write.
+ *
+ * `compression` and `path` select the codec as for `duckdb_v2_file_decompressor_create()`. If the file is not to be
+ * compressed the call succeeds and `compressor` is NULL. A codec that cannot compress fails.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param context The context whose codecs to use.
+ * @param compression The name of the compression. Borrowed and copied.
+ * @param compression_length The length of `compression` in bytes.
+ * @param path The path of the file. Borrowed and copied.
+ * @param path_length The length of `path` in bytes.
+ * @param compressor On success, receives the compressor, or NULL. Owned by the caller; destroy via
+ * `duckdb_v2_file_compressor_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_create(duckdb_v2_context_handle context, const char *compression,
+                                                              idx_t compression_length, const char *path,
+                                                              idx_t path_length,
+                                                              duckdb_v2_file_compressor_handle *compressor,
+                                                              duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Compresses `data` as a stream of its own.
+ *
+ * The compressed streams of a codec can be concatenated: a file written as any number of them is one compressed file.
+ * Data larger than the frame size of the codec is compressed as several frames, each of which a reader can decompress
+ * without the others, so that it can decompress them in parallel; smaller pieces are a frame each. The result is read
+ * with `duckdb_v2_file_compressor_get_output()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param compressor The compressor.
+ * @param data The bytes to compress. Borrowed for the call.
+ * @param size The number of bytes in `data`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_compress(duckdb_v2_file_compressor_handle compressor,
+                                                                const uint8_t *data, idx_t size,
+                                                                duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the result of the last `duckdb_v2_file_compressor_compress()` call.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param compressor The compressor.
+ * @param data Receives the compressed bytes. Borrowed, valid until the next compress call or until the compressor is
+ * destroyed.
+ * @param size Receives the number of compressed bytes.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_get_output(duckdb_v2_file_compressor_handle compressor,
+                                                                  const uint8_t **data, idx_t *size,
+                                                                  duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the compressor.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param compressor The compressor to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_file_compressor_destroy(duckdb_v2_file_compressor_handle *compressor);
+#endif
+
+/* --- Struct definitions for compression --- */
+
+/* ============================================================================
  * MODULE: configuration
  * ============================================================================ */
 
@@ -4895,6 +5256,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_function_bind_get_arg_count(duckdb_v2_fun
 /*!
  * Retrieves the type of the argument at the given index.
  *
+ * An `ANY` parameter reports the type the caller passed. For an argument that a table function's operator receives as
+ * input rows, this is the type of that input column, as `duckdb_v2_table_function_bind_get_input_column_type()`
+ * reports.
+ *
  * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
  * `duckdb_v2_logical_type_destroy()`.
  *
@@ -6872,6 +7237,112 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_log(duckdb_v2_connection_handl
 #endif
 
 /* --- Struct definitions for logging --- */
+
+/* ============================================================================
+ * MODULE: memory
+ * ============================================================================ */
+
+/* --- Enums for memory --- */
+
+/* --- Struct forward declarations for memory --- */
+
+/* --- Types for memory --- */
+
+/*!
+ * An owned opaque handle to memory reserved with `duckdb_v2_context_reserve_memory()`. The reservation is released with
+ * `duckdb_v2_memory_reservation_destroy()`. It belongs to the database of the context it was reserved in, and must be
+ * destroyed before that database is.
+ */
+typedef struct _duckdb_v2_memory_reservation {
+	void *internal_ptr;
+} * duckdb_v2_memory_reservation_handle;
+
+/* --- Constants for memory --- */
+
+/* --- Function pointer typedefs for memory --- */
+
+/* --- Functions for memory --- */
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reserves memory in the buffer manager of the database of the context.
+ *
+ * The reservation only accounts for memory: it does not allocate any. The caller allocates the memory itself and keeps
+ * the reservation for as long as it holds on to it. The bytes count against `memory_limit` and are tagged `EXTENSION`
+ * in `duckdb_memory()`. If they do not fit, the buffer manager first evicts what it can, and fails with an out of
+ * memory error when that is not enough; the call then fails with that error and nothing is reserved. Reserve before
+ * allocating, so a query over the limit fails before the memory is used.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param context The context whose database to reserve in.
+ * @param size The number of bytes to reserve. May be 0.
+ * @param reservation On success, receives the reservation. Owned by the caller; destroy via
+ * `duckdb_v2_memory_reservation_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_context_reserve_memory(duckdb_v2_context_handle context, idx_t size,
+                                                              duckdb_v2_memory_reservation_handle *reservation,
+                                                              duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Grows or shrinks the reservation to `size` bytes.
+ *
+ * Growing reserves the additional bytes as `duckdb_v2_context_reserve_memory()` does, and fails the same way, leaving
+ * the reservation as it was. Shrinking releases the difference and cannot fail.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param reservation The reservation to resize.
+ * @param size The new number of bytes the reservation holds in all.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_memory_reservation_resize(duckdb_v2_memory_reservation_handle reservation,
+                                                                 idx_t size, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of bytes the reservation holds.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param reservation The reservation to query.
+ * @param size Receives the number of bytes.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_memory_reservation_get_size(duckdb_v2_memory_reservation_handle reservation,
+                                                                   idx_t *size, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Destroys the reservation, releasing the bytes it holds.
+ *
+ * Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on return to prevent
+ * double-destruction.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param reservation The reservation to destroy.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_memory_reservation_destroy(duckdb_v2_memory_reservation_handle *reservation);
+#endif
+
+/* --- Struct definitions for memory --- */
 
 /* ============================================================================
  * MODULE: object cache
@@ -14673,10 +15144,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_macro_function_get_docs(duckdb_v2_macro_f
  *
  * The macro function is registered on the loading extension's database and attributed to the extension. Use this from
  * the extension's load callback. Registration requires a name and a body that parses, and a signature that follows the
- * rules of `duckdb_v2_macro_function_get_signature()`. It fails when a function of the same name already exists: a
- * macro function has a single overload. The macro function must have been created through a factory of the same
- * database. The caller still owns the handle after registration and must destroy it with
- * `duckdb_v2_macro_function_destroy()`, which does not affect the registered macro function.
+ * rules of `duckdb_v2_macro_function_get_signature()`. When a macro function of the same kind and name already exists,
+ * a built-in one included, the overloads are added to it, and registration fails when one has the parameter types of an
+ * existing overload or when a function of the same name that is not such a macro function exists. The macro function
+ * must have been created through a factory of the same database. The caller still owns the handle after registration
+ * and must destroy it with `duckdb_v2_macro_function_destroy()`, which does not affect the registered macro function.
  *
  * history:
  * - unstable: v2.0.0
@@ -15878,8 +16350,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_set_stats_callback(
  * Sets the concrete return type of the call site being bound.
  *
  * Overrides the return type declared in the signature. Register the function with an ANY return type and set the
- * concrete type here, derived from the argument types, to build a function whose result type depends on its input. The
- * type is borrowed and copied.
+ * concrete type here, derived from the argument types, to build a function whose result type depends on its input. A
+ * function with a concrete declared return type may override it here too, e.g. to return a list of it for some
+ * arguments; the declared type is what the catalog reports. The type is borrowed and copied.
  *
  * history:
  * - unstable: v2.0.0
@@ -20375,13 +20848,25 @@ typedef struct _duckdb_v2_table_function_to_string_info {
 } * duckdb_v2_table_function_to_string_info_handle;
 
 /*!
- * An owned opaque handle to a multi-file table function being built. A multi-file function wraps an already registered
- * table function that reads a single file, and adds everything that is needed to read many files at once on top of it:
- * globbing, lists of files, hive partitioning, the `filename` column, `union_by_name` and the like. Created with
- * `duckdb_v2_multi_file_function_create()`, configured with the setter functions (e.g.
- * `duckdb_v2_multi_file_function_set_name()`, `duckdb_v2_multi_file_function_set_single_file_function()`), made
- * available with `duckdb_v2_connection_register_multi_file_function()` or
- * `duckdb_v2_extension_register_multi_file_function()`, and destroyed with `duckdb_v2_multi_file_function_destroy()`.
+ * A borrowed opaque handle to the arguments supplied to the "combine schema" callback of a multi-file function when it
+ * combines the schemas of several files it bound. The callback receives this handle and can use it to read the bind
+ * data of each file and the columns they combine to by name, and to declare the combined columns and the bind data
+ * every file of the scan is bound with.
+ */
+typedef struct _duckdb_v2_multi_file_function_combine_schema_info {
+	void *internal_ptr;
+} * duckdb_v2_multi_file_function_combine_schema_info_handle;
+
+/*!
+ * An owned opaque handle to a multi-file table function being built. A multi-file function wraps a table function that
+ * reads a single file, either one registered by name (see `duckdb_v2_multi_file_function_set_single_file_function()`)
+ * or one handed over directly (see `duckdb_v2_multi_file_function_set_single_file_table_function()`), and adds
+ * everything that is needed to read many files at once on top of it: globbing, lists of files, hive partitioning, the
+ * `filename` column, `union_by_name` and the like. Created with `duckdb_v2_multi_file_function_create()`, configured
+ * with the setter functions (e.g. `duckdb_v2_multi_file_function_set_name()`,
+ * `duckdb_v2_multi_file_function_set_single_file_function()`), made available with
+ * `duckdb_v2_connection_register_multi_file_function()` or `duckdb_v2_extension_register_multi_file_function()`, and
+ * destroyed with `duckdb_v2_multi_file_function_destroy()`.
  */
 typedef struct _duckdb_v2_multi_file_function {
 	void *internal_ptr;
@@ -20406,6 +20891,10 @@ typedef void (*duckdb_v2_table_function_partitioning_callback_fn)(
 
 typedef void (*duckdb_v2_table_function_get_bind_info_callback_fn)(
     duckdb_v2_table_function_get_bind_info_info_handle info, duckdb_v2_context_handle context,
+    duckdb_v2_error_info_handle *err);
+
+typedef void (*duckdb_v2_multi_file_function_combine_schema_callback_fn)(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_context_handle context,
     duckdb_v2_error_info_handle *err);
 
 typedef void (*duckdb_v2_table_function_stats_callback_fn)(duckdb_v2_table_function_stats_info_handle info,
@@ -20750,6 +21239,30 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_add_result_column(
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Retrieves the bind data that determined the expected schema, when it came from this same function: either the bind
+ * data a combine schema callback returned (see `duckdb_v2_multi_file_function_combine_schema_set_bind_data()`), or the
+ * bind data of the first file of the scan. The bind can then read its file exactly the way the schema was determined,
+ * rather than deriving that from the names and types of the expected columns alone.
+ *
+ * Null when there is no expected schema, or when the schema did not come from a bind of this function (e.g. it is the
+ * schema of the table a `COPY` loads into). The data is borrowed: it is shared with the other binds of the scan and
+ * stays valid for the duration of the callback. A bind that needs it for longer must copy it.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The bind info handle.
+ * @param data Receives the bind data pointer, or null if there is none.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_get_expected_bind_data(
+    duckdb_v2_table_function_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Sets the estimated number of rows the scan will produce.
  *
  * The estimate is a hint for the optimizer, not a limit: producing a different number of rows is not an error. Without
@@ -20792,6 +21305,23 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_cardinality(
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_order_preservation(
     duckdb_v2_table_function_bind_info_handle info, DUCKDB_V2_ORDER_PRESERVATION order,
     duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Declares that the result of this bind must not be reused: a prepared statement binds the call again at every
+ * execution. Call it when the bind reads state that can change between executions, e.g. the schema of a file.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The bind info handle.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_table_function_bind_set_require_rebind(
+    duckdb_v2_table_function_bind_info_handle info, duckdb_v2_error_info_handle *err);
 #endif
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -21665,6 +22195,51 @@ duckdb_v2_multi_file_function_set_single_file_function(duckdb_v2_multi_file_func
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
+ * Sets the table function that reads a single file, which the multi-file function wraps, without registering it.
+ *
+ * Like `duckdb_v2_multi_file_function_set_single_file_function()`, but the function is handed over directly instead of
+ * being looked up by name at registration, so it does not have to be registered on its own: it is then not callable
+ * from SQL, and does not show up in `duckdb_functions()`. The function's configuration is copied, so the caller still
+ * owns `table_function` and must destroy it. Replaces a single-file function set by name, and the other way around.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The function to set the single-file function of.
+ * @param table_function The table function that reads a single file. Borrowed; its configuration is copied.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_single_file_table_function(
+    duckdb_v2_multi_file_function_handle function, duckdb_v2_table_function_handle table_function,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets arbitrary user data on the multi-file function.
+ *
+ * Associates an opaque pointer with the function, retrievable from its callbacks via
+ * `duckdb_v2_multi_file_function_combine_schema_get_user_data()`. The opaque handle bundles the pointer with an
+ * optional destructor, invoked when the data is no longer needed.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The multi-file function to set the user data of.
+ * @param data Opaque handle bundling the user data pointer plus an optional destructor.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_user_data(duckdb_v2_multi_file_function_handle function,
+                                                                         duckdb_v2_opaque *data,
+                                                                         duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
  * Sets how the files the function reads are referred to in messages, e.g. "Avro" or "JSON".
  *
  * Optional: without it, the files are referred to by the name of the multi-file function. The name is borrowed and
@@ -21718,11 +22293,13 @@ duckdb_v2_multi_file_function_set_file_extension(duckdb_v2_multi_file_function_h
  * transaction: inside an explicit transaction, it is invisible to other connections until the transaction commits, and
  * a rollback undoes it. It can then be called with the path of a single file, a glob pattern, or a list of either, and
  * accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`) next to
- * the named parameters of the single-file function. Registration requires a name and a single-file function, and fails
- * when no table function by that name is registered or it does not take the path of the file to read as its only
- * positional parameter (see `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function must
- * have been created through a factory of the same database. The caller still owns the handle after registration and
- * must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
+ * the named parameters of the single-file function. Registration requires a name and a single-file function, set by
+ * name with `duckdb_v2_multi_file_function_set_single_file_function()` or directly with
+ * `duckdb_v2_multi_file_function_set_single_file_table_function()`. It fails when a single-file function set by name is
+ * not registered, or when the single-file function does not take the path of the file to read as its only positional
+ * parameter. The multi-file function must have been created through a factory of the same database. The caller still
+ * owns the handle after registration and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not
+ * affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -21745,10 +22322,12 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(
  * extension's load callback. It can then be called with the path of a single file, a glob pattern, or a list of either,
  * and accepts the options every multi-file function accepts (e.g. `filename`, `hive_partitioning`, `union_by_name`)
  * next to the named parameters of the single-file function. Registration requires a name and a single-file function,
- * and fails when no table function by that name is registered or it does not take the path of the file to read as its
- * only positional parameter (see `duckdb_v2_multi_file_function_set_single_file_function()`). The multi-file function
- * must have been created through a factory of the same database. The caller still owns the handle after registration
- * and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not affect the registered function.
+ * set by name with `duckdb_v2_multi_file_function_set_single_file_function()` or directly with
+ * `duckdb_v2_multi_file_function_set_single_file_table_function()`. It fails when a single-file function set by name is
+ * not registered, or when the single-file function does not take the path of the file to read as its only positional
+ * parameter. The multi-file function must have been created through a factory of the same database. The caller still
+ * owns the handle after registration and must destroy it with `duckdb_v2_multi_file_function_destroy()`, which does not
+ * affect the registered function.
  *
  * history:
  * - unstable: v2.0.0
@@ -21761,6 +22340,234 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_connection_register_multi_file_function(
  */
 DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_extension_register_multi_file_function(
     duckdb_v2_extension_handle extension, duckdb_v2_multi_file_function_handle function,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the optional "combine schema" callback of the multi-file function.
+ *
+ * A multi-file function registered with `duckdb_v2_connection_register_multi_file_function()` or
+ * `duckdb_v2_extension_register_multi_file_function()` samples several files of a scan only with the `union_by_name`
+ * option, which binds the function it wraps for every file, also for a single one, or when the `maximum_sample_files`
+ * option is above 1, or -1, and the scan reads more than one file, which binds it for that many of the first files. It
+ * then combines the columns the sampled files bound to by name, taking the highest type of every column, and invokes
+ * the callback with the bind data of those files. The callback can declare the combined columns and the bind data every
+ * file of the scan is bound with from then on, e.g. to determine the schema of the scan as if all sampled files had
+ * been one. Without a callback, or when it sets no bind data, every file is bound on its own and its columns are
+ * reconciled with the combined columns by name.
+ *
+ * Otherwise, as by default, the callback is not invoked. Only the first file is bound, and every other file of the scan
+ * is read with the columns and the bind data of the first file, with or without a callback.
+ *
+ * Registration fails when a callback is set and the single-file function is not a C API table function with a data
+ * source.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param function The multi-file function to set the callback of.
+ * @param callback The "combine schema" callback to set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_set_combine_schema_callback(
+    duckdb_v2_multi_file_function_handle function, duckdb_v2_multi_file_function_combine_schema_callback_fn callback,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the user data set via `duckdb_v2_multi_file_function_set_user_data()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param data Receives the user data pointer, or null if none was set.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_user_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of files whose schemas are combined.
+ *
+ * Valid indices for `duckdb_v2_multi_file_function_combine_schema_get_bind_data()` are \[0, count). The files are in
+ * the order of the scan.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param count Receives the number of files.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_file_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the bind data the function's bind callback set when it bound the file at the given index.
+ *
+ * Fails if the index is out of bounds. The data is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the file.
+ * @param data Receives the bind data pointer, or null if the bind callback set none.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, void **data,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Reports whether the schemas are combined because the scan unifies the columns of its files by name (`union_by_name`):
+ * the files are then expected to have different columns. Otherwise the files are expected to have the same columns, and
+ * their schemas are combined to determine the schema of the scan more accurately.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param union_by_name Receives whether the columns are unified by name.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_union_by_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, bool *union_by_name,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Returns the number of columns the schemas of the files combine to by name, which the callback keeps unless it
+ * declares columns of its own with `duckdb_v2_multi_file_function_combine_schema_add_result_column()`.
+ *
+ * Valid indices for `duckdb_v2_multi_file_function_combine_schema_get_combined_column_type()` and
+ * `duckdb_v2_multi_file_function_combine_schema_get_combined_column_name()` are \[0, count).
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param count Receives the number of combined columns.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_count(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the type of the combined column at the given index.
+ *
+ * Fails if the index is out of bounds. The returned type is owned by the caller and must be destroyed via
+ * `duckdb_v2_logical_type_destroy()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the combined column to get the type of.
+ * @param type Receives the column type. Owned by the caller; destroy via `duckdb_v2_logical_type_destroy()`.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_type(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Retrieves the name of the combined column at the given index.
+ *
+ * Fails if the index is out of bounds. The name is borrowed and valid only for the duration of the callback.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param index The index of the combined column to get the name of.
+ * @param name Receives a borrowed pointer to the column name. Valid only for the duration of the callback.
+ * @param name_length Receives the length of `*name` in bytes. `*name` is not guaranteed to be null-terminated.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_get_combined_column_name(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, idx_t index, const char **name, idx_t *name_length,
+    duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Declares one of the columns the files combine to, replacing the columns combined by name.
+ *
+ * Call this once per column, in order. The first call discards the columns combined by name: a callback that declares
+ * none keeps them. The type must be a fully defined concrete type; ANY is rejected. The name and type are borrowed and
+ * copied.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param name The name of the column. Borrowed and copied.
+ * @param name_length The length of `name` in bytes. `name` must be valid UTF-8, need not be null-terminated, and may be
+ * NULL only when this is 0.
+ * @param type The type of the column. Borrowed and copied.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_add_result_column(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, const char *name, idx_t name_length,
+    duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
+#endif
+
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+/*!
+ * Sets the bind data describing the combined schema.
+ *
+ * The multi-file function binds every file of the scan with it: the bind callback finds the combined columns as its
+ * expected schema (see `duckdb_v2_table_function_bind_get_expected_column_count()`) and this data as the expected bind
+ * data (see `duckdb_v2_table_function_bind_get_expected_bind_data()`), and reads its file accordingly instead of
+ * determining a schema of its own. The files that were bound to combine their schemas are bound again. Without bind
+ * data, every file is bound on its own and its columns are reconciled with the combined schema by name. The opaque
+ * handle bundles the pointer with an optional destructor and an optional equality callback, as for
+ * `duckdb_v2_function_bind_set_bind_data()`.
+ *
+ * history:
+ * - unstable: v2.1.0
+ *
+ * @param info The combine schema info handle.
+ * @param data Opaque handle bundling the bind data pointer plus optional destructor and equality callbacks.
+ * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
+ * `duckdb_v2_error_info_destroy()`.
+ * @return DUCKDB_V2_ERROR
+ */
+DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_multi_file_function_combine_schema_set_bind_data(
+    duckdb_v2_multi_file_function_combine_schema_info_handle info, duckdb_v2_opaque *data,
     duckdb_v2_error_info_handle *err);
 #endif
 
