@@ -51,3 +51,31 @@ query TTTT
 REGISTER EXTERNAL RESOURCES FROM (SELECT 'p@jh' AS type, '{"id": "j1"}'::JSON AS handle, 'jason' AS name);
 ----
 pre-existing	jason	p@jh	{id=j1}
+
+# A JSON null is NULL after the cast, so it is refused like a plain NULL handle.
+statement error
+REGISTER EXTERNAL RESOURCE 'p@jh' AS jnull FROM 'null'::JSON;
+----
+the handle must not be NULL
+
+# The JSON reader gives every handle one key order, so handles saved with their keys in another order
+# must still replay as the records they were saved from.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('bucket@jh', MAP {'name': 'b1', 'region': 'eu'}, 'bucket'),
+    ('stack@jh', MAP {'region': 'us', 'name': 's1'}, 'stack')) t(type, handle, name);
+
+statement ok
+COPY (SELECT type, handle, name FROM duckdb_external_resources() WHERE name IN ('bucket', 'stack'))
+    TO '{TEST_DIR}/saved_key_order.json';
+
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM '{TEST_DIR}/saved_key_order.json';
+----
+pre-existing	bucket	bucket@jh	{name=b1, region=eu}
+pre-existing	stack	stack@jh	{name=s1, region=us}
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name IN ('bucket', 'stack');
+----
+2

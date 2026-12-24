@@ -6,6 +6,7 @@
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/pair.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -13,6 +14,8 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -144,14 +147,21 @@ Value ExternalResourcesManager::NormalizeHandle(const Value &handle) {
 	if (handle.IsNull() || handle.type().id() != LogicalTypeId::MAP) {
 		return handle;
 	}
-	vector<Value> keys, values;
+	vector<pair<string, Value>> entries;
 	for (auto &entry : MapValue::GetChildren(handle)) {
 		auto &kv = StructValue::GetChildren(entry);
 		if (kv[1].IsNull()) {
 			continue;
 		}
-		keys.push_back(kv[0]);
-		values.push_back(kv[1]);
+		entries.emplace_back(StringValue::Get(kv[0]), kv[1]);
+	}
+	// Sorted, so handles that only order their keys differently compare equal as values.
+	std::sort(entries.begin(), entries.end(),
+	          [](const pair<string, Value> &a, const pair<string, Value> &b) { return a.first < b.first; });
+	vector<Value> keys, values;
+	for (auto &entry : entries) {
+		keys.emplace_back(entry.first);
+		values.push_back(std::move(entry.second));
 	}
 	return Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, std::move(keys), std::move(values));
 }

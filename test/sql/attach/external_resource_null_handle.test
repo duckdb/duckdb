@@ -35,6 +35,17 @@ CALL register_external_resource('t', 'n1', NULL);
 ----
 the handle must not be NULL
 
+statement error
+REGISTER EXTERNAL RESOURCE 't' AS n2 FROM NULL;
+----
+the handle must not be NULL
+
+# Also when it is only the cast to the registry's MAP shape that turns the handle into NULL.
+statement error
+REGISTER EXTERNAL RESOURCE 't' AS n3 FROM NULL::VARCHAR;
+----
+the handle must not be NULL
+
 query I
 SELECT count(*) FROM duckdb_external_resources() WHERE name IN ('r', 'n1');
 ----

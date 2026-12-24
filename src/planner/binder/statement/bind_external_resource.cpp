@@ -122,13 +122,15 @@ BoundStatement Binder::Bind(ExternalResourceStatement &stmt) {
 		BindExternalResourceParams(stmt.options, data.params);
 		if (stmt.operation == ExternalResourceOperation::REGISTER) {
 			data.handle = BindExternalResourceValue(*stmt.handle);
-			if (data.handle.IsNull()) {
-				throw BinderException("REGISTER EXTERNAL RESOURCE: the handle must not be NULL");
-			}
 			// The handle is recorded as-is, so it is normalized to the registry's MAP shape here. Cast with
 			// the context, so a cast an extension registers (e.g. JSON to MAP) works like it does in the
 			// bulk form and in create_external_resource.
 			data.handle = data.handle.CastAs(context, LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
+			// Checked after the cast: a non-NULL value can cast to NULL (a JSON null does), and a record
+			// without a handle would make ATTACH provision a new resource nothing tears down.
+			if (data.handle.IsNull()) {
+				throw BinderException("REGISTER EXTERNAL RESOURCE: the handle must not be NULL");
+			}
 		}
 	}
 
