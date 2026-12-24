@@ -1,0 +1,82 @@
+# name: test/sql/json/table/read_json_auto_detect_array.test
+# description: Auto-detection tells one top-level array of records or values from other layouts without parsing it
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT '[{"a":1},{"a":2}]') TO '{TEST_DIR}/one_line_records.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/one_line_records.json'))
+----
+a	BIGINT
+
+statement ok
+COPY (SELECT '[1,2,3]') TO '{TEST_DIR}/one_line_values.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/one_line_values.json'))
+----
+json	BIGINT
+
+statement ok
+COPY (SELECT '[ ]') TO '{TEST_DIR}/empty_array.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/empty_array.json'))
+----
+json	JSON
+
+statement ok
+COPY (SELECT l FROM (VALUES (1, '['), (2, '  {"a": 1},'), (3, '  {"a": 2}'), (4, ']')) t(i, l) ORDER BY i) TO '{TEST_DIR}/pretty_records.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/pretty_records.json'))
+----
+a	BIGINT
+
+# Two top-level arrays on one line, and one array per line
+statement ok
+COPY (SELECT '[1] [2]') TO '{TEST_DIR}/two_arrays.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/two_arrays.json'))
+----
+json	BIGINT[]
+
+statement ok
+COPY (SELECT l FROM (VALUES (1, '[{"a":1}]'), (2, '[{"a":2}]')) t(i, l) ORDER BY i) TO '{TEST_DIR}/array_per_line.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/array_per_line.json'))
+----
+json	STRUCT(a BIGINT)[]
+
+# A malformed array followed by another top-level value is read as two values, and the error points at the stray
+# comma in the first one. Parsing used to fail on the first array, and auto-detection then assumed one array
+statement ok
+COPY (SELECT '[1,,2] [3]') TO '{TEST_DIR}/malformed_then_array.json' (FORMAT csv, HEADER false, QUOTE '')
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/malformed_then_array.json')
+----
+at byte 4 in record/value
+
+# Brackets inside strings do not end the array
+statement ok
+COPY (SELECT '  [{"a":"]","b":"[\""}]') TO '{TEST_DIR}/brackets_in_strings.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT a, b FROM read_json('{TEST_DIR}/brackets_in_strings.json')
+----
+]	["
+
+# An array that does not end is still read as records, up to the error
+statement ok
+COPY (SELECT '[{"a":1},') TO '{TEST_DIR}/unterminated.json' (FORMAT csv, HEADER false, QUOTE '')
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_json('{TEST_DIR}/unterminated.json'))
+----
+a	BIGINT
