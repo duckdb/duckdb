@@ -306,3 +306,17 @@ FROM (
 JOIN build_nested_cast b USING (k)
 ----
 <REGEX>:Conversion Error:.*out of range.*
+
+# A mixed TRY_CAST(CAST(...)) chain must still raise Conversion Error from the inner regular CAST (#30648).
+statement ok
+CREATE TABLE probe_mixed_cast AS SELECT 1099511627776::BIGINT k;
+
+statement ok
+CREATE TABLE build_mixed_cast AS SELECT 0::INTEGER k;
+
+statement error
+SELECT count(*)
+FROM probe_mixed_cast p
+JOIN build_mixed_cast b ON TRY_CAST(p.k::INTEGER AS BIGINT) = b.k::BIGINT;
+----
+<REGEX>:Conversion Error:.*out of range.*
