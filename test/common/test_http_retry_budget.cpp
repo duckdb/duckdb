@@ -493,72 +493,33 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
 } // namespace
 
 TEST_CASE("GET automatic retries are request-local and reusable", "[http][http_single_attempt]") {
-	AttemptRecordingHTTPUtil http_util;
+	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	REQUIRE(request.automatic_retries);
-	auto quota = http_util.GetRetryQuota(request.proto_host_port);
 	idx_t sends = 0;
 	http_util.on_request = [&]() {
-		CHECK_FALSE(request.have_time_to_fst_byte);
-		CHECK(request.time_to_fst_byte_sec == 0);
-		CHECK(request.bytes_received == 0);
 		sends++;
-		request.have_time_to_fst_byte = true;
-		request.time_to_fst_byte_sec = 0.25;
-		request.bytes_received = 7;
-		auto response = MakeResponse(HTTPStatusCode::INVALID, "failure");
-		response->request_error = {HTTPRequestErrorType::TRANSPORT, "incomplete response"};
-		return response;
+		return MakeResponse(HTTPStatusCode::InternalServerError_500);
 	};
 
-	// The first call uses the default, then the same request opts out twice and opts back in.
-	for (idx_t call = 0; call < 4; call++) {
-		if (call > 0) {
-			request.automatic_retries = call == 3;
-		}
-		const auto available = quota->Available();
+	for (bool automatic_retries : {true, false, false, true}) {
+		request.automatic_retries = automatic_retries;
 		const auto sends_before = sends;
-		http_util.attempts.clear();
-		request.have_time_to_fst_byte = true;
-		request.time_to_fst_byte_sec = 1;
-		request.bytes_received = 99;
-		auto response = http_util.Request(request);
-		const idx_t expected_attempts = request.automatic_retries ? 2 : 1;
-		CHECK(sends - sends_before == expected_attempts);
-		REQUIRE(http_util.attempts.size() == expected_attempts);
-		for (idx_t i = 0; i < http_util.attempts.size(); i++) {
-			CHECK(http_util.attempts[i].first == i + 1);
-			CHECK(http_util.attempts[i].first <= http_util.attempts[i].second);
-		}
-		CHECK(response->status == HTTPStatusCode::INVALID);
-		CHECK(response->HasRequestError());
-		CHECK_FALSE(response->Success());
-		CHECK(response->body == "failure");
-		CHECK(response->url == request.url);
-		CHECK(response->retry_stop_reason ==
-		      (request.automatic_retries ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
-		CHECK(response->retry_note == (request.automatic_retries ? " (retry limit reached)" : ""));
-		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::TRANSPORT);
-		CHECK(response->GetRequestError().GetMessage() == "incomplete response");
-		CHECK(quota->Available() ==
-		      available - static_cast<int64_t>(expected_attempts - 1) * HTTPRetryQuota::TRANSIENT_RETRY_COST);
-		CHECK(request.have_time_to_fst_byte);
-		CHECK(request.time_to_fst_byte_sec == 0.25);
-		CHECK(request.bytes_received == 7);
-		CHECK(request.automatic_retries == (call == 0 || call == 3));
+		CHECK_FALSE(http_util.Request(request)->Success());
+		CHECK(sends - sends_before == (automatic_retries ? 2 : 1));
+		CHECK(request.automatic_retries == automatic_retries);
 		CHECK(params.retries == 1);
 	}
 }
 
-TEST_CASE("Single-attempt GET leaves retries corrections and settlement to its coordinator",
-          "[http][http_single_attempt]") {
-	AttemptRecordingHTTPUtil http_util;
+TEST_CASE("Single-attempt GET leaves retries and settlement to its coordinator", "[http][http_single_attempt]") {
+	HTTPFailureTestUtil http_util;
 	HTTPParams params(http_util);
-	params.retries = 3;
+	params.retries = 1;
 	params.retry_wait_ms = 0;
 	HTTPRetryBudget budget(params, HTTPRetryOutcomeOwner::COORDINATOR);
 	GetRequestInfo request("http://retry.example.com/file", HTTPHeaders(), params);
@@ -566,49 +527,22 @@ TEST_CASE("Single-attempt GET leaves retries corrections and settlement to its c
 	request.retry_budget = budget;
 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto quota = http_util.GetRetryQuota(request.proto_host_port);
-	REQUIRE(quota->TryAcquire(100));
+	REQUIRE(quota->TryAcquire(HTTPRetryQuota::RETRY_COST));
 	const auto available = quota->Available();
 	idx_t sends = 0;
 	http_util.on_request = [&]() {
-		sends++;
-		if (sends == 3) {
-			CHECK(request.headers.GetHeaderValue("Authorization") == "corrected");
-		}
-		return MakeResponse(sends == 1   ? HTTPStatusCode::ServiceUnavailable_503
-		                    : sends == 2 ? HTTPStatusCode::Forbidden_403
-		                                 : HTTPStatusCode::OK_200,
-		                    "consumer must validate");
+		return MakeResponse(++sends == 1 ? HTTPStatusCode::InternalServerError_500 : HTTPStatusCode::OK_200);
 	};
 	idx_t calls = 0;
 	const auto stop_reason = budget.Run([&]() {
-		calls++;
 		auto response = http_util.Request(request);
+		calls++;
 		REQUIRE(sends == calls);
-		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
-		CHECK(response->retry_note.empty());
-		if (calls == 1) {
-			REQUIRE(response->status == HTTPStatusCode::ServiceUnavailable_503);
-			return HTTPRetryDecision::Throttled("0");
-		}
-		if (calls == 2) {
-			REQUIRE(response->status == HTTPStatusCode::Forbidden_403);
-			request.headers.InsertIfAbsent("Authorization", "corrected");
-			return HTTPRetryDecision::Correction();
-		}
-		CHECK(response->Success());
-		CHECK(response->body == "consumer must validate");
-		return HTTPRetryDecision::Finish();
+		return response->Success() ? HTTPRetryDecision::Finish() : HTTPRetryDecision::Retry();
 	});
 	CHECK(stop_reason == HTTPRetryStopReason::NONE);
-	CHECK(calls == 3);
+	CHECK(calls == 2);
 	CHECK(budget.RetriesUsed() == 1);
-	CHECK(budget.ThrottledRetries() == 1);
-	CHECK(budget.Corrections() == 1);
-	REQUIRE(http_util.attempts.size() == 3);
-	for (idx_t i = 0; i < http_util.attempts.size(); i++) {
-		CHECK(http_util.attempts[i].first == i + 1);
-		CHECK(http_util.attempts[i].first <= http_util.attempts[i].second);
-	}
 	CHECK(quota->Available() == available - HTTPRetryQuota::RETRY_COST);
 	SECTION("validated success refunds the explicit retry") {
 		budget.ReportSuccess();

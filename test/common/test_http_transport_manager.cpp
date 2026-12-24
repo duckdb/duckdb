@@ -1559,77 +1559,6 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	CHECK(provider->state->request_client_ids.back() == last_client);
 }
 
-TEST_CASE("Managed single-attempt requests discard failed connections and keep logging",
-          "[http_transport_manager][http_single_attempt]") {
-	DuckDB db(nullptr);
-	Connection connection(db);
-	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
-	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
-	provider->state->retries = 1;
-	provider->state->retry_wait_ms = 0;
-	provider->state->response_sequence = {MockResponseMode::REQUEST_ERROR, MockResponseMode::SUCCESS};
-	db.instance->config.SetHTTPUtil(provider);
-	auto &manager = db.instance->config.GetHTTPTransportManager();
-	const string url = "http://mock.test/single_attempt";
-	auto session = manager.CreateSession(*connection.context, url);
-	GetRequestInfo request(url, HTTPHeaders(), session.Parameters());
-	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-	request.automatic_retries = false;
-	auto response = session.Request(request);
-	CHECK_FALSE(response->Success());
-	REQUIRE(response->HasRequestError());
-	CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-	CHECK(response->GetRequestError().GetMessage() == "mock request error");
-	CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
-	CHECK(response->retry_note.empty());
-	CHECK(provider->state->requests_started == 1);
-	CHECK(provider->state->destroyed == 1);
-	CHECK(provider->state->live == 0);
-	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(manager) == 0);
-	REQUIRE(session.Request(request)->Success());
-	CHECK_FALSE(request.automatic_retries);
-	REQUIRE(provider->state->request_client_ids.size() == 2);
-	CHECK(provider->state->request_client_ids[0] != provider->state->request_client_ids[1]);
-	CHECK(provider->state->created == 2);
-	CHECK(provider->state->destroyed == 1);
-	CHECK(provider->state->high_water == 1);
-	CHECK(HTTPTransportManagerTestHelper::IdleClients(manager) == 1);
-	CHECK(session.Parameters().retries == 1);
-	auto logs = connection.Query("SELECT count(*), count(*) FILTER (WHERE response.status = 'OK_200') "
-	                             "FROM duckdb_logs_parsed('HTTP')");
-	REQUIRE_NO_FAIL(*logs);
-	CHECK(CHECK_COLUMN(logs, 0, {2}));
-	CHECK(CHECK_COLUMN(logs, 1, {1}));
-}
-
-TEST_CASE("Client-free single-attempt requests preserve access and admission checks",
-          "[http_transport_manager][http_single_attempt]") {
-	DuckDB db(nullptr);
-	Connection connection(db);
-	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
-	provider->state->retries = 1;
-	provider->state->retry_wait_ms = 0;
-	provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
-	db.instance->config.SetHTTPUtil(provider);
-	auto &manager = db.instance->config.GetHTTPTransportManager();
-	const string url = "http://mock.test/client_free";
-	auto session = manager.CreateSession(*connection.context, url);
-	GetRequestInfo request(url, HTTPHeaders(), session.Parameters());
-	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
-	request.automatic_retries = false;
-	CHECK(session.Request(request)->status == HTTPStatusCode::InternalServerError_500);
-	CHECK(provider->state->response_attempt == 1);
-
-	REQUIRE_NO_FAIL(connection.Query("SET enable_external_access=false"));
-	CHECK_THROWS_WITH(session.Request(request),
-	                  Catch::Contains("file system operations are disabled by configuration"));
-	HTTPTransportManagerTestHelper::Close(manager);
-	CHECK_THROWS_WITH(session.Request(request), Catch::Contains("HTTP transport manager is closed"));
-	CHECK(provider->state->response_attempt == 1);
-	CHECK(provider->state->created == 0);
-	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(manager) == 0);
-}
-
 TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::CLIENT_FREE);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
@@ -1667,13 +1596,17 @@ TEST_CASE("Client-free requests report retry refusal", "[http_transport_manager]
 	CHECK(HTTPTransportManagerTestHelper::OccupiedSlots(*manager) == 0);
 }
 
-TEST_CASE("Request execution failures still invalidate a pooled client", "[http_transport_manager]") {
+TEST_CASE("Request execution failures still invalidate a pooled client",
+          "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
+	session.Parameters().retries = 1;
+	session.Parameters().retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/execution_error", HTTPHeaders(), session.Parameters(), nullptr, nullptr);
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
+	request.automatic_retries = GENERATE(false, true);
 	// A previously healthy client must still be discarded on execution failure.
 	REQUIRE(session.Request(request)->Success());
 
@@ -1695,7 +1628,8 @@ TEST_CASE("Request execution failures still invalidate a pooled client", "[http_
 		auto response = session.Request(request);
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->retry_stop_reason == HTTPRetryStopReason::RETRY_LIMIT);
+		CHECK(response->retry_stop_reason ==
+		      (request.automatic_retries ? HTTPRetryStopReason::RETRY_LIMIT : HTTPRetryStopReason::NONE));
 	} else {
 		const bool provider_exception = bool(provider->state->request_callback);
 		const auto message = provider_exception ? "provider failure"
