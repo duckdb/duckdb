@@ -44,21 +44,21 @@ SELECT currval('calls_a'), currval('calls_b');
 2	2
 
 # With a type, only that type's callback runs; its registered resources are listed as managed.
-query TTTTTTTT rowsort
+query TTTTTTTTT rowsort
 SHOW ALL EXTERNAL RESOURCES WITH TYPE 'a@st';
 ----
-bucket-a	a@st	false	running	a-ref	NULL	NULL	{id=a3}
-local_a	a@st	true	NULL	NULL	NULL	NULL	{id=x}
+bucket-a	a@st	false	NULL	running	a-ref	NULL	NULL	{id=a3}
+local_a	a@st	true	false	NULL	NULL	NULL	NULL	{id=x}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');
 ----
 3	2
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW ALL EXTERNAL RESOURCES WITH TYPE 'b@st';
 ----
-bucket-b	b@st	false	running	b-ref	NULL	NULL	{id=b3}
+bucket-b	b@st	false	NULL	running	b-ref	NULL	NULL	{id=b3}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');
@@ -77,17 +77,17 @@ SELECT currval('calls_a'), currval('calls_b');
 4	3
 
 # Without ALL there is no discovery: the type restricts the registry listing and no callback runs.
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE 'a@st';
 ----
-local_a	a@st	true	NULL	NULL	NULL	NULL	{id=x}
+local_a	a@st	true	false	NULL	NULL	NULL	NULL	{id=x}
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE 'b@st';
 ----
 
 # An unknown type is not an error for the registry listing: nothing is registered under it, so nothing is listed.
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE 'none@st';
 ----
 
@@ -106,21 +106,21 @@ SELECT currval('calls_a'), currval('calls_b');
 statement ok
 CALL register_external_resource('orphan@st', 'kept', MAP {'id': 'o'});
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW ALL EXTERNAL RESOURCES WITH TYPE 'orphan@st';
 ----
-kept	orphan@st	true	NULL	NULL	NULL	NULL	{id=o}
+kept	orphan@st	true	false	NULL	NULL	NULL	NULL	{id=o}
 
 # The type is a string literal, so it may need escaping; it is matched exactly, no patterns.
 statement ok
 CALL register_external_resource('it''s@st', 'quoted', MAP {'id': 'q'});
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE 'it''s@st';
 ----
-quoted	it's@st	true	NULL	NULL	NULL	NULL	{id=q}
+quoted	it's@st	true	false	NULL	NULL	NULL	NULL	{id=q}
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE '%@st';
 ----
 
@@ -128,15 +128,15 @@ SHOW EXTERNAL RESOURCES WITH TYPE '%@st';
 statement ok
 CALL register_external_resource('plain', 'bare', MAP {'id': 'p'});
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE plain;
 ----
-bare	plain	true	NULL	NULL	NULL	NULL	{id=p}
+bare	plain	true	false	NULL	NULL	NULL	NULL	{id=p}
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES WITH TYPE "it's@st";
 ----
-quoted	it's@st	true	NULL	NULL	NULL	NULL	{id=q}
+quoted	it's@st	true	false	NULL	NULL	NULL	NULL	{id=q}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');

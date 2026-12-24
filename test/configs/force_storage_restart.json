@@ -22,6 +22,7 @@
       "paths": [
         "test/sql/table_function/external_resource_types.test",
         "test/sql/table_function/create_external_resource.test",
+        "test/sql/table_function/create_external_resource_timeout.test_slow",
         "test/sql/table_function/register_external_resource.test",
         "test/sql/table_function/external_resource_logging.test",
         "test/sql/table_function/external_resource_discovery.test",
@@ -187,7 +188,7 @@
       ]
     },
     {
-      "reason": "External resource TYPES are registered in an instance-scoped in-memory registry, which a restart between statements discards, so the recipe is gone before it is used.",
+      "reason": "External resource TYPES and RECORDS live in instance-scoped in-memory registries, which a restart between statements discards: a registered recipe, or a record REGISTER made, is gone before the next statement uses it.",
       "paths": [
         "test/sql/attach/external_resource_lifecycle.test",
         "test/sql/attach/attach_to_external_resource.test",
@@ -199,7 +200,18 @@
         "test/sql/attach/external_resource_show_with_type.test",
         "test/sql/attach/external_resource_external_access.test",
         "test/sql/attach/external_resource_show_types.test",
-        "test/sql/attach/external_resource_type_dotted.test"
+        "test/sql/attach/external_resource_type_dotted.test",
+        "test/sql/attach/external_resource_destroy_deleter.test",
+        "test/sql/attach/external_resource_destroy_catalog.test",
+        "test/sql/attach/external_resource_reregister_lazy.test",
+        "test/sql/attach/external_resource_json_handle.test",
+        "test/sql/attach/external_resource_register_records.test",
+        "test/sql/attach/external_resource_register_from.test",
+        "test/sql/attach/external_resource_statements.test",
+        "test/sql/attach/external_resource_type_autoload.test",
+        "test/sql/attach/external_resource_deleter_search_path.test",
+        "test/sql/attach/external_resource_handle_canonical.test",
+        "test/sql/attach/external_resource_teardown_column.test"
       ]
     },
     {

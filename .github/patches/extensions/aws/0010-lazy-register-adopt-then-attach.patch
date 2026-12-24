@@ -1,0 +1,83 @@
+diff --git a/test/sql/s3/s3_resource.test b/test/sql/s3/s3_resource.test
+index 5ebd6c5..7d9f9bc 100644
+--- a/test/sql/s3/s3_resource.test
++++ b/test/sql/s3/s3_resource.test
+@@ -45,12 +45,20 @@ CREATE EXTERNAL RESOURCE 'aws.s3.bucket' AS bucket_x (REGION 'eu-central-1');
+ ----
+ <REGEX>:.*__aws__s3__bucket__create.*
+ 
+-# Adoption of an existing bucket goes through status, not create.
+-statement error
++# Adoption of an existing bucket records the handle without a call. A storage-kind record is first
++# used by DESTROY, whose derived deleter makes the AWS call that the example key fails; a failed
++# teardown leaves the record registered.
++statement ok
+ REGISTER EXTERNAL RESOURCE 'aws.s3.bucket' AS bucket_y
+ FROM MAP {'name': 'duckdb-no-such-bucket-0000', 'region': 'eu-central-1'};
++
++statement error
++DESTROY EXTERNAL RESOURCE bucket_y;
+ ----
+-<REGEX>:.*__aws__s3__bucket__status.*
++<REGEX>:.*__aws__s3__bucket__destroy.*
++
++statement ok
++CALL deregister_external_resource('bucket_y');
+ 
+ # Persistent substitutes are visible to the adapters' internal connections. The delete errors on
+ # cascade=true even for an empty bucket, so a teardown that cascades cannot pass by luck; the tags
+diff --git a/test/sql/s3/s3_resource_aws.test b/test/sql/s3/s3_resource_aws.test
+index 16eceac..81a74b4 100644
+--- a/test/sql/s3/s3_resource_aws.test
++++ b/test/sql/s3/s3_resource_aws.test
+@@ -110,10 +110,11 @@ statement ok
+ REGISTER EXTERNAL RESOURCE 'aws.s3.bucket' AS adopted
+ FROM MAP {'name': '{AWS_S3_BUCKET}-adopt', 'region': '{AWS_REGION}'};
+ 
++# REGISTER records only the handle: the display fields of an adopted record stay NULL.
+ query III
+ SELECT type, managed, uri FROM duckdb_external_resources() WHERE name = 'adopted';
+ ----
+-aws.s3.bucket	true	s3://{AWS_S3_BUCKET}-adopt/
++aws.s3.bucket	true	NULL
+ 
+ # A non-empty adopted bucket survives, and stays registered so deletion can be retried.
+ statement ok
+diff --git a/test/sql/s3tables/s3tables_resource.test b/test/sql/s3tables/s3tables_resource.test
+index fc9bea2..eeb8501 100644
+--- a/test/sql/s3tables/s3tables_resource.test
++++ b/test/sql/s3tables/s3tables_resource.test
+@@ -39,8 +39,8 @@ SELECT * FROM __aws__s3tables__bucket__destroy(MAP {'name': 'x'});
+ ----
+ handle is missing 'arn'
+ 
+-# The status callback validates the ARN it is handed — this is the adoption path, since
+-# REGISTER EXTERNAL RESOURCE skips create and resolves a user-supplied handle through here.
++# The status callback validates the ARN it is handed — this is the adoption path: the handle
++# REGISTER EXTERNAL RESOURCE records is resolved through here when the record is first used.
+ statement error
+ SELECT * FROM __aws__s3tables__bucket__status(MAP {'arn': 'not-an-arn'});
+ ----
+@@ -53,13 +53,20 @@ CREATE EXTERNAL RESOURCE 'aws.s3tables.bucket' AS bucket_x (REGION 'eu-central-1
+ ----
+ <REGEX>:.*__aws__s3tables__bucket__create.*
+ 
+-# Adoption of an existing bucket goes through status, not create.
+-statement error
++# Adoption of an existing bucket records the handle without a call; the first use goes through status,
++# not create, and that is where the AWS call fails.
++statement ok
+ REGISTER EXTERNAL RESOURCE 'aws.s3tables.bucket' AS bucket_y
+ FROM MAP {'arn': 'arn:aws:s3tables:eu-central-1:123456789012:bucket/nope'};
++
++statement error
++ATTACH TO EXTERNAL RESOURCE bucket_y AS bucket_y_db;
+ ----
+ <REGEX>:.*__aws__s3tables__bucket__status.*
+ 
++statement ok
++CALL deregister_external_resource('bucket_y');
++
+ # A SQL macro can shadow the real create function and return an empty ARN without calling AWS.
+ # Keep the recovery advice conditional: a lost response can also leave an existing bucket without a handle.
+ # The callback uses a separate connection, so the stand-in must not be temporary.

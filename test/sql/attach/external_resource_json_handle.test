@@ -1,0 +1,81 @@
+# name: test/sql/attach/external_resource_json_handle.test
+# description: Handles round-trip through JSON: NULL entries are dropped on the way in, and a JSON handle casts
+# group: [attach]
+
+require json
+
+# A listing saved as JSON gives every handle the union of the keys, NULL where a row did not have one.
+# Dropping NULL entries on the way in makes the read-back rows match the records they were saved from.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('p@jh', MAP {'id': 'a1'}, 'one'),
+    ('p@jh', MAP {'id': 'a2', 'region': 'eu'}, 'two')) t(type, handle, name);
+
+statement ok
+COPY (SHOW EXTERNAL RESOURCES) TO '{TEST_DIR}/saved_resources.json';
+
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM '{TEST_DIR}/saved_resources.json';
+----
+pre-existing	one	p@jh	{id=a1}
+pre-existing	two	p@jh	{id=a2, region=eu}
+
+query I
+SELECT count(*) FROM duckdb_external_resources();
+----
+2
+
+# An explicit NULL entry means the same as the absent key everywhere a handle enters the registry.
+query TTTT
+REGISTER EXTERNAL RESOURCE 'p@jh' AS one FROM MAP {'id': 'a1', 'region': NULL};
+----
+pre-existing	one	p@jh	{id=a1}
+
+statement error
+CALL register_external_resource('p@jh', 'one', MAP {'id': 'a1', 'region': NULL}, uri := 'somewhere');
+----
+<REGEX>:.*cannot be changed in place.*
+
+# The selector is normalized the same way.
+statement ok
+CALL deregister_external_resource('two', handle := MAP {'id': 'a2', 'region': 'eu', 'extra': NULL});
+
+# The single REGISTER form accepts a JSON handle, like the bulk form and create_external_resource: the
+# cast runs with the context, so casts registered by extensions apply.
+query TTTT
+REGISTER EXTERNAL RESOURCE 'p@jh' AS jason FROM '{"id": "j1"}'::JSON;
+----
+registered	jason	p@jh	{id=j1}
+
+query TTTT
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'p@jh' AS type, '{"id": "j1"}'::JSON AS handle, 'jason' AS name);
+----
+pre-existing	jason	p@jh	{id=j1}
+
+# A JSON null is NULL after the cast, so it is refused like a plain NULL handle.
+statement error
+REGISTER EXTERNAL RESOURCE 'p@jh' AS jnull FROM 'null'::JSON;
+----
+the handle must not be NULL
+
+# The JSON reader gives every handle one key order, so handles saved with their keys in another order
+# must still replay as the records they were saved from.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (VALUES
+    ('bucket@jh', MAP {'name': 'b1', 'region': 'eu'}, 'bucket'),
+    ('stack@jh', MAP {'region': 'us', 'name': 's1'}, 'stack')) t(type, handle, name);
+
+statement ok
+COPY (SELECT type, handle, name FROM duckdb_external_resources() WHERE name IN ('bucket', 'stack'))
+    TO '{TEST_DIR}/saved_key_order.json';
+
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM '{TEST_DIR}/saved_key_order.json';
+----
+pre-existing	bucket	bucket@jh	{name=b1, region=eu}
+pre-existing	stack	stack@jh	{name=s1, region=us}
+
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name IN ('bucket', 'stack');
+----
+2

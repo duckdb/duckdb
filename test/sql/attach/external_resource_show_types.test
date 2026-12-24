@@ -100,10 +100,10 @@ SHOW EXTERNAL RESOURCE TYPE;
 ----
 <REGEX>:Parser Error.*
 
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES;
 ----
-mine	b@st	true	NULL	NULL	NULL	NULL	{id=local-1}
+mine	b@st	true	false	NULL	NULL	NULL	NULL	{id=local-1}
 
 statement ok
 SHOW ALL TABLES;
