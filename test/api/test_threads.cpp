@@ -258,6 +258,7 @@ TEST_CASE("Test queries of a linked extension load without external threads", "[
 	probe.load = [](DuckDB &db) {
 		Connection con(db);
 		REQUIRE_NO_FAIL(con.Query("SELECT 1"));
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
 		// the scheduler has not started yet, but queries still run on this thread
 		REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == 1);
 		auto result = con.Query("SELECT DISTINCT v FROM (VALUES ('a'), ('b')) t(v) ORDER BY v");

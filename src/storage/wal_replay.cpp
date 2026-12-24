@@ -522,6 +522,11 @@ void WriteAheadLogReplayer::MergeIntoRecoveryWAL(Connection &con, const ReplaySt
 unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle> handle, WALReplayState replay_state) {
 	auto &database = storage_manager.GetAttached();
 	Connection con(database.GetDatabase());
+	auto &default_database = ClientData::Get(*con.context).default_database;
+	if (database.IsInitialDatabase() || IsInvalidCatalog(default_database)) {
+		// the main database, or one attached while there is no default, is the default for its own statements
+		default_database = database.GetName();
+	}
 	auto wal_path = handle->GetPath();
 	BufferedFileReader reader(FileSystem::Get(database), std::move(handle));
 	if (reader.Finished()) {

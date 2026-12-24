@@ -33,7 +33,7 @@ DUCKDB_ALLOW_STATIC_LIFETIME_END
 
 namespace duckdb {
 
-TaskScheduler::TaskScheduler(DatabaseInstance &db) : db(db), relaunch_requested(false) {
+TaskScheduler::TaskScheduler(DatabaseInstance &db) : db(db), relaunch_requested(true) {
 	for (uint8_t i = 0; i < TASK_SCHEDULER_TYPE_COUNT; i++) {
 		pools[i] = make_uniq<TaskSchedulerPool>(db, static_cast<TaskSchedulerType>(i));
 		queues[i] = make_uniq<TaskSchedulerQueue>(static_cast<TaskSchedulerType>(i));

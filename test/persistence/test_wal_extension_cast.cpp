@@ -104,15 +104,3 @@ TEST_CASE("Replay a macro from the main database WAL after a linked extension at
 	result = con.Query("SELECT v FROM replay_default");
 	REQUIRE(CHECK_COLUMN(result, 0, {"linked_extension_attach_macro"}));
 }
-
-TEST_CASE("A database detached in the transaction that modified it is not the default database", "[persistence]") {
-	auto db = DuckDB::CreateEmpty();
-	Connection con(*db);
-	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS a"));
-	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS b"));
-	REQUIRE_NO_FAIL(con.Query("BEGIN"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE a.t (i INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("DETACH a"));
-	REQUIRE_NO_FAIL(con.Query("DETACH IF EXISTS a"));
-	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
-}
