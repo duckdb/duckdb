@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -11,6 +12,8 @@
 #include "duckdb/execution/physical_table_scan_enum.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/parallel/async_result.hpp"
 
 #include <utility>
 

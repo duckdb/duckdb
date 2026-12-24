@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
