@@ -1,0 +1,156 @@
+# name: test/sql/optimizer/projection_bypass.test
+# description: Auto-vectorized functions evaluate densely over dictionary inputs that share one selection
+# group: [optimizer]
+
+# the vector types of the results are asserted by a C++ test, as the dense path depends on the CPU and the vector size
+
+# the scan filters below leave most of every vector: dense evaluation of 8-byte operands starts at three quarters on
+# NEON and at 3/8 on AVX2
+statement ok
+CREATE TABLE t AS SELECT i::INTEGER AS a, (i * 2)::INTEGER AS b FROM range(20000) tbl(i);
+
+statement ok
+INSERT INTO t VALUES (NULL, NULL);
+
+# integer kernels keep their overflow check unless statistics remove it: dictionary siblings, constants and a NULL
+# entry around the dense path
+query IIIII
+SELECT (SELECT count(*) FROM t WHERE a > 100 AND (a + 1) > 200),
+       (SELECT count(*) FROM t WHERE a > 100 AND (a - 1) < 1000),
+       (SELECT sum(a + b) FROM t WHERE a > 5000 AND a < 6000),
+       (SELECT count(*) FROM t WHERE a > 100 AND b > a),
+       (SELECT count(*) FROM t WHERE a > 0 AND b - 100 > a);
+----
+19800	900	16483500	19899	19899
+
+# DECIMAL + - * whose result type holds every result run densely over two dictionary inputs with a NULL entry,
+# at INT64 (p, q) and INT16 (s, d) width; wider operands would be cast to the result width first, which is per row
+statement ok
+CREATE TABLE dd AS SELECT (i % 1000 + 0.5)::DECIMAL(15,2) AS p, ((i * 3) % 1000)::DECIMAL(15,2) AS q, (i % 90 + 0.5)::DECIMAL(3,1) AS s, ((i % 10) / 10.0)::DECIMAL(2,1) AS d FROM range(20000) tbl(i);
+
+statement ok
+INSERT INTO dd VALUES (NULL, NULL, NULL, NULL);
+
+query IIIIII
+SELECT count(*), sum(p + q), sum(p - q), sum(s + s), sum(s - s), sum(d * d) FROM dd WHERE p > 100
+----
+18000	19593000.00	207000.00	1620000.0	0.0	5130.00
+
+# below the row threshold the per-row path runs
+query II
+SELECT count(*), sum(p + q) FROM dd WHERE p < 100
+----
+2000	397000.00
+
+# 1 - disc runs densely, and so does the product (its overflow check removed by the statistics); price - disc casts
+# its operands to one scale first, so it runs per row over the dense result
+statement ok
+CREATE TABLE u AS SELECT ((i % 10) / 100.0)::DECIMAL(15,4) AS disc, (i * 100)::DECIMAL(15,2) AS price FROM range(20000) tbl(i);
+
+query III
+SELECT count(*), sum(price * (1 - disc))::BIGINT, sum(price - disc)::BIGINT FROM u WHERE price > 100 AND disc < 0.08;
+----
+15998	15437599901	15997599340
+
+# one expression state alternating between the id-cached dictionary path (RLE row groups with short runs scan as id'd
+# dictionaries) and the dense path (the later row groups scan flat and the filter wraps them in id-less dictionaries)
+statement ok
+CREATE TABLE mixed(i INTEGER, k DECIMAL(15,2) USING COMPRESSION RLE);
+
+statement ok
+INSERT INTO mixed SELECT i, CASE WHEN i < 122880 THEN (i // 512) % 8 ELSE i % 1000 END FROM range(245760) t(i);
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT sum(k + 1), sum(k * 2), sum(k - i) FROM mixed WHERE i % 8 <> 0;
+----
+54317760.00	108205440.00	-26370012480.00
+
+# statistics narrowed by the filter prove x + y cannot overflow for the selected rows; the dense evaluation also
+# computes the filtered-out rows (x = 2147483647), whose results wrap and are never read
+statement ok
+CREATE TABLE dense_overflow AS SELECT (CASE WHEN i % 2 = 0 THEN 1 ELSE 2147483647 END)::INTEGER AS x, (i % 3)::INTEGER AS y FROM range(8192) r(i);
+
+query I
+SELECT sum(x + y) FROM dense_overflow WHERE x < 10;
+----
+8191
+
+# the filtered-out rows divide by zero (v = 0) or overflow (v = 199)
+statement ok
+CREATE TABLE dense_div AS SELECT ((i * 7919) % 200)::BIGINT AS v FROM range(32768) r(i);
+
+query IIII
+SELECT count(*), sum(1000 // v), max(v + 9223372036854775609), max(v * 46562036834208039) FROM dense_div WHERE v BETWEEN 1 AND 198;
+----
+32440	946521	9223372036854775807	9219283293173191722
+
+# DECIMAL(9,2) * DECIMAL(9,2) fits DECIMAL(18,4) for any input: the type proves it, so the kernel has no overflow
+# check, and the operands are cast to the result width before it runs
+statement ok
+CREATE TABLE dense_dec AS SELECT (i % 1000 + 0.5)::DECIMAL(9,2) AS p, (CASE WHEN i % 2 = 0 THEN 1 ELSE 9999999.99 END)::DECIMAL(9,2) AS q FROM range(8192) r(i);
+
+query III
+SELECT count(*), sum(p * q), sum(p + q) FROM dense_dec WHERE q < 10
+----
+4096	2007168.0000	2011264.00
+
+# the other total kernels: floating + - * - abs, bitwise & | xor ~ >>, comparisons of fixed-width lanes, and - abs
+# proven by the type or the statistics
+statement ok
+CREATE TABLE tf AS SELECT i::DOUBLE AS d, ((i % 7) - 3)::DOUBLE / 2 AS e, i::INTEGER AS k, ((i % 5) - 2)::INTEGER AS m FROM range(20000) t(i);
+
+query IIIIIIII
+SELECT sum(d + e), sum(d - e), sum(d * e), sum(-e), sum(abs(e)), sum(floor(e)), sum(ceil(e)), sum(round(e)) FROM tf WHERE k > 100;
+----
+199984951.5	199984948.5	10099.5	-1.5	17056.5	-5684.0	5687.0	2.0
+
+query IIIIIII
+SELECT sum(k & m), sum(k | m), sum(xor(k, m)), sum(~k), sum(k >> m + 2), sum(-k), sum(abs(m)) FROM tf WHERE k > 100;
+----
+79985960	119998992	40013032	-200004849	77479057	-199984950	23878
+
+query IIII
+SELECT sum((d > e)::INT), sum((k = m)::INT), sum((m <= 0)::INT), sum((d <> e)::INT) FROM tf WHERE k > 100;
+----
+19899	0	11939	19899
+
+# narrow lanes are promoted to int before the operation: products of two negatives, and of filtered-out USMALLINT rows
+query III
+SELECT (-1)::TINYINT * (-1)::TINYINT, (-3)::SMALLINT * (-4)::SMALLINT, (-1.5)::DECIMAL(2,1) * (-1.5)::DECIMAL(2,1);
+----
+1	12	2.25
+
+statement ok
+CREATE TABLE u16 AS SELECT (CASE WHEN i % 5 = 0 THEN 65535 ELSE 1 END)::USMALLINT AS x FROM range(8192) r(i);
+
+query II
+SELECT count(*), sum(x * x) FROM u16 WHERE x < 10;
+----
+6553	6553
+
+query II
+SELECT sum(-p), sum(abs(p - q)) FROM dense_dec WHERE q < 10;
+----
+-2007168.00	2003081.00
+
+# the statistics prove -x and abs(x) in range for the selected rows; the filtered-out rows hold the integer minimum
+statement ok
+CREATE TABLE tmin AS SELECT (CASE WHEN i % 2 = 0 THEN (i % 100) - 50 ELSE -2147483648 END)::INTEGER AS x FROM range(8192) r(i);
+
+query IIII
+SELECT count(*), max(-x), max(abs(x)), min(-x) FROM tmin WHERE x > -100;
+----
+4096	50	50	-48
+
+# a NULL on a kept row stays NULL in the reused result dictionary; the next vector has none
+statement ok
+CREATE TABLE tn AS SELECT i::INTEGER AS k, (CASE WHEN i = 5 THEN NULL ELSE (i % 5) - 2 END)::INTEGER AS m FROM range(4096) t(i);
+
+query IIIII
+SELECT count(*), count(k + m), count(m < k), count(-m), count(abs(m)) FROM tn WHERE k % 5 <> 4;
+----
+3277	3276	3276	3276	3276
+

@@ -8134,7 +8134,7 @@ namespace {
 template <>
 struct EnumStringInfo<VectorType> {
 	static constexpr const char *NAME = "VectorType";
-	static constexpr uint32_t COUNT = 6;
+	static constexpr uint32_t COUNT = 7;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(VectorType::FLAT_VECTOR), "FLAT_VECTOR" },
@@ -8142,7 +8142,8 @@ struct EnumStringInfo<VectorType> {
 		{ static_cast<uint32_t>(VectorType::CONSTANT_VECTOR), "CONSTANT_VECTOR" },
 		{ static_cast<uint32_t>(VectorType::DICTIONARY_VECTOR), "DICTIONARY_VECTOR" },
 		{ static_cast<uint32_t>(VectorType::SEQUENCE_VECTOR), "SEQUENCE_VECTOR" },
-		{ static_cast<uint32_t>(VectorType::SHREDDED_VECTOR), "SHREDDED_VECTOR" }
+		{ static_cast<uint32_t>(VectorType::SHREDDED_VECTOR), "SHREDDED_VECTOR" },
+		{ static_cast<uint32_t>(VectorType::FOR_VECTOR), "FOR_VECTOR" }
 	};
 	return values;
 	}

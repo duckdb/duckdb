@@ -95,6 +95,7 @@ BoundCastInfo BoundCastInfo::Copy() const {
 	result.statistics = statistics;
 	result.stability = stability;
 	result.fallible = fallible;
+	result.copies_narrow_payload = copies_narrow_payload;
 	for (auto &child_cast : child_casts) {
 		result.child_casts.push_back(child_cast.Copy());
 	}

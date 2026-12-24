@@ -17,17 +17,55 @@
 
 namespace duckdb {
 
+template <class OP, class = void>
+struct SupportsDenseDictionary : std::false_type {};
+
+template <class OP>
+struct SupportsDenseDictionary<OP, std::void_t<decltype(OP::SUPPORTS_DENSE_DICTIONARY)>>
+    : std::integral_constant<bool, OP::SUPPORTS_DENSE_DICTIONARY> {};
+
 template <class OP>
 struct ScalarFunctionHelpers {
+private:
+	template <class... T>
+	static constexpr bool CanExecuteDense() {
+		return DUCKDB_AUTOVEC && SupportsDenseDictionary<OP>::value &&
+		       ((std::is_arithmetic<T>::value && sizeof(T) <= sizeof(int64_t)) && ...);
+	}
+
+	template <class TA, class TR>
+	static void UnaryKernel(Vector &input, optional_ptr<Vector>, Vector &result, idx_t count) {
+		UnaryExecutor::Execute<TA, TR, OP>(input, result, count);
+	}
+
+	template <class TA, class TB, class TR>
+	static void BinaryKernel(Vector &left, optional_ptr<Vector> right, Vector &result, idx_t count) {
+		BinaryExecutor::ExecuteStandard<TA, TB, TR, OP>(left, *right, result, count);
+	}
+
+public:
 	template <class TA, class TR>
 	static void UnaryFunction(DataChunk &input, ExpressionState &state, Vector &result) {
 		D_ASSERT(input.ColumnCount() >= 1);
+		if constexpr (CanExecuteDense<TA, TR>()) {
+			if (input.ColumnCount() == 1 && input.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+			    ExecuteFunctionState::TryExecuteDenseFunction(input, state, result, UnaryKernel<TA, TR>)) {
+				return;
+			}
+		}
 		UnaryExecutor::Execute<TA, TR, OP>(input.data[0], result);
 	}
 
 	template <class TA, class TB, class TR>
 	static void BinaryFunction(DataChunk &input, ExpressionState &state, Vector &result) {
 		D_ASSERT(input.ColumnCount() == 2);
+		if constexpr (CanExecuteDense<TA, TB, TR>()) {
+			if ((input.data[0].GetVectorType() == VectorType::DICTIONARY_VECTOR ||
+			     input.data[1].GetVectorType() == VectorType::DICTIONARY_VECTOR) &&
+			    ExecuteFunctionState::TryExecuteDenseFunction(input, state, result, BinaryKernel<TA, TB, TR>)) {
+				return;
+			}
+		}
 		BinaryExecutor::ExecuteStandard<TA, TB, TR, OP>(input.data[0], input.data[1], result);
 	}
 
