@@ -18,6 +18,12 @@ static bool IsCompareDistinct(ExpressionType type) {
 	return type == ExpressionType::COMPARE_DISTINCT_FROM || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 }
 
+// Whether the type supports min/max statistics propagation through filters and joins
+bool StatisticsPropagator::SupportsFilterMinMax(const LogicalType &type) {
+	// TIME_TZ comparisons use an offset-adjusted sort key instead of the stored bits.
+	return type.IsNumeric() || (type.IsTemporal() && type.id() != LogicalTypeId::TIME_TZ);
+}
+
 bool StatisticsPropagator::HasNumericMinMax(const BaseStatistics &stats) {
 	if (stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
 		return BignumStats::HasMinMax(stats);
@@ -86,26 +92,30 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &stats, Express
 	if (!IsCompareDistinct(comparison_type)) {
 		stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 	}
-	if (!stats.GetType().IsNumeric()) {
-		// don't handle non-numeric columns here (yet)
+	if (!SupportsFilterMinMax(stats.GetType())) {
+		// don't handle unsupported types here
 		return;
 	}
-	if (!HasNumericMinMax(stats)) {
-		// no stats available: skip this
+	if (constant.IsNull() || !HasNumericMinMax(stats)) {
+		// no usable bounds available: skip this
 		return;
 	}
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_LESSTHAN:
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 		// X < constant OR X <= constant
-		// max becomes the constant
-		SetNumericMax(stats, constant);
+		// tighten the maximum if possible
+		if (NumericMax(stats) > constant) {
+			SetNumericMax(stats, constant);
+		}
 		break;
 	case ExpressionType::COMPARE_GREATERTHAN:
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 		// X > constant OR X >= constant
-		// min becomes the constant
-		SetNumericMin(stats, constant);
+		// tighten the minimum if possible
+		if (NumericMin(stats) < constant) {
+			SetNumericMin(stats, constant);
+		}
 		break;
 	case ExpressionType::COMPARE_EQUAL:
 		// X = constant
@@ -126,8 +136,8 @@ void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &lstats, BaseSt
 		rstats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 	}
 	D_ASSERT(lstats.GetType() == rstats.GetType());
-	if (!lstats.GetType().IsNumeric()) {
-		// don't handle non-numeric columns here (yet)
+	if (!SupportsFilterMinMax(lstats.GetType())) {
+		// don't handle unsupported types here
 		return;
 	}
 	if (!HasNumericMinMax(lstats) || !HasNumericMinMax(rstats)) {
