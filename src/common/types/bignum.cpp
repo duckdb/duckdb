@@ -3,6 +3,7 @@
 #include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/swar.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include <cmath>
@@ -134,27 +135,14 @@ static constexpr uint64_t BIGNUM_CAST_POWERS_OF_TEN[] = {1ULL,
                                                          1000000000000000000ULL,
                                                          10000000000000000000ULL};
 
-//! Parses eight decimal digits at once (Lemire, "Fast parsing of eight digits")
-static inline uint64_t BignumCastParseEightDigits(const char *digits) {
-	uint64_t value;
-	memcpy(&value, digits, sizeof(value));
-	// the ASCII offset of every digit, then two digits per 16-bit lane, then four, then eight
-	value -= 0x3030303030303030ULL;
-	value = (value * 10) + (value >> 8);
-	return (((value & 0x000000FF000000FFULL) * (100 + (1000000ULL << 32))) +
-	        (((value >> 16) & 0x000000FF000000FFULL) * (1 + (10000ULL << 32)))) >>
-	       32;
-}
-
 //! Parses count (1 <= count <= 19) decimal digits into an integer
 static inline uint64_t BignumCastParseDigits(const char *digits, idx_t count) {
 	uint64_t value = 0;
 	idx_t i = 0;
-#if !DUCKDB_IS_BIG_ENDIAN
-	for (; i + 8 <= count; i += 8) {
-		value = value * 100000000ULL + BignumCastParseEightDigits(digits + i);
+	for (; i + SwarWord::SIZE <= count; i += SwarWord::SIZE) {
+		const auto word = LoadLE<uint64_t>(const_data_ptr_cast(digits + i)) ^ SwarWord::Repeat('0');
+		value = value * 100000000ULL + SwarWord::DigitsToNumber(word);
 	}
-#endif
 	for (; i < count; i++) {
 		value = value * 10 + static_cast<uint64_t>(digits[i] - '0');
 	}
