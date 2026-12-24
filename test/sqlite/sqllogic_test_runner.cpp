@@ -83,7 +83,11 @@ SQLLogicTestRunner::SQLLogicTestRunner(string dbpath)
 
 SQLLogicTestRunner::~SQLLogicTestRunner() {
 	config.reset();
+	// connections hold a reference to their database, so they go first, mirroring LoadDatabase;
+	// the member destruction order would run after this body, with db already gone
 	con.reset();
+	named_connection_map.clear();
+	named_db.clear();
 	db.reset();
 	// Post-test DB cleanup, gated by --database-destroy (on-success aware). Skipping here on
 	// retain/failure keeps loaded DBs inside a retained temp dir (e.g. test_zero_initialize.py,
@@ -371,10 +375,11 @@ NewDatabaseConnection SQLLogicTestRunner::CreateDatabase(const string &db_path, 
 void SQLLogicTestRunner::LoadDatabase(string dbpath, bool load_extensions) {
 	loaded_databases.push_back(dbpath);
 
-	// restart the database with the specified db path
-	db.reset();
+	// restart the database with the specified db path; connections hold a reference to their
+	// database, so they go first
 	con.reset();
 	named_connection_map.clear();
+	db.reset();
 	// now re-open the current database
 
 	auto result = CreateDatabase(dbpath, load_extensions);
@@ -698,6 +703,11 @@ RequireResult SQLLogicTestRunner::CheckRequire(SQLLogicParser &parser, const vec
 #ifdef DUCKDB_ALTERNATIVE_VERIFY
 		return RequireResult::MISSING;
 #else
+		// the require means "this test pins blocking-path behaviour": every other executor,
+		// runtime-selected or compile-time, is an alternative path
+		if (executor.Name() != "cpp_blocking") {
+			return RequireResult::MISSING;
+		}
 		return RequireResult::PRESENT;
 #endif
 	}

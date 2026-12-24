@@ -88,6 +88,11 @@ bool TestResultHelper::CheckQueryResult(const Query &query, ExecuteContext &cont
 		return true;
 	}
 	auto &result = *executor_result;
+	if (!result.render_error.empty()) {
+		// rendering the rows to text failed: fail the comparison with the message
+		logger.LogFailure(result.render_error);
+		return false;
+	}
 	idx_t row_count = result.row_count;
 	idx_t column_count = result.column_count;
 	idx_t total_value_count = row_count * column_count;

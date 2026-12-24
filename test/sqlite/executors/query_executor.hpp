@@ -48,6 +48,9 @@ struct ExecutorResultText {
 	vector<LogicalType> types;
 	//! Row-major values, one string per value; NULL renders as "NULL".
 	vector<string> values;
+	//! Rendering the rows to text failed (e.g. a throwing cast): the message, to fail the comparison
+	//! with instead of escaping the executor as an exception. Empty means the rows are usable.
+	string render_error;
 };
 
 //! One connection through an executor path. Created by ExecutorDatabase::Connect; the runner's named
@@ -162,5 +165,9 @@ private:
 //! The executor selected by the test configuration (the "executor" config key). Fails the test run
 //! with the known names when the name is not registered.
 QueryExecutor &GetSelectedQueryExecutor();
+
+//! Whether the engine database behind `conn` can be restarted before running `sql`; shared by the
+//! in-process executors. Defined with the C++ executor.
+bool EngineConnectionCanRestart(Connection &conn, const string &sql);
 
 } // namespace duckdb

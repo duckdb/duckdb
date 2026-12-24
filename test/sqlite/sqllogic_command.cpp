@@ -195,7 +195,7 @@ void Command::RestartDatabase(ExecuteContext &context, reference<ExecutorConnect
 	}
 }
 
-ExecutorOutcome Command::ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> connection,
+ExecutorOutcome Command::ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> &connection,
                                       string file_name, idx_t query_line) const {
 	query_break(query_line);
 
@@ -352,6 +352,10 @@ void ResetLabel::ExecuteInternal(ExecuteContext &context) const {
 		auto it = map.find(query_label);
 		//! should we allow this to be missing at all?
 		if (it == map.end()) {
+			if (!runner.executor.ResultsAreChecked()) {
+				// an unchecked executor never registers labels: nothing to reset
+				return;
+			}
 			TEST_FAIL_LINE(file_name, query_line, "");
 		}
 		map.erase(it);
@@ -859,7 +863,7 @@ SleepUnit SleepCommand::ParseUnit(const string &unit) {
 }
 
 void Statement::ExecuteInternal(ExecuteContext &context) const {
-	auto &connection = CommandConnection(context);
+	reference<ExecutorConnection> connection = CommandConnection(context);
 	{
 		SQLLogicTestLogger logger(context, *this);
 		if (runner.output_result_mode || runner.debug_mode) {

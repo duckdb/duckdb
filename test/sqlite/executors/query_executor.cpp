@@ -6,8 +6,14 @@
 namespace duckdb {
 
 void RegisterBuiltinQueryExecutors(QueryExecutorRegistry &registry);
+void RestartEngineDatabasePreservingSession(SQLLogicTestRunner &runner, bool load_extensions);
 
 void QueryExecutor::RestartDatabase(SQLLogicTestRunner &runner, bool load_extensions) {
+	if (runner.db && runner.con && runner.db->TryGetEngineDatabase() && runner.con->TryGetEngineConnection()) {
+		// every in-process path preserves the session the way the runner historically did
+		RestartEngineDatabasePreservingSession(runner, load_extensions);
+		return;
+	}
 	// the generic restart: close and reopen through the runner; session state does not survive
 	runner.LoadDatabase(runner.dbpath, load_extensions);
 }

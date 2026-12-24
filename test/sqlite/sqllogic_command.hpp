@@ -69,7 +69,8 @@ public:
 public:
 	ExecutorConnection &CommandConnection(ExecuteContext &context) const;
 
-	ExecutorOutcome ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> connection, string file_name,
+	//! `connection` is updated in place when a forced reload restarts the database mid-command.
+	ExecutorOutcome ExecuteQuery(ExecuteContext &context, reference<ExecutorConnection> &connection, string file_name,
 	                             idx_t query_line) const;
 
 	virtual void ExecuteInternal(ExecuteContext &context) const = 0;

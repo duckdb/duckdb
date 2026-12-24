@@ -60,7 +60,7 @@ static unique_ptr<QueryResult> DrainStream(unique_ptr<QueryResult> handle) {
 
 //! Whether the database can safely be restarted: no prepared statements, open transactions, temporary
 //! objects or extra attached databases on any connection.
-static bool CanRestart(Connection &conn) {
+static bool CanRestartImpl(Connection &conn) {
 	auto &connection_manager = conn.context->db->GetConnectionManager();
 	auto &db_manager = DatabaseManager::Get(*conn.context->db);
 	auto &connection_list = connection_manager.GetConnectionListReference();
@@ -157,10 +157,17 @@ public:
 		out.types = result.GetTypes();
 		out.values.resize(out.row_count * out.column_count);
 		auto rows = result.Collection().GetRows();
-		for (idx_t r = 0; r < out.row_count; r++) {
-			for (idx_t c = 0; c < out.column_count; c++) {
-				out.values[r * out.column_count + c] = ConvertValue(rows.GetValue(c, r), out.types[c]);
+		try {
+			for (idx_t r = 0; r < out.row_count; r++) {
+				for (idx_t c = 0; c < out.column_count; c++) {
+					out.values[r * out.column_count + c] = ConvertValue(rows.GetValue(c, r), out.types[c]);
+				}
 			}
+		} catch (std::exception &ex) {
+			// a throwing render (Value::CastAs) fails the comparison with the message instead of escaping
+			ErrorData error(ex);
+			out.values.clear();
+			out.render_error = error.Message();
 		}
 		return true;
 	}
@@ -193,13 +200,7 @@ public:
 	}
 
 	bool CanRestartDatabase(const string &sql) override {
-		try {
-			connection->ExtractStatements(sql, false);
-		} catch (...) {
-			// text that does not parse takes the normal path, which reports the error with its location
-			return false;
-		}
-		return CanRestart(*connection);
+		return EngineConnectionCanRestart(*connection, sql);
 	}
 
 	optional_ptr<Connection> TryGetEngineConnection() override {
@@ -330,41 +331,51 @@ public:
 		return {};
 	}
 
-	void RestartDatabase(SQLLogicTestRunner &runner, bool load_extensions) override {
-		// preserve the session the way the runner historically did across a restart
-		auto engine_db = runner.db->TryGetEngineDatabase();
-		auto engine_con = runner.con->TryGetEngineConnection();
-		D_ASSERT(engine_db && engine_con);
-		runner.config->options = engine_db->instance->config.options;
-		runner.config->user_settings = engine_db->instance->config.user_settings;
-		auto client_config = ClientConfig::GetConfig(*engine_con->context);
-		auto catalog_search_paths = engine_con->context->client_data->catalog_search_path->GetSetPaths();
-		string low_query_writer_path;
-		if (engine_con->context->client_data->log_query_writer) {
-			low_query_writer_path = engine_con->context->client_data->log_query_writer->path;
-		}
-
-		runner.LoadDatabase(runner.dbpath, load_extensions);
-
-		engine_con = runner.con->TryGetEngineConnection();
-		ClientConfig::GetConfig(*engine_con->context) = client_config;
-
-		runner.con->BeginTransaction();
-		engine_con->context->client_data->catalog_search_path->Set(catalog_search_paths,
-		                                                           CatalogSetPathType::SET_SCHEMAS);
-		runner.con->Commit();
-		if (!low_query_writer_path.empty()) {
-			engine_con->context->client_data->log_query_writer = make_uniq<BufferedFileWriter>(
-			    FileSystem::GetFileSystem(*engine_con->context), engine_con->context->GetContext(),
-			    low_query_writer_path, 1 << 1 | 1 << 5);
-		}
-	}
-
 private:
 	bool submit_stream;
 };
 
 } // namespace
+
+//! Restart preserving the session state (settings, search path, query log), the way the runner
+//! historically did; shared by every executor whose engine runs in process.
+void RestartEngineDatabasePreservingSession(SQLLogicTestRunner &runner, bool load_extensions) {
+	auto engine_db = runner.db->TryGetEngineDatabase();
+	auto engine_con = runner.con->TryGetEngineConnection();
+	D_ASSERT(engine_db && engine_con);
+	runner.config->options = engine_db->instance->config.options;
+	runner.config->user_settings = engine_db->instance->config.user_settings;
+	auto client_config = ClientConfig::GetConfig(*engine_con->context);
+	auto catalog_search_paths = engine_con->context->client_data->catalog_search_path->GetSetPaths();
+	string low_query_writer_path;
+	if (engine_con->context->client_data->log_query_writer) {
+		low_query_writer_path = engine_con->context->client_data->log_query_writer->path;
+	}
+
+	runner.LoadDatabase(runner.dbpath, load_extensions);
+
+	engine_con = runner.con->TryGetEngineConnection();
+	ClientConfig::GetConfig(*engine_con->context) = client_config;
+
+	runner.con->BeginTransaction();
+	engine_con->context->client_data->catalog_search_path->Set(catalog_search_paths, CatalogSetPathType::SET_SCHEMAS);
+	runner.con->Commit();
+	if (!low_query_writer_path.empty()) {
+		engine_con->context->client_data->log_query_writer =
+		    make_uniq<BufferedFileWriter>(FileSystem::GetFileSystem(*engine_con->context),
+		                                  engine_con->context->GetContext(), low_query_writer_path, 1 << 1 | 1 << 5);
+	}
+}
+
+bool EngineConnectionCanRestart(Connection &conn, const string &sql) {
+	try {
+		conn.ExtractStatements(sql, false);
+	} catch (...) {
+		// text that does not parse takes the normal path, which reports the error with its location
+		return false;
+	}
+	return CanRestartImpl(conn);
+}
 
 void RegisterBuiltinQueryExecutors(QueryExecutorRegistry &registry) {
 	registry.Register(make_uniq<CppExecutor>(false));
