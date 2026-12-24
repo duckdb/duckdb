@@ -405,11 +405,14 @@ TEST_CASE("ADBC - EXECUTE and RETURNING results with a nested first column", "[a
 	REQUIRE(returned.private_data);
 	res = db.scan_con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(returned)));
 	returned.release = nullptr;
-	REQUIRE(res->GetError() == "");
+	REQUIRE(!res->HasError());
 	REQUIRE(res->RowCount() == 3);
 	for (idx_t i = 0; i < 3; i++) {
 		REQUIRE(res->Collection().GetValue(0, i).ToString() == StringUtil::Format("{'b': %lld}", i));
 	}
+
+	// a first column narrower than the BIGINT a changed-rows count is must not be read past its buffer
+	REQUIRE(db.QueryAndCheck("PREPARE v1 AS SELECT 42; EXECUTE v1"));
 }
 
 TEST_CASE("ADBC - non-empty query without actual statements", "[adbc]") {

@@ -509,9 +509,6 @@ static int64_t ChangedRows(const ArrowArray &array) {
 		return 0;
 	}
 	auto &child = *array.children[0];
-	if (child.n_buffers < 2 || !child.buffers[1]) {
-		return 0;
-	}
 	return static_cast<const int64_t *>(child.buffers[1])[array.offset + child.offset];
 }
 
@@ -584,10 +581,8 @@ static AdbcStatusCode ExecuteArrow(DuckDBAdbcStatementWrapper &statement, const 
 			}
 			if (code == DUCKDB_V2_ERROR_NONE) {
 				if (result_type == DUCKDB_V2_RESULT_TYPE_CHANGED_ROWS) {
-					// only a changed-rows result carries the count as its single BIGINT column; reading
-					// it off any other materialized first batch (EXECUTE of a prepared statement, DML
-					// with RETURNING) read past a nested column's buffers
-					if (hand_out && !out.materialized.empty()) {
+					// Only a changed-rows result carries a count, as its single BIGINT column
+					if (!out.materialized.empty()) {
 						rows_changed = static_cast<idx_t>(ChangedRows(out.materialized.front()));
 					}
 					rows_affected = static_cast<int64_t>(rows_changed);
