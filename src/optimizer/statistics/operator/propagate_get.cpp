@@ -209,23 +209,6 @@ void StatisticsPropagator::UpdateScanFilterStatistics(const Expression &conditio
 	UpdateFilterStatistics(condition);
 }
 
-static bool MatchesScanExpression(const Expression &logical, const Expression &scan, const LogicalGet &get,
-                                  array_ptr<const ProjectionIndex> columns);
-
-static bool MatchesScanChildren(const vector<unique_ptr<Expression>> &logical_children,
-                                const vector<unique_ptr<Expression>> &scan_children, const LogicalGet &get,
-                                array_ptr<const ProjectionIndex> columns) {
-	if (logical_children.size() != scan_children.size()) {
-		return false;
-	}
-	for (idx_t i = 0; i < scan_children.size(); i++) {
-		if (!MatchesScanExpression(*logical_children[i], *scan_children[i], get, columns)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 //! Check whether a logical expression matches a scan expression without copying or rebinding
 static bool MatchesScanExpression(const Expression &logical, const Expression &scan, const LogicalGet &get,
                                   array_ptr<const ProjectionIndex> columns) {
@@ -243,23 +226,33 @@ static bool MatchesScanExpression(const Expression &logical, const Expression &s
 	    logical.GetExpressionType() != scan.GetExpressionType() || logical.GetReturnType() != scan.GetReturnType()) {
 		return false;
 	}
+	auto match_children = [&](const vector<unique_ptr<Expression>> &lc, const vector<unique_ptr<Expression>> &sc) {
+		if (lc.size() != sc.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < sc.size(); i++) {
+			if (!MatchesScanExpression(*lc[i], *sc[i], get, columns)) {
+				return false;
+			}
+		}
+		return true;
+	};
 	switch (scan.GetExpressionClass()) {
 	case ExpressionClass::BOUND_CONSTANT:
 	case ExpressionClass::BOUND_PARAMETER:
 		return logical.Equals(scan);
 	case ExpressionClass::BOUND_FUNCTION: {
-		auto &lfunc = logical.Cast<BoundFunctionExpression>();
-		auto &sfunc = scan.Cast<BoundFunctionExpression>();
-		return lfunc.Function() == sfunc.Function() &&
-		       FunctionData::Equals(lfunc.BindInfo().get(), sfunc.BindInfo().get()) &&
-		       MatchesScanChildren(lfunc.GetChildren(), sfunc.GetChildren(), get, columns);
+		auto &lf = logical.Cast<BoundFunctionExpression>();
+		auto &sf = scan.Cast<BoundFunctionExpression>();
+		return lf.Function() == sf.Function() && FunctionData::Equals(lf.BindInfo().get(), sf.BindInfo().get()) &&
+		       match_children(lf.GetChildren(), sf.GetChildren());
 	}
 	case ExpressionClass::BOUND_OPERATOR:
-		return MatchesScanChildren(logical.Cast<BoundOperatorExpression>().GetChildren(),
-		                           scan.Cast<BoundOperatorExpression>().GetChildren(), get, columns);
+		return match_children(logical.Cast<BoundOperatorExpression>().GetChildren(),
+		                      scan.Cast<BoundOperatorExpression>().GetChildren());
 	case ExpressionClass::BOUND_CONJUNCTION:
-		return MatchesScanChildren(logical.Cast<BoundConjunctionExpression>().GetChildren(),
-		                           scan.Cast<BoundConjunctionExpression>().GetChildren(), get, columns);
+		return match_children(logical.Cast<BoundConjunctionExpression>().GetChildren(),
+		                      scan.Cast<BoundConjunctionExpression>().GetChildren());
 	default:
 		return false;
 	}
