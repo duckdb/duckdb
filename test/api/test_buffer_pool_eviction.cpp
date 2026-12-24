@@ -10,7 +10,10 @@
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 
 #include <cstring>
 #include "duckdb/storage/storage_info.hpp"
@@ -699,3 +702,117 @@ TEST_CASE("Concurrent first spills and temporary buffer cleanup", "[storage][buf
 }
 
 #endif
+
+TEST_CASE("BlockMemory tracks temporary file location and avoids redundant stats", "[storage][buffer_pool]") {
+	class StatCountingFileSystem : public LocalFileSystem {
+	public:
+		optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+			if (StringUtil::EndsWith(file.path, ".block")) {
+				block_stat_calls++;
+			}
+			return LocalFileSystem::GetStatsIfExists(context, file);
+		}
+
+		atomic<idx_t> block_stat_calls {0};
+	};
+
+	auto fs = make_uniq<StatCountingFileSystem>();
+	auto &counting_fs = *fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(fs));
+	DuckDB db(nullptr, &config);
+	auto &bm = BufferManager::GetBufferManager(*db.instance);
+	bm.SetTemporaryDirectory(TestCreatePath("temp_file_location_tracking"));
+
+	const auto block_size = bm.GetBlockSize();
+
+	// Spill a pooled block so GetUsedSwap() > 0 while non-spilled blocks are destroyed.
+	auto pooled_pin = bm.Allocate(MemoryTag::EXTENSION, block_size, false);
+	auto pooled_block = pooled_pin.GetBlockHandle();
+	memset(pooled_pin.GetDataMutable(), 0x2a, block_size);
+	REQUIRE(pooled_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+	pooled_pin.Destroy();
+	{
+		auto lock = pooled_block->GetMemory().GetLock();
+		pooled_block->GetMemory().Unload(lock);
+	}
+	REQUIRE(pooled_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::SHARED_POOL);
+	REQUIRE(bm.GetUsedSwap() > 0);
+
+	// Unload and destroy UNPIN and EVICTION blocks while swap is non-empty: no .block stat() calls.
+	for (idx_t i = 0; i < 4; i++) {
+		auto unpin_handle = bm.Allocate(MemoryTag::EXTENSION, block_size, true);
+		auto unpin_block = unpin_handle.GetBlockHandle();
+		unpin_block->GetMemory().SetDestroyBufferUpon(DestroyBufferUpon::UNPIN);
+		unpin_handle.Destroy();
+		REQUIRE(unpin_block->GetMemory().IsUnloaded());
+		REQUIRE(unpin_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+		unpin_block.reset();
+
+		auto evict_handle = bm.Allocate(MemoryTag::EXTENSION, block_size, true);
+		auto evict_block = evict_handle.GetBlockHandle();
+		evict_handle.Destroy();
+		{
+			auto lock = evict_block->GetMemory().GetLock();
+			evict_block->GetMemory().Unload(lock);
+		}
+		REQUIRE(evict_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+		evict_block.reset();
+	}
+	REQUIRE(counting_fs.block_stat_calls.load() == 0);
+
+	// Reading back a pooled block clears its location; re-spilling and destroying it still avoids .block stat().
+	{
+		auto reloaded = bm.Pin(pooled_block);
+		REQUIRE(pooled_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+		REQUIRE(reloaded.Ptr()[0] == 0x2a);
+		REQUIRE(reloaded.Ptr()[block_size - 1] == 0x2a);
+	}
+	{
+		auto lock = pooled_block->GetMemory().GetLock();
+		pooled_block->GetMemory().Unload(lock);
+	}
+	REQUIRE(pooled_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::SHARED_POOL);
+	pooled_block.reset();
+	REQUIRE(counting_fs.block_stat_calls.load() == 0);
+	REQUIRE(bm.GetUsedSwap() == 0);
+
+	// Standalone .block file lifecycle: spill, read back, re-spill, destroy.
+	const auto large_size = block_size * 2;
+	auto large_pin = bm.Allocate(MemoryTag::EXTENSION, large_size, false);
+	auto large_block = large_pin.GetBlockHandle();
+	memset(large_pin.GetDataMutable(), 0x5b, large_size);
+	large_pin.Destroy();
+	{
+		auto lock = large_block->GetMemory().GetLock();
+		large_block->GetMemory().Unload(lock);
+	}
+	REQUIRE(large_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::STANDALONE_FILE);
+	{
+		auto reloaded = bm.Pin(large_block);
+		REQUIRE(large_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+		REQUIRE(reloaded.Ptr()[0] == 0x5b);
+		REQUIRE(reloaded.Ptr()[large_size - 1] == 0x5b);
+	}
+	REQUIRE(counting_fs.block_stat_calls.load() == 1);
+	{
+		auto lock = large_block->GetMemory().GetLock();
+		large_block->GetMemory().Unload(lock);
+	}
+	REQUIRE(large_block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::STANDALONE_FILE);
+	large_block.reset();
+	REQUIRE(counting_fs.block_stat_calls.load() == 2);
+	REQUIRE(bm.GetUsedSwap() == 0);
+
+	// A failed spill leaves the block location as NONE for both pooled and standalone paths.
+	bm.SetSwapLimit(0);
+	for (const auto fail_size : {block_size, large_size}) {
+		auto pin = bm.Allocate(MemoryTag::EXTENSION, fail_size, false);
+		auto block = pin.GetBlockHandle();
+		pin.Destroy();
+		auto lock = block->GetMemory().GetLock();
+		REQUIRE_THROWS_WITH(block->GetMemory().Unload(lock), Catch::Contains("failed to offload data block"));
+		REQUIRE(block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::NONE);
+	}
+	REQUIRE(counting_fs.block_stat_calls.load() == 2);
+}
