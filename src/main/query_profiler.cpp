@@ -1,4 +1,5 @@
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/enums/metric_type.hpp"
 #include "duckdb/common/fstream.hpp"
@@ -19,7 +20,7 @@
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/profiler/gathered_metrics.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/json_document.hpp"

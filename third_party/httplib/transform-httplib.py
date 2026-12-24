@@ -1,7 +1,7 @@
 import os
 import subprocess
 
-version = '0.53.1'
+version = '0.71.0'
 max_size_growth = 1.1
 
 
@@ -17,13 +17,13 @@ rules = [
     (r"std::regex" + delimiter, r"Regex\1"),
     (r"std::regex_search" + delimiter, r"duckdb_re2::RegexSearch\1"),
     (r"std::make_shared" + delimiter, r"duckdb::make_shared_ptr\1"),
+    (r"std::shared_ptr" + delimiter, r"duckdb::shared_ptr\1"),
     (r"namespace httplib" + delimiter, r"namespace CPPHTTPLIB_NAMESPACE\1"),
     (r"httplib::", r"CPPHTTPLIB_NAMESPACE::"),
     (r"std::smatch" + delimiter, r"duckdb_re2::Match\1"),
     (r"std::regex_constants::icase" + delimiter, r"duckdb_re2::RegexOptions::CASE_INSENSITIVE\1"),
     (r"std::stringstream" + delimiter, r"duckdb::stringstream\1"),
     (r"std::unique_ptr" + delimiter, r"duckdb::unique_ptr\1"),
-    (r"(^|[^:])make_matcher" + delimiter, r"\1Regex\2"),
     (r"thread_local" + delimiter, r"REGEX_SCOPE\1"),
 ]
 

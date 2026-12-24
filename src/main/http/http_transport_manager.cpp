@@ -1,11 +1,12 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/http/http_transport_manager_state.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 namespace duckdb {
 

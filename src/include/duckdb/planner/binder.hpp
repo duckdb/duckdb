@@ -44,6 +44,8 @@ class RE2;
 namespace duckdb {
 class BoundResultModifier;
 struct PreparedExecution;
+class PreparedStatementData;
+class Planner;
 class BoundSelectNode;
 class ClientContext;
 class ExpressionBinder;
@@ -291,6 +293,9 @@ public:
 	PreparedExecution ResolveExecute(ExecuteStatement &stmt);
 	//! Plan the prepared statement of an EXECUTE from its unbound statement, using the resolved parameter values
 	BoundStatement BindExecute(PreparedExecution &execution);
+	//! Bind a PREPARE of the statement that prepared_planner planned, with its plan
+	BoundStatement BindPrepare(const Identifier &name, Planner &prepared_planner,
+	                           shared_ptr<PreparedStatementData> prepared);
 
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info);
 	unique_ptr<BoundCreateTableInfo> BindCreateTableInfo(unique_ptr<CreateInfo> info, SchemaCatalogEntry &schema,
