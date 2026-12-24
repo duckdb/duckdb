@@ -1,5 +1,6 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
@@ -260,23 +261,37 @@ void StatisticsPropagator::UpdateFilterStatistics(const Expression &condition) {
 	}
 }
 
-FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition) {
-	if (ExpressionIsConstant(condition, Value::BOOLEAN(true))) {
-		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
-	}
-
-	if (ExpressionIsConstantOrNull(condition, Value::BOOLEAN(true))) {
-		return FilterPropagateResult::FILTER_TRUE_OR_NULL;
-	}
-
-	if (ExpressionIsConstant(condition, Value::BOOLEAN(false))) {
-		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
-	} else if (ExpressionIsConstantOrNull(condition, Value::BOOLEAN(false)) ||
-	           ExpressionIsConstant(condition, Value(LogicalType::BOOLEAN))) {
+static FilterPropagateResult ClassifyConstantBoolean(const Value &val) {
+	D_ASSERT(val.type() == LogicalType::BOOLEAN);
+	if (val.IsNull()) {
 		// a condition that is always NULL rejects every row too
 		return FilterPropagateResult::FILTER_FALSE_OR_NULL;
 	}
+	return BooleanValue::Get(val) ? FilterPropagateResult::FILTER_ALWAYS_TRUE
+	                              : FilterPropagateResult::FILTER_ALWAYS_FALSE;
+}
 
+FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition) {
+	if (condition.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+		return ClassifyConstantBoolean(condition.Cast<BoundConstantExpression>().GetValue());
+	}
+	if (condition.IsFoldable()) {
+		Value expr_value;
+		if (ExpressionExecutor::TryEvaluateScalar(context, condition, expr_value)) {
+			return ClassifyConstantBoolean(expr_value);
+		}
+	}
+	if (condition.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &bound_function = condition.Cast<BoundFunctionExpression>();
+		if (bound_function.Function().GetName() == ConstantOrNullFun::Name) {
+			if (ConstantOrNull::IsConstantOrNull(bound_function, Value::BOOLEAN(true))) {
+				return FilterPropagateResult::FILTER_TRUE_OR_NULL;
+			}
+			if (ConstantOrNull::IsConstantOrNull(bound_function, Value::BOOLEAN(false))) {
+				return FilterPropagateResult::FILTER_FALSE_OR_NULL;
+			}
+		}
+	}
 	return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 }
 
