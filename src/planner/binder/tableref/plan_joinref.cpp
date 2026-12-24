@@ -1,18 +1,26 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_nearest_join.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_positional_join.hpp"
 #include "duckdb/planner/tableref/bound_joinref.hpp"
 
@@ -387,6 +395,294 @@ static unique_ptr<Expression> PushSingleSideConjuncts(JoinType type, JoinRefType
 	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(remaining));
 }
 
+//! Whether the plan references columns that are not produced inside of it
+static bool HasOuterReferences(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_DEPENDENT_JOIN || op.type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		return true;
+	}
+	bool has_outer_references = false;
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
+		has_outer_references |= HasCorrelatedColumns(**expr) || (*expr)->HasSubquery();
+	});
+	for (auto &child : op.children) {
+		has_outer_references |= HasOuterReferences(*child);
+	}
+	return has_outer_references;
+}
+
+static bool IsConstantTrue(const Expression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return false;
+	}
+	auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+	return value.type() == LogicalType::BOOLEAN && !value.IsNull() && BooleanValue::Get(value);
+}
+
+//! The output of a lateral top-k subquery: an optional pruning projection on top of the projection of its select list
+struct TopKSubqueryOutput {
+	optional_ptr<LogicalProjection> prune;
+	LogicalProjection &projection;
+
+	//! The column of the projection that each output column of the subquery returns
+	idx_t GetProjectionColumn(idx_t output_column) const {
+		if (!prune) {
+			return output_column;
+		}
+		return prune->expressions[output_column]->Cast<BoundColumnRefExpression>().Binding().column_index.GetIndex();
+	}
+	idx_t OutputCount() const {
+		return prune ? prune->expressions.size() : projection.expressions.size();
+	}
+	TableIndex OutputIndex() const {
+		return prune ? prune->table_index : projection.table_index;
+	}
+	//! The output binding of the subquery that returns the column `colref` of the input of the projection. If the
+	//! subquery does not return the column, it is added as an additional, unreferenced column.
+	ColumnBinding GetOutputColumn(const BoundColumnRefExpression &colref) {
+		auto &binding = colref.Binding();
+		for (idx_t output = 0; output < OutputCount(); output++) {
+			auto &proj_expr = *projection.expressions[GetProjectionColumn(output)];
+			if (proj_expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			    proj_expr.Cast<BoundColumnRefExpression>().Binding() == binding) {
+				return ColumnBinding(OutputIndex(), ProjectionIndex(output));
+			}
+		}
+		const ColumnBinding projection_binding(projection.table_index, ProjectionIndex(projection.expressions.size()));
+		projection.expressions.push_back(make_uniq<BoundColumnRefExpression>(colref.GetReturnType(), binding));
+		if (!prune) {
+			return projection_binding;
+		}
+		const ColumnBinding prune_binding(prune->table_index, ProjectionIndex(prune->expressions.size()));
+		prune->expressions.push_back(make_uniq<BoundColumnRefExpression>(colref.GetReturnType(), projection_binding));
+		return prune_binding;
+	}
+};
+
+//! Whether the expression is a reference to a column of the left side of the lateral join
+static bool IsLeftColumnReference(const Expression &expr, const unordered_set<TableIndex> &left_bindings) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	auto &colref = expr.Cast<BoundColumnRefExpression>();
+	return colref.Depth() == 1 && left_bindings.count(colref.Binding().table_index) > 0;
+}
+
+//! Plans a lateral join against the top-k rows of a target as a LogicalNearestJoin:
+//!   <left> [LEFT] JOIN LATERAL (SELECT ... FROM <target> [WHERE ...] ORDER BY <ranking> LIMIT <k>) ON TRUE
+//! The ranking may reference the left side. The subquery may also return the ranking and (for INNER joins) columns
+//! of the left side, references to those are bound to the ranking output and to the left side instead.
+static unique_ptr<LogicalOperator> TryPlanLateralNearestJoin(Binder &binder, BoundJoinRef &ref,
+                                                             unique_ptr<LogicalOperator> &left,
+                                                             unique_ptr<LogicalOperator> &right) {
+	auto &context = binder.context;
+	if (ref.type != JoinType::INNER && ref.type != JoinType::LEFT) {
+		return nullptr;
+	}
+	if (ref.condition && !IsConstantTrue(*ref.condition)) {
+		return nullptr;
+	}
+	if (!ref.left_binder || !ref.left_binder->correlated_columns.empty()) {
+		return nullptr;
+	}
+	for (auto &correlated : ref.correlated_columns) {
+		if (correlated.depth != 1) {
+			return nullptr;
+		}
+	}
+
+	// match [PROJECTION (prune)] <- LIMIT <- ORDER BY <- PROJECTION [<- FILTER]
+	optional_ptr<LogicalProjection> prune;
+	reference<LogicalOperator> limit_op = *right;
+	if (right->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		prune = right->Cast<LogicalProjection>();
+		limit_op = *right->children[0];
+	}
+	if (limit_op.get().type != LogicalOperatorType::LOGICAL_LIMIT) {
+		return nullptr;
+	}
+	auto &limit = limit_op.get().Cast<LogicalLimit>();
+	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE || limit.offset_val.Type() != LimitNodeType::UNSET ||
+	    limit.limit_val.GetConstantValue() == 0 || limit.children[0]->type != LogicalOperatorType::LOGICAL_ORDER_BY) {
+		return nullptr;
+	}
+	auto &order = limit.children[0]->Cast<LogicalOrder>();
+	if (order.orders.size() != 1 || order.HasProjectionMap() ||
+	    order.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return nullptr;
+	}
+	auto &order_node = order.orders[0];
+	auto &projection = order.children[0]->Cast<LogicalProjection>();
+	TopKSubqueryOutput output {prune, projection};
+	if (order_node.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return nullptr;
+	}
+	auto &order_ref = order_node.expression->Cast<BoundColumnRefExpression>();
+	if (order_ref.Depth() != 0 || order_ref.Binding().table_index != projection.table_index) {
+		return nullptr;
+	}
+	const auto ranking_index = order_ref.Binding().column_index.GetIndex();
+	if (prune) {
+		for (auto &prune_expr : prune->expressions) {
+			if (prune_expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return nullptr;
+			}
+			auto &prune_ref = prune_expr->Cast<BoundColumnRefExpression>();
+			if (prune_ref.Depth() != 0 || prune_ref.Binding().table_index != projection.table_index) {
+				return nullptr;
+			}
+		}
+	}
+
+	// the ranking can reference the left side and the columns of the target
+	auto &ranking = projection.expressions[ranking_index];
+	if (ranking->HasSubquery() || ranking->IsVolatile()) {
+		return nullptr;
+	}
+	unordered_set<TableIndex> left_bindings;
+	LogicalJoin::GetTableReferences(*left, left_bindings);
+	bool valid_ranking = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*ranking, [&](const BoundColumnRefExpression &col) {
+		if (col.Depth() == 1) {
+			valid_ranking &= left_bindings.count(col.Binding().table_index) > 0;
+		} else if (col.Depth() > 1) {
+			valid_ranking = false;
+		}
+	});
+	if (!valid_ranking) {
+		return nullptr;
+	}
+
+	// a "WHERE <ranking> IS NOT NULL" gives the subquery the NULL semantics of NEAREST BY
+	optional_ptr<LogicalFilter> filter;
+	optional_idx not_null_index;
+	if (projection.children[0]->type == LogicalOperatorType::LOGICAL_FILTER) {
+		filter = projection.children[0]->Cast<LogicalFilter>();
+		if (filter->HasProjectionMap()) {
+			return nullptr;
+		}
+		for (idx_t i = 0; i < filter->expressions.size(); i++) {
+			auto &expr = *filter->expressions[i];
+			if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL &&
+			    expr.Cast<BoundOperatorExpression>().GetChildren()[0]->Equals(*ranking)) {
+				not_null_index = i;
+				break;
+			}
+		}
+	}
+	const bool include_null_rankings = !not_null_index.IsValid();
+	auto null_order = DBConfig::GetConfig(context).ResolveNullOrder(context, order_node.type, order_node.null_order);
+	if (include_null_rankings && null_order != OrderByNullType::NULLS_LAST) {
+		return nullptr;
+	}
+
+	// apart from the ranking and (for INNER joins) columns of the left side, the subquery must not be correlated
+	for (idx_t i = 0; i < projection.expressions.size(); i++) {
+		auto &expr = *projection.expressions[i];
+		if (i == ranking_index || (ref.type == JoinType::INNER && IsLeftColumnReference(expr, left_bindings))) {
+			continue;
+		}
+		if (HasCorrelatedColumns(expr) || expr.HasSubquery()) {
+			return nullptr;
+		}
+		// the nearest join evaluates the select list once per target row instead of once per pair
+		if (expr.IsVolatile()) {
+			return nullptr;
+		}
+		// and also for the target rows that the NOT NULL filter on the ranking removes
+		if (not_null_index.IsValid() && expr.CanThrow()) {
+			return nullptr;
+		}
+	}
+	if (filter) {
+		for (idx_t i = 0; i < filter->expressions.size(); i++) {
+			if (not_null_index.IsValid() && i == not_null_index.GetIndex()) {
+				continue;
+			}
+			auto &expr = *filter->expressions[i];
+			if (HasCorrelatedColumns(expr) || expr.HasSubquery() || expr.IsVolatile()) {
+				return nullptr;
+			}
+			// a barrier must not see the rows that the NOT NULL filter on the ranking removes
+			if (not_null_index.IsValid() && ExpressionBarrier::Contains(expr)) {
+				return nullptr;
+			}
+		}
+	}
+	auto &target_source = filter ? *filter->children[0] : *projection.children[0];
+	if (HasOuterReferences(target_source)) {
+		return nullptr;
+	}
+	if (!LogicalNearestJoin::SupportsTarget(target_source)) {
+		return nullptr;
+	}
+	// the binding of the subquery, which the rest of the query binds against
+	optional_ptr<Binding> subquery_binding;
+	for (auto &binding : binder.bind_context.GetBindingsList()) {
+		if (binding->GetIndex() == output.OutputIndex()) {
+			subquery_binding = *binding;
+		}
+	}
+	if (!subquery_binding || subquery_binding->GetColumnCount() != output.OutputCount()) {
+		return nullptr;
+	}
+
+	// rewrite the ranking to refer to the left side and to the columns returned by the target
+	auto ranking_expr = std::move(projection.expressions[ranking_index]);
+	auto ranking_type = ranking_expr->GetReturnType();
+	projection.expressions[ranking_index] = make_uniq<BoundConstantExpression>(Value(ranking_type));
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+	    ranking_expr, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {
+		    auto replacement = col.Depth() == 1 ? col.WithDepth(0) : col.WithBinding(output.GetOutputColumn(col));
+		    expr = std::move(replacement);
+	    });
+	if (not_null_index.IsValid()) {
+		filter->expressions.erase_at(not_null_index.GetIndex());
+		if (filter->expressions.empty()) {
+			projection.children[0] = std::move(filter->children[0]);
+		}
+	}
+	const auto order_type = order_node.type;
+	const auto nearest_count = limit.limit_val.GetConstantValue();
+	auto join = make_uniq<LogicalNearestJoin>(ref.type, std::move(ranking_expr), nearest_count, order_type, false);
+	join->include_null_rankings = include_null_rankings;
+
+	// returned rankings and left columns are bound to the ranking output and to the left side
+	for (idx_t out = 0; out < subquery_binding->GetColumnCount(); out++) {
+		auto proj_column = output.GetProjectionColumn(out);
+		if (proj_column == ranking_index) {
+			if (!join->OutputsRanking()) {
+				join->ranking_index = binder.GenerateTableIndex();
+			}
+			subquery_binding->RedirectColumn(out, join->GetRankingBinding());
+			continue;
+		}
+		auto &proj_expr = projection.expressions[proj_column];
+		if (IsLeftColumnReference(*proj_expr, left_bindings)) {
+			auto left_binding = proj_expr->Cast<BoundColumnRefExpression>().Binding();
+			subquery_binding->RedirectColumn(out, left_binding);
+		}
+	}
+	for (auto &proj_expr : projection.expressions) {
+		if (IsLeftColumnReference(*proj_expr, left_bindings)) {
+			proj_expr = make_uniq<BoundConstantExpression>(Value(proj_expr->GetReturnType()));
+		}
+	}
+
+	// drop the LIMIT and ORDER BY
+	if (prune) {
+		prune->children[0] = std::move(order.children[0]);
+	} else {
+		auto target = std::move(order.children[0]);
+		for (auto &binding : binder.bind_context.GetBindingsList()) {
+			binding->ReplaceNullExtendedInput(*right, *target);
+		}
+		right = std::move(target);
+	}
+	join->children.push_back(std::move(left));
+	join->children.push_back(std::move(right));
+	return std::move(join);
+}
+
 unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(ClientContext &context, JoinType type,
                                                               JoinRefType reftype,
                                                               unique_ptr<LogicalOperator> left_child,
@@ -442,6 +738,10 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundJoinRef &ref) {
 	if (ref.lateral) {
 		if (ref.type == JoinType::MARK) {
 			throw NotImplementedException("Unsupported explicit MARK join conditions");
+		}
+		auto nearest_join = TryPlanLateralNearestJoin(*this, ref, left, right);
+		if (nearest_join) {
+			return nearest_join;
 		}
 		auto new_plan = PlanLateralJoin(std::move(left), std::move(right), ref.correlated_columns, ref.type,
 		                                std::move(ref.condition));

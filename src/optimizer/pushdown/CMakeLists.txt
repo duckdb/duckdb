@@ -11,6 +11,7 @@ add_library_unity(
   pushdown_left_join.cpp
   pushdown_mark_join.cpp
   pushdown_materialized_cte.cpp
+  pushdown_nearest_join.cpp
   pushdown_outer_join.cpp
   pushdown_projection.cpp
   pushdown_recursive_cte.cpp

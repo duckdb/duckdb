@@ -16,6 +16,11 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/planner/expression_binder/lateral_binder.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_nearest_join.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 
 namespace duckdb {
@@ -140,51 +145,98 @@ BoundStatement Binder::BindJoin(Binder &parent_binder, TableRef &ref) {
 	return result;
 }
 
-//! The name under which the target of a NEAREST BY join remains visible to the outer query
-static Identifier GetNearestTargetAlias(const TableRef &target) {
-	if (!target.alias.empty()) {
-		return target.alias;
-	}
-	if (target.type == TableReferenceType::BASE_TABLE) {
-		return target.Cast<BaseTableRef>().Table();
-	}
-	return Identifier();
-}
-
 BoundStatement Binder::BindNearestJoin(JoinRef &ref) {
-	// NEAREST BY is sugar for a lateral join against the top-k rows of the target:
-	//   <left> JOIN (SELECT * FROM <target> WHERE <ranking> IS NOT NULL
-	//                ORDER BY <ranking> LIMIT <k>) <target_alias> ON TRUE
-	auto select_node = make_uniq<SelectNode>();
-	select_node->select_list.push_back(make_uniq<StarExpression>());
-	auto target_alias = GetNearestTargetAlias(*ref.right);
-	select_node->from_table = std::move(ref.right);
+	auto join = make_uniq<BoundJoinRef>(JoinRefType::REGULAR);
+	join->type = ref.type;
+	join->delim_flipped = false;
+	join->left_binder = Binder::CreateBinder(context, this);
+	join->right_binder = Binder::CreateBinder(context, this);
+	auto &left_binder = *join->left_binder;
+	auto &right_binder = *join->right_binder;
+	left_binder.from_clause_lateral_scopes = from_clause_lateral_scopes;
+	right_binder.from_clause_lateral_scopes = from_clause_lateral_scopes + 1;
 
-	// Drop candidates whose ranking expression is NULL (they never rank)
-	select_node->where_clause =
-	    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, ref.ranking_expression->Copy());
+	join->left = left_binder.BindJoin(*this, *ref.left);
+	unique_ptr<Expression> ranking;
+	bool correlated_target;
+	{
+		LateralBinder lateral_binder(left_binder, context);
+		right_binder.BeginSubqueryBind(left_binder, lateral_binder);
+		join->right = right_binder.BindJoin(*this, *ref.right);
+		correlated_target = !right_binder.correlated_columns.empty();
+		// names in the ranking resolve to the target before the left side
+		WhereBinder ranking_binder(right_binder, context);
+		ranking_binder.target_type = LogicalType::INVALID;
+		ranking = ranking_binder.Bind(*ref.ranking_expression);
+		right_binder.FinishSubqueryBind();
+	}
+	join->correlated_columns = right_binder.correlated_columns;
+	bool references_parent = !left_binder.correlated_columns.empty();
+	for (auto &correlated : join->correlated_columns) {
+		if (correlated.depth == 1) {
+			join->lateral = true;
+		} else {
+			references_parent = true;
+		}
+	}
 
-	auto order_modifier = make_uniq<OrderModifier>();
-	order_modifier->orders.emplace_back(ref.nearest_order_type, OrderByNullType::ORDER_DEFAULT,
-	                                    std::move(ref.ranking_expression));
-	select_node->modifiers.push_back(std::move(order_modifier));
+	BoundStatement result;
+	result.types = join->left.types;
+	result.names = join->left.names;
+	result.types.insert(result.types.end(), join->right.types.begin(), join->right.types.end());
+	result.names.insert(result.names.end(), join->right.names.begin(), join->right.names.end());
+	if (ref.type == JoinType::LEFT) {
+		for (auto &binding : right_binder.bind_context.GetBindingsList()) {
+			binding->SetNullExtended(*join->right.plan);
+		}
+	}
+	bind_context.AddContext(std::move(left_binder.bind_context));
+	bind_context.AddContext(std::move(right_binder.bind_context));
 
-	auto limit_modifier = make_uniq<LimitModifier>();
-	limit_modifier->limit = ConstantExpression::Integer(NumericCast<int64_t>(ref.nearest_count));
-	select_node->modifiers.push_back(std::move(limit_modifier));
+	// A LogicalNearestJoin ranks the pairs of two independent inputs, and evaluates the ranking once per pair.
+	// A ranking that does not reference the left side only has to rank the target once.
+	const bool independent_inputs = join->lateral && !correlated_target && !references_parent &&
+	                                !ranking->HasSubquery() && !ranking->IsVolatile() &&
+	                                LogicalNearestJoin::SupportsTarget(*join->right.plan);
+	if (independent_inputs) {
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    ranking, [&](BoundColumnRefExpression &col, unique_ptr<Expression> &expr) {
+			    if (col.Depth() == 1) {
+				    auto left_ref = col.WithDepth(0);
+				    expr = std::move(left_ref);
+			    }
+		    });
+		auto nearest_join = make_uniq<LogicalNearestJoin>(ref.type, std::move(ranking), ref.nearest_count,
+		                                                  ref.nearest_order_type, ref.nearest_approx);
+		nearest_join->children.push_back(std::move(join->left.plan));
+		nearest_join->children.push_back(std::move(join->right.plan));
+		result.plan = std::move(nearest_join);
+		return result;
+	}
 
-	auto select_statement = make_uniq<SelectStatement>();
-	select_statement->node = std::move(select_node);
-
-	auto lateral_join = make_uniq<JoinRef>(JoinRefType::REGULAR);
-	lateral_join->type = ref.type;
-	lateral_join->left = std::move(ref.left);
-	auto target = make_uniq<SubqueryRef>(std::move(select_statement), std::move(target_alias));
-	target->lateral = SubqueryLateralType::FROM_CLAUSE_WRAPPER;
-	lateral_join->right = std::move(target);
-	lateral_join->condition = ConstantExpression::Boolean(true);
-	lateral_join->query_location = ref.query_location;
-	return Bind(*lateral_join);
+	// Otherwise the target is ranked for every left row, by a lateral join with the nearest rows of a single row
+	//   <left> JOIN LATERAL (SELECT * FROM (SELECT 1) JOIN <target> NEAREST <k> BY <ranking>) ON TRUE
+	PlanSubqueries(ranking, join->right.plan);
+	auto nearest_join = make_uniq<LogicalNearestJoin>(JoinType::INNER, std::move(ranking), ref.nearest_count,
+	                                                  ref.nearest_order_type, ref.nearest_approx);
+	nearest_join->children.push_back(make_uniq<LogicalDummyScan>(GenerateTableIndex()));
+	nearest_join->children.push_back(std::move(join->right.plan));
+	join->right.plan = std::move(nearest_join);
+	join->condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	// correlations with the parent binder, the lateral binder adds a level to those of the right side
+	for (const auto &col : left_binder.correlated_columns) {
+		if (col.depth >= 1) {
+			AddCorrelatedColumn(col);
+		}
+	}
+	for (auto col : right_binder.correlated_columns) {
+		if (col.depth > 1) {
+			col.depth--;
+			AddCorrelatedColumn(col);
+		}
+	}
+	result.plan = CreatePlan(*join);
+	return result;
 }
 
 BoundStatement Binder::Bind(JoinRef &ref) {

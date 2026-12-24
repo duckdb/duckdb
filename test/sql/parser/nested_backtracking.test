@@ -119,7 +119,7 @@ WITH a AS (WITH a AS (WITH a AS (DELETE FROM t) DELETE FROM t) DELETE FROM t) DE
 statement error
 FROM query('SELECT * FROM ' || repeat('t JOIN (', 100) || 't JOIN t NEAREST BY DISTANCE x' || repeat(') NEAREST BY DISTANCE x', 100));
 ----
-<REGEX>:Binder Error.*Ambiguous reference to table "t".*
+<REGEX>:Binder Error.*Ambiguous reference to.*
 
 statement error
 FROM query('SELECT * FROM ' || repeat('t JOIN (', 100) || 't JOIN t ON true' || repeat(') ON true', 100));

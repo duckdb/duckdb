@@ -1,0 +1,17 @@
+# name: test/sql/join/nearest/nearest_memory_top_n.test
+# description: A nearest join whose ranking does not reference the left side does not keep the rows of the target
+# group: [nearest]
+
+statement ok
+SET memory_limit='64MB';
+
+statement ok
+SET temp_directory='';
+
+query III
+SELECT count(*), sum(t.y), max(length(t.s))
+FROM range(5) l(x)
+  JOIN (SELECT range AS y, repeat('x', 100) || range::VARCHAR AS s FROM range(1000000)) t
+  NEAREST 3 BY DISTANCE abs(t.y - 500000);
+----
+15	7500000	106

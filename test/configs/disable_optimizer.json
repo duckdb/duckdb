@@ -355,6 +355,12 @@
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"      ]
     },
     {
+      "reason": "Relies on the optimizer ranking the target of the nearest join once to stay within the memory limit.",
+      "paths": [
+        "test/sql/join/nearest/nearest_memory_top_n.test"
+      ]
+    },
+    {
       "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
       "paths": [
         "test/sql/json/issues/issue30624_projection_pushdown.test"
