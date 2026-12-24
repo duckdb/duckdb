@@ -13,6 +13,10 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
@@ -5836,4 +5840,32 @@ TEST_CASE("Tuple restriction costing removes only common alias dimensions", "[op
 		REQUIRE(estimate->rows < 25);
 	}
 	connection.Rollback();
+}
+
+static void PartialIdentity(DataChunk &args, ExpressionState &, Vector &result) {
+	auto writer = FlatVector::Writer<int64_t>(result, args.size());
+	for (auto entry : args.data[0].Values<int64_t>()) {
+		if (!entry.IsValid() || entry.GetValue() >= 2) {
+			writer.WriteNull();
+		} else {
+			writer.WriteValue(entry.GetValue());
+		}
+	}
+}
+
+TEST_CASE("A strictly monotone group key with special NULL handling can merge values",
+          "[optimizer][relation_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	ScalarFunction function("partial_identity", {LogicalType::BIGINT}, LogicalType::BIGINT, PartialIdentity);
+	function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	function.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing());
+	CreateScalarFunctionInfo info(function);
+	con.context->RegisterFunction(info);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ids AS SELECT i AS id FROM range(100000) r(i)"));
+	auto result = con.Query("EXPLAIN (FORMAT compact) SELECT partial_identity(id), count(*) FROM ids GROUP BY ALL");
+	REQUIRE_NO_FAIL(*result);
+	// all but two ids map to NULL, so the key keeps the half-input estimate, 3 real groups
+	REQUIRE_THAT(result->Collection().GetValue(1, 0).ToString(), Catch::Contains("GROUP_BY (est=50000)"));
 }
