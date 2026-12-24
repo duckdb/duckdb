@@ -1,0 +1,52 @@
+# name: benchmark/micro/optimizer/union_all_lateral_case_planning.benchmark
+# description: Planning UNION ALL branches with chained CROSS JOIN LATERAL wide CASE projections (DelimJoinCTERewriter)
+# group: [optimizer]
+
+name Union All Lateral Case Planning
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE resources AS SELECT i AS id, 'x' || i AS resource FROM range(100) t(i);
+SET VARIABLE union_lateral_sql = (
+	WITH arms AS (
+		SELECT string_agg(
+			format(
+				'WHEN length(resource) > {0} THEN upper(substr(CASE WHEN resource LIKE ''%k{1}%'' THEN ''v{1}'' || resource WHEN resource IS NULL THEN NULL ELSE ''~'' END, 1, {2}))',
+				i % 7, i, 20 + i
+			),
+			' ' ORDER BY i
+		) AS arm_sql
+		FROM range(20) t(i)
+	),
+	branches AS (
+		SELECT
+			t,
+			(
+				SELECT string_agg(
+					format(
+						'CROSS JOIN LATERAL (SELECT CASE {0} ELSE NULL END AS c{1}_v) AS _l{2}_{1}',
+						arms.arm_sql, l, t
+					),
+					' ' ORDER BY l
+				)
+				FROM range(8) ls(l), arms
+			) AS lateral_sql,
+			(
+				SELECT string_agg(format('_l{0}_{1}.c{1}_v AS col{0}_{1}', t, l), ', ' ORDER BY l)
+				FROM range(8) ls(l)
+			) AS proj_sql
+		FROM range(12) ts(t)
+	)
+	SELECT 'SELECT * FROM (' || string_agg(
+		format(
+			'SELECT r.id + {0} AS id, {1} FROM resources r {2} WHERE EXISTS (SELECT 1 FROM resources r2 WHERE r2.id = r.id)',
+			t, proj_sql, lateral_sql
+		),
+		' UNION ALL ' ORDER BY t
+	) || ') u'
+	FROM branches
+);
+
+run
+PREPARE union_all_lateral_case AS FROM query(getvariable('union_lateral_sql'));
