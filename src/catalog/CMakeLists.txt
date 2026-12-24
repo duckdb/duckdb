@@ -15,7 +15,9 @@ add_library_unity(
   dependency_list.cpp
   dependency_catalog_set.cpp
   entry_lookup_info.cpp
-  similar_catalog_entry.cpp)
+  similar_catalog_entry.cpp
+  system_catalog.cpp
+  system_catalog_set.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_catalog>
     PARENT_SCOPE)

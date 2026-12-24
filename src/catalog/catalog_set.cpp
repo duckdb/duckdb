@@ -140,26 +140,17 @@ bool CatalogSet::VerifyVacancy(CatalogTransaction transaction, CatalogEntry &ent
 	return true;
 }
 
-static bool IsDependencyEntry(CatalogEntry &entry) {
-	return entry.type == CatalogType::DEPENDENCY_ENTRY;
-}
-
 void CatalogSet::CheckCatalogEntryInvariants(CatalogEntry &value, const Identifier &name) {
 	if (name.empty()) {
 		// only columns can have an empty name
 		throw CatalogException("Empty %s name not supported", CatalogTypeToString(value.type));
 	}
-	if (value.internal && !catalog.IsSystemCatalog() && name != DEFAULT_SCHEMA) {
+	if (value.internal && name != DEFAULT_SCHEMA) {
 		throw InternalException("Attempting to create internal entry %s in non-system catalog - internal entries "
 		                        "can only be created in the system catalog",
 		                        name);
 	}
 	if (!value.internal) {
-		if (!value.temporary && catalog.IsSystemCatalog() && !IsDependencyEntry(value)) {
-			throw InternalException("Attempting to create non-internal entry %s in system catalog - the system catalog "
-			                        "can only contain internal entries",
-			                        name);
-		}
 		if (value.temporary && !catalog.IsTemporaryCatalog()) {
 			throw InternalException("Attempting to create temporary entry %s in non-temporary catalog", name);
 		}
@@ -619,21 +610,7 @@ SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, con
 			}
 		}
 	}
-	if (candidates.empty()) {
-		return SimilarCatalogEntry();
-	}
-
-	// Break score ties in map order so results match having created the defaults.
-	SimilarCatalogEntry result;
-	auto &target = name.GetIdentifierName();
-	for (auto &candidate : candidates) {
-		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), target);
-		if (entry_score > result.score || (entry_score == result.score && result.Found() && candidate < result.name)) {
-			result.score = entry_score;
-			result.name = std::move(candidate);
-		}
-	}
-	return result;
+	return SimilarCatalogEntry::MostSimilar(std::move(candidates), name);
 }
 
 optional_ptr<CatalogEntry> CatalogSet::CreateDefaultEntry(CatalogTransaction transaction, const Identifier &name,

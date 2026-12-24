@@ -150,7 +150,8 @@ void TestFunctionTransactions(DuckDB &db) {
 		kind.create(con, rollback_name);
 		REQUIRE(FunctionExists(con, kind, rollback_name));
 		REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
-		REQUIRE(!FunctionExists(con, kind, rollback_name));
+		// macros live in the (transactional) main catalog, other functions in the non-transactional system catalog
+		REQUIRE(FunctionExists(con, kind, rollback_name) == !kind.persisted);
 
 		REQUIRE(FunctionExists(other, kind, auto_name));
 		REQUIRE(FunctionExists(other, kind, commit_name));

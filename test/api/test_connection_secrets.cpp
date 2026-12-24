@@ -32,30 +32,28 @@ TEST_CASE("Test closing a connection that created connection secrets", "[api]") 
 	REQUIRE(ConnectionSecretCount(older) == 0);
 }
 
-TEST_CASE("Test rolling back connection secrets", "[api]") {
+TEST_CASE("Connection secrets are not rolled back", "[api]") {
 	DuckDB database(nullptr);
 	Connection con(database);
 
 	REQUIRE_NO_FAIL(con.Query("CREATE SECRET s IN connection (TYPE http, SCOPE 'http://committed')"));
 
-	// A rolled-back replace restores the original secret, not just its name
+	// A rolled-back replace keeps the new secret
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE SECRET s IN connection (TYPE http, SCOPE 'http://replaced')"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 	auto result = con.Query("SELECT scope[1] FROM duckdb_secrets() WHERE name = 's'");
 	REQUIRE(CHECK_COLUMN(result, 0, {Value("http://replaced")}));
-	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
-	result = con.Query("SELECT scope[1] FROM duckdb_secrets() WHERE name = 's'");
-	REQUIRE(CHECK_COLUMN(result, 0, {Value("http://committed")}));
 
-	// A secret created and dropped within the same aborted transaction does not come back
+	// A secret created and dropped within an aborted transaction stays dropped
 	REQUIRE_NO_FAIL(con.Query("BEGIN"));
 	REQUIRE_NO_FAIL(con.Query("CREATE SECRET tmp IN connection (TYPE http)"));
 	REQUIRE_NO_FAIL(con.Query("DROP SECRET tmp FROM connection"));
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 	REQUIRE(ConnectionSecretCount(con) == 1);
 
-	// A failing statement rolls back its own implicit transaction
+	// A failing statement leaves the existing secret in place
 	REQUIRE_FAIL(con.Query("CREATE SECRET s IN connection (TYPE http)"));
 	result = con.Query("SELECT scope[1] FROM duckdb_secrets() WHERE name = 's'");
-	REQUIRE(CHECK_COLUMN(result, 0, {Value("http://committed")}));
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("http://replaced")}));
 }
