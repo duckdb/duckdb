@@ -1,0 +1,93 @@
+# name: test/sql/attach/attach_rollback_multiple.test
+# description: A rollback detaches every database the transaction attached, and only those
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS kept
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+CREATE TABLE db2.t AS SELECT 42 AS i
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
+----
+db1
+db2
+kept
+
+statement ok
+ROLLBACK
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
+----
+kept
+
+# the names can be attached again
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+COMMIT
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('db1', 'db2', 'kept') ORDER BY ALL
+----
+db1
+db2
+kept
+
+# databases cannot have comments
+query I
+SELECT comment FROM duckdb_databases() WHERE database_name = 'db1'
+----
+NULL
+
+# a failed commit detaches the databases the transaction attached
+statement ok
+CREATE TABLE t(i INTEGER)
+
+statement ok
+BEGIN
+
+statement ok
+ATTACH ':memory:' AS db3
+
+statement ok
+INSERT INTO t VALUES (1)
+
+statement ok
+SET debug_force_commit_failure = true
+
+statement error
+COMMIT
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false
+
+query I
+SELECT count(*) FROM duckdb_databases() WHERE database_name = 'db3'
+----
+0
+
+query I
+SELECT count(*) FROM t
+----
+0

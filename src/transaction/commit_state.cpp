@@ -423,7 +423,6 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		info->version_info->CommitWrite(transaction.GetTransactionId(), commit_id, *info, false);
 		break;
 	}
-	case UndoFlags::ATTACHED_DATABASE:
 	case UndoFlags::SEQUENCE_VALUE: {
 		break;
 	}
@@ -477,7 +476,6 @@ void CommitState::RevertCommit(UndoFlags type, data_ptr_t data) {
 		info->version_info->CommitWrite(transaction.commit_id, transaction_id, *info, false);
 		break;
 	}
-	case UndoFlags::ATTACHED_DATABASE:
 	case UndoFlags::SEQUENCE_VALUE: {
 		break;
 	}

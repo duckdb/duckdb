@@ -1629,9 +1629,15 @@ bool LocalFileSystem::RemoveDirectoryExtended(Context &context, const string &di
 void LocalFileSystem::RemoveFile(Context &context, const string &filename) {
 	auto unicode_path = NormalizePathAndConvertToUnicode(*this, filename, context);
 	if (!DeleteFileW(unicode_path.c_str())) {
+		auto last_error = GetLastError();
 		auto error = LocalFileSystem::GetLastErrorAsString();
 		auto abs_path = WindowsUtil::UnicodeToUTF8(unicode_path.c_str());
-		throw IOException("Failed to delete file \"%s\": %s", abs_path, error);
+		unordered_map<string, string> extra_info;
+		if (last_error == ERROR_FILE_NOT_FOUND || last_error == ERROR_PATH_NOT_FOUND) {
+			// what the POSIX remove reports for a missing file, so callers can tell it from other failures
+			extra_info["errno"] = std::to_string(ENOENT);
+		}
+		throw IOException(extra_info, "Failed to delete file \"%s\": %s", abs_path, error);
 	}
 }
 

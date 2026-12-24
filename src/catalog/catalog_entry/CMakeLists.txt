@@ -14,6 +14,7 @@ add_library_unity(
   pragma_function_catalog_entry.cpp
   schema_catalog_entry.cpp
   sequence_catalog_entry.cpp
+  system_schema_entry.cpp
   table_catalog_entry.cpp
   trigger_catalog_entry.cpp
   column_dependency_manager.cpp
