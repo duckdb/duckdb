@@ -280,6 +280,11 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 		add("TIMESTAMP_NS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ns_t, timestamp_tz_ns_t>);
 		add("TIMESTAMP_S", "TIMESTAMPTZ", CastFromNaive<timestamp_s_t, timestamp_tz_t>);
 		add("DATE", "TIMESTAMPTZ", CastFromNaive<date_t, timestamp_tz_t>);
+
+		add("TIMESTAMP", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_t, timestamp_tz_ns_t>);
+		add("TIMESTAMP_MS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ms_t, timestamp_tz_ns_t>);
+		add("TIMESTAMP_S", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_s_t, timestamp_tz_ns_t>);
+		add("DATE", "TIMESTAMPTZ_NS", CastFromNaive<date_t, timestamp_tz_ns_t>);
 	}
 };
 
@@ -428,7 +433,9 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		add("TIMESTAMPTZ", "TIMESTAMP_S", CastToNaive<timestamp_tz_t, timestamp_s_t>);
 
 		add("TIMESTAMPTZ_NS", "TIMESTAMP", CastToNaive<timestamp_tz_ns_t, timestamp_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_MS", CastToNaive<timestamp_tz_ns_t, timestamp_ms_t>);
 		add("TIMESTAMPTZ_NS", "TIMESTAMP_NS", CastToNaive<timestamp_tz_ns_t, timestamp_ns_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_S", CastToNaive<timestamp_tz_ns_t, timestamp_s_t>);
 	}
 };
 
@@ -532,6 +539,19 @@ static void CastToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 	});
 }
 
+static void CastNsToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
+	auto &info = input.GetBindData<ICUDateFunc::BindData>();
+	CalendarPtr calendar(info.calendar->Copy());
+	ExecuteCast<timestamp_tz_ns_t, dtime_tz_t>(input, [&](timestamp_tz_ns_t value, dtime_tz_t &result, string &error) {
+		timestamp_tz_t micros;
+		if (!TryCastTimestamp(value, micros)) {
+			error = CastExceptionText(value);
+			return false;
+		}
+		return ICUToTimeTZ::ToTimeTZ(calendar.get(), micros, result, &error);
+	});
+}
+
 static void CastFromTime(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
@@ -564,6 +584,7 @@ static void BindCastFromTime(cxx::ScalarFunction::BindInput &input) {
 
 void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
 	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ);
+	ICUCasts::Register(reg, "TIMESTAMPTZ_NS", "TIMETZ", true, BindCastToTimeTZ, CastNsToTimeTZ);
 	ICUCasts::Register(reg, "TIME", "TIMETZ", true, BindCastFromTime, CastFromTime);
 }
 
