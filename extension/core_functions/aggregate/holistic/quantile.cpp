@@ -113,7 +113,7 @@ QuantileBindData::QuantileBindData(const vector<Value> &quantiles_p) {
 }
 
 QuantileBindData::QuantileBindData(const QuantileBindData &other)
-    : FunctionData(other), order(other.order), desc(other.desc) {
+    : FunctionData(other), order(other.order), desc(other.desc), continuous(other.continuous) {
 	for (const auto &q : other.quantiles) {
 		quantiles.emplace_back(q);
 	}
@@ -123,9 +123,60 @@ unique_ptr<FunctionData> QuantileBindData::Copy() const {
 	return make_uniq<QuantileBindData>(*this);
 }
 
+//! Whether a DECIMAL quantile and a DOUBLE one have the same discrete rank for every row count n below 2^43: the
+//! DECIMAL has at most two fractional digits and the DOUBLE is the one nearest to it.
+//! The DECIMAL rank is ceil(n * q) in integer arithmetic. The DOUBLE rank rounds q and the product, which moves the
+//! product by at most n * (2^-52 + 2^-106) < 0.002, snaps it to an integer within n * 2^-50 < 0.008 of it and takes
+//! the ceiling otherwise. An exact product that is an integer is snapped to it. With two fractional digits any other
+//! exact product is at least 0.01 away from the integers around it: the rounded one stays between them and more than
+//! 0.008 above the lower one, so it is not snapped down and its ceiling is that of the exact product.
+//! A scale above 18 is left out: its integer arithmetic can overflow where the DOUBLE rank cannot.
+static bool DecimalQuantileRanksAsDouble(const QuantileValue &decimal, const double dbl) {
+	auto integral = decimal.integral;
+	auto scaling = decimal.scaling;
+	if (scaling > Hugeint::POWERS_OF_TEN[18]) {
+		return false;
+	}
+	while (scaling > 1 && integral % 10 == 0) {
+		integral /= 10;
+		scaling /= 10;
+	}
+	if (scaling > 100) {
+		return false;
+	}
+	// a division of two small integers is correctly rounded: this is the DOUBLE nearest to the quantile
+	return dbl == Hugeint::Cast<double>(integral) / Hugeint::Cast<double>(scaling);
+}
+
+//! Whether two discrete quantiles select the same row of every input
+static bool SameDiscreteQuantile(const QuantileValue &lhs, const QuantileValue &rhs) {
+	if (lhs == rhs) {
+		return true;
+	}
+	const auto lhs_decimal = lhs.val.type().id() == LogicalTypeId::DECIMAL;
+	const auto rhs_decimal = rhs.val.type().id() == LogicalTypeId::DECIMAL;
+	if (lhs_decimal == rhs_decimal) {
+		return false;
+	}
+	return lhs_decimal ? DecimalQuantileRanksAsDouble(lhs, rhs.dbl) : DecimalQuantileRanksAsDouble(rhs, lhs.dbl);
+}
+
 bool QuantileBindData::Equals(const FunctionData &other_p) const {
 	auto &other = other_p.Cast<QuantileBindData>();
-	return desc == other.desc && quantiles == other.quantiles && order == other.order;
+	if (desc != other.desc || continuous != other.continuous || order != other.order) {
+		return false;
+	}
+	if (quantiles.size() != other.quantiles.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < quantiles.size(); ++i) {
+		auto &lhs = quantiles[i];
+		auto &rhs = other.quantiles[i];
+		if (continuous ? lhs.dbl != rhs.dbl : !SameDiscreteQuantile(lhs, rhs)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 void QuantileBindData::Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
@@ -755,6 +806,11 @@ unique_ptr<FunctionData> BindQuantile(BindAggregateFunctionInput &input) {
 	return make_uniq<QuantileBindData>(quantiles);
 }
 
+static unique_ptr<FunctionData> ContinuousQuantileBindData(unique_ptr<FunctionData> bind_data) {
+	bind_data->Cast<QuantileBindData>().continuous = true;
+	return bind_data;
+}
+
 //===--------------------------------------------------------------------===//
 // Function definitions
 //===--------------------------------------------------------------------===//
@@ -917,7 +973,7 @@ struct ContinuousQuantileFunction {
 	}
 
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
-		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
+		auto bind_data = ContinuousQuantileBindData(QuantileBindData::Deserialize(deserializer, function));
 
 		auto &input_type = function.GetArguments()[0];
 		function.ReplaceImplementation(GetAggregate(input_type));
@@ -931,7 +987,7 @@ struct ContinuousQuantileFunction {
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
 		                                                                           : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
-		return BindQuantile(input);
+		return ContinuousQuantileBindData(BindQuantile(input));
 	}
 };
 
@@ -951,7 +1007,7 @@ struct ContinuousQuantileListFunction {
 	}
 
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundAggregateFunction &function) {
-		auto bind_data = QuantileBindData::Deserialize(deserializer, function);
+		auto bind_data = ContinuousQuantileBindData(QuantileBindData::Deserialize(deserializer, function));
 
 		auto &input_type = function.GetArguments()[0];
 		function.ReplaceImplementation(GetAggregate(input_type));
@@ -965,7 +1021,7 @@ struct ContinuousQuantileListFunction {
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
 		                                                                           : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
-		return BindQuantile(input);
+		return ContinuousQuantileBindData(BindQuantile(input));
 	}
 };
 
