@@ -33,9 +33,10 @@ unique_ptr<Connection> CreateExternalResourceCallbackConnection(DatabaseInstance
 }
 
 ResourceDeleter::ResourceDeleter(DatabaseInstance &db, string deleter_function_p, Value deleter_payload_p,
-                                 string resource_type_p, string resource_name_p)
+                                 string resource_type_p, string resource_name_p, string deleter_search_path_p)
     : db(db), deleter_function(std::move(deleter_function_p)), deleter_payload(std::move(deleter_payload_p)),
-      resource_type(std::move(resource_type_p)), resource_name(std::move(resource_name_p)) {
+      resource_type(std::move(resource_type_p)), resource_name(std::move(resource_name_p)),
+      deleter_search_path(std::move(deleter_search_path_p)) {
 }
 
 string ResourceDeleter::DeleteSQL() const {
@@ -56,14 +57,20 @@ void ResourceDeleter::Delete() {
 	// On a separate internal connection, since the current connection's context lock is held.
 	auto con = CreateExternalResourceCallbackConnection(db, nullptr);
 	// The deleter's own name was qualified at registration, but the names inside its body were not: they
-	// resolve on this fresh connection, so re-apply the type's captured search path first. A path that no
-	// longer applies (its catalog was detached) fails the teardown rather than resolving the body against
-	// the wrong catalog.
+	// resolve on this fresh connection, so re-apply the search path captured with the deleter when it was
+	// given, and the type's otherwise. A path that no longer applies (its catalog was detached) fails the
+	// teardown rather than resolving the body against the wrong catalog.
+	auto search_path = deleter_search_path;
 	string error;
 	try {
-		auto type = ExternalResourceTypeRegistry::Get(db).Lookup(resource_type);
-		if (type) {
-			ApplyTypeSearchPath(*con, *type, "external resource teardown");
+		if (!search_path.empty()) {
+			ApplySearchPath(*con, search_path, "the deleter's captured", "external resource teardown");
+		} else {
+			auto type = ExternalResourceTypeRegistry::Get(db).Lookup(resource_type);
+			if (type) {
+				search_path = type->search_path;
+				ApplyTypeSearchPath(*con, *type, "external resource teardown");
+			}
 		}
 		auto result = con->Query(sql);
 		if (result->HasError()) {
@@ -75,10 +82,12 @@ void ResourceDeleter::Delete() {
 	DUCKDB_LOG(db, ExternalResourceLogType, resource_type, resource_name, string("destroy"), error,
 	           Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, vector<Value>(), vector<Value>()));
 	if (!error.empty()) {
-		// A failed teardown is a leak, so fail loudly and say how to retry it manually.
+		// A failed teardown is a leak, so fail loudly and say how to retry it manually. The retry statement
+		// carries the search path the teardown would use, so it runs the deleter's body against the same names.
+		auto retry = search_path.empty() ? sql : "SET search_path = " + Value(search_path).ToSQLString() + "; " + sql;
 		throw IOException("external resource teardown failed: %s. The resource was NOT torn down; run `%s;` "
 		                  "to retry the teardown",
-		                  error, sql);
+		                  error, retry);
 	}
 }
 
@@ -90,15 +99,19 @@ void ResourceDeleter::TryDelete() {
 	}
 }
 
-void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, const string &caller) {
-	if (type.search_path.empty()) {
+void ApplySearchPath(Connection &con, const string &search_path, const string &description, const string &caller) {
+	if (search_path.empty()) {
 		return;
 	}
-	auto set_res = con.Query("SET search_path = " + Value(type.search_path).ToSQLString());
+	auto set_res = con.Query("SET search_path = " + Value(search_path).ToSQLString());
 	if (set_res->HasError()) {
-		throw InvalidInputException("%s: could not apply resource type \"%s\" registered search path (%s): %s", caller,
-		                            type.name, type.search_path, set_res->GetError());
+		throw InvalidInputException("%s: could not apply %s search path (%s): %s", caller, description, search_path,
+		                            set_res->GetError());
 	}
+}
+
+void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, const string &caller) {
+	ApplySearchPath(con, type.search_path, StringUtil::Format("resource type \"%s\" registered", type.name), caller);
 }
 
 string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> caller_context,

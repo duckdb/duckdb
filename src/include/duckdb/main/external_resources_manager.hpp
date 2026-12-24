@@ -25,6 +25,11 @@ struct ExternalResourceType;
 DUCKDB_API unique_ptr<Connection> CreateExternalResourceCallbackConnection(DatabaseInstance &db,
                                                                            optional_ptr<ClientContext> caller);
 
+//! Applies a captured search path to a callback connection, so unqualified callback names resolve as they did
+//! when captured. `description` says whose path it is and `caller` is the statement or function, both named in
+//! the error text. A no-op for an empty path.
+void ApplySearchPath(Connection &con, const string &search_path, const string &description, const string &caller);
+
 //! Applies the type's captured search path to a callback connection, so unqualified callback names resolve as
 //! they did at registration. `caller` is the statement or function named in the error text.
 void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, const string &caller);
@@ -54,6 +59,10 @@ struct ExternalResource {
 	//! Stored fully qualified where possible, see QualifyTableCallback.
 	string deleter_function;
 	Value deleter_payload;
+	//! The search path of the connection that gave the deleter, captured when its name resolved there, so the
+	//! names in its body keep resolving as they did when it was given. Empty for a deleter derived from the
+	//! type, whose captured search path applies instead.
+	string deleter_search_path;
 	//! True for a record REGISTER made without resolving its type. DESTROY derives the deleter of such a
 	//! record from the type; a record registered with an empty deleter on purpose has no teardown.
 	bool lazy = false;
@@ -69,8 +78,10 @@ string QualifyTableCallback(ClientContext &context, const string &name);
 //! resource down. Used to reap a resource on a failed CREATE and to run DESTROY.
 class ResourceDeleter {
 public:
+	//! `deleter_search_path` is the search path captured with a caller-given deleter; when empty, teardown
+	//! falls back to the type's captured search path.
 	ResourceDeleter(DatabaseInstance &db, string deleter_function, Value deleter_payload, string resource_type,
-	                string resource_name);
+	                string resource_name, string deleter_search_path = string());
 
 	//! The teardown query `SELECT * FROM <deleter_function>(<deleter_payload>)`, with the function name
 	//! safely quoted. Empty if there is no deleter. The single source of the teardown SQL.
@@ -86,6 +97,7 @@ private:
 	Value deleter_payload;
 	string resource_type;
 	string resource_name;
+	string deleter_search_path;
 };
 
 //! In-memory, instance-scoped manager of external resource instances (shared across connections). The

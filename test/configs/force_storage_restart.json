@@ -208,7 +208,8 @@
         "test/sql/attach/external_resource_register_records.test",
         "test/sql/attach/external_resource_register_from.test",
         "test/sql/attach/external_resource_statements.test",
-        "test/sql/attach/external_resource_type_autoload.test"
+        "test/sql/attach/external_resource_type_autoload.test",
+        "test/sql/attach/external_resource_deleter_search_path.test"
       ]
     },
     {

@@ -94,7 +94,9 @@ static ExternalResource DestroyExternalResource(ClientContext &client, const Bou
 	// Never blocked by a borrower: DESTROY is what stops the meter, so it cannot depend on a DETACH
 	// that may itself be refused. A stranded resource costs money; a dangling attachment costs nothing.
 	auto &db = DatabaseInstance::GetDatabase(client);
-	ResourceDeleter(db, deleter_function, instance->deleter_payload, instance->type, instance->name).Delete();
+	ResourceDeleter(db, deleter_function, instance->deleter_payload, instance->type, instance->name,
+	                instance->deleter_search_path)
+	    .Delete();
 	status = deleter_function.empty() ? STATUS_DEREGISTERED : STATUS_DESTROYED;
 	manager.Remove(instance->name, instance->type, instance->handle);
 	// Then clean up after it: the borrowing attachments now point at nothing, so detach them best-effort.

@@ -1,8 +1,10 @@
 #include "duckdb/function/table/system_functions.hpp"
 
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
@@ -261,6 +263,17 @@ static unique_ptr<FunctionData> RegisterExternalResourceBind(ClientContext &cont
 			auto deleter = StringValue::Get(np.second);
 			auto qualified = QualifyTableCallback(context, deleter);
 			resource.deleter_function = qualified.empty() ? deleter : qualified;
+			if (!qualified.empty()) {
+				// The deleter resolves here, so the names in its body must also keep resolving as they do on
+				// this connection: capture its search path for the teardown. The default path is captured as
+				// the default entry, so an empty capture always means a type-derived deleter.
+				auto &search_path = *ClientData::Get(context).catalog_search_path;
+				auto set_paths = search_path.GetSetPaths();
+				if (set_paths.empty()) {
+					set_paths.push_back(search_path.GetDefault());
+				}
+				resource.deleter_search_path = CatalogSearchEntry::ListToString(set_paths);
+			}
 		}
 	}
 	return_types.emplace_back(LogicalType::BOOLEAN);
