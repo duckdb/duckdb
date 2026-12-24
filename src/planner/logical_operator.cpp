@@ -347,6 +347,19 @@ vector<TableIndex> LogicalOperator::GetTableIndex() const {
 	return vector<TableIndex> {};
 }
 
+static void CopyPushdown(const LogicalOperator &source, LogicalOperator &copy) {
+	if (source.type == LogicalOperatorType::LOGICAL_GET) {
+		auto &get = copy.Cast<LogicalGet>();
+		if (get.function.copy_pushdown && !get.function.HasSerializationCallbacks()) {
+			get.function.copy_pushdown(source.Cast<LogicalGet>(), get);
+		}
+	}
+	D_ASSERT(source.children.size() == copy.children.size());
+	for (idx_t child_idx = 0; child_idx < source.children.size(); child_idx++) {
+		CopyPushdown(*source.children[child_idx], *copy.children[child_idx]);
+	}
+}
+
 unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const {
 	MemoryStream stream(Allocator::Get(context));
 	SerializationOptions options;
@@ -365,6 +378,8 @@ unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const 
 	stream.Rewind();
 	bound_parameter_map_t parameters;
 	auto op_copy = BinaryDeserializer::Deserialize<LogicalOperator>(stream, context, parameters);
+	// a scan without serialize callbacks was bound again from its arguments, not restored by its deserialize
+	CopyPushdown(*this, *op_copy);
 	return op_copy;
 }
 
