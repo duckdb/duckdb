@@ -2,8 +2,9 @@
 # description: Data-modifying CTEs can invalidate aggregate argument statistics
 # group: [optimizer]
 
+# Keep both tables used by the trigger in the temp catalog for pre-v2.0 storage.
 statement ok
-CREATE TABLE fact AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(60) t(i)
+CREATE TEMP TABLE fact AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(60) t(i)
 
 statement ok
 CREATE TABLE dim AS SELECT i::INTEGER AS id, i % 5 AS a, i % 3 AS b FROM range(15) t(i)
@@ -16,7 +17,7 @@ physical_plan	<REGEX>:.*combine_aggr.*
 
 # A write to a different table preserves the bounds on fact.den.
 statement ok
-CREATE TABLE audit (id INTEGER)
+CREATE TEMP TABLE audit (id INTEGER)
 
 query II
 EXPLAIN WITH ins AS (INSERT INTO audit VALUES (50) RETURNING id)
