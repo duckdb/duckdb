@@ -161,7 +161,8 @@ public:
 	//! Whether this thread has finished the work it has been assigned
 	bool TaskFinished() const;
 	//! Do the work this thread has been assigned
-	SourceResultType ExecuteTask(SortedRunMergerGlobalState &gstate, optional_ptr<DataChunk> chunk);
+	SourceResultType ExecuteTask(SortedRunMergerGlobalState &gstate, optional_ptr<DataChunk> chunk,
+	                             optional_ptr<SortedRun> target_run = nullptr);
 	//! Clear outstanding allocations
 	void Clear();
 
@@ -191,9 +192,10 @@ private:
 	void TemplatedScanPartition(SortedRunMergerGlobalState &gstate, DataChunk &chunk);
 
 	//! Materialize the merge
-	void MaterializePartition(SortedRunMergerGlobalState &gstate);
+	void MaterializePartition(SortedRunMergerGlobalState &gstate, optional_ptr<SortedRun> target_run = nullptr);
 	template <SortKeyType SORT_KEY_TYPE>
-	unique_ptr<SortedRun> TemplatedMaterializePartition(SortedRunMergerGlobalState &gstate);
+	unique_ptr<SortedRun> TemplatedMaterializePartition(SortedRunMergerGlobalState &gstate,
+	                                                    optional_ptr<SortedRun> target_run);
 
 public:
 	//! Types for templating
@@ -448,7 +450,8 @@ bool SortedRunMergerLocalState::TaskFinished() const {
 }
 
 SourceResultType SortedRunMergerLocalState::ExecuteTask(SortedRunMergerGlobalState &gstate,
-                                                        optional_ptr<DataChunk> chunk) {
+                                                        optional_ptr<DataChunk> chunk,
+                                                        optional_ptr<SortedRun> target_run) {
 	D_ASSERT(task != SortedRunMergerTask::FINISHED);
 	switch (task) {
 	case SortedRunMergerTask::COMPUTE_BOUNDARIES:
@@ -473,7 +476,7 @@ SourceResultType SortedRunMergerLocalState::ExecuteTask(SortedRunMergerGlobalSta
 			gstate.progress_scanned.fetch_add(chunk->size(), std::memory_order_relaxed);
 			progress_scanned += chunk->size();
 		} else {
-			MaterializePartition(gstate);
+			MaterializePartition(gstate, target_run);
 		}
 		if (!chunk || chunk->size() == 0) {
 			gstate.progress_scanned.fetch_add(merged_partition_count - progress_scanned, std::memory_order_relaxed);
@@ -840,18 +843,23 @@ void SortedRunMergerLocalState::TemplatedScanPartition(SortedRunMergerGlobalStat
 	sorted_run_scan_state.Scan(*gstate.merger.sorted_runs[0], sort_key_pointers, chunk);
 }
 
-void SortedRunMergerLocalState::MaterializePartition(SortedRunMergerGlobalState &gstate) {
+void SortedRunMergerLocalState::MaterializePartition(SortedRunMergerGlobalState &gstate,
+                                                     optional_ptr<SortedRun> target_run) {
 	unique_ptr<SortedRun> sorted_run;
 	switch (sort_key_type) {
 #define DUCKDB_SORT_KEY_CASE(SORT_KEY_TYPE)                                                                            \
 	case SortKeyType::SORT_KEY_TYPE:                                                                                   \
-		sorted_run = TemplatedMaterializePartition<SortKeyType::SORT_KEY_TYPE>(gstate);                                \
+		sorted_run = TemplatedMaterializePartition<SortKeyType::SORT_KEY_TYPE>(gstate, target_run);                    \
 		break;
 		DUCKDB_FOR_EACH_SORT_KEY_TYPE(DUCKDB_SORT_KEY_CASE)
 #undef DUCKDB_SORT_KEY_CASE
 	default:
 		throw NotImplementedException("SortedRunMergerLocalState::MaterializePartition for %s",
 		                              EnumUtil::ToString(sort_key_type));
+	}
+
+	if (target_run) {
+		return;
 	}
 
 	// Add to global state
@@ -863,7 +871,8 @@ void SortedRunMergerLocalState::MaterializePartition(SortedRunMergerGlobalState 
 }
 
 template <SortKeyType SORT_KEY_TYPE>
-unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(SortedRunMergerGlobalState &gstate) {
+unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(SortedRunMergerGlobalState &gstate,
+                                                                               optional_ptr<SortedRun> target_run) {
 	using SORT_KEY = SortKey<SORT_KEY_TYPE>;
 	const auto merged_partition_keys = reinterpret_cast<SORT_KEY *>(merged_partition.get()) + merged_partition_index;
 
@@ -875,7 +884,12 @@ unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(S
 	TupleDataChunkState payload_data_input;
 	const auto payload_locations = FlatVector::GetDataMutable<data_ptr_t>(payload_data_input.row_locations);
 
-	auto sorted_run = gstate.merger.sorted_runs[0]->CreateRunForMaterialization();
+	unique_ptr<SortedRun> owned_run;
+	if (!target_run) {
+		owned_run = gstate.merger.sorted_runs[0]->CreateRunForMaterialization();
+		target_run = owned_run.get();
+	}
+	auto &sorted_run = *target_run;
 
 	while (merged_partition_index < merged_partition_count) {
 		const auto count = MinValue<idx_t>(merged_partition_count - merged_partition_index, STANDARD_VECTOR_SIZE);
@@ -892,38 +906,40 @@ unique_ptr<SortedRun> SortedRunMergerLocalState::TemplatedMaterializePartition(S
 		}
 
 		if (SORT_KEY::HAS_PAYLOAD) {
-			if (!sorted_run->payload_data->GetLayout().AllConstant()) {
-				sorted_run->payload_data->FindHeapPointers(payload_data_input, count);
+			if (!sorted_run.payload_data->GetLayout().AllConstant()) {
+				sorted_run.payload_data->FindHeapPointers(payload_data_input, count);
 			}
-			sorted_run->payload_append_state.chunk_state.heap_sizes.Reference(payload_data_input.heap_sizes);
-			sorted_run->payload_data->Build(sorted_run->payload_append_state.pin_state,
-			                                sorted_run->payload_append_state.chunk_state, 0, count);
-			sorted_run->payload_data->CopyRows(sorted_run->payload_append_state.chunk_state, payload_data_input,
-			                                   *FlatVector::IncrementalSelectionVector(), count);
+			sorted_run.payload_append_state.chunk_state.heap_sizes.Reference(payload_data_input.heap_sizes);
+			sorted_run.payload_data->Build(sorted_run.payload_append_state.pin_state,
+			                               sorted_run.payload_append_state.chunk_state, 0, count);
+			sorted_run.payload_data->CopyRows(sorted_run.payload_append_state.chunk_state, payload_data_input,
+			                                  *FlatVector::IncrementalSelectionVector(), count);
 
 			const auto new_payload_locations =
-			    FlatVector::GetData<const data_ptr_t>(sorted_run->payload_append_state.chunk_state.row_locations);
+			    FlatVector::GetData<const data_ptr_t>(sorted_run.payload_append_state.chunk_state.row_locations);
 			for (idx_t i = 0; i < count; i++) {
 				auto &key = merged_partition_keys[merged_partition_index + i];
 				key.SetPayload(new_payload_locations[i]);
 			}
 		}
 
-		sorted_run->key_append_state.chunk_state.heap_sizes.Reference(key_data_input.heap_sizes);
-		sorted_run->key_data->Build(sorted_run->key_append_state.pin_state, sorted_run->key_append_state.chunk_state, 0,
-		                            count);
-		sorted_run->key_data->CopyRows(sorted_run->key_append_state.chunk_state, key_data_input,
-		                               *FlatVector::IncrementalSelectionVector(), count);
+		sorted_run.key_append_state.chunk_state.heap_sizes.Reference(key_data_input.heap_sizes);
+		sorted_run.key_data->Build(sorted_run.key_append_state.pin_state, sorted_run.key_append_state.chunk_state, 0,
+		                           count);
+		sorted_run.key_data->CopyRows(sorted_run.key_append_state.chunk_state, key_data_input,
+		                              *FlatVector::IncrementalSelectionVector(), count);
 
 		merged_partition_index += count;
 	}
 
-	sorted_run->key_data->FinalizePinState(sorted_run->key_append_state.pin_state);
-	if (sorted_run->payload_data) {
-		sorted_run->payload_data->FinalizePinState(sorted_run->payload_append_state.pin_state);
+	if (owned_run) {
+		owned_run->key_data->FinalizePinState(owned_run->key_append_state.pin_state);
+		if (owned_run->payload_data) {
+			owned_run->payload_data->FinalizePinState(owned_run->payload_append_state.pin_state);
+		}
 	}
 
-	return sorted_run;
+	return owned_run;
 }
 
 //===--------------------------------------------------------------------===//
@@ -1276,6 +1292,32 @@ unique_ptr<SortedRun> SortedRunMerger::GetSortedRun(GlobalSourceState &global_st
 	auto res = std::move(gstate.materialized_partitions[0]);
 	gstate.materialized_partitions.clear();
 	return res;
+}
+
+unique_ptr<SortedRun> SortedRunMerger::MaterializeSingleSortedRun(ClientContext &context) {
+	if (total_count == 0) {
+		return nullptr;
+	}
+	auto target = sorted_runs[0]->CreateRunForMaterialization();
+	SortedRunMergerGlobalState gstate(context, *this);
+	SortedRunMergerLocalState lstate(gstate);
+	while (true) {
+		context.FastInterruptCheck();
+		if (!lstate.TaskFinished() || gstate.AssignTask(lstate)) {
+			lstate.ExecuteTask(gstate, nullptr, target.get());
+		} else {
+			break;
+		}
+	}
+	lstate.Clear();
+	target->key_data->FinalizePinState(target->key_append_state.pin_state);
+	target->key_data->Unpin();
+	if (target->payload_data) {
+		target->payload_data->FinalizePinState(target->payload_append_state.pin_state);
+		target->payload_data->Unpin();
+	}
+	target->external = true;
+	return target;
 }
 
 } // namespace duckdb
