@@ -72,35 +72,25 @@ struct TabCompletion {
 enum class RenderTruncation { NO_TRUNCATE, TRUNCATE_TOP, TRUNCATE_BOTTOM, TRUNCATE_BOTH };
 
 struct BufferedKeyPresses {
-	friend class NoDestructor<BufferedKeyPresses>;
-
 public:
-	static BufferedKeyPresses &Get();
-
-	static void BufferKeyPress(KeyPress key_press);
-	static bool TryGetKeyPress(KeyPress &result);
-	static bool HasMoreData();
+	void BufferKeyPress(KeyPress key_press);
+	bool TryGetKeyPress(KeyPress &result);
+	bool HasMoreData();
 
 private:
 	//! Remaining key presses that haven't been consumed yet
 	queue<KeyPress> remaining_presses;
-
-private:
-	BufferedKeyPresses();
 };
+
+class LinenoiseContext;
 
 class Linenoise {
 public:
-	Linenoise(int stdin_fd, int stdout_fd, char *buf, size_t buflen, const char *prompt);
+	Linenoise(LinenoiseContext &ctx, int stdin_fd, int stdout_fd, char *buf, size_t buflen, const char *prompt);
 
 public:
 	int Edit();
 
-	static void SetCompletionCallback(linenoiseCompletionCallback *fn);
-	static void SetFormatCallback(linenoiseFormatCallback *fn);
-
-	static void SetPrompt(const char *continuation, const char *continuationSelected, const char *scrollUpPrompt,
-	                      const char *scrollDownPrompt);
 	static size_t ComputeRenderWidth(const char *buf, size_t len);
 	static int GetRenderPosition(const char *buf, size_t len, int max_width, int *n);
 
@@ -179,10 +169,6 @@ public:
 	static CompletionType GetCompletionType(const char *data);
 	TabCompletion TabComplete() const;
 
-	static void EnableCompletionRendering();
-	static void DisableCompletionRendering();
-	static void EnableErrorRendering();
-	static void DisableErrorRendering();
 	static string GetTemporaryDirectory();
 	static bool Write(int fd, const char *data, idx_t size);
 
@@ -214,6 +200,7 @@ protected:
 	bool TryGetKeyPress(int fd, KeyPress &key_press);
 
 public:
+	LinenoiseContext &ctx;
 	int ifd;                                 /* Terminal stdin file descriptor. */
 	int ofd;                                 /* Terminal stdout file descriptor. */
 	char *buf;                               /* Edited line buffer. */

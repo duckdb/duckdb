@@ -9,6 +9,7 @@
 #pragma once
 
 #include <vector>
+#include <optional>
 #include <string>
 #include <cstdint>
 #include <memory>
@@ -19,6 +20,11 @@
 #include "duckdb/main/query_result.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/time_point.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#ifdef HAVE_LINENOISE
+#include "linenoise.h"
+#endif
 
 namespace duckdb_shell {
 using duckdb::make_uniq;
@@ -49,6 +55,7 @@ struct PagerState;
 struct ShellTableInfo;
 struct RenderingQueryResult;
 enum class HighlightElementType : uint32_t;
+struct HighlightElement;
 
 using idx_t = uint64_t;
 
@@ -170,16 +177,29 @@ enum class AutoFormatMode { NO_AUTO_FORMAT, AUTO_FORMAT_COMPLETE_STATEMENTS };
 ** State information about the database connection is contained in an
 ** instance of the following structure.
 */
+//! Deletes the connection only when the shell opened it itself (an embedded shell can borrow the host's connection)
+struct ShellConnectionDeleter {
+	bool owned = true;
+	void operator()(duckdb::Connection *connection) const {
+		if (owned) {
+			delete connection; // NOLINT: the shell owns connections it opened itself
+		}
+	}
+};
+using ShellConnection = std::unique_ptr<duckdb::Connection, ShellConnectionDeleter>;
+
 struct ShellState {
 public:
 	unique_ptr<duckdb::DuckDB> db;            /* The database */
-	unique_ptr<duckdb::Connection> conn;      /* The primary connection to the database */
+	ShellConnection conn;                     /* The primary connection to the database */
 	duckdb::DBConfig config;                  /* Config used for opening the database */
 	uint8_t doXdgOpen = 0;                    /* Invoke start/open/xdg-open in output_reset() */
 	int outCount = 0;                         /* Revert to stdout when reaching zero */
 	int lineno = 0;                           /* Line number of last line read from in */
 	FILE *in = nullptr;                       /* Read commands from this stream */
 	FILE *out = nullptr;                      /* Write results here */
+	FILE *std_out = stdout;                   /* What "stdout" means: the process's, or the host's when embedded */
+	FILE *std_err = stderr;                   /* What "stderr" means: the process's, or the host's when embedded */
 	int nErr = 0;                             /* Number of errors seen */
 	RenderMode mode = RenderMode::LINE;       /* An output mode setting */
 	RenderMode modePrior = RenderMode::LINE;  /* Saved mode */
@@ -277,8 +297,8 @@ public:
 	//! Name of our program
 	const char *program_name;
 
-	//! Whether or not syntax highlighting is enabled
-	bool highlighting_enabled = true;
+	//! The colors of the highlight elements, as the user configured them
+	vector<HighlightElement> highlight_elements;
 	//! Whether or not we are running in safe mode
 	bool safe_mode = false;
 	//! Whether or not we are highlighting errors
@@ -334,11 +354,60 @@ public:
 	ShellState();
 	~ShellState();
 
-	static ShellState &Get();
+	//! The shell of the process, for what has no other way to find its shell: a signal handler, and the CLI's main.
+	//! An embedded shell is never this one
 	static ShellState *&GetReference();
+	//! The shell that runs on a connection (set up by SetupConnection), nullptr for any other client context
+	static optional_ptr<ShellState> Find(duckdb::ClientContext &context);
+
+	//! Whether syntax highlighting is enabled
+	bool HighlightingEnabled() const;
+	void SetHighlighting(bool enabled);
+
+	//! Times the commands that are run (.timer)
+	struct Timer {
+		bool enabled = false;
+		//! Number of decimals printed for the real time
+		int digits = 3;
+		std::optional<duckdb::TimePoint> begin;
+		double user_begin = 0;
+		double sys_begin = 0;
+	} timer;
+	void BeginTimer();
+	void EndTimer();
+
+#ifdef HAVE_LINENOISE
+	//! The line editor's state: the terminal it reads from, the history, the callbacks
+	linenoiseContext line_editor = nullptr;
+	//! What the connection's progress bar was before SetupConnection
+	duckdb::progress_bar_display_create_func_t previous_display_create_func = nullptr;
+	bool connection_hooked = false;
+#endif
 
 	void Initialize();
 	void Destroy();
+	//! Prepares the shell to run inside a host process: its terminal is the given pair of file descriptors (a
+	//! pseudo-terminal), it uses `connection` (which must outlive the shell) or opens its own on `database`, and
+	//! it never touches the process's standard streams, signal handlers or working directory. Returns false (and
+	//! says why) when the terminal cannot be used.
+	bool SetupEmbedded(duckdb::DatabaseInstance &database, optional_ptr<duckdb::Connection> connection, int in_fd,
+	                   int out_fd, string &error);
+	//! Runs the interactive shell on the embedded terminal until it is quit. Returns the exit code
+	int RunEmbedded();
+	//! Interrupts the statement that runs, if there is one. Callable from any thread
+	void Interrupt();
+	//! Whether this shell runs inside a host process (see SetupEmbedded)
+	bool embedded = false;
+	int embedded_in_fd = -1;
+	int embedded_out_fd = -1;
+	//! The stream the embedded shell writes to (it owns it)
+	FILE *embedded_stream = nullptr;
+	//! Number of commands being executed (so that an interrupt has something to interrupt)
+	atomic<idx_t> executing {0};
+	//! Sets up the connection once it exists: progress bar, shell grammar, etc.
+	void SetupConnection();
+	//! Takes the shell's hooks off the connection, which a host may keep using
+	void DetachConnection();
 	void PushOutputMode();
 	void PopOutputMode();
 	void OutputCSV(const char *z, int bSep);
@@ -428,11 +497,13 @@ public:
 	bool ShouldUsePagerForSize(idx_t line_count, idx_t render_width);
 	//! The terminal height in rows, or 0 when it cannot be determined
 	idx_t GetScreenHeight();
+	//! The width of the terminal in columns
+	idx_t GetTerminalWidth() const;
 	idx_t GetMaxRenderWidth() const;
 	string GetSystemPager();
 	unique_ptr<PagerState> SetupPager();
 	static void StartPagerDisplay();
-	static void FinishPagerDisplay();
+	void FinishPagerDisplay();
 	void ClearTempFile();
 	void NewTempFile(const char *zSuffix);
 	int DoMetaCommand(const string &zLine);
@@ -440,6 +511,8 @@ public:
 	int RunSystemCommand(const string &command);
 	idx_t PrintHelp(const char *zPattern);
 
+	//! The entries of the history, multi-line ones with plain line ends
+	vector<string> GetHistory();
 	void ShellAddHistory(const char *line);
 	int ShellLoadHistory(const char *path);
 	int ShellSaveHistory(const char *path);
@@ -452,7 +525,7 @@ public:
 	bool ProcessFile(const string &file, InputMode input_mode = InputMode::FILE, bool default_duckdb_rc = false);
 	int ProcessInput(InputMode mode);
 	bool GetBailOnError(InputMode mode);
-	static bool SQLIsComplete(const char *zSql);
+	bool SQLIsComplete(const char *zSql);
 	static bool IsSpace(char c);
 	static bool IsDigit(char c);
 	static int64_t StringToInt(const string &arg);
@@ -520,6 +593,13 @@ public:
 	void PrintSQL(const string &sql);
 	string ReadFileContents(FILE *f);
 	string ReadFileContents(const string &filename);
+};
+
+//! Registered on the client context of the shell's connection: how what runs inside DuckDB finds its shell
+struct ShellContextState : public duckdb::ClientContextState {
+	explicit ShellContextState(ShellState &state) : state(state) {
+	}
+	ShellState &state;
 };
 
 struct PagerState {

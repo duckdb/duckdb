@@ -1,4 +1,5 @@
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #include "highlighting.hpp"
 #include "history.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -11,28 +12,6 @@
 #endif
 
 namespace duckdb {
-static const char *continuationPrompt = "  ";
-static const char *continuationSelectedPrompt = "  ";
-static const char *scrollUpPrompt = "^ ";
-static const char *scrollDownPrompt = "v ";
-static bool enableCompletionRendering = false;
-static bool enableErrorRendering = true;
-
-void Linenoise::EnableCompletionRendering() {
-	enableCompletionRendering = true;
-}
-
-void Linenoise::DisableCompletionRendering() {
-	enableCompletionRendering = false;
-}
-
-void Linenoise::EnableErrorRendering() {
-	enableErrorRendering = true;
-}
-
-void Linenoise::DisableErrorRendering() {
-	enableErrorRendering = false;
-}
 
 /* =========================== Line editing ================================= */
 
@@ -59,16 +38,12 @@ private:
 	std::string buffer;
 };
 
-void Linenoise::SetPrompt(const char *continuation, const char *continuationSelected, const char *scrollUp,
-                          const char *scrollDown) {
-	continuationPrompt = continuation;
-	continuationSelectedPrompt = continuationSelected;
-	scrollUpPrompt = scrollUp;
-	scrollDownPrompt = scrollDown;
+static duckdb_shell::ShellHighlight ShellHighlightFor(LinenoiseContext &ctx) {
+	return duckdb_shell::ShellHighlight(*static_cast<duckdb_shell::ShellState *>(ctx.user_data));
 }
 
-static void renderText(size_t &render_pos, char *&buf, size_t &len, size_t pos, size_t cols, size_t plen,
-                       std::string &highlight_buffer, bool highlight) {
+static void renderText(LinenoiseContext &ctx, size_t &render_pos, char *&buf, size_t &len, size_t pos, size_t cols,
+                       size_t plen, std::string &highlight_buffer, bool highlight) {
 	if (duckdb::Utf8Proc::IsValid(buf, len)) {
 		// utf8 in prompt, handle rendering
 		size_t remaining_render_width = cols - plen - 1;
@@ -105,7 +80,8 @@ static void renderText(size_t &render_pos, char *&buf, size_t &len, size_t pos, 
 		if (highlight) {
 			bool is_dot_command = buf[0] == '.' || buf[0] == '!';
 			auto tokens = Highlighting::Tokenize(buf, len, is_dot_command);
-			highlight_buffer = Highlighting::HighlightText(buf, len, start_pos, cpos, tokens);
+			auto highlighter = ShellHighlightFor(ctx);
+			highlight_buffer = Highlighting::HighlightText(highlighter, buf, len, start_pos, cpos, tokens);
 			buf = (char *)highlight_buffer.c_str();
 			len = highlight_buffer.size();
 		} else {
@@ -139,7 +115,8 @@ void Linenoise::RefreshSingleLine() const {
 	size_t render_pos = 0;
 	std::string highlight_buffer;
 
-	renderText(render_pos, render_buf, render_len, pos, ws.ws_col, plen, highlight_buffer, Highlighting::IsEnabled());
+	renderText(ctx, render_pos, render_buf, render_len, pos, ws.ws_col, plen, highlight_buffer,
+	           ctx.highlighting_enabled);
 
 	AppendBuffer append_buffer;
 	/* Cursor to left edge */
@@ -191,7 +168,7 @@ void Linenoise::RefreshSearch() {
 				max_render_size -= matches_text_length;
 			}
 			std::string highlight_buffer;
-			renderText(search_render_pos, search_buf, search_len, search_len, max_render_size, 0, highlight_buffer,
+			renderText(ctx, search_render_pos, search_buf, search_len, search_len, max_render_size, 0, highlight_buffer,
 			           false);
 			search_prompt = std::string(search_buf, search_len);
 			for (size_t i = search_render_pos; i < max_render_size; i++) {
@@ -203,7 +180,7 @@ void Linenoise::RefreshSearch() {
 			search_prompt += "> ";
 		}
 	}
-	auto old_highlighting = duckdb_shell::ShellHighlight::IsEnabled();
+	auto old_highlighting = ctx.highlighting_enabled;
 	Linenoise clone = *this;
 	prompt = search_prompt.c_str();
 	plen = search_prompt.size();
@@ -213,20 +190,20 @@ void Linenoise::RefreshSearch() {
 		len = no_matches_text.size();
 		pos = 0;
 		// don't highlight the "no_matches" text
-		duckdb_shell::ShellHighlight::SetHighlighting(false);
+		ctx.highlighting_enabled = false;
 	} else {
 		// if there are matches render the current history item
 		auto search_match = search_matches[search_index];
 		auto history_index = search_match.history_index;
 		auto cursor_position = search_match.match_end;
-		buf = (char *)History::GetEntry(history_index);
+		buf = (char *)ctx.history.GetEntry(history_index);
 		len = strlen(buf);
 		pos = cursor_position;
 	}
 	RefreshLine();
 
 	if (old_highlighting) {
-		duckdb_shell::ShellHighlight::SetHighlighting(true);
+		ctx.highlighting_enabled = true;
 	}
 	buf = clone.buf;
 	len = clone.len;
@@ -259,13 +236,13 @@ string Linenoise::AddContinuationMarkers(const char *buf, size_t len, int plen, 
 			bool is_cursor_row = rows == cursor_row;
 			const char *prompt;
 			if (is_cursor_row) {
-				prompt = continuationSelectedPrompt;
+				prompt = ctx.continuationSelectedPrompt;
 			} else if (truncate_top && rows == 2) {
-				prompt = scrollUpPrompt;
+				prompt = ctx.scrollUpPrompt;
 			} else if (truncate_bottom && NumericCast<idx_t>(rows) == rows_to_render + 1) {
-				prompt = scrollDownPrompt;
+				prompt = ctx.scrollDownPrompt;
 			} else {
-				prompt = continuationPrompt;
+				prompt = ctx.continuationPrompt;
 			}
 			if (!continuation_markers) {
 				prompt = "";
@@ -429,7 +406,7 @@ static void HandleBracketErrors(const vector<idx_t> &brackets, vector<idx_t> &er
 
 void Linenoise::AddErrorHighlighting(idx_t render_start, idx_t render_end, vector<highlightToken> &tokens) const {
 	static constexpr const idx_t MAX_ERROR_LENGTH = 2000;
-	if (!enableErrorRendering) {
+	if (!ctx.enableErrorRendering) {
 		return;
 	}
 	if (len >= MAX_ERROR_LENGTH) {
@@ -713,7 +690,7 @@ static bool IsCompletionCharacter(char c) {
 
 bool Linenoise::AddCompletionMarker(const char *buf, idx_t len, string &result_buffer,
                                     vector<highlightToken> &tokens) const {
-	if (!enableCompletionRendering) {
+	if (!ctx.enableCompletionRendering) {
 		return false;
 	}
 	if (!continuation_markers) {
@@ -857,7 +834,7 @@ void Linenoise::RefreshMultiLine() {
 	}
 
 	vector<highlightToken> tokens;
-	if (Highlighting::IsEnabled()) {
+	if (ctx.highlighting_enabled) {
 		bool is_dot_command = buf[0] == '.' || buf[0] == '!';
 		tokens = Highlighting::Tokenize(render_buf, render_len, is_dot_command);
 
@@ -898,8 +875,9 @@ void Linenoise::RefreshMultiLine() {
 		render_len = highlight_buffer.size();
 	}
 	if (duckdb::Utf8Proc::IsValid(render_buf, render_len)) {
-		if (Highlighting::IsEnabled()) {
-			highlight_buffer = Highlighting::HighlightText(render_buf, render_len, 0, render_len, tokens);
+		if (ctx.highlighting_enabled) {
+			auto highlighter = ShellHighlightFor(ctx);
+			highlight_buffer = Highlighting::HighlightText(highlighter, render_buf, render_len, 0, render_len, tokens);
 			render_buf = (char *)highlight_buffer.c_str();
 			render_len = highlight_buffer.size();
 		}
@@ -1015,7 +993,7 @@ void Linenoise::RefreshMultiLine() {
 			default:
 				break;
 			}
-			auto &element = duckdb_shell::ShellHighlight::GetHighlightElement(element_type);
+			auto &element = ShellHighlightFor(ctx).GetHighlightElement(element_type);
 			auto color = element.color;
 			auto intensity = element.intensity;
 			if (completion_idx.IsValid() && i == completion_idx.GetIndex()) {
@@ -1133,7 +1111,7 @@ void Linenoise::RefreshMultiLine() {
 /* Calls the two low level functions refreshSingleLine() or
  * refreshMultiLine() according to the selected mode. */
 void Linenoise::RefreshLine() {
-	if (Terminal::IsMultiline()) {
+	if (ctx.terminal.IsMultiline()) {
 		RefreshMultiLine();
 	} else {
 		RefreshSingleLine();

@@ -1,6 +1,7 @@
 #include "terminal.hpp"
 #include "history.hpp"
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #if defined(_WIN32) || defined(WIN32)
 #include <io.h>
 #define STDIN_FILENO  0
@@ -25,22 +26,34 @@
 
 namespace duckdb {
 
-static int mlmode = 1; /* Multi line mode. Default is multi line. */
-#if defined(_WIN32) || defined(WIN32)
-static HANDLE console_in = nullptr;
-static DWORD old_mode;
-#else
-static struct termios orig_termios; /* In order to restore at exit.*/
-#endif
-static int atexit_registered = 0; /* Register atexit just 1 time. */
-static int rawmode = 0;           /* For atexit() function to check if restore is needed*/
-static bool mouse_tracking = false;
+Terminal::Terminal(LinenoiseContext &ctx) : ctx(ctx) {
+}
+
+//! The terminal to restore when the process exits
+static Terminal *atexit_terminal = nullptr;
+
+Terminal::~Terminal() {
+	if (atexit_terminal == this) {
+		atexit_terminal = nullptr;
+	}
+}
+
+void Terminal::SetFileDescriptors(int input, int output) {
+	input_fd = input;
+	output_fd = output;
+}
+
+void Terminal::RestoreAtExit() {
+	restore_at_exit = true;
+}
+
 static const char *unsupported_term[] = {"dumb", "cons25", "emacs", NULL};
 
 /* At exit we'll try to fix the terminal to the initial conditions. */
 static void linenoiseAtExit(void) {
-	Terminal::DisableRawMode();
-	History::Free();
+	if (atexit_terminal) {
+		atexit_terminal->DisableRawMode();
+	}
 }
 
 #if defined(_WIN32) || defined(WIN32)
@@ -70,7 +83,7 @@ int Terminal::IsUnsupportedTerm() {
 }
 
 #if !defined(_WIN32) && !defined(WIN32)
-int EnableRawModeInternal(int fd) {
+int Terminal::EnableRawModeInternal(int fd) {
 	if (tcgetattr(fd, &orig_termios) == -1) {
 		errno = ENOTTY;
 		return -1;
@@ -104,7 +117,7 @@ int EnableRawModeInternal(int fd) {
 	return 0;
 }
 
-void DisableRawModeInternal(int fd) {
+void Terminal::DisableRawModeInternal(int fd) {
 	/* Don't even check the return value as it's too late. */
 	if (rawmode && tcsetattr(fd, TCSADRAIN, &orig_termios) != -1) {
 		rawmode = 0;
@@ -126,15 +139,15 @@ int Terminal::EnableRawMode() {
 	auto new_mode = old_mode & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
 	SetConsoleMode(console_in, new_mode);
 #else
-	int fd = STDIN_FILENO;
+	int fd = input_fd;
 
 	if (!isatty(fd)) {
 		errno = ENOTTY;
 		return -1;
 	}
-	if (!atexit_registered) {
+	if (restore_at_exit && !atexit_terminal) {
+		atexit_terminal = this;
 		atexit(linenoiseAtExit);
-		atexit_registered = 1;
 	}
 	return EnableRawModeInternal(fd);
 #endif
@@ -150,7 +163,7 @@ void Terminal::DisableRawMode() {
 		console_in = nullptr;
 	}
 #else
-	int fd = STDIN_FILENO;
+	int fd = input_fd;
 	DisableRawModeInternal(fd);
 #endif
 }
@@ -161,8 +174,9 @@ void Terminal::EnableMouseTracking() {
 		return;
 	}
 	// Enable XTerm mouse tracking (normal tracking)
-	printf("\x1b[?1000h");
-	fflush(stdout);
+	if (write(output_fd, "\x1b[?1000h", 8) < 0) {
+		return;
+	}
 	mouse_tracking = true;
 #endif
 }
@@ -171,8 +185,9 @@ void Terminal::DisableMouseTracking() {
 	if (!mouse_tracking) {
 		return;
 	}
-	printf("\x1b[?1000l");
-	fflush(stdout);
+	if (write(output_fd, "\x1b[?1000l", 8) < 0) {
+		return;
+	}
 	mouse_tracking = false;
 #endif
 }
@@ -182,7 +197,7 @@ bool Terminal::IsMultiline() {
 }
 
 bool Terminal::IsAtty() {
-	return isatty(STDIN_FILENO);
+	return isatty(input_fd);
 }
 
 /* This function is called when linenoise() is called with the standard
@@ -236,11 +251,13 @@ int Terminal::EditRaw(char *buf, size_t buflen, const char *prompt) {
 	if (Terminal::EnableRawMode() == -1) {
 		return -1;
 	}
-	Linenoise l(STDIN_FILENO, STDOUT_FILENO, buf, buflen, prompt);
+	Linenoise l(ctx, input_fd, output_fd, buf, buflen, prompt);
 	count = l.Edit();
 	Terminal::BufferAvailableInput();
 	Terminal::DisableRawMode();
-	printf("\n");
+	if (write(output_fd, "\n", 1) < 0) {
+		// the terminal is gone: the line that was edited is returned all the same
+	}
 	return count;
 }
 
@@ -299,8 +316,8 @@ static int tryParseEnv(const char *env_var) {
  * and return it. On error -1 is returned, on success the position of the
  * cursor. */
 TerminalSize Terminal::GetCursorPosition() {
-	int ifd = STDIN_FILENO;
-	int ofd = STDOUT_FILENO;
+	int ifd = input_fd;
+	int ofd = output_fd;
 	TerminalSize ws;
 
 	char buf[32];
@@ -340,7 +357,7 @@ TerminalSize Terminal::GetCursorPosition() {
 }
 
 TerminalSize Terminal::TryMeasureTerminalSize() {
-	int ofd = STDOUT_FILENO;
+	int ofd = output_fd;
 	/* ioctl() failed. Try to query the terminal itself. */
 	TerminalSize start, result;
 
@@ -368,7 +385,7 @@ TerminalSize Terminal::TryMeasureTerminalSize() {
 	return result;
 }
 
-bool ParseTerminalColor(TerminalColor &color, const char *buf, idx_t buflen) {
+static bool ParseTerminalColor(BufferedKeyPresses &key_presses, TerminalColor &color, const char *buf, idx_t buflen) {
 	/* Parse it. */
 	// expected format is: \x1b]11;rgb:1e1e/1e1e/1e1e
 	static const char rgb_format[] = "\x1b]11;rgb:";
@@ -379,7 +396,7 @@ bool ParseTerminalColor(TerminalColor &color, const char *buf, idx_t buflen) {
 			break;
 		}
 		// not part of the rgb code - buffer the keypress
-		BufferedKeyPresses::BufferKeyPress((KEY_ACTION)buf[offset]);
+		key_presses.BufferKeyPress((KEY_ACTION)buf[offset]);
 	}
 	// now parse the actual r/g/b values
 	offset += rgb_length;
@@ -435,7 +452,7 @@ bool ParseTerminalColor(TerminalColor &color, const char *buf, idx_t buflen) {
 
 void Terminal::BufferAvailableInput() {
 	// consume available input and add it to the buffer
-	int ifd = STDIN_FILENO;
+	int ifd = input_fd;
 	if (!isatty(ifd)) {
 		return;
 	}
@@ -444,7 +461,7 @@ void Terminal::BufferAvailableInput() {
 		if (read(ifd, buf, 1) != 1) {
 			break;
 		}
-		BufferedKeyPresses::BufferKeyPress((KEY_ACTION)buf[0]);
+		ctx.key_presses.BufferKeyPress((KEY_ACTION)buf[0]);
 	}
 }
 
@@ -506,8 +523,8 @@ bool Terminal::TryGetBackgroundColor(TerminalColor &color, bool allow_probe) {
 	}
 	// keep pending input for the line editor
 	BufferAvailableInput();
-	int ifd = STDIN_FILENO;
-	int ofd = STDOUT_FILENO;
+	int ifd = input_fd;
+	int ofd = output_fd;
 	if (!isatty(ifd)) {
 		// if stdin is not the terminal - we need to open stdin manually
 		ifd = open("/dev/tty", O_RDWR);
@@ -519,7 +536,7 @@ bool Terminal::TryGetBackgroundColor(TerminalColor &color, bool allow_probe) {
 	}
 
 	if (EnableRawModeInternal(ifd) == -1) {
-		if (ifd != STDIN_FILENO) {
+		if (ifd != input_fd) {
 			close(ifd);
 		}
 		return false;
@@ -565,10 +582,10 @@ bool Terminal::TryGetBackgroundColor(TerminalColor &color, bool allow_probe) {
 		}
 		// the OSC 11 response (if any) is everything before the DA1 response
 		idx_t response_size = found_da1 ? da1_start : buf.size();
-		success = ParseTerminalColor(color, buf.c_str(), response_size);
+		success = ParseTerminalColor(ctx.key_presses, color, buf.c_str(), response_size);
 	}
 	DisableRawModeInternal(ifd);
-	if (ifd != STDIN_FILENO) {
+	if (ifd != input_fd) {
 		close(ifd);
 	}
 	return success;
@@ -591,7 +608,7 @@ TerminalSize Terminal::GetTerminalSize() {
 	// try ioctl first
 	{
 		struct winsize ws;
-		ioctl(1, TIOCGWINSZ, &ws);
+		ioctl(output_fd, TIOCGWINSZ, &ws);
 		result.ws_col = ws.ws_col;
 		result.ws_row = ws.ws_row;
 	}
@@ -626,7 +643,7 @@ TerminalSize Terminal::GetTerminalSize() {
 
 /* Clear the screen. Used to handle ctrl+l */
 void Terminal::ClearScreen() {
-	if (write(STDOUT_FILENO, "\x1b[H\x1b[2J", 7) <= 0) {
+	if (write(output_fd, "\x1b[H\x1b[2J", 7) <= 0) {
 		/* nothing to do, just to avoid warning. */
 	}
 }
@@ -634,8 +651,9 @@ void Terminal::ClearScreen() {
 /* Beep, used for completion when there is nothing to complete or when all
  * the choices were already shown. */
 void Terminal::Beep() {
-	fprintf(stderr, "\x7");
-	fflush(stderr);
+	if (write(output_fd, "\x7", 1) < 0) {
+		return;
+	}
 }
 
 EscapeSequence Terminal::ReadEscapeSequence(int ifd, KeyPress &key_press) {

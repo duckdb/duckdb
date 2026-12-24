@@ -11,6 +11,7 @@
 #endif
 #include "linenoise.h"
 #include "linenoise.hpp"
+#include "linenoise_context.hpp"
 #include "shortcuts.hpp"
 #include "history.hpp"
 #include "highlighting.hpp"
@@ -36,29 +37,20 @@
 
 namespace duckdb {
 
-static linenoiseCompletionCallback *completionCallback = NULL;
-static linenoiseFormatCallback *formatCallback = NULL;
-
 int linenoiseHistoryAdd(const char *line);
 
 /* ============================== Completion ================================ */
 
 /* Register a callback function to be called for tab-completion. */
-void Linenoise::SetCompletionCallback(linenoiseCompletionCallback *fn) {
-	completionCallback = fn;
-}
-
-/* Register a callback function to be called to format the input before returning it to the shell. */
-void Linenoise::SetFormatCallback(linenoiseFormatCallback *fn) {
-	formatCallback = fn;
+LinenoiseContext::LinenoiseContext() : terminal(*this), history(*this) {
 }
 
 void Linenoise::Format() {
-	if (!formatCallback) {
+	if (!ctx.formatCallback) {
 		return;
 	}
 	buf[len] = '\0';
-	char *formatted = formatCallback(buf);
+	char *formatted = ctx.formatCallback(buf, ctx.user_data);
 	if (!formatted) {
 		return;
 	}
@@ -121,13 +113,13 @@ CompletionType Linenoise::GetCompletionType(const char *type) {
 
 TabCompletion Linenoise::TabComplete() const {
 	TabCompletion result;
-	if (!completionCallback) {
+	if (!ctx.completionCallback) {
 		return result;
 	}
 	// complete based on the cursor position
 	auto prev_char = buf[pos];
 	buf[pos] = '\0';
-	completionCallback(buf, reinterpret_cast<linenoiseCompletions *>(&result));
+	ctx.completionCallback(buf, reinterpret_cast<linenoiseCompletions *>(&result), ctx.user_data);
 	buf[pos] = prev_char;
 	for (auto &completion : result.completions) {
 		idx_t copy_offset = pos;
@@ -157,7 +149,7 @@ bool Linenoise::CompleteLine(KeyPress &next_key) {
 	// we only start rendering completion suggestions once we start tabbing through them
 	render_completion_suggestion = false;
 	if (completions.empty()) {
-		Terminal::Beep();
+		ctx.terminal.Beep();
 	} else {
 		bool stop = false;
 		bool accept_completion = false;
@@ -593,7 +585,7 @@ void Linenoise::EditMoveWordRight() {
 
 /* Move cursor one row up. */
 bool Linenoise::EditMoveRowUp() {
-	if (!Terminal::IsMultiline()) {
+	if (!ctx.terminal.IsMultiline()) {
 		return false;
 	}
 	int rows, cols;
@@ -614,7 +606,7 @@ bool Linenoise::EditMoveRowUp() {
 
 /* Move cursor one row down. */
 bool Linenoise::EditMoveRowDown() {
-	if (!Terminal::IsMultiline()) {
+	if (!ctx.terminal.IsMultiline()) {
 		return false;
 	}
 	int rows, cols;
@@ -668,11 +660,11 @@ void Linenoise::EditMoveEndOfLine() {
 /* Substitute the currently edited line with the next or previous history
  * entry as specified by 'dir'. */
 void Linenoise::EditHistoryNext(HistoryScrollDirection dir) {
-	auto history_len = History::GetLength();
+	auto history_len = ctx.history.GetLength();
 	if (history_len > 1) {
 		/* Update the current history entry before to
 		 * overwrite it with the next one. */
-		History::Overwrite(history_len - 1 - history_index, buf);
+		ctx.history.Overwrite(history_len - 1 - history_index, buf);
 		/* Show the new entry */
 		switch (dir) {
 		case HistoryScrollDirection::LINENOISE_HISTORY_PREV:
@@ -697,10 +689,10 @@ void Linenoise::EditHistoryNext(HistoryScrollDirection dir) {
 			history_index = history_len - 1;
 			break;
 		}
-		strncpy(buf, History::GetEntry(history_len - 1 - history_index), buflen);
+		strncpy(buf, ctx.history.GetEntry(history_len - 1 - history_index), buflen);
 		buf[buflen - 1] = '\0';
 		len = pos = strlen(buf);
-		if (Terminal::IsMultiline() && dir == HistoryScrollDirection::LINENOISE_HISTORY_NEXT) {
+		if (ctx.terminal.IsMultiline() && dir == HistoryScrollDirection::LINENOISE_HISTORY_NEXT) {
 			pos = ColAndRowToPosition(1, len);
 		}
 		RefreshLine();
@@ -955,7 +947,7 @@ void Linenoise::AcceptSearch() {
 	if (search_index < search_matches.size()) {
 		// if there is a match - copy it into the buffer
 		auto match = search_matches[search_index];
-		auto history_entry = History::GetEntry(match.history_index);
+		auto history_entry = ctx.history.GetEntry(match.history_index);
 		auto history_len = strlen(history_entry);
 		if (history_len >= buflen) {
 			CancelSearch();
@@ -971,7 +963,7 @@ void Linenoise::AcceptSearch() {
 
 void Linenoise::PerformSearch() {
 	// we try to maintain the current match while searching
-	size_t current_match = History::GetLength();
+	size_t current_match = ctx.history.GetLength();
 	if (search_index < search_matches.size()) {
 		current_match = search_matches[search_index].history_index;
 	}
@@ -982,9 +974,9 @@ void Linenoise::PerformSearch() {
 	}
 	std::unordered_set<std::string> matches;
 	auto lsearch = duckdb::StringUtil::Lower(search_buf);
-	for (size_t i = History::GetLength(); i > 0; i--) {
+	for (size_t i = ctx.history.GetLength(); i > 0; i--) {
 		size_t history_index = i - 1;
-		auto lhistory = duckdb::StringUtil::Lower(History::GetEntry(history_index));
+		auto lhistory = duckdb::StringUtil::Lower(ctx.history.GetEntry(history_index));
 		if (matches.find(lhistory) != matches.end()) {
 			continue;
 		}
@@ -1085,7 +1077,7 @@ KeyPress Linenoise::Search(KeyPress key_press) {
 		AcceptSearch();
 		return CTRL_D;
 	case CTRL_L:
-		linenoiseClearScreen();
+		ctx.terminal.ClearScreen();
 		break;
 	case CTRL_P:
 		SearchPrev();
@@ -1152,12 +1144,12 @@ bool Linenoise::AllWhitespace(const char *z) {
 	return true;
 }
 
-Linenoise::Linenoise(int stdin_fd, int stdout_fd, char *buf, size_t buflen, const char *prompt)
-    : ifd(stdin_fd), ofd(stdout_fd), buf(buf), buflen(buflen), prompt(prompt), plen(strlen(prompt)) {
+Linenoise::Linenoise(LinenoiseContext &ctx, int stdin_fd, int stdout_fd, char *buf, size_t buflen, const char *prompt)
+    : ctx(ctx), ifd(stdin_fd), ofd(stdout_fd), buf(buf), buflen(buflen), prompt(prompt), plen(strlen(prompt)) {
 	pos = 0;
 	old_cursor_rows = 1;
 	len = 0;
-	ws = Terminal::GetTerminalSize();
+	ws = ctx.terminal.GetTerminalSize();
 	maxrows = 0;
 	history_index = 0;
 	y_scroll = 0;
@@ -1178,10 +1170,10 @@ Linenoise::Linenoise(int stdin_fd, int stdout_fd, char *buf, size_t buflen, cons
 }
 
 void Linenoise::HandleTerminalResize() {
-	if (!Terminal::IsMultiline()) {
+	if (!ctx.terminal.IsMultiline()) {
 		return;
 	}
-	TerminalSize new_size = Terminal::GetTerminalSize();
+	TerminalSize new_size = ctx.terminal.GetTerminalSize();
 	if (new_size.ws_col == ws.ws_col && new_size.ws_row == ws.ws_row) {
 		return;
 	}
@@ -1210,33 +1202,22 @@ void Linenoise::HandleTerminalResize() {
 	}
 }
 
-BufferedKeyPresses::BufferedKeyPresses() {
-}
-
-BufferedKeyPresses &BufferedKeyPresses::Get() {
-	static NoDestructor<BufferedKeyPresses> buffered_key_presses;
-	return *buffered_key_presses;
-}
-
 void BufferedKeyPresses::BufferKeyPress(KeyPress key_press) {
-	auto &instance = Get();
-	instance.remaining_presses.push(key_press);
+	remaining_presses.push(key_press);
 }
 
 bool BufferedKeyPresses::TryGetKeyPress(KeyPress &result) {
-	auto &instance = Get();
-	if (instance.remaining_presses.empty()) {
+	if (remaining_presses.empty()) {
 		return false;
 	}
-	result = instance.remaining_presses.front();
-	instance.remaining_presses.pop();
-	Linenoise::Log("Consumed 1 press, leaving %d presses to be processed", int(instance.remaining_presses.size()));
+	result = remaining_presses.front();
+	remaining_presses.pop();
+	Linenoise::Log("Consumed 1 press, leaving %d presses to be processed", int(remaining_presses.size()));
 	return true;
 }
 
 bool BufferedKeyPresses::HasMoreData() {
-	auto &instance = Get();
-	return !instance.remaining_presses.empty();
+	return !remaining_presses.empty();
 }
 
 #if defined(_WIN32) || defined(WIN32)
@@ -1257,9 +1238,9 @@ struct KeyPressEntry {
 #endif
 
 bool Linenoise::TryGetKeyPress(int fd, KeyPress &key_press) {
-	if (BufferedKeyPresses::TryGetKeyPress(key_press)) {
+	if (ctx.key_presses.TryGetKeyPress(key_press)) {
 		// there are still characters left to consume
-		has_more_data = BufferedKeyPresses::HasMoreData() || Terminal::HasMoreData(ifd);
+		has_more_data = ctx.key_presses.HasMoreData() || ctx.terminal.HasMoreData(ifd);
 		return true;
 	}
 #if defined(_WIN32) || defined(WIN32)
@@ -1275,14 +1256,14 @@ bool Linenoise::TryGetKeyPress(int fd, KeyPress &key_press) {
 			// check if there is more input to process
 			// if there are no events anymore, then just break and return our current set of input
 			DWORD event_count = 0;
-			if (!GetNumberOfConsoleInputEvents(Terminal::GetConsoleInput(), &event_count)) {
+			if (!GetNumberOfConsoleInputEvents(ctx.terminal.GetConsoleInput(), &event_count)) {
 				break;
 			}
 			if (event_count == 0) {
 				break;
 			}
 		}
-		if (!ReadConsoleInputW(Terminal::GetConsoleInput(), &rec, 1, &count)) {
+		if (!ReadConsoleInputW(ctx.terminal.GetConsoleInput(), &rec, 1, &count)) {
 			return false;
 		}
 		if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT) {
@@ -1388,7 +1369,7 @@ bool Linenoise::TryGetKeyPress(int fd, KeyPress &key_press) {
 	for (auto &key_action : key_presses) {
 		if (!key_action.is_unicode) {
 			// standard key press - just add it
-			BufferedKeyPresses::BufferKeyPress(key_action.key_press);
+			ctx.key_presses.BufferKeyPress(key_action.key_press);
 			continue;
 		}
 		auto allocate_size = key_action.unicode.size() * 10;
@@ -1430,14 +1411,14 @@ bool Linenoise::TryGetKeyPress(int fd, KeyPress &key_press) {
 			} else {
 				key_press.action = c;
 			}
-			BufferedKeyPresses::BufferKeyPress(key_press);
+			ctx.key_presses.BufferKeyPress(key_press);
 		}
 	}
 
 	// emit the first key press on the stack
-	if (BufferedKeyPresses::TryGetKeyPress(key_press)) {
+	if (ctx.key_presses.TryGetKeyPress(key_press)) {
 		// there are still characters left to consume
-		has_more_data = BufferedKeyPresses::HasMoreData();
+		has_more_data = ctx.key_presses.HasMoreData();
 		return true;
 	}
 	return false;
@@ -1450,14 +1431,14 @@ bool Linenoise::TryGetKeyPress(int fd, KeyPress &key_press) {
 	if (nread <= 0) {
 		return false;
 	}
-	has_more_data = Terminal::HasMoreData(ifd);
+	has_more_data = ctx.terminal.HasMoreData(ifd);
 	if (!has_more_data) {
 		HandleTerminalResize();
 	}
 	key_press.action = c;
 	if (key_press.action == ESC) {
 		// for ESC we need to read an escape sequence
-		key_press.sequence = Terminal::ReadEscapeSequence(ifd, key_press);
+		key_press.sequence = ctx.terminal.ReadEscapeSequence(ifd, key_press);
 	}
 	return true;
 #endif
@@ -1538,7 +1519,7 @@ vector<ShortcutEntry> GetShellShortcuts() {
 int Linenoise::Edit() {
 	/* The latest history entry is always our current buffer, that
 	 * initially is just an empty string. */
-	History::Add("");
+	ctx.history.Add("");
 
 	if (!Write(ofd, prompt, plen)) {
 		return -1;
@@ -1564,7 +1545,7 @@ int Linenoise::Edit() {
 		/* Only autocomplete when the callback is set. It returns < 0 when
 		 * there was an error reading from fd. Otherwise it will return the
 		 * character that should be handled next. */
-		if (key_press.action == TAB && completionCallback != NULL) {
+		if (key_press.action == TAB && ctx.completionCallback != NULL) {
 			if (has_more_data) {
 				// if there is more data, this tab character was added as part of copy-pasting data
 				// instead insert some spaces
@@ -1620,11 +1601,11 @@ int Linenoise::Edit() {
 				}
 			}
 #endif
-			if (Terminal::IsMultiline() && len > 0) {
+			if (ctx.terminal.IsMultiline() && len > 0) {
 				// check if this forms a complete SQL statement or not
 				buf[len] = '\0';
 				if (buf[0] != '.' && buf[0] != '!' && !AllWhitespace(buf) &&
-				    !duckdb_shell::ShellState::SQLIsComplete(buf)) {
+				    !static_cast<duckdb_shell::ShellState *>(ctx.user_data)->SQLIsComplete(buf)) {
 					// not a complete SQL statement yet! continuation
 					pos = len;
 					if (key_press.action != CTRL_G) {
@@ -1643,9 +1624,9 @@ int Linenoise::Edit() {
 			}
 			// final refresh before returning control to the shell
 			continuation_markers = false;
-			History::RemoveLastEntry();
+			ctx.history.RemoveLastEntry();
 			Format();
-			if (Terminal::IsMultiline()) {
+			if (ctx.terminal.IsMultiline()) {
 				if (pos == len) {
 					// already at the end - only refresh
 					RefreshLine();
@@ -1666,7 +1647,7 @@ int Linenoise::Edit() {
 		}
 		case CTRL_O:
 		case CTRL_C: /* ctrl-c */ {
-			if (Terminal::IsMultiline()) {
+			if (ctx.terminal.IsMultiline()) {
 				continuation_markers = false;
 				// force a refresh by setting pos to 0
 				pos = 0;
@@ -1697,16 +1678,16 @@ int Linenoise::Edit() {
 			if (len > 0) {
 				EditDelete();
 			} else {
-				History::RemoveLastEntry();
+				ctx.history.RemoveLastEntry();
 				return -1;
 			}
 			break;
 		case CTRL_Z: /* ctrl-z, suspends shell */
 #if defined(_WIN32) || defined(WIN32)
 #else
-			Terminal::DisableRawMode();
+			ctx.terminal.DisableRawMode();
 			raise(SIGTSTP);
-			Terminal::EnableRawMode();
+			ctx.terminal.EnableRawMode();
 #endif
 			RefreshLine();
 			break;
@@ -1829,7 +1810,7 @@ int Linenoise::Edit() {
 			EditMoveEndOfLine();
 			break;
 		case CTRL_L: /* ctrl+l, clear screen */
-			linenoiseClearScreen();
+			ctx.terminal.ClearScreen();
 			clear_screen = true;
 			RefreshLine();
 			break;
@@ -1840,7 +1821,7 @@ int Linenoise::Edit() {
 			EditInsertMulti("\r\n");
 			break;
 		case CTRL_Q: /* ctrl+q enables mouse tracking for a single click */
-			Terminal::EnableMouseTracking();
+			ctx.terminal.EnableMouseTracking();
 			break;
 		case CTRL_Y:
 			// unsupported
@@ -1992,7 +1973,7 @@ bool Linenoise::EditBufferWithEditor(const char *editor) {
 	FILE *f = fopen(temporary_file_name.c_str(), "w+");
 	if (!f) {
 		Log("could not open temporary file \"%s\": %s\n", temporary_file_name, strerror(errno));
-		Terminal::Beep();
+		ctx.terminal.Beep();
 		return false;
 	}
 
@@ -2002,9 +1983,9 @@ bool Linenoise::EditBufferWithEditor(const char *editor) {
 	if (write_len == 0) {
 		// if the current buffer is empty we are typing ".edit" as the first command
 		// edit the previous history entry
-		auto edit_index = History::GetLength();
+		auto edit_index = ctx.history.GetLength();
 		if (edit_index >= 2) {
-			auto history_entry = History::GetEntry(edit_index - 2);
+			auto history_entry = ctx.history.GetEntry(edit_index - 2);
 			if (history_entry) {
 				write_buffer = history_entry;
 				write_len = strlen(history_entry);
@@ -2017,14 +1998,14 @@ bool Linenoise::EditBufferWithEditor(const char *editor) {
 		Log("Failed to write data %s: %s\n", temporary_file_name, strerror(errno));
 		fclose(f);
 		remove(temporary_file_name.c_str());
-		Terminal::Beep();
+		ctx.terminal.Beep();
 		return false;
 	}
 	fclose(f);
 
 	/* call editor */
 	if (!EditFileWithEditor(temporary_file_name, editor)) {
-		Terminal::Beep();
+		ctx.terminal.Beep();
 		return false;
 	}
 
@@ -2033,7 +2014,7 @@ bool Linenoise::EditBufferWithEditor(const char *editor) {
 	if (!f) {
 		Log("Failed to open file%s: %s\n", temporary_file_name, strerror(errno));
 		remove(temporary_file_name.c_str());
-		Terminal::Beep();
+		ctx.terminal.Beep();
 		return false;
 	}
 
@@ -2056,14 +2037,14 @@ bool Linenoise::EditBufferWithEditor(const char *editor) {
 	}
 	if (ferror(f)) {
 		Log("Failed while reading back buffer %s: %s\n", temporary_file_name, strerror(errno));
-		Terminal::Beep();
+		ctx.terminal.Beep();
 	}
 	fclose(f);
 
 	/* remove temp file */
 	if (remove(temporary_file_name.c_str()) == -1) {
 		Log("Failed to remove file \"%s\": %s\n", temporary_file_name, strerror(errno));
-		Terminal::Beep();
+		ctx.terminal.Beep();
 		return false;
 	}
 
