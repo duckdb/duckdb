@@ -834,6 +834,47 @@ void ChunkVectorInfo::CommitAppend(transaction_t commit_id, idx_t start, idx_t e
 	}
 }
 
+void ChunkVectorInfo::AbortAppend(idx_t start, idx_t end) {
+	if (start == end) {
+		return;
+	}
+	recheck_compression = true;
+	// Mark the reverted rows as deleted at timestamp 0 (invisible to every transaction) before clearing their
+	// insert ids so no snapshot can ever observe them.
+	if (start == 0 && end == STANDARD_VECTOR_SIZE) {
+		FreeDeleteData();
+		constant_delete_id = 0;
+	} else if (delete_state != DeleteIdState::CONSTANT || constant_delete_id != 0) {
+		auto segment = allocator.GetHandle(GetInitializedDeletedPointer());
+		auto deleted = segment.GetPtr<transaction_t>();
+		for (idx_t i = start; i < end; i++) {
+			if (!IsDeleteId(deleted[i])) {
+				array_delete_count++;
+			}
+			deleted[i] = 0;
+		}
+	}
+	if (HasConstantInsertionId()) {
+		if (ConstantInsertId() != 0) {
+			if (start == 0) {
+				constant_insert_id = 0;
+			} else {
+				auto segment = allocator.GetHandle(GetInitializedInsertedPointer());
+				auto inserted = segment.GetPtr<transaction_t>();
+				for (idx_t i = start; i < end; i++) {
+					inserted[i] = 0;
+				}
+			}
+		}
+	} else {
+		auto segment = allocator.GetHandle(GetInsertedPointer());
+		auto inserted = segment.GetPtr<transaction_t>();
+		for (idx_t i = start; i < end; i++) {
+			inserted[i] = 0;
+		}
+	}
+}
+
 bool ChunkVectorInfo::Cleanup(VisibilityBound lowest_visibility_bound) const {
 	if (!HasConstantDeleteId() || ConstantDeleteId() != NOT_DELETED_ID) {
 		// if any rows are deleted (or marked as updated) we can't clean-up
