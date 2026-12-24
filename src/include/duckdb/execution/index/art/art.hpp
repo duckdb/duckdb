@@ -187,6 +187,8 @@ public:
 	//! ART key generation.
 	template <bool IS_NOT_NULL = false>
 	void GenerateKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const;
+	static void GenerateKeysForVersion(StorageVersion storage_version, ArenaAllocator &allocator, DataChunk &input,
+	                                   unsafe_vector<ARTKey> &keys);
 	void GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
 	                        unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys);
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,

@@ -5,6 +5,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/function/scalar/comparison_functions.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
@@ -110,9 +111,7 @@ public:
 		if (has_column) {
 			return nullptr;
 		}
-		return ExpressionIterator::PreorderReplace(
-		    std::move(predicate),
-		    [&](const Expression &child) -> unique_ptr<Expression> { return FoldConstant(child); });
+		return predicate;
 	}
 
 private:
@@ -198,17 +197,6 @@ private:
 		return nullptr;
 	}
 
-	unique_ptr<Expression> FoldConstant(const Expression &expr) const {
-		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT || !expr.IsFoldable()) {
-			return nullptr;
-		}
-		Value value;
-		if (!ExpressionExecutor::TryEvaluateScalar(input.context, expr, value)) {
-			return nullptr;
-		}
-		return make_uniq<BoundConstantExpression>(std::move(value));
-	}
-
 private:
 	const IndexScanTableInput &input;
 	const BoundIndex &index;
@@ -286,12 +274,9 @@ bool RejectsNullKeys(ClientContext &context, const Expression &predicate, idx_t 
 	return result.IsNull() || !BooleanValue::Get(result);
 }
 
-//! The filters of the table scan as predicates over the keys of the index.
-//! Empty unless they exclude every row with a NULL key, as an index does not have to contain those rows.
+//! Map the filters to the index keys without evaluating them.
 vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, const BoundIndex &index) {
 	const IndexKeyMapper mapper(input, index);
-	const auto key_count = index.unbound_expressions.size();
-	vector<bool> rejects_null(key_count, false);
 	vector<IndexScanPredicate> result;
 
 	input.filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
@@ -302,35 +287,12 @@ vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, co
 		vector<IndexScanPredicate> conjuncts;
 		SplitFilter(*filter.expr, false, conjuncts);
 		for (auto &conjunct : conjuncts) {
-			auto predicate = mapper.ToKeySpace(std::move(conjunct.expression), columns);
-			if (!predicate) {
-				continue;
+			conjunct.expression = mapper.ToKeySpace(std::move(conjunct.expression), columns);
+			if (conjunct.expression) {
+				result.push_back(std::move(conjunct));
 			}
-			vector<bool> uses_key(key_count, false);
-			idx_t used_key_count = 0;
-			ExpressionIterator::VisitExpression<BoundReferenceExpression>(*predicate,
-			                                                              [&](const BoundReferenceExpression &key) {
-				                                                              if (!uses_key[key.Index()]) {
-					                                                              uses_key[key.Index()] = true;
-					                                                              used_key_count++;
-				                                                              }
-			                                                              });
-			if (used_key_count == 0 || !RejectsNullKeys(input.context, *predicate, used_key_count)) {
-				continue;
-			}
-			for (idx_t i = 0; i < key_count; i++) {
-				rejects_null[i] = rejects_null[i] || uses_key[i];
-			}
-			conjunct.expression = std::move(predicate);
-			result.push_back(std::move(conjunct));
 		}
 	});
-
-	for (auto key_rejects_null : rejects_null) {
-		if (!key_rejects_null) {
-			result.clear();
-		}
-	}
 	return result;
 }
 
@@ -531,12 +493,42 @@ void MatchPredicate(const IndexType &index_type, const Expression &predicate, bo
 	MatchFunction(index_type, PredicateFunction::Comparison(upper), {arguments[0], arguments[2]}, optional, result);
 }
 
-//! The filters of the table scan the index type has a filter strategy for
-vector<IndexScanKey> GetScanKeys(const IndexScanTableInput &input, const IndexType &index_type,
-                                 const BoundIndex &index) {
+//! An index may omit rows with a NULL key, so the filters must reject NULL for every key.
+vector<IndexScanKey> GetScanKeys(ClientContext &context, const IndexType &index_type, idx_t key_count,
+                                 vector<IndexScanPredicate> predicates) {
+	auto fold_constant = [&](const Expression &expr) -> unique_ptr<Expression> {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT || !expr.IsFoldable()) {
+			return nullptr;
+		}
+		Value value;
+		if (!ExpressionExecutor::TryEvaluateScalar(context, expr, value)) {
+			return nullptr;
+		}
+		return make_uniq<BoundConstantExpression>(std::move(value));
+	};
+
+	vector<bool> rejects_null(key_count, false);
 	vector<IndexScanKey> result;
-	for (auto &predicate : GetKeyPredicates(input, index)) {
-		MatchPredicate(index_type, *predicate.expression, predicate.optional, result);
+	for (auto &predicate : predicates) {
+		auto expr = ExpressionIterator::PreorderReplace(std::move(predicate.expression), fold_constant);
+		vector<bool> uses_key(key_count, false);
+		idx_t used_key_count = 0;
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(*expr, [&](const BoundReferenceExpression &key) {
+			if (!uses_key[key.Index()]) {
+				uses_key[key.Index()] = true;
+				used_key_count++;
+			}
+		});
+		if (used_key_count == 0 || !RejectsNullKeys(context, *expr, used_key_count)) {
+			continue;
+		}
+		for (idx_t i = 0; i < key_count; i++) {
+			rejects_null[i] = rejects_null[i] || uses_key[i];
+		}
+		MatchPredicate(index_type, *expr, predicate.optional, result);
+	}
+	if (std::find(rejects_null.begin(), rejects_null.end(), false) != rejects_null.end()) {
+		return {};
 	}
 	return result;
 }
@@ -593,20 +585,37 @@ bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
 	return index_type.scan_init && index_type.scan;
 }
 
-bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
+bool IndexScan::TryScan(const IndexScanTableInput &input, IndexTypeSet &index_types, IndexEntry &entry,
                         unsafe_vector<row_t> &row_ids) {
 	row_ids.clear();
 
-	// writers are excluded while the handle is held; other scans are not
-	auto handle = entry.GetReadHandle<BoundIndex>();
-	auto &index = *handle;
-	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
-		// a commit this transaction does not see removed rows from the index
+	// DROP INDEX may have retired the entry since the table scan took its snapshot.
+	auto metadata = entry.TryGetReadHandle<BoundIndex>();
+	if (!metadata) {
+		return false;
+	}
+	auto type = index_types.FindByName((*metadata)->GetIndexType());
+	if (!type || !HasScanCallbacks(*type)) {
+		return false;
+	}
+	const auto &index_type = *type;
+	const auto key_count = (*metadata)->UnboundExpressionCount();
+	auto predicates = GetKeyPredicates(input, **metadata);
+	// Constant folding and NULL checks can run functions that access this same index.
+	metadata.reset();
+
+	const auto scan_keys = GetScanKeys(input.context, index_type, key_count, std::move(predicates));
+	if (scan_keys.empty()) {
 		return false;
 	}
 
-	const auto scan_keys = GetScanKeys(input, index_type, index);
-	if (scan_keys.empty()) {
+	auto handle = entry.TryGetReadHandle<BoundIndex>();
+	if (!handle) {
+		return false;
+	}
+	auto &index = **handle;
+	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
+		// a commit this transaction does not see removed rows from the index
 		return false;
 	}
 
@@ -622,7 +631,7 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 	}
 	// rows removed for transactions that still see them, and rows added during a checkpoint
 	for (const auto delta_type : {IndexDeltaType::DELETED_ROWS_IN_USE, IndexDeltaType::ADDED_DATA}) {
-		auto delta = handle.FindDelta(delta_type);
+		auto delta = handle->FindDelta(delta_type);
 		if (!delta) {
 			continue;
 		}

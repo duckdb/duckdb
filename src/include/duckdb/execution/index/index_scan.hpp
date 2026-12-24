@@ -17,6 +17,7 @@ namespace duckdb {
 
 class ColumnList;
 class IndexEntry;
+class IndexTypeSet;
 class TableFilterSet;
 
 //! The table scan an index scan answers
@@ -40,7 +41,7 @@ public:
 	//! Matches the filters against the filter strategies of the index type and collects the sorted, distinct row ids
 	//! of the scan for the matching ones. The rows are a superset of the visible rows satisfying the filters.
 	//! Returns false if the index is not used: it declines, or produces more row ids than the limit it sets.
-	static bool TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
+	static bool TryScan(const IndexScanTableInput &input, IndexTypeSet &index_types, IndexEntry &entry,
 	                    unsafe_vector<row_t> &row_ids);
 };
 
