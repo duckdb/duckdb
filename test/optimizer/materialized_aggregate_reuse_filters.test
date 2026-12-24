@@ -223,3 +223,43 @@ UNION ALL SELECT ek, vb::INT FROM c ORDER BY ALL;
 1	10
 1	10
 1	20
+
+# Do not reuse a differently typed CTE domain key (BIGINT) for an INT group key.
+statement ok
+CREATE TABLE cast_reuse_ga (k INT, v INT);
+
+statement ok
+CREATE TABLE cast_reuse_ge (ek BIGINT);
+
+statement ok
+INSERT INTO cast_reuse_ga VALUES (1, 10), (1, 20), (2, 30);
+
+statement ok
+INSERT INTO cast_reuse_ge VALUES (1), (2);
+
+query II
+WITH c AS MATERIALIZED (SELECT e.ek, a.v FROM (SELECT k, CAST(k AS BIGINT) AS kb, v FROM cast_reuse_ga) a JOIN cast_reuse_ge e ON a.kb = e.ek)
+SELECT a.k, min(a.v) AS m FROM (SELECT k, CAST(k AS BIGINT) AS kb, v FROM cast_reuse_ga) a WHERE a.kb IN (SELECT ek FROM c) GROUP BY a.k ORDER BY ALL;
+----
+1	10
+2	30
+
+# Do not reuse a cast DECIMAL with the same physical type (INT32) but different scale.
+statement ok
+CREATE TABLE cast_reuse_da (k INT, d DECIMAL(5,1));
+
+statement ok
+CREATE TABLE cast_reuse_de (ek INT);
+
+statement ok
+INSERT INTO cast_reuse_da VALUES (1, 1.5), (1, 2.5), (2, 7.0);
+
+statement ok
+INSERT INTO cast_reuse_de VALUES (1), (2);
+
+query IRR
+WITH c AS MATERIALIZED (SELECT e.ek, CAST(a.d AS DECIMAL(9,2)) AS d2 FROM cast_reuse_da a JOIN cast_reuse_de e ON a.k = e.ek)
+SELECT a.k, min(a.d) AS m, max(a.d) AS mx FROM cast_reuse_da a WHERE a.k IN (SELECT ek FROM c) GROUP BY a.k ORDER BY ALL;
+----
+1	1.5	2.5
+2	7.0	7.0

@@ -474,8 +474,7 @@ static unique_ptr<Expression> RewriteToCTE(const Expression &expression, Logical
 			}
 		}
 		auto producer_idx = FindProducerOutput(producer, *origin, expression.GetReturnType());
-		if (!producer_idx.IsValid() || producer_idx.GetIndex() >= cte_ref.types.size() ||
-		    cte_ref.types[producer_idx.GetIndex()] != expression.GetReturnType()) {
+		if (!producer_idx.IsValid() || producer_idx.GetIndex() >= cte_ref.types.size()) {
 			success = false;
 			return nullptr;
 		}
