@@ -6,6 +6,7 @@
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/main/extension/linked_extension_registry.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
@@ -246,6 +247,29 @@ static idx_t ColumnDataScanMaxThreads(Connection &con, QueryResult &result,
 	                                                        result.Collection().Count(), result.Collection());
 	auto source_state = scan.GetGlobalSourceState(*con.context, partition_info);
 	return source_state->MaxThreads();
+}
+
+TEST_CASE("Test queries of a linked extension load without external threads", "[api]") {
+	DBConfig config;
+	config.SetOptionByName("threads", Value::BIGINT(2));
+	config.SetOptionByName("external_threads", Value::BIGINT(0));
+	LinkedExtension probe;
+	probe.name = "zero_thread_probe";
+	probe.load = [](DuckDB &db) {
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SELECT 1"));
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		// the scheduler has not started yet, but queries still run on this thread
+		REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == 1);
+		auto result = con.Query("SELECT DISTINCT v FROM (VALUES ('a'), ('b')) t(v) ORDER BY v");
+		REQUIRE(CHECK_COLUMN(result, 0, {"a", "b"}));
+	};
+	config.linked_extensions.push_back(probe);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE(TaskScheduler::GetScheduler(*con.context).NumberOfThreads() == 2);
+	auto result = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
 }
 
 #if STANDARD_VECTOR_SIZE <= 4096
