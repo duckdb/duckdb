@@ -1,4 +1,5 @@
 #include "duckdb/parser/statement/prepare_statement.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 
 namespace duckdb {

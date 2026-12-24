@@ -1,4 +1,5 @@
 #include "duckdb/planner/logical_operator_visitor.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/planner/expression/list.hpp"
 #include "duckdb/planner/expression_iterator.hpp"

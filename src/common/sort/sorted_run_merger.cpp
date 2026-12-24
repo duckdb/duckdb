@@ -16,6 +16,7 @@
 
 #include "vergesort.h"
 #include "pdqsort.h"
+#include "duckdb/common/enum_util.hpp"
 
 #include <algorithm>
 #include <new>

@@ -8,12 +8,11 @@
 
 #pragma once
 
-#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
-#include "duckdb/catalog/catalog_set.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/deque.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/enums/query_result_state.hpp"
+#include "duckdb/common/enums/statement_type.hpp"
 #include "duckdb/common/enums/metric_type.hpp"
 #include "duckdb/common/enums/prepared_statement_mode.hpp"
 #include "duckdb/common/enums/connection_type.hpp"
@@ -27,8 +26,6 @@
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/client_properties.hpp"
 #include "duckdb/main/external_dependencies.hpp"
-#include "duckdb/main/query_result.hpp"
-#include "duckdb/main/table_description.hpp"
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 #include "duckdb/main/context.hpp"
@@ -36,6 +33,10 @@
 
 namespace duckdb {
 class Logger;
+class QueryResult;
+class BaseQueryResult;
+class TableDescription;
+struct CreateFunctionInfo;
 
 class Appender;
 class AttachedDatabase;

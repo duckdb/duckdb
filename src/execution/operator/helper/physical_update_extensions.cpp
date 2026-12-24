@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/helper/physical_update_extensions.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/parallel/callback_async_task.hpp"
 
