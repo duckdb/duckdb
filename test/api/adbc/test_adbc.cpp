@@ -395,7 +395,7 @@ TEST_CASE("ADBC - EXECUTE and RETURNING results with a nested first column", "[a
 	auto res = db.scan_con.Query(ArrowTestHelper::ArrowScanSelect(ArrowTestHelper::ConstructArrowScan(executed)));
 	// The scan took the stream over
 	executed.release = nullptr;
-	REQUIRE(res->GetError() == "");
+	REQUIRE(!res->HasError());
 	REQUIRE(res->RowCount() == 1);
 	REQUIRE(res->Collection().GetValue(0, 0).ToString() == "{'b': 42}");
 
