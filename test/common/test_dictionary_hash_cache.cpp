@@ -2,6 +2,7 @@
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
@@ -228,6 +229,37 @@ TEST_CASE("Resetting a hash join scan releases its dictionary ownership", "[dict
 	REQUIRE(*original_destroyed);
 	scan.Reset();
 	REQUIRE(*original_destroyed);
+}
+
+TEST_CASE("Reusable dictionary ids are non-empty and unique across threads and batches", "[dictionary_hash_cache]") {
+	constexpr idx_t THREAD_COUNT = 4;
+	constexpr idx_t PER_THREAD = 5000;
+	vector<vector<string>> thread_ids(THREAD_COUNT);
+	vector<std::thread> threads;
+	threads.reserve(THREAD_COUNT);
+	for (idx_t t = 0; t < THREAD_COUNT; t++) {
+		threads.emplace_back([&, t] {
+			auto &ids = thread_ids[t];
+			ids.reserve(PER_THREAD);
+			for (idx_t i = 0; i < PER_THREAD; i++) {
+				auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::INTEGER, 1);
+				ids.push_back(entry->id);
+			}
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	unordered_set<string> unique_ids;
+	unique_ids.reserve(THREAD_COUNT * PER_THREAD);
+	for (const auto &ids : thread_ids) {
+		for (const auto &id : ids) {
+			if (id.empty() || !unique_ids.insert(id).second) {
+				FAIL("Reusable dictionary id was empty or duplicated");
+			}
+		}
+	}
+	REQUIRE(unique_ids.size() == THREAD_COUNT * PER_THREAD);
 }
 
 } // namespace duckdb
