@@ -156,7 +156,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		if (!domain) {
 			return {};
 		}
-		group_keys.push_back(std::move(*domain));
+		group_keys.push_back(*domain);
 		column_ref_groups = column_ref_groups && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 	}
 	column_binding_map_t<idx_t> positions;
