@@ -623,6 +623,7 @@ AggregateFunction GetBignumAverageAggregate() {
 	auto function = AggregateFunction::UnaryAggregate<BignumAvgState, bignum_t, double, BignumAverageOperation>(
 	    LogicalTypeId::DECIMAL, LogicalType::DOUBLE);
 	function.SetStateExportCallbacks(BignumAvgStateLayout, BignumAvgExportState, BignumAvgImportState);
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	return function;
 }
 
@@ -639,20 +640,26 @@ unique_ptr<BaseStatistics> AveragePropagateStats(ClientContext &context, BoundAg
 	return nullptr;
 }
 
+//! The sum of integers and decimals is exact, so their average does not depend on the order of the input
+static AggregateFunction ExactAverage(AggregateFunction function) {
+	function.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
+	return NameXParameter(std::move(function));
+}
+
 AggregateFunction GetAverageAggregate(PhysicalType type) {
 	switch (type) {
 	case PhysicalType::INT16: {
-		return NameXParameter(
+		return ExactAverage(
 		    AggregateFunction::UnaryAggregate<AvgState<int64_t>, int16_t, double, IntegerAverageOperation>(
 		        LogicalType::SMALLINT, LogicalType::DOUBLE));
 	}
 	case PhysicalType::INT32: {
-		return NameXParameter(
+		return ExactAverage(
 		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int32_t, double, IntegerAverageOperationHugeint>(
 		        LogicalType::INTEGER, LogicalType::DOUBLE));
 	}
 	case PhysicalType::INT64: {
-		return NameXParameter(
+		return ExactAverage(
 		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int64_t, double, IntegerAverageOperationHugeint>(
 		        LogicalType::BIGINT, LogicalType::DOUBLE));
 	}
@@ -662,7 +669,7 @@ AggregateFunction GetAverageAggregate(PhysicalType type) {
 		        LogicalType::HUGEINT, LogicalType::DOUBLE);
 		function.SetFallible(); // adding HUGEINT values to the HUGEINT accumulator throws on overflow
 		function.SetStatisticsCallback(AveragePropagateStats);
-		return NameXParameter(std::move(function));
+		return ExactAverage(std::move(function));
 	}
 	case PhysicalType::INTERVAL: {
 		auto function =

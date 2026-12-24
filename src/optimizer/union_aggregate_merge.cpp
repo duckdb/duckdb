@@ -86,7 +86,9 @@ namespace duckdb {
 // LIMIT above the UNION ALL can then be pushed below it in the merged plan. For the same reason such branches are kept
 // where a volatile expression sits between the UNION ALL and a LIMIT with an OFFSET above it. The pushed LIMIT would
 // skip the rows of the OFFSET before the expression is evaluated for them (nextval would return another value).
-// Branches with aggregates that depend on the order of their input (first, list) are kept as well.
+// Branches with aggregates that depend on the order of their input (first, list) are kept as well. A projection
+// between the select list and the aggregate, which the rewrite of avg(x) into sum(x) / count(x) leaves there, is
+// folded into the select list first (InlineProjection).
 //
 // The columns that are compared become group columns of the aggregate of the first branch, whose scan is restricted
 // to the constants of all branches. A grouped aggregate returns the rows of every branch then. If the branches
@@ -328,19 +330,81 @@ private:
 		return false;
 	}
 
-	//! The aggregate of a UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE
+	//! Whether a projection below the select list of a branch can be folded into the expressions above it, which
+	//! evaluate its expressions once per reference then. The rewrite of avg(x) into sum(x) / count(x) leaves such a
+	//! projection between the select list and the aggregate
+	static bool IsInlineable(const LogicalOperator &op) {
+		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return false;
+		}
+		for (auto &expr : op.expressions) {
+			if (expr->IsVolatile()) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! The aggregate of a UNION ALL child of the form PROJECTION, optional FILTER, AGGREGATE, with an inlineable
+	//! projection anywhere between the first PROJECTION and the AGGREGATE (see InlineProjection)
 	static optional_ptr<LogicalOperator> BranchAggregate(LogicalOperator &child) {
 		if (child.type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			return nullptr;
 		}
 		reference<LogicalOperator> below = *child.children[0];
-		if (below.get().type == LogicalOperatorType::LOGICAL_FILTER && !below.get().HasProjectionMap()) {
+		bool filter = false;
+		bool projection = false;
+		while (true) {
+			if (!filter && below.get().type == LogicalOperatorType::LOGICAL_FILTER && !below.get().HasProjectionMap()) {
+				filter = true;
+			} else if (!projection && IsInlineable(below)) {
+				projection = true;
+			} else {
+				break;
+			}
 			below = *below.get().children[0];
 		}
 		if (below.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			return nullptr;
 		}
 		return below.get();
+	}
+
+	//! Replaces the references to a projection with its expressions
+	static void SubstituteProjection(unique_ptr<Expression> &expr, const LogicalProjection &projection) {
+		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+			auto &binding = expr->Cast<BoundColumnRefExpression>().Binding();
+			if (binding.table_index != projection.table_index) {
+				return;
+			}
+			auto alias = expr->GetAlias();
+			expr = projection.expressions[binding.column_index]->Copy();
+			expr->SetAlias(alias);
+			return;
+		}
+		ExpressionIterator::EnumerateChildren(
+		    *expr, [&](unique_ptr<Expression> &child) { SubstituteProjection(child, projection); });
+	}
+
+	//! Folds the inlineable projection between the select list of a branch and its aggregate (BranchAggregate) into
+	//! the select list and the filter above it, so that the branch has the form PROJECTION, optional FILTER, AGGREGATE
+	static void InlineProjection(LogicalOperator &child) {
+		vector<reference<LogicalOperator>> above {child};
+		reference<unique_ptr<LogicalOperator>> below = child.children[0];
+		while (below.get()->type == LogicalOperatorType::LOGICAL_FILTER) {
+			above.emplace_back(*below.get());
+			below = below.get()->children[0];
+		}
+		if (below.get()->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return;
+		}
+		auto &projection = below.get()->Cast<LogicalProjection>();
+		for (auto &op : above) {
+			for (auto &expr : op.get().expressions) {
+				SubstituteProjection(expr, projection);
+			}
+		}
+		below.get() = std::move(projection.children[0]);
 	}
 
 	//! Whether the children of the UNION ALL are candidates, found without computing anything as a UNION ALL can have
@@ -1810,6 +1874,7 @@ private:
 		unordered_map<hash_t, idx_t> skeleton_counts;
 		for (idx_t i = 0; i < op->children.size(); i++) {
 			if (BranchAggregate(*op->children[i])) {
+				InlineProjection(*op->children[i]);
 				skeletons[i] = Skeleton(*op->children[i]);
 				skeleton_counts[skeletons[i]]++;
 			}

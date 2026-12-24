@@ -1134,3 +1134,50 @@ SELECT nextval('offset_seq') AS n, c FROM (SELECT sum(v) AS c FROM offset_branch
 2	373750
 
 endloop
+
+# avg: the rewrite of an ungrouped avg(x) into sum(x) / count(x) is folded into the select list, the average of
+# integers merges with groups too, the average of DOUBLEs keeps its branches
+
+query II
+SELECT 'jan' AS name, avg(amount) FROM sales WHERE month = 1 UNION ALL SELECT 'apr', avg(amount) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', avg(amount) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', avg(amount) FROM sales WHERE month = 3;
+----
+jan	50.0
+apr	NULL
+feb	51.0
+mar	50.0
+
+query III
+SELECT 'jan' AS name, avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'apr', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 3;
+----
+jan	51.0	12500.0
+apr	NULL	NULL
+feb	52.0	12750.0
+mar	51.0	12500.0
+
+query III
+SELECT 'jan' AS name, store, avg(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'feb', store, avg(amount) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+feb	0	55.0
+feb	1	51.0
+feb	2	47.0
+feb	3	43.0
+feb	4	59.0
+jan	0	NULL
+jan	1	56.0
+jan	2	52.0
+jan	3	48.0
+jan	4	44.0
+
+query III
+SELECT 'jan' AS name, store, avg(ratio) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'feb', store, avg(ratio) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+feb	0	1.0
+feb	1	1.0
+feb	2	1.0
+feb	3	1.0
+feb	4	1.0
+jan	0	0.0
+jan	1	0.0
+jan	2	0.0
+jan	3	0.0
+jan	4	0.0

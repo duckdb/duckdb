@@ -1179,6 +1179,32 @@ RESET index_scan_max_count;
 statement ok
 RESET index_scan_percentage;
 
+# avg: the rewrite of an ungrouped avg(x) into sum(x) / count(x) leaves a projection below the select list, which is
+# folded into the select list
+
+query II
+EXPLAIN SELECT 'jan' AS name, avg(amount) FROM sales WHERE month = 1 UNION ALL SELECT 'apr', avg(amount) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', avg(amount) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', avg(amount) FROM sales WHERE month = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'jan' AS name, avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 1 UNION ALL SELECT 'apr', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 4 UNION ALL SELECT 'feb', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 2 UNION ALL SELECT 'mar', avg(amount) + 1, avg(amount) * count(*) FROM sales WHERE month = 3;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+# the average of integers is exact, so grouped branches merge as well, the average of DOUBLEs depends on the order of
+# its input
+
+query II
+EXPLAIN SELECT 'jan' AS name, store, avg(amount) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'feb', store, avg(amount) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'jan' AS name, store, avg(ratio) FROM sales WHERE month = 1 GROUP BY store UNION ALL SELECT 'feb', store, avg(ratio) FROM sales WHERE month = 2 GROUP BY store ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
 # the rule can be disabled
 statement ok
 SET disabled_optimizers = 'union_aggregate_merge';
