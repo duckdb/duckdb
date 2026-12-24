@@ -62,6 +62,14 @@ data_ptr_t Allocator::DefaultAllocate(PrivateAllocatorData *private_data, idx_t 
 	return data_ptr_cast(duckdb_je_malloc(size));
 }
 
+data_ptr_t Allocator::DefaultAllocateAligned(idx_t size, idx_t alignment) {
+	return data_ptr_cast(duckdb_je_mallocx(size, MALLOCX_ALIGN(alignment)));
+}
+
+void Allocator::DefaultFreeAligned(data_ptr_t pointer, idx_t) {
+	duckdb_je_free(pointer);
+}
+
 void Allocator::DefaultFree(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t size) {
 	duckdb_je_free(pointer);
 }
@@ -76,8 +84,7 @@ optional_idx Allocator::DecayDelay() {
 }
 
 optional_idx Allocator::GetMappedMemory() const {
-	if (allocate_function != DefaultAllocate || free_function != DefaultFree ||
-	    reallocate_function != DefaultReallocate) {
+	if (!UsesDefaultAllocator()) {
 		return optional_idx();
 	}
 	uint64_t epoch = 1;
