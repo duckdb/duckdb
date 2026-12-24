@@ -1,13 +1,11 @@
 diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
+index 9c9e5a6..b8b701f 100644
 --- a/src/lance_scan.cpp
 +++ b/src/lance_scan.cpp
-@@ -225,8 +225,11 @@
-   return make_uniq<NodeStatistics>(count, count);
- }
-
--static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
-+static bool LancePushdownExpression(ClientContext &, const LogicalGet &get,
-                                     Expression &expr) {
+@@ -342,6 +342,9 @@ static bool LancePushdownExpression(ClientContext &, const LogicalGet &get,
+   if (LanceExpressionReferencesRowId(get, expr)) {
+     return false;
+   }
 +  if (!get.GetExpressionColumn(expr).IsValid()) {
 +    return false;
 +  }
@@ -15,12 +13,13 @@ diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
      return true;
    }
 diff --git a/src/lance_search.cpp b/src/lance_search.cpp
+index 64888db..99079d6 100644
 --- a/src/lance_search.cpp
 +++ b/src/lance_search.cpp
-@@ -415,8 +415,11 @@
+@@ -683,8 +683,11 @@ LancePushdownComplexFilter(ClientContext &, LogicalGet &get,
    }
  }
-
+ 
 -static bool LancePushdownExpression(ClientContext &, const LogicalGet &,
 +static bool LancePushdownExpression(ClientContext &, const LogicalGet &get,
                                      Expression &expr) {

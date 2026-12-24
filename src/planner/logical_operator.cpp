@@ -356,8 +356,13 @@ unique_ptr<LogicalOperator> LogicalOperator::Copy(ClientContext &context) const 
 		serializer.Begin();
 		this->Serialize(serializer);
 		serializer.End();
-	} catch (NotImplementedException &ex) {
+	} catch (std::exception &ex) {
+		// Match on the serialized error category, not the C++ type: a loadable extension
+		// throws its own copy of the exception type, which a typed catch cannot recognize.
 		ErrorData error(ex);
+		if (error.Type() != ExceptionType::NOT_IMPLEMENTED) {
+			throw;
+		}
 		throw NotImplementedException("Logical Operator Copy requires the logical operator and all of its children to "
 		                              "be serializable: " +
 		                              error.RawMessage());

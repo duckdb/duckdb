@@ -13,6 +13,7 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -88,6 +89,89 @@ TEST_CASE("Serialize-only table functions retain rebinding inputs in legacy plan
 		REQUIRE(copied_get.input_table_types == get.input_table_types);
 		REQUIRE(copied_get.input_table_names == get.input_table_names);
 	}
+	connection.Rollback();
+}
+
+namespace {
+
+struct CopyProbeGlobalState : public GlobalTableFunctionState {
+	idx_t offset = 0;
+};
+
+static unique_ptr<FunctionData> CopyProbeBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+                                              vector<Identifier> &names) {
+	types.emplace_back(LogicalType::INTEGER);
+	names.emplace_back("i");
+	return make_uniq<TableFunctionData>();
+}
+
+static unique_ptr<GlobalTableFunctionState> CopyProbeInit(ClientContext &, TableFunctionInitInput &) {
+	return make_uniq<CopyProbeGlobalState>();
+}
+
+static void CopyProbeFunction(ClientContext &, TableFunctionInput &data, DataChunk &output) {
+	auto &state = data.global_state->Cast<CopyProbeGlobalState>();
+	auto remaining = idx_t(3) - state.offset;
+	auto count = remaining < idx_t(STANDARD_VECTOR_SIZE) ? remaining : idx_t(STANDARD_VECTOR_SIZE);
+	if (count == 0) {
+		output.SetChildCardinality(0);
+		return;
+	}
+	auto writer = FlatVector::Writer<int32_t>(output.data[0], count);
+	for (idx_t i = 0; i < count; i++) {
+		writer.WriteValue(int32_t(state.offset + i));
+	}
+	state.offset += count;
+	output.SetChildCardinality(count);
+}
+
+static void CopyProbeSerializeNotImplemented(Serializer &, const optional_ptr<const FunctionData>,
+                                             const BoundTableFunction &) {
+	throw Exception(ExceptionType::NOT_IMPLEMENTED, "copy_probe cannot serialize its bind data");
+}
+
+static void CopyProbeSerializeInvalidInput(Serializer &, const optional_ptr<const FunctionData>,
+                                           const BoundTableFunction &) {
+	throw InvalidInputException("copy_probe cannot serialize its bind data");
+}
+
+static unique_ptr<FunctionData> CopyProbeDeserialize(Deserializer &, BoundTableFunction &) {
+	return make_uniq<TableFunctionData>();
+}
+
+static void RegisterCopyProbe(ClientContext &context, table_function_serialize_t serialize) {
+	TableFunction function("copy_probe", {}, CopyProbeFunction, CopyProbeBind, CopyProbeInit);
+	function.serialize = serialize;
+	// both callbacks must be set for the serialize callback to run
+	function.deserialize = CopyProbeDeserialize;
+	CreateTableFunctionInfo info(function);
+	Catalog::GetSystemCatalog(context).CreateFunction(context, info);
+}
+
+} // namespace
+
+TEST_CASE("Plan copies recognize a base Exception NOT_IMPLEMENTED serialization failure",
+          "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	RegisterCopyProbe(*connection.context, CopyProbeSerializeNotImplemented);
+	auto result = connection.Query("WITH t AS NOT MATERIALIZED (FROM copy_probe()) SELECT count(*) FROM t a, t b");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(9));
+	connection.Rollback();
+}
+
+TEST_CASE("Plan copies propagate InvalidInputException serialization failures",
+          "[serialization][function_invocation]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	connection.BeginTransaction();
+	RegisterCopyProbe(*connection.context, CopyProbeSerializeInvalidInput);
+	auto result = connection.Query("WITH t AS NOT MATERIALIZED (FROM copy_probe()) SELECT count(*) FROM t a, t b");
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorObject().Type() == ExceptionType::INVALID_INPUT);
+	REQUIRE(StringUtil::Contains(result->GetErrorObject().RawMessage(), "copy_probe cannot serialize its bind data"));
 	connection.Rollback();
 }
 

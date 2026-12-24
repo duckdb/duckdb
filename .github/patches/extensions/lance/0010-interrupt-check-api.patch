@@ -1,0 +1,119 @@
+diff --git a/src/include/lance_common.hpp b/src/include/lance_common.hpp
+index ce02d46..1d36002 100644
+--- a/src/include/lance_common.hpp
++++ b/src/include/lance_common.hpp
+@@ -39,7 +39,7 @@ string LanceFormatErrorSuffix();
+ vector<string> LanceConsumeStringList(LanceStringList &list);
+ 
+ // While alive, Lance calls on this thread fail once the query is interrupted.
+-// Call context.BlockingInterruptCheck() after such a failure to raise DuckDB's
++// Call context.InterruptCheck() after such a failure to raise DuckDB's
+ // InterruptException instead of a Lance error.
+ class LanceInterruptScope {
+ public:
+diff --git a/src/include/lance_interrupt.hpp b/src/include/lance_interrupt.hpp
+index 8df9681..2c0b662 100644
+--- a/src/include/lance_interrupt.hpp
++++ b/src/include/lance_interrupt.hpp
+@@ -8,7 +8,7 @@ template <class CONTEXT> int32_t LanceIsInterrupted(void *context) noexcept {
+   // Also covers `max_execution_time`. The hook is called from Rust and must
+   // not let an exception cross the FFI boundary.
+   try {
+-    static_cast<CONTEXT *>(context)->BlockingInterruptCheck();
++    static_cast<CONTEXT *>(context)->InterruptCheck();
+   } catch (const InterruptException &) {
+     return 1;
+   }
+diff --git a/src/lance_dataset_cache.cpp b/src/lance_dataset_cache.cpp
+index 8467ab1..88f69ef 100644
+--- a/src/lance_dataset_cache.cpp
++++ b/src/lance_dataset_cache.cpp
+@@ -913,7 +913,7 @@ string LanceFinishPublication(ClientContext &context, const string &cache_key,
+ 
+ void LanceThrowPublicationError(ClientContext &context, const string &message) {
+   try {
+-    context.BlockingInterruptCheck();
++    context.InterruptCheck();
+   } catch (const InterruptException &ex) {
+     // Keep DuckDB's cancellation type and deadline message, but a caller
+     // deciding whether to retry also needs the outcome of the write.
+diff --git a/src/lance_index.cpp b/src/lance_index.cpp
+index 0163ad0..e55d4f8 100644
+--- a/src/lance_index.cpp
++++ b/src/lance_index.cpp
+@@ -1294,7 +1294,7 @@ static void LancePrewarmIndex(ClientContext &context, TableFunctionInput &data,
+   if (lance_dataset_prewarm_index(dataset->Handle(), bind.index_name.c_str()) !=
+       0) {
+     auto error = LanceTakeError();
+-    context.BlockingInterruptCheck();
++    context.InterruptCheck();
+     constexpr int32_t INDEX_NOT_FOUND = 67; // rust/error.rs
+     if (error.code == INDEX_NOT_FOUND) {
+       throw CatalogException("Failed to prewarm Lance index" +
+@@ -1350,7 +1350,7 @@ static void ExecuteIndexMutation(ClientContext &context,
+   if (stage) {
+     if (status != 0 || !pending) {
+       auto error = LanceTakeError();
+-      context.BlockingInterruptCheck();
++      context.InterruptCheck();
+       throw IOException("Failed to %s Lance index%s", operation,
+                         LanceFormatErrorSuffix(error));
+     }
+diff --git a/src/lance_maintenance.cpp b/src/lance_maintenance.cpp
+index a4a3cc5..1b5f96e 100644
+--- a/src/lance_maintenance.cpp
++++ b/src/lance_maintenance.cpp
+@@ -436,7 +436,7 @@ static void LanceMaintenanceFunc(ClientContext &context,
+     auto message = "Failed to execute Lance maintenance operation '" + op_name +
+                    "' on dataset: " + display_uri + error;
+     if (dry_run) {
+-      context.BlockingInterruptCheck();
++      context.InterruptCheck();
+       throw IOException(message);
+     }
+     LanceThrowPublicationError(context, message);
+diff --git a/src/lance_range_read.cpp b/src/lance_range_read.cpp
+index 2eff845..4dadeb7 100644
+--- a/src/lance_range_read.cpp
++++ b/src/lance_range_read.cpp
+@@ -416,11 +416,11 @@ static OperatorResultType LanceBlobRangeReadFunc(ExecutionContext &context,
+         &result_guard.results, &result_guard.results_len);
+     if (status != 0) {
+       auto error = LanceTakeError();
+-      context.client.BlockingInterruptCheck();
++      context.client.InterruptCheck();
+       throw IOException("Lance blob range read failed: " +
+                         LanceConsumeLastError(error));
+     }
+-    context.client.BlockingInterruptCheck();
++    context.client.InterruptCheck();
+   }
+   const size_t results_len = result_guard.results_len;
+   const LanceBlobRangeResult *results = result_guard.results;
+diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
+index e735add..ea3a1e9 100644
+--- a/src/lance_storage.cpp
++++ b/src/lance_storage.cpp
+@@ -1053,7 +1053,7 @@ public:
+       vector<const char *> keys, values;
+       BuildStorageOptionPointerArrays(
+           directory_ns->option_keys, directory_ns->option_values, keys, values);
+-      context.BlockingInterruptCheck();
++      context.InterruptCheck();
+       auto rc = lance_dir_namespace_mutate_branch(ns.root.c_str(), id.c_str(),
+                                                   keys.data(), values.data(),
+                                                   keys.size(), &branch);
+@@ -1070,11 +1070,11 @@ public:
+     std::unique_ptr<void, decltype(&lance_close_dataset)> dataset(
+         LanceOpenDatasetForTable(context, table, uri), lance_close_dataset);
+     if (!dataset) {
+-      context.BlockingInterruptCheck();
++      context.InterruptCheck();
+       throw IOException("Failed to open Lance dataset: " + uri +
+                         LanceFormatErrorSuffix());
+     }
+-    context.BlockingInterruptCheck();
++    context.InterruptCheck();
+     auto rc =
+         lance_dataset_mutate_tag(dataset.get(), change.name.c_str(),
+                                  change.create ? &change.version : nullptr);

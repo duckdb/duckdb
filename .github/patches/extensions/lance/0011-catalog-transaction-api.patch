@@ -1,0 +1,77 @@
+diff --git a/src/lance_index.cpp b/src/lance_index.cpp
+index e55d4f8..c499538 100644
+--- a/src/lance_index.cpp
++++ b/src/lance_index.cpp
+@@ -7,6 +7,7 @@
+ #include "duckdb/common/enums/on_create_conflict.hpp"
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/common/string_util.hpp"
++#include "duckdb/execution/index/index_type_set.hpp"
+ #include "duckdb/execution/index/index_type.hpp"
+ #include "duckdb/execution/physical_operator.hpp"
+ #include "duckdb/function/table/arrow.hpp"
+diff --git a/src/lance_maintenance.cpp b/src/lance_maintenance.cpp
+index 1b5f96e..d1010d5 100644
+--- a/src/lance_maintenance.cpp
++++ b/src/lance_maintenance.cpp
+@@ -124,7 +124,7 @@ LanceMaintenanceWriteInit(ClientContext &context,
+       "lance_maintenance_state");
+   lock_guard<mutex> guard(state->registration_lock);
+   context.ActiveTransaction().ModifyDatabase(
+-      db, DatabaseModificationType::ALTER_TABLE);
++      context, db, DatabaseModificationType::ALTER_TABLE);
+   return LanceMaintenanceInitGlobal(context, input);
+ }
+ 
+diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
+index ea3a1e9..248ce44 100644
+--- a/src/lance_storage.cpp
++++ b/src/lance_storage.cpp
+@@ -7,6 +7,7 @@
+ #include "duckdb/catalog/default/default_generator.hpp"
+ #include "duckdb/catalog/default/default_schemas.hpp"
+ #include "duckdb/catalog/duck_catalog.hpp"
++#include "duckdb/catalog/similar_catalog_entry.hpp"
+ #include "duckdb/common/arrow/arrow_converter.hpp"
+ #include "duckdb/common/exception/catalog_exception.hpp"
+ #include "duckdb/common/exception/transaction_exception.hpp"
+@@ -2099,7 +2100,10 @@ public:
+       // An unsupported discovery operation can still expose known native
+       // entries without marking the default generator complete. Named child
+       // lookup continues to report the capability error.
+-      DuckCatalog::ScanSchemas(std::move(callback));
++      DuckCatalog::ScanSchemas(VisibilityBound::AllCommitted(),
++                               [&](DuckSchemaEntry &entry) {
++                                 callback(entry.Cast<SchemaCatalogEntry>());
++                               });
+       return;
+     }
+     DuckCatalog::ScanSchemas(context, std::move(callback));
+@@ -2910,7 +2914,7 @@ public:
+             " Previously published writes: " + to_string(published) + ".";
+       }
+       try {
+-        DuckTransactionManager::RollbackTransaction(transaction_p);
++        DuckTransactionManager::RollbackTransaction(context, transaction_p);
+       } catch (const std::exception &rollback_error) {
+         failure += " Local rollback failed: " + capture(rollback_error);
+       }
+@@ -2920,7 +2924,8 @@ public:
+     return DuckTransactionManager::CommitTransaction(context, transaction_p);
+   }
+ 
+-  void RollbackTransaction(Transaction &transaction_p) override {
++  void RollbackTransaction(ClientContext &context,
++                             Transaction &transaction_p) override {
+     auto &transaction = transaction_p.Cast<DuckTransaction>();
+     vector<LancePendingAppend> appends;
+     {
+@@ -2931,7 +2936,7 @@ public:
+         pending_appends.erase(it);
+       }
+     }
+-    DuckTransactionManager::RollbackTransaction(transaction_p);
++    DuckTransactionManager::RollbackTransaction(context, transaction_p);
+   }
+ 
+ private:

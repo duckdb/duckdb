@@ -1,8 +1,39 @@
+diff --git a/src/lance_blob.cpp b/src/lance_blob.cpp
+index 70f6fc3..a90f546 100644
+--- a/src/lance_blob.cpp
++++ b/src/lance_blob.cpp
+@@ -421,8 +421,8 @@ CollectBlobSourceOptions(ClientContext &context, DataChunk &chunk,
+       // access policy exactly like any other file that the query would read.
+       // Allowing the target dataset does not allow arbitrary sources.
+       auto &config = DBConfig::GetConfig(context);
+-      if (!config.CanAccessFile(normalized_uri, FileType::FILE_TYPE_REGULAR,
+-                                ClientData::Get(context).file_opener.get())) {
++      if (!config.CanAccessFile(context.GetContext(), normalized_uri,
++                                FileType::FILE_TYPE_REGULAR)) {
+         throw PermissionException(
+             "Cannot access source URI \"%s\" - file system operations are "
+             "disabled by configuration",
+diff --git a/src/lance_source_resolver.cpp b/src/lance_source_resolver.cpp
+index 9ea9ab8..fcef79c 100644
+--- a/src/lance_source_resolver.cpp
++++ b/src/lance_source_resolver.cpp
+@@ -30,9 +30,8 @@ bool LanceSourceResolver::ResolveSource(const string &uri,
+     return false;
+   }
+   auto &config = DBConfig::GetConfig(*locked_context);
+-  if (!config.CanAccessFile(
+-          uri, FileType::FILE_TYPE_REGULAR,
+-          ClientData::Get(*locked_context).file_opener.get())) {
++  if (!config.CanAccessFile(locked_context->GetContext(), uri,
++                            FileType::FILE_TYPE_REGULAR)) {
+     out_error = "Cannot access source URI \"" + uri +
+                 "\" - file system operations are disabled by configuration";
+     return false;
 diff --git a/src/lance_write.cpp b/src/lance_write.cpp
-index 100e8d6..9d34211 100644
+index eb90c21..a01ea0e 100644
 --- a/src/lance_write.cpp
 +++ b/src/lance_write.cpp
-@@ -145,8 +145,7 @@ LanceWriteInitGlobal(ClientContext &context,
+@@ -159,8 +159,7 @@ LanceWriteInitGlobal(ClientContext &context,
    // Enforce DuckDB policy without probing storage or loading a filesystem.
    // Check at execution so a prepared COPY observes later policy restrictions.
    if (!DBConfig::GetConfig(context).CanAccessFile(

@@ -1,8 +1,8 @@
 diff --git a/src/lance_common.cpp b/src/lance_common.cpp
-index 6c49d31..b7f08b2 100644
+index 5a393fc..b68e36d 100644
 --- a/src/lance_common.cpp
 +++ b/src/lance_common.cpp
-@@ -663,7 +663,7 @@ void ApplyDuckDBFilters(ClientContext &context, TableFilterSet &filters,
+@@ -808,7 +808,7 @@ void ApplyDuckDBFilters(ClientContext &context, TableFilterSet &filters,
      return;
    }
    unique_ptr<Expression> combined;
@@ -12,26 +12,26 @@ index 6c49d31..b7f08b2 100644
      if (scan_col_idx >= chunk.ColumnCount()) {
        throw InternalException("Lance filter refers to a missing scan column");
 diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
-index c872753..477433d 100644
+index 8e732e6..f96080f 100644
 --- a/src/lance_filter_ir.cpp
 +++ b/src/lance_filter_ir.cpp
-@@ -473,9 +473,9 @@ LanceFilterIRBuildResult BuildLanceTableFilterIRParts(
+@@ -732,9 +732,9 @@ LanceFilterIRBuildResult BuildLanceTableFilterIRParts(
      return result;
    }
  
--  result.parts.reserve(input.filters->FilterCount());
-+  result.parts.reserve(input.filters->ColumnFilterCount());
+-  result.parts.reserve(filters->FilterCount());
++  result.parts.reserve(filters->ColumnFilterCount());
  
--  for (auto &it : *input.filters) {
-+  for (auto &it : input.filters->ColumnFilters()) {
+-  for (auto &it : *filters) {
++  for (auto &it : filters->ColumnFilters()) {
      auto scan_col_idx = it.GetIndex();
      auto &filter = it.Filter();
  
 diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
-index 0b30ef3..7979b7e 100644
+index 7f39637..9c9e5a6 100644
 --- a/src/lance_scan.cpp
 +++ b/src/lance_scan.cpp
-@@ -1329,27 +1329,14 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+@@ -1881,27 +1881,14 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
        LanceDeferredMaterializationEnabled(context)) {
      // Collect columns referenced by DuckDB-side filters.
      unordered_set<string> filter_referenced_columns;
@@ -61,7 +61,7 @@ index 0b30ef3..7979b7e 100644
  
      // Detect heavy columns: stats-based with type-based fallback.
      unordered_set<string> heavy_columns;
-@@ -1498,8 +1485,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+@@ -2082,8 +2069,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
    if (!scan_state.lance_filter_ir.empty()) {
      unordered_set<string> filtered_columns;
      if (input.filters) {
@@ -71,7 +71,7 @@ index 0b30ef3..7979b7e 100644
          if (scan_col_idx < input.column_ids.size()) {
            string filtered_path;
            if (scan_col_idx < input.column_indexes.size() &&
-@@ -1514,7 +1500,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+@@ -2098,7 +2084,7 @@ LanceScanInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
              }
            }
          }
@@ -80,7 +80,7 @@ index 0b30ef3..7979b7e 100644
      }
  
      if (!filtered_columns.empty()) {
-@@ -2632,7 +2618,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
+@@ -3463,7 +3449,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
      return op;
    }
    auto &col_ids = get.GetColumnIds();
@@ -89,7 +89,7 @@ index 0b30ef3..7979b7e 100644
      if (entry.GetIndex() >= col_ids.size()) {
        continue;
      }
-@@ -2799,23 +2785,34 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
+@@ -3678,23 +3664,34 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
      vector<string> filter_parts;
      string filter_ir_msg;
      vector<idx_t> extra_scan_col_ids;
@@ -131,8 +131,8 @@ index 0b30ef3..7979b7e 100644
 +        return bail(invalid_filter_column);
        }
  
-       auto table_filters =
-@@ -2824,20 +2821,6 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
+       auto table_filters = ProbeLanceTableFilterIR(
+@@ -3703,20 +3700,6 @@ LanceExecPushdown(ClientContext &context, Optimizer &optimizer,
          return bail("Lance exec pushdown: table_filters not fully pushable");
        }
        filter_parts = std::move(table_filters.parts);

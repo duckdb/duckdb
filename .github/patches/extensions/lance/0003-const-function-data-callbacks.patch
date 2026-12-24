@@ -1,8 +1,43 @@
+diff --git a/src/lance_exec_ir.cpp b/src/lance_exec_ir.cpp
+index 638e744..3acaa4d 100644
+--- a/src/lance_exec_ir.cpp
++++ b/src/lance_exec_ir.cpp
+@@ -1232,7 +1232,7 @@ void LanceAvgFinalize(DataChunk &args, ExpressionState &state, Vector &result) {
+ }
+ 
+ void LanceAvgFinalizeSerialize(Serializer &serializer,
+-                               const optional_ptr<FunctionData> bind_data,
++                               const optional_ptr<const FunctionData> bind_data,
+                                const BoundScalarFunction &) {
+   auto &data = bind_data->Cast<LanceAvgFinalizeData>();
+   serializer.WriteProperty(100, "long_double", data.long_double);
+diff --git a/src/lance_returning.cpp b/src/lance_returning.cpp
+index 70ae0d6..0871146 100644
+--- a/src/lance_returning.cpp
++++ b/src/lance_returning.cpp
+@@ -345,7 +345,7 @@ FindLanceMergeTargetGet(LogicalMergeInto &merge) {
+ // bindings and replace only unused outputs with typed NULLs.
+ static void MaskUnusedLanceTargetColumns(LogicalOperator &op, LogicalGet &get,
+                                          TableCatalogEntry &table) {
+-  auto &bind_data = get.bind_data->Cast<LanceScanBindData>();
++  auto &bind_data = get.bind_data.write().Cast<LanceScanBindData>();
+   auto old_bindings = get.GetColumnBindings();
+   auto required = RequiredDmlBindings(op);
+ 
 diff --git a/src/lance_scan.cpp b/src/lance_scan.cpp
-index 16e406e..26b983a 100644
+index 3edfd3c..3aad64f 100644
 --- a/src/lance_scan.cpp
 +++ b/src/lance_scan.cpp
-@@ -683,12 +683,12 @@ static bool TryExtractTakeRowIdsFromFilters(const TableFilterSet &filters,
+@@ -559,7 +559,7 @@ static virtual_column_map_t LanceGetVirtualColumns(ClientContext &,
+ }
+ 
+ static vector<column_t> LanceGetRowIdColumns(ClientContext &,
+-                                             optional_ptr<FunctionData>) {
++                                             optional_ptr<const FunctionData>) {
+   return {LANCE_COLUMN_IDENTIFIER_ROW_ID};
+ }
+ 
+@@ -1016,12 +1016,12 @@ static bool CanPushDownRowIdLookup(const LogicalGet &get,
  
  static void
  LancePushdownComplexFilter(ClientContext &context, LogicalGet &get,
@@ -17,25 +52,25 @@ index 16e406e..26b983a 100644
  
    auto quote_identifier = [](const string &name) {
      string escaped;
-@@ -2372,7 +2372,7 @@ LanceRowIdInRewrite(unique_ptr<LogicalOperator> op) {
+@@ -3192,7 +3192,7 @@ LanceRowIdInRewrite(unique_ptr<LogicalOperator> op) {
      if (!IsLanceScanTableFunction(get.function) || !get.bind_data) {
        return op;
      }
 -    auto &scan_bind = get.bind_data->Cast<LanceScanBindData>();
 +    auto &scan_bind = get.bind_data.write().Cast<LanceScanBindData>();
-     if (scan_bind.UsesNamespaceQuery()) {
+     if (!CanPushDownRowIdLookup(get, scan_bind)) {
        return op;
      }
-@@ -2446,7 +2446,7 @@ LanceRowIdInRewrite(unique_ptr<LogicalOperator> op) {
+@@ -3286,7 +3286,7 @@ LanceRowIdInRewrite(unique_ptr<LogicalOperator> op) {
    if (!IsLanceScanTableFunction(get.function) || !get.bind_data) {
      return op;
    }
 -  auto &scan_bind = get.bind_data->Cast<LanceScanBindData>();
 +  auto &scan_bind = get.bind_data.write().Cast<LanceScanBindData>();
-   if (scan_bind.UsesNamespaceQuery()) {
+   if (!CanPushDownRowIdLookup(get, scan_bind)) {
      return op;
    }
-@@ -2536,7 +2536,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
+@@ -3383,7 +3383,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
        return op;
      }
  
@@ -44,16 +79,16 @@ index 16e406e..26b983a 100644
      scan_bind.sampling_pushed_down = false;
      scan_bind.sample_percentage = 0.0;
      scan_bind.sample_seed = -1;
-@@ -2617,7 +2617,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
-     }
+@@ -3444,7 +3444,7 @@ LanceLimitOffsetPushdown(unique_ptr<LogicalOperator> op) {
+   if (!IsLanceScanTableFunction(get.function) || !get.bind_data) {
+     return op;
    }
- 
 -  auto &scan_bind = get.bind_data->Cast<LanceScanBindData>();
 +  auto &scan_bind = get.bind_data.write().Cast<LanceScanBindData>();
-   if (scan_bind.UsesNamespaceQuery()) {
-     auto max_query_value =
-         static_cast<idx_t>(std::numeric_limits<int32_t>::max());
-@@ -3056,7 +3056,7 @@ LanceLikePushdown(unique_ptr<LogicalOperator> op) {
+   // The bottom-up walk may have already installed an inner LIMIT or OFFSET.
+   // Leave the outer bound in DuckDB so it applies to that bounded result.
+   if (scan_bind.limit_offset_pushed_down || get.extra_info.sample_options) {
+@@ -3996,7 +3996,7 @@ LanceLikePushdown(unique_ptr<LogicalOperator> op) {
    if (!IsLanceScanTableFunction(get.function) || !get.bind_data) {
      return op;
    }
@@ -62,11 +97,29 @@ index 16e406e..26b983a 100644
  
    for (auto &expr : filter_op.expressions) {
      if (!expr || expr->HasParameter() || expr->IsVolatile() ||
+@@ -4533,7 +4533,7 @@ static void LanceExecGetMetrics(TableFunctionGetMetricsInput &input) {
+ // corrupted exec IR. Reporting that the way DuckDB's own scans do lets
+ // optimizers that copy plans (CTE inlining, window self-joins) keep the
+ // original plan instead of failing the query.
+-static void LanceScanSerialize(Serializer &, const optional_ptr<FunctionData>,
++static void LanceScanSerialize(Serializer &, const optional_ptr<const FunctionData>,
+                                const BoundTableFunction &function) {
+   throw NotImplementedException("%s cannot be serialized", function.GetName());
+ }
+@@ -4563,7 +4563,7 @@ static TableFunction LanceExecFunction() {
+ // optimizers that copy plans (CTE inlining, window self-joins) keep the
+ // original plan instead of failing the query.
+ static void LanceTableScanSerialize(Serializer &,
+-                                    const optional_ptr<FunctionData>,
++                                    const optional_ptr<const FunctionData>,
+                                     const BoundTableFunction &) {
+   throw NotImplementedException("__lance_table_scan cannot be serialized");
+ }
 diff --git a/src/lance_search.cpp b/src/lance_search.cpp
-index 9fe64b1..5447e6d 100644
+index b48f5f9..64888db 100644
 --- a/src/lance_search.cpp
 +++ b/src/lance_search.cpp
-@@ -396,12 +396,12 @@ CollectLancePushedFilterIRParts(LogicalGet &get, const vector<string> &names,
+@@ -663,12 +663,12 @@ static bool CollectLancePushedFilterIRParts(
  
  static void
  LancePushdownComplexFilter(ClientContext &, LogicalGet &get,
@@ -80,8 +133,8 @@ index 9fe64b1..5447e6d 100644
 +  auto &scan_bind = get.bind_data.write().Cast<LanceKnnBindData>();
    string unencodable;
    if (!CollectLancePushedFilterIRParts(
-           get, scan_bind.names, scan_bind.types, filters,
-@@ -1363,12 +1363,12 @@ LanceHybridBind(ClientContext &context, TableFunctionBindInput &input,
+           get, scan_bind.names, scan_bind.types, scan_bind.json_columns,
+@@ -1944,12 +1944,12 @@ LanceHybridBind(ClientContext &context, TableFunctionBindInput &input,
  
  static void
  LanceSearchPushdownComplexFilter(ClientContext &, LogicalGet &get,
@@ -95,17 +148,35 @@ index 9fe64b1..5447e6d 100644
 +  auto &search_bind = get.bind_data.write().Cast<LanceSearchBindData>();
    string unencodable;
    if (!CollectLancePushedFilterIRParts(
-           get, search_bind.names, search_bind.types, filters,
-diff --git a/src/lance_update.cpp b/src/lance_update.cpp
-index c6af28f..69620d1 100644
---- a/src/lance_update.cpp
-+++ b/src/lance_update.cpp
-@@ -240,7 +240,7 @@ PhysicalOperator &PlanLanceUpdateOverwrite(ClientContext &context,
-   auto parts = ExtractUpdatePlanParts(op);
-   auto *scan_bind =
-       parts.get && parts.get->bind_data
--          ? dynamic_cast<LanceScanBindData *>(parts.get->bind_data.get())
-+          ? dynamic_cast<const LanceScanBindData *>(parts.get->bind_data.get())
-           : nullptr;
-   if (!scan_bind) {
-     throw InternalException("Lance UPDATE is missing Lance scan bind data");
+           get, search_bind.names, search_bind.types, search_bind.json_columns,
+diff --git a/src/lance_versions.cpp b/src/lance_versions.cpp
+index a27ae8c..3d16b1d 100644
+--- a/src/lance_versions.cpp
++++ b/src/lance_versions.cpp
+@@ -157,7 +157,7 @@ struct LanceVersionsBindData final : public FunctionData {
+ };
+ 
+ void LanceVersionsPushdownFilter(ClientContext &, LogicalGet &get,
+-                                 FunctionData *bind_data,
++                                 optional_ptr<const FunctionData> bind_data,
+                                  vector<unique_ptr<Expression>> &filters) {
+   if (!bind_data || get.extra_info.sample_options ||
+       get.source_ordinality != OrdinalityType::WITHOUT_ORDINALITY) {
+@@ -187,7 +187,7 @@ void LanceVersionsPushdownFilter(ClientContext &, LogicalGet &get,
+       continue;
+     }
+     // Keep all predicates in DuckDB. This only narrows manifest reads.
+-    bind_data->Cast<LanceVersionsBindData>().requested_version =
++    get.bind_data.write().Cast<LanceVersionsBindData>().requested_version =
+         value.GetValue<int64_t>();
+     get.function.verify_serialization = false;
+     return;
+@@ -391,7 +391,7 @@ void LancePushdownVersionHistoryTopN(LogicalTopN &top) {
+     return;
+   }
+   // DuckDB still orders the prefix and skips the offset itself.
+-  auto &bind_data = get.bind_data->Cast<LanceVersionsBindData>();
++  auto &bind_data = get.bind_data.write().Cast<LanceVersionsBindData>();
+   bind_data.recent_count = top.limit + top.offset;
+   bind_data.has_offset = has_offset;
+   // Rebinding the original SQL arguments would discard this optimizer hint.
