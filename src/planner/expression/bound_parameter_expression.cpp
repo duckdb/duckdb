@@ -37,6 +37,7 @@ void BoundParameterExpression::Invalidate(Expression &expr) {
 	// the type of the value it holds, so a plan optimized with the values of its execution still runs it
 	bound_parameter.return_type = bound_parameter.parameter_data->GetValue().type();
 	bound_parameter.parameter_data->return_type = LogicalTypeId::INVALID;
+	bound_parameter.parameter_data->has_fixed_type = false;
 }
 
 void BoundParameterExpression::InvalidateRecursive(Expression &expr) {

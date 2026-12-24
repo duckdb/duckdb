@@ -784,6 +784,146 @@ TEST_CASE("Planner extension hooks run for EXECUTE", "[api]") {
 	REQUIRE(post_binds == 2);
 }
 
+TEST_CASE("Prepared statements with fixed parameter types reuse plans across castable inputs", "[api]") {
+	DBConfig config;
+	PlannerExtension extension;
+	extension.post_bind_function = CountPostBind;
+	PlannerExtension::Register(config, extension);
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE history (id INTEGER, d_id TINYINT, ts TIMESTAMP, amount DECIMAL(6, 2), data VARCHAR)"));
+
+	// explicit CAST($p AS T) and INSERT target column types fix parameter types and reuse the cached plan
+	auto ins_cast = con.Prepare("INSERT INTO history VALUES ($1, $2, CAST($3 AS TIMESTAMP), $4, $5)");
+	REQUIRE(!ins_cast->HasError());
+	post_binds = 0;
+	REQUIRE_NO_FAIL(ins_cast->Execute(1, 2, "2026-01-01 12:34:56", 10.5, "cast"));
+	REQUIRE(post_binds == 0);
+
+	// NULL arguments also reuse the cached plan
+	post_binds = 0;
+	REQUIRE_NO_FAIL(ins_cast->Execute(2, Value(), Value(), Value(), Value()));
+	REQUIRE(post_binds == 0);
+
+	// INSERT VALUES without explicit CAST reuses the cached plan via target column types
+	auto ins_target = con.Prepare("INSERT INTO history VALUES ($1, $2, $3, $4, $5)");
+	REQUIRE(!ins_target->HasError());
+	post_binds = 0;
+	REQUIRE_NO_FAIL(ins_target->Execute(3, 4, "2026-02-03 04:05:06", 20.25, "target"));
+	REQUIRE(post_binds == 0);
+
+	// invalid cast falls back to rebind and reports the standard Conversion Error
+	post_binds = 0;
+	auto bad_result = ins_cast->Execute(4, 5, "not-a-timestamp", 10.5, "bad");
+	REQUIRE(bad_result->HasError());
+	REQUIRE(bad_result->GetErrorType() == ExceptionType::CONVERSION);
+	REQUIRE(post_binds == 2);
+
+	// subsequent valid execution still reuses the cached plan after a failed cast fallback
+	post_binds = 0;
+	REQUIRE_NO_FAIL(ins_cast->Execute(4, 5, "2026-03-04 05:06:07", 30.75, "after_bad"));
+	REQUIRE(post_binds == 0);
+
+	auto rows = con.Query("SELECT id, d_id, ts::VARCHAR, amount::VARCHAR, data FROM history ORDER BY id");
+	REQUIRE(CHECK_COLUMN(rows, 0, {1, 2, 3, 4}));
+	REQUIRE(CHECK_COLUMN(rows, 1, {2, Value(), 4, 5}));
+	REQUIRE(CHECK_COLUMN(rows, 2, {"2026-01-01 12:34:56", Value(), "2026-02-03 04:05:06", "2026-03-04 05:06:07"}));
+	REQUIRE(CHECK_COLUMN(rows, 3, {"10.50", Value(), "20.25", "30.75"}));
+	REQUIRE(CHECK_COLUMN(rows, 4, {"cast", Value(), "target", "after_bad"}));
+
+	// SELECT with explicit CAST and TRY_CAST
+	auto sel_cast = con.Prepare("SELECT CAST($1 AS INTEGER) + 1");
+	REQUIRE(!sel_cast->HasError());
+	post_binds = 0;
+	auto res = sel_cast->Execute("41");
+	REQUIRE(CHECK_COLUMN(res, 0, {42}));
+	REQUIRE(post_binds == 0);
+
+	// WHERE target type (BOOLEAN) also fixes the parameter type and reuses the cached plan
+	auto sel_where = con.Prepare("SELECT 1 WHERE $1");
+	REQUIRE(!sel_where->HasError());
+	post_binds = 0;
+	res = sel_where->Execute("true");
+	REQUIRE(CHECK_COLUMN(res, 0, {1}));
+	REQUIRE(post_binds == 0);
+
+	// cast-bind exceptions during TryBind reset parameter state and fall back cleanly
+	auto sel_struct = con.Prepare("SELECT $1::INTEGER, CAST($2 AS STRUCT(a INTEGER))");
+	REQUIRE(!sel_struct->HasError());
+	auto bad_struct = sel_struct->Execute("42", Value::STRUCT({{"b", Value::INTEGER(1)}}));
+	REQUIRE(bad_struct->HasError());
+	REQUIRE(bad_struct->GetErrorType() == ExceptionType::BINDER);
+	post_binds = 0;
+	res = sel_struct->Execute("42", Value::STRUCT({{"a", Value("7")}}));
+	REQUIRE(CHECK_COLUMN(res, 0, {42}));
+	REQUIRE(CHECK_COLUMN(res, 1, {Value::STRUCT({{"a", Value::INTEGER(7)}})}));
+	REQUIRE(post_binds == 0);
+
+	auto sel_try_cast = con.Prepare("SELECT TRY_CAST($1 AS INTEGER)");
+	REQUIRE(!sel_try_cast->HasError());
+	post_binds = 0;
+	res = sel_try_cast->Execute("42");
+	REQUIRE(CHECK_COLUMN(res, 0, {42}));
+	REQUIRE(post_binds == 0);
+	post_binds = 0;
+	res = sel_try_cast->Execute("not-an-int");
+	REQUIRE(CHECK_COLUMN(res, 0, {Value()}));
+	REQUIRE(post_binds == 2);
+
+	// nested TRY_CAST reuses on valid elements and falls back on partial element failure
+	auto sel_try_list = con.Prepare("SELECT TRY_CAST($1 AS INTEGER[])");
+	REQUIRE(!sel_try_list->HasError());
+	post_binds = 0;
+	res = sel_try_list->Execute(Value::LIST(LogicalType::VARCHAR, {Value("1"), Value("2")}));
+	REQUIRE(CHECK_COLUMN(res, 0, {Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value::INTEGER(2)})}));
+	REQUIRE(post_binds == 0);
+	post_binds = 0;
+	res = sel_try_list->Execute(Value::LIST(LogicalType::VARCHAR, {Value("1"), Value("bad")}));
+	REQUIRE(
+	    CHECK_COLUMN(res, 0, {Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value(LogicalType::INTEGER)})}));
+	REQUIRE(post_binds == 2);
+
+	// dead branch with a failing cast falls back to rebind and does not error
+	auto sel_case = con.Prepare("SELECT CASE WHEN $2::BOOLEAN THEN CAST($1 AS INTEGER) ELSE 42 END");
+	REQUIRE(!sel_case->HasError());
+	post_binds = 0;
+	res = sel_case->Execute("10", true);
+	REQUIRE(CHECK_COLUMN(res, 0, {10}));
+	REQUIRE(post_binds == 0);
+	post_binds = 0;
+	res = sel_case->Execute("not-an-int", false);
+	REQUIRE(CHECK_COLUMN(res, 0, {42}));
+	REQUIRE(post_binds == 2);
+
+	// inferred parameter types from overloaded operators still rebind on mismatched types
+	auto sel_mul = con.Prepare("SELECT CAST(111 AS SMALLINT) * $1");
+	REQUIRE(!sel_mul->HasError());
+	post_binds = 0;
+	res = sel_mul->Execute(int64_t(1665));
+	REQUIRE(CHECK_COLUMN(res, 0, {184815}));
+	REQUIRE(post_binds == 2);
+
+	// mixing an inferred occurrence and an explicit cast on the same parameter still rebinds
+	auto sel_mixed = con.Prepare("SELECT $1 + CAST($1 AS TINYINT)");
+	REQUIRE(!sel_mixed->HasError());
+	post_binds = 0;
+	res = sel_mixed->Execute(int64_t(100));
+	REQUIRE(CHECK_COLUMN(res, 0, {200}));
+	REQUIRE(post_binds == 2);
+
+	// INSERT target column type does not mark a parameter nested inside an expression as fixed
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE big_vals (i BIGINT)"));
+	auto ins_expr = con.Prepare("INSERT INTO big_vals VALUES (CAST(111 AS SMALLINT) * $1)");
+	REQUIRE(!ins_expr->HasError());
+	post_binds = 0;
+	REQUIRE_NO_FAIL(ins_expr->Execute(int64_t(1665)));
+	REQUIRE(post_binds == 2);
+	rows = con.Query("SELECT i FROM big_vals");
+	REQUIRE(CHECK_COLUMN(rows, 0, {184815}));
+}
+
 class RetryOnceState : public ClientContextState {
 public:
 	bool CanRequestRebind() override {

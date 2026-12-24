@@ -1,0 +1,197 @@
+# name: test/sql/prepared/prepared_fixed_type_cast.test
+# description: Prepared statements with fixed parameter types cast mismatched inputs without breaking error or overload semantics
+# group: [prepared]
+
+statement ok
+CREATE TABLE history (id INTEGER, d_id TINYINT, ts TIMESTAMP, amount DECIMAL(6, 2), data VARCHAR);
+
+statement ok
+PREPARE ins_cast AS INSERT INTO history VALUES ($1, $2, CAST($3 AS TIMESTAMP), $4, $5);
+
+statement ok
+EXECUTE ins_cast(1, 2, '2026-01-01 12:34:56', 10.5, 'cast');
+
+statement ok
+EXECUTE ins_cast(2, NULL, NULL, NULL, NULL);
+
+statement ok
+PREPARE ins_target AS INSERT INTO history VALUES ($1, $2, $3, $4, $5);
+
+statement ok
+EXECUTE ins_target(3, 4, '2026-02-03 04:05:06', 20.25, 'target');
+
+statement error
+EXECUTE ins_cast(4, 5, 'not-a-timestamp', 10.5, 'bad');
+----
+Conversion Error
+
+statement error
+EXECUTE ins_target(4, 5, 'not-a-timestamp', 10.5, 'bad');
+----
+Conversion Error
+
+query IITTT
+SELECT id, d_id, ts::VARCHAR, amount::VARCHAR, data FROM history ORDER BY id;
+----
+1	2	2026-01-01 12:34:56	10.50	cast
+2	NULL	NULL	NULL	NULL
+3	4	2026-02-03 04:05:06	20.25	target
+
+# TRY_CAST and TRY preserve NULL on cast failure
+statement ok
+PREPARE p_try_cast AS SELECT TRY_CAST($1 AS INTEGER);
+
+query I
+EXECUTE p_try_cast('42');
+----
+42
+
+query I
+EXECUTE p_try_cast('not-an-int');
+----
+NULL
+
+statement ok
+PREPARE p_try AS SELECT TRY(CAST($1 AS INTEGER));
+
+query I
+EXECUTE p_try('42');
+----
+42
+
+query I
+EXECUTE p_try('not-an-int');
+----
+NULL
+
+# nested TRY_CAST preserves partial NULL elements on element conversion failure
+statement ok
+PREPARE p_try_list AS SELECT TRY_CAST($1 AS INTEGER[]);
+
+query I
+EXECUTE p_try_list(['1', '2']);
+----
+[1, 2]
+
+query I
+EXECUTE p_try_list(['1', 'bad']);
+----
+[1, NULL]
+
+# failing cast inside an untaken branch must not throw
+statement ok
+PREPARE p_case AS SELECT CASE WHEN $2::BOOLEAN THEN CAST($1 AS INTEGER) ELSE 42 END;
+
+query I
+EXECUTE p_case('10', true);
+----
+10
+
+query I
+EXECUTE p_case('not-an-int', false);
+----
+42
+
+# WHERE target type (BOOLEAN) casts mismatched inputs and falls back on invalid casts
+statement ok
+PREPARE p_where AS SELECT 1 WHERE $1;
+
+query I
+EXECUTE p_where('true');
+----
+1
+
+statement error
+EXECUTE p_where('not-a-bool');
+----
+Conversion Error
+
+# cast-bind errors fall back cleanly without breaking subsequent executions
+statement ok
+PREPARE p_struct AS SELECT $1::INTEGER, CAST($2 AS STRUCT(a INTEGER));
+
+statement error
+EXECUTE p_struct('42', {'b': 1});
+----
+STRUCT to STRUCT cast must have at least one matching member
+
+query IT
+EXECUTE p_struct('42', {'a': '7'});
+----
+42	{'a': 7}
+
+# nested casts preserve inner cast validation
+statement ok
+PREPARE p_nested AS SELECT CAST(CAST($1 AS SMALLINT) AS BIGINT);
+
+query I
+EXECUTE p_nested('42');
+----
+42
+
+statement error
+EXECUTE p_nested('100000');
+----
+Conversion Error
+
+# mixed inferred and explicit cast on the same parameter must still rebind
+statement ok
+PREPARE p_mixed AS SELECT $1 + CAST($1 AS TINYINT);
+
+query I
+EXECUTE p_mixed(100::BIGINT);
+----
+200
+
+# INSERT target column type does not pin a parameter nested inside an expression
+statement ok
+CREATE TABLE big_vals (i BIGINT);
+
+statement ok
+PREPARE p_ins_expr AS INSERT INTO big_vals VALUES (CAST(111 AS SMALLINT) * $1);
+
+statement ok
+EXECUTE p_ins_expr(1665::BIGINT);
+
+query I
+SELECT i FROM big_vals;
+----
+184815
+
+# search path change to a table with a different column type preserves the input value
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE TABLE s1.t (i INTEGER);
+
+statement ok
+CREATE TABLE s2.t (i VARCHAR);
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE p_schema AS INSERT INTO t VALUES ($1);
+
+statement ok
+EXECUTE p_schema('007');
+
+statement ok
+SET schema = 's2';
+
+statement ok
+EXECUTE p_schema('007');
+
+query I
+SELECT i FROM s1.t;
+----
+7
+
+query T
+SELECT i FROM s2.t;
+----
+007

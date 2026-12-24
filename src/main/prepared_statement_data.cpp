@@ -1,6 +1,7 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_config.hpp"
@@ -162,7 +163,9 @@ static bool ValuesFit(const PreparedStatementData &prepared, ClientContext &cont
 		auto &parameter_value =
 		    GetParameterValue(context, values, identifier, can_read_user_variable, variable_storage);
 		auto &type = bound_types ? BoundType(*it.second) : it.second->return_type;
-		if (parameter_value.GetValue().type() != type) {
+		// fixed-type parameters are cast in TryBind rather than triggering a rebind; bound_types keeps exact matching
+		if (parameter_value.GetValue().type() != type &&
+		    (bound_types || !it.second->has_fixed_type || !type.IsValid())) {
 			return false;
 		}
 	}
@@ -250,7 +253,26 @@ bool PreparedStatementData::RequireRebind(ClientContext &context,
 	return false;
 }
 
-void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<BoundParameterData> &values) {
+static optional<Value> TryCastParameterValue(ClientContext &context, const Value &value, const LogicalType &target_type,
+                                             bool throw_on_cast_failure) {
+	if (throw_on_cast_failure) {
+		return value.TryCastAs(context, target_type);
+	}
+	try {
+		return value.TryCastAs(context, target_type);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto error_type = error.Type();
+		if (Exception::InvalidatesDatabase(error_type) || error_type == ExceptionType::INTERNAL ||
+		    error_type == ExceptionType::INTERRUPT || error_type == ExceptionType::OUT_OF_MEMORY) {
+			throw;
+		}
+		return nullopt;
+	}
+}
+
+bool PreparedStatementData::BindInternal(ClientContext &context, const identifier_map_t<BoundParameterData> &values,
+                                         bool throw_on_cast_failure) {
 	// set parameters
 	D_ASSERT(!unbound_statement || unbound_statement->named_param_map.size() == properties.parameter_count);
 	if (unbound_statement || !value_map.empty()) {
@@ -273,14 +295,36 @@ void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<
 		auto &parameter_value = GetParameterValue(context, values, it.first, can_read_user_variable, variable_storage);
 		D_ASSERT(it.second);
 		const auto &value = parameter_value.GetValue();
-		auto cast_value = value.TryCastAs(context, it.second->return_type);
+		if (value.type() == it.second->return_type) {
+			it.second->SetValue(value);
+			continue;
+		}
+		D_ASSERT(it.second->return_type.IsValid());
+		auto cast_value = TryCastParameterValue(context, value, it.second->return_type, throw_on_cast_failure);
 		if (!cast_value) {
+			if (!throw_on_cast_failure) {
+				for (auto &reset_it : value_map) {
+					if (reset_it.second->return_type.IsValid()) {
+						reset_it.second->SetValue(Value(reset_it.second->return_type));
+					}
+				}
+				return false;
+			}
 			throw BinderException(
 			    "Type mismatch for binding parameter with identifier %s, expected type %s but got type %s", identifier,
 			    it.second->return_type.ToString().c_str(), value.type().ToString().c_str());
 		}
 		it.second->SetValue(std::move(*cast_value));
 	}
+	return true;
+}
+
+void PreparedStatementData::Bind(ClientContext &context, const identifier_map_t<BoundParameterData> &values) {
+	BindInternal(context, values, true);
+}
+
+bool PreparedStatementData::TryBind(ClientContext &context, const identifier_map_t<BoundParameterData> &values) {
+	return BindInternal(context, values, false);
 }
 
 bool PreparedStatementData::TryGetType(const Identifier &identifier, LogicalType &result) {
