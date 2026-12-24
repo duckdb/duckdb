@@ -1,4 +1,5 @@
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/window_function_input.hpp"
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"

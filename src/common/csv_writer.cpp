@@ -1,4 +1,5 @@
 #include "duckdb/common/csv_writer.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"

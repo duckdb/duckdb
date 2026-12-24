@@ -1,4 +1,6 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/scalar_function_input.hpp"

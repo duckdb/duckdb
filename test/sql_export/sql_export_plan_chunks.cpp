@@ -1,4 +1,5 @@
 #include "sql_export_test_helpers.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/exception.hpp"

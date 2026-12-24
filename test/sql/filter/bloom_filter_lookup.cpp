@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "test_helpers.hpp"
 
 #include "duckdb/common/allocator.hpp"

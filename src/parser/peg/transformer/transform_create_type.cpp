@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"

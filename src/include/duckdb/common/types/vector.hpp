@@ -214,6 +214,7 @@ public:
 	// Transform vector to an equivalent nested vector
 	static void DebugShuffleNestedVector(Vector &vector);
 
+	//! Typed reads require duckdb/common/vector/vector_iterator.hpp.
 	template <class T>
 	VectorIterator<T> Values() const;
 
@@ -244,5 +245,3 @@ protected:
 };
 
 } // namespace duckdb
-
-#include "duckdb/common/vector/vector_iterator.hpp"
