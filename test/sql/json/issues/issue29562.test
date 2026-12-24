@@ -1,0 +1,30 @@
+# name: test/sql/json/issues/issue29562.test
+# description: Non-NULL values after an all-NULL sampled JSON key must not be read as NULL
+# group: [issues]
+
+require json
+
+statement ok
+COPY (
+    SELECT i AS id,
+           CASE WHEN i = 20480 THEN 'abc' END AS k,
+           {'a': CASE WHEN i = 20480 THEN 'abc' END} AS s,
+           [CASE WHEN i = 20480 THEN 'abc' END] AS l
+    FROM range(20481) t(i)
+) TO '{TEST_DIR}/issue29562.json' (FORMAT json);
+
+# The sample stops before row 20480, so NULL-only nodes fall back to VARCHAR instead of SQLNULL.
+query ITTT
+SELECT id, k, s, l
+FROM read_json_auto('{TEST_DIR}/issue29562.json')
+WHERE id = 20480;
+----
+20480	abc	{'a': abc}	[abc]
+
+# Sampling all rows also reads the later value correctly.
+query ITTT
+SELECT id, k, s, l
+FROM read_json_auto('{TEST_DIR}/issue29562.json', sample_size = -1)
+WHERE id = 20480;
+----
+20480	abc	{'a': abc}	[abc]
