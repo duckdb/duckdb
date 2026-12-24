@@ -1,6 +1,7 @@
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -606,6 +607,51 @@ static ColumnMapResult MapColumn(ClientContext &context, const MultiFileColumnDe
 	                        top_level_index);
 }
 
+//! Translate projected STRUCT child indexes from the global type to the local type. Returns false when the file has
+//! none of the projected fields.
+static bool MapChildIndexesToLocal(ColumnIndex &index, const LogicalType &global_type, const LogicalType &local_type) {
+	if (!index.HasChildren()) {
+		return true;
+	}
+	auto &child_indexes = index.GetChildIndexesMutable();
+	if (global_type.id() != LogicalTypeId::STRUCT || local_type.id() != LogicalTypeId::STRUCT) {
+		child_indexes.clear();
+		return true;
+	}
+	auto field_mapping = StructBoundCastData::GetFieldMapping(local_type, global_type);
+	if (field_mapping.kind != StructCastFieldMapping::MatchKind::VALID) {
+		child_indexes.clear();
+		return true;
+	}
+	auto &global_fields = StructType::GetChildTypes(global_type);
+	auto &local_fields = StructType::GetChildTypes(local_type);
+	vector<ColumnIndex> local_child_indexes;
+	for (auto &child_index : child_indexes) {
+		if (!child_index.HasPrimaryIndex()) {
+			child_indexes.clear();
+			return true;
+		}
+		for (idx_t i = 0; i < field_mapping.target_indexes.size(); i++) {
+			if (field_mapping.target_indexes[i] != child_index.GetPrimaryIndex()) {
+				continue;
+			}
+			auto local_field_idx = field_mapping.source_indexes[i];
+			auto local_child_index = child_index.RemapRootIndex(local_field_idx);
+			if (MapChildIndexesToLocal(local_child_index, global_fields[child_index.GetPrimaryIndex()].second,
+			                           local_fields[local_field_idx].second)) {
+				local_child_indexes.push_back(std::move(local_child_index));
+			}
+		}
+	}
+	if (local_child_indexes.empty()) {
+		// An empty list would read every field, and the cast would convert fields the query does not use.
+		return false;
+	}
+	// A projected field that the file lacks is not read; the cast of the column makes it NULL.
+	child_indexes = std::move(local_child_indexes);
+	return true;
+}
+
 static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                         const ColumnIndex &global_index,
                                         const vector<MultiFileColumnDefinition> &local_columns,
@@ -635,6 +681,14 @@ static ColumnMapResult MapColumnToLocal(ClientContext &context, const MultiFileC
 		// Map directly when no child remapping is needed or the source requires a scalar cast.
 		result.column_map = Value(local_column.name);
 		result.column_index = make_uniq<ColumnIndex>(global_index.RemapRootIndex(local_idx.GetIndex()));
+		if (global_column.children.empty() && !global_index.IsPushdownExtract()) {
+			if (!MapChildIndexesToLocal(*result.column_index, global_column.type, local_column.type)) {
+				// The file has none of the projected fields, so they are NULL in every row.
+				ColumnMapResult null_result;
+				null_result.default_value = make_uniq<BoundConstantExpression>(Value(global_column.type));
+				return null_result;
+			}
+		}
 		result.mapping = std::move(mapping);
 		result.local_column = local_column;
 		return result;
