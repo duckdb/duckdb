@@ -4562,6 +4562,9 @@ TEST_CASE("Lookahead sets reject matchers that cannot continue with the second t
 	IdentifierMatcher identifier(SuggestionState::SUGGEST_COLUMN_NAME, helper);
 	NumberLiteralMatcher number;
 	StringLiteralMatcher string_literal;
+	identifier.SetBuiltIn();
+	number.SetBuiltIn();
+	string_literal.SetBuiltIn();
 	FirstOnlyKeywordTestMatcher first_only("SELECT", table);
 	// IDENTIFIER '.'
 	ListMatcher qualified({identifier, dot});
@@ -6488,6 +6491,15 @@ public:
 	}
 };
 
+//! Derived from a built-in matcher, keeps its sets and consumes a number and a string
+class DerivedNumberMatcher final : public NumberLiteralMatcher {
+public:
+	MatcherResult MatchAtomic(MatchState &state) const override {
+		return MatchProbeTokens(state, HasProbeClass(MatcherTokenClass::NUMBER),
+		                        HasProbeClass(MatcherTokenClass::STRING));
+	}
+};
+
 //! Derived from a built-in matcher, keeps its sets and consumes an identifier and ')'
 class DerivedDottedNameMatcher final : public DottedNameMatcher {
 public:
@@ -6558,12 +6570,13 @@ private:
 };
 
 //! Adds rules and makes the last one the first alternative of SelectAtom; the statement it matches is SELECT 42.
-//! The first rule is matched by custom_matcher when there is one
+//! The first rule is matched by custom_matcher when there is one, and unreserved_keyword becomes one if it is not empty
 class SequenceCheckTestExtension final : public GrammarExtension {
 public:
-	SequenceCheckTestExtension(vector<string> rules_p, terminal_rule_matcher_factory_t custom_matcher_p)
+	SequenceCheckTestExtension(vector<string> rules_p, terminal_rule_matcher_factory_t custom_matcher_p,
+	                           string unreserved_keyword_p)
 	    : GrammarExtension("sequence_check_test", "Sequence check test"), rules(std::move(rules_p)),
-	      custom_matcher(std::move(custom_matcher_p)) {
+	      custom_matcher(std::move(custom_matcher_p)), unreserved_keyword(std::move(unreserved_keyword_p)) {
 	}
 
 	vector<GrammarChange> GetChanges() const override {
@@ -6576,6 +6589,9 @@ public:
 			changes.push_back(
 			    GrammarChange::AddTerminalRuleOverride(terminal.substr(0, terminal.find(' ')), custom_matcher));
 		}
+		if (!unreserved_keyword.empty()) {
+			changes.push_back(GrammarChange::AddChoice("UnreservedKeyword", "'" + unreserved_keyword + "'"));
+		}
 		auto &atom = rules.back();
 		changes.push_back(GrammarChange::PrependChoice("SelectAtom", atom.substr(0, atom.find(' '))));
 		return changes;
@@ -6584,6 +6600,7 @@ public:
 private:
 	vector<string> rules;
 	terminal_rule_matcher_factory_t custom_matcher;
+	string unreserved_keyword;
 };
 
 unique_ptr<Matcher> CreateTripleMatcher(const PEGKeywordHelper &) {
@@ -6596,6 +6613,10 @@ unique_ptr<Matcher> CreateDerivedIdentifierMatcher(const PEGKeywordHelper &helpe
 
 unique_ptr<Matcher> CreateDerivedStringMatcher(const PEGKeywordHelper &) {
 	return make_uniq<DerivedStringMatcher>();
+}
+
+unique_ptr<Matcher> CreateDerivedNumberMatcher(const PEGKeywordHelper &) {
+	return make_uniq<DerivedNumberMatcher>();
 }
 
 unique_ptr<Matcher> CreateDerivedDottedNameMatcher(const PEGKeywordHelper &) {
@@ -6612,10 +6633,11 @@ unique_ptr<Matcher> CreateOptionalParenthesisMatcher(const PEGKeywordHelper &) {
 
 //! The value the statement returns with the rules active, or its error
 string QueryWithSequenceCheckTestRules(vector<string> rules, const string &sql,
-                                       terminal_rule_matcher_factory_t custom_matcher = nullptr) {
+                                       terminal_rule_matcher_factory_t custom_matcher = nullptr,
+                                       const string &unreserved_keyword = "") {
 	DuckDB db(nullptr);
-	GrammarExtension::Register(
-	    *db.instance, make_shared_ptr<SequenceCheckTestExtension>(std::move(rules), std::move(custom_matcher)));
+	GrammarExtension::Register(*db.instance, make_shared_ptr<SequenceCheckTestExtension>(
+	                                             std::move(rules), std::move(custom_matcher), unreserved_keyword));
 	Connection con(db);
 	auto set_result = con.Query("SET active_grammar_extensions = ['sequence_check_test']");
 	if (set_result->HasError()) {
@@ -6729,6 +6751,29 @@ TEST_CASE("A matcher derived from a built-in one can consume tokens the built-in
 	          {"ProbeDP <- 'PROBEDPRULE'", "ProbeDPDecoy <- 'PROBEDP' '(' Identifier ')' ')' EndOfInput",
 	           "ProbeDPSeq <- 'PROBEDP' '(' ProbeDP ')' 'PROBEX'", "ProbeDPChoice <- ProbeDPDecoy / ProbeDPSeq"},
 	          "PROBEDP ( a ) ) PROBEX", CreateDerivedDottedNameMatcher) == "42");
+}
+
+TEST_CASE("A matcher derived from a one-token matcher can consume more tokens", "[api][grammar_extension]") {
+	const string sql = "PROBEN 7 'x' PROBEEND";
+	// in a leading choice
+	CHECK(QueryWithSequenceCheckTestRules({"ProbeNumX <- 'PROBENUMX'",
+	                                       "ProbeNInner <- (ProbeNumX / 'PROBEA' StringLiteral) 'PROBEEND'",
+	                                       "ProbeNSeq <- 'PROBEN' ProbeNInner"},
+	                                      sql, CreateDerivedNumberMatcher) == "42");
+	// among the leading elements that fix the later tokens
+	CHECK(QueryWithSequenceCheckTestRules(
+	          {"ProbeNumX <- 'PROBENUMX'", "ProbeNDecoy <- 'PROBEN' NumberLiteral StringLiteral EndOfInput",
+	           "ProbeNSeq <- 'PROBEN' ProbeNumX 'PROBEEND'", "ProbeNChoice <- ProbeNDecoy / ProbeNSeq"},
+	          sql, CreateDerivedNumberMatcher) == "42");
+}
+
+TEST_CASE("A keyword that is spelled like a number is consumed as a number", "[api][grammar_extension]") {
+	const vector<string> rules {"ProbeNumKwPrefix <- 'PROBENUM' NumberLiteral",
+	                            "ProbeNumKwDecoy <- 'PROBENUM' NumberLiteral NumberLiteral EndOfInput",
+	                            "ProbeNumKwGood <- ProbeNumKwPrefix '1' StringLiteral",
+	                            "ProbeNumKwAtom <- ProbeNumKwDecoy / ProbeNumKwGood"};
+	REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBENUM 2 1 'x'") == "42");
+	REQUIRE(QueryWithSequenceCheckTestRules(rules, "PROBENUM 2 1 'x'", nullptr, "1") == "42");
 }
 
 TEST_CASE("Nested leading choices that share alternatives", "[api][grammar_extension]") {

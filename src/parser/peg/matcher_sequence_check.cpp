@@ -103,11 +103,8 @@ bool MatcherSequenceCheck::MightMatchLeadingChoice(MatchState &state) const {
 			return true;
 		}
 	}
-	// the sequence would have consumed the current token before failing: keep the error position
-	if (iterator.Position() + 1 > state.context.max_token_index) {
-		state.context.max_token_index = iterator.Position() + 1;
-	}
-	return false;
+	// the FIRST sets are supersets, so the sequence could have come past the current token but need not have
+	return RejectTail(state, iterator.Position() + 1);
 }
 
 bool MatcherSequenceCheck::MightMatchTail(MatchState &state) const {
@@ -196,9 +193,6 @@ struct ConsumedTokens {
 
 //! Every class the tokenizer can give a token with the text of a literal
 uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info, const Tokenizer &tokenizer) {
-	if (info.IsKeyword()) {
-		return MatcherTokenClass::WORD;
-	}
 	// a text can start like tokens of several types: '1' starts like a word and is a number
 	uint8_t token_class = ComputeMatcherTokenClass(TokenType::OPERATOR, text);
 	token_class |= ComputeMatcherTokenClass(TokenType::NUMBER_LITERAL, text);
@@ -206,7 +200,10 @@ uint8_t LiteralTokenClass(const string &text, const LiteralInfo &info, const Tok
 		token_class |= ComputeMatcherTokenClass(TokenType::STRING_LITERAL, text);
 	}
 	if (!text.empty() && Tokenizer::CharacterIsKeyword(text[0])) {
-		token_class |= MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
+		token_class |= MatcherTokenClass::WORD;
+		if (!info.IsKeyword()) {
+			token_class |= MatcherTokenClass::IDENTIFIER;
+		}
 	}
 	// quoted identifiers and the other forms of a string are what the tokenizer makes of the text on its own
 	TokenizerBehavior behavior(text);

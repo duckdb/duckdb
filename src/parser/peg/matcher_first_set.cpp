@@ -278,7 +278,13 @@ static void ComputeFirstSetsInternal(const vector<reference<Matcher>> &roots, co
 			// matchers that only describe FIRST may consume any number of tokens
 			first.one.any = true;
 			first.second.any = true;
-			static_cast<const AtomicMatcher &>(matcher).InitializeFirstSet(first, table);
+			auto &atomic = static_cast<const AtomicMatcher &>(matcher);
+			atomic.InitializeFirstSet(first, table);
+			if (!atomic.FirstSetsListAllTokens()) {
+				// a derived matcher can consume more tokens than the sets it inherits say
+				first.one.any = true;
+				first.second.any = true;
+			}
 		} else {
 			// custom and derived matchers: no information
 			first.SetAny();

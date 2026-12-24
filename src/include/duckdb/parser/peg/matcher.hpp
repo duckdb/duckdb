@@ -184,7 +184,7 @@ struct MatchContext {
 	//! The grammar's sequence checks; unset when sequences must not be skipped, e.g. for the exact error position of
 	//! a failed match
 	optional_ptr<const vector<unique_ptr<MatcherSequenceCheck>>> sequence_checks;
-	//! Furthest token index a sequence skipped by a tail check could have reached
+	//! Furthest token index a sequence skipped by a sequence check could have reached
 	idx_t tail_rejected_until = 0;
 };
 
@@ -331,9 +331,8 @@ public:
 	}
 
 public:
-	//! Whether the sequence can match at the current token. A rejection by the later tokens or by the tail does not
-	//! advance the error position: it records how far the sequence could have come in
-	//! MatchContext::tail_rejected_until instead. A rejection by the leading choice advances it past the current token.
+	//! Whether the sequence can match at the current token. A rejection does not advance the error position: it records
+	//! how far the sequence could have come in MatchContext::tail_rejected_until instead.
 	DUCKDB_API bool MightMatch(MatchState &state) const;
 
 	//! Leading elements that each consume exactly one token fix the tokens the sequence needs at positions 2, 3, ...
@@ -581,7 +580,7 @@ public:
 		first_set.SetAny();
 	}
 	//! Whether the FIRST and SECOND sets list every token the matcher consumes, a string literal through the STRING
-	//! class. The sequence checks assume nothing about the tokens of a matcher that does not state this. The built-in
+	//! class. Only FIRST is used of the sets of a matcher that does not state this. The built-in
 	//! matchers state it through IsBuiltIn: a matcher derived from one can consume other tokens
 	virtual bool FirstSetsListAllTokens() const {
 		return false;
