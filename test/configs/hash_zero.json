@@ -143,7 +143,8 @@
         "test/sql/optimizer/statistics/timestamp_to_time_ns_stats.test",
         "test/optimizer/joins/unnest_list_aggregate_estimate.test",
         "test/optimizer/union_aggregate_merge_plan.test",
-        "test/optimizer/union_aggregate_merge.test"
+        "test/optimizer/union_aggregate_merge.test",
+        "test/optimizer/union_aggregate_merge_memory.test"
       ]
     },
     {

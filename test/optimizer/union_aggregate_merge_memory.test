@@ -3,9 +3,9 @@
 # group: [optimizer]
 
 # The merged aggregate holds the values of all branches at once, so the branches are kept where four times the
-# estimated size of the values does not fit the memory limit. The table is attached so that its blocks can leave
-# memory under the limit, and the filter on store is estimated to select half of the rows where it selects a
-# hundredth, so that the branches run within the limit where the estimate keeps them.
+# size of the values of all rows of the table does not fit the memory limit, whatever rows the branches are
+# estimated to read. The table is attached so that its blocks can leave memory under the limit, and the filter
+# on store selects a hundredth of the rows so that the kept branches run within the limit.
 
 statement ok
 ATTACH '{TEST_DIR}/union_aggregate_merge_memory.db' AS mem;
@@ -22,7 +22,7 @@ SET threads = 1;
 statement ok
 SET explain_output = 'physical_only';
 
-# twelve branches of 100,000 estimated rows hold 8 bytes per row, four times that (38 MB) does not fit 16 MB
+# the values of the 2.4 million rows of the table (77 MB with headroom) do not fit 16 MB
 
 statement ok
 SET memory_limit = '16MB';
