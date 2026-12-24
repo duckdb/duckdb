@@ -1,0 +1,133 @@
+# name: test/sql/topn/test_top_one.test
+# description: Test TopOne (LIMIT 1) fast path across payload types, expressions, NULLs, and dynamic filters
+# group: [topn]
+
+statement ok
+SET threads = 4;
+
+# Empty input
+statement ok
+CREATE TABLE empty_tbl (k BIGINT, s VARCHAR);
+
+query II
+SELECT k, s FROM empty_tbl ORDER BY k LIMIT 1;
+----
+
+# Multiple chunks with repeated best-row replacements and varied payload types (long strings, lists, structs, arrays)
+statement ok
+CREATE TABLE wide_tbl AS
+SELECT
+	i::BIGINT AS k,
+	repeat('x', 32) || i::VARCHAR AS s,
+	[i, i + 1, i + 2] AS l,
+	{'a': i, 'b': 'v' || i::VARCHAR} AS st,
+	[i, i * 2]::BIGINT[2] AS arr
+FROM range(10000) t(i);
+
+query IIIII
+SELECT k, s, l, st, arr FROM wide_tbl ORDER BY k DESC LIMIT 1;
+----
+9999	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9999	[9999, 10000, 10001]	{'a': 9999, 'b': v9999}	[9999, 19998]
+
+query IIIII
+SELECT k, s, l, st, arr FROM wide_tbl ORDER BY k ASC LIMIT 1;
+----
+0	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx0	[0, 1, 2]	{'a': 0, 'b': v0}	[0, 0]
+
+# Variable-length list payload growing across repeated best-row replacements
+query II
+SELECT i, range(i // 2000 + 1) FROM range(10000) t(i) ORDER BY i DESC LIMIT 1;
+----
+9999	[0, 1, 2, 3, 4]
+
+# Computed (non-BOUND_REF) ordering expression
+query II
+SELECT k, s FROM wide_tbl ORDER BY -k LIMIT 1;
+----
+9999	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9999
+
+# Mixed BOUND_REF and computed ordering expressions with small LIMIT (non-TopOne)
+query II
+SELECT k, s FROM wide_tbl ORDER BY k DESC, -k LIMIT 5;
+----
+9999	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9999
+9998	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9998
+9997	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9997
+9996	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9996
+9995	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9995
+
+# NULL ordering variants and all-NULL input
+statement ok
+CREATE TABLE null_tbl AS
+SELECT CASE WHEN i % 1000 = 0 THEN NULL ELSE i::BIGINT END AS k, 'row_' || i::VARCHAR AS s
+FROM range(5000) t(i);
+
+query II
+SELECT k, s FROM null_tbl ORDER BY k ASC NULLS LAST LIMIT 1;
+----
+1	row_1
+
+query I
+SELECT k FROM null_tbl ORDER BY k ASC NULLS FIRST LIMIT 1;
+----
+NULL
+
+query II
+SELECT k, s FROM null_tbl ORDER BY k DESC NULLS LAST LIMIT 1;
+----
+4999	row_4999
+
+query I
+SELECT k FROM null_tbl ORDER BY k DESC NULLS FIRST LIMIT 1;
+----
+NULL
+
+query I
+SELECT k FROM (SELECT NULL::BIGINT AS k FROM range(3000)) ORDER BY k LIMIT 1;
+----
+NULL
+
+# Dynamic filter pushdown with TopOne
+statement ok
+CREATE TABLE large_tbl AS SELECT (100000 - i)::BIGINT AS k, 'val_' || i::VARCHAR AS s FROM range(100000) t(i);
+
+query II
+SELECT k, s FROM large_tbl ORDER BY k ASC LIMIT 1;
+----
+1	val_99999
+
+query II
+SELECT k, s FROM large_tbl ORDER BY k DESC LIMIT 1;
+----
+100000	val_0
+
+# Filtered (dictionary) ordering key with dynamic filter pushdown
+query II
+SELECT k, s FROM large_tbl WHERE k % 2 = 0 ORDER BY k ASC LIMIT 1;
+----
+2	val_99998
+
+query II
+SELECT k, s FROM large_tbl WHERE k % 2 = 1 ORDER BY k DESC LIMIT 1;
+----
+99999	val_1
+
+# Dynamic filter pushdown with non-inline sort key (HUGEINT, 17-byte sort key)
+statement ok
+CREATE TABLE huge_tbl AS SELECT (100000 - i)::HUGEINT AS k, 'val_' || i::VARCHAR AS s FROM range(100000) t(i);
+
+query II
+SELECT k, s FROM huge_tbl ORDER BY k ASC LIMIT 1;
+----
+1	val_99999
+
+query II
+SELECT k, s FROM huge_tbl ORDER BY k DESC LIMIT 1;
+----
+100000	val_0
+
+# Constant vector as ordering key
+query II
+SELECT 42 AS c, i >= 0 FROM range(3000) t(i) ORDER BY c LIMIT 1;
+----
+42	true

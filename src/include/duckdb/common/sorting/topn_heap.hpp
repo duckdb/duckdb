@@ -210,7 +210,7 @@ public:
 	}
 
 	idx_t InitialHeapAllocSize() const {
-		return MinValue<idx_t>(STANDARD_VECTOR_SIZE * 100ULL, ReduceThreshold()) + STANDARD_VECTOR_SIZE;
+		return MinValue<idx_t>(heap_size, STANDARD_VECTOR_SIZE * 100ULL);
 	}
 
 private:
