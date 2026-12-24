@@ -56,33 +56,26 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 	if (!table || !table->IsDuckTable()) {
 		return;
 	}
-	for (idx_t i = 0; i < barrier_filters.size(); i++) {
-		auto &expr = *barrier_filters[i]->filter;
-		if (expr.IsVolatile()) {
-			continue;
-		}
-		// The unary prefix preserves the existing barrier order; mapped barriers stay above the scan.
-		vector<ColumnBinding> bindings;
-		ExtractFilterBindings(expr, bindings);
-		if (bindings.empty()) {
-			continue;
-		}
-		bool single_column = true;
-		for (idx_t binding_idx = 1; binding_idx < bindings.size(); binding_idx++) {
-			if (bindings[binding_idx] != bindings[0]) {
-				single_column = false;
-				break;
-			}
-		}
-		if (!single_column) {
-			continue;
-		}
-		if (combiner.TryPushdownGenericExpression(get, expr) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
-			continue;
-		}
-		barrier_filters.erase_at(i);
-		i--;
+	// the scan does not always keep the order of two barrier filters: only the first may go in
+	auto &expr = *barrier_filters[0]->filter;
+	if (expr.IsVolatile()) {
+		return;
 	}
+	// only a single-column barrier filter goes into the scan
+	vector<ColumnBinding> bindings;
+	ExtractFilterBindings(expr, bindings);
+	if (bindings.empty()) {
+		return;
+	}
+	for (idx_t binding_idx = 1; binding_idx < bindings.size(); binding_idx++) {
+		if (bindings[binding_idx] != bindings[0]) {
+			return;
+		}
+	}
+	if (combiner.TryPushdownGenericExpression(get, expr) != FilterPushdownResult::PUSHED_DOWN_FULLY) {
+		return;
+	}
+	barrier_filters.erase_at(0);
 }
 
 unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperator> op) {
