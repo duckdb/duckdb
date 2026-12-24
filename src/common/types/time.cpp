@@ -23,13 +23,13 @@ static bool OnlySpaceRemains(const char *buf, idx_t len, idx_t &pos) {
 	return pos == len;
 }
 
-//	The offset is Z or ±HH[:MM[:SS]] (PG claims they don't support :SS but they do...)
+//	The offset is Z, z or ±HH[:MM[:SS]] (PG claims they don't support :SS but they do...)
 static bool TryParseOffsetSuffix(const char *buf, idx_t len, idx_t &pos, int32_t &offset, bool &has_offset) {
 	has_offset = !OnlySpaceRemains(buf, len, pos);
 	int hh = 0;
 	int mm = 0;
 	int ss = 0;
-	if (has_offset && buf[pos] == 'Z') {
+	if (has_offset && (buf[pos] == 'Z' || buf[pos] == 'z')) {
 		pos++;
 	} else if (has_offset && !Timestamp::TryParseUTCOffset(buf, pos, len, hh, mm, ss)) {
 		return false;

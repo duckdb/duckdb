@@ -303,7 +303,7 @@ static bool TimestampStringHasUtcOffset(const string_t &value) {
 	const auto len = value.GetSize();
 	idx_t time_start = 0;
 	for (idx_t i = 0; i < len; i++) {
-		if (str[i] == 'T' || str[i] == ' ') {
+		if (str[i] == 'T' || str[i] == 't' || str[i] == ' ') {
 			time_start = i + 1;
 			break;
 		}
@@ -312,7 +312,7 @@ static bool TimestampStringHasUtcOffset(const string_t &value) {
 		return false;
 	}
 	for (idx_t i = time_start; i < len; i++) {
-		if (str[i] == 'Z') {
+		if (str[i] == 'Z' || str[i] == 'z') {
 			return true;
 		}
 		if (str[i] == '+' || str[i] == '-') {
