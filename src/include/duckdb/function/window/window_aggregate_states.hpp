@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 
 namespace duckdb {

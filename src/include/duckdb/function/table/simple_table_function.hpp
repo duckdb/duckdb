@@ -8,9 +8,10 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 
 #include <functional>
 

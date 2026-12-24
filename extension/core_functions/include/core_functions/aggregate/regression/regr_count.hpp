@@ -10,7 +10,7 @@
 #pragma once
 
 #include "duckdb/common/operator/add.hpp"
-#include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "core_functions/aggregate/algebraic/covar.hpp"
 #include "core_functions/aggregate/algebraic/stddev.hpp"
 

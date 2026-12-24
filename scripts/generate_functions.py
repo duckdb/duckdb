@@ -23,7 +23,7 @@ def get_header():
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+{FUNCTION_INCLUDES}
 
 namespace duckdb {
 
@@ -126,6 +126,12 @@ def create_header_file(root, include_dir, path, all_function_list, function_type
     with open(json_path, 'r') as f:
         parsed_json = json.load(f)
     new_text = get_header().replace('{HEADER}', path)
+    includes = set()
+    for entry in parsed_json:
+        family = entry['type'].split('_')[0]
+        suffix = '_set' if entry['type'].endswith('_set') else '_decl'
+        includes.add(f'#include "duckdb/function/{family}_function{suffix}.hpp"')
+    new_text = new_text.replace('{FUNCTION_INCLUDES}', '\n'.join(sorted(includes)))
     for entry in parsed_json:
         function_text = ''
         if 'struct' in entry:
