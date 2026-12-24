@@ -1,6 +1,8 @@
 #include "duckdb/storage/compression/dictionary/decompression.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {
 
@@ -140,11 +142,14 @@ CompressedStringScanState::SegmentLayout CompressedStringScanState::ReadLayout(c
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-void CompressedStringScanState::InitializeDictionary(const ColumnSegment &segment) {
+void CompressedStringScanState::InitializeDictionary(ColumnSegment &segment) {
 	// Validate the whole index buffer once so the dictionary build below can trust it.
 	ValidateIndexBuffer();
 
 	dictionary = DictionaryVector::CreateReusableDictionary(segment.GetType(), layout.index_buffer.size());
+	// The strings below borrow bytes from the block, and the dictionary can outlive this scan state's own pin.
+	auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+	StringVector::AddHandle(dictionary->data, buffer_manager.Pin(segment.GetBlockHandle()));
 	auto dict_child_data = FlatVector::Writer<string_t>(dictionary->data, layout.index_buffer.size());
 	// A separate validity scan can mark a row selecting index zero valid, so initialize its string slot.
 	dict_child_data.WriteStringRef(string_t(nullptr, 0));
@@ -221,6 +226,10 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 	}
 	if (has_index_error) {
 		ThrowDictionaryIndexOutOfRange();
+	}
+	if (string_scan_type != StringScanType::COPY_STRINGS && dictionary) {
+		// referenced bytes live in the segment's block; the dictionary owns a pin on it
+		StringVector::AddHeapReference(result, dictionary->data);
 	}
 }
 

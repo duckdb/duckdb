@@ -29,7 +29,7 @@ public:
 	}
 
 public:
-	void InitializeDictionary(const ColumnSegment &segment);
+	void InitializeDictionary(ColumnSegment &segment);
 	//! Scans require InitializeDictionary, COPY_STRINGS scans validate their selected entries instead.
 	template <bool NEEDS_STRING_OFFSET_CHECK = false>
 	void ScanToFlatVector(Vector &result, idx_t result_offset, idx_t start, idx_t scan_count,

@@ -19,6 +19,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/compression/dict_fsst/decompression.hpp"
+#include "duckdb/storage/compression/dictionary/decompression.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -142,6 +143,129 @@ TEST_CASE("A singleton filter result keeps a plain native dictionary block pinne
 		}
 		REQUIRE(memory.GetReaders() == readers_before + 1);
 		REQUIRE(result.GetValue(0) == expected);
+	}
+	REQUIRE(memory.GetReaders() == readers_before);
+	con.Commit();
+}
+
+TEST_CASE("Dictionary scan results keep the segment block pinned", "[storage][compression][dictionary]") {
+	if (STANDARD_VECTOR_SIZE < 8) {
+		return;
+	}
+	auto path = TestCreatePath("dictionary_scan_block_pin.db");
+	DeleteDatabase(path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	// The plain dictionary codec is only written for older storage versions.
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS d (STORAGE_VERSION 'v1.1.0')"));
+	REQUIRE_NO_FAIL(con.Query("USE d"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='dictionary'"));
+	const string prefix = "a long dictionary value ";
+	const auto rows = MaxValue<idx_t>(16384, STANDARD_VECTOR_SIZE);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE data AS SELECT '" + prefix + "' || (i % 4)::VARCHAR AS v FROM range(" +
+	                          std::to_string(rows) + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName("d", DEFAULT_SCHEMA, "data"))
+	                  .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto node = column.GetSegmentTree().GetRootSegment();
+	REQUIRE(node);
+	auto &segment = node->GetNode();
+	REQUIRE(segment.GetCompressionFunction().type == CompressionType::COMPRESSION_DICTIONARY);
+	REQUIRE(segment.count >= STANDARD_VECTOR_SIZE);
+	auto &memory = segment.GetBlockHandle()->GetMemory();
+	const auto readers_before = memory.GetReaders();
+	auto expected = [&](idx_t row) {
+		return Value(prefix + std::to_string(row % 4));
+	};
+
+	// A dictionary result vector borrows the dictionary strings from the segment's block.
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			ColumnScanState state(nullptr, *con.context);
+			state.current = node;
+			state.offset_in_column = node->GetRowStart();
+			segment.InitializeScan(state);
+			segment.Scan(state, STANDARD_VECTOR_SIZE, result, 0, ScanVectorType::SCAN_ENTIRE_VECTOR);
+			REQUIRE(result.GetVectorType() == VectorType::DICTIONARY_VECTOR);
+		}
+		REQUIRE(memory.GetReaders() == readers_before + 1);
+		for (idx_t row = 0; row < 8; row++) {
+			REQUIRE(result.GetValue(row) == expected(row));
+		}
+	}
+	REQUIRE(memory.GetReaders() == readers_before);
+
+	// A flat result vector borrows the same strings without going through a dictionary vector.
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			ColumnScanState state(nullptr, *con.context);
+			state.current = node;
+			state.offset_in_column = node->GetRowStart() + 1;
+			segment.InitializeScan(state);
+			segment.Scan(state, 7, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+		}
+		REQUIRE(memory.GetReaders() == readers_before + 1);
+		for (idx_t row = 0; row < 7; row++) {
+			REQUIRE(result.GetValue(row) == expected(row + 1));
+		}
+	}
+	REQUIRE(memory.GetReaders() == readers_before);
+	con.Commit();
+}
+
+TEST_CASE("A DICT_FSST select result keeps a plain native dictionary block pinned",
+          "[storage][compression][dict_fsst]") {
+	if (STANDARD_VECTOR_SIZE < 16) {
+		return;
+	}
+	auto path = TestCreatePath("dict_fsst_select_block_pin.db");
+	DeleteDatabase(path);
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='dict_fsst'"));
+	const string prefix = "a long dictionary value ";
+	const auto rows = MaxValue<idx_t>(16384, STANDARD_VECTOR_SIZE);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE data AS SELECT '" + prefix + "' || (i % 4)::VARCHAR AS v FROM range(" +
+	                          std::to_string(rows) + ") t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "data"))
+	        .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto node = column.GetSegmentTree().GetRootSegment();
+	REQUIRE(node);
+	auto &segment = node->GetNode();
+	auto &memory = segment.GetBlockHandle()->GetMemory();
+	const auto readers_before = memory.GetReaders();
+	const idx_t sel_count = 5;
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			ColumnScanState state(nullptr, *con.context);
+			state.current = node;
+			state.offset_in_column = node->GetRowStart();
+			segment.InitializeScan(state);
+			auto &scan = state.scan_state->Cast<dict_fsst::CompressedStringScanState>();
+			REQUIRE(scan.layout.mode == dict_fsst::DictFSSTMode::DICTIONARY);
+			SelectionVector sel(sel_count);
+			for (idx_t i = 0; i < sel_count; i++) {
+				sel.set_index(i, i * 3);
+			}
+			segment.Select(state, STANDARD_VECTOR_SIZE, result, sel, sel_count, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+			REQUIRE(result.GetVectorType() == VectorType::FLAT_VECTOR);
+		}
+		REQUIRE(memory.GetReaders() == readers_before + 1);
+		for (idx_t i = 0; i < sel_count; i++) {
+			REQUIRE(result.GetValue(i) == Value(prefix + std::to_string((i * 3) % 4)));
+		}
 	}
 	REQUIRE(memory.GetReaders() == readers_before);
 	con.Commit();

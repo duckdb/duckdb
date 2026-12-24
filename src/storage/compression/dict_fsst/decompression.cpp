@@ -391,6 +391,8 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 			}
 			result_data.WriteStringRef(dictionary_values[string_number]);
 		}
+		// the referenced bytes are owned by the dictionary (its pin or its heap)
+		StringVector::AddHeapReference(result, dictionary->data);
 	} else {
 		LoadStringLengths();
 		for (idx_t i = 0; i < sel_count; i++) {
