@@ -617,8 +617,10 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
-		                                                       : GetRetryDecision(request, *response);
+		    if (!request.automatic_retries || request.response_delivery.CallbackStopped()) {
+			    return HTTPRetryDecision::Finish();
+		    }
+		    return GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
