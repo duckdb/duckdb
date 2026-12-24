@@ -1,0 +1,76 @@
+# name: test/sql/attach/external_resource_teardown_column.test
+# description: SHOW EXTERNAL RESOURCES says whether DESTROY would tear the resource down
+# group: [attach]
+
+statement ok
+CREATE MACRO t_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('td@tc', kind := 'catalog', create_function := 'noop_create', destroy_function := 't_destroy');
+
+statement ok
+CALL register_external_resource_type('nd@tc', kind := 'catalog', create_function := 'noop_create');
+
+# The caller said what teardown is: an explicit deleter tears down, none means DESTROY only deregisters.
+statement ok
+CALL register_external_resource('td@tc', 'no_teardown', MAP {'id': 'a'});
+
+statement ok
+CALL register_external_resource('td@tc', 'with_teardown', MAP {'id': 'b'}, deleter_function := 't_destroy');
+
+# A lazy record defers to its type, so the answer follows the type's destroy function; for a type not
+# known (yet) it is NULL rather than a guess.
+statement ok
+REGISTER EXTERNAL RESOURCE 'td@tc' AS lazy_teardown FROM MAP {'id': 'c'};
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'nd@tc' AS lazy_no_teardown FROM MAP {'id': 'd'};
+
+statement ok
+REGISTER EXTERNAL RESOURCE 'unknown@tc' AS lazy_unknown FROM MAP {'id': 'e'};
+
+query TT rowsort
+SELECT name, teardown FROM (SHOW EXTERNAL RESOURCES);
+----
+lazy_no_teardown	false
+lazy_teardown	true
+lazy_unknown	NULL
+no_teardown	false
+with_teardown	true
+
+# A saved listing keeps the column.
+statement ok
+COPY (SELECT name, teardown FROM (SHOW EXTERNAL RESOURCES)) TO '{TEST_DIR}/teardown_listing.csv';
+
+query TT rowsort
+SELECT name, teardown FROM read_csv('{TEST_DIR}/teardown_listing.csv');
+----
+lazy_no_teardown	false
+lazy_teardown	true
+lazy_unknown	NULL
+no_teardown	false
+with_teardown	true
+
+# What the column says is what DESTROY does.
+query TTTT
+DESTROY EXTERNAL RESOURCE with_teardown;
+----
+destroyed	with_teardown	td@tc	{id=b}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE no_teardown;
+----
+deregistered	no_teardown	td@tc	{id=a}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_teardown;
+----
+destroyed	lazy_teardown	td@tc	{id=c}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE lazy_no_teardown;
+----
+deregistered	lazy_no_teardown	nd@tc	{id=d}
+
+statement ok
+CALL deregister_external_resource('lazy_unknown');

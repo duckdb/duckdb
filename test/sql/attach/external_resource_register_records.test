@@ -13,11 +13,11 @@ REGISTER EXTERNAL RESOURCE 'later@rr' AS r1 FROM MAP {'id': 'a'};
 statement ok
 REGISTER EXTERNAL RESOURCE 'later@rr' AS r2 FROM {'id': 'b', 'region': 'eu'};
 
-query TTTTTTTT rowsort
+query TTTTTTTTT rowsort
 SHOW EXTERNAL RESOURCES;
 ----
-r1	later@rr	true	NULL	NULL	NULL	NULL	{id=a}
-r2	later@rr	true	NULL	NULL	NULL	NULL	{id=b, region=eu}
+r1	later@rr	true	NULL	NULL	NULL	NULL	NULL	{id=a}
+r2	later@rr	true	NULL	NULL	NULL	NULL	NULL	{id=b, region=eu}
 
 # No callback ran.
 query I

@@ -210,7 +210,8 @@
         "test/sql/attach/external_resource_statements.test",
         "test/sql/attach/external_resource_type_autoload.test",
         "test/sql/attach/external_resource_deleter_search_path.test",
-        "test/sql/attach/external_resource_handle_canonical.test"
+        "test/sql/attach/external_resource_handle_canonical.test",
+        "test/sql/attach/external_resource_teardown_column.test"
       ]
     },
     {

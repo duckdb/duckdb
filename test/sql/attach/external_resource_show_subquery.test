@@ -13,16 +13,16 @@ statement ok
 CALL register_external_resource('a@sq', 'mine', MAP {'id': 'local-1'});
 
 # The statement forms, as before.
-query TTTTTTTT
+query TTTTTTTTT
 SHOW EXTERNAL RESOURCES;
 ----
-mine	a@sq	true	NULL	NULL	NULL	NULL	{id=local-1}
+mine	a@sq	true	false	NULL	NULL	NULL	NULL	{id=local-1}
 
-query TTTTTTTT rowsort
+query TTTTTTTTT rowsort
 SHOW ALL EXTERNAL RESOURCES;
 ----
-ext-name	a@sq	false	running	ext-ref	NULL	NULL	{id=ext-1}
-mine	a@sq	true	NULL	NULL	NULL	NULL	{id=local-1}
+ext-name	a@sq	false	NULL	running	ext-ref	NULL	NULL	{id=ext-1}
+mine	a@sq	true	false	NULL	NULL	NULL	NULL	{id=local-1}
 
 # As a subquery.
 query TT rowsort
@@ -67,10 +67,10 @@ SELECT name FROM (SHOW ALL EXTERNAL RESOURCES) ORDER BY 1 LIMIT 1;
 ext-name
 
 # Also as a bare parenthesized statement.
-query TTTTTTTT
+query TTTTTTTTT
 (SHOW EXTERNAL RESOURCES);
 ----
-mine	a@sq	true	NULL	NULL	NULL	NULL	{id=local-1}
+mine	a@sq	true	false	NULL	NULL	NULL	NULL	{id=local-1}
 
 # It is a SHOW form, not a DESCRIBE form.
 statement error
