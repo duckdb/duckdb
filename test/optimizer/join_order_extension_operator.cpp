@@ -31,8 +31,14 @@ enum class ExtensionMarker : idx_t {
 	//! The cross product of both inputs, as a single operator with two children
 	TWO_CHILDREN = 4200000004,
 	//! No children, emitting the values 0, 1 and 2
-	SOURCE = 4200000005
+	SOURCE = 4200000005,
+	//! As PASS_THROUGH, but overriding EstimateCardinality to return OWN_ESTIMATE
+	OVERRIDE_ESTIMATE = 4200000006,
+	//! As PASS_THROUGH, but with its estimate set to OWN_ESTIMATE
+	SET_ESTIMATE = 4200000007
 };
+
+constexpr idx_t OWN_ESTIMATE = 7;
 
 class CountRowsSinkState : public GlobalSinkState {
 public:
@@ -190,6 +196,15 @@ private:
 	TableIndex table_index;
 };
 
+class TestExtensionOperatorWithEstimate : public TestExtensionOperator {
+public:
+	using TestExtensionOperator::TestExtensionOperator;
+
+	idx_t EstimateCardinality(ClientContext &) override {
+		return OWN_ESTIMATE;
+	}
+};
+
 struct ExtensionOperatorInserter {
 	static unique_ptr<LogicalOperator> Replace(Optimizer &optimizer, ExtensionMarker marker,
 	                                           unique_ptr<LogicalOperator> plan) {
@@ -197,8 +212,15 @@ struct ExtensionOperatorInserter {
 		if (marker == ExtensionMarker::SOURCE) {
 			return make_uniq<TestExtensionOperator>(marker, projection.table_index);
 		}
-		auto extension = make_uniq<TestExtensionOperator>(marker, optimizer.binder.GenerateTableIndex());
-		if (marker == ExtensionMarker::PASS_THROUGH) {
+		const auto table_index = optimizer.binder.GenerateTableIndex();
+		auto extension = marker == ExtensionMarker::OVERRIDE_ESTIMATE
+		                     ? make_uniq<TestExtensionOperatorWithEstimate>(marker, table_index)
+		                     : make_uniq<TestExtensionOperator>(marker, table_index);
+		if (marker == ExtensionMarker::SET_ESTIMATE) {
+			extension->SetEstimatedCardinality(OWN_ESTIMATE);
+		}
+		if (marker == ExtensionMarker::PASS_THROUGH || marker == ExtensionMarker::OVERRIDE_ESTIMATE ||
+		    marker == ExtensionMarker::SET_ESTIMATE) {
 			extension->children.push_back(std::move(plan));
 			return std::move(extension);
 		}
@@ -233,7 +255,7 @@ struct ExtensionOperatorInserter {
 			return;
 		}
 		auto value = limit.limit_val.GetConstantValue();
-		if (value >= idx_t(ExtensionMarker::PASS_THROUGH) && value <= idx_t(ExtensionMarker::SOURCE)) {
+		if (value >= idx_t(ExtensionMarker::PASS_THROUGH) && value <= idx_t(ExtensionMarker::SET_ESTIMATE)) {
 			plan = Replace(input.optimizer, ExtensionMarker(value), std::move(plan->children[0]));
 		}
 	}
@@ -302,6 +324,17 @@ struct ExtensionOperatorTest {
 		CHECK(CountOperators(*plan, LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR) == 1);
 		CHECK(CountOperators(*plan, LogicalOperatorType::LOGICAL_CROSS_PRODUCT) == 0);
 		CheckResult(query, expected);
+	}
+
+	//! Check that the physical plan contains the extension operator and this operator
+	void CheckPhysicalPlan(const string &query, const string &operator_name) {
+		INFO(query);
+		auto result = con.Query("EXPLAIN " + query);
+		REQUIRE_NO_FAIL(*result);
+		const auto plan = result->ToString();
+		INFO(plan);
+		CHECK(StringUtil::Contains(plan, "Test Extension"));
+		CHECK(StringUtil::Contains(plan, operator_name));
 	}
 
 	void CheckResult(const string &query, const vector<Value> &expected) {
@@ -430,5 +463,27 @@ TEST_CASE("Estimates of joins with an extension operator", "[optimizer][join_ord
 		CHECK(test.GetEstimate("SELECT count(*) FROM message m JOIN "
 		                       "(SELECT id FROM person LIMIT 4200000005) f ON m.creator = f.id",
 		                       join) > 10);
+	}
+	SECTION("an extension can bring its own estimate") {
+		const string query =
+		    "SELECT count(*) FROM message m JOIN (SELECT id FROM person LIMIT %d) f ON m.creator = f.id";
+		// 2000 messages of 100 creators, joined with 7 rows instead of the 100 rows of the child
+		for (auto marker : {ExtensionMarker::OVERRIDE_ESTIMATE, ExtensionMarker::SET_ESTIMATE}) {
+			auto estimate = test.GetEstimate(StringUtil::Format(query, idx_t(marker)), join);
+			CHECK(estimate > 100);
+			CHECK(estimate < 200);
+		}
+	}
+	SECTION("the estimate is stored when the join above the operator is planned") {
+		// the sample hides the statistics, so join ordering does not store an estimate
+		const string query = "SELECT count(*), sum(m.id) FROM "
+		                     "(SELECT id FROM %s USING SAMPLE 100 PERCENT (system) LIMIT 4200000001) f "
+		                     "ASOF LEFT JOIN message m ON f.id = m.creator AND f.id >= m.id";
+		REQUIRE_NO_FAIL(test.con.Query("CREATE TABLE small AS SELECT id FROM person WHERE id < 10"));
+		// only a small left side is joined with a nested loop join
+		test.CheckPhysicalPlan(StringUtil::Format(query, "small"), "Nested Loop Join");
+		test.CheckResult(StringUtil::Format(query, "small"), {10, 45});
+		test.CheckPhysicalPlan(StringUtil::Format(query, "person"), "Asof Join");
+		test.CheckResult(StringUtil::Format(query, "person"), {100, 4950});
 	}
 }
