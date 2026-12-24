@@ -1231,18 +1231,6 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 // Projection Fusion And Entry Points
 //===--------------------------------------------------------------------===//
 
-static void DEInlineProjection(unique_ptr<Expression> &expr, const LogicalProjection &proj) {
-	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		auto &ref = expr->Cast<BoundColumnRefExpression>();
-		if (ref.Binding().table_index == proj.table_index) {
-			expr = proj.expressions[ref.Binding().column_index.GetIndex()]->Copy();
-			return;
-		}
-	}
-	ExpressionIterator::EnumerateChildren(*expr,
-	                                      [&](unique_ptr<Expression> &child) { DEInlineProjection(child, proj); });
-}
-
 bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.children.size() != 1) {
 		return false;
@@ -1271,7 +1259,7 @@ bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	auto inline_all = [&](unique_ptr<Expression> &e) {
 		for (auto &proj : projections) {
-			DEInlineProjection(e, proj.get());
+			proj.get().ReplaceReferences(e);
 		}
 	};
 	for (auto &group : aggr.groups) {

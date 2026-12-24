@@ -370,22 +370,6 @@ private:
 		return below.get();
 	}
 
-	//! Replaces the references to a projection with its expressions
-	static void SubstituteProjection(unique_ptr<Expression> &expr, const LogicalProjection &projection) {
-		if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-			auto &binding = expr->Cast<BoundColumnRefExpression>().Binding();
-			if (binding.table_index != projection.table_index) {
-				return;
-			}
-			auto alias = expr->GetAlias();
-			expr = projection.expressions[binding.column_index]->Copy();
-			expr->SetAlias(alias);
-			return;
-		}
-		ExpressionIterator::EnumerateChildren(
-		    *expr, [&](unique_ptr<Expression> &child) { SubstituteProjection(child, projection); });
-	}
-
 	//! Folds the inlineable projection between the select list of a branch and its aggregate (BranchAggregate) into
 	//! the select list and the filter above it, so that the branch has the form PROJECTION, optional FILTER, AGGREGATE
 	static void InlineProjection(LogicalOperator &child) {
@@ -401,7 +385,7 @@ private:
 		auto &projection = below.get()->Cast<LogicalProjection>();
 		for (auto &op : above) {
 			for (auto &expr : op.get().expressions) {
-				SubstituteProjection(expr, projection);
+				projection.ReplaceReferences(expr);
 			}
 		}
 		below.get() = std::move(projection.children[0]);
