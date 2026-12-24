@@ -94,6 +94,10 @@ public:
 	DUCKDB_API EntryLookup GetEntryDetailed(CatalogTransaction transaction, const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(CatalogTransaction transaction, const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const Identifier &name);
+	//! Invokes the callback with the entry while the catalog set is locked, so that a concurrent commit cannot free it;
+	//! returns whether the entry was found
+	DUCKDB_API bool GetEntry(CatalogTransaction transaction, const Identifier &name,
+	                         const std::function<void(CatalogEntry &)> &callback);
 
 	//! Gets the entry that is most similar to the given name (i.e. smallest levenshtein distance), or empty string if
 	//! none is found. The returned pair consists of the entry name and the distance (smaller means closer).
@@ -152,6 +156,8 @@ private:
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current, bool &visible);
 	//! Given a root entry, gets the entry valid for this transaction
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current);
+	//! Bounds a read of the latest commit by the last completed commit. Call it with the catalog set locked.
+	CatalogTransaction BoundLatestCommitRead(CatalogTransaction transaction);
 	optional_ptr<CatalogEntry> GetEntryInternal(CatalogTransaction transaction, const Identifier &name);
 	optional_ptr<CatalogEntry> CreateCommittedEntry(unique_ptr<CatalogEntry> entry);
 

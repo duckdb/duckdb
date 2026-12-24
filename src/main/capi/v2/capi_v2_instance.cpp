@@ -15,17 +15,18 @@ namespace capiv2 {
 // Routed through the env's DBInstanceCache so every instance shares its path manager: opening one file twice is
 // detected across instances, while no instance is memoized.
 CV2Instance::CV2Instance(CV2Environment &env, DBConfig &startup_config)
-    : database(env.cache->CreateEmptyInstance(startup_config)), env(env), factory(*this), config_handle(*this),
+    : database(env.cache->CreateEmptyInstance(startup_config)), env(env), factory(*database->instance),
+      config_handle(*database->instance),
       file_system(FileSystem::GetFileSystem(*database->instance), database->instance->GetContext()) {
 }
 
 CV2Instance::CV2Instance(CV2Environment &env, shared_ptr<DuckDB> shared_database)
-    : database(std::move(shared_database)), env(env), factory(*this), config_handle(*this),
+    : database(std::move(shared_database)), env(env), factory(*database->instance), config_handle(*database->instance),
       file_system(FileSystem::GetFileSystem(*database->instance), database->instance->GetContext()) {
 }
 
 DatabaseInstance &CV2InstanceFactory::GetDatabase() {
-	return *instance.GetDatabase().instance;
+	return db;
 }
 
 void CV2InstanceFactory::WithTransaction(const std::function<void(ClientContext &)> &fn) {
