@@ -396,9 +396,8 @@ auto ExecutePreparedStatementV2(const shared_ptr<ClientContext> &context, Prepar
 	wrapper->format = std::move(format);
 	// The engine refuses the submission while another statement on the connection is running
 	wrapper->BeginPending(prepared.Submit(values, QueryParameters(wrapper->format)), prepared.GetStatementType());
-	// The engine runs a prepared statement through an internal EXECUTE, whose statement type
-	// would otherwise be what the result reports. Report the type of the statement that was
-	// prepared instead, so a prepared result is indistinguishable from a stateless one.
+	// Keep the prepared statement's type on the v2 wrapper: collector-built expanding statements
+	// (such as PIVOT) and CONNECT-routed statements can report a different type on the result handle.
 	wrapper->statement_type = prepared.GetStatementType();
 	return wrapper;
 }
