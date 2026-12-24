@@ -8,11 +8,10 @@
 
 #pragma once
 
-#include "duckdb/common/vector/vector_iterator.hpp"
-
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types/variant_iterator.hpp"
 #include "duckdb/common/types/variant_writer.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
