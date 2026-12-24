@@ -1,4 +1,5 @@
 #include "duckdb/parallel/pipeline_executor.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"

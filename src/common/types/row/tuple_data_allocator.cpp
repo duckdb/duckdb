@@ -6,6 +6,7 @@
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 

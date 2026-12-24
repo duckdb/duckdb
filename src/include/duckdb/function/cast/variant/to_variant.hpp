@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/function/cast/variant/list_to_variant.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/function/cast/variant/array_to_variant.hpp"
 #include "duckdb/function/cast/variant/json_to_variant.hpp"
 #include "duckdb/function/cast/variant/struct_to_variant.hpp"

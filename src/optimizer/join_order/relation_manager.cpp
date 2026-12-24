@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/join_order/relation_manager.hpp"
+#include "duckdb/common/enum_util.hpp"
 
 #include "duckdb/common/enums/join_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
