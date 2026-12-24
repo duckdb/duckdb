@@ -2,6 +2,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/multiply.hpp"
+#include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -165,14 +166,15 @@ struct CountFunction : public BaseCountFunction {
 	}
 
 	static void CountScatterClusteredGeneric(Vector &input, const ClusteredAggr &cs, idx_t count) {
-		if (input.GetVectorType() == VectorType::FLAT_VECTOR) {
-			auto &validity = FlatVector::Validity(input);
+		auto &validity_vector = ShreddedVector::GetRowValidityVector(input);
+		if (validity_vector.GetVectorType() == VectorType::FLAT_VECTOR) {
+			auto &validity = FlatVector::Validity(validity_vector);
 			CountClusteredRuns(cs, validity,
 			                   [&](const sel_t *run_sel, idx_t, idx_t k) { return run_sel ? run_sel[k] : k; });
 			return;
 		}
 		UnifiedVectorFormat idata;
-		input.ToUnifiedFormat(idata);
+		validity_vector.ToUnifiedFormat(idata);
 		CountClusteredRuns(cs, idata.validity, [&](const sel_t *run_sel, idx_t, idx_t k) {
 			return idata.sel->get_index(run_sel ? run_sel[k] : k);
 		});
@@ -230,12 +232,14 @@ struct CountFunction : public BaseCountFunction {
 			return;
 		}
 		auto &input = inputs[0];
-		if (input.GetVectorType() == VectorType::FLAT_VECTOR && states.GetVectorType() == VectorType::FLAT_VECTOR) {
+		auto &validity_vector = ShreddedVector::GetRowValidityVector(input);
+		if (validity_vector.GetVectorType() == VectorType::FLAT_VECTOR &&
+		    states.GetVectorType() == VectorType::FLAT_VECTOR) {
 			auto sdata = FlatVector::GetDataMutable<STATE *>(states);
-			CountFlatLoop(sdata, FlatVector::ValidityMutable(input), count);
+			CountFlatLoop(sdata, FlatVector::Validity(validity_vector), count);
 		} else {
 			UnifiedVectorFormat idata, sdata;
-			input.ToUnifiedFormat(idata);
+			validity_vector.ToUnifiedFormat(idata);
 			states.ToUnifiedFormat(sdata);
 			CountScatterLoop(UnifiedVectorFormat::GetData<STATE *>(sdata), *idata.sel, *sdata.sel, idata.validity,
 			                 count);
