@@ -1,0 +1,629 @@
+# name: test/optimizer/unused_columns/update_self_assignments.test
+# description: Prune identity self-assignments in LogicalUpdate and push down unused column pruning
+# group: [unused_columns]
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# TPC-C stock update pattern: s_remote_cnt + 0 simplifies to s_remote_cnt and is pruned from UPDATE, PROJECTION, and scan.
+statement ok
+CREATE TABLE stock (
+    s_w_id INTEGER,
+    s_i_id INTEGER,
+    s_quantity INTEGER,
+    s_ytd INTEGER,
+    s_order_cnt INTEGER,
+    s_remote_cnt INTEGER,
+    PRIMARY KEY (s_w_id, s_i_id)
+);
+
+statement ok
+INSERT INTO stock VALUES (1, 100, 80, 10, 2, 7), (1, 200, 60, 20, 4, 9);
+
+query II
+EXPLAIN UPDATE stock
+SET s_quantity = 50, s_ytd = s_ytd + 5, s_order_cnt = s_order_cnt + 1, s_remote_cnt = s_remote_cnt + 0
+WHERE s_i_id = 100 AND s_w_id = 1;
+----
+logical_opt	<!REGEX>:.*s_remote_cnt.*
+
+# Non-zero delta keeps s_remote_cnt in the plan.
+query II
+EXPLAIN UPDATE stock
+SET s_quantity = 50, s_ytd = s_ytd + 5, s_order_cnt = s_order_cnt + 1, s_remote_cnt = s_remote_cnt + 1
+WHERE s_i_id = 100 AND s_w_id = 1;
+----
+logical_opt	<REGEX>:.*s_remote_cnt.*
+
+statement ok
+PREPARE no_stock_upd AS
+UPDATE stock
+SET s_quantity = $1, s_ytd = s_ytd + $2, s_order_cnt = s_order_cnt + 1, s_remote_cnt = s_remote_cnt + $3
+WHERE s_i_id = $4 AND s_w_id = $5;
+
+query I
+EXECUTE no_stock_upd(50, 5, 0, 100, 1);
+----
+1
+
+query I
+EXECUTE no_stock_upd(45, 3, 1, 200, 1);
+----
+1
+
+query IIIIII
+SELECT * FROM stock ORDER BY s_i_id;
+----
+1	100	50	15	3	7
+1	200	45	23	5	10
+
+# Pruned self-assigned column still used in WHERE continues to filter the scan.
+query I
+UPDATE stock SET s_quantity = 40, s_remote_cnt = s_remote_cnt + 0 WHERE s_remote_cnt = 7;
+----
+1
+
+query IIIIII
+SELECT * FROM stock ORDER BY s_i_id;
+----
+1	100	40	15	3	7
+1	200	45	23	5	10
+
+# Updating an indexed (PRIMARY KEY) column uses delete + insert and does not prune.
+query II
+EXPLAIN UPDATE stock SET s_i_id = s_i_id, s_quantity = 42 WHERE s_i_id = 100 AND s_w_id = 1;
+----
+logical_opt	<REGEX>:.*s_remote_cnt.*
+
+query I
+UPDATE stock SET s_i_id = s_i_id, s_quantity = 42 WHERE s_i_id = 100 AND s_w_id = 1;
+----
+1
+
+query IIIIII
+SELECT * FROM stock ORDER BY s_i_id;
+----
+1	100	42	15	3	7
+1	200	45	23	5	10
+
+# Direct self-assignments and other arithmetic identities are pruned.
+statement ok
+CREATE TABLE arith_t (col_id INTEGER, col_keep INTEGER, col_self INTEGER, col_mul INTEGER, col_sub INTEGER);
+
+statement ok
+INSERT INTO arith_t VALUES (1, 10, 20, 30, 40), (2, 11, 21, 31, 41);
+
+query II
+EXPLAIN UPDATE arith_t
+SET col_keep = col_keep + 1, col_self = col_self, col_mul = col_mul * 1, col_sub = col_sub - 0
+WHERE col_id = 1;
+----
+logical_opt	<!REGEX>:.*(col_self|col_mul|col_sub).*
+
+query I
+UPDATE arith_t
+SET col_keep = col_keep + 1, col_self = col_self, col_mul = col_mul * 1, col_sub = col_sub - 0
+WHERE col_id = 1;
+----
+1
+
+query IIIII
+SELECT * FROM arith_t ORDER BY col_id;
+----
+1	11	20	30	40
+2	11	21	31	41
+
+# Self-assigned column still referenced by another updated column stays scanned, and column swaps are not pruned.
+query I
+UPDATE arith_t SET col_keep = col_self + 1, col_self = col_self + 0 WHERE col_id = 1;
+----
+1
+
+query IIIII
+SELECT * FROM arith_t ORDER BY col_id;
+----
+1	21	20	30	40
+2	11	21	31	41
+
+query I
+UPDATE arith_t SET col_keep = col_self, col_self = col_keep WHERE col_id = 1;
+----
+1
+
+query IIIII
+SELECT * FROM arith_t ORDER BY col_id;
+----
+1	20	21	30	40
+2	11	21	31	41
+
+# All columns self-assigned: keeps one column, prunes the rest, preserves row count and write-write conflict detection.
+query II
+EXPLAIN UPDATE arith_t SET col_self = col_self, col_mul = col_mul, col_sub = col_sub;
+----
+logical_opt	<!REGEX>:.*(col_mul|col_sub).*
+
+query I
+UPDATE arith_t SET col_self = col_self, col_mul = col_mul, col_sub = col_sub;
+----
+2
+
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+UPDATE arith_t SET col_keep = 99 WHERE col_id = 1;
+
+statement error con2
+UPDATE arith_t SET col_self = col_self, col_mul = col_mul WHERE col_id = 1;
+----
+Conflict on update
+
+statement ok con1
+ROLLBACK;
+
+# Multi-column and chained CHECK constraints keep all columns required by any active CHECK constraint.
+statement ok
+CREATE TABLE chk_t (
+    col_a INTEGER,
+    col_b INTEGER,
+    col_c INTEGER,
+    col_d INTEGER,
+    CHECK (col_a <= col_b),
+    CHECK (col_b <= col_c)
+);
+
+statement ok
+INSERT INTO chk_t VALUES (1, 5, 10, 100);
+
+# Updating col_c triggers CHECK(col_b <= col_c) and transitively CHECK(col_a <= col_b), so col_a and col_b must remain.
+query II
+EXPLAIN UPDATE chk_t SET col_a = col_a + 0, col_b = col_b + 0, col_c = col_c + 1;
+----
+logical_opt	<REGEX>:.*col_a.*col_b.*
+
+statement error
+UPDATE chk_t SET col_a = col_a + 0, col_b = col_b + 0, col_c = 2;
+----
+CHECK constraint failed on table "chk_t"
+
+query I
+UPDATE chk_t SET col_a = col_a + 0, col_b = col_b + 0, col_c = 12;
+----
+1
+
+# Updating only unrelated col_d allows pruning col_a, col_b, and col_c.
+query II
+EXPLAIN UPDATE chk_t SET col_a = col_a + 0, col_b = col_b + 0, col_c = col_c + 0, col_d = col_d + 1;
+----
+logical_opt	<!REGEX>:.*(col_a|col_b|col_c).*
+
+# Binder-added CHECK dependencies (col_b, col_c) are also pruned when col_a simplifies to a self-assignment.
+query II
+EXPLAIN UPDATE chk_t SET col_a = col_a + 0, col_d = col_d + 1;
+----
+logical_opt	<!REGEX>:.*(col_a|col_b|col_c).*
+
+query I
+UPDATE chk_t SET col_a = col_a + 0, col_b = col_b + 0, col_c = col_c + 0, col_d = col_d + 1;
+----
+1
+
+query IIII
+SELECT * FROM chk_t;
+----
+1	5	12	101
+
+# Volatile CHECK constraints keep their referenced column so evaluation is preserved.
+statement ok
+CREATE TABLE vol_chk_t (col_a INTEGER CHECK (col_a + random() >= 0), col_b INTEGER);
+
+statement ok
+INSERT INTO vol_chk_t VALUES (1, 10);
+
+query II
+EXPLAIN UPDATE vol_chk_t SET col_a = col_a + 0, col_b = col_b + 1;
+----
+logical_opt	<REGEX>:.*col_a.*
+
+query I
+UPDATE vol_chk_t SET col_a = col_a + 0, col_b = col_b + 1;
+----
+1
+
+# Rebind-dependent (CONSISTENT_WITHIN_QUERY) CHECK constraints keep their referenced column so evaluation is preserved.
+statement ok
+CREATE TABLE rebind_chk_t (col_a UBIGINT CHECK (col_a = txid_current()), col_b INTEGER);
+
+statement ok
+INSERT INTO rebind_chk_t VALUES (txid_current(), 10);
+
+query II
+EXPLAIN UPDATE rebind_chk_t SET col_a = col_a + 0::UBIGINT, col_b = col_b + 1;
+----
+logical_opt	<REGEX>:.*col_a.*
+
+statement error
+UPDATE rebind_chk_t SET col_a = col_a + 0::UBIGINT, col_b = col_b + 1;
+----
+CHECK constraint failed on table "rebind_chk_t"
+
+# All columns self-assigned with a multi-column CHECK: keeping col_a must retain its transitive CHECK dependencies.
+query II
+EXPLAIN UPDATE chk_t SET col_a = col_a, col_b = col_b, col_c = col_c, col_d = col_d;
+----
+logical_opt	<!REGEX>:.*col_d.*
+
+query I
+UPDATE chk_t SET col_a = col_a, col_b = col_b, col_c = col_c, col_d = col_d;
+----
+1
+
+# Table with generated column: logical index differs from physical index.
+statement ok
+CREATE TABLE gen_t (
+    col_a INTEGER,
+    col_gen INTEGER GENERATED ALWAYS AS (col_a * 2) VIRTUAL,
+    col_b INTEGER,
+    col_unused INTEGER
+);
+
+statement ok
+INSERT INTO gen_t (col_a, col_b, col_unused) VALUES (3, 10, 20);
+
+query II
+EXPLAIN UPDATE gen_t SET col_b = col_b + 1, col_unused = col_unused + 0;
+----
+logical_opt	<!REGEX>:.*col_unused.*
+
+query I
+UPDATE gen_t SET col_b = col_b + 1, col_unused = col_unused + 0;
+----
+1
+
+query IIII
+SELECT col_a, col_gen, col_b, col_unused FROM gen_t;
+----
+3	6	11	20
+
+# Self-join UPDATE FROM must not confuse target scan columns with joined alias columns.
+statement ok
+CREATE TABLE self_join_t (col_id INTEGER, col_val INTEGER, col_self INTEGER);
+
+statement ok
+INSERT INTO self_join_t VALUES (1, 10, 100), (2, 20, 200);
+
+query II
+EXPLAIN UPDATE self_join_t
+SET col_val = t2.col_val, col_self = self_join_t.col_self + 0
+FROM self_join_t AS t2
+WHERE self_join_t.col_id = 1 AND t2.col_id = 2;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE self_join_t
+SET col_val = t2.col_val, col_self = self_join_t.col_self + 0
+FROM self_join_t AS t2
+WHERE self_join_t.col_id = 1 AND t2.col_id = 2;
+----
+1
+
+query III
+SELECT * FROM self_join_t ORDER BY col_id;
+----
+1	20	100
+2	20	200
+
+# Assigning the same column from the joined alias is not a self-assignment and must not be pruned.
+query II
+EXPLAIN UPDATE self_join_t
+SET col_val = t2.col_val, col_self = t2.col_self
+FROM self_join_t AS t2
+WHERE self_join_t.col_id = 1 AND t2.col_id = 2;
+----
+logical_opt	<REGEX>:.*col_self.*
+
+query I
+UPDATE self_join_t
+SET col_val = t2.col_val, col_self = t2.col_self
+FROM self_join_t AS t2
+WHERE self_join_t.col_id = 1 AND t2.col_id = 2;
+----
+1
+
+query III
+SELECT * FROM self_join_t ORDER BY col_id;
+----
+1	20	200
+2	20	200
+
+# RETURNING and WHERE false remain unaffected.
+query II
+UPDATE self_join_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE col_id = 1 RETURNING col_val, col_self;
+----
+21	200
+
+query I
+UPDATE self_join_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE false;
+----
+0
+
+# Non-integral arithmetic (-0.0 + 0 = +0.0) is not simplified to a self-assignment.
+statement ok
+CREATE TABLE flt_t (col_f DOUBLE, col_i INTEGER);
+
+statement ok
+INSERT INTO flt_t VALUES (-0.0, 1);
+
+query I
+UPDATE flt_t SET col_f = col_f + 0, col_i = col_i + 1;
+----
+1
+
+query TI
+SELECT CAST(col_f AS VARCHAR), col_i FROM flt_t;
+----
+0.0	2
+
+# Explicit rowid reference in SET stays distinct from the pinned trailing rowid column.
+statement ok
+CREATE TABLE rowid_t (col_rid BIGINT, col_self INTEGER);
+
+statement ok
+INSERT INTO rowid_t VALUES (-1, 10), (-1, 20);
+
+query II
+EXPLAIN UPDATE rowid_t SET col_rid = rowid, col_self = col_self + 0;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE rowid_t SET col_rid = rowid, col_self = col_self + 0;
+----
+2
+
+query II
+SELECT col_rid = rowid, col_self FROM rowid_t ORDER BY col_self;
+----
+true	10
+true	20
+
+# NULL values in a pruned self-assigned column remain NULL.
+statement ok
+CREATE TABLE null_t (col_id INTEGER, col_keep INTEGER, col_self INTEGER);
+
+statement ok
+INSERT INTO null_t VALUES (1, 10, NULL), (2, 20, 30);
+
+query II
+EXPLAIN UPDATE null_t SET col_keep = col_keep + 1, col_self = col_self + 0;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE null_t SET col_keep = col_keep + 1, col_self = col_self + 0;
+----
+2
+
+query III
+SELECT * FROM null_t ORDER BY col_id;
+----
+1	11	NULL
+2	21	30
+
+# UPDATE FROM with an outer join among joined tables still prunes non-nullable target self-assignments.
+statement ok
+CREATE TABLE oj_target (col_id INTEGER, col_val INTEGER, col_self INTEGER);
+
+statement ok
+CREATE TABLE oj_left (col_id INTEGER);
+
+statement ok
+CREATE TABLE oj_right (col_id INTEGER, col_val INTEGER);
+
+statement ok
+INSERT INTO oj_target VALUES (1, 10, 100), (2, 20, 200);
+
+statement ok
+INSERT INTO oj_left VALUES (1), (2);
+
+statement ok
+INSERT INTO oj_right VALUES (1, 99);
+
+query II
+EXPLAIN UPDATE oj_target
+SET col_val = COALESCE(oj_right.col_val, 0), col_self = oj_target.col_self + 0
+FROM oj_left LEFT JOIN oj_right ON oj_left.col_id = oj_right.col_id
+WHERE oj_target.col_id = oj_left.col_id;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE oj_target
+SET col_val = COALESCE(oj_right.col_val, 0), col_self = oj_target.col_self + 0
+FROM oj_left LEFT JOIN oj_right ON oj_left.col_id = oj_right.col_id
+WHERE oj_target.col_id = oj_left.col_id;
+----
+2
+
+query III
+SELECT * FROM oj_target ORDER BY col_id;
+----
+1	99	100
+2	0	200
+
+# BEFORE UPDATE and AFTER UPDATE OF triggers continue to fire when a listed column is self-assigned.
+statement ok
+CREATE TEMP TABLE trg_audit (msg VARCHAR);
+
+statement ok
+CREATE TEMP TABLE trg_t (col_id INTEGER, col_val INTEGER, col_self INTEGER);
+
+statement ok
+INSERT INTO trg_t VALUES (1, 10, 100);
+
+statement ok
+CREATE TRIGGER trg_before BEFORE UPDATE ON trg_t FOR EACH STATEMENT
+    INSERT INTO trg_audit VALUES ('before');
+
+statement ok
+CREATE TRIGGER trg_after_of AFTER UPDATE OF col_self ON trg_t FOR EACH STATEMENT
+    INSERT INTO trg_audit VALUES ('after_of');
+
+query I
+UPDATE trg_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE col_id = 1;
+----
+1
+
+query III
+SELECT * FROM trg_t;
+----
+1	11	100
+
+query T
+SELECT msg FROM trg_audit ORDER BY msg;
+----
+after_of
+before
+
+# All columns self-assigned with a volatile CHECK on a non-first column: only the checked column is retained.
+query II
+EXPLAIN UPDATE vol_chk_t SET col_b = col_b, col_a = col_a;
+----
+logical_opt	<!REGEX>:.*col_b.*
+
+query I
+UPDATE vol_chk_t SET col_b = col_b, col_a = col_a;
+----
+1
+
+# Multi-column CHECK over a generated column: pruned when only unrelated columns change, enforced otherwise.
+statement ok
+CREATE TABLE gchk_t (
+    col_a INTEGER,
+    col_b INTEGER,
+    col_gen INTEGER GENERATED ALWAYS AS (col_a + col_b) VIRTUAL,
+    col_c INTEGER,
+    CHECK (col_gen > 0)
+);
+
+statement ok
+INSERT INTO gchk_t (col_a, col_b, col_c) VALUES (3, 4, 10);
+
+query II
+EXPLAIN UPDATE gchk_t SET col_a = col_a + 0, col_c = col_c + 1;
+----
+logical_opt	<!REGEX>:.*(col_a|col_b).*
+
+query I
+UPDATE gchk_t SET col_a = col_a + 0, col_c = col_c + 1;
+----
+1
+
+statement error
+UPDATE gchk_t SET col_a = -10, col_b = col_b + 0;
+----
+CHECK constraint failed on table "gchk_t"
+
+query IIII
+SELECT col_a, col_b, col_gen, col_c FROM gchk_t;
+----
+3	4	7	11
+
+# Correlated subquery in SET still prunes self-assigned target columns across delim/single joins.
+statement ok
+CREATE TABLE corr_target (col_id INTEGER, col_val INTEGER, col_self INTEGER);
+
+statement ok
+CREATE TABLE corr_src (col_id INTEGER, col_val INTEGER);
+
+statement ok
+INSERT INTO corr_target VALUES (1, 10, 100), (2, 20, 200);
+
+statement ok
+INSERT INTO corr_src VALUES (1, 77);
+
+query II
+EXPLAIN UPDATE corr_target
+SET col_val = COALESCE((SELECT s.col_val FROM corr_src AS s WHERE s.col_id = corr_target.col_id), 0),
+    col_self = col_self + 0;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE corr_target
+SET col_val = COALESCE((SELECT s.col_val FROM corr_src AS s WHERE s.col_id = corr_target.col_id), 0),
+    col_self = col_self + 0;
+----
+2
+
+query III
+SELECT * FROM corr_target ORDER BY col_id;
+----
+1	77	100
+2	0	200
+
+# DEFAULT assignment alongside a self-assignment and transaction-local (uncommitted) rows.
+statement ok
+CREATE TABLE def_t (col_id INTEGER, col_def INTEGER DEFAULT 42, col_self INTEGER);
+
+statement ok
+INSERT INTO def_t VALUES (1, 10, 100);
+
+query II
+EXPLAIN UPDATE def_t SET col_def = DEFAULT, col_self = col_self + 0 WHERE col_id = 1;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO def_t VALUES (2, 20, 200);
+
+query I
+UPDATE def_t SET col_def = DEFAULT, col_self = col_self + 0;
+----
+2
+
+statement ok
+COMMIT;
+
+query III
+SELECT * FROM def_t ORDER BY col_id;
+----
+1	42	100
+2	42	200
+
+# Prepared statement with NULL delta sets the column to NULL and does not prune it.
+query I
+EXECUTE no_stock_upd(41, 1, NULL, 100, 1);
+----
+1
+
+query IIIIII
+SELECT * FROM stock WHERE s_i_id = 100 AND s_w_id = 1;
+----
+1	100	41	16	4	NULL
+
+# Non-integral (VARCHAR and in-place updatable STRUCT) self-assignments are also pruned.
+statement ok
+CREATE TABLE non_int_t (col_id INTEGER, col_keep INTEGER, col_str VARCHAR, col_struct STRUCT(x INTEGER, y INTEGER));
+
+statement ok
+INSERT INTO non_int_t VALUES (1, 10, 'hello', {'x': 1, 'y': 2});
+
+query II
+EXPLAIN UPDATE non_int_t SET col_keep = col_keep + 1, col_str = col_str, col_struct = col_struct WHERE col_id = 1;
+----
+logical_opt	<!REGEX>:.*(col_str|col_struct).*
+
+query I
+UPDATE non_int_t SET col_keep = col_keep + 1, col_str = col_str, col_struct = col_struct WHERE col_id = 1;
+----
+1
+
+query IITT
+SELECT col_id, col_keep, col_str, col_struct FROM non_int_t;
+----
+1	11	hello	{'x': 1, 'y': 2}

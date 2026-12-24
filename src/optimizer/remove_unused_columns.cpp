@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/constraints/bound_check_constraint.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -28,6 +30,7 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -593,6 +596,215 @@ static bool IsDuplicateCondition(const vector<JoinCondition> &conditions, const 
 	return false;
 }
 
+static bool TryGetColumnRefBinding(const Expression &expr, ColumnBinding &out_binding) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	auto &colref = expr.Cast<BoundColumnRefExpression>();
+	if (colref.Depth() != 0 || !colref.Binding().column_index.IsValid()) {
+		return false;
+	}
+	out_binding = colref.Binding();
+	return true;
+}
+
+static bool TryStepThroughProjection(const LogicalProjection &proj, ColumnBinding &binding) {
+	D_ASSERT(binding.column_index.IsValid());
+	if (binding.table_index != proj.table_index) {
+		return false;
+	}
+	auto col_idx = binding.column_index.GetIndex();
+	if (col_idx >= proj.expressions.size()) {
+		return false;
+	}
+	return TryGetColumnRefBinding(*proj.expressions[col_idx], binding);
+}
+
+static optional_ptr<const LogicalGet> FindUpdateTargetGet(const LogicalOperator &op, ColumnBinding binding,
+                                                          const TableCatalogEntry &target_table,
+                                                          vector<reference<const LogicalProjection>> &projections) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = op.Cast<LogicalGet>();
+		if (binding.table_index != get.table_index || binding.column_index.GetIndex() >= get.GetColumnIds().size() ||
+		    get.GetTable().get() != &target_table || !get.GetColumnIndex(binding).IsRowIdColumn()) {
+			return nullptr;
+		}
+		return &get;
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION: {
+		auto &proj = op.Cast<LogicalProjection>();
+		if (!TryStepThroughProjection(proj, binding)) {
+			return nullptr;
+		}
+		projections.emplace_back(proj);
+		auto result = FindUpdateTargetGet(*proj.children[0], binding, target_table, projections);
+		if (!result) {
+			projections.pop_back();
+		}
+		return result;
+	}
+	case LogicalOperatorType::LOGICAL_FILTER:
+		return FindUpdateTargetGet(*op.children[0], binding, target_table, projections);
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT: {
+		if (auto left = FindUpdateTargetGet(*op.children[0], binding, target_table, projections)) {
+			return left;
+		}
+		return FindUpdateTargetGet(*op.children[1], binding, target_table, projections);
+	}
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
+	case LogicalOperatorType::LOGICAL_ASOF_JOIN: {
+		auto &join = op.Cast<LogicalJoin>();
+		if (join.ProjectsInput(0) && !IsRightOuterJoin(join.join_type)) {
+			if (auto left = FindUpdateTargetGet(*join.children[0], binding, target_table, projections)) {
+				return left;
+			}
+		}
+		if (join.ProjectsInput(1) && !IsLeftOuterJoin(join.join_type) && join.join_type != JoinType::SINGLE) {
+			return FindUpdateTargetGet(*join.children[1], binding, target_table, projections);
+		}
+		return nullptr;
+	}
+	default:
+		return nullptr;
+	}
+}
+
+static bool IsSelfAssignment(const LogicalUpdate &update, const LogicalProjection &proj,
+                             const vector<reference<const LogicalProjection>> &intermediate_projections,
+                             const LogicalGet &target_get, idx_t idx) {
+	ColumnBinding binding;
+	if (!TryGetColumnRefBinding(*update.expressions[idx], binding) || !TryStepThroughProjection(proj, binding)) {
+		return false;
+	}
+	for (auto &inter_proj : intermediate_projections) {
+		if (!TryStepThroughProjection(inter_proj.get(), binding)) {
+			return false;
+		}
+	}
+	if (binding.table_index != target_get.table_index ||
+	    binding.column_index.GetIndex() >= target_get.GetColumnIds().size()) {
+		return false;
+	}
+	auto logical_idx = update.table.GetColumns().PhysicalToLogical(update.columns[idx]).index;
+	return target_get.GetColumnIndex(binding) == ColumnIndex(logical_idx);
+}
+
+static void RetainCheckConstraintColumns(const LogicalUpdate &update, vector<bool> &keep, idx_t &kept_count) {
+	// Keep all columns of any multi-column CHECK whose column stays updated, and preserve non-consistent CHECKs.
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		for (auto &constraint : update.bound_constraints) {
+			if (constraint->type != ConstraintType::CHECK) {
+				continue;
+			}
+			auto &check = constraint->Cast<BoundCheckConstraint>();
+			bool retain = check.expression && (check.expression->IsVolatile() || check.expression->RequiresRebind());
+			if (!retain && check.bound_columns.size() > 1) {
+				for (idx_t i = 0; i < update.columns.size(); i++) {
+					if (keep[i] && check.bound_columns.count(update.columns[i])) {
+						retain = true;
+						break;
+					}
+				}
+			}
+			if (!retain) {
+				continue;
+			}
+			for (idx_t i = 0; i < update.columns.size(); i++) {
+				if (!keep[i] && check.bound_columns.count(update.columns[i])) {
+					keep[i] = true;
+					kept_count++;
+					changed = true;
+				}
+			}
+		}
+	}
+}
+
+static bool TryPruneUpdateSelfAssignments(LogicalUpdate &update) {
+	if (!update.table.IsDuckTable() || update.update_is_del_and_insert || update.return_chunk ||
+	    update.capture_old_rows) {
+		return false;
+	}
+	D_ASSERT(update.old_row_columns.empty());
+	if (update.children.size() != 1 || update.children[0]->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return false;
+	}
+	if (update.columns.size() != update.expressions.size() || update.columns.size() <= 1) {
+		return false;
+	}
+
+	auto &proj = update.children[0]->Cast<LogicalProjection>();
+	if (proj.expressions.size() < 2) {
+		return false;
+	}
+
+	// Fast reject when no SET expression references a plain column in the child projection.
+	bool has_candidate = false;
+	for (auto &expr : update.expressions) {
+		ColumnBinding binding;
+		if (TryGetColumnRefBinding(*expr, binding) && TryStepThroughProjection(proj, binding)) {
+			has_candidate = true;
+			break;
+		}
+	}
+	if (!has_candidate) {
+		return false;
+	}
+
+	// Resolve the trailing rowid once to identify the target LogicalGet without outer-join NULLs.
+	ColumnBinding rowid_binding;
+	if (!TryGetColumnRefBinding(*proj.expressions.back(), rowid_binding)) {
+		return false;
+	}
+	vector<reference<const LogicalProjection>> intermediate_projections;
+	auto target_get = FindUpdateTargetGet(*proj.children[0], rowid_binding, update.table, intermediate_projections);
+	if (!target_get) {
+		return false;
+	}
+
+	vector<bool> keep(update.columns.size(), true);
+	idx_t kept_count = update.columns.size();
+	for (idx_t i = 0; i < update.columns.size(); i++) {
+		if (IsSelfAssignment(update, proj, intermediate_projections, *target_get, i)) {
+			keep[i] = false;
+			kept_count--;
+		}
+	}
+	if (kept_count == update.columns.size()) {
+		return false;
+	}
+	RetainCheckConstraintColumns(update, keep, kept_count);
+	// Keep at least one column so LogicalUpdate never becomes empty.
+	if (kept_count == 0) {
+		keep[0] = true;
+		kept_count = 1;
+		RetainCheckConstraintColumns(update, keep, kept_count);
+	}
+	if (kept_count == update.columns.size()) {
+		return false;
+	}
+
+	idx_t write_idx = 0;
+	for (idx_t i = 0; i < update.columns.size(); i++) {
+		if (!keep[i]) {
+			continue;
+		}
+		if (write_idx != i) {
+			update.columns[write_idx] = update.columns[i];
+			update.expressions[write_idx] = std::move(update.expressions[i]);
+		}
+		write_idx++;
+	}
+	update.columns.erase(update.columns.begin() + UnsafeNumericCast<ptrdiff_t>(write_idx), update.columns.end());
+	update.expressions.resize(write_idx);
+	return true;
+}
+
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
 	auto &op = *op_ref;
@@ -908,8 +1120,22 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		remove.VisitOperator(op.children[0]);
 		return;
 	}
+	case LogicalOperatorType::LOGICAL_UPDATE: {
+		auto &update = op.Cast<LogicalUpdate>();
+		if (!analyze && TryPruneUpdateSelfAssignments(update)) {
+			auto &proj = op.children[0]->Cast<LogicalProjection>();
+			D_ASSERT(!proj.expressions.empty());
+			RemoveUnusedColumns remove(*this, false);
+			remove.VisitOperatorExpressions(op);
+			// Pin the trailing rowid projection required by PhysicalUpdate.
+			remove.column_references.emplace(
+			    ColumnBinding(proj.table_index, ProjectionIndex(proj.expressions.size() - 1)), ReferencedColumn());
+			remove.VisitOperator(op.children[0]);
+			return;
+		}
+		DUCKDB_EXPLICIT_FALLTHROUGH;
+	}
 	case LogicalOperatorType::LOGICAL_INSERT:
-	case LogicalOperatorType::LOGICAL_UPDATE:
 	case LogicalOperatorType::LOGICAL_DELETE:
 	case LogicalOperatorType::LOGICAL_MERGE_INTO: {
 		//! When RETURNING is used, a PROJECTION is the top level operator for INSERTS, UPDATES, and DELETES
