@@ -6,9 +6,6 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
-#include "duckdb/planner/filter/expression_filter.hpp"
-#include "duckdb/planner/logical_operator_visitor.hpp"
-#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
@@ -21,34 +18,10 @@
 namespace duckdb {
 
 bool StatisticsPropagator::HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<LogicalOperator> &node_ptr) {
-	// Disjoint keys do not imply that evaluating a discarded input is unobservable.
-	auto removable = [](const auto &self, const LogicalOperator &op) -> bool {
-		bool safe = true;
-		if (op.type == LogicalOperatorType::LOGICAL_GET) {
-			op.Cast<LogicalGet>().table_filters.VisitFilters(
-			    [&](const TableFilter &filter, array_ptr<const ProjectionIndex>) {
-				    auto &expr = *filter.Cast<ExpressionFilter>().expr;
-				    safe = safe && (ExpressionFilter::IsPruningOnlyExpression(expr) || IsRemovable(expr));
-			    });
-		}
-		LogicalOperatorVisitor::EnumerateExpressions(op, [&](auto expr) { safe = safe && IsRemovable(**expr); });
-		for (auto &child : op.children) {
-			if (!safe || !self(self, *child)) {
-				return false;
-			}
-		}
-		return safe;
-	};
-	auto can_drop = [&](idx_t side) {
-		return removable(removable, *join.children[side]);
-	};
 	switch (join.join_type) {
 	case JoinType::RIGHT_SEMI:
 	case JoinType::SEMI:
 	case JoinType::INNER:
-		if (!can_drop(0) || !can_drop(1)) {
-			return false;
-		}
 		// semi or inner join on false; entire node can be pruned
 		ReplaceWithEmptyResult(node_ptr);
 		return true;
@@ -56,23 +29,14 @@ bool StatisticsPropagator::HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<
 		// If the filter is always false or Null, the join output is exactly one of its sides:
 		// promote that side together with its projection map so the output layout stays unchanged.
 	case JoinType::RIGHT_ANTI:
-		if (!can_drop(0)) {
-			return false;
-		}
 		node_ptr = LogicalJoin::PromoteJoinSide(std::move(join.children[1]), std::move(join.right_projection_map));
 		return true;
 	case JoinType::ANTI:
-		if (!can_drop(1)) {
-			return false;
-		}
 		node_ptr = LogicalJoin::PromoteJoinSide(std::move(join.children[0]), std::move(join.left_projection_map));
 		return true;
 	case JoinType::LEFT:
 	case JoinType::RIGHT: {
 		auto &child = join.children[join.join_type == JoinType::LEFT ? 1 : 0];
-		if (!removable(removable, *child)) {
-			return false;
-		}
 		ReplaceWithEmptyResult(child);
 		// Every output value from the pruned side is a typed NULL.
 		auto &empty = child->Cast<LogicalEmptyResult>();

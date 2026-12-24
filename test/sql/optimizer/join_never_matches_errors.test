@@ -1,30 +1,101 @@
 # name: test/sql/optimizer/join_never_matches_errors.test
-# description: Preserve required expression evaluation when pruning a disjoint join
+# description: Disjoint joins can skip expressions in discarded inputs
 # group: [optimizer]
 
-statement ok
-CREATE TABLE tags(t VARCHAR);
+require skip_reload
 
 statement ok
-INSERT INTO tags VALUES ('a');
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 
 statement ok
-CREATE TABLE ints(i INTEGER);
+SET explain_output = 'physical_only';
 
 statement ok
-INSERT INTO ints VALUES (1), (2);
+CREATE TABLE orders AS SELECT * FROM (VALUES (1), (2)) t(id);
 
-statement error
-SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i % 0, 'z' FROM ints;
+statement ok
+CREATE TABLE returned AS SELECT * FROM (VALUES (101, '3'), (102, 'n/a')) t(order_id, amount);
+
+# A pushed filter can throw on rows that cannot match.
+query I
+SELECT count(*) FROM orders JOIN returned ON order_id = id WHERE amount::INTEGER > 2;
 ----
-Division by zero
+0
 
-statement error
-SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i, 'z' FROM ints WHERE i % 0 = 0;
+query I
+SELECT count(*) FROM orders WHERE NOT EXISTS (FROM returned WHERE order_id = id AND amount::INTEGER > 2);
 ----
-Division by zero
+2
 
+query I
+SELECT count(*) FROM orders SEMI JOIN returned ON order_id = id AND amount::INTEGER > 2;
+----
+0
+
+query II
+SELECT id, x FROM orders LEFT JOIN (SELECT order_id, amount::INTEGER AS x FROM returned) r
+ON id = order_id ORDER BY id;
+----
+1	NULL
+2	NULL
+
+query II
+SELECT id, x FROM (SELECT order_id, amount::INTEGER AS x FROM returned) r RIGHT JOIN orders
+ON id = order_id ORDER BY id;
+----
+1	NULL
+2	NULL
+
+query I
+SELECT count(*) FROM orders JOIN returned ON (id = order_id OR id > order_id) WHERE amount::INTEGER > 2;
+----
+0
+
+statement ok
+CREATE TABLE null_keys AS SELECT NULL::INTEGER AS k FROM range(2);
+
+query I
+SELECT count(*) FROM null_keys JOIN returned ON k = order_id WHERE amount::INTEGER > 2;
+----
+0
+
+# EXCEPT is an anti join. Neither the projection nor the filter on the discarded input runs.
 query IT
-SELECT NULL::INTEGER, t FROM tags EXCEPT SELECT i, 'z' FROM ints WHERE i = 1;
+SELECT NULL::INTEGER, 'a' FROM orders EXCEPT SELECT order_id % 0, 'z' FROM returned;
 ----
 NULL	a
+
+query IT
+SELECT NULL::INTEGER, 'a' FROM orders EXCEPT SELECT order_id, 'z' FROM returned WHERE order_id % 0 = 0;
+----
+NULL	a
+
+query II
+EXPLAIN SELECT id FROM orders ANTI JOIN (SELECT order_id FROM returned WHERE order_id = 101) r ON id = order_id;
+----
+physical_plan	<!REGEX>:.*returned.*
+
+statement ok
+CREATE TABLE a AS SELECT i AS k FROM range(10000) r(i);
+
+statement ok
+CREATE TABLE b AS SELECT 20000 + i AS k FROM range(10000) r(i);
+
+query II
+EXPLAIN SELECT count(*) FROM a JOIN (SELECT DISTINCT k FROM b) USING (k);
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+query II
+EXPLAIN SELECT count(*) FROM a JOIN (SELECT k FROM b GROUP BY k) USING (k);
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+# Once a matching row needs the cast, the conversion error is observable.
+statement ok
+INSERT INTO orders VALUES (102);
+
+statement error
+SELECT count(*) FROM orders JOIN returned ON order_id = id WHERE amount::INTEGER > 2;
+----
+Conversion Error
