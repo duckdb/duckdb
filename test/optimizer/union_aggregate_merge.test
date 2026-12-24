@@ -1181,3 +1181,21 @@ jan	1	0.0
 jan	2	0.0
 jan	3	0.0
 jan	4	0.0
+
+# a subquery between the select list and the aggregate is folded into the select list only where its expressions
+# can neither throw nor differ between references: the cast of a subquery raises its error outside a TRY of the
+# select list, and a random() column returned twice has one value
+
+statement ok
+CREATE TABLE readings AS SELECT * FROM (VALUES (1, 'n/a'), (2, '20')) t(sensor, value);
+
+statement error
+SELECT TRY(v) AS v FROM (SELECT max(value)::INTEGER AS v FROM readings WHERE sensor = 1) UNION ALL SELECT TRY(v) FROM (SELECT max(value)::INTEGER AS v FROM readings WHERE sensor = 2);
+----
+<REGEX>:Conversion Error.*
+
+query II
+SELECT r = r2, r >= 250 FROM (SELECT r, r AS r2 FROM (SELECT random() + count(*) AS r FROM sales WHERE month = 1) UNION ALL SELECT r, r FROM (SELECT random() + count(*) AS r FROM sales WHERE month = 2));
+----
+true	true
+true	true

@@ -331,14 +331,14 @@ private:
 	}
 
 	//! Whether a projection below the select list of a branch can be folded into the expressions above it, which
-	//! evaluate its expressions once per reference then. The rewrite of avg(x) into sum(x) / count(x) leaves such a
-	//! projection between the select list and the aggregate
+	//! evaluate its expressions once per reference then, and under a TRY of the select list. The rewrite of avg(x)
+	//! into sum(x) / count(x) leaves such a projection between the select list and the aggregate
 	static bool IsInlineable(const LogicalOperator &op) {
 		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
 			return false;
 		}
 		for (auto &expr : op.expressions) {
-			if (expr->IsVolatile()) {
+			if (expr->IsVolatile() || expr->CanThrow()) {
 				return false;
 			}
 		}
