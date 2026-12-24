@@ -219,8 +219,9 @@ static unique_ptr<BaseStatistics> PropagateAbsStats(ClientContext &context, Func
 			break;
 		}
 		}
-		expr.FunctionMutable().SetFunctionCallback(
-		    ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		auto &function = expr.FunctionMutable();
+		function.SetFunctionCallback(ScalarFunction::GetScalarUnaryFunction<AbsOperator>(expr.GetReturnType()));
+		function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	auto stats = NumericStats::CreateEmpty(expr.GetReturnType());
 	NumericStats::SetMin(stats, new_min);
