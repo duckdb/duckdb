@@ -103,7 +103,7 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
                              TableFilterState &filter_state) {
 	auto row_start = GetRowStart(state);
 	auto current_row = row_start + state.offset_in_column;
-	auto max_count = GetVectorCount(vector_index);
+	auto max_count = GetVectorCount(vector_index, state);
 	state.offset_in_column += max_count;
 	// We do another quick statistics scan for row ids here
 	const auto rowid_start = current_row;
@@ -144,7 +144,7 @@ void RowIdColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 	for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
 		result_data.WriteValue(UnsafeNumericCast<row_t>(row_start + state.offset_in_column + sel.get_index(sel_idx)));
 	}
-	state.offset_in_column += GetVectorCount(vector_index);
+	state.offset_in_column += GetVectorCount(vector_index, state);
 }
 
 void RowIdColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state, const StorageIndex &storage_index,

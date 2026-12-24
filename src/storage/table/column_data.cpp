@@ -33,6 +33,7 @@
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/database.hpp"
 
 namespace duckdb {
@@ -412,8 +413,7 @@ idx_t ColumnData::ScanVector(TransactionData transaction, idx_t vector_index, Co
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result) {
-	auto target_count = GetVectorCount(vector_index);
-	return Scan(transaction, vector_index, state, result, target_count);
+	return Scan(transaction, vector_index, state, result, GetVectorCount(vector_index, state));
 }
 
 idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
@@ -421,9 +421,11 @@ idx_t ColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnSc
 	return ScanVector(transaction, vector_index, state, result, scan_count, state.update_scan_type);
 }
 
-idx_t ColumnData::GetVectorCount(idx_t vector_index) const {
-	idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
-	return MinValue<idx_t>(STANDARD_VECTOR_SIZE, count - current_row);
+idx_t ColumnData::GetVectorCount(idx_t vector_index, ColumnScanState &state) const {
+	const idx_t current_row = vector_index * STANDARD_VECTOR_SIZE;
+	auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, this->count - current_row);
+	// Optimized scans must stop at their assignment even if an append reused reverted row IDs.
+	return state.parent ? MinValue(count, state.parent->RemainingAssignmentRows()) : count;
 }
 
 void ColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t s_count, Vector &result) {
@@ -533,14 +535,15 @@ FilterPropagateResult ColumnData::CheckZonemap(ColumnScanState &state, const Sca
 
 FilterPropagateResult ColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                  optional_idx &checked_end) {
-	if (filter.IsAlwaysTrue() || !data.GetRootSegment() || IsDirectNullCheckFilter(filter.filter)) {
-		// the filter needs no check in this row group, the column has no segments, or the scan judges the null check
-		// on the validity child
+	// Read-ahead can race with a rollback between two segments.
+	auto lock = data.Lock();
+	if (filter.IsAlwaysTrue() || row >= count || data.IsEmpty(lock) || IsDirectNullCheckFilter(filter.filter)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
+	auto segment = data.GetSegment(lock, row);
+	checked_end = segment->GetRowEnd();
+	lock.Release();
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter.filter, "ColumnData::CheckZonemapAt");
-	auto segment = data.GetSegment(row);
-	checked_end = segment->GetRowStart() + segment->GetNode().count;
 	return CheckSegmentStatistics(state.context.get().TryGetClientContext(), *segment, expr_filter);
 }
 
@@ -753,25 +756,21 @@ void ColumnData::RevertAppend(row_t new_count_p) {
 		D_ASSERT(new_count == last_segment_node->GetRowStart() + last_segment.count);
 		return;
 	}
-	// find the segment index that the current row belongs to
-	idx_t segment_index = data.GetSegmentIndex(l, new_count);
-	auto segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index));
-	if (segment->GetRowStart() == new_count) {
-		// we are truncating exactly this segment - erase it entirely
-		data.EraseSegments(l, segment_index);
-		if (segment_index > 0) {
-			// if we have a previous segment, we need to update the next pointer
-			auto previous_segment = data.GetSegmentByIndex(l, UnsafeNumericCast<int64_t>(segment_index - 1));
-			previous_segment->SetNext(nullptr);
+	auto segment = data.GetSegment(l, new_count);
+	const bool truncate_segment = segment->GetRowStart() < new_count;
+	const auto first_removed = segment->GetIndex() + (truncate_segment ? 1 : 0);
+	auto &nodes = data.ReferenceLoadedSegmentsMutable(l);
+	if (first_removed < nodes.size()) {
+		// An active scan can still point into the segments we detach.
+		DuckTransactionManager::Get(info.GetDB()).RetainRevertedSegments(nodes, first_removed);
+		data.EraseSegments(l, first_removed);
+		if (!nodes.empty()) {
+			nodes.back()->SetNext(nullptr);
 		}
-	} else {
-		// we need to truncate within the segment
-		// remove any segments AFTER this segment: they should be deleted entirely
-		data.EraseSegments(l, segment_index + 1);
-
+	}
+	if (truncate_segment) {
 		auto &transient = segment->GetNode();
 		D_ASSERT(transient.GetSegmentType() == ColumnSegmentType::TRANSIENT);
-		segment->SetNext(nullptr);
 		transient.RevertAppend(new_count - segment->GetRowStart());
 	}
 

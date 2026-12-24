@@ -72,6 +72,30 @@ TEST_CASE("Prepared VARIANT serialization sees later cast registrations", "[vari
 	REQUIRE(CHECK_COLUMN(after, 0, {"custom"}));
 }
 
+TEST_CASE("Extracting a shredded VARIANT field bypasses registered casts", "[variant][variant_cast]") {
+	auto path = TestCreatePath("shredded_variant_cast.db");
+	DeleteDatabase(path);
+	{
+		DuckDB db(path);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET variant_minimum_shredding_size = 0"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i, {'a': i::VARCHAR}::VARIANT AS v FROM range(10) r(i)"));
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	}
+
+	DuckDB db(path);
+	Connection con(db);
+	CastFunctionSet::Get(*con.context)
+	    .RegisterCastFunction(LogicalType::VARCHAR, LogicalType::VARIANT(), BoundCastInfo(VariantCustomVariantCast));
+	REQUIRE(CHECK_COLUMN(*con.Query("SELECT '7'::VARCHAR::VARIANT"), 0, {"custom"}));
+
+	const string sql = "SELECT v.a FROM t WHERE i = 7";
+	REQUIRE(CHECK_COLUMN(*con.Query(sql), 0, {"7"}));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON t(i)"));
+	REQUIRE_THAT(con.Query("EXPLAIN ANALYZE " + sql)->ToString(), Catch::Contains("Index Scan"));
+	REQUIRE(CHECK_COLUMN(*con.Query(sql), 0, {"7"}));
+}
+
 TEST_CASE("VARIANT serialization respects parameterized cast registrations", "[variant][variant_cast]") {
 	struct CastCase {
 		LogicalType type;

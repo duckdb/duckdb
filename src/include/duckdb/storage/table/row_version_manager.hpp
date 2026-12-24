@@ -35,7 +35,7 @@ public:
 
 	void AppendVersionInfo(TransactionData transaction, idx_t count, idx_t row_group_start, idx_t row_group_end);
 	void CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_t count);
-	void RevertAppend(idx_t new_count);
+	void MarkRevertedAppend(transaction_t last_start);
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t row_group_start, idx_t count);
 
 	//! Writes a delete or an update into the rows of the vector (see ChunkVectorInfo::WriteRows)
@@ -65,6 +65,8 @@ private:
 	mutex version_lock;
 	FixedSizeAllocator allocator;
 	vector<unique_ptr<ChunkVectorInfo>> vector_info;
+	//! Older snapshots can still hold a scan range or row IDs from before the rollback.
+	transaction_t last_revert = 0;
 	//! The newest and the oldest delete commit that has not been written by a checkpoint yet
 	optional_idx newest_uncheckpointed_delete_commit;
 	optional_idx oldest_uncheckpointed_delete_commit;

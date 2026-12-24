@@ -29,6 +29,14 @@ public:
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
 	idx_t GetRowGroupCountWithoutLoading() const;
 
+	//! Scans on this tree stop at the rollback point even if the last row group grows again.
+	idx_t GetScanEnd(idx_t max_row) const {
+		return MinValue(max_row, reverted_end.load());
+	}
+	void SetRevertedEnd(idx_t end) {
+		reverted_end = end;
+	}
+
 protected:
 	optional<LoadedSegment<RowGroup>> LoadSegment() const override;
 
@@ -37,6 +45,9 @@ protected:
 	mutable idx_t max_row_group;
 	mutable unique_ptr<MetadataReader> reader;
 	MetaBlockPointer root_pointer;
+
+private:
+	atomic<idx_t> reverted_end {DConstants::INVALID_INDEX};
 };
 
 } // namespace duckdb
