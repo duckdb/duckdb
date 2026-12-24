@@ -31,9 +31,11 @@ struct STDDevBaseOperation {
 	static void Execute(STATE &state, const INPUT_TYPE &input) {
 		// update running mean and d^2
 		state.count++;
-		const double mean_differential = (input - state.mean) / state.count;
+		const double delta = input - state.mean;
+		const double mean_differential =
+		    std::isfinite(delta) ? (delta / state.count) : (input / state.count - state.mean / state.count);
 		const double new_mean = state.mean + mean_differential;
-		const double dsquared_increment = (input - new_mean) * (input - state.mean);
+		const double dsquared_increment = (input - new_mean) * delta;
 		const double new_dsquared = state.dsquared + dsquared_increment;
 
 		state.mean = new_mean;
@@ -66,7 +68,10 @@ struct STDDevBaseOperation {
 			const double source_count = static_cast<double>(source.count);
 			const double total_count = static_cast<double>(count);
 			const auto delta = source.mean - target.mean;
-			const auto mean = std::fma(source_count / total_count, delta, target.mean);
+			const auto mean =
+			    std::isfinite(delta)
+			        ? std::fma(source_count / total_count, delta, target.mean)
+			        : ((target_count / total_count) * target.mean + (source_count / total_count) * source.mean);
 			target.dsquared =
 			    source.dsquared + target.dsquared + delta * delta * source_count * target_count / total_count;
 			target.mean = mean;
