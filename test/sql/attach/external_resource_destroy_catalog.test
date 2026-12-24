@@ -58,3 +58,49 @@ SELECT count(*) FROM duckdb_external_resources() WHERE name = 'lazy_gone';
 
 statement ok
 CALL deregister_external_resource('lazy_gone');
+
+# The teardown's own error path: a CREATED resource carries its deleter, so after the type's database is
+# detached the failure comes from the teardown itself, not from deriving the deleter.
+statement ok
+ATTACH ':memory:' AS other2;
+
+statement ok
+USE other2;
+
+statement ok
+CREATE MACRO c_create(p) AS TABLE SELECT MAP {'id': 'c1'} AS handle;
+
+statement ok
+CREATE MACRO c_status(h) AS TABLE SELECT 'ready' AS state, MAP {'uri': ':memory:', 'attached_db_type': 'duckdb'} AS result;
+
+statement ok
+CREATE MACRO c_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+CALL register_external_resource_type('created@dd', kind := 'catalog', create_function := 'c_create',
+    status_function := 'c_status', destroy_function := 'c_destroy');
+
+statement ok
+RESET schema;
+
+query TTTT
+CREATE EXTERNAL RESOURCE 'created@dd' AS mine;
+----
+created	mine	created@dd	{id=c1}
+
+statement ok
+DETACH other2;
+
+statement error
+DESTROY EXTERNAL RESOURCE mine;
+----
+<REGEX>:.*external resource teardown failed.*could not apply resource type "created@dd" registered search path \(other2\.main\).*
+
+# The record is kept, so DESTROY can be retried.
+query I
+SELECT count(*) FROM duckdb_external_resources() WHERE name = 'mine';
+----
+1
+
+statement ok
+CALL deregister_external_resource('mine');
