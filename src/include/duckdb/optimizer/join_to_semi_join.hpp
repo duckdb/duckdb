@@ -36,6 +36,8 @@ public:
 	//! tables they read through expressions
 	bool RewriteRegion(unique_ptr<LogicalOperator> &op, bool ignores_duplicates,
 	                   const unordered_set<TableIndex> &read_tables);
+	//! Wraps a non-region operator in LIMIT 1 when repeated rows do not matter and none of its columns are read above
+	bool TryLimitUnreferenced(unique_ptr<LogicalOperator> &op, const unordered_set<TableIndex> &read_tables);
 	//! To be called for a materialized CTE before its references are visited
 	void VisitMaterializedCTE(const LogicalOperator &op);
 

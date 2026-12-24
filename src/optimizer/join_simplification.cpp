@@ -582,6 +582,9 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 		while (JoinToSemiJoin::IsRegionNode(*op_ptr) &&
 		       join_to_semi_join->RewriteRegion(op_ptr, parent.ignores_duplicates, parent.read_tables)) {
 		}
+		if (!JoinToSemiJoin::IsRegionNode(*op_ptr) && parent.ignores_duplicates) {
+			join_to_semi_join->TryLimitUnreferenced(op_ptr, parent.read_tables);
+		}
 	}
 	auto &op = *op_ptr;
 	InitializeRequiredColumns(op);
@@ -590,6 +593,27 @@ void JoinSimplification::VisitOperator(unique_ptr<LogicalOperator> &op_ptr) {
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &join = op.Cast<LogicalComparisonJoin>();
 		VisitComparisonJoin(join, op_ptr);
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		bool left;
+		bool right;
+		JoinSidesIgnoreDuplicates(join.join_type, parent.ignores_duplicates, left, right);
+		VisitJoinChildren(op, left, right, false);
+		return;
+	}
+	case LogicalOperatorType::LOGICAL_UNION: {
+		auto &setop = op.Cast<LogicalSetOperation>();
+		ParentInfo info;
+		info.ignores_duplicates = parent.ignores_duplicates || !setop.setop_all;
+		for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
+			column_binding_set_t child_required_columns;
+			for (const auto &binding : op.children[child_idx]->GetColumnBindings()) {
+				child_required_columns.insert(binding);
+			}
+			VisitChildInNewContext(op, child_idx, std::move(child_required_columns), info);
+		}
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
