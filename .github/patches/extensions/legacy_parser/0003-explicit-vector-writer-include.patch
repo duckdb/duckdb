@@ -1,0 +1,12 @@
+diff --git a/src/transform/statement/transform_create_type.cpp b/src/transform/statement/transform_create_type.cpp
+index 0708137..7d78982 100644
+--- a/src/transform/statement/transform_create_type.cpp
++++ b/src/transform/statement/transform_create_type.cpp
+@@ -4,6 +4,7 @@
+ #include "duckdb/common/types.hpp"
+ #include "duckdb/common/types/vector.hpp"
+ #include "duckdb/common/vector/string_vector.hpp"
++#include "duckdb/common/vector/vector_writer.hpp"
+ 
+ namespace duckdb {
+ 
