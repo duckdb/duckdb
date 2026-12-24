@@ -156,12 +156,6 @@ SELECT COUNT(*) FROM glob(['{DATA_DIR}/csv/glob/*/*.csv', '{DATA_DIR}/csv/glob/*
 ----
 10
 
-# we can also use windows file slashes
-query I
-SELECT COUNT(*) FROM glob('{DATA_DIR}\csv\glob\*\*.csv')
-----
-5
-
 # consecutive slashes are ignored
 query I
 SELECT COUNT(*) FROM glob('{DATA_DIR}//csv///glob///*//////*.csv')

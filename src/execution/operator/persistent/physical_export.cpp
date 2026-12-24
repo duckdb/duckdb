@@ -4,6 +4,7 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/path.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
@@ -63,7 +64,13 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 	//! NOTE: The catalog is explicitly not set here
 	auto table_name = exported_table.qualified_name;
 	table_name.StripCatalog();
-	auto file_path = StringUtil::Replace(exported_table.file_path, "\\", "/");
+	// write each separator as '/', outside Windows a '\' can be part of a file name
+	auto file_path = exported_table.file_path;
+	for (auto &c : file_path) {
+		if (Path::IsSeparator(c)) {
+			c = '/';
+		}
+	}
 	ss << StringUtil::Format("%s FROM %s (", table_name.ToString(QualifiedNameToStringMode::HIDE_DEFAULT_SCHEMA),
 	                         SQLString(file_path));
 	// write the copy options
