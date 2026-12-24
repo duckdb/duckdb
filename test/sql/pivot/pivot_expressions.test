@@ -162,3 +162,52 @@ FROM Cities PIVOT (SUM(Population) FOR lower(Country) IN ('nl', 'us') GROUP BY Y
 2000	1005	8579
 2010	1065	8783
 2020	1158	9510
+
+# COLUMNS expands to columns, so it is not a constant
+query III rowsort
+FROM Cities PIVOT (SUM(Population) FOR COLUMNS('^Country$') IN ('NL', 'US') GROUP BY Year);
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+query III rowsort
+FROM Cities PIVOT (SUM(Population) FOR lower(COLUMNS('^Country$')) IN ('nl', 'us') GROUP BY Year);
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+query III rowsort
+PIVOT Cities ON COLUMNS('^Country$') USING SUM(Population) GROUP BY Year;
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+query III rowsort
+PIVOT Cities ON COLUMNS('^Country$') IN ('NL', 'US') USING SUM(Population) GROUP BY Year;
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+# with scalar IN values a tuple is a single value, which depends on a column
+query III rowsort
+FROM Cities PIVOT (SUM(Population) FOR (Country, 1) IN ('(NL, 1)', '(US, 1)') GROUP BY Year);
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+query III rowsort
+PIVOT Cities ON (Country, 1) USING SUM(Population) GROUP BY Year;
+----
+2000	1005	8579
+2010	1065	8783
+2020	1158	9510
+
+statement error
+FROM Cities PIVOT (SUM(Population) FOR (1, 2) IN ('(1, 2)') GROUP BY Year);
+----
+Cannot pivot on constant value
