@@ -25,7 +25,7 @@ struct SwarWord {
 	static constexpr uint64_t LOW7 = 0x7F7F7F7F7F7F7F7FULL;
 
 	//! A word with every byte set to `byte`
-	static inline uint64_t Repeat(uint8_t byte) {
+	static constexpr uint64_t Repeat(uint8_t byte) {
 		return LSB * byte;
 	}
 
@@ -42,6 +42,34 @@ struct SwarWord {
 	//! Whether no byte of `word` has its high bit set
 	static inline bool IsAscii(uint64_t word) {
 		return (word & MSB) == 0;
+	}
+
+	//! Whether every byte of `word` is at most the byte of `limits` in its place, limits have no high bit set
+	static inline bool AtMost(uint64_t word, uint64_t limits) {
+		D_ASSERT(IsAscii(limits));
+		// a byte past its limit sets its high bit when the room below 0x80 is added
+		return (((word + (LOW7 - limits)) | word) & MSB) == 0;
+	}
+
+	//! Loads the `size` (1 to 8) bytes at `ptr` and no others, the first is the lowest byte, missing ones are zero
+	static inline uint64_t LoadPartial(const_data_ptr_t ptr, idx_t size) {
+		D_ASSERT(size > 0 && size <= SIZE);
+		if (size >= sizeof(uint32_t)) {
+			// two halves, which overlap below eight bytes
+			const idx_t half = size - sizeof(uint32_t);
+			return LoadLE<uint32_t>(ptr) | static_cast<uint64_t>(LoadLE<uint32_t>(ptr + half)) << (8 * half);
+		}
+		const idx_t middle = size / 2;
+		const idx_t last = size - 1;
+		return static_cast<uint64_t>(ptr[0]) | static_cast<uint64_t>(ptr[middle]) << (8 * middle) |
+		       static_cast<uint64_t>(ptr[last]) << (8 * last);
+	}
+
+	//! The number that eight digits form, each byte is a value of 0 to 9 and the lowest byte the first digit
+	static inline uint64_t DigitsToNumber(uint64_t digits) {
+		// every other byte is a number of two digits, their weighted sum ends up in the high half
+		const uint64_t pairs = digits * 10 + (digits >> 8);
+		return ((pairs & EVEN_PAIRS) * EVEN_WEIGHTS + ((pairs >> 16) & EVEN_PAIRS) * ODD_WEIGHTS) >> 32;
 	}
 
 	//! Sums up the individual bytes of `word`, only valid if the sum does not exceed 255
@@ -75,6 +103,10 @@ struct SwarWord {
 private:
 	//! Moves the flag of byte i to bit 56 + i
 	static constexpr uint64_t PACK_MULTIPLIER = 0x0102040810204080ULL;
+	//! The first and the third of the four pairs of digits, with the weights of these and of the other two
+	static constexpr uint64_t EVEN_PAIRS = 0x000000FF000000FFULL;
+	static constexpr uint64_t EVEN_WEIGHTS = (1000000ULL << 32) + 100;
+	static constexpr uint64_t ODD_WEIGHTS = (10000ULL << 32) + 1;
 };
 
 //! Bit masks over blocks of 64 bytes, one bit per byte (bit i is byte i)
