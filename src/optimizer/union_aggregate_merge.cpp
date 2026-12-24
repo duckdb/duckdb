@@ -10,6 +10,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/execution/index/index_scan.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
@@ -36,6 +37,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/list.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -131,6 +133,13 @@ class UnionAggregateMerge {
 	//! Constants of the select list are joined to the groups if the aggregate is estimated to return at most one
 	//! row for this many rows of its input
 	static constexpr double MIN_GROUP_REDUCTION = 16;
+	//! Aggregates that keep the values of their input until they are finalized (median, mode, DISTINCT, an ORDER BY
+	//! of their own) hold the values of all branches at once in the merged plan, where the branches free theirs one
+	//! after the other. The branches are merged only if this many times the estimated size of the values fits within
+	//! the memory limit of an operator
+	static constexpr double COLLECTED_VALUES_HEADROOM = 4;
+	//! The estimated size of a collected string value, in bytes
+	static constexpr double COLLECTED_STRING_BYTES = 32;
 	//! The row group statistics of the varying scan are checked against the constants of the branches for at most
 	//! this many row groups, spread evenly over the table, and with at most this many checks in total (a numeric
 	//! column takes one lookup per row group, other columns one check per branch). With fewer row groups than the
@@ -1314,6 +1323,74 @@ private:
 		return true;
 	}
 
+	//! The estimated size of a value of a type that an aggregate collects, in bytes
+	static double ValueBytes(const LogicalType &type) {
+		if (type.InternalType() == PhysicalType::STRUCT) {
+			double result = 0;
+			for (auto &child : StructType::GetChildTypes(type)) {
+				result += ValueBytes(child.second);
+			}
+			return result;
+		}
+		if (!TypeIsConstantSize(type.InternalType())) {
+			return COLLECTED_STRING_BYTES;
+		}
+		return double(GetTypeIdSize(type.InternalType()));
+	}
+
+	//! Whether a field of the state of an aggregate grows with the rows of its input
+	static bool FieldGrows(const AggregateStateField &field) {
+		switch (field.kind) {
+		case AggregateFieldKind::PRIMITIVE:
+		case AggregateFieldKind::SORT_KEY:
+			return false;
+		case AggregateFieldKind::STRUCT:
+		case AggregateFieldKind::OPTIONAL_VALUE:
+			for (auto &child : field.children) {
+				if (FieldGrows(child)) {
+					return true;
+				}
+			}
+			return false;
+		default:
+			return true;
+		}
+	}
+
+	//! Whether an aggregate keeps the values of its input until it is finalized, assumed where its state is unknown
+	static bool CollectsValues(const BoundAggregateExpression &bound) {
+		if (bound.IsDistinct() || bound.GetOrderBys()) {
+			return true;
+		}
+		auto &function = bound.Function();
+		if (!function.HasGetStateTypeCallback()) {
+			return true;
+		}
+		return FieldGrows(function.GetStateType(bound.BindInfo().get()).field);
+	}
+
+	//! The bytes that a row of the input costs the aggregates that collect its values, 0 where none does
+	static double CollectedRowBytes(const LogicalAggregate &aggregate) {
+		double result = 0;
+		for (auto &expr : aggregate.expressions) {
+			auto &bound = expr->Cast<BoundAggregateExpression>();
+			if (!CollectsValues(bound)) {
+				continue;
+			}
+			for (auto &child : bound.GetChildren()) {
+				if (child->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+					result += ValueBytes(child->GetReturnType());
+				}
+			}
+			if (bound.GetOrderBys()) {
+				for (auto &order : bound.GetOrderBys()->orders) {
+					result += ValueBytes(order.expression->GetReturnType());
+				}
+			}
+		}
+		return result;
+	}
+
 	//! Whether one aggregate over one pass is expected to be faster than the branches.
 	//!
 	//! What the merged plan saves are scans. Every branch reads the tables below it again, except for the row groups
@@ -1341,7 +1418,10 @@ private:
 	//! can use, with the scan of the most row groups handing out one row group of its table at a time.
 	//!
 	//! Without statistics of the row groups the branches are assumed to read disjoint parts of the varying table,
-	//! and without an estimate of the rows that reach the aggregate of every branch the branches are kept.
+	//! and without an estimate of the rows that reach the aggregate of every branch the branches are kept. So are
+	//! branches whose aggregates keep the values of their input until they are finalized (median, mode, DISTINCT,
+	//! an ORDER BY of their own) where the values of all branches, which the merged aggregate holds at once, are not
+	//! estimated to fit within the memory limit of an operator with room to spare (COLLECTED_VALUES_HEADROOM).
 	bool IsProfitable(const vector<reference<Branch>> &merged, idx_t varying_scan, const vector<idx_t> &key_columns) {
 		auto &context = optimizer.context;
 		auto &primary = merged[0].get();
@@ -1441,6 +1521,9 @@ private:
 			// the merged plan reads no less, or not enough less, and the rows that reach the aggregates only add to it
 			return false;
 		}
+		// whether the constants of the select list are joined to the groups
+		const bool constants_joined = !IsUngrouped(aggregate) && !DifferingConstants(merged).empty();
+		const auto collected_bytes = CollectedRowBytes(aggregate);
 
 		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself, since
 		// an estimate of the first branch alone is zero where its constants are outside of the statistics of the table
@@ -1453,10 +1536,17 @@ private:
 		if (rows_bounded) {
 			input_rows = MinValue(input_rows, read_rows);
 		}
+		if (collected_bytes > 0) {
+			// the merged aggregates hold the values of all branches at once, where every branch frees its own
+			const auto memory_limit = double(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit());
+			if (COLLECTED_VALUES_HEADROOM * collected_bytes * input_rows > memory_limit) {
+				return false;
+			}
+		}
 		if (!is_ahead(input_rows)) {
 			return false;
 		}
-		if (IsUngrouped(aggregate) || DifferingConstants(merged).empty()) {
+		if (!constants_joined) {
 			return true;
 		}
 		// the constants of the select list are joined to the groups, so every row of the result is probed where the

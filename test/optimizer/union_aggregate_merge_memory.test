@@ -1,0 +1,119 @@
+# name: test/optimizer/union_aggregate_merge_memory.test
+# description: UNION ALL branches whose aggregates collect their values keep their branches under a low memory limit
+# group: [optimizer]
+
+# The merged aggregate holds the values of all branches at once, so the branches are kept where four times the
+# estimated size of the values does not fit the memory limit. The table is attached so that its blocks can leave
+# memory under the limit, and the filter on store is estimated to select half of the rows where it selects a
+# hundredth, so that the branches run within the limit where the estimate keeps them.
+
+statement ok
+ATTACH '{TEST_DIR}/union_aggregate_merge_memory.db' AS mem;
+
+statement ok
+CREATE TABLE mem.sales AS SELECT (i % 12 + 1)::INTEGER AS month, (i % 101 = 0)::INTEGER AS store, (i % 7 < 3)::INTEGER AS part, i::BIGINT AS amount FROM range(2400000) r(i);
+
+statement ok
+CHECKPOINT mem;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET explain_output = 'physical_only';
+
+# twelve branches of 100,000 estimated rows hold 8 bytes per row, four times that (38 MB) does not fit 16 MB
+
+statement ok
+SET memory_limit = '16MB';
+
+query II
+EXPLAIN SELECT 'm1' AS name, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 UNION ALL SELECT 'm2', median(amount) FROM mem.sales WHERE month = 2 AND store = 1 UNION ALL SELECT 'm3', median(amount) FROM mem.sales WHERE month = 3 AND store = 1 UNION ALL SELECT 'm4', median(amount) FROM mem.sales WHERE month = 4 AND store = 1 UNION ALL SELECT 'm5', median(amount) FROM mem.sales WHERE month = 5 AND store = 1 UNION ALL SELECT 'm6', median(amount) FROM mem.sales WHERE month = 6 AND store = 1 UNION ALL SELECT 'm7', median(amount) FROM mem.sales WHERE month = 7 AND store = 1 UNION ALL SELECT 'm8', median(amount) FROM mem.sales WHERE month = 8 AND store = 1 UNION ALL SELECT 'm9', median(amount) FROM mem.sales WHERE month = 9 AND store = 1 UNION ALL SELECT 'm10', median(amount) FROM mem.sales WHERE month = 10 AND store = 1 UNION ALL SELECT 'm11', median(amount) FROM mem.sales WHERE month = 11 AND store = 1 UNION ALL SELECT 'm12', median(amount) FROM mem.sales WHERE month = 12 AND store = 1;
+----
+physical_plan	<REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'm1' AS name, part, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 GROUP BY part UNION ALL SELECT 'm2', part, median(amount) FROM mem.sales WHERE month = 2 AND store = 1 GROUP BY part UNION ALL SELECT 'm3', part, median(amount) FROM mem.sales WHERE month = 3 AND store = 1 GROUP BY part UNION ALL SELECT 'm4', part, median(amount) FROM mem.sales WHERE month = 4 AND store = 1 GROUP BY part UNION ALL SELECT 'm5', part, median(amount) FROM mem.sales WHERE month = 5 AND store = 1 GROUP BY part UNION ALL SELECT 'm6', part, median(amount) FROM mem.sales WHERE month = 6 AND store = 1 GROUP BY part UNION ALL SELECT 'm7', part, median(amount) FROM mem.sales WHERE month = 7 AND store = 1 GROUP BY part UNION ALL SELECT 'm8', part, median(amount) FROM mem.sales WHERE month = 8 AND store = 1 GROUP BY part UNION ALL SELECT 'm9', part, median(amount) FROM mem.sales WHERE month = 9 AND store = 1 GROUP BY part UNION ALL SELECT 'm10', part, median(amount) FROM mem.sales WHERE month = 10 AND store = 1 GROUP BY part UNION ALL SELECT 'm11', part, median(amount) FROM mem.sales WHERE month = 11 AND store = 1 GROUP BY part UNION ALL SELECT 'm12', part, median(amount) FROM mem.sales WHERE month = 12 AND store = 1 GROUP BY part ORDER BY ALL;
+----
+physical_plan	<REGEX>:.*Union.*
+
+# a state that holds one value (min, max of strings) or a sum does not grow with the input
+
+query II
+EXPLAIN SELECT 'm1' AS name, min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 1 AND store = 1 UNION ALL SELECT 'm2', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 2 AND store = 1 UNION ALL SELECT 'm3', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 3 AND store = 1 UNION ALL SELECT 'm4', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 4 AND store = 1 UNION ALL SELECT 'm5', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 5 AND store = 1 UNION ALL SELECT 'm6', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 6 AND store = 1 UNION ALL SELECT 'm7', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 7 AND store = 1 UNION ALL SELECT 'm8', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 8 AND store = 1 UNION ALL SELECT 'm9', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 9 AND store = 1 UNION ALL SELECT 'm10', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 10 AND store = 1 UNION ALL SELECT 'm11', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 11 AND store = 1 UNION ALL SELECT 'm12', min(amount::VARCHAR), max(amount::VARCHAR) FROM mem.sales WHERE month = 12 AND store = 1;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'm1' AS name, part, sum(amount) FROM mem.sales WHERE month = 1 AND store = 1 GROUP BY part UNION ALL SELECT 'm2', part, sum(amount) FROM mem.sales WHERE month = 2 AND store = 1 GROUP BY part UNION ALL SELECT 'm3', part, sum(amount) FROM mem.sales WHERE month = 3 AND store = 1 GROUP BY part UNION ALL SELECT 'm4', part, sum(amount) FROM mem.sales WHERE month = 4 AND store = 1 GROUP BY part UNION ALL SELECT 'm5', part, sum(amount) FROM mem.sales WHERE month = 5 AND store = 1 GROUP BY part UNION ALL SELECT 'm6', part, sum(amount) FROM mem.sales WHERE month = 6 AND store = 1 GROUP BY part UNION ALL SELECT 'm7', part, sum(amount) FROM mem.sales WHERE month = 7 AND store = 1 GROUP BY part UNION ALL SELECT 'm8', part, sum(amount) FROM mem.sales WHERE month = 8 AND store = 1 GROUP BY part UNION ALL SELECT 'm9', part, sum(amount) FROM mem.sales WHERE month = 9 AND store = 1 GROUP BY part UNION ALL SELECT 'm10', part, sum(amount) FROM mem.sales WHERE month = 10 AND store = 1 GROUP BY part UNION ALL SELECT 'm11', part, sum(amount) FROM mem.sales WHERE month = 11 AND store = 1 GROUP BY part UNION ALL SELECT 'm12', part, sum(amount) FROM mem.sales WHERE month = 12 AND store = 1 GROUP BY part ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+statement ok
+SET memory_limit = '1GB';
+
+query II
+EXPLAIN SELECT 'm1' AS name, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 UNION ALL SELECT 'm2', median(amount) FROM mem.sales WHERE month = 2 AND store = 1 UNION ALL SELECT 'm3', median(amount) FROM mem.sales WHERE month = 3 AND store = 1 UNION ALL SELECT 'm4', median(amount) FROM mem.sales WHERE month = 4 AND store = 1 UNION ALL SELECT 'm5', median(amount) FROM mem.sales WHERE month = 5 AND store = 1 UNION ALL SELECT 'm6', median(amount) FROM mem.sales WHERE month = 6 AND store = 1 UNION ALL SELECT 'm7', median(amount) FROM mem.sales WHERE month = 7 AND store = 1 UNION ALL SELECT 'm8', median(amount) FROM mem.sales WHERE month = 8 AND store = 1 UNION ALL SELECT 'm9', median(amount) FROM mem.sales WHERE month = 9 AND store = 1 UNION ALL SELECT 'm10', median(amount) FROM mem.sales WHERE month = 10 AND store = 1 UNION ALL SELECT 'm11', median(amount) FROM mem.sales WHERE month = 11 AND store = 1 UNION ALL SELECT 'm12', median(amount) FROM mem.sales WHERE month = 12 AND store = 1;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+query II
+EXPLAIN SELECT 'm1' AS name, part, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 GROUP BY part UNION ALL SELECT 'm2', part, median(amount) FROM mem.sales WHERE month = 2 AND store = 1 GROUP BY part UNION ALL SELECT 'm3', part, median(amount) FROM mem.sales WHERE month = 3 AND store = 1 GROUP BY part UNION ALL SELECT 'm4', part, median(amount) FROM mem.sales WHERE month = 4 AND store = 1 GROUP BY part UNION ALL SELECT 'm5', part, median(amount) FROM mem.sales WHERE month = 5 AND store = 1 GROUP BY part UNION ALL SELECT 'm6', part, median(amount) FROM mem.sales WHERE month = 6 AND store = 1 GROUP BY part UNION ALL SELECT 'm7', part, median(amount) FROM mem.sales WHERE month = 7 AND store = 1 GROUP BY part UNION ALL SELECT 'm8', part, median(amount) FROM mem.sales WHERE month = 8 AND store = 1 GROUP BY part UNION ALL SELECT 'm9', part, median(amount) FROM mem.sales WHERE month = 9 AND store = 1 GROUP BY part UNION ALL SELECT 'm10', part, median(amount) FROM mem.sales WHERE month = 10 AND store = 1 GROUP BY part UNION ALL SELECT 'm11', part, median(amount) FROM mem.sales WHERE month = 11 AND store = 1 GROUP BY part UNION ALL SELECT 'm12', part, median(amount) FROM mem.sales WHERE month = 12 AND store = 1 GROUP BY part ORDER BY ALL;
+----
+physical_plan	<!REGEX>:.*Union.*
+
+# the same rows either way
+
+foreach limit '16MB' '1GB'
+
+statement ok
+SET memory_limit = {limit};
+
+query II
+SELECT 'm1' AS name, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 UNION ALL SELECT 'm2', median(amount) FROM mem.sales WHERE month = 2 AND store = 1 UNION ALL SELECT 'm3', median(amount) FROM mem.sales WHERE month = 3 AND store = 1 UNION ALL SELECT 'm4', median(amount) FROM mem.sales WHERE month = 4 AND store = 1 UNION ALL SELECT 'm5', median(amount) FROM mem.sales WHERE month = 5 AND store = 1 UNION ALL SELECT 'm6', median(amount) FROM mem.sales WHERE month = 6 AND store = 1 UNION ALL SELECT 'm7', median(amount) FROM mem.sales WHERE month = 7 AND store = 1 UNION ALL SELECT 'm8', median(amount) FROM mem.sales WHERE month = 8 AND store = 1 UNION ALL SELECT 'm9', median(amount) FROM mem.sales WHERE month = 9 AND store = 1 UNION ALL SELECT 'm10', median(amount) FROM mem.sales WHERE month = 10 AND store = 1 UNION ALL SELECT 'm11', median(amount) FROM mem.sales WHERE month = 11 AND store = 1 UNION ALL SELECT 'm12', median(amount) FROM mem.sales WHERE month = 12 AND store = 1;
+----
+m1	1199880.0
+m2	1199779.0
+m3	1200284.0
+m4	1199577.0
+m5	1200082.0
+m6	1199981.0
+m7	1199880.0
+m8	1200385.0
+m9	1199678.0
+m10	1200183.0
+m11	1200082.0
+m12	1199981.0
+
+query III
+SELECT 'm1' AS name, part, median(amount) FROM mem.sales WHERE month = 1 AND store = 1 GROUP BY part UNION ALL SELECT 'm2', part, median(amount) FROM mem.sales WHERE month = 2 AND store = 1 GROUP BY part UNION ALL SELECT 'm3', part, median(amount) FROM mem.sales WHERE month = 3 AND store = 1 GROUP BY part UNION ALL SELECT 'm4', part, median(amount) FROM mem.sales WHERE month = 4 AND store = 1 GROUP BY part UNION ALL SELECT 'm5', part, median(amount) FROM mem.sales WHERE month = 5 AND store = 1 GROUP BY part UNION ALL SELECT 'm6', part, median(amount) FROM mem.sales WHERE month = 6 AND store = 1 GROUP BY part UNION ALL SELECT 'm7', part, median(amount) FROM mem.sales WHERE month = 7 AND store = 1 GROUP BY part UNION ALL SELECT 'm8', part, median(amount) FROM mem.sales WHERE month = 8 AND store = 1 GROUP BY part UNION ALL SELECT 'm9', part, median(amount) FROM mem.sales WHERE month = 9 AND store = 1 GROUP BY part UNION ALL SELECT 'm10', part, median(amount) FROM mem.sales WHERE month = 10 AND store = 1 GROUP BY part UNION ALL SELECT 'm11', part, median(amount) FROM mem.sales WHERE month = 11 AND store = 1 GROUP BY part UNION ALL SELECT 'm12', part, median(amount) FROM mem.sales WHERE month = 12 AND store = 1 GROUP BY part ORDER BY ALL;
+----
+m1	0	1201698.0
+m1	1	1197456.0
+m10	0	1202001.0
+m10	1	1199577.0
+m11	0	1201900.0
+m11	1	1198870.0
+m12	0	1201799.0
+m12	1	1198163.0
+m2	0	1200991.0
+m2	1	1197355.0
+m3	0	1200284.0
+m3	1	1200284.0
+m4	0	1199577.0
+m4	1	1199577.0
+m5	0	1198870.0
+m5	1	1202506.0
+m6	0	1198163.0
+m6	1	1202405.0
+m7	0	1198062.0
+m7	1	1201698.0
+m8	0	1198567.0
+m8	1	1200991.0
+m9	0	1197860.0
+m9	1	1200284.0
+
+endloop
+
+statement ok
+RESET memory_limit;
