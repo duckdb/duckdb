@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/thread.hpp"

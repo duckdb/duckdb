@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/vector/vector_iterator.hpp"
+
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/bitset.hpp"
 #include "duckdb/common/exception.hpp"

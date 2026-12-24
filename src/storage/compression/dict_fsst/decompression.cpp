@@ -1,4 +1,5 @@
 #include "duckdb/storage/compression/dict_fsst/decompression.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/fsst.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/encode/csv_encoder.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/catalog/catalog.hpp"
 

@@ -1,4 +1,6 @@
 #include "duckdb/common/radix_partitioning.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/types/column/partitioned_column_data.hpp"
 #include "duckdb/common/types/vector.hpp"

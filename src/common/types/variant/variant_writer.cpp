@@ -1,4 +1,5 @@
 #include "duckdb/common/types/variant_writer.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 namespace duckdb {
 

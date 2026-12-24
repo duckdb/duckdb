@@ -1,4 +1,5 @@
 #include "duckdb/execution/perfect_aggregate_hashtable.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
 #include "duckdb/common/clustered_aggregate.hpp"

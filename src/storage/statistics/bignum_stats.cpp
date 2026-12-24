@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/bignum_stats.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"

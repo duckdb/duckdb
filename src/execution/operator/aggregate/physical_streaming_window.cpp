@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/aggregate/physical_streaming_window.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/window_function_input.hpp"
 
 #include "duckdb/common/vector/dictionary_vector.hpp"

@@ -1,4 +1,5 @@
 #include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"

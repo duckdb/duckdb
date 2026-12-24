@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/join/physical_asof_join.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"

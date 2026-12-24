@@ -1,4 +1,6 @@
 #include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "catch.hpp"
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/atomic.hpp"
