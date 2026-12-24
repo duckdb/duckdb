@@ -130,6 +130,7 @@
         "test/sql/optimizer/map_extract_row_group_pruning.test",
         "test/sql/copy/parquet/map_extract_row_group_pruning.test",
         "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test",
+        "test/sql/pragma/profiling/test_custom_profiling_rows_scanned_parquet_filter.test",
         "test/sql/types/geo/geometry_parquet_pushdown.test",
         "test/optimizer/statistics/statistics_filter_pruning.test",
         "test/sql/copy/parquet/parquet_expression_filter_pruning.test",

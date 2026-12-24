@@ -3122,6 +3122,7 @@ idx_t ParquetReader::EvaluateFilters(ClientContext &context, ParquetReaderScanSt
 	if (deletion_filter) {
 		auto row_start = UnsafeNumericCast<row_t>(state.offset_in_group + state.group_offset);
 		filter_count = deletion_filter->Filter(row_start, scan_count, state.sel);
+		state.deletion_filter_count = filter_count;
 		//! FIXME: does this need to be set?
 		//! As part of 'DirectFilter' we also initialize reads of the child readers
 		is_first_filter = false;
@@ -3309,6 +3310,8 @@ AsyncResult ParquetReader::Process(ClientContext &context, ParquetReaderScanStat
 
 	result.SetChildCardinality(result.size());
 	rows_read += scan_count;
+	// the rows the deletion filter removes are not scanned, like the deleted rows of a table
+	state.rows_scanned += deletion_filter ? state.deletion_filter_count : scan_count;
 	state.offset_in_group += scan_count;
 	state.resuming_payload = false;
 	return SourceResultType::HAVE_MORE_OUTPUT;

@@ -263,6 +263,8 @@ public:
 	idx_t filter_head_count = 0;
 	//! Surviving row count
 	idx_t filter_count = 0;
+	//! Rows of the current chunk that the deletion filter keeps
+	idx_t deletion_filter_count = 0;
 
 	ParquetPrefetchMetrics prefetch_metrics;
 
@@ -293,6 +295,8 @@ public:
 	//! profiling metrics (the profiler sums them across threads).
 	idx_t row_groups_read = 0;
 	idx_t row_groups_skipped = 0;
+	//! Rows of the row groups read, counted before the reader's filters, surfaced as rows_scanned the same way
+	idx_t rows_scanned = 0;
 	//! Compressed size of the column chunks of the row groups read, surfaced as bytes_scanned the same way
 	idx_t bytes_scanned = 0;
 	//! Compressed size of the column chunks of the registered row group, counted once its scan starts
