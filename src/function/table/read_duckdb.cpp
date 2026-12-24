@@ -3,7 +3,9 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/logging/log_manager.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -13,6 +15,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -81,6 +84,29 @@ struct DuckDBReadBindData : TableFunctionData {
 		result->initial_file_cardinality = initial_file_cardinality;
 		return std::move(result);
 	}
+
+	unique_ptr<BaseStatistics> GetCachedStatistics(const shared_ptr<MultiFileList> &files, idx_t column) const {
+		annotated_lock_guard<annotated_mutex> guard(statistics_lock);
+		if (statistics_files.lock() != files) {
+			column_statistics.clear();
+			statistics_files = files;
+		}
+		auto entry = column_statistics.find(column);
+		return entry == column_statistics.end() ? nullptr : entry->second->ToUnique();
+	}
+
+	void CacheStatistics(const shared_ptr<MultiFileList> &files, idx_t column, const BaseStatistics &stats) const {
+		annotated_lock_guard<annotated_mutex> guard(statistics_lock);
+		// Pruning may have replaced the file list while the statistics were being merged.
+		if (statistics_files.lock() == files) {
+			column_statistics.emplace(column, stats.ToUnique());
+		}
+	}
+
+private:
+	mutable annotated_mutex statistics_lock;
+	mutable weak_ptr<MultiFileList> statistics_files DUCKDB_GUARDED_BY(statistics_lock);
+	mutable unordered_map<idx_t, unique_ptr<BaseStatistics>> column_statistics DUCKDB_GUARDED_BY(statistics_lock);
 };
 
 struct AttachedDatabaseWrapper {
@@ -108,6 +134,9 @@ public:
 	void FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) override;
 	double GetProgressInFile(ClientContext &context) override;
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, const Identifier &name) override;
+	unique_ptr<BaseStatistics>
+	GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics);
 	void AddVirtualColumn(column_t virtual_column_id) override;
 	string GetReaderType() const override {
 		return "duckdb";
@@ -502,14 +531,18 @@ optional_idx DuckDBReader::NumRows() {
 }
 
 unique_ptr<BaseStatistics> DuckDBReader::GetStatistics(ClientContext &context, const Identifier &name) {
-	if (!scan_function.statistics) {
-		return BaseFileReader::GetStatistics(context, name);
-	}
-	auto &table_entry = GetTableEntry();
+	return GetStatisticsWithDistinct(context, name, nullptr);
+}
+
+unique_ptr<BaseStatistics>
+DuckDBReader::GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+                                        optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
+	auto &table_entry = GetTableEntry().Cast<DuckTableEntry>();
 	if (!table_entry.ColumnExists(name)) {
 		return nullptr;
 	}
-	return scan_function.statistics(context, bind_data.get(), table_entry.GetColumn(name).Logical().index);
+	auto &column = table_entry.GetColumn(name);
+	return table_entry.GetStatistics(context, column.Logical().index, distinct_statistics);
 }
 
 double DuckDBReader::GetProgressInFile(ClientContext &context) {
@@ -598,8 +631,23 @@ unique_ptr<LocalTableFunctionState> DuckDBMultiFileInfo::InitializeLocalState(Cl
 }
 
 struct DuckDBReaderUnionData : BaseUnionData {
-	explicit DuckDBReaderUnionData(OpenFileInfo file_p) : BaseUnionData(std::move(file_p)) {
+	DuckDBReaderUnionData(OpenFileInfo file_p, shared_ptr<BaseFileReader> reader_p)
+	    : BaseUnionData(std::move(file_p)), statistics_reader(reader_p) {
+		reader = std::move(reader_p);
 	}
+
+	unique_ptr<BaseStatistics>
+	GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+	                          optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) override {
+		auto bound_reader = statistics_reader.lock();
+		if (!bound_reader) {
+			return nullptr;
+		}
+		return bound_reader->Cast<DuckDBReader>().GetStatisticsWithDistinct(context, name, distinct_statistics);
+	}
+
+	//! Binding moves the first file's owning reference into the initial reader.
+	weak_ptr<BaseFileReader> statistics_reader;
 };
 
 shared_ptr<BaseFileReader> DuckDBMultiFileInfo::CreateReader(ClientContext &context, GlobalTableFunctionState &gstate,
@@ -624,12 +672,11 @@ shared_ptr<BaseFileReader> DuckDBMultiFileInfo::CreateReader(ClientContext &cont
 }
 
 shared_ptr<BaseUnionData> DuckDBReader::GetUnionData(idx_t file_idx) {
-	auto result = make_uniq<DuckDBReaderUnionData>(file);
+	auto result = make_uniq<DuckDBReaderUnionData>(file, shared_from_this());
 	for (auto &column : columns) {
 		result->names.push_back(column.name.GetIdentifierName());
 		result->types.push_back(column.type);
 	}
-	result->reader = shared_from_this();
 	return std::move(result);
 }
 
@@ -679,9 +726,31 @@ static bool DuckDBScanPushdownExpression(ClientContext &context, const LogicalGe
 	return get.GetExpressionColumn(expression).IsValid();
 }
 
+static unique_ptr<BaseStatistics> DuckDBScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {
+	auto &data = input.bind_data->Cast<MultiFileBindData>();
+	auto &column = input.column_index;
+	auto get_stats = MultiFileFunction<DuckDBMultiFileInfo>::MultiFileScanStatsExtended;
+	if (data.union_readers.size() < 2 || column.IsVirtualColumn() || column.IsPushdownExtract() ||
+	    (context.transaction.HasActiveTransaction() && context.transaction.ActiveTransaction().IsShared())) {
+		return get_stats(context, input);
+	}
+
+	const auto &bind = data.bind_data->Cast<DuckDBReadBindData>();
+	auto index = column.GetPrimaryIndex();
+	auto cached = bind.GetCachedStatistics(data.file_list, index);
+	if (cached) {
+		return cached;
+	}
+	auto stats = get_stats(context, input);
+	if (stats) {
+		bind.CacheStatistics(data.file_list, index, *stats);
+	}
+	return stats;
+}
+
 TableFunction ReadDuckDBTableFunction::GetFunction() {
 	MultiFileFunction<DuckDBMultiFileInfo> read_duckdb("read_duckdb");
-	read_duckdb.statistics_extended = MultiFileFunction<DuckDBMultiFileInfo>::MultiFileScanStatsExtended;
+	read_duckdb.statistics_extended = DuckDBScanStatistics;
 	read_duckdb.get_row_id_columns = DuckDBGetRowIdColumns;
 	read_duckdb.pushdown_expression = DuckDBScanPushdownExpression;
 	read_duckdb.filter_pushdown = true;

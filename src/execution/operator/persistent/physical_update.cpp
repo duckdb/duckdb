@@ -19,6 +19,7 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
 
 namespace duckdb {
 
@@ -68,6 +69,7 @@ public:
 	}
 
 	mutex lock;
+	LocalDistinctUpdates local_updates;
 	atomic<idx_t> updated_count;
 	unique_ptr<RowIdDeduplicator> updated_rows;
 	ColumnDataCollection return_collection;
@@ -139,9 +141,11 @@ public:
 		return *delete_state;
 	}
 
-	TableUpdateState &GetUpdateState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context) {
+	TableUpdateState &GetUpdateState(DataTable &table, TableCatalogEntry &tableref, ClientContext &context,
+	                                 UpdateGlobalState &global) {
 		if (!update_state) {
 			update_state = table.InitializeUpdate(tableref, context, bound_constraints);
+			update_state->local_updates = global.local_updates;
 		}
 		return *update_state;
 	}
@@ -294,7 +298,7 @@ void PhysicalUpdate::StageUpdates(ExecutionContext &context, GlobalSinkState &gs
 	auto &l_state = lstate.Cast<UpdateLocalState>();
 	if (l_state.staged_count == 0 && RowIdsAreSorted(row_ids, updates.size())) {
 		// already clustered (e.g. updates driven by a scan of the table) - staging would not help
-		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
+		auto &update_state = l_state.GetUpdateState(table, tableref, context.client, g_state);
 		table.Update(update_state, context.client, tableref, row_ids, columns, updates);
 		return;
 	}
@@ -347,7 +351,7 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 		vector<LogicalType> update_types(g_state.staged_types.begin(), g_state.staged_types.end() - 1);
 		sorted_updates.InitializeEmpty(update_types);
 	}
-	auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
+	auto &update_state = l_state.GetUpdateState(table, tableref, context.client, g_state);
 	while (true) {
 		context.client.InterruptCheck();
 		sorted_chunk.Reset();
@@ -369,6 +373,15 @@ void PhysicalUpdate::FlushStagedUpdates(ExecutionContext &context, GlobalSinkSta
 	l_state.staged_sort_lstate.reset();
 	l_state.staged_sort_gstate.reset();
 	l_state.staged_count = 0;
+}
+
+SinkFinalizeType PhysicalUpdate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                          OperatorSinkFinalizeInput &input) const {
+	auto &updates = input.global_state.Cast<UpdateGlobalState>().local_updates;
+	if (!updates.columns.empty()) {
+		updates.collection->MergeDistinctUpdates(updates.columns);
+	}
+	return SinkFinalizeType::READY;
 }
 
 SinkCombineResultType PhysicalUpdate::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {

@@ -170,7 +170,8 @@ public:
 	idx_t Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids, idx_t count,
 	             optional_ptr<DeletedRowIds> deleted_ids = nullptr);
 	void Update(TransactionData transaction, DuckTableEntry &table_entry, row_t *ids,
-	            const vector<PhysicalIndex> &column_ids, DataChunk &updates);
+	            const vector<PhysicalIndex> &column_ids, DataChunk &updates,
+	            optional_ptr<unordered_map<idx_t, DistinctUpdate>> local_updates = nullptr);
 	void UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,
 	                  const vector<column_t> &column_path, DataChunk &updates);
 
@@ -223,9 +224,12 @@ public:
 	                         const BoundConstraint &constraint);
 
 	void CopyStats(TableStatistics &stats);
-	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &column_id);
+	unique_ptr<BaseStatistics> CopyStats(const StorageIndex &column_id,
+	                                     optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics = nullptr);
 	unique_ptr<BlockingSample> GetSample();
 	void SetDistinct(column_t column_id, unique_ptr<DistinctStatistics> distinct_stats);
+	const ColumnStatistics &GetColumnStatsIdentity(idx_t column_index);
+	void MergeDistinctUpdates(const unordered_map<idx_t, DistinctUpdate> &updates);
 
 	AttachedDatabase &GetAttached() const;
 	DatabaseInstance &GetDatabase() const;

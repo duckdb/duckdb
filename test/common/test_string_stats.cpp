@@ -1,5 +1,8 @@
 #include "catch.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 
@@ -76,4 +79,61 @@ TEST_CASE("Total string length statistics do not wrap on overflow", "[statistics
 		REQUIRE(StringStats::MinStringLength(stats).GetIndex() == 2);
 		REQUIRE(StringStats::MaxStringLength(stats) == 7);
 	}
+}
+
+TEST_CASE("Merging distinct counts does not treat the first population as the union", "[statistics]") {
+	auto left = BaseStatistics::FromConstant(Value("left"));
+	auto right = BaseStatistics::FromConstant(Value("right"));
+
+	REQUIRE(left.GetDistinctCount() == 1);
+	REQUIRE(left.GetDistinctCountType() == DistinctCountType::EXACT);
+	left.Merge(right);
+	REQUIRE(left.GetDistinctCount() == 0);
+	REQUIRE(left.GetDistinctCountUpperBound() == optional_idx(2));
+
+	auto copy = left.Copy();
+	copy.Merge(right);
+	REQUIRE(copy.GetDistinctCountUpperBound() == optional_idx(3));
+	REQUIRE(left.GetDistinctCountUpperBound() == optional_idx(2));
+
+	auto empty = BaseStatistics::CreateEmpty(LogicalType::VARCHAR);
+	empty.Merge(right);
+	REQUIRE(empty.GetDistinctCount() == 1);
+	REQUIRE(empty.GetDistinctCountType() == DistinctCountType::EXACT);
+	empty.Merge(BaseStatistics::CreateUnknown(LogicalType::VARCHAR));
+	REQUIRE(empty.GetDistinctCount() == 0);
+	REQUIRE_FALSE(empty.GetDistinctCountUpperBound().IsValid());
+
+	right.SetDistinctCount(NumericLimits<idx_t>::Maximum(), DistinctCountType::EXACT);
+	left.Merge(right);
+	REQUIRE_FALSE(left.GetDistinctCountUpperBound().IsValid());
+}
+
+TEST_CASE("Distinct count evidence respects storage compatibility", "[statistics][serialization]") {
+	auto round_trip = [](const BaseStatistics &stats, StorageVersion version) {
+		MemoryStream stream;
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::FromIndex(version);
+		BinarySerializer serializer(stream, options);
+		serializer.Begin();
+		stats.Serialize(serializer);
+		serializer.End();
+
+		stream.Rewind();
+		BinaryDeserializer deserializer(stream);
+		deserializer.Set<const LogicalType &>(stats.GetType());
+		deserializer.Begin();
+		auto result = BaseStatistics::Deserialize(deserializer);
+		deserializer.End();
+		return result;
+	};
+	auto stats = BaseStatistics::FromConstant(Value("g"));
+	REQUIRE(round_trip(stats, StorageVersion::V2_1_0).GetDistinctCountType() == DistinctCountType::EXACT);
+	REQUIRE(round_trip(stats, StorageVersion::V2_0_0).GetDistinctCount() == 1);
+	REQUIRE(round_trip(stats, StorageVersion::V2_0_0).GetDistinctCountType() == DistinctCountType::ESTIMATE);
+
+	stats.Merge(BaseStatistics::FromConstant(Value("h")));
+	REQUIRE(round_trip(stats, StorageVersion::V2_1_0).GetDistinctCountUpperBound() == optional_idx(2));
+	REQUIRE_FALSE(round_trip(stats, StorageVersion::V2_0_0).GetDistinctCountUpperBound().IsValid());
+	REQUIRE(round_trip(stats, StorageVersion::V2_0_0).GetDistinctCount() == 0);
 }

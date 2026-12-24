@@ -80,6 +80,12 @@ static string GetVarcharCollation(ClientContext &context, const LogicalType &sql
 	return CollationBinding::GetCanonicalCollation(collation);
 }
 
+bool CollationBinding::IsBinaryVarcharCollation(ClientContext &context, const LogicalType &sql_type,
+                                                CollationType type) {
+	D_ASSERT(sql_type.id() == LogicalTypeId::VARCHAR);
+	return GetVarcharCollation(context, sql_type, type).empty();
+}
+
 static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
                                                                   CollationType type) {
 	if (sql_type.id() != LogicalTypeId::VARCHAR) {

@@ -18,6 +18,7 @@
 
 namespace duckdb {
 class AttachedDatabase;
+struct LocalDistinctUpdates;
 class Allocator;
 class BoundConstraint;
 class BoundIndex;
@@ -247,7 +248,8 @@ public:
 	idx_t Delete(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids, idx_t count);
 	//! Update a set of rows in the local storage
 	void Update(Context &context, DataTable &table, DuckTableEntry &table_entry, Vector &row_ids,
-	            const vector<PhysicalIndex> &column_ids, DataChunk &data);
+	            const vector<PhysicalIndex> &column_ids, DataChunk &data,
+	            optional_ptr<LocalDistinctUpdates> local_updates = nullptr);
 
 	//! Commits the local storage, writing it to the WAL and completing the commit
 	void Commit(Context &context, optional_ptr<StorageCommitState> commit_state);

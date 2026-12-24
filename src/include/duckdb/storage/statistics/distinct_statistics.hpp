@@ -30,6 +30,8 @@ public:
 
 public:
 	void Merge(const DistinctStatistics &other);
+	bool WouldChangeSketch(const DistinctStatistics &other) const;
+	void MergeUpdate(const DistinctStatistics &update, idx_t replaced_rows);
 
 	unique_ptr<DistinctStatistics> Copy() const;
 
@@ -52,6 +54,11 @@ private:
 	static constexpr double BASE_SAMPLE_RATE = 0.1;
 	//! For integers, we sample more: likely to be join keys (and hashing is cheaper than, e.g., strings)
 	static constexpr double INTEGRAL_SAMPLE_RATE = 0.3;
+};
+
+struct DistinctUpdate {
+	DistinctStatistics observations;
+	idx_t replaced_rows = 0;
 };
 
 } // namespace duckdb

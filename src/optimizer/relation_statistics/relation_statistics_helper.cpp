@@ -35,11 +35,13 @@ RelationStats RelationStatisticsHelper::RecursiveReferenceStats(const RelationSt
 optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector<DistinctCount> &domains) {
 	optional<DistinctCount> reliable;
 	optional<DistinctCount> min_max;
+	optional<DistinctCount> bounded_estimate;
 	optional<DistinctCount> fallback;
 	for (auto &domain : domains) {
 		switch (domain.source) {
 		case DistinctCountSource::HLL:
 		case DistinctCountSource::EXACT:
+		case DistinctCountSource::SCAN_EXACT:
 			if (!reliable || domain.distinct_count > reliable->distinct_count) {
 				reliable = domain;
 			}
@@ -47,6 +49,14 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 		case DistinctCountSource::MIN_MAX:
 			if (!min_max || domain.distinct_count > min_max->distinct_count) {
 				min_max = domain;
+			}
+			break;
+		case DistinctCountSource::UPPER_BOUND:
+			if (!bounded_estimate) {
+				bounded_estimate = domain;
+			} else {
+				bounded_estimate->distinct_count = MaxValue(bounded_estimate->distinct_count, domain.distinct_count);
+				bounded_estimate->lower_bound = MaxValue(bounded_estimate->lower_bound, domain.lower_bound);
 			}
 			break;
 		case DistinctCountSource::CARDINALITY:
@@ -57,11 +67,22 @@ optional<DistinctCount> RelationStatisticsHelper::SelectTotalDomain(const vector
 			break;
 		}
 	}
-	if (reliable) {
-		return reliable;
+	auto preferred = reliable ? reliable : min_max;
+	if (preferred) {
+		// Even an observed count on one side cannot shrink the domain below the other side's largest row group.
+		if (bounded_estimate) {
+			preferred->distinct_count =
+			    MaxValue(preferred->distinct_count, CardinalityValue(bounded_estimate->lower_bound));
+		}
+		return preferred;
 	}
-	if (min_max) {
-		return min_max;
+	if (bounded_estimate) {
+		if (fallback) {
+			bounded_estimate->distinct_count =
+			    MaxValue(CardinalityValue(bounded_estimate->lower_bound),
+			             MinValue(bounded_estimate->distinct_count, fallback->distinct_count));
+		}
+		return bounded_estimate;
 	}
 	return fallback;
 }
@@ -457,6 +478,8 @@ optional<RelationStats> RelationStatisticsHelper::ExtractProjectionStats(Logical
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
 			} else {
+				// A derived key can collapse values that established the source's floor.
+				distinct_count.lower_bound = 0;
 				// cap a derived key (cast or function) by the range of the expression
 				auto bound = DeriveExpressionDomain(expression, child_columns, context);
 				if (bound.IsValid()) {

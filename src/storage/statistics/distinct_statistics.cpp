@@ -1,4 +1,5 @@
 #include "duckdb/storage/statistics/distinct_statistics.hpp"
+#include "duckdb/storage/statistics/scan_statistics.hpp"
 #include "duckdb/common/no_destructor.hpp"
 
 #include "duckdb/common/random_engine.hpp"
@@ -101,10 +102,64 @@ static bool TryUpdateSampleValues(HyperLogLog &log, const Vector &input, const S
 	return true;
 }
 
+void ScanStatistics::Merge(unique_ptr<BaseStatistics> other, unique_ptr<DistinctStatistics> other_distinct) {
+	if (other->CanHaveNoNull()) {
+		if (!stats || !stats->CanHaveNoNull()) {
+			distinct = std::move(other_distinct);
+		} else if (distinct && other_distinct) {
+			distinct->Merge(*other_distinct);
+		} else {
+			// A partial sketch does not describe the whole scan.
+			distinct.reset();
+		}
+	}
+	if (stats) {
+		stats->Merge(*other);
+	} else {
+		stats = std::move(other);
+	}
+}
+
+unique_ptr<BaseStatistics> ScanStatistics::Finalize(optional_ptr<unique_ptr<DistinctStatistics>> output) {
+	if (distinct) {
+		stats->SetDistinctCount(distinct->GetCount());
+	}
+	if (output) {
+		*output = std::move(distinct);
+	}
+	return std::move(stats);
+}
+
 void DistinctStatistics::Merge(const DistinctStatistics &other) {
 	log->Merge(*other.log);
 	sample_count += other.sample_count;
 	total_count += other.total_count;
+}
+
+bool DistinctStatistics::WouldChangeSketch(const DistinctStatistics &other) const {
+	for (idx_t i = 0; i < HyperLogLog::M; i++) {
+		if (other.log->GetRegister(i) > log->GetRegister(i)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void DistinctStatistics::MergeUpdate(const DistinctStatistics &update, idx_t replaced_rows) {
+	const auto rows = total_count.load();
+	const auto updated = update.total_count.load();
+	if (!rows || !updated || !replaced_rows || !WouldChangeSketch(update)) {
+		return;
+	}
+	log->Merge(*update.log);
+
+	// Blend the sampling rates of untouched rows and replacements. A row can be updated more than once.
+	const auto replaced = MinValue(rows, replaced_rows);
+	const auto old_rate = static_cast<double>(sample_count.load()) / static_cast<double>(rows);
+	const auto new_rate = static_cast<double>(update.sample_count.load()) / static_cast<double>(updated);
+	const auto samples =
+	    std::round(old_rate * static_cast<double>(rows - replaced) + new_rate * static_cast<double>(replaced));
+	sample_count = MinValue(rows, MaxValue<idx_t>(1, LossyNumericCast<idx_t>(samples)));
 }
 
 void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vector &hashes) {

@@ -26,27 +26,39 @@ enum class DistinctCountSource : uint8_t {
 	MIN_MAX,
 	HLL,
 	EXACT,
+	//! An exact count supplied by the scan provider.
+	SCAN_EXACT,
+	//! An estimate constrained by domain bounds, used for costing without providing coverage evidence.
+	UPPER_BOUND,
 	//! Combined domains estimate equality denominators without establishing value coverage.
 	COMBINED
 };
 
 struct DistinctCount {
 public:
-	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source);
+	DistinctCount(CardinalityValue distinct_count, DistinctCountSource source, idx_t lower_bound = 0);
 
 public:
 	//! Counts obtained from observations or exact expressions, excluding range estimates.
 	bool IsObserved() const {
-		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT;
+		return source == DistinctCountSource::HLL || source == DistinctCountSource::EXACT ||
+		       source == DistinctCountSource::SCAN_EXACT;
 	}
 
 	bool CanEstimateCoverage() const {
 		return IsObserved() || source == DistinctCountSource::MIN_MAX;
 	}
 
+	bool CanEstimateLiteralFrequency() const {
+		// A scan-provided count does not describe the distribution of individual values.
+		return CanEstimateCoverage() && source != DistinctCountSource::SCAN_EXACT;
+	}
+
 public:
 	CardinalityValue distinct_count;
 	DistinctCountSource source;
+	//! A proven floor for bound-backed estimates.
+	idx_t lower_bound;
 };
 
 struct SemiAntiJoinDomainEvidence {

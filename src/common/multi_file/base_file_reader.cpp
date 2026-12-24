@@ -1,6 +1,7 @@
 #include "duckdb/common/multi_file/base_file_reader.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/distinct_statistics.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
@@ -54,6 +55,15 @@ InsertionOrderPreservingMap<Value> BaseFileReader::GetMetadata() const {
 
 unique_ptr<BaseStatistics> BaseUnionData::GetStatistics(ClientContext &context, const Identifier &name) {
 	return nullptr;
+}
+
+unique_ptr<BaseStatistics>
+BaseUnionData::GetStatisticsWithDistinct(ClientContext &context, const Identifier &name,
+                                         optional_ptr<unique_ptr<DistinctStatistics>> distinct_statistics) {
+	if (distinct_statistics) {
+		distinct_statistics->reset();
+	}
+	return GetStatistics(context, name);
 }
 
 unique_ptr<BaseStatistics> BaseUnionData::GetVirtualColumnStatistics(ClientContext &, column_t) {
