@@ -1588,6 +1588,10 @@ private:
 		// whether the constants of the select list are joined to the groups
 		const bool constants_joined = !IsUngrouped(aggregate) && !DifferingConstants(merged).empty();
 		const auto collected_bytes = CollectedRowBytes(aggregate);
+		if (rows_bounded && collected_bytes == 0 && !constants_joined && is_ahead(read_rows)) {
+			// ahead even if every row that the scan reads reaches the aggregates, so no estimate can change that
+			return true;
+		}
 
 		// the rows that reach the aggregates of all branches together, as every branch estimates them for itself, since
 		// an estimate of the first branch alone is zero where its constants are outside of the statistics of the table
