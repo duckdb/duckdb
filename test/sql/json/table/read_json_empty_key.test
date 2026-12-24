@@ -50,3 +50,27 @@ query T
 SELECT column_type FROM (DESCRIBE SELECT * FROM read_json('{DATA_DIR}/json/empty_key.ndjson', field_appearance_threshold=1));
 ----
 MAP(VARCHAR, JSON)
+
+# A nested object whose only key is empty must survive a v2.0.0 storage round trip.
+statement ok
+COPY (SELECT 1 AS id, MAP {'': 1} AS m) TO '{TEST_DIR}/only_empty.ndjson' (FORMAT JSON);
+
+statement ok
+ATTACH '{TEST_DIR}/only_empty.db' AS saved (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE OR REPLACE TABLE saved.t AS SELECT * FROM read_json('{TEST_DIR}/only_empty.ndjson');
+
+statement ok
+DETACH saved;
+
+statement ok
+ATTACH '{TEST_DIR}/only_empty.db' AS saved (READ_ONLY);
+
+query ITI
+SELECT id, typeof(m), m[''] FROM saved.t;
+----
+1	MAP(VARCHAR, BIGINT)	1
+
+statement ok
+DETACH saved;
