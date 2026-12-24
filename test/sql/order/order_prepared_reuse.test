@@ -1,0 +1,139 @@
+# name: test/sql/order/order_prepared_reuse.test
+# description: Test repeated execution of prepared ORDER BY statements
+# group: [order]
+
+statement ok
+CREATE TABLE items (grp INTEGER, k INTEGER, label VARCHAR, note VARCHAR);
+
+statement ok
+INSERT INTO items VALUES
+	(1, 30, 'cherry', 'third'),
+	(1, 10, 'apple', NULL),
+	(1, 20, 'banana', 'second'),
+	(2, 5, 'Delta', 'd'),
+	(2, 5, 'alpha', 'a'),
+	(2, NULL, 'beta', 'b');
+
+# Repeated execution with key and payload columns (non-empty, empty, then non-empty again)
+statement ok
+PREPARE q_payload AS SELECT k, label, note FROM items WHERE grp = $1 ORDER BY k ASC NULLS FIRST, label;
+
+query ITT
+EXECUTE q_payload(1);
+----
+10	apple	NULL
+20	banana	second
+30	cherry	third
+
+query ITT
+EXECUTE q_payload(99);
+----
+
+query ITT
+EXECUTE q_payload(2);
+----
+NULL	beta	b
+5	Delta	d
+5	alpha	a
+
+# Repeated execution with key-only projection (empty payload layout)
+statement ok
+PREPARE q_key_only AS SELECT k FROM items WHERE grp = $1 ORDER BY k DESC NULLS LAST;
+
+query I
+EXECUTE q_key_only(1);
+----
+30
+20
+10
+
+query I
+EXECUTE q_key_only(2);
+----
+5
+5
+NULL
+
+# Repeated execution with parameterized ORDER BY expression
+statement ok
+PREPARE q_param_order AS SELECT k, label FROM items WHERE grp = 1 ORDER BY k * $1;
+
+query IT
+EXECUTE q_param_order(1);
+----
+10	apple
+20	banana
+30	cherry
+
+query IT
+EXECUTE q_param_order(-1);
+----
+30	cherry
+20	banana
+10	apple
+
+# Repeated execution with collated ORDER BY key
+statement ok
+PREPARE q_collate AS SELECT label, note FROM items WHERE grp = $1 ORDER BY label COLLATE NOCASE;
+
+query TT
+EXECUTE q_collate(2);
+----
+alpha	a
+beta	b
+Delta	d
+
+query TT
+EXECUTE q_collate(1);
+----
+apple	NULL
+banana	second
+cherry	third
+
+# Reused PhysicalOrder::sort over a plan-cached prepared statement (VALUES, no table read)
+statement ok
+PREPARE q_reused_plan AS
+SELECT k, label, note
+FROM (VALUES (1, 30, 'cherry', 'third'), (1, 10, 'apple', NULL), (1, 20, 'banana', 'second'),
+             (2, 5, 'Delta', 'd'), (2, 5, 'alpha', 'a'), (2, NULL, 'beta', 'b')) t(grp, k, label, note)
+WHERE grp = $1
+ORDER BY k * $2 ASC NULLS FIRST, label COLLATE NOCASE;
+
+query ITT
+EXECUTE q_reused_plan(1, 1);
+----
+10	apple	NULL
+20	banana	second
+30	cherry	third
+
+query ITT
+EXECUTE q_reused_plan(99, 1);
+----
+
+query ITT
+EXECUTE q_reused_plan(1, -1);
+----
+30	cherry	third
+20	banana	second
+10	apple	NULL
+
+# Reused Sort still respects execution-time settings such as debug_force_external
+statement ok
+SET debug_force_external = true;
+
+query ITT
+EXECUTE q_reused_plan(2, 1);
+----
+NULL	beta	b
+5	alpha	a
+5	Delta	d
+
+statement ok
+SET debug_force_external = false;
+
+query ITT
+EXECUTE q_reused_plan(2, 1);
+----
+NULL	beta	b
+5	alpha	a
+5	Delta	d
