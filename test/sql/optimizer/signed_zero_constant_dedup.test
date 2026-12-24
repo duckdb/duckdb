@@ -1,0 +1,131 @@
+# name: test/sql/optimizer/signed_zero_constant_dedup.test
+# description: Issue #30158: 0.0 and -0.0 constants must not be deduplicated as the same expression
+# group: [optimizer]
+
+# common subexpressions
+query II
+SELECT signbit(k * '0.0'::DOUBLE) AS a, signbit(k * '-0.0'::DOUBLE) AS b
+FROM (VALUES (1.0::DOUBLE),(2.0::DOUBLE)) t(k);
+----
+false	true
+false	true
+
+# distributivity
+query I
+SELECT k FROM (VALUES (1.0::DOUBLE),(-1.0::DOUBLE)) t(k)
+WHERE (signbit(k * '0.0'::DOUBLE) AND k > 0) OR (signbit(k * '-0.0'::DOUBLE) AND k < 0);
+----
+
+# outer join COALESCE pushdown
+query II
+SELECT l.a, r.b
+FROM (VALUES (1.0::DOUBLE)) l(a)
+FULL OUTER JOIN (VALUES (0.0::DOUBLE)) r(b) ON l.a * '0.0'::DOUBLE = r.b
+WHERE signbit(coalesce(l.a * '-0.0'::DOUBLE, r.b));
+----
+1.0	0.0
+
+# common subplan
+query I rowsort
+SELECT sum(k) FILTER (WHERE signbit(k * '0.0'::DOUBLE)) AS s
+FROM (VALUES (1.0::DOUBLE),(-1.0::DOUBLE)) t(k)
+UNION ALL
+SELECT sum(k) FILTER (WHERE signbit(k * '-0.0'::DOUBLE)) AS s
+FROM (VALUES (1.0::DOUBLE),(-1.0::DOUBLE)) t(k);
+----
+-1.0
+1.0
+
+# join filter dedup
+statement ok
+CREATE TABLE ta(k DOUBLE);
+
+statement ok
+INSERT INTO ta VALUES (1.0);
+
+statement ok
+CREATE TABLE tb(flag BOOLEAN);
+
+statement ok
+INSERT INTO tb VALUES (false);
+
+query I
+SELECT count(*) FROM ta a, tb b
+WHERE signbit(a.k * '0.0'::DOUBLE) = b.flag
+  AND signbit(a.k * '-0.0'::DOUBLE) = b.flag;
+----
+0
+
+# FLOAT
+query II
+SELECT signbit(k::FLOAT * '0.0'::FLOAT), signbit(k::FLOAT * '-0.0'::FLOAT) FROM ta;
+----
+false	true
+
+# nested constants holding a signed zero
+query II
+SELECT signbit((['0.0'::DOUBLE] || [k])[1]), signbit((['-0.0'::DOUBLE] || [k])[1]) FROM ta;
+----
+false	true
+
+# equal constants still deduplicate
+query II
+SELECT signbit(k * '-0.0'::DOUBLE), signbit(k * '-0.0'::DOUBLE) FROM ta;
+----
+true	true
+
+query II
+EXPLAIN (FORMAT compact) SELECT signbit(k * '-0.0'::DOUBLE), signbit(k * '-0.0'::DOUBLE) FROM ta;
+----
+physical_plan	<REGEX>:(?s).*Projections: #0, #0.*
+
+# nested constants that cannot be folded
+query II
+SELECT signbit((CASE WHEN k > 0 THEN {'v': '0.0'::DOUBLE} END).v),
+       signbit((CASE WHEN k > 0 THEN {'v': '-0.0'::DOUBLE} END).v) FROM ta;
+----
+false	true
+
+query II
+SELECT signbit((CASE WHEN k > 0 THEN ['0.0'::DOUBLE]::DOUBLE[1] END)[1]),
+       signbit((CASE WHEN k > 0 THEN ['-0.0'::DOUBLE]::DOUBLE[1] END)[1]) FROM ta;
+----
+false	true
+
+# a VARIANT sibling does not hide the sign
+query II
+SELECT signbit((CASE WHEN k > 0 THEN {'v': 1::VARIANT, 'w': '0.0'::DOUBLE} END).w),
+       signbit((CASE WHEN k > 0 THEN {'v': 1::VARIANT, 'w': '-0.0'::DOUBLE} END).w) FROM ta;
+----
+false	true
+
+query II
+SELECT signbit((CASE WHEN k > 0 THEN {'v': NULL::VARIANT, 'w': '0.0'::DOUBLE} END).w),
+       signbit((CASE WHEN k > 0 THEN {'v': NULL::VARIANT, 'w': '-0.0'::DOUBLE} END).w) FROM ta;
+----
+false	true
+
+# NaN and -NaN stay apart
+query II
+SELECT (CASE WHEN k > 0 THEN 'nan'::DOUBLE END)::VARCHAR,
+       (CASE WHEN k > 0 THEN -('nan'::DOUBLE) END)::VARCHAR FROM ta;
+----
+nan	-nan
+
+# NaN constants still deduplicate
+query II
+SELECT isnan(k * 'nan'::DOUBLE), isnan(k * 'nan'::DOUBLE) FROM ta;
+----
+true	true
+
+query II
+EXPLAIN (FORMAT compact) SELECT isnan(k * 'nan'::DOUBLE), isnan(k * 'nan'::DOUBLE) FROM ta;
+----
+physical_plan	<REGEX>:(?s).*Projections: #0, #0.*
+
+# nested INTERVAL constants compare by their raw fields
+query II
+SELECT DATE '2008-05-17' + (CASE WHEN k > 0 THEN [INTERVAL 1 MONTH] END)[1],
+       DATE '2008-05-17' + (CASE WHEN k > 0 THEN [INTERVAL 30 DAY] END)[1] FROM ta;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
