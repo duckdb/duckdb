@@ -201,6 +201,8 @@ struct VariantUtils {
 	DUCKDB_API static void UnshredVariantData(Vector &input, Vector &output, idx_t count);
 	//! Returns the type of a shredded vector that is shredded on "type"
 	DUCKDB_API static LogicalType ShreddedType(const LogicalType &type);
+	//! Makes 'result' a VARIANT fully shredded on the primitive vector 'typed', which it references
+	DUCKDB_API static void ShredPrimitive(const Vector &typed, Vector &result, idx_t count);
 
 	//! Whether or not a type is natively supported in variant
 	DUCKDB_API static bool VariantSupportsType(const LogicalType &type);

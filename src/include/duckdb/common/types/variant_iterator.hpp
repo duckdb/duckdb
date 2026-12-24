@@ -106,6 +106,18 @@ private:
 	VectorIterator<UnshreddedVariantLayout> data;
 };
 
+//! How a value of a shredded layer is resolved, decided once per layer in ShreddedVariantIterator::Build
+enum class ShreddedLayerKind : uint8_t {
+	//! A typed value without a wrapper, e.g. a fully-consistent primitive
+	VALUE,
+	//! A wrapper with only a typed_value
+	TYPED,
+	//! A wrapper with a typed_value that is not an object, and an untyped_value_index
+	TYPED_WITH_UNTYPED,
+	//! A wrapper with a typed object, and an untyped_value_index that also holds its leftover fields
+	OBJECT_WITH_UNTYPED
+};
+
 //! A recursive, self-similar view over the typed ("shredded") component of a variant
 struct ShreddedVariantIterator {
 public:
@@ -150,6 +162,15 @@ public:
 		}
 		return optional_idx();
 	}
+	//! Whether the value at logical position 'index' of this layer is not NULL
+	bool IsValid(idx_t index) const {
+		return unified.validity.CannotHaveNull() || unified.validity.RowIsValidUnsafe(unified.sel->get_index(index));
+	}
+	//! The vector of this layer
+	const Vector &GetVector() const {
+		D_ASSERT(source);
+		return *source;
+	}
 
 public:
 	//! The unified format of this layer
@@ -160,6 +181,8 @@ public:
 	VariantLogicalType type_id = VariantLogicalType::VARIANT_NULL;
 	//! Whether type_id holds for every value of this layer (BOOLEAN resolves per value)
 	bool has_fixed_type_id = false;
+	//! How a value of this layer is resolved
+	ShreddedLayerKind kind = ShreddedLayerKind::VALUE;
 	//! The size of the physical payload of this layer
 	idx_t type_size = 0;
 	//! STRUCT: the field names
@@ -197,6 +220,8 @@ private:
 	optional_ptr<const ShreddedVariantIterator> target;
 	//! The rows that are not NULL and have every object on the path typed
 	ValidityMask typed_rows;
+	//! Whether the rows of the target layer are the rows of the vector, i.e. no layer on the path has a selection
+	bool aligned = false;
 
 	friend class VariantIterator;
 };
@@ -220,6 +245,11 @@ public:
 	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const;
 	//! The value at a typed path in a typed row (MISSING if absent)
 	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const;
+	//! Whether the value at a typed path is missing in a typed row, read from the validity of the typed layers
+	bool IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const;
+	//! The typed column of a typed path that ends in a primitive, if it holds the value of every row that has a value
+	//! at the path other than a VARIANT null. The other rows are NULL in it.
+	optional_ptr<const Vector> GetTypedPathColumn(const VariantTypedPath &path, idx_t count) const;
 
 private:
 	//! The "core": the unshredded component reader (plain vector iterators)
@@ -567,6 +597,14 @@ public:
 	//! See VariantIterator::GetTypedPathValue
 	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
 		return state.GetTypedPathValue(path, row);
+	}
+	//! See VariantIterator::IsTypedPathMissing
+	bool IsTypedPathMissing(const VariantTypedPath &path, idx_t row) const {
+		return state.IsTypedPathMissing(path, row);
+	}
+	//! See VariantIterator::GetTypedPathColumn
+	optional_ptr<const Vector> GetTypedPathColumn(const VariantTypedPath &path, idx_t row_count) const {
+		return state.GetTypedPathColumn(path, row_count);
 	}
 	idx_t size() const {
 		return count;
