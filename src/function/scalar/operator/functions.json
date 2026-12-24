@@ -68,6 +68,14 @@
         "struct": "CastFun"
     },
     {
+        "name": "__internal_avg_divide",
+        "parameters": "sum,count",
+        "description": "Divides the exact HUGEINT or DECIMAL sum of an AVG by its count, rounding the quotient to DOUBLE once",
+        "example": "__internal_avg_divide(9007199254740993::HUGEINT, 3)",
+        "type": "scalar_function_set",
+        "struct": "AvgDivideFun"
+    },
+    {
         "name": "decimal_division",
         "parameters": "x,y,scale",
         "description": "Divides two DECIMAL values using exact integer arithmetic and round-half-to-even, returning a DECIMAL result with scale determined by SQL Server semantics (result_scale = max(6, s1 + p2 + 1)).",

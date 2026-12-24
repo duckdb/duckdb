@@ -1,0 +1,189 @@
+# name: test/sql/aggregate/aggregates/test_avg_integer_precision.test
+# description: AVG over integers and DECIMALs divides the exact sum and rounds the quotient once
+# group: [aggregates]
+
+# sqllogictest compares DOUBLE results with a tolerance, so the results are compared exactly in SQL
+
+# the sum 2^53 + 1 is not representable as a DOUBLE: the exact average is 3002399751580331
+foreach type HUGEINT BIGINT DECIMAL(18,0) DECIMAL(38,0)
+
+query I
+SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::{type}), (1), (0)) t(x)
+----
+true
+
+query I
+SELECT avg(x) = -3002399751580331 FROM (VALUES (-9007199254740992::{type}), (-1), (0)) t(x)
+----
+true
+
+# the quotient is rounded once: 5 / 3
+query I
+SELECT avg(x) = 5 / 3 FROM (VALUES (5::{type}), (0), (0)) t(x)
+----
+true
+
+# 2^53 + 1.5 rounds to 2^53 + 2 (the sum 2^54 + 3 rounds to 2^54 + 4 as well, so the base agrees here)
+query I
+SELECT avg(x) = 9007199254740994 FROM (VALUES (9007199254740993::{type}), (9007199254740994)) t(x)
+----
+true
+
+# sharing the SUM or the COUNT with the AVG must not change the result
+query II
+SELECT avg(x) = 3002399751580331, sum(x) FROM (VALUES (9007199254740992::{type}), (1), (0)) t(x)
+----
+true	9007199254740993
+
+query II
+SELECT g, avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::{type}, 1), (1, 1), (0, 1), (5, 2)) t(x, g)
+GROUP BY g ORDER BY g
+----
+1	true
+2	false
+
+endloop
+
+# the sum of many INTEGER rows passes 2^53
+query I
+SELECT avg(x) = 2147483647 FROM (SELECT 2147483647::INTEGER AS x FROM range(4194305))
+----
+true
+
+query II
+SELECT g, avg(x) = 2147483647 FROM (SELECT 2147483647::INTEGER AS x, i % 2 AS g FROM range(8388610) t(i)) GROUP BY g
+ORDER BY g
+----
+0	true
+1	true
+
+# a DECIMAL scale divides the sum as well
+query I
+SELECT avg(x) = 30023997515803.31 FROM (VALUES (90071992547409.92::DECIMAL(18,2)), (0.01), (0)) t(x)
+----
+true
+
+# UBIGINT is summed as a HUGEINT
+query I
+SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::UBIGINT), (1), (0)) t(x)
+----
+true
+
+# a DECIMAL scale above 19 and a larger count divide in one rounding: 2^53 + 1 + 1e-20 rounds up
+query I
+SELECT avg(x) = 9007199254740994 FROM (VALUES ('9007199254740993.00000000000000000001'::DECIMAL(38,20))) t(x)
+----
+true
+
+query I
+SELECT avg(x) = 9007199254740994 FROM (SELECT '9007199254740993.0000000000000000001'::DECIMAL(38,19) AS x FROM range(1000))
+----
+true
+
+# the fixed-size and the wide decimal tier agree
+query I
+SELECT avg(x::DECIMAL(38,0)) = avg(x::DECIMAL(39,0)) AND avg(x::DECIMAL(38,0)) = 1.3292279957849162e+36
+FROM (VALUES ('1329227995784916020477759649956757505', 1)) t(x, g) GROUP BY g
+----
+true
+
+# __internal_avg_divide is callable: a count of zero is NULL like `/`, a negative count negates the quotient
+query I
+SELECT __internal_avg_divide(1::HUGEINT, 0)
+----
+NULL
+
+query I
+SELECT __internal_avg_divide(5::HUGEINT, -1) = -5
+----
+true
+
+# the internal division only takes a sum that fits a HUGEINT-backed DECIMAL
+statement error
+SELECT __internal_avg_divide(1::UHUGEINT, 1)
+----
+Binder Error
+
+statement error
+SELECT __internal_avg_divide(1::DECIMAL(40,39), 1)
+----
+Binder Error
+
+query I
+SELECT __internal_avg_divide(15::DECIMAL(38,1), 10) = 1.5
+----
+true
+
+query I
+SELECT __internal_avg_divide(170141183460469231731687303715884105727::HUGEINT, 1) = 1.7014118346046923e+38
+----
+true
+
+query I
+SELECT __internal_avg_divide(5::HUGEINT, 3) = 5 / 3
+----
+true
+
+query I
+SELECT __internal_avg_divide(123.45::DECIMAL(10,2), 3) = 41.15::DOUBLE
+----
+true
+
+query I
+SELECT __internal_avg_divide(1::DECIMAL(38,2), 0)
+----
+NULL
+
+query I
+SELECT __internal_avg_divide(1, 2)
+----
+0.5
+
+# the native AVG gives the same results as the rewrite
+statement ok
+SET disabled_optimizers='aggregate_function_rewriter'
+
+query I
+SELECT avg(x) = 3002399751580331 FROM (VALUES (9007199254740992::BIGINT), (1), (0)) t(x)
+----
+true
+
+query I
+SELECT avg(x) = 5 / 3 FROM (VALUES (5::BIGINT), (0), (0)) t(x)
+----
+true
+
+query I
+SELECT avg(x) = 9007199254740994 FROM (VALUES (9007199254740993::BIGINT), (9007199254740994)) t(x)
+----
+true
+
+query I
+SELECT avg(x) = 5 / 3 FROM (VALUES (5::HUGEINT), (0), (0)) t(x)
+----
+true
+
+statement ok
+RESET disabled_optimizers
+
+# the boundaries of HUGEINT
+query I
+SELECT avg(x) FROM (VALUES (170141183460469231731687303715884105727::HUGEINT), (-170141183460469231731687303715884105727::HUGEINT)) t(x)
+----
+0.0
+
+query I
+SELECT avg(x) = 170141183460469231731687303715884105727::DOUBLE / 2 FROM (VALUES (170141183460469231731687303715884105727::HUGEINT), (0)) t(x)
+----
+true
+
+query I
+SELECT avg(x) FROM (VALUES (NULL::HUGEINT), (4), (NULL), (5)) t(x)
+----
+4.5
+
+# a count of 2^63 or more, from an imported state, is not a negative divisor
+query I
+SELECT finalize(to_aggregate_state({'count': 9223372036854775808::UBIGINT, 'value': 9223372036854775808::HUGEINT}, 'avg', ['BIGINT']))
+----
+1.0
