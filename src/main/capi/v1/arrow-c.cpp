@@ -207,6 +207,7 @@ duckdb_error_data duckdb_data_chunk_from_arrow(duckdb_connection connection, str
 				return duckdb_create_error_data(DUCKDB_ERROR_NOT_IMPLEMENTED,
 				                                "Only Default Physical Types are currently supported");
 			}
+			duckdb::ArrowToDuckDBConversion::VerifyBitStorage(dchunk->data[i], dchunk->size());
 		} catch (const duckdb::Exception &ex) {
 			return duckdb_create_error_data(DUCKDB_ERROR_INVALID_INPUT, ex.what());
 		} catch (const std::exception &ex) {

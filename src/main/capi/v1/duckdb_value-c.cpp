@@ -313,7 +313,11 @@ duckdb_blob duckdb_get_blob(duckdb_value val) {
 	return {result, str.size()};
 }
 duckdb_value duckdb_create_bit(duckdb_bit input) {
-	return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
+	try {
+		return WrapValue(new duckdb::Value(duckdb::Value::BIT(input.data, input.size)));
+	} catch (...) {
+		return nullptr;
+	}
 }
 duckdb_bit duckdb_get_bit(duckdb_value val) {
 	auto v = UnwrapValue(val).DefaultCastAs(duckdb::LogicalType::BIT);
