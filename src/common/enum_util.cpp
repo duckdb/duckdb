@@ -153,6 +153,7 @@
 #include "duckdb/function/match_recognize.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/function/scalar/numeric_dispatch.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/function/table/arrow/arrow_type_info.hpp"
 #include "duckdb/function/table/arrow/enum/arrow_datetime_type.hpp"
@@ -2913,13 +2914,14 @@ namespace {
 template <>
 struct EnumStringInfo<ExtraPersistentColumnDataType> {
 	static constexpr const char *NAME = "ExtraPersistentColumnDataType";
-	static constexpr uint32_t COUNT = 4;
+	static constexpr uint32_t COUNT = 5;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::INVALID), "INVALID" },
 		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::VARIANT), "VARIANT" },
 		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::GEOMETRY), "GEOMETRY" },
-		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::LIST), "LIST" }
+		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::LIST), "LIST" },
+		{ static_cast<uint32_t>(ExtraPersistentColumnDataType::NUMERIC), "NUMERIC" }
 	};
 	return values;
 	}
@@ -4358,7 +4360,7 @@ namespace {
 template <>
 struct EnumStringInfo<LogicalTypeId> {
 	static constexpr const char *NAME = "LogicalTypeId";
-	static constexpr uint32_t COUNT = 55;
+	static constexpr uint32_t COUNT = 56;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(LogicalTypeId::INVALID), "INVALID" },
@@ -4415,7 +4417,8 @@ struct EnumStringInfo<LogicalTypeId> {
 		{ static_cast<uint32_t>(LogicalTypeId::UNION), "UNION" },
 		{ static_cast<uint32_t>(LogicalTypeId::ARRAY), "ARRAY" },
 		{ static_cast<uint32_t>(LogicalTypeId::VARIANT), "VARIANT" },
-		{ static_cast<uint32_t>(LogicalTypeId::TUPLE), "TUPLE" }
+		{ static_cast<uint32_t>(LogicalTypeId::TUPLE), "TUPLE" },
+		{ static_cast<uint32_t>(LogicalTypeId::NUMERIC), "NUMERIC" }
 	};
 	return values;
 	}
@@ -4874,6 +4877,28 @@ struct EnumStringInfo<NewLineIdentifier> {
 
 template const char *EnumUtil::ToChars<NewLineIdentifier>(NewLineIdentifier value);
 template NewLineIdentifier EnumUtil::FromString<NewLineIdentifier>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<NumericDispatchKind> {
+	static constexpr const char *NAME = "NumericDispatchKind";
+	static constexpr uint32_t COUNT = 6;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(NumericDispatchKind::ADD), "ADD" },
+		{ static_cast<uint32_t>(NumericDispatchKind::SUBTRACT), "SUBTRACT" },
+		{ static_cast<uint32_t>(NumericDispatchKind::MULTIPLY), "MULTIPLY" },
+		{ static_cast<uint32_t>(NumericDispatchKind::ABS), "ABS" },
+		{ static_cast<uint32_t>(NumericDispatchKind::ROUND), "ROUND" },
+		{ static_cast<uint32_t>(NumericDispatchKind::GENERIC), "GENERIC" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<NumericDispatchKind>(NumericDispatchKind value);
+template NumericDispatchKind EnumUtil::FromString<NumericDispatchKind>(const char *value);
 
 namespace {
 template <>
