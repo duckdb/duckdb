@@ -722,7 +722,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	if (!has_local) {
 		// All committed rows — fast path (common case).
 		row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-		RowGroup::VerifyScannedValues(result);
+		if (row_groups->RequiresScannedValueVerification()) {
+			RowGroup::VerifyScannedValues(result);
+		}
 		return;
 	}
 
@@ -776,7 +778,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 		}
 		result.Slice(inv_perm, fetch_count);
 	}
-	RowGroup::VerifyScannedValues(result);
+	if (row_groups->RequiresScannedValueVerification()) {
+		RowGroup::VerifyScannedValues(result);
+	}
 }
 
 void DataTable::FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
