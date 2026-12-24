@@ -1,6 +1,7 @@
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -80,7 +81,7 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		return nullptr; // the registry scan below
 	}
 	vector<string> branches;
-	branches.push_back("SELECT name, type, managed, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
+	branches.push_back("SELECT name, type, managed, teardown, NULL::VARCHAR AS state, NULL::VARCHAR AS reference, uri, "
 	                   "attached_db_type, handle FROM " +
 	                   RegistryScan(params.type));
 	if (!params.type.empty()) {
@@ -113,7 +114,8 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		                                 "%s.handle::MAP(VARCHAR, VARCHAR)), lambda e: e.value IS NOT NULL)))",
 		                                 alias);
 		branches.push_back(StringUtil::Format(
-		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, %s.state::VARCHAR AS state, "
+		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, NULL::BOOLEAN AS teardown, "
+		    "%s.state::VARCHAR AS state, "
 		    "%s.reference::VARCHAR AS reference, NULL::VARCHAR AS uri, NULL::VARCHAR AS attached_db_type, "
 		    "%s AS handle FROM %s(MAP {}::MAP(VARCHAR, VARCHAR)) AS %s "
 		    "ANTI JOIN %s AS registry ON %s = registry.handle",
@@ -144,7 +146,9 @@ struct ExternalResourcesBindData : public TableFunctionData {
 
 struct ExternalResourcesGlobalState : public GlobalTableFunctionState {
 	vector<ExternalResource> rows;
-	idx_t offset = 0;
+	//! Whether DESTROY would tear each row's resource down; NULL when its lazily resolved type is not known yet.
+	vector<Value> teardown;
+	atomic<idx_t> offset {0};
 };
 
 static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -157,6 +161,8 @@ static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, Ta
 	names.emplace_back("type");
 	return_types.emplace_back(LogicalType::VARCHAR);
 	names.emplace_back("managed");
+	return_types.emplace_back(LogicalType::BOOLEAN);
+	names.emplace_back("teardown");
 	return_types.emplace_back(LogicalType::BOOLEAN);
 	names.emplace_back("state");
 	return_types.emplace_back(LogicalType::VARCHAR);
@@ -171,12 +177,26 @@ static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, Ta
 	return std::move(result);
 }
 
+//! Whether DESTROY would tear the record's resource down. A lazy record defers to its type's destroy function,
+//! so until the type is known (it may autoload only when used) the answer is NULL rather than a guess.
+static Value TeardownValue(ClientContext &context, const ExternalResource &instance) {
+	if (!instance.lazy) {
+		return Value::BOOLEAN(!instance.deleter_function.empty());
+	}
+	auto type = ExternalResourceTypeRegistry::Get(context).Lookup(instance.type);
+	if (!type) {
+		return Value(LogicalType::BOOLEAN);
+	}
+	return Value::BOOLEAN(!type->destroy_function.empty());
+}
+
 static unique_ptr<GlobalTableFunctionState> ExternalResourcesInit(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<ExternalResourcesBindData>();
 	auto result = make_uniq<ExternalResourcesGlobalState>();
 	for (auto &instance : ExternalResourcesManager::Get(context).List()) {
 		if (MatchesType(bind_data.type, instance.type)) {
+			result->teardown.push_back(TeardownValue(context, instance));
 			result->rows.push_back(std::move(instance));
 		}
 	}
@@ -193,23 +213,36 @@ static void ExternalResourcesFunction(ClientContext &context, TableFunctionInput
 	auto null_string = Value(LogicalType::VARCHAR);
 	idx_t count = 0;
 	while (state.offset < state.rows.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &r = state.rows[state.offset++];
+		auto row = state.offset++;
+		auto &r = state.rows[row];
 		output.data[0].Append(Value(r.name));
 		output.data[1].Append(Value(r.type));
 		output.data[2].Append(Value::BOOLEAN(true));
-		output.data[3].Append(null_string);
+		output.data[3].Append(state.teardown[row]);
 		output.data[4].Append(null_string);
-		output.data[5].Append(NullableString(r.uri));
-		output.data[6].Append(NullableString(r.attached_db_type));
-		output.data[7].Append(r.handle.IsNull() ? empty_handle : r.handle);
+		output.data[5].Append(null_string);
+		output.data[6].Append(NullableString(r.uri));
+		output.data[7].Append(NullableString(r.attached_db_type));
+		output.data[8].Append(r.handle.IsNull() ? empty_handle : r.handle);
 		count++;
 	}
+}
+
+static double ExternalResourcesProgress(ClientContext &context, const FunctionData *bind_data,
+                                        const GlobalTableFunctionState *global_state) {
+	auto &state = global_state->Cast<ExternalResourcesGlobalState>();
+	if (state.rows.empty()) {
+		return 100.0;
+	}
+	auto offset = state.offset.load(std::memory_order_relaxed);
+	return 100.0 * static_cast<double>(offset) / static_cast<double>(state.rows.size());
 }
 
 void DuckDBExternalResourcesFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction fn("duckdb_external_resources", {}, ExternalResourcesFunction, ExternalResourcesBind,
 	                 ExternalResourcesInit);
 	fn.bind_replace = ExternalResourcesBindReplace;
+	fn.table_scan_progress = ExternalResourcesProgress;
 	fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("discover", LogicalType::BOOLEAN).Add("type", LogicalType::VARCHAR);
 	});

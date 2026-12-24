@@ -41,10 +41,10 @@ SELECT currval('calls_a'), currval('calls_b');
 2	1
 
 # All columns.
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(discover := true) WHERE type = 'b@wp';
 ----
-b-name	b@wp	false	running	b-ref	NULL	NULL	{id=b2}
+b-name	b@wp	false	NULL	running	b-ref	NULL	NULL	{id=b2}
 
 query II
 SELECT currval('calls_a'), currval('calls_b');

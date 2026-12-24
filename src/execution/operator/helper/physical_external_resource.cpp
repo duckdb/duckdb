@@ -1,5 +1,6 @@
 #include "duckdb/execution/operator/helper/physical_external_resource.hpp"
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/operator/helper/launch_external_resource.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -126,6 +127,9 @@ public:
 	//! One (status, name, type, handle) row per source row.
 	unique_ptr<ColumnDataCollection> result;
 	ColumnDataScanState scan;
+	//! For progress: the rows in `result` once it is built, and the rows returned so far.
+	atomic<idx_t> total_rows {0};
+	atomic<idx_t> returned_rows {0};
 };
 
 unique_ptr<GlobalSinkState> PhysicalExternalResource::GetGlobalSinkState(ClientContext &context) const {
@@ -209,9 +213,11 @@ SourceResultType PhysicalExternalResource::GetDataInternal(ExecutionContext &con
 			gsource.result = make_uniq<ColumnDataCollection>(context.client, types);
 			RegisterExternalResourcesFromRows(context.client, gsink.rows, *gsource.result);
 			gsource.result->InitializeScan(gsource.scan);
+			gsource.total_rows.store(gsource.result->Count(), std::memory_order_relaxed);
 			gsource.done = true;
 		}
 		gsource.result->Scan(gsource.scan, chunk);
+		gsource.returned_rows.fetch_add(chunk.size(), std::memory_order_relaxed);
 		return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
 	}
 
@@ -242,7 +248,19 @@ SourceResultType PhysicalExternalResource::GetDataInternal(ExecutionContext &con
 	chunk.data[2].Append(Value(record.type));
 	chunk.data[3].Append(record.handle);
 	chunk.CheckCardinality(1);
+	auto &gsource = input.global_state.Cast<RegisterExternalResourcesSourceState>();
+	gsource.total_rows.store(1, std::memory_order_relaxed);
+	gsource.returned_rows.store(1, std::memory_order_relaxed);
 	return SourceResultType::FINISHED;
+}
+
+ProgressData PhysicalExternalResource::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
+	auto &state = gstate.Cast<RegisterExternalResourcesSourceState>();
+	ProgressData progress;
+	auto total = state.total_rows.load(std::memory_order_relaxed);
+	progress.total = static_cast<double>(MaxValue<idx_t>(total, 1));
+	progress.done = static_cast<double>(state.returned_rows.load(std::memory_order_relaxed));
+	return progress;
 }
 
 } // namespace duckdb

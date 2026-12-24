@@ -64,7 +64,7 @@ SELECT * FROM duckdb_external_resources(discover := true, type := 'aws.cloudform
 <REGEX>:.*provided by the aws extension.*INSTALL AND LOAD aws;.*
 
 # Listing the registry under a type looks nothing up: nothing is registered under it, so nothing is listed.
-query TTTTTTTT
+query TTTTTTTTT
 SELECT * FROM duckdb_external_resources(type := 'aws.cloudformation.stack');
 ----
 
