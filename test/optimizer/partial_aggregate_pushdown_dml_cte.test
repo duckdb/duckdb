@@ -1,0 +1,37 @@
+# name: test/optimizer/partial_aggregate_pushdown_dml_cte.test
+# description: Data-modifying CTEs can invalidate aggregate argument statistics
+# group: [optimizer]
+
+statement ok
+CREATE TABLE fact AS SELECT (i % 15)::INTEGER AS id, i + 1 AS den FROM range(60) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT i::INTEGER AS id, i % 5 AS a, i % 3 AS b FROM range(15) t(i)
+
+query II
+EXPLAIN WITH ins AS (INSERT INTO fact VALUES (50, 0) RETURNING id)
+SELECT a, b, sum(den) FROM fact JOIN dim USING (id) GROUP BY a, b
+----
+physical_plan	<REGEX>:.*combine_aggr.*
+
+statement ok
+BEGIN TRANSACTION
+
+query III
+WITH ins AS (INSERT INTO fact VALUES (50, 0) RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0
+
+statement ok
+ROLLBACK
+
+query III
+WITH upd AS (UPDATE fact SET id = 50, den = 0 WHERE den = 60 RETURNING id)
+SELECT a, b, sum(1 // den) FROM fact JOIN dim USING (id) GROUP BY a, b ORDER BY a, b LIMIT 3
+----
+0	0	1
+0	1	0
+0	2	0

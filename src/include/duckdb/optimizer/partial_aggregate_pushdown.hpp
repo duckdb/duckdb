@@ -18,13 +18,14 @@ class LogicalMaterializedCTE;
 //! The PartialAggregatePushdown optimizer pushes partial aggregate states below joins when this can reduce join work
 class PartialAggregatePushdown : public LogicalOperatorVisitor {
 public:
-	explicit PartialAggregatePushdown(Optimizer &optimizer);
+	PartialAggregatePushdown(Optimizer &optimizer, bool use_statistics);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
 private:
 	//! Inline projection chains between the aggregate and comparison join.
 	bool FuseInterveningProjections(LogicalOperator &op);
+	bool AggregateArgumentsCanThrow(unique_ptr<LogicalOperator> &op);
 	//! Double-eager (Yan & Larson "eager group-by-count"): pre-aggregate BOTH join inputs by the join key and
 	//! reconstruct aggregates above by repeating each side's state by the other side's row count.
 	bool TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op);
@@ -36,6 +37,7 @@ private:
 
 private:
 	Optimizer &optimizer;
+	const bool use_statistics;
 	unordered_map<idx_t, reference<LogicalMaterializedCTE>> cte_definitions;
 	column_binding_map_t<ColumnBinding> replacement_map;
 };
