@@ -5,6 +5,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -19,6 +20,27 @@ void PEGTransformerFactory::AddPivotEntry(PEGTransformer &transformer, string en
 	result->has_parameters = has_parameters;
 	result->cte_scopes = transformer.ExtractCTEScopes();
 	transformer.pivot_entries.push_back(std::move(result));
+}
+
+static bool IsConstantPivotExpression(const ParsedExpression &expr) {
+	// COLUMNS('name') has no column reference, but the binder expands it to columns
+	bool has_star = false;
+	ParsedExpressionIterator::VisitExpression<StarExpression>(expr, [&](const StarExpression &) { has_star = true; });
+	return !has_star && expr.IsScalar();
+}
+
+void PEGTransformerFactory::VerifyPivotExpressions(const vector<PivotColumn> &pivot_columns) {
+	for (auto &col : pivot_columns) {
+		for (auto &expr : col.pivot_expressions) {
+			if (IsConstantPivotExpression(*expr)) {
+				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on constant value \"%s\"",
+				                      expr->ToString());
+			}
+			if (expr->HasSubquery()) {
+				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on subquery \"%s\"", expr->ToString());
+			}
+		}
+	}
 }
 
 vector<PivotColumn> PEGTransformerFactory::TransformPivotOn(PEGTransformer &transformer,
@@ -45,16 +67,8 @@ vector<PivotColumn> PEGTransformerFactory::TransformPivotColumnList(PEGTransform
 				col.pivot_expressions.push_back(std::move(row_function));
 			}
 		}
-		for (auto &expr : col.pivot_expressions) {
-			if (expr->IsScalar()) {
-				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on constant value \"%s\"",
-				                      expr->ToString());
-			}
-			if (expr->HasSubquery()) {
-				throw ParserException(expr->GetQueryLocation(), "Cannot pivot on subquery \"%s\"", expr->ToString());
-			}
-		}
 	}
+	VerifyPivotExpressions(pivot_column_entry);
 	return pivot_column_entry;
 }
 
