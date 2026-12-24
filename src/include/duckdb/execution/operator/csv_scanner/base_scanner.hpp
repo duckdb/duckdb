@@ -201,6 +201,9 @@ public:
 	//! If the scanner ever entered an escaped state.
 	bool ever_escaped = false;
 
+	//! A relaxed field may stay UNQUOTED across ordinary bytes after a closing quote.
+	bool just_closed_quote = false;
+
 	//! If the scanner ever used advantage of the non-strict mode.
 	bool used_unstrictness = false;
 
@@ -762,8 +765,11 @@ protected:
 				if ((states.states[0] == CSVState::UNQUOTED || states.states[0] == CSVState::UNQUOTED_IN_FIELD ||
 				     states.states[0] == CSVState::MAYBE_QUOTED) &&
 				    (has_escaped_value || state_machine->dialect_options.state_machine_options.DoubledQuotes())) {
-					// a doubled quote reopening the quoted section collapses without an escape character too
-					ever_escaped = true;
+					// Reopening after stray text is not evidence for the sniffer's escape choice.
+					const auto &dialect = state_machine->dialect_options.state_machine_options;
+					if (!dialect.UnquotedEscapes() || (just_closed_quote && dialect.quote == dialect.escape)) {
+						ever_escaped = true;
+					}
 					T::SetEscaped(result);
 				}
 				if ((states.states[0] == CSVState::ESCAPE || states.states[0] == CSVState::ESCAPED_RETURN ||
@@ -786,6 +792,8 @@ protected:
 			} break;
 			case CSVState::UNQUOTED:
 			case CSVState::UNQUOTED_IN_FIELD: {
+				just_closed_quote = buffer_handle_ptr[iterator.pos.buffer_pos] ==
+				                    state_machine->dialect_options.state_machine_options.quote.GetValue();
 				if (states.states[0] == CSVState::MAYBE_QUOTED) {
 					ever_escaped = true;
 					T::SetEscaped(result);

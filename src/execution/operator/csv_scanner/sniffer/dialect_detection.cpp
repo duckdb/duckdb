@@ -527,12 +527,14 @@ void CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return;
 	}
-	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
+	const bool single_chunk = candidates[0]->FinishedFile();
+	const bool relaxed = options.dialect_options.state_machine_options.UnquotedEscapes();
+	if (candidates.size() == 1 || (single_chunk && !relaxed)) {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
 	}
 
-	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
+	for (idx_t i = 1; !single_chunk && i <= options.sample_size_chunks; i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
 		bool done = candidates.empty();
 		for (auto &cur_candidate : candidates) {
@@ -556,6 +558,28 @@ void CSVSniffer::RefineCandidates() {
 		if (done) {
 			break;
 		}
+	}
+	if (relaxed) {
+		// Keep delimiter selection and type detection intact. Only break ties within a dialect,
+		// whether the sample fit in one chunk or required refinement.
+		for (idx_t i = 0; i < candidates.size(); i++) {
+			const auto &current = candidates[i]->GetStateMachine().state_machine_options;
+			if (current.escape.GetValue() != '\0' || !candidates[i]->ever_quoted) {
+				continue;
+			}
+			for (idx_t j = i + 1; j < candidates.size(); j++) {
+				const auto &other = candidates[j]->GetStateMachine().state_machine_options;
+				if (other.escape.GetValue() != '\0' && candidates[j]->ever_quoted && candidates[j]->ever_escaped &&
+				    candidates[i]->GetStateMachine().dialect_options.num_cols ==
+				        candidates[j]->GetStateMachine().dialect_options.num_cols &&
+				    current.delimiter == other.delimiter &&
+				    current.quote == other.quote && current.comment == other.comment) {
+					std::swap(candidates[i], candidates[j]);
+					break;
+				}
+			}
+		}
+		return;
 	}
 	// If we have multiple candidates with quotes set, we will give the preference to ones
 	// that have actually quoted values, otherwise we will choose quotes = \0
