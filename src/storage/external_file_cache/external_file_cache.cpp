@@ -1,4 +1,5 @@
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/enums/memory_tag.hpp"

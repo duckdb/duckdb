@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"

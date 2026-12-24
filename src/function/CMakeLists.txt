@@ -14,6 +14,7 @@ add_library_unity(
   duckdb_function
   OBJECT
   aggregate_function.cpp
+  aggregate_state_layout.cpp
   aggregate_state_serialization.cpp
   builtin_function_lookup.cpp
   built_in_functions.cpp

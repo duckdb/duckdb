@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "writer/parquet_write_stats.hpp"
 #include "parquet_interval.hpp"
 #include "parquet_timestamp.hpp"

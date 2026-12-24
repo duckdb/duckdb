@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types/list_segment.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 

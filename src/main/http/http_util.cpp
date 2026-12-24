@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/hash_functions.hpp"

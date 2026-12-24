@@ -1,4 +1,5 @@
 #include "test_helpers.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "catch.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/file_system.hpp"

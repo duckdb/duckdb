@@ -1,4 +1,5 @@
 #include "parquet_statistics.hpp"
+#include "duckdb/common/types/interval.hpp"
 
 #include "duckdb/common/bignum.hpp"
 

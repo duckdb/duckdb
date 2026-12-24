@@ -12,6 +12,7 @@
 #include "duckdb/function/aggregate_function.hpp"
 #include <complex>
 #include <cmath>
+#include "duckdb/function/aggregate_state_layout.hpp"
 
 namespace duckdb {
 

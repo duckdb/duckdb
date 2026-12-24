@@ -1,7 +1,7 @@
 #pragma once
 
 #include "duckdb/common/types/hash.hpp"
-#include "duckdb/common/types/interval.hpp"
+#include "duckdb/common/types/interval_base.hpp"
 
 namespace duckdb {
 
