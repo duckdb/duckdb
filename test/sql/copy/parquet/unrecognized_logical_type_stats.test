@@ -14,34 +14,34 @@ require parquet
 foreach file abs_bounds abs_bounds_deprecated
 
 query I
-SELECT list(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet';
+SELECT list(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet';
 ----
 [-3, 1, 2, 10, NULL]
 
 query I
-SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet' WHERE c < 0;
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c < 0;
 ----
 1
 
 query I
-SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet' WHERE c = -3;
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c = -3;
 ----
 1
 
 query I
-SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet' WHERE c > 5;
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c > 5;
 ----
 1
 
 query II
-SELECT min(c), max(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet';
+SELECT min(c), max(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet';
 ----
 -3	10
 
 # The file does carry the bounds that the reader ignores
 query II
 SELECT coalesce(stats_min_value, stats_min), coalesce(stats_max_value, stats_max)
-FROM parquet_metadata('{DATA_DIR}/parquet-testing/unrecognized_logical_type/${file}.parquet');
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet');
 ----
 1	10
 
