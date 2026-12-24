@@ -1750,14 +1750,9 @@ unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &tabl
 
 static void SliceUpdates(DataChunk &updates, Vector &row_ids, const SelectionVector &sel, idx_t count,
                          DataChunk &updates_slice, Vector &row_ids_slice) {
-	if (count == updates.size()) {
-		// every row is selected - the selection is the identity, so reference instead of copying
-		updates_slice.Reference(updates);
-		row_ids_slice.Reference(row_ids);
-	} else {
-		updates_slice.Slice(updates, sel, count);
-		row_ids_slice.Slice(row_ids, sel, count);
-	}
+	D_ASSERT(count > 0 && count < updates.size());
+	updates_slice.Slice(updates, sel, count);
+	row_ids_slice.Slice(row_ids, sel, count);
 	updates_slice.Flatten();
 	row_ids_slice.Flatten();
 }
@@ -1788,40 +1783,73 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	info->indexes.VerifyUpdate(column_ids, GetTableName());
 
 	// now perform the actual update
-	Vector row_ids_slice(LogicalType::BIGINT);
-	DataChunk updates_slice;
-	updates_slice.InitializeEmpty(updates.GetTypes());
-
-	SelectionVector sel_local_update(count), sel_global_update(count);
-	idx_t n_local_update = 0;
-	idx_t n_global_update = 0;
+	// fast path: all rows target the same storage with no adjacent duplicates
 	auto ids = row_ids.Values<row_t>();
-	for (idx_t i = 0; i < count; i++) {
+	auto prev_id = ids[0].GetValue();
+	const bool first_is_local = prev_id >= MAX_ROW_ID;
+	bool needs_slice = false;
+	for (idx_t i = 1; i < count; i++) {
 		auto row_id = ids[i].GetValue();
-		if (i + 1 < count && ids[i + 1].GetValue() == row_id) {
-			// of adjacent entries for the same row only the last one is written, all of them were checked above
-			continue;
+		if (row_id == prev_id || (row_id >= MAX_ROW_ID) != first_is_local) {
+			needs_slice = true;
+			break;
 		}
-		if (row_id >= MAX_ROW_ID) {
-			sel_local_update.set_index(n_local_update++, i);
+		prev_id = row_id;
+	}
+
+	if (!needs_slice) {
+		updates.Flatten();
+		row_ids.Flatten();
+		if (first_is_local) {
+			local_storage.Update(context.GetContext(), *this, table_entry, row_ids, column_ids, updates);
 		} else {
-			sel_global_update.set_index(n_global_update++, i);
+			auto &transaction = DuckTransaction::Get(context, db);
+			row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids), column_ids,
+			                   updates);
+			context.CountWrite();
 		}
-	}
+	} else {
+		SelectionVector sel_local_update;
+		SelectionVector sel_global_update;
+		idx_t n_local_update = 0;
+		idx_t n_global_update = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto row_id = ids[i].GetValue();
+			if (i + 1 < count && ids[i + 1].GetValue() == row_id) {
+				// of adjacent entries for the same row only the last one is written, all of them were checked above
+				continue;
+			}
+			if (row_id >= MAX_ROW_ID) {
+				if (n_local_update == 0) {
+					sel_local_update.Initialize(count);
+				}
+				sel_local_update.set_index(n_local_update++, i);
+			} else {
+				if (n_global_update == 0) {
+					sel_global_update.Initialize(count);
+				}
+				sel_global_update.set_index(n_global_update++, i);
+			}
+		}
 
-	// row id > MAX_ROW_ID? transaction-local storage
-	if (n_local_update > 0) {
-		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
-		local_storage.Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
-	}
+		Vector row_ids_slice(LogicalType::BIGINT, nullptr);
+		DataChunk updates_slice;
+		updates_slice.InitializeEmpty(updates.GetTypes());
 
-	// otherwise global storage
-	if (n_global_update > 0) {
-		auto &transaction = DuckTransaction::Get(context, db);
-		SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
-		row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
-		                   updates_slice);
-		context.CountWrite();
+		// row id >= MAX_ROW_ID? transaction-local storage
+		if (n_local_update > 0) {
+			SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
+			local_storage.Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
+		}
+
+		// otherwise global storage
+		if (n_global_update > 0) {
+			auto &transaction = DuckTransaction::Get(context, db);
+			SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
+			row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
+			                   updates_slice);
+			context.CountWrite();
+		}
 	}
 	info->indexes.VerifyUpdate(column_ids, GetTableName());
 }
