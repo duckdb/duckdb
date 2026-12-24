@@ -1,0 +1,25 @@
+# name: test/sql/copy/parquet/unknown_column_order.test
+# description: Test that Parquet reader ignores min/max statistics and page index bounds under an unknown ColumnOrder
+# group: [parquet]
+
+require parquet
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/column_order/unk_order_i32.parquet' WHERE c < 50;
+----
+50
+
+query II
+SELECT min(c), max(c) FROM 'data/parquet-testing/column_order/unk_order_i32.parquet';
+----
+0	99
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/column_order/unk_order_pageindex.parquet' WHERE c < 50;
+----
+50
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/column_order/unk_order_pageindex.parquet' WHERE c = 7;
+----
+1

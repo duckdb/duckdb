@@ -565,7 +565,7 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// which is a different order, so pruning on them silently drops rows - the specification requires readers to
 	// ignore all statistics of such a column, whether it declares TYPE_ORDER or no column order at all.
 	// See test/sql/copy/parquet/int96_invalid_stats.test
-	if (schema.parquet_type == Type::INT96) {
+	if (schema.parquet_type == Type::INT96 || !schema.supported_column_order) {
 		auto unknown_stats = BaseStatistics::CreateUnknown(type);
 		return unknown_stats.ToUnique();
 	}
@@ -727,6 +727,14 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	// no specific stats, only create unknown stats to hold validity information
 	auto unknown_stats = BaseStatistics::CreateUnknown(type);
 	return unknown_stats.ToUnique();
+}
+
+bool ParquetStatisticsUtils::HasSupportedColumnOrder(const duckdb_parquet::FileMetaData &file_meta_data,
+                                                     idx_t column_index) {
+	if (!file_meta_data.__isset.column_orders || column_index >= file_meta_data.column_orders.size()) {
+		return true;
+	}
+	return file_meta_data.column_orders[column_index].__isset.TYPE_ORDER;
 }
 
 unique_ptr<BaseStatistics>
