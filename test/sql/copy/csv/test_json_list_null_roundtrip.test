@@ -1,0 +1,76 @@
+# name: test/sql/copy/csv/test_json_list_null_roundtrip.test
+# description: Test JSON list casts and CSV round trips with SQL NULL elements
+# group: [csv]
+
+require json
+
+# 1. Valid JSON with no nulls
+query TT
+SELECT j[1]::VARCHAR, j[2]::VARCHAR
+FROM (SELECT CAST('[1, {"key":2}]' AS JSON[]) AS j);
+----
+1	{"key":2}
+
+# 2. Invalid JSON with no nulls
+query III
+SELECT CAST(TRY_CAST('[1, invalid]' AS JSON[]) IS NULL AS INTEGER),
+       CAST(TRY_CAST('[1, N]' AS JSON[]) IS NULL AS INTEGER),
+       CAST(TRY_CAST('[NULLx]' AS JSON[]) IS NULL AS INTEGER);
+----
+1	1	1
+
+# 3. Valid JSON elements with SQL NULL elements in a CSV round trip
+statement ok
+CREATE TABLE src (id INTEGER, j JSON[]);
+
+statement ok
+INSERT INTO src VALUES
+    (1, ['1'::JSON, NULL::JSON]),
+    (2, ['2'::JSON, NULL::JSON]),
+    (3, [NULL::JSON, to_json('comma, bracket] and quote"'::VARCHAR), NULL::JSON]);
+
+statement ok
+COPY src TO '{TEST_DIR}/json_list_null_roundtrip.csv' (FORMAT CSV, HEADER true);
+
+statement ok
+CREATE TABLE dst (id INTEGER, j JSON[]);
+
+statement ok
+COPY dst FROM '{TEST_DIR}/json_list_null_roundtrip.csv' (FORMAT CSV, HEADER true);
+
+query II
+SELECT id, CAST((src.j IS NOT DISTINCT FROM dst.j) AS INTEGER)
+FROM src FULL OUTER JOIN dst USING (id)
+ORDER BY id;
+----
+1	1
+2	1
+3	1
+
+# 4. SQL NULL with invalid JSON before or after it
+query II
+SELECT CAST(TRY_CAST('[invalid, NULL]' AS JSON[]) IS NULL AS INTEGER),
+       CAST(TRY_CAST('[NULL, invalid]' AS JSON[]) IS NULL AS INTEGER);
+----
+1	1
+
+statement error
+SELECT CAST('[1, NULL, {"a":}]' AS JSON[]);
+----
+Malformed JSON at byte 15
+
+# 5. SQL NULL, JSON null, and the JSON string "NULL" with valid JSON
+query IITT
+SELECT CAST(j[1] IS NULL AS INTEGER),
+       CAST((j[2] IS NOT NULL AND j[2]::VARCHAR = 'null') AS INTEGER),
+       j[3]::VARCHAR,
+       j[4]::VARCHAR
+FROM (SELECT CAST('[NULL, null, "NULL", {"nested":[null,"NULL"]}]' AS JSON[]) AS j);
+----
+1	1	"NULL"	{"nested":[null,"NULL"]}
+
+# 6. Mixed null values with invalid JSON
+query I
+SELECT CAST(TRY_CAST('[NULL, null, "NULL", invalid]' AS JSON[]) IS NULL AS INTEGER);
+----
+1
