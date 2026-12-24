@@ -61,3 +61,35 @@ PREPARE v3 AS
    PIVOT (SELECT empid, amount + ? AS amount, month FROM monthly_sales) ON MONTH USING SUM(AMOUNT)
 ----
 cannot have parameters in their source
+
+statement ok
+SET VARIABLE target_month = '1-JAN';
+
+query II rowsort
+PIVOT (SELECT * FROM monthly_sales WHERE month = $target_month) ON month USING SUM(amount)
+----
+1	10400
+2	39500
+
+query II rowsort
+WITH filtered AS (FROM monthly_sales WHERE month = $target_month)
+PIVOT (FROM filtered SELECT empid, amount, month) ON month USING SUM(amount)
+----
+1	10400
+2	39500
+
+statement error
+PIVOT (SELECT * FROM monthly_sales WHERE month = $missing_month) ON month USING SUM(amount)
+----
+parameters are not supported for a statement that expands into several
+
+statement ok
+CREATE TABLE pivot_alter_control (n INTEGER);
+
+statement ok
+SET VARIABLE alter_default = 5;
+
+statement error
+ALTER TABLE pivot_alter_control ADD COLUMN y INTEGER DEFAULT coalesce($alter_default, 0) NOT NULL;
+----
+parameters are not supported for a statement that expands into several
