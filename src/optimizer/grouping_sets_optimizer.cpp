@@ -64,6 +64,10 @@ static bool CanRewriteAggregate(const BoundAggregateExpression &aggregate) {
 	}
 	// mirror the requirements of ExportAggregateFunction::Bind so that binding the export cannot fail
 	auto &function = aggregate.Function();
+	if (function.GetName() == "product") {
+		// combining an overflowed partial product (inf) with a zero state produces NaN instead of 0
+		return false;
+	}
 	if (function.IsHolistic()) {
 		// combining holistic states copies all their values - computing each grouping set separately is cheaper
 		return false;

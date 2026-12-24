@@ -102,7 +102,8 @@ static bool IsSupportedAggregate(const BoundAggregateExpression &expr, bool allo
 	if (expr.IsDistinct() || expr.GetFilter() || expr.GetOrderBys()) {
 		return false;
 	}
-	if (expr.Function().GetName() == "decimal_average") {
+	auto &name = expr.Function().GetName();
+	if (name == "decimal_average" || name == "product") {
 		return false;
 	}
 	for (auto &child : expr.GetChildren()) {
