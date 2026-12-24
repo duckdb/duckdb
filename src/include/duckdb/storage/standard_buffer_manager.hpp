@@ -11,8 +11,10 @@
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/checked_integer.hpp"
+#include "duckdb/common/condition_variable.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -144,6 +146,7 @@ protected:
 
 	//! Write a temporary buffer to disk
 	void WriteTemporaryBuffer(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer) final;
+	bool TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) final;
 	//! Read a temporary buffer from disk
 	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
 	                                           unique_ptr<FileBuffer> buffer = nullptr) final;
@@ -153,6 +156,54 @@ protected:
 	void DeleteTemporaryFile(BlockMemory &memory) final;
 
 	void RequireTemporaryDirectory();
+
+	//! A required write to the temporary directory. From the moment it finds no room until it goes out of scope,
+	//! it is counted in waiting_required_writes, also when an exception passes through.
+	class RequiredTemporaryWrite {
+	public:
+		explicit RequiredTemporaryWrite(StandardBufferManager &manager);
+		~RequiredTemporaryWrite();
+		void FoundNoRoom();
+
+	private:
+		StandardBufferManager &manager;
+		bool found_no_room = false;
+	};
+	//! Write a temporary buffer to disk. When the temporary directory is full, spilled blocks that can drop their
+	//! temporary file make room. If that is not enough, a required write throws and any other write returns false.
+	bool WriteTemporaryBufferInternal(Context &context, MemoryTag tag, block_id_t block_id, FileBuffer &buffer,
+	                                  bool required);
+	//! Drop the temporary file of the spilled block that can drop it and was spilled first. Blocks that are locked
+	//! are skipped, or waited for with 'wait_for_blocks': then this also returns true when a block that was waited
+	//! for released its temporary file by itself. Returns false if no room was made.
+	bool DropTemporaryFile(bool wait_for_blocks);
+	//! Make room for a write that did not fit in the temporary directory. Returns false if the write cannot fit:
+	//! it is larger than the limit, or nothing is left to drop. A required write waits for other threads that are
+	//! dropping a temporary file, writing a block that can be dropped or holding the lock of one, before it
+	//! concludes that. 'generation' is GetTemporarySpaceGeneration() from before the write.
+	bool MakeTemporarySpace(idx_t write_size, optional_ptr<RequiredTemporaryWrite> required, idx_t &generation);
+	idx_t GetTemporarySpaceGeneration();
+	//! Register a block that can drop its temporary file, after it was written
+	void RegisterDroppableBlock(BlockMemory &memory);
+	//! Drop the temporary file of a block unless the block is locked, loaded or its file cannot be removed.
+	//! 'released' is set when the block was waited for and no longer has a temporary file to drop.
+	bool TryDropTemporaryFile(const shared_ptr<BlockMemory> &memory, bool wait_for_block, bool &released);
+	//! A thread that was counted in temporary_space_changes_in_flight is done when this goes out of scope: the
+	//! count is lowered and the writes that wait for it are woken up, also when an exception passes through
+	class TemporarySpaceChange {
+	public:
+		//! 'counted' is false if the thread was not counted, in which case this does nothing
+		explicit TemporarySpaceChange(StandardBufferManager &manager, bool counted = true);
+		~TemporarySpaceChange();
+		//! Whether to advance temporary_space_generation
+		bool changed = false;
+
+	private:
+		StandardBufferManager &manager;
+		const bool counted;
+	};
+	//! Forget a block that no longer has a temporary file to drop
+	void UnregisterDroppableBlock(BlockMemory &memory);
 
 	void AddToEvictionQueue(shared_ptr<BlockHandle> &handle) final;
 
@@ -206,6 +257,21 @@ protected:
 	BufferAllocator buffer_allocator;
 	//! Block manager for temp data
 	unique_ptr<BlockManager> temp_block_manager;
+	//! Spilled blocks that can drop their temporary file, in the order in which they were spilled
+	map<idx_t, weak_ptr<BlockMemory>> droppable_blocks;
+	//! The position of a block in droppable_blocks
+	unordered_map<block_id_t, idx_t> droppable_block_sequence;
+	idx_t next_spill_sequence = 0;
+	//! Threads that are about to change what a required write can use: they write a block that can drop its
+	//! temporary file and is not in droppable_blocks yet, or they are dropping a temporary file
+	idx_t temporary_space_changes_in_flight = 0;
+	//! Required writes that found no room and are not done yet; no write of a block that can be dropped starts
+	//! meanwhile
+	idx_t waiting_required_writes = 0;
+	//! Incremented whenever a temporary file was dropped or a write that can be dropped finished
+	idx_t temporary_space_generation = 0;
+	mutex droppable_blocks_lock;
+	condition_variable temporary_space_changed;
 	//! Temporary evicted memory data per tag
 	atomic<CheckedInteger<idx_t, InternalException>> evicted_data_per_tag[MEMORY_TAG_COUNT];
 };

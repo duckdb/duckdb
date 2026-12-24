@@ -127,6 +127,10 @@ void BufferManager::WriteTemporaryBuffer(Context &context, MemoryTag tag, block_
 	throw NotImplementedException("This type of BufferManager does not support 'WriteTemporaryBuffer");
 }
 
+bool BufferManager::TryWriteTemporaryBuffer(Context &context, BlockMemory &memory) {
+	throw NotImplementedException("This type of BufferManager does not support 'TryWriteTemporaryBuffer");
+}
+
 unique_ptr<FileBuffer> BufferManager::ReadTemporaryBuffer(Context &context, MemoryTag tag, BlockHandle &block,
                                                           unique_ptr<FileBuffer> buffer) {
 	throw NotImplementedException("This type of BufferManager does not support 'ReadTemporaryBuffer");
