@@ -351,13 +351,30 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 }
 
 // A deferred predicate can still prove that no joined row matches without evaluating it on the scan.
-static bool CanPruneJoinFilter(ClientContext &context, const LogicalComparisonJoin &join, const Expression &expr,
+static bool CanPruneJoinFilter(ClientContext &context, const LogicalOperator &input, const Expression &expr,
                                const column_binding_map_t<unique_ptr<BaseStatistics>> &stats) {
-	if (join.join_type != JoinType::INNER || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return false;
 	}
 	const auto &function = expr.Cast<BoundFunctionExpression>();
 	if (!function.Function().HasFilterPruneCallback() || !expr.IsConsistent() || ExpressionBarrier::Contains(expr)) {
+		return false;
+	}
+	// Compression can add projections above the join. Use their output statistics without moving the predicate.
+	optional_ptr<const LogicalOperator> source = &input;
+	while (source->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		for (auto &projection : source->expressions) {
+			if (ExpressionBarrier::Required(*projection) || ExpressionBarrier::Contains(*projection)) {
+				return false;
+			}
+		}
+		source = source->children[0].get();
+	}
+	if (source->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	const auto &join = source->Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::INNER) {
 		return false;
 	}
 	for (auto &condition : join.conditions) {
@@ -393,9 +410,8 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilt
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
 
-	auto &child = *filter.children[0];
-	if (child.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && filter.expressions.size() == 1 &&
-	    CanPruneJoinFilter(context, child.Cast<LogicalComparisonJoin>(), *filter.expressions[0], statistics_map)) {
+	if (filter.expressions.size() == 1 &&
+	    CanPruneJoinFilter(context, *filter.children[0], *filter.expressions[0], statistics_map)) {
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}
