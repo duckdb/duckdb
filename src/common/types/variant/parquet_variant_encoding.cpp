@@ -12,12 +12,12 @@
 #include "duckdb/common/types/variant.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/function/variant/variant_shredding.hpp"
-#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/hugeint.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -26,8 +26,10 @@
 #include "duckdb/common/string_map_set.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/string_type.hpp"
+#include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -240,6 +242,42 @@ vector<idx_t> GetChildIndices(const UnifiedVariantVectorData &variant, idx_t row
 	return child_indices;
 }
 
+//! The size of a DECIMAL(38, 0) encoded value: the scale byte and the 16 byte payload
+static constexpr idx_t WIDE_INTEGER_DECIMAL_SIZE = 1 + sizeof(hugeint_t);
+
+[[noreturn]] static void ThrowWideIntegerTooLarge(VariantLogicalType type_id) {
+	throw InvalidInputException(
+	    "Can't convert VARIANT of type '%s' to Parquet VARIANT - the value does not fit a DECIMAL(38, 0)",
+	    EnumUtil::ToString(type_id));
+}
+
+//! Loads the value of a wide integer, throwing if it does not fit a DECIMAL(38, 0)
+static hugeint_t GetWideIntegerValue(const UnifiedVariantVectorData &variant, idx_t row, uint32_t values_index,
+                                     VariantLogicalType type_id) {
+	auto ptr = const_data_ptr_cast(variant.GetData(row).GetData()) + variant.GetByteOffset(row, values_index);
+	hugeint_t value;
+	switch (type_id) {
+	case VariantLogicalType::UINT64:
+		value = hugeint_t(0, Load<uint64_t>(ptr));
+		break;
+	case VariantLogicalType::UINT128:
+		if (!Uhugeint::TryCast(Load<uhugeint_t>(ptr), value)) {
+			// the value is above 2^127 - 1, so it does not fit a hugeint_t at all
+			ThrowWideIntegerTooLarge(type_id);
+		}
+		break;
+	default:
+		D_ASSERT(type_id == VariantLogicalType::INT128);
+		value = Load<hugeint_t>(ptr);
+		break;
+	}
+	const auto &limit = Hugeint::POWERS_OF_TEN[Decimal::MAX_WIDTH_DECIMAL];
+	if (value >= limit || value <= -limit) {
+		ThrowWideIntegerTooLarge(type_id);
+	}
+	return value;
+}
+
 //! The size of a primitive value, the value header included
 static idx_t AnalyzePrimitiveValueData(const UnifiedVariantVectorData &variant, idx_t row, uint32_t values_index,
                                        VariantLogicalType type_id) {
@@ -315,12 +353,17 @@ static idx_t AnalyzePrimitiveValueData(const UnifiedVariantVectorData &variant, 
 		total_size += sizeof(int32_t);
 		break;
 	case VariantLogicalType::UINT32:
-	case VariantLogicalType::UINT64:
-	case VariantLogicalType::UINT128:
-	case VariantLogicalType::INT128:
-		// try to store as int64_t - fail if it doesn't fit
+		// store as int64_t
 		total_size += sizeof(int64_t);
 		break;
+	case VariantLogicalType::UINT64:
+	case VariantLogicalType::UINT128:
+	case VariantLogicalType::INT128: {
+		auto value = GetWideIntegerValue(variant, row, values_index, type_id);
+		int64_t int64_value;
+		total_size += Hugeint::TryCast(value, int64_value) ? sizeof(int64_t) : WIDE_INTEGER_DECIMAL_SIZE;
+		break;
+	}
 	case VariantLogicalType::INTERVAL:
 	case VariantLogicalType::BIGNUM:
 	case VariantLogicalType::BITSTRING:
@@ -460,15 +503,6 @@ struct VariantSimpleConversion {
 	static void CopyValue(const_data_ptr_t source, data_ptr_t target) {
 		auto src = Load<SRC>(source);
 		Store(static_cast<T>(src), target);
-	}
-};
-
-template <class SRC>
-struct VariantTryConvert {
-	template <class T>
-	static void CopyValue(const_data_ptr_t source, data_ptr_t target) {
-		auto src = Load<SRC>(source);
-		Store(Cast::Operation<SRC, T>(src), target);
 	}
 };
 
@@ -639,17 +673,23 @@ static void WritePrimitiveValueData(const UnifiedVariantVectorData &variant, idx
 		CopySimplePrimitiveData<int64_t, VariantSimpleConversion<uint32_t>>(variant, value_data, row, values_index);
 		break;
 	case VariantLogicalType::UINT64:
-		WritePrimitiveTypeHeader<VariantPrimitiveType::INT64>(value_data);
-		CopySimplePrimitiveData<int64_t, VariantTryConvert<uint64_t>>(variant, value_data, row, values_index);
-		break;
 	case VariantLogicalType::UINT128:
-		WritePrimitiveTypeHeader<VariantPrimitiveType::INT64>(value_data);
-		CopySimplePrimitiveData<int64_t, VariantTryConvert<uhugeint_t>>(variant, value_data, row, values_index);
+	case VariantLogicalType::INT128: {
+		auto value = GetWideIntegerValue(variant, row, values_index, type_id);
+		int64_t int64_value;
+		if (Hugeint::TryCast(value, int64_value)) {
+			WritePrimitiveTypeHeader<VariantPrimitiveType::INT64>(value_data);
+			Store<int64_t>(int64_value, value_data);
+			value_data += sizeof(int64_t);
+		} else {
+			WritePrimitiveTypeHeader<VariantPrimitiveType::DECIMAL16>(value_data);
+			Store<int8_t>(0, value_data);
+			value_data++;
+			Store<hugeint_t>(value, value_data);
+			value_data += sizeof(hugeint_t);
+		}
 		break;
-	case VariantLogicalType::INT128:
-		WritePrimitiveTypeHeader<VariantPrimitiveType::INT64>(value_data);
-		CopySimplePrimitiveData<int64_t, VariantTryConvert<hugeint_t>>(variant, value_data, row, values_index);
-		break;
+	}
 	case VariantLogicalType::INTERVAL:
 	case VariantLogicalType::BIGNUM:
 	case VariantLogicalType::BITSTRING:
