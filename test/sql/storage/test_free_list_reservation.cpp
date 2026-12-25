@@ -16,6 +16,8 @@ TEST_CASE("The free list of a header has room for blocks taken while it is writt
 	DeleteDatabase(path);
 	DuckDB db(nullptr);
 	Connection con(db);
+	// the writer takes blocks for as long as a checkpoint runs, so the checkpoints do not wait for the disk
+	REQUIRE_NO_FAIL(con.Query("SET fsync_mode='NONE'"));
 	// with the smallest blocks a few dozen new blocks outgrow the reservation
 	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS w (BLOCK_SIZE 16384)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE w.t(i INTEGER)"));
