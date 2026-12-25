@@ -1,4 +1,4 @@
-# name: test/sql/sort/sort_union_memory_limit.test
+# name: test/sql/sort/sort_union_memory_limit.test_slow
 # description: A sort over a few large UNION ALL branches goes external instead of running out of memory
 # group: [sort]
 

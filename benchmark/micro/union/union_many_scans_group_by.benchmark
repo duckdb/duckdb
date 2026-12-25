@@ -3,6 +3,7 @@
 # group: [union]
 
 # common_subplan is disabled so that the nested views expand to separate scans instead of materialized CTEs
+# the memory limit makes the hash tables of the scans compete for memory, also on machines with more memory
 
 name Group By over a union of many scans
 group micro
@@ -27,6 +28,7 @@ CREATE VIEW v13 AS SELECT id, num FROM v12 UNION ALL SELECT id + 4096000, num FR
 
 run
 SET disabled_optimizers='common_subplan';
+SET memory_limit='16GB';
 SELECT count(*), sum(s) FROM (SELECT id, sum(num) AS s FROM v13 GROUP BY id)
 
 result II
