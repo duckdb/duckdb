@@ -179,11 +179,243 @@ TEST_CASE("V2: column_data_collection multi-chunk scan", "[capi_v2][column_data_
 	duckdb_v2_column_data_collection_destroy(&cdc);
 }
 
+// A reader that did not create the collection learns its columns from it.
+TEST_CASE("V2: column_data_collection reports its column types", "[capi_v2][column_data_collection]") {
+	EnvFixture fx;
+	auto int_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER);
+	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	duckdb_v2_logical_type_handle types[2] = {int_type, varchar_type};
+	duckdb_v2_column_data_collection_handle cdc = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_create(fx.factory, types, 2, &cdc, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	idx_t column_count = 99;
+	REQUIRE(duckdb_v2_column_data_collection_column_count(cdc, &column_count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(column_count == 2);
+
+	// the types are the collection's own: they stay valid after the ones it was created from are gone
+	duckdb_v2_logical_type_destroy(&int_type);
+	duckdb_v2_logical_type_destroy(&varchar_type);
+	DUCKDB_V2_LOGICAL_TYPE_ID expected[2] = {DUCKDB_V2_LOGICAL_TYPE_ID_INTEGER, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR};
+	duckdb_v2_logical_type_handle borrowed[2] = {nullptr, nullptr};
+	for (idx_t c = 0; c < 2; c++) {
+		REQUIRE(duckdb_v2_column_data_collection_get_column_type(cdc, c, &borrowed[c], nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		auto id = DUCKDB_V2_LOGICAL_TYPE_ID_INVALID;
+		REQUIRE(duckdb_v2_logical_type_get_id(borrowed[c], &id, nullptr) == DUCKDB_V2_ERROR_NONE);
+		REQUIRE(id == expected[c]);
+	}
+
+	// a chunk built from the borrowed types is one the collection accepts
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_create(fx.factory, borrowed, 2, &chunk, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_column_data_collection_shared_scan_state_handle shared = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_shared_scan_state_create(cdc, &shared, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_column_data_collection_worker_scan_state_handle worker = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_worker_scan_state_create(cdc, &worker, nullptr) == DUCKDB_V2_ERROR_NONE);
+	bool did_produce = true;
+	REQUIRE(duckdb_v2_column_data_collection_scan(cdc, shared, worker, chunk, &did_produce, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(!did_produce);
+	duckdb_v2_column_data_collection_worker_scan_state_destroy(&worker);
+	duckdb_v2_column_data_collection_shared_scan_state_destroy(&shared);
+	duckdb_v2_data_chunk_destroy(&chunk);
+
+	duckdb_v2_error_info_handle error = nullptr;
+	duckdb_v2_logical_type_handle none = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_get_column_type(cdc, 2, &none, &error) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(none == nullptr);
+	REQUIRE(error != nullptr);
+	duckdb_v2_error_info_destroy(&error);
+	REQUIRE(duckdb_v2_column_data_collection_get_column_type(nullptr, 0, &none, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_get_column_type(cdc, 0, nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_column_count(nullptr, &column_count, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_column_count(cdc, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	duckdb_v2_column_data_collection_destroy(&cdc);
+}
+
+// A chunk is read by its number, without reading the chunks before it, and the rows read are a copy.
+TEST_CASE("V2: column_data_collection fetches a chunk by its number", "[capi_v2][column_data_collection]") {
+	EnvFixture fx;
+	auto cdc = MakeIntCollection(fx.factory);
+
+	idx_t chunk_count = 99;
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(cdc, &chunk_count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(chunk_count == 0);
+
+	std::vector<int32_t> expected;
+	for (idx_t batch = 0; batch < 3; batch++) {
+		std::vector<int32_t> full(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < full.size(); i++) {
+			full[i] = static_cast<int32_t>(batch * STANDARD_VECTOR_SIZE + i);
+		}
+		AppendInts(fx.factory, cdc, full);
+		expected.insert(expected.end(), full.begin(), full.end());
+	}
+	AppendInts(fx.factory, cdc, {-1, -2, -3});
+	expected.insert(expected.end(), {-1, -2, -3});
+
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(cdc, &chunk_count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(chunk_count >= 2);
+
+	auto read = [&](idx_t chunk_index, duckdb_v2_data_chunk_handle chunk) {
+		REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, chunk_index, chunk, nullptr) == DUCKDB_V2_ERROR_NONE);
+		idx_t size = 0;
+		REQUIRE(duckdb_v2_data_chunk_get_size(chunk, &size, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_vector_handle vec = nullptr;
+		REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_vector_view view {};
+		REQUIRE(duckdb_v2_vector_get_view(vec, &view, nullptr) == DUCKDB_V2_ERROR_NONE);
+		std::vector<int32_t> out;
+		for (idx_t i = 0; i < size; i++) {
+			out.push_back(static_cast<const int32_t *>(view.data)[SelAt(view.sel, i)]);
+		}
+		return out;
+	};
+
+	// the last chunk first: nothing before it is read
+	auto chunk = MakeIntChunk(fx.factory, {});
+	auto last = read(chunk_count - 1, chunk);
+	REQUIRE(!last.empty());
+	REQUIRE(last.back() == -3);
+
+	// the chunks in order hold every row once, and the same chunk object is reused for each
+	std::vector<int32_t> all;
+	for (idx_t c = 0; c < chunk_count; c++) {
+		auto values = read(c, chunk);
+		all.insert(all.end(), values.begin(), values.end());
+	}
+	REQUIRE(all == expected);
+
+	// a chunk number past the end, a chunk of other types and null arguments are refused
+	duckdb_v2_error_info_handle error = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, chunk_count, chunk, &error) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(error != nullptr);
+	duckdb_v2_error_info_destroy(&error);
+	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);
+	duckdb_v2_logical_type_handle wrong_types[1] = {varchar_type};
+	duckdb_v2_data_chunk_handle wrong_chunk = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_create(fx.factory, wrong_types, 1, &wrong_chunk, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_logical_type_destroy(&varchar_type);
+	REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, 0, wrong_chunk, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_data_chunk_destroy(&wrong_chunk);
+	REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(nullptr, 0, chunk, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, 0, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(nullptr, &chunk_count, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(cdc, nullptr, nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+
+	// the rows of a fetched chunk are a copy: they outlive the collection
+	auto first = read(0, chunk);
+	duckdb_v2_column_data_collection_destroy(&cdc);
+	duckdb_v2_vector_handle vec = nullptr;
+	REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_vector_view view {};
+	REQUIRE(duckdb_v2_vector_get_view(vec, &view, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(static_cast<const int32_t *>(view.data)[SelAt(view.sel, 0)] == first[0]);
+	duckdb_v2_data_chunk_destroy(&chunk);
+}
+
 // ===========================================================================
 // VARCHAR round-trip — strings (inlined and heap-backed) survive the copy in
 // and the scan out.
 // ===========================================================================
 #if (STANDARD_VECTOR_SIZE > 2)
+TEST_CASE("V2: column_data_collection fetch leaves scan and append states as they are",
+          "[capi_v2][column_data_collection]") {
+	EnvFixture fx;
+	auto cdc = MakeIntCollection(fx.factory);
+
+	// one append state for the whole test, and three full chunks through it
+	duckdb_v2_column_data_collection_append_state_handle append_state = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_append_state_create(cdc, &append_state, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::vector<int32_t> expected;
+	auto append = [&](idx_t count) {
+		std::vector<int32_t> values(count);
+		for (auto &value : values) {
+			value = static_cast<int32_t>(expected.size());
+			expected.push_back(value);
+		}
+		auto input = MakeIntChunk(fx.factory, values);
+		REQUIRE(duckdb_v2_column_data_collection_append(cdc, append_state, input, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_data_chunk_destroy(&input);
+	};
+	for (idx_t batch = 0; batch < 3; batch++) {
+		append(STANDARD_VECTOR_SIZE);
+	}
+
+	idx_t chunk_count = 0;
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(cdc, &chunk_count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(chunk_count >= 2);
+
+	duckdb_v2_column_data_collection_shared_scan_state_handle shared = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_shared_scan_state_create(cdc, &shared, nullptr) == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_column_data_collection_worker_scan_state_handle worker = nullptr;
+	REQUIRE(duckdb_v2_column_data_collection_worker_scan_state_create(cdc, &worker, nullptr) == DUCKDB_V2_ERROR_NONE);
+
+	auto scan_chunk = MakeIntChunk(fx.factory, {});
+	auto fetch_chunk = MakeIntChunk(fx.factory, {});
+	auto values_of = [&](duckdb_v2_data_chunk_handle chunk) {
+		idx_t size = 0;
+		REQUIRE(duckdb_v2_data_chunk_get_size(chunk, &size, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_vector_handle vec = nullptr;
+		REQUIRE(duckdb_v2_data_chunk_get_vector(chunk, 0, &vec, nullptr) == DUCKDB_V2_ERROR_NONE);
+		duckdb_v2_vector_view view {};
+		REQUIRE(duckdb_v2_vector_get_view(vec, &view, nullptr) == DUCKDB_V2_ERROR_NONE);
+		std::vector<int32_t> out;
+		for (idx_t i = 0; i < size; i++) {
+			out.push_back(static_cast<const int32_t *>(view.data)[SelAt(view.sel, i)]);
+		}
+		return out;
+	};
+
+	// a scan that fetches every chunk, in reverse order, between two of its own steps still sees each row once
+	std::vector<int32_t> scanned;
+	while (true) {
+		bool did_produce = false;
+		REQUIRE(duckdb_v2_column_data_collection_scan(cdc, shared, worker, scan_chunk, &did_produce, nullptr) ==
+		        DUCKDB_V2_ERROR_NONE);
+		if (!did_produce) {
+			break;
+		}
+		auto before = values_of(scan_chunk);
+		for (idx_t c = chunk_count; c > 0; c--) {
+			REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, c - 1, fetch_chunk, nullptr) ==
+			        DUCKDB_V2_ERROR_NONE);
+		}
+		// the chunk the scan handed out is not touched by the fetches either
+		REQUIRE(values_of(scan_chunk) == before);
+		scanned.insert(scanned.end(), before.begin(), before.end());
+	}
+	REQUIRE(scanned == expected);
+
+	// the append state that was open during all of that still appends, and the new rows are fetched
+	append(3);
+	REQUIRE(RowCount(cdc) == expected.size());
+	REQUIRE(duckdb_v2_column_data_collection_chunk_count(cdc, &chunk_count, nullptr) == DUCKDB_V2_ERROR_NONE);
+	std::vector<int32_t> fetched;
+	for (idx_t c = 0; c < chunk_count; c++) {
+		REQUIRE(duckdb_v2_column_data_collection_fetch_chunk(cdc, c, fetch_chunk, nullptr) == DUCKDB_V2_ERROR_NONE);
+		auto values = values_of(fetch_chunk);
+		fetched.insert(fetched.end(), values.begin(), values.end());
+	}
+	REQUIRE(fetched == expected);
+	append(2);
+	REQUIRE(ScanInts(fx.factory, cdc) == expected);
+
+	duckdb_v2_data_chunk_destroy(&scan_chunk);
+	duckdb_v2_data_chunk_destroy(&fetch_chunk);
+	duckdb_v2_column_data_collection_worker_scan_state_destroy(&worker);
+	duckdb_v2_column_data_collection_shared_scan_state_destroy(&shared);
+	duckdb_v2_column_data_collection_append_state_destroy(&append_state);
+	duckdb_v2_column_data_collection_destroy(&cdc);
+}
+
 TEST_CASE("V2: column_data_collection VARCHAR round-trip", "[capi_v2][column_data_collection]") {
 	EnvFixture fx;
 	auto varchar_type = MakeType(fx.factory, DUCKDB_V2_LOGICAL_TYPE_ID_VARCHAR);

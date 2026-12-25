@@ -394,3 +394,122 @@ functions:
         description: Optional. On failure, receives an opaque info handle the caller must destroy via
           error_info_destroy.
     return_type: ERROR
+
+  column_data_collection_column_count:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Returns the number of columns of the collection: the number of types it was created with.
+    role: getter
+    belongs_to: column_data_collection
+    parameters:
+      collection:
+        type: column_data_collection
+        description: The collection to inspect.
+      out_column_count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of columns.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+
+  column_data_collection_get_column_type:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Borrows the type of one column of the collection.
+
+      A reader that is handed a collection, and did not create it, builds the chunks it scans or fetches into from these
+      types. An out-of-range index is rejected with ERROR_INPUT_INVALID.
+    role: getter
+    belongs_to: column_data_collection
+    parameters:
+      collection:
+        type: column_data_collection
+        description: The collection to inspect.
+      index:
+        type: idx
+        description: The column index, in [0, column_count).
+      out_type:
+        type: logical_type
+        indirection: 1
+        kind: OUT_BORROW
+        description: Receives a borrowed type. Valid until the collection is destroyed; do not destroy it.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+
+  column_data_collection_chunk_count:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Returns the number of chunks the collection stores its rows in.
+
+      The chunks are numbered from 0 in row order, and `[[column_data_collection_fetch_chunk]]` reads one by its number.
+      How the rows are divided over chunks is up to the collection: appended chunks may be merged or split.
+    role: getter
+    belongs_to: column_data_collection
+    parameters:
+      collection:
+        type: column_data_collection
+        description: The collection to inspect.
+      out_chunk_count:
+        type: idx
+        indirection: 1
+        kind: OUT
+        description: Receives the number of chunks.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR
+
+  column_data_collection_fetch_chunk:
+    lifecycle:
+      - ["unstable", "v2.1.0", "2026-12-17"]
+    description: |
+      Reads one chunk of the collection by its number.
+
+      Where a scan reads every row in order, this reads any chunk directly: a reader that shows the first and the last
+      rows of a large collection fetches chunk 0 and chunk `chunk_count - 1` without reading what lies between.
+
+      The rows are copied into the output chunk, which owns them: they stay valid after the collection changes or is
+      destroyed. The output chunk's column count and types must equal the collection's exactly; a mismatch is rejected
+      with INVALID_INPUT, as is a chunk number that is not below `[[column_data_collection_chunk_count]]`.
+
+      Fetching only reads, and it keeps no state: it uses no scan state and no append state, and leaves the ones that
+      exist as they are. A scan that is under way continues where it was, and an append state stays usable. Like a scan,
+      it must not run while another thread appends to or resets the collection. Appending can add rows to the last chunk
+      and add chunks, so read `[[column_data_collection_chunk_count]]` again after an append; reset and clear discard
+      all chunks.
+    role: getter
+    belongs_to: column_data_collection
+    parameters:
+      collection:
+        type: column_data_collection
+        description: The collection to read from.
+      chunk_index:
+        type: idx
+        description: The number of the chunk, from 0.
+      out_chunk:
+        type: data_chunk
+        description: The output chunk to write to. Its previous contents are discarded.
+      err:
+        type: error_info
+        indirection: 1
+        kind: OUT
+        description: Optional. On failure, receives an opaque info handle the caller must destroy via
+          error_info_destroy.
+    return_type: ERROR

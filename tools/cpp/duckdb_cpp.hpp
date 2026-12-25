@@ -3450,6 +3450,25 @@ public:
 	/// @throws InvalidInputException When the chunk's columns do not match the collection's.
 	auto Scan(SharedScanState &shared, WorkerScanState &worker, DataChunk &chunk) const -> bool;
 
+	/// How many columns the collection has.
+	auto GetColumnCount() const -> idx_t;
+
+	/// An owned copy of one column's type, e.g. to build the chunk a `Scan` or `FetchChunk` reads into when the
+	/// collection was created elsewhere.
+	/// @param index Column index in [0, GetColumnCount()).
+	auto GetColumnType(idx_t index) const -> LogicalType;
+
+	/// How many chunks the collection stores its rows in. They are numbered from 0 in row order; how the rows are
+	/// divided over them is up to the collection.
+	auto GetChunkCount() const -> idx_t;
+
+	/// Read one chunk by its number, without reading the chunks before it: e.g. the last rows of a large collection.
+	/// The rows are copied into `chunk`, which owns them.
+	/// @param chunk_index The number of the chunk, in [0, GetChunkCount()).
+	/// @param chunk The chunk to read into; its column types must equal the collection's exactly.
+	/// @throws InvalidInputException When the chunk does not exist, or the chunk's columns do not match.
+	auto FetchChunk(idx_t chunk_index, DataChunk &chunk) const -> void;
+
 private:
 	explicit ColumnDataCollection(void *impl);
 };
