@@ -58,6 +58,11 @@ public:
 	virtual ~GlobalOperatorState() {
 	}
 
+	//! Whether this state needs no more input from any pipeline sharing it.
+	virtual bool IsInputFinished() const {
+		return false;
+	}
+
 	template <class TARGET>
 	TARGET &Cast() {
 		DynamicCastCheck<TARGET>(this);
@@ -79,6 +84,11 @@ public:
 	GlobalSinkState() : state(SinkFinalizeType::READY) {
 	}
 	virtual ~GlobalSinkState() {
+	}
+
+	//! Whether this state needs no more input from any pipeline sharing it.
+	virtual bool IsInputFinished() const {
+		return false;
 	}
 
 	SinkFinalizeType state;

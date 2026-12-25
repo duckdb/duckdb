@@ -30,6 +30,14 @@ bool PipelineExecutor::TryDebugBlock(int &debug_counter, const InterruptState &i
 }
 #endif
 
+// Pipelines can share a downstream LIMIT. If it stops an outer join's probe early,
+// the match flags cannot distinguish unprobed rows from unmatched rows.
+// Skip the later build-side scan when the LIMIT needs no more input.
+static bool OperatorInputFinished(const PhysicalOperator &op) {
+	return op.op_state->IsInputFinished() ||
+	       (op.IsSink() && op.sink_state->state == SinkFinalizeType::NO_OUTPUT_POSSIBLE);
+}
+
 PipelineExecutor::PipelineExecutor(ClientContext &context_p, Pipeline &pipeline_p, optional_idx reserved_batch_index)
     : pipeline(pipeline_p), thread(context_p), context(context_p, thread, &pipeline_p) {
 	if (pipeline.sink) {
@@ -69,11 +77,12 @@ PipelineExecutor::PipelineExecutor(ClientContext &context_p, Pipeline &pipeline_
 		auto op_state = current_operator.GetOperatorState(context);
 		intermediate_states.push_back(std::move(op_state));
 
-		if (current_operator.IsSink() && current_operator.sink_state->state == SinkFinalizeType::NO_OUTPUT_POSSIBLE) {
-			// one of the operators has already figured out no output is possible
-			// we can skip executing the pipeline
+		if (OperatorInputFinished(current_operator)) {
 			FinishProcessing(NumericCast<int32_t>(i + 1));
 		}
+	}
+	if (pipeline.sink && pipeline.sink->sink_state->IsInputFinished()) {
+		FinishProcessing();
 	}
 	InitializeChunk(final_chunk);
 }
@@ -143,9 +152,12 @@ void PipelineExecutor::Reset() {
 			intermediate_states[i]->Reset();
 		}
 
-		if (current_operator.IsSink() && current_operator.sink_state->state == SinkFinalizeType::NO_OUTPUT_POSSIBLE) {
+		if (OperatorInputFinished(current_operator)) {
 			FinishProcessing(NumericCast<int32_t>(i + 1));
 		}
+	}
+	if (pipeline.sink && pipeline.sink->sink_state->IsInputFinished()) {
+		FinishProcessing();
 	}
 
 	// Reset the final chunk data (keep allocation)

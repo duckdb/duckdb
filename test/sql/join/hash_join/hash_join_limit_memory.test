@@ -1,0 +1,33 @@
+# name: test/sql/join/hash_join/hash_join_limit_memory.test
+# description: Release an in-memory hash table when LIMIT skips the join source
+# group: [hash_join]
+
+# The memory budget assumes an in-memory database and standard vectors.
+require noforcestorage
+
+require exact_vector_size 2048
+
+require 64bit
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET debug_force_external = false;
+
+statement ok
+CREATE TABLE t AS SELECT range AS k, repeat('x', 2000) || range AS v FROM range(20000);
+
+statement ok
+SET temp_directory = '';
+
+statement ok
+SET memory_limit = '120MB';
+
+# The aggregate fits only after the first join releases its build table.
+query II
+WITH s AS (SELECT a.v AS av, b.v AS bv FROM t a JOIN t b USING (k) LIMIT 1)
+SELECT count(*), max(length(m))
+FROM (SELECT k, max(t.v) AS m FROM t JOIN s ON t.v != s.av || s.bv GROUP BY k);
+----
+20000	2005

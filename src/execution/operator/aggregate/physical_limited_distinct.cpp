@@ -41,11 +41,16 @@ PhysicalLimitedDistinct::PhysicalLimitedDistinct(PhysicalPlan &physical_plan, ve
 // Sink
 //===--------------------------------------------------------------------===//
 struct LimitedDistinctGlobalSinkState : public GlobalSinkState {
-	LimitedDistinctGlobalSinkState(const PhysicalLimitedDistinct &op, ClientContext &context) : limit_reached(false) {
+	LimitedDistinctGlobalSinkState(const PhysicalLimitedDistinct &op, ClientContext &context)
+	    : limit_reached(op.limit == 0) {
 		auto aggregate_objects = GetAggregateObjects(op.aggregates);
 		auto payload_types = GetPayloadTypes(op.aggregates);
 		ht = make_uniq<GroupedAggregateHashTable>(context, BufferAllocator::Get(context), op.group_types, payload_types,
 		                                          aggregate_objects);
+	}
+
+	bool IsInputFinished() const override {
+		return limit_reached.load(std::memory_order_relaxed);
 	}
 
 	unique_ptr<GroupedAggregateHashTable> ht;
@@ -99,10 +104,6 @@ SinkResultType PhysicalLimitedDistinct::Sink(ExecutionContext &context, DataChun
 	auto &gstate = input.global_state.Cast<LimitedDistinctGlobalSinkState>();
 	auto &lstate = input.local_state.Cast<LimitedDistinctLocalSinkState>();
 
-	if (limit == 0) {
-		return SinkResultType::FINISHED;
-	}
-
 	if (gstate.limit_reached) {
 		return SinkResultType::FINISHED;
 	}
@@ -125,7 +126,7 @@ SinkResultType PhysicalLimitedDistinct::Sink(ExecutionContext &context, DataChun
 	}
 
 	// Check if we have enough groups for early termination
-	if (limit > 0 && lstate.ht->Count() >= limit) {
+	if (lstate.ht->Count() >= limit) {
 		gstate.limit_reached = true;
 		return SinkResultType::FINISHED;
 	}

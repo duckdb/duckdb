@@ -2221,23 +2221,12 @@ void HashJoinLocalSourceState::ExternalScanHT(HashJoinGlobalSinkState &sink, Has
 SourceResultType PhysicalHashJoin::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                    OperatorSourceInput &input) const {
 	auto &sink = sink_state->Cast<HashJoinGlobalSinkState>();
+	if (!sink.external && !PropagatesBuildSide(join_type)) {
+		return SourceResultType::FINISHED;
+	}
 	auto &gstate = input.global_state.Cast<HashJoinGlobalSourceState>();
 	auto &lstate = input.local_state.Cast<HashJoinLocalSourceState>();
 	sink.scanned_data = true;
-
-	if (!sink.external && !PropagatesBuildSide(join_type)) {
-		annotated_lock_guard<annotated_mutex> guard(gstate.lock);
-		if (gstate.global_stage != HashJoinSourceStage::DONE) {
-			gstate.global_stage = HashJoinSourceStage::DONE;
-			if (sink.preserve_build_for_reuse) {
-				sink.scanned_data = false;
-			} else {
-				sink.hash_table->Reset();
-				sink.temporary_memory_state->SetZero();
-			}
-		}
-		return SourceResultType::FINISHED;
-	}
 
 	if (gstate.global_stage == HashJoinSourceStage::INIT) {
 		gstate.Initialize(sink);
@@ -2265,6 +2254,29 @@ SourceResultType PhysicalHashJoin::GetDataInternal(ExecutionContext &context, Da
 	}
 
 	return chunk.size() == 0 ? SourceResultType::FINISHED : SourceResultType::HAVE_MORE_OUTPUT;
+}
+
+void PhysicalHashJoin::SourceFinished(ClientContext &context, GlobalSourceState &gstate_p) const {
+	if (context.IsInterrupted()) {
+		return;
+	}
+	// Release the build side here, since a LIMIT can finish the source before GetData is called.
+	auto &sink = sink_state->Cast<HashJoinGlobalSinkState>();
+	// Other tasks may still read the build side of an external join or of a join that emits build rows.
+	if (sink.external || PropagatesBuildSide(join_type)) {
+		return;
+	}
+	auto &gstate = gstate_p.Cast<HashJoinGlobalSourceState>();
+	annotated_lock_guard<annotated_mutex> guard(gstate.lock);
+	if (gstate.global_stage == HashJoinSourceStage::DONE) {
+		return;
+	}
+	gstate.global_stage = HashJoinSourceStage::DONE;
+	if (!sink.preserve_build_for_reuse) {
+		sink.scanned_data = true;
+		sink.hash_table->Reset();
+		sink.temporary_memory_state->SetZero();
+	}
 }
 
 ProgressData PhysicalHashJoin::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
