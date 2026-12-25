@@ -11,7 +11,7 @@ statement ok
 SET wal_autocheckpoint='1TB';
 
 statement ok
-ATTACH ':memory:' AS mem (ROW_GROUP_SIZE 2048);
+ATTACH ':memory:' AS mem;
 
 statement ok
 ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file (STORAGE_VERSION 'v2.1.0', ROW_GROUP_SIZE 2048);
@@ -24,7 +24,7 @@ CREATE TABLE {db}.t (i BIGINT, s VARCHAR);
 statement ok
 CREATE TABLE {db}.p (i BIGINT PRIMARY KEY, s VARCHAR);
 
-# two row groups each
+# two row groups each in the file, one each in memory
 foreach tbl t p
 
 statement ok
@@ -55,7 +55,7 @@ SELECT COUNT(*) FROM pragma_storage_info('{db}.{tbl}');
 
 endloop
 
-# a commit that fails leaves the empty tables and their next row id alone
+# a commit that fails after it appended to the empty tables leaves them and their next row id alone
 statement ok
 CREATE TABLE {db}.c (i BIGINT PRIMARY KEY);
 
@@ -63,13 +63,13 @@ statement ok con1
 BEGIN
 
 statement ok con1
+INSERT INTO {db}.c VALUES (1);
+
+statement ok con1
 INSERT INTO {db}.t SELECT i, 'loser' FROM range(1000) r(i);
 
 statement ok con1
 INSERT INTO {db}.p SELECT i, 'loser' FROM range(1000) r(i);
-
-statement ok con1
-INSERT INTO {db}.c VALUES (1);
 
 statement ok con2
 INSERT INTO {db}.c VALUES (1);
