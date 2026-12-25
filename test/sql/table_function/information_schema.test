@@ -153,8 +153,8 @@ WHERE constraint_schema = 'scheme' AND constraint_name LIKE 'check_columns%'
 ORDER BY ALL
 ----
 check_columns_a_b_check	CHECK(((a > 0) AND (b > 0)))
-check_columns_a_b_check	CHECK((a < b))
-check_columns_a_b_check	CHECK((a < b))
+check_columns_a_b_check_2	CHECK((a < b))
+check_columns_a_b_check_3	CHECK((a < b))
 check_columns_a_not_null	a IS NOT NULL
 check_columns_b_not_null	b IS NOT NULL
 check_columns_check	CHECK((1 = 1))
