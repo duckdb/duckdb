@@ -43,6 +43,28 @@
 
 namespace duckdb {
 
+//! A column that checkpoints reused unloaded, which the row groups sharing it load once
+struct SharedColumnLoad {
+	mutex lock;
+	shared_ptr<ColumnData> column;
+};
+
+//! Takes the columns that a row group sharing their load has loaded, called under the row group's lock
+static void AdoptSharedColumns(const vector<shared_ptr<SharedColumnLoad>> &shared_loads, atomic<bool> is_loaded[],
+                               vector<shared_ptr<ColumnData>> &columns) {
+	for (idx_t c = 0; c < shared_loads.size(); c++) {
+		auto &shared_load = shared_loads[c];
+		if (!shared_load || is_loaded[c]) {
+			continue;
+		}
+		lock_guard<mutex> load_guard(shared_load->lock);
+		if (shared_load->column) {
+			columns[c] = shared_load->column;
+			is_loaded[c] = true;
+		}
+	}
+}
+
 RowGroup::RowGroup(RowGroupCollection &collection_p, idx_t count)
     : SegmentBase<RowGroup>(count), collection(collection_p), version_info(make_shared_ptr<RowGroupVersionInfo>()),
       allocation_size(0), row_id_is_loaded(false), row_number_is_loaded(false), has_changes(false) {
@@ -208,6 +230,17 @@ void RowGroup::LoadColumn(storage_t c) const {
 		D_ASSERT(is_loaded[c]);
 		return;
 	}
+	auto shared_load = c < shared_loads.size() ? shared_loads[c] : nullptr;
+	unique_lock<mutex> load_guard;
+	if (shared_load) {
+		// the row groups sharing the column load it once, so that an update through either reaches both
+		load_guard = unique_lock<mutex>(shared_load->lock);
+		if (shared_load->column) {
+			columns[c] = shared_load->column;
+			is_loaded[c] = true;
+			return;
+		}
+	}
 	// load the column
 	if (column_pointers.size() != columns.size()) {
 		throw InternalException("Lazy loading a column but the pointer was not set");
@@ -222,6 +255,9 @@ void RowGroup::LoadColumn(storage_t c) const {
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
 		                              c, this->columns[c]->count.load(), this->count.load());
+	}
+	if (shared_load) {
+		shared_load->column = columns[c];
 	}
 }
 
@@ -458,6 +494,8 @@ bool RowGroup::InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> 
 }
 
 unique_ptr<RowGroup> RowGroup::CreateNewRowGroupCopy(RowGroupCollection &new_collection, idx_t new_column_count) {
+	// an update through an older row group leaves its changes in the shared column only
+	AdoptSharedColumns(shared_loads, is_loaded.get(), columns);
 	auto row_group = make_uniq<RowGroup>(new_collection, this->count);
 	row_group->version_info = version_info;
 	row_group->columns.resize(new_column_count);
@@ -1654,15 +1692,19 @@ void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, 
 		auto column = column_ids[i];
 		auto &col_data = GetColumn(column.index);
 		D_ASSERT(col_data.type.id() == update_chunk.data[i].GetType().id());
+		vector<column_t> column_path {column.index};
 		if (offset > 0) {
 			Vector sliced_vector(update_chunk.data[i], offset, offset + count);
 			sliced_vector.Flatten();
-			col_data.Update(transaction, table_entry, column.index, sliced_vector, ids + offset, count,
-			                row_group_start);
+			col_data.Update(transaction, table_entry, column_path, sliced_vector, ids + offset, count, row_group_start);
 		} else {
-			col_data.Update(transaction, table_entry, column.index, update_chunk.data[i], ids, count, row_group_start);
+			col_data.Update(transaction, table_entry, column_path, update_chunk.data[i], ids, count, row_group_start);
 		}
-		MergeStatistics(column.index, *col_data.GetUpdateStatistics());
+		// a no-op update leaves no update statistics behind
+		auto update_stats = col_data.GetUpdateStatistics();
+		if (update_stats) {
+			MergeStatistics(column.index, *update_stats);
+		}
 	}
 }
 
@@ -1685,7 +1727,10 @@ void RowGroup::UpdateColumn(TransactionData transaction, DuckTableEntry &table_e
 		col_data.UpdateColumn(transaction, table_entry, column_path, updates.data[0], ids, count, depth,
 		                      row_group_start);
 	}
-	MergeStatistics(primary_column_idx, *col_data.GetUpdateStatistics());
+	auto update_stats = col_data.GetUpdateStatistics();
+	if (update_stats) {
+		MergeStatistics(primary_column_idx, *update_stats);
+	}
 }
 
 unique_ptr<BaseStatistics> RowGroup::GetStatistics(idx_t column_idx) const {
@@ -1694,8 +1739,19 @@ unique_ptr<BaseStatistics> RowGroup::GetStatistics(idx_t column_idx) const {
 }
 
 unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_idx) const {
+	bool includes_updates;
+	return GetStatistics(column_idx, includes_updates);
+}
+
+unique_ptr<BaseStatistics> RowGroup::GetStatistics(const StorageIndex &column_idx, bool &includes_updates) const {
 	auto &col_data = GetColumn(column_idx);
 	auto column_stats = col_data.GetStatistics();
+	// an update made through an older column sharing the segment widened only that column's statistics
+	auto update_stats = col_data.GetUpdateStatistics();
+	includes_updates = update_stats != nullptr;
+	if (update_stats) {
+		column_stats->Merge(*update_stats, StatsMergeType::EXPAND_BOUNDS);
+	}
 	if (!column_idx.IsPushdownExtract()) {
 		return column_stats;
 	}
@@ -1710,6 +1766,11 @@ void RowGroup::MergeStatistics(idx_t column_idx, const BaseStatistics &other) {
 void RowGroup::MergeIntoStatistics(idx_t column_idx, BaseStatistics &other) {
 	auto &col_data = GetColumn(column_idx);
 	col_data.MergeIntoStatistics(other);
+	// an update made through an older column sharing the segment widened only that column's statistics
+	auto update_stats = col_data.GetUpdateStatistics();
+	if (update_stats) {
+		other.Merge(*update_stats, StatsMergeType::EXPAND_BOUNDS);
+	}
 }
 
 void RowGroup::MergeIntoStatistics(TableStatistics &other) {
@@ -1752,6 +1813,10 @@ PartialBlockManager &ColumnCheckpointInfo::GetPartialBlockManager() {
 
 CompressionType ColumnCheckpointInfo::GetCompressionType() {
 	return info.compression_types[column_idx];
+}
+
+VisibilityBound ColumnCheckpointInfo::GetVisibilityBound() const {
+	return info.options.visibility_bound;
 }
 
 shared_ptr<ColumnData> RowGroup::CheckpointColumn(const RowGroup &row_group, idx_t column_idx, RowGroupWriteInfo &info,
@@ -1939,8 +2004,18 @@ bool RowGroup::HasUnchangedColumns() const {
 }
 
 RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
+	{
+		// an update through an older row group leaves its changes in the shared column only
+		lock_guard<mutex> l(row_group_lock);
+		AdoptSharedColumns(shared_loads, is_loaded.get(), columns);
+	}
 	bool can_reuse_metadata = CanReuseMetadata(writer);
 	if (can_reuse_metadata && !HasChanges(writer.GetCheckpointOptions().visibility_bound)) {
+		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
+			if (ColumnIsLoaded(column_idx)) {
+				columns[column_idx]->CheckpointReuse();
+			}
+		}
 		RowGroupWriteData result;
 		result.write_action = RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA;
 		if (GetCollection().SupportsPerColumnWrites()) {
@@ -1995,6 +2070,27 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 		}
 	}
 
+	vector<bool> unloaded_columns(GetColumnCount(), false);
+	if (partial_reuse && is_loaded) {
+		// the columns not loaded yet are reused unloaded, and the new row group shares their load with this one
+		lock_guard<mutex> l(row_group_lock);
+		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
+			if (!is_loaded[column_idx]) {
+				unloaded_columns[column_idx] = true;
+				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
+				result_row_group->is_loaded[column_idx] = false;
+				if (shared_loads.empty()) {
+					shared_loads.resize(GetColumnCount());
+				}
+				if (!shared_loads[column_idx]) {
+					shared_loads[column_idx] = make_shared_ptr<SharedColumnLoad>();
+				}
+				result_row_group->shared_loads.resize(GetColumnCount());
+				result_row_group->shared_loads[column_idx] = shared_loads[column_idx];
+			}
+		}
+	}
+
 	RowGroupWriteInfo info(writer.GetTableWriter().GetContext(), writer.GetPartialBlockManager(), compression_types,
 	                       writer.GetCheckpointOptions());
 
@@ -2002,7 +2098,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 	for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
 		bool column_has_changes = true;
 		if (partial_reuse) {
-			if (!ColumnIsLoaded(column_idx)) {
+			if (unloaded_columns[column_idx]) {
 				column_has_changes = false;
 			} else if (!columns[column_idx]->HasAnyChanges()) {
 				column_has_changes = false;
@@ -2013,14 +2109,13 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 			// reuse this column's metadata
 			result.states.push_back(nullptr);
 			reused_columns.emplace_back(column_idx);
-			result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
-			// carry forward existing column data and statistics
-			if (!ColumnIsLoaded(column_idx)) {
-				result_row_group->columns[column_idx] = nullptr;
-				result_row_group->is_loaded[column_idx] = false;
+			if (unloaded_columns[column_idx]) {
 				// column not loaded - stats will be merged from previous table stats during Checkpoint
 				result.statistics.push_back(BaseStatistics::CreateEmpty(GetCollection().GetTypes()[column_idx]));
 			} else {
+				// carry forward existing column data and statistics
+				columns[column_idx]->CheckpointReuse();
+				result_row_group->column_pointers[column_idx] = column_pointers[column_idx];
 				result_row_group->columns[column_idx] = columns[column_idx];
 				auto col_stats = columns[column_idx]->GetStatistics();
 				result.statistics.push_back(col_stats
@@ -2101,7 +2196,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 				writer.SetHasUnloadedColumn(column_idx);
 				continue;
 			}
-			GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+			MergeIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 		}
 		return row_group_pointer;
 	}
@@ -2119,7 +2214,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 					writer.SetHasUnloadedColumn(column_idx);
 					continue;
 				}
-				GetColumn(column_idx).MergeIntoStatistics(global_stats.GetStats(*lock, column_idx).Statistics());
+				MergeIntoStatistics(column_idx, global_stats.GetStats(*lock, column_idx).Statistics());
 			} else {
 				global_stats.GetStats(*lock, column_idx).Statistics().Merge(write_data.statistics[column_idx]);
 			}
@@ -2249,6 +2344,16 @@ bool RowGroup::HasChanges(VisibilityBound bound) const {
 	return false;
 }
 
+bool RowGroup::HasInexactStatistics() const {
+	for (idx_t c = 0; c < columns.size(); c++) {
+		// unloaded columns have no in-memory changes
+		if (ColumnIsLoaded(c) && columns[c]->HasInexactStatistics()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool RowGroup::IsPersistent() const {
 	for (auto &column : columns) {
 		if (!column->IsPersistent()) {
@@ -2353,9 +2458,14 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 
 	shared_ptr<RowGroup> row_group;
 	const bool is_exact;
+	//! Whether statistics read through this object include an update segment's, which a clear does not undo
+	bool read_update_statistics = false;
 
 	unique_ptr<BaseStatistics> GetColumnStatistics(const StorageIndex &storage_index) override {
-		return row_group->GetStatistics(storage_index);
+		bool includes_updates;
+		auto result = row_group->GetStatistics(storage_index, includes_updates);
+		read_update_statistics = read_update_statistics || includes_updates;
+		return result;
 	}
 
 	bool MinMaxIsExact(const StorageIndex &) override {
@@ -2363,7 +2473,9 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 	}
 
 	bool HasPendingWrites() override {
-		return row_group->HasChanges(VisibilityBound::AllCommitted());
+		// statistics that updates widened may list values no longer in the row group
+		return read_update_statistics || row_group->HasChanges(VisibilityBound::AllCommitted()) ||
+		       row_group->HasInexactStatistics();
 	}
 };
 
@@ -2413,10 +2525,12 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 		return false;
 	}
 	auto primary_idx = column_idx.GetPrimaryIndex();
-	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
-		return false;
+	if (!ColumnIsLoaded(primary_idx)) {
+		return true;
 	}
-	return true;
+	auto &column = GetColumn(primary_idx);
+	// statistics that updates widened may list values no longer in the row group, also once the updates are gone
+	return !column.HasAnyUpdates() && !column.HasInexactStatistics();
 }
 
 //===--------------------------------------------------------------------===//

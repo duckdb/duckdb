@@ -43,6 +43,7 @@ struct RowGroupWriteInfo;
 struct ScanFilter;
 struct TransactionData;
 struct PersistentColumnData;
+struct ColumnUpdates;
 class ValidityColumnData;
 struct ColumnDataFinalizeAppendState;
 struct SuballocationBlock;
@@ -58,6 +59,7 @@ public:
 	Context &GetContext();
 	PartialBlockManager &GetPartialBlockManager();
 	CompressionType GetCompressionType();
+	VisibilityBound GetVisibilityBound() const;
 
 private:
 	RowGroupWriteInfo &info;
@@ -138,12 +140,15 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
-	bool HasChanges(idx_t start_row, idx_t end_row) const;
-	//! Whether or not the column has changes at this level
+	//! Whether a checkpoint has to write this column, for appends, updates not on disk or inexact statistics
 	bool HasChanges() const;
 
 	//! Whether or not the column has ANY changes, including in child columns
 	virtual bool HasAnyChanges() const;
+	//! Whether updates may have widened the statistics of this column or of a column nested in it
+	virtual bool HasInexactStatistics() const;
+	//! Called when a checkpoint reuses this column, to clear unread updates or to request another checkpoint
+	virtual void CheckpointReuse();
 	//! Whether or not the column has ANY updates, including in child columns
 	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector
@@ -154,6 +159,11 @@ public:
 	                                idx_t end_row);
 	//! Initialize a scan of the column
 	virtual void InitializeScan(ColumnScanState &state);
+	//! Initialize a scan of this column's own segments only, without its validity or children
+	void InitializeSegmentScan(ColumnScanState &state);
+	//! Scan the next rows of this column's own segments only, with the updates visible to the scan transaction
+	//! The result of the previous call must not be used anymore, as its segment may be unpinned
+	idx_t ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t scan_count);
 	//! Initialize a scan starting at the specified offset
 	virtual void InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx);
 	//! Scan the next vector from the column
@@ -161,7 +171,6 @@ public:
 	virtual idx_t Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
 	                   idx_t scan_count);
 
-	virtual void ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t count, Vector &result);
 	virtual idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0);
 
 	//! Select
@@ -202,7 +211,8 @@ public:
 	void FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,
 	                      idx_t result_offset);
 
-	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	//! The column path leads from the top-level column to this column
+	virtual void Update(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start);
 	virtual void UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry,
 	                          const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
@@ -219,7 +229,8 @@ public:
 	virtual unique_ptr<ColumnCheckpointState> Checkpoint(const RowGroup &row_group, ColumnCheckpointInfo &info,
 	                                                     const BaseStatistics &stats);
 
-	virtual void CheckpointScan(ColumnSegment &segment, ColumnScanState &state, idx_t count, Vector &scan_vector) const;
+	void CheckpointUpdates(ColumnData &target, VisibilityBound visibility_bound, BaseStatistics &target_stats,
+	                       const BaseStatistics &old_stats);
 
 	virtual bool IsPersistent();
 	vector<DataPointer> GetDataPointers();
@@ -271,10 +282,12 @@ protected:
 	                  UpdateScanType update_type);
 	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
 	//! Returns false without modifying state if base_vector is null and the target vector has no update node yet.
-	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
+	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, const vector<column_t> &column_path,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
 	                    optional_ptr<const Vector> base_vector, idx_t row_group_start);
 	idx_t GetVectorCount(idx_t vector_index) const;
+	//! The update segment, if any
+	optional_ptr<UpdateSegment> GetUpdates() const;
 
 	static bool IsDirectNullCheckFilter(const TableFilter &filter);
 	//! Checks the filter against the statistics of one segment and of the updates of the column
@@ -289,20 +302,16 @@ private:
 protected:
 	//! The segments holding the data of this column segment
 	ColumnSegmentTree data;
-
-private:
-	//! The lock for the updates
-	mutable mutex update_lock;
-	//! Created only by UpdateInternal; never reset during this column's lifetime.
-	unique_ptr<UpdateSegment> updates;
-	//! False permits skipping update_lock. Set before construction, even if construction throws; never cleared.
-	atomic<bool> updates_may_exist {false};
-
-protected:
+	//! The updates of this column, shared with the column a checkpoint rewrote it into
+	shared_ptr<ColumnUpdates> updates;
 	//! The lock for the stats
 	mutable mutex stats_lock;
 	//! Total transient allocation size
 	atomic<idx_t> allocation_size;
+	//! Whether updates widened the statistics, which only a rewrite of the column makes exact again
+	atomic<bool> stats_inexact;
+	//! The bound as of which a checkpoint wrote the base data, which holds every update committed below it
+	atomic<VisibilityBound> base_bound;
 	//! The stats of the root segment
 	unique_ptr<SegmentStatistics> stats;
 

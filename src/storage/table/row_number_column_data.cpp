@@ -45,11 +45,6 @@ idx_t RowNumberColumnData::Scan(TransactionData transaction, idx_t vector_index,
 	return ScanCount(state, result, scan_count, 0);
 }
 
-void RowNumberColumnData::ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t count,
-                                             Vector &result) {
-	throw InternalException("ScanCommittedRange is not supported for row number columns");
-}
-
 idx_t RowNumberColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset) {
 	if (result_offset != 0) {
 		throw InternalException("RowNumberColumnData result_offset must be 0");
@@ -97,8 +92,9 @@ void RowNumberColumnData::RevertAppend(row_t new_count) {
 	throw InternalException("RowNumberColumnData cannot be appended to");
 }
 
-void RowNumberColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
-                                 Vector &update_vector, row_t *row_ids, idx_t update_count, idx_t row_group_start) {
+void RowNumberColumnData::Update(TransactionData transaction, DuckTableEntry &table_entry,
+                                 const vector<column_t> &column_path, Vector &update_vector, row_t *row_ids,
+                                 idx_t update_count, idx_t row_group_start) {
 	throw InternalException("RowNumberColumnData cannot be updated");
 }
 
@@ -120,11 +116,6 @@ RowNumberColumnData::CreateCheckpointState(const RowGroup &row_group, Context &c
 
 unique_ptr<ColumnCheckpointState> RowNumberColumnData::Checkpoint(const RowGroup &row_group, ColumnCheckpointInfo &info,
                                                                   const BaseStatistics &old_stats) {
-	throw InternalException("RowNumberColumnData cannot be checkpointed");
-}
-
-void RowNumberColumnData::CheckpointScan(ColumnSegment &segment, ColumnScanState &state, idx_t count,
-                                         Vector &scan_vector) const {
 	throw InternalException("RowNumberColumnData cannot be checkpointed");
 }
 
