@@ -1013,17 +1013,19 @@ TEST_CASE("Preparing an ALTER that expands in the C API", "[capi][expanding_stat
 	REQUIRE(filled->Fetch<int64_t>(0, 0) == 10);
 }
 
-TEST_CASE("Preparing a statement that expands with a parameter fails in the C API", "[capi][expanding_statements]") {
+TEST_CASE("Preparing a statement that expands with a parameter in the C API", "[capi][expanding_statements]") {
 	CAPITester tester;
+	CAPIPrepared prepared;
 	REQUIRE(tester.OpenDatabase(nullptr));
 	CreateSales(tester);
 
-	duckdb_prepared_statement prepared = nullptr;
-	REQUIRE(duckdb_prepare(tester.connection, "PIVOT sales ON year USING sum(amount + $1)", &prepared) == DuckDBError);
-	REQUIRE(string(duckdb_prepare_error(prepared)).find("parameters are not supported") != string::npos);
-	duckdb_destroy_prepare(&prepared);
-	REQUIRE(tester.Query("SELECT count(*) FROM duckdb_types() WHERE type_name LIKE '__pivot_enum%'")
-	            ->Fetch<int64_t>(0, 0) == 0);
+	REQUIRE(prepared.Prepare(tester, "PIVOT sales ON year USING sum(amount + $1)::BIGINT ORDER BY city"));
+	REQUIRE(duckdb_nparams(prepared.prepared) == 1);
+	REQUIRE(duckdb_bind_int32(prepared.prepared, 1, 1) == DuckDBSuccess);
+	auto result = tester.QueryPrepared(prepared.prepared);
+	REQUIRE(!result->HasError());
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 11);
+	REQUIRE(result->Fetch<int64_t>(2, 1) == 41);
 }
 
 TEST_CASE("Preparing an extracted dynamic PIVOT in the C API", "[capi][expanding_statements]") {
