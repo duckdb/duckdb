@@ -31,8 +31,21 @@ public:
 	}
 
 private:
-	lock_guard<mutex> index_guard;
+	std::lock_guard<std::shared_mutex> index_guard;
 	const BoundIndex &locked_index;
+};
+
+struct DUCKDB_SCOPED_CAPABILITY IndexSharedLock {
+public:
+	explicit IndexSharedLock(const BoundIndex &index) DUCKDB_ACQUIRE_SHARED(index.lock) : index_guard(index.lock) {
+	}
+	~IndexSharedLock() DUCKDB_RELEASE() = default;
+
+	IndexSharedLock(const IndexSharedLock &) = delete;
+	IndexSharedLock &operator=(const IndexSharedLock &) = delete;
+
+private:
+	std::shared_lock<std::shared_mutex> index_guard;
 };
 
 } // namespace duckdb

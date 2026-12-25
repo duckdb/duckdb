@@ -221,14 +221,16 @@ private:
 	//! Returns how many allocators are used based on the target serialization format.
 	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
 
-	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;
-	ARTSearchResult SearchLess(const ARTKey &upper_bound, bool equal, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
+	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const DUCKDB_REQUIRES_SHARED(lock);
+	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const
+	    DUCKDB_REQUIRES_SHARED(lock);
+	ARTSearchResult SearchLess(const ARTKey &upper_bound, bool equal, RowIdVectorOutput &row_ids) const
+	    DUCKDB_REQUIRES_SHARED(lock);
 	ARTSearchResult SearchCloseRange(const ARTKey &lower_bound, const ARTKey &upper_bound, bool left_equal,
-	                                 bool right_equal, RowIdVectorOutput &row_ids) const;
+	                                 bool right_equal, RowIdVectorOutput &row_ids) const DUCKDB_REQUIRES_SHARED(lock);
 
 	string GenerateErrorKeyName(DataChunk &input, idx_t row) const;
 	string GenerateConstraintErrorMessage(VerifyExistenceType verify_type, const string &key_name) const;
