@@ -7,6 +7,8 @@
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/operator/helper/physical_result_sink.hpp"
+#include "duckdb/execution/operator/persistent/copy_output_lifecycle.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/main/active_query_context.hpp"
@@ -32,6 +34,35 @@
 #include "duckdb/transaction/transaction_context.hpp"
 
 namespace duckdb {
+
+QueryCopyOutputs::~QueryCopyOutputs() {
+	Finish(QueryEnd::ERROR);
+}
+
+void QueryCopyOutputs::Finish(QueryEnd outcome) noexcept {
+	for (auto &output : writes) {
+		// Closing an unread standalone COPY result preserves its finalized export.
+		output->FinishStatement(outcome == QueryEnd::SUCCESS ||
+		                        (outcome == QueryEnd::ABANDONED && standalone.get() == output.get()));
+	}
+	standalone = nullptr;
+	writes.clear();
+}
+
+shared_ptr<CopyOutputLifecycle> ClientContext::RegisterCopyOutput(const PhysicalOperator &writer) {
+	auto output = make_shared_ptr<CopyOutputLifecycle>(*this);
+	auto &query = *active_query;
+	lock_guard<mutex> guard(query.copy_output_lock);
+	if (!query.copy_outputs) {
+		query.copy_outputs = make_uniq<QueryCopyOutputs>();
+	}
+	query.copy_outputs->writes.push_back(output);
+	if (!query.ExpandsIntoSeveral() && query.prepared &&
+	    RefersToSameObject(query.prepared->physical_plan->Root(), writer)) {
+		query.copy_outputs->standalone = output;
+	}
+	return output;
+}
 
 void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
                                        const QueryParameters &parameters, Retention retention) {
@@ -93,7 +124,7 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	}
 	if (begin_error.HasError()) {
 		// a state rejected the query: end it right away, which rolls back the transaction it started
-		EndQueryInternal(lock, false, false, &begin_error);
+		EndQueryInternal(lock, QueryEnd::ERROR, false, &begin_error);
 		begin_error.Throw();
 	}
 	RefreshLoggerInternal();
@@ -122,18 +153,18 @@ void ClientContext::ResetLoggerInternal(const LoggingContext &logging_context) {
 	context->SetLogger(db->GetLogManager().CreateLogger(logging_context, log_config));
 }
 
-ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success, bool invalidate_transaction,
+ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, QueryEnd outcome, bool invalidate_transaction,
                                           optional_ptr<ErrorData> previous_error) {
 	D_ASSERT(active_query.get());
 	// whether the statement that finished, or an earlier statement of a query that expands, modifies a database
 	const bool statement_wrote =
 	    active_query->Wrote() || (active_query->prepared && !active_query->prepared->properties.IsReadOnly());
 	auto statement_error = EndStatementInternal(lock, previous_error);
+	// All writers have drained. Keep their file records through callbacks and autocommit.
+	auto copy_outputs = std::move(active_query->copy_outputs);
 	// a statement that a state failed to end did not succeed, the failure is the query's error unless it has one
 	const bool report_statement_error = statement_error.HasError() && !previous_error;
-	if (statement_error.HasError()) {
-		success = false;
-	}
+	const bool success = outcome == QueryEnd::SUCCESS && !statement_error.HasError();
 	if (report_statement_error) {
 		// what the statement wrote can only be dropped with the whole transaction
 		invalidate_transaction =
@@ -202,6 +233,9 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 			s->QueryEnd(*this, previous_error);
 		}
 	}
+	if (copy_outputs && !error.HasError() && !previous_error) {
+		copy_outputs->Finish(outcome);
+	}
 	return error;
 }
 
@@ -225,13 +259,20 @@ void ClientContext::CleanupInternal(ClientContextLock &lock, BaseQueryResult *re
 		// no query currently active
 		return;
 	}
+	auto outcome = QueryEnd::ERROR;
 	if (active_query->executor) {
+		auto &executor = *active_query->executor;
+		const bool closing = !result && !IsInterrupted() && !executor.HasError();
 		// Read before CancelTasks clears the slot, and while the profiler is still running
-		auto buffer = active_query->executor->GetResultBuffer();
+		auto buffer = executor.GetResultBuffer();
 		if (buffer) {
 			QueryProfiler::Get(*this).SetStreamingPeakBufferSize(buffer->PeakStreamingBytes());
 		}
-		active_query->executor->CancelTasks();
+		executor.CancelTasks();
+		// Closing a stream can itself interrupt a worker. A separate execution error still fails the write.
+		if (closing && (!executor.HasError() || executor.GetError().Type() == ExceptionType::INTERRUPT)) {
+			outcome = QueryEnd::ABANDONED;
+		}
 	}
 	active_query->progress_bar.reset();
 
@@ -242,8 +283,10 @@ void ClientContext::CleanupInternal(ClientContextLock &lock, BaseQueryResult *re
 	optional_ptr<ErrorData> passed_error = nullptr;
 	if (result && result->HasError()) {
 		passed_error = result->GetErrorObject();
+	} else if (result) {
+		outcome = QueryEnd::SUCCESS;
 	}
-	auto error = EndQueryInternal(lock, result ? !result->HasError() : false, invalidate_transaction, passed_error);
+	auto error = EndQueryInternal(lock, outcome, invalidate_transaction, passed_error);
 	if (result && !result->HasError()) {
 		// if an error occurred while ending the statement or committing report it in the result
 		result->SetError(error);
@@ -522,7 +565,7 @@ QueryResultState ClientContext::FailQueryInternal(ClientContextLock &lock, BaseQ
 	}
 	ProcessError(error, active_query->query);
 	result.SetError(std::move(error));
-	EndQueryInternal(lock, false, invalidate_transaction, result.GetErrorObject());
+	EndQueryInternal(lock, QueryEnd::ERROR, invalidate_transaction, result.GetErrorObject());
 	return QueryResultState::EXECUTION_ERROR;
 }
 

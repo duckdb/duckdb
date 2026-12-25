@@ -1,6 +1,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -522,6 +523,18 @@ TEST_CASE("A failing StatementEnd ends the query on every state", "[api]") {
 		REQUIRE_NO_FAIL(conn.Query("SELECT 42"));
 		auto count = conn.Query("SELECT count(*) FROM t");
 		REQUIRE(CHECK_COLUMN(count, 0, {0}));
+	}
+
+	SECTION("COPY removes its finalized file when StatementEnd fails") {
+		auto &fs = FileSystem::GetFileSystem(*conn.context);
+		auto path = TestCreatePath("copy_statement_end_failure.csv");
+		fs.TryRemoveFile(path);
+		test.failures_left = 1;
+		auto result = conn.Query("COPY (SELECT 42 AS i) TO '" + path + "'");
+		REQUIRE_FAIL(result);
+		REQUIRE_THAT(result->GetError(), Contains(test.FirstError()));
+		test.RequireEndedOnce();
+		REQUIRE(!fs.FileExists(path));
 	}
 
 	SECTION("Every state fails") {

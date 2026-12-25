@@ -951,7 +951,7 @@ unique_ptr<QueryResult> ClientContext::SubmitStatement(ClientContextLock &lock, 
 	if (result->HasError()) {
 		// query failed: abort now, unless a delegated collector's execution already ended it
 		if (active_query) {
-			EndQueryInternal(lock, false, invalidate_query, result->GetErrorObject());
+			EndQueryInternal(lock, QueryEnd::ERROR, invalidate_query, result->GetErrorObject());
 		}
 		return result;
 	}
