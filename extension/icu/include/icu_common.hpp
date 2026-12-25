@@ -27,6 +27,14 @@
 #include <utility>
 #include <vector>
 
+#ifndef DUCKDB_ICU_BIG_ENDIAN
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define DUCKDB_ICU_BIG_ENDIAN 1
+#else
+#define DUCKDB_ICU_BIG_ENDIAN 0
+#endif
+#endif
+
 #define D_ASSERT                    assert
 #define DUCKDB_EXPLICIT_FALLTHROUGH [[fallthrough]]
 
