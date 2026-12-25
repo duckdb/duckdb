@@ -1,0 +1,35 @@
+# name: test/sql/json/issues/issue30865.test
+# description: Non-NULL values in unsampled JSON files are not lost when a sampled key is all NULL
+# group: [issues]
+
+require json
+
+statement ok
+COPY (SELECT 1 AS id, NULL AS k) TO '{TEST_DIR}/issue30865_null.json' (FORMAT json);
+
+statement ok
+COPY (SELECT 2 AS id, 'abc' AS k) TO '{TEST_DIR}/issue30865_value.json' (FORMAT json);
+
+query TT
+SELECT typeof(k), k
+FROM read_json(['{TEST_DIR}/issue30865_null.json', '{TEST_DIR}/issue30865_value.json'], maximum_sample_files = 1)
+WHERE id = 2;
+----
+VARCHAR	abc
+
+statement ok
+COPY (SELECT 3 AS id, NULL AS k) TO '{TEST_DIR}/issue30865_null_2.json' (FORMAT json);
+
+statement ok
+COPY (SELECT 4 AS id, NULL AS k) TO '{TEST_DIR}/issue30865_null_3.json' (FORMAT json);
+
+statement ok
+COPY (SELECT 5 AS id, 'def' AS k) TO '{TEST_DIR}/issue30865_value_2.json' (FORMAT json);
+
+query TT
+SELECT typeof(k), k
+FROM read_json(['{TEST_DIR}/issue30865_null_2.json', '{TEST_DIR}/issue30865_null_3.json',
+                '{TEST_DIR}/issue30865_value_2.json'], maximum_sample_files = 2)
+WHERE id = 5;
+----
+VARCHAR	def

@@ -110,6 +110,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("read_single_json_file requires a non-NULL file name");
 	}
+	result->sample_files_truncated = file_input.multi_file_options &&
+	                                 file_input.multi_file_options->sample_files_truncated;
 	if (file_input.expected_bind_data && file_input.HasExpectedSchema()) {
 		// the schema of the scan was already determined - read this file exactly the way it was determined, so that
 		// every file of the scan produces the same columns from the same JSON keys
@@ -262,12 +264,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	}
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
+	bool any_sample_files_truncated = false;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
 			// the schema of this file was not auto-detected - fall back to combining the types
 			return nullptr;
 		}
+		any_sample_files_truncated = any_sample_files_truncated || json_data.sample_files_truncated;
 		JSONStructure::MergeNodes(merged, *json_data.structure);
 	}
 	// the result describes how every file of the scan is read - it is the bind the auto-detection would have
@@ -283,7 +287,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names);
+	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
+	                             any_sample_files_truncated);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed

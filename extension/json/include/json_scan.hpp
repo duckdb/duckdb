@@ -61,6 +61,8 @@ public:
 	//! Whether the detected JSON structure is kept around, so that the schemas of multiple files can be combined
 	//! into one later on - see JSONScan::CombineStructures
 	bool keep_structure = false;
+	//! Whether schema sampling stopped before all files were opened
+	bool sample_files_truncated = false;
 	//! Whether "record_type" was auto-detected rather than specified by the user
 	bool record_type_auto_detected = false;
 	//! The detected structure - only set when "keep_structure" is set and the schema was auto-detected
@@ -184,7 +186,7 @@ public:
 	//! Derive the columns that are read from a detected JSON structure
 	static void StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
 	                               vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
-	                               vector<Identifier> &names);
+	                               vector<Identifier> &names, bool sample_files_truncated);
 
 	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundTableFunction &function);

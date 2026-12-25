@@ -1135,11 +1135,15 @@ MultiFileReaderBindData MultiFileReader::BindReader(ClientContext &context, vect
                                                     vector<Identifier> &names, MultiFileList &files,
                                                     MultiFileBindData &result, BaseFileReaderOptions &options,
                                                     MultiFileOptions &file_options) {
+	file_options.sample_files_truncated = false;
 	if (file_options.union_by_name) {
 		return BindUnionReader(context, return_types, names, files, result, options, file_options);
 	}
 	if (file_options.maximum_sample_files > 1) {
 		return BindSampledReader(context, return_types, names, files, result, options, file_options);
+	}
+	if (files.GetExpandResult() == FileExpandResult::MULTIPLE_FILES) {
+		file_options.sample_files_truncated = true;
 	}
 	auto bind_data = BindFirstReader(context, return_types, names, files, result, options, file_options);
 	ReadFilesForStatistics(context, files, result, options, file_options);
@@ -1215,6 +1219,7 @@ MultiFileReaderBindData MultiFileReader::BindSampledReader(ClientContext &contex
 		// only a single file - there is nothing to combine
 		return BindFirstReader(context, return_types, names, files, result, options, file_options);
 	}
+	file_options.sample_files_truncated = !sampled_all_files;
 
 	// open the sampled files and combine their schemas into one
 	vector<Identifier> union_col_names;
