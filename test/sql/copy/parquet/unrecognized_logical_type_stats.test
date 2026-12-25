@@ -46,3 +46,45 @@ FROM parquet_metadata('{DATA_DIR}/parquet-testing/unrecognized_logical_type/{fil
 1	10
 
 endloop
+
+# unknown_double.parquet has one OPTIONAL DOUBLE column c with the values -3, 1, 10, NaN and NULL and the same unknown
+# LogicalType. Its statistics are null_count 1, nan_count 1, min_value 1 and max_value 10, which leave out -3.
+# A column that can hold NaN takes a separate pruning path, which must ignore these bounds too.
+
+query I
+SELECT list(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet';
+----
+[-3.0, 1.0, 10.0, nan, NULL]
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c < 0;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c = -3;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c > 5;
+----
+2
+
+# abs_bounds_page_index.parquet holds the INT32 values of abs_bounds.parquet with no row-group statistics. Its page index
+# gives its one page min 1 and max 10, which leave out -3, so the page index must not be used to skip the page either.
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c < 0;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c = -3;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c > 5;
+----
+1
