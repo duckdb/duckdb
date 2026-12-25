@@ -62,3 +62,54 @@ TEST_CASE("SWAR word flags", "[swar]") {
 	REQUIRE(SwarWord::SumBytes(SwarWord::Repeat(31)) == 248);
 	REQUIRE(SwarWord::Repeat(0x2c) == 0x2c2c2c2c2c2c2c2cULL);
 }
+
+TEST_CASE("SWAR limits of bytes", "[swar]") {
+	const auto nines = SwarWord::Repeat(9);
+	for (uint64_t a = 0; a < 256; a++) {
+		for (uint64_t b = 0; b < 256; b++) {
+			// neighbors at both ends of the word, a byte past its limit is found whatever the other one is
+			REQUIRE(SwarWord::AtMost(a | b << 8, nines) == (a <= 9 && b <= 9));
+			REQUIRE(SwarWord::AtMost(a << 48 | b << 56, nines) == (a <= 9 && b <= 9));
+		}
+		// every byte has its own limit
+		REQUIRE(SwarWord::AtMost(a << 16, 0x090009) == (a <= 9));
+		REQUIRE(SwarWord::AtMost(a << 8, 0x090009) == (a == 0));
+		REQUIRE(SwarWord::AtMost(a << 8, 0x097F09) == (a <= 0x7F));
+	}
+}
+
+TEST_CASE("SWAR partial loads", "[swar]") {
+	for (idx_t size = 1; size <= SwarWord::SIZE; size++) {
+		// an allocation of exactly this size, so that a sanitizer reports a read behind it
+		vector<data_t> bytes(size);
+		uint64_t expected = 0;
+		for (idx_t i = 0; i < size; i++) {
+			bytes[i] = static_cast<data_t>(0xF1 + i);
+			expected |= static_cast<uint64_t>(bytes[i]) << (8 * i);
+		}
+		REQUIRE(SwarWord::LoadPartial(bytes.data(), size) == expected);
+	}
+}
+
+TEST_CASE("SWAR digits", "[swar]") {
+	constexpr uint64_t limit = 100000000;
+	const auto digits_of = [](uint64_t number) {
+		uint64_t digits = 0;
+		for (idx_t i = 0; i < SwarWord::SIZE; i++) {
+			// the last digit is the highest byte
+			digits = digits << 8 | number % 10;
+			number /= 10;
+		}
+		return digits;
+	};
+	// every digit in every place, then numbers over the whole range
+	for (uint64_t weight = 1; weight < limit; weight *= 10) {
+		for (uint64_t digit = 0; digit < 10; digit++) {
+			REQUIRE(SwarWord::DigitsToNumber(digits_of(digit * weight)) == digit * weight);
+		}
+	}
+	for (uint64_t number = 0; number < limit; number += 9973) {
+		REQUIRE(SwarWord::DigitsToNumber(digits_of(number)) == number);
+	}
+	REQUIRE(SwarWord::DigitsToNumber(digits_of(limit - 1)) == limit - 1);
+}
