@@ -13,6 +13,7 @@
 namespace duckdb {
 
 // Rewrites NOT(comparison) into the negated comparison: NOT(a > b) -> a <= b
+// For NULL checks, NOT swaps IS NULL and IS NOT NULL.
 class NotComparisonSimplificationRule : public Rule {
 public:
 	explicit NotComparisonSimplificationRule(ExpressionRewriter &rewriter);
