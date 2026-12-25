@@ -193,8 +193,9 @@ public:
 	DUCKDB_API idx_t GetBytesWritten() const;
 	DUCKDB_API idx_t GetBytesScanned() const;
 
-	//! Return the result tree (generating it if it does not yet exist)
-	QueryProfileResult &GetResult();
+	//! Return the result tree of the last profiled query (generating it if it does not yet exist), or nullptr while
+	//! the query is running or its metrics are not finalized
+	optional_ptr<QueryProfileResult> GetFinalizedResult();
 	//! Returns true if the last query produced a profiling tree (i.e. profiling was enabled and the query succeeded)
 	bool HasRoot() const;
 

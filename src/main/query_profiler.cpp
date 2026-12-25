@@ -1072,8 +1072,12 @@ unique_ptr<QueryProfileResult> QueryProfiler::ToResultTree() const {
 	return result;
 }
 
-QueryProfileResult &QueryProfiler::GetResult() {
+optional_ptr<QueryProfileResult> QueryProfiler::GetFinalizedResult() {
 	lock_guard<std::mutex> guard(lock);
+	// the tree is kept until the next query starts, so it is only built from finalized metrics
+	if (running || !metrics_finalized) {
+		return nullptr;
+	}
 	if (!result_tree) {
 		result_tree = ToResultTree();
 	}
