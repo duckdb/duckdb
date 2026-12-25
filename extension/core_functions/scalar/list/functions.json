@@ -147,7 +147,7 @@
         "name": "list_cosine_distance",
         "parameters": "list1,list2",
         "description": "Computes the cosine distance between two same-sized lists.",
-        "example": "list_cosine_distance([1, 2, 3], [1, 2, 3])",
+        "examples": ["list_cosine_distance([1, 2, 3], [1, 2, 3])", "[1, 2, 3] <=> [1, 2, 3]"],
         "categories": ["list"],
         "type": "scalar_function_set",
         "aliases": ["<=>"]
@@ -164,7 +164,7 @@
         "name": "list_distance",
         "parameters": "list1,list2",
         "description": "Calculates the Euclidean distance between two points with coordinates given in two inputs lists of equal length.",
-        "example": "list_distance([1, 2, 3], [1, 2, 5])",
+        "examples": ["list_distance([1, 2, 3], [1, 2, 5])", "[1, 2, 3] <-> [1, 2, 5]"],
         "categories": ["list"],
         "type": "scalar_function_set",
         "aliases": ["<->"]
@@ -208,7 +208,7 @@
         "name": "list_has_all",
         "parameters": "list1,list2",
         "description": "Returns true if all elements of list2 are in list1. NULLs are ignored.",
-        "example": "list_has_all([1, 2, 3], [2, 3])",
+        "examples": ["list_has_all([1, 2, 3], [2, 3])", "[1, 2, 3] @> [2, 3]", "[2, 3] <@ [1, 2, 3]"],
         "categories": ["list"],
         "type": "scalar_function",
         "aliases": ["array_has_all", "@>", "<@"]

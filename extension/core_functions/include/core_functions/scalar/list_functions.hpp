@@ -279,7 +279,7 @@ struct ListCosineDistanceFun {
 	static constexpr const char *Name = "list_cosine_distance";
 	static constexpr const char *Parameters = "list1,list2";
 	static constexpr const char *Description = "Computes the cosine distance between two same-sized lists.";
-	static constexpr const char *Example = "list_cosine_distance([1, 2, 3], [1, 2, 3])";
+	static constexpr const char *Example = "list_cosine_distance([1, 2, 3], [1, 2, 3])\002[1, 2, 3] <=> [1, 2, 3]";
 	static constexpr const char *Categories = "list";
 
 	static ScalarFunctionSet GetFunctions();
@@ -305,7 +305,7 @@ struct ListDistanceFun {
 	static constexpr const char *Name = "list_distance";
 	static constexpr const char *Parameters = "list1,list2";
 	static constexpr const char *Description = "Calculates the Euclidean distance between two points with coordinates given in two inputs lists of equal length.";
-	static constexpr const char *Example = "list_distance([1, 2, 3], [1, 2, 5])";
+	static constexpr const char *Example = "list_distance([1, 2, 3], [1, 2, 5])\002[1, 2, 3] <-> [1, 2, 5]";
 	static constexpr const char *Categories = "list";
 
 	static ScalarFunctionSet GetFunctions();
@@ -385,7 +385,7 @@ struct ListHasAllFun {
 	static constexpr const char *Name = "list_has_all";
 	static constexpr const char *Parameters = "list1,list2";
 	static constexpr const char *Description = "Returns true if all elements of list2 are in list1. NULLs are ignored.";
-	static constexpr const char *Example = "list_has_all([1, 2, 3], [2, 3])";
+	static constexpr const char *Example = "list_has_all([1, 2, 3], [2, 3])\002[1, 2, 3] @> [2, 3]\002[2, 3] <@ [1, 2, 3]";
 	static constexpr const char *Categories = "list";
 
 	static ScalarFunction GetFunction();

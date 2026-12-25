@@ -19,7 +19,7 @@ struct AvgFun {
 	static constexpr const char *Name = "avg";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Calculates the average value for all tuples in x.";
-	static constexpr const char *Example = "SUM(x) / COUNT(*)";
+	static constexpr const char *Example = "avg(x) FROM (VALUES (1), (2), (6)) t(x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -95,7 +95,7 @@ struct StdDevSampFun {
 	static constexpr const char *Name = "stddev_samp";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the sample standard deviation";
-	static constexpr const char *Example = "sqrt(var_samp(x))";
+	static constexpr const char *Example = "stddev_samp(x) FROM (VALUES (1), (2), (3), (4)) t(x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -121,7 +121,7 @@ struct VarSampFun {
 	static constexpr const char *Name = "var_samp";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the sample variance of all input values.";
-	static constexpr const char *Example = "(SUM(x^2) - SUM(x)^2 / COUNT(x)) / (COUNT(x) - 1)";
+	static constexpr const char *Example = "var_samp(x) FROM (VALUES (1), (2), (3), (4)) t(x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
