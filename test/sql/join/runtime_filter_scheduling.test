@@ -116,8 +116,47 @@ SELECT count(*) FROM (
 ----
 400
 
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
+    SELECT k,count(*) n FROM probe GROUP BY k
+) p JOIN (SELECT i AS lo,i+5 AS hi FROM range(100) t(i)) b ON p.k>b.lo AND p.k<b.hi;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 105,.*
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
+    SELECT k,count(*) n FROM probe GROUP BY k
+) p JOIN (
+    SELECT 0::BIGINT AS lo,5::BIGINT AS hi
+    UNION ALL
+    SELECT 20::BIGINT AS lo,25::BIGINT AS hi
+) b ON p.k>b.lo AND p.k<b.hi;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 26,.*
+
+query I
+WITH shared_cte AS MATERIALIZED (
+    SELECT i AS k,i+3 AS hi FROM range(50000) t(i)
+)
+SELECT count(*) FROM (
+    SELECT k,count(*) n FROM shared_cte GROUP BY k
+) p JOIN (
+    SELECT k AS lo,hi FROM shared_cte WHERE k<10
+) b ON p.k>b.lo AND p.k<b.hi;
+----
+20
+
 statement ok
 RESET nested_loop_join_threshold;
 
 statement ok
 RESET merge_join_threshold;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
+    SELECT p.k,p.v AS ts FROM (
+        SELECT k,sum(v) v FROM probe GROUP BY k
+    ) p JOIN (SELECT k FROM build GROUP BY k) b ON p.k=b.k
+) lhs ASOF JOIN (SELECT 100::BIGINT AS k,0::BIGINT AS ts) q ON lhs.k=q.k AND lhs.ts>=q.ts;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 1,.*
