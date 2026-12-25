@@ -334,6 +334,7 @@ public:
 
 private:
 	struct FilteredScan;
+	ScanOptions GetOmitPermanentlyDeletedOptions();
 	//! Collects prefetch candidates for the rows in [start_row, end_row)
 	void CollectScanBlocks(CollectionScanState &state, idx_t start_row, idx_t end_row,
 	                       PrefetchState &prefetch_state) const;

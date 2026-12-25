@@ -494,21 +494,60 @@ unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, con
 	append_chunk.Initialize(Allocator::DefaultAllocator(), append_types);
 	auto &append_vector = append_chunk.data[0];
 	Vector hashes(LogicalType::HASH);
-	ScanOptions options(transaction);
-	options.insert_type = InsertedScanType::ALL_ROWS;
+	auto visibility_options = GetOmitPermanentlyDeletedOptions();
+	auto options = visibility_options;
+	options.transaction = transaction;
 	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	SelectionVector visible_sel(STANDARD_VECTOR_SIZE);
+
 	while (true) {
+		const idx_t vector_idx = scan_state.vector_index;
 		// scan the table
 		scan_chunk.Reset();
 		Scan(options, scan_state, scan_chunk);
 		if (scan_chunk.size() == 0) {
 			break;
 		}
+		D_ASSERT(scan_state.vector_index == vector_idx + 1);
+
+		const idx_t scan_count = scan_chunk.size();
+		idx_t visible_count = scan_count;
+		auto version_info = GetVersionInfo();
+		if (version_info) {
+			// The previous vector's slice may still reference these offsets.
+			if (visible_sel.sel_data().use_count() > 1) {
+				visible_sel.Initialize(STANDARD_VECTOR_SIZE);
+			}
+			visible_count = version_info->GetSelVector(visibility_options, vector_idx, visible_sel, scan_count);
+		}
+
 		// execute the expression
 		append_chunk.Reset();
-		executor.ExecuteExpression(scan_chunk, append_vector);
-		changed_stats.UpdateDistinctStatistics(append_vector, scan_chunk.size(), hashes);
-		column_data->Append(append_state, append_vector, scan_chunk.size());
+		if (visible_count == scan_count) {
+			executor.ExecuteExpression(scan_chunk, append_vector);
+		} else {
+			FlatVector::SetSize(append_vector, scan_count);
+			for (idx_t i = 0; i < scan_count; i++) {
+				FlatVector::SetNull(append_vector, i, true);
+			}
+			if (visible_count > 0) {
+				scan_chunk.Slice(visible_sel, visible_count);
+				Vector cast_vector(target_type);
+				executor.ExecuteExpression(scan_chunk, cast_vector);
+				// Copy each run of consecutive visible rows at once.
+				idx_t run_start = 0;
+				for (idx_t i = 1; i <= visible_count; i++) {
+					if (i < visible_count && visible_sel.get_index(i) == visible_sel.get_index(i - 1) + 1) {
+						continue;
+					}
+					append_vector.Copy(cast_vector, *FlatVector::IncrementalSelectionVector(), visible_count, run_start,
+					                   visible_sel.get_index(run_start), i - run_start);
+					run_start = i;
+				}
+			}
+		}
+		changed_stats.UpdateDistinctStatistics(append_vector, scan_count, hashes);
+		column_data->Append(append_state, append_vector, scan_count);
 	}
 	column_data->FinalizeAppend(nullptr, append_state);
 
@@ -1368,29 +1407,31 @@ void RowGroup::Scan(ScanOptions options, CollectionScanState &state, DataChunk &
 ScanOptions::ScanOptions(TransactionData transaction) : transaction(transaction) {
 }
 
-void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType type) {
+ScanOptions RowGroup::GetOmitPermanentlyDeletedOptions() {
 	auto &transaction_manager = DuckTransactionManager::Get(GetCollection().GetAttached());
-
-	VisibilityBound visibility_bound;
-	if (type == TableScanType::TABLE_SCAN_COMMITTED_ROWS) {
-		visibility_bound = VisibilityBound::Through(transaction_manager.GetLastCommit());
-	} else {
-		visibility_bound = transaction_manager.LowestVisibilityBound();
-	}
-	// a scan on behalf of no transaction: there are no writes of its own to see
-	TransactionData transaction(MAX_TRANSACTION_ID, visibility_bound);
-
-	ScanOptions options(transaction);
+	// A scan on behalf of no transaction has no writes of its own to see.
+	ScanOptions options(TransactionData(MAX_TRANSACTION_ID, transaction_manager.LowestVisibilityBound()));
 	options.insert_type = InsertedScanType::ALL_ROWS;
+	options.delete_type = DeletedScanType::OMIT_COMMITTED_DELETES;
+	return options;
+}
+
+void RowGroup::Scan(CollectionScanState &state, DataChunk &result, TableScanType type) {
+	auto options = GetOmitPermanentlyDeletedOptions();
 	switch (type) {
 	case TableScanType::TABLE_SCAN_ALL_ROWS:
 		options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
 		break;
 	case TableScanType::TABLE_SCAN_OMIT_PERMANENTLY_DELETED:
-	case TableScanType::TABLE_SCAN_COMMITTED_ROWS:
-		options.delete_type = DeletedScanType::OMIT_COMMITTED_DELETES;
 		options.update_type = UpdateScanType::DISALLOW_UPDATES;
 		break;
+	case TableScanType::TABLE_SCAN_COMMITTED_ROWS: {
+		auto &transaction_manager = DuckTransactionManager::Get(GetCollection().GetAttached());
+		options.transaction =
+		    TransactionData(MAX_TRANSACTION_ID, VisibilityBound::Through(transaction_manager.GetLastCommit()));
+		options.update_type = UpdateScanType::DISALLOW_UPDATES;
+		break;
+	}
 	default:
 		throw InternalException("Unrecognized table scan type");
 	}
