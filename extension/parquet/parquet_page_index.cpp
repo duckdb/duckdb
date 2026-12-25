@@ -116,6 +116,26 @@ idx_t ParquetPageIndexUtils::PageRowCount(const duckdb_parquet::OffsetIndex &off
 	return end - begin;
 }
 
+bool ParquetPageIndexUtils::NullPagesAreValid(const duckdb_parquet::ColumnIndex &column_index,
+                                              const duckdb_parquet::OffsetIndex &offset_index,
+                                              idx_t row_group_num_rows) {
+	if (!column_index.__isset.null_counts) {
+		return true;
+	}
+	D_ASSERT(ColumnIndexIsValid(column_index, offset_index.page_locations.size()));
+	for (idx_t page_idx = 0; page_idx < column_index.null_pages.size(); page_idx++) {
+		if (!column_index.null_pages[page_idx]) {
+			continue;
+		}
+		const auto null_count = column_index.null_counts[page_idx];
+		if (null_count < 0 ||
+		    NumericCast<idx_t>(null_count) < PageRowCount(offset_index, page_idx, row_group_num_rows)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void ParquetPageIndexUtils::FilterPages(ClientContext &context, const ParquetColumnSchema &schema,
                                         const duckdb_parquet::ColumnIndex &column_index, const TableFilter &filter,
                                         const ParquetOptions &parquet_options, bool can_have_nan,

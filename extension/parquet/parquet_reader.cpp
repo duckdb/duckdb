@@ -2411,12 +2411,14 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 			trans.Prefetch(column_index_begin, column_index_end - column_index_begin);
 		}
 	}
+	vector<unique_ptr<duckdb_parquet::ColumnIndex>> column_indexes(filter_columns.size());
 	vector<vector<bool>> page_may_match(filter_columns.size());
 	bool any_page_pruned = false;
 	for (idx_t i = 0; i < filter_columns.size(); i++) {
 		auto &filter_column = filter_columns[i];
 		auto &column_chunk = group.columns[filter_column.column_chunk_idx];
-		duckdb_parquet::ColumnIndex column_index(state.page_index.arena);
+		column_indexes[i] = make_uniq<duckdb_parquet::ColumnIndex>(state.page_index.arena);
+		auto &column_index = *column_indexes[i];
 		ParquetPageIndexUtils::ReadColumnIndex(*state.thrift_file_proto, column_chunk, column_index);
 		if (!ParquetPageIndexUtils::ColumnIndexIsValid(column_index, column_index.null_pages.size())) {
 			continue;
@@ -2463,6 +2465,10 @@ void ParquetReader::PreparePageIndexInternal(ClientContext &context, ParquetRead
 	for (idx_t i = 0; i < filter_columns.size(); i++) {
 		auto &offset_index = state.page_index.offset_indexes[filter_columns[i].column_chunk_idx];
 		if (!offset_index || page_may_match[i].size() != offset_index->page_locations.size()) {
+			continue;
+		}
+		// some writers flag pages with values as null pages, such a ColumnIndex cannot be used to prune
+		if (!ParquetPageIndexUtils::NullPagesAreValid(*column_indexes[i], *offset_index, row_group_num_rows)) {
 			continue;
 		}
 		auto column_ranges =
