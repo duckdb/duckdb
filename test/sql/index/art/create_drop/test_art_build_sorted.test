@@ -27,7 +27,7 @@ INSERT INTO single VALUES (42);
 ----
 <REGEX>:Constraint Error.*violates unique constraint.*
 
-# One inner node of each type, all children empty when it is created.
+# One inner node of each type.
 
 statement ok
 CREATE TABLE n4 AS SELECT range::INTEGER AS i FROM range(3);
@@ -42,6 +42,9 @@ statement ok
 CREATE TABLE n256 AS SELECT range::INTEGER AS i FROM range(200);
 
 statement ok
+CREATE TABLE n256_full AS SELECT range::UTINYINT AS i FROM range(256);
+
+statement ok
 CREATE UNIQUE INDEX idx_n4 ON n4(i);
 
 statement ok
@@ -52,6 +55,9 @@ CREATE UNIQUE INDEX idx_n48 ON n48(i);
 
 statement ok
 CREATE UNIQUE INDEX idx_n256 ON n256(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_n256_full ON n256_full(i);
 
 query II
 EXPLAIN ANALYZE SELECT i FROM n256 WHERE i = 42;
@@ -98,6 +104,15 @@ query I
 SELECT count(*) FROM n256 WHERE i = 200;
 ----
 0
+
+loop i 0 256
+
+query I
+SELECT count(*) FROM n256_full WHERE i = {i};
+----
+1
+
+endloop
 
 # Several inner-node levels: Node4, then Node16, then Node256.
 
@@ -252,6 +267,16 @@ SELECT count(*) FROM n256 WHERE i = {i};
 1
 
 endloop
+
+query I
+SELECT count(*) FROM n256_full WHERE i = 0;
+----
+1
+
+query I
+SELECT count(*) FROM n256_full WHERE i = 255;
+----
+1
 
 query I
 SELECT k FROM levels WHERE k = 66759;
