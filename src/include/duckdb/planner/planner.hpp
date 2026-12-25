@@ -61,7 +61,7 @@ public:
 	//! Plan an EXECUTE again with its argument values
 	void PlanExecuteWithValues(PreparedExecution &execution);
 	static void VerifyPlan(ClientContext &context, unique_ptr<LogicalOperator> &op,
-	                       optional_ptr<bound_parameter_map_t> map = nullptr);
+	                       optional_ptr<bound_parameter_map_t> map = nullptr, bool plan_is_optimized = true);
 
 private:
 	void CreatePlan(SQLStatement &statement);
