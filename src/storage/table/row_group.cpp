@@ -1630,8 +1630,12 @@ void RowGroup::FinalizeAppend(RowGroupAppendState &state) {
 }
 
 void RowGroup::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count) {
-	auto &vinfo = GetOrCreateVersionInfo();
-	vinfo.CleanupAppend(lowest_visibility_bound, start, count);
+	// a row group that replaced the ones of the append may have no version info
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (!vinfo) {
+		return;
+	}
+	vinfo->CleanupAppend(lowest_visibility_bound, start, count);
 }
 
 void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, DataChunk &update_chunk, row_t *ids,

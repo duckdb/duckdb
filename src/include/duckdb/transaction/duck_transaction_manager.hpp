@@ -86,6 +86,8 @@ public:
 	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
 	StorageLockKey SharedVacuumLock();
 	StorageLockKey TryGetVacuumLock();
+	//! Whether a transaction that inserts has to exclude vacuuming checkpoints
+	bool InsertRequiresVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);

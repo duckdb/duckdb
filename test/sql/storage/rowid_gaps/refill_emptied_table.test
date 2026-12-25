@@ -1,0 +1,180 @@
+# name: test/sql/storage/rowid_gaps/refill_emptied_table.test
+# description: Rows inserted into a table that a checkpoint emptied get row ids behind those of the dropped row groups
+# group: [rowid_gaps]
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+ATTACH ':memory:' AS mem;
+
+statement ok
+ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file (STORAGE_VERSION 'v2.1.0', ROW_GROUP_SIZE 2048);
+
+foreach db mem file
+
+statement ok
+CREATE TABLE {db}.t (i BIGINT, s VARCHAR);
+
+statement ok
+CREATE TABLE {db}.p (i BIGINT PRIMARY KEY, s VARCHAR);
+
+# two row groups each in the file, one each in memory
+foreach tbl t p
+
+statement ok
+INSERT INTO {db}.{tbl} SELECT i, 'base' FROM range(4096) r(i);
+
+endloop
+
+statement ok
+CHECKPOINT {db};
+
+foreach tbl t p
+
+statement ok
+DELETE FROM {db}.{tbl};
+
+endloop
+
+# the checkpoint drops all row groups
+statement ok
+CHECKPOINT {db};
+
+foreach tbl t p
+
+query I
+SELECT COUNT(*) FROM pragma_storage_info('{db}.{tbl}');
+----
+0
+
+endloop
+
+# a commit that fails after it appended to the empty tables leaves them and their next row id alone
+statement ok
+CREATE TABLE {db}.c (i BIGINT PRIMARY KEY);
+
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO {db}.c VALUES (1);
+
+statement ok con1
+INSERT INTO {db}.t SELECT i, 'loser' FROM range(1000) r(i);
+
+statement ok con1
+INSERT INTO {db}.p SELECT i, 'loser' FROM range(1000) r(i);
+
+statement ok con2
+INSERT INTO {db}.c VALUES (1);
+
+statement error con1
+COMMIT
+----
+<REGEX>:.*PRIMARY KEY or UNIQUE constraint violation.*
+
+# less than a row group in one transaction, then some more rows
+foreach tbl t p
+
+query I
+SELECT COUNT(*) FROM {db}.{tbl};
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO {db}.{tbl} SELECT i, 'new' FROM range(600) r(i);
+
+statement ok
+INSERT INTO {db}.{tbl} SELECT i, 'new' FROM range(600, 1000) r(i);
+
+statement ok
+COMMIT
+
+statement ok
+INSERT INTO {db}.{tbl} VALUES (1000, 'more'), (1001, 'more');
+
+query IIII
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM {db}.{tbl};
+----
+1002	4096	5097	1002
+
+# changes that address the inserted rows by row id
+statement ok
+UPDATE {db}.{tbl} SET s = 'updated' WHERE i % 100 = 7;
+
+statement ok
+DELETE FROM {db}.{tbl} WHERE i % 100 = 13;
+
+endloop
+
+foreach tbl t p
+
+query IIII
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM {db}.{tbl};
+----
+992	4096	5097	992
+
+query III
+SELECT s, COUNT(*), SUM(i) FROM {db}.{tbl} GROUP BY s ORDER BY s;
+----
+more	2	2001
+new	980	490300
+updated	10	4570
+
+endloop
+
+query II
+SELECT rowid, s FROM {db}.p WHERE i = 907;
+----
+5003	updated
+
+statement error
+INSERT INTO {db}.p VALUES (999, 'duplicate');
+----
+<REGEX>:.*violates primary key constraint.*
+
+endloop
+
+statement ok
+DETACH file;
+
+# WAL replay gives the rows the same row ids, also when the database is attached read-only
+foreach mode READ_ONLY READ_WRITE
+
+statement ok
+ATTACH '{TEST_DIR}/refill_emptied_table.db' AS file ({mode}, ROW_GROUP_SIZE 2048);
+
+foreach tbl t p
+
+query IIII
+SELECT COUNT(*), MIN(rowid), MAX(rowid), COUNT(*) FILTER (WHERE rowid = i + 4096) FROM file.{tbl};
+----
+992	4096	5097	992
+
+query III
+SELECT s, COUNT(*), SUM(i) FROM file.{tbl} GROUP BY s ORDER BY s;
+----
+more	2	2001
+new	980	490300
+updated	10	4570
+
+endloop
+
+query II
+SELECT rowid, s FROM file.p WHERE i = 907;
+----
+5003	updated
+
+statement ok
+DETACH file;
+
+endloop

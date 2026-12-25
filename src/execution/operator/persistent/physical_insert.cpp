@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/enums/database_modification_type.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/common/types/constraint_conflict_info.hpp"
@@ -126,6 +127,10 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		table = insert_table;
 	}
 	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table);
+	if (action_type != OnConflictAction::THROW) {
+		// like a delete: the rows a conflict action changes stay uncommitted until the transaction ends
+		DuckTransaction::Get(context, table->catalog).SetModifications(DatabaseModificationType::DELETE_DATA);
+	}
 	return std::move(result);
 }
 
