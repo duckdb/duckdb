@@ -1,0 +1,18 @@
+# name: test/sql/copy/parquet/timestamp_physical_type.test
+# description: Ignore TIMESTAMP logical type when physical type is not INT64
+# group: [parquet]
+
+require parquet
+
+query I
+SELECT typeof(c) FROM '{DATA_DIR}/parquet-testing/issue_30357_ts_flba12.parquet' LIMIT 1;
+----
+BLOB
+
+query I
+SELECT c FROM '{DATA_DIR}/parquet-testing/issue_30357_ts_flba12.parquet';
+----
+\x00\x00e\x01\x17\x10\xA6\x17\x00\x00\x00\x00
+\x00\x00E\xB4\x11\xF0\x1B\xE8\x00\x00\x00\x00
+\x00\x00\x08{@\xBB\xEB<\xFE\xFF\xFF\xFF
+\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00
