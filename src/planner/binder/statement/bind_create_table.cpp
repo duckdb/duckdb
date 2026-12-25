@@ -394,21 +394,24 @@ void Binder::BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<
 
 void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
                                const string &catalog_name, const vector<Identifier> &schema_p) {
-	vector<Identifier> schema_path = schema_p;
-	if (schema_p.empty()) {
-		schema_path.emplace_back(DEFAULT_SCHEMA);
-	}
-
-	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
-	// the default values are owned by the catalog, so they do not see the macros of the statement
-	default_binder->HideEnclosingScopedMacros();
-
+	shared_ptr<Binder> default_binder;
+	bound_defaults.reserve(bound_defaults.size() + columns.PhysicalColumnCount());
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
 		if (column.HasDefaultValue()) {
 			auto &default_value = column.DefaultValue();
 			if (default_value.HasParameter()) {
 				throw BinderException("DEFAULT values cannot contain parameters");
+			}
+			if (!default_binder) {
+				if (schema_p.empty()) {
+					default_binder =
+					    CreateBinderWithSearchPath(Identifier(catalog_name), {Identifier::DefaultSchema()});
+				} else {
+					default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_p);
+				}
+				// the default values are owned by the catalog, so they do not see the macros of the statement
+				default_binder->HideEnclosingScopedMacros();
 			}
 			ConstantBinder default_value_binder(*default_binder, context, "DEFAULT value");
 			default_value_binder.target_type = column.Type();
