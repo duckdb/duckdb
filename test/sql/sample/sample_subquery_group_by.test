@@ -1,0 +1,17 @@
+# name: test/sql/sample/sample_subquery_group_by.test
+# description: USING SAMPLE options are part of scalar subquery equality
+# group: [sample]
+
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE 3 ROWS) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE 7 ROWS);
+----
+3
+
+query I
+SELECT (SELECT count(*) FROM range(20) USING SAMPLE 0 PERCENT (bernoulli)) AS a
+FROM range(2)
+GROUP BY (SELECT count(*) FROM range(20) USING SAMPLE 20 ROWS);
+----
+0
