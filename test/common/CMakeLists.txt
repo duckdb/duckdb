@@ -82,6 +82,7 @@ set(TEST_COMMON_VALUES
 set_source_files_properties(${TEST_COMMON_VALUES} PROPERTIES UNITY_GROUP values)
 
 set(TEST_COMMON_VECTORS
+    test_array_vector_iterator.cpp
     test_dictionary_hash_cache.cpp
     test_vector_hash.cpp
     test_column_data_append.cpp
