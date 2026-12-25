@@ -9,6 +9,26 @@
 
 namespace duckdb {
 
+static bool HasComparableInterval(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::INTERVAL:
+		return true;
+	case LogicalTypeId::LIST:
+		return HasComparableInterval(ListType::GetChildType(type));
+	case LogicalTypeId::ARRAY:
+		return HasComparableInterval(ArrayType::GetChildType(type));
+	case LogicalTypeId::STRUCT:
+		for (const auto &child : StructType::GetChildTypes(type)) {
+			if (HasComparableInterval(child.second)) {
+				return true;
+			}
+		}
+		return false;
+	default:
+		return false;
+	}
+}
+
 static void ListIntersectFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto row_count = args.size();
 
@@ -35,8 +55,14 @@ static void ListIntersectFunction(DataChunk &args, ExpressionState &state, Vecto
 
 	const OrderModifiers order_modifiers(OrderType::ASCENDING, OrderByNullType::NULLS_LAST);
 
-	CreateSortKeyHelpers::CreateSortKey(l_child, order_modifiers, l_sortkey_vec);
-	CreateSortKeyHelpers::CreateSortKey(r_child, order_modifiers, r_sortkey_vec);
+	const bool normalize_intervals = HasComparableInterval(l_child.GetType());
+	if (normalize_intervals) {
+		CreateSortKeyHelpers::CreateSortKeyWithNormalizedIntervals(l_child, order_modifiers, l_sortkey_vec);
+		CreateSortKeyHelpers::CreateSortKeyWithNormalizedIntervals(r_child, order_modifiers, r_sortkey_vec);
+	} else {
+		CreateSortKeyHelpers::CreateSortKey(l_child, order_modifiers, l_sortkey_vec);
+		CreateSortKeyHelpers::CreateSortKey(r_child, order_modifiers, r_sortkey_vec);
+	}
 
 	const auto l_sortkey_ptr = l_sortkey_vec.Values<string_t>();
 	const auto r_sortkey_ptr = r_sortkey_vec.Values<string_t>();
@@ -87,7 +113,12 @@ static void ListIntersectFunction(DataChunk &args, ExpressionState &state, Vecto
 			const auto &key = hash_keys.GetValueUnsafe(h_idx);
 			set.insert(key);
 			if (use_l_for_hash) {
-				key_to_index_map[key] = h_idx;
+				if (normalize_intervals) {
+					// Equivalent keys may represent distinct interval values on the left.
+					key_to_index_map.emplace(key, h_idx);
+				} else {
+					key_to_index_map[key] = h_idx;
+				}
 			}
 		}
 
