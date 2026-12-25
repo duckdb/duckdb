@@ -21,17 +21,32 @@ static constexpr const char *STATUS_DEREGISTERED = "deregistered";
 //! REGISTER records (name, type, handle) and nothing else: no type lookup, no status call, no autoload. The
 //! type is resolved, and the handle checked, when the registration is used (ATTACH / CONNECT / DESTROY), so a
 //! registration works before the providing extension is available. An identical record is a no-op. The
-//! handle is normalized in place, so the caller echoes what was recorded.
-static const char *RecordExternalResource(ClientContext &client, const string &name, const string &type,
-                                          Value &handle) {
+//! handle is normalized in place, so the caller echoes what was recorded. A `teardown` of false records the
+//! resource without a deleter, as the listing it was saved from said; any other value defers to the type.
+static const char *RecordExternalResource(ClientContext &client, const string &name, const string &type, Value &handle,
+                                          const Value &teardown) {
 	handle = ExternalResourcesManager::NormalizeHandle(handle);
+	auto &manager = ExternalResourcesManager::Get(client);
 	ExternalResource resource;
 	resource.name = name;
 	resource.type = type;
 	resource.handle = handle;
 	resource.deleter_payload = handle;
-	resource.lazy = true;
-	return ExternalResourcesManager::Get(client).Record(std::move(resource)) ? STATUS_REGISTERED : STATUS_PRE_EXISTING;
+	bool no_teardown = !teardown.IsNull() && !BooleanValue::Get(teardown);
+	resource.lazy = !no_teardown;
+	if (no_teardown) {
+		// A record that already has no teardown covers this row whichever way it got there: a listing shows
+		// teardown = false both for a record registered without a deleter and for a lazy record whose type
+		// derives none, so the listing re-registers as the no-op it is everywhere else.
+		auto existing = manager.Find(name, type, handle);
+		if (existing && existing->lazy) {
+			auto effective = TeardownValue(client, *existing);
+			if (!effective.IsNull() && !BooleanValue::Get(effective)) {
+				return STATUS_PRE_EXISTING;
+			}
+		}
+	}
+	return manager.Record(std::move(resource)) ? STATUS_REGISTERED : STATUS_PRE_EXISTING;
 }
 
 //! Provision it (CREATE), then record it under its name.
@@ -117,7 +132,7 @@ public:
 	    : rows(context, types) {
 	}
 
-	//! The source rows: type, handle, name.
+	//! The source rows: type, handle, name, teardown.
 	ColumnDataCollection rows;
 };
 
@@ -150,8 +165,8 @@ unique_ptr<GlobalSourceState> PhysicalExternalResource::GetGlobalSourceState(Cli
 //! each row is recorded (an identical record is left in place) and returned with what happened to it.
 static void RegisterExternalResourcesFromRows(ClientContext &client, ColumnDataCollection &rows,
                                               ColumnDataCollection &result) {
-	D_ASSERT(rows.ColumnCount() == 3);
-	const idx_t type_column = 0, handle_column = 1, name_column = 2;
+	D_ASSERT(rows.ColumnCount() == 4);
+	const idx_t type_column = 0, handle_column = 1, name_column = 2, teardown_column = 3;
 
 	auto describe = [](const string &type, const Value &handle) {
 		return StringUtil::Format("'%s' %s", type, handle.ToString());
@@ -192,7 +207,9 @@ static void RegisterExternalResourcesFromRows(ClientContext &client, ColumnDataC
 			auto name = chunk.GetValue(name_column, i);
 			auto type = chunk.GetValue(type_column, i);
 			auto handle = chunk.GetValue(handle_column, i);
-			auto recorded = RecordExternalResource(client, StringValue::Get(name), StringValue::Get(type), handle);
+			auto teardown = chunk.GetValue(teardown_column, i);
+			auto recorded =
+			    RecordExternalResource(client, StringValue::Get(name), StringValue::Get(type), handle, teardown);
 			output.data[0].Append(Value(recorded));
 			output.data[1].Append(name);
 			output.data[2].Append(type);
@@ -231,7 +248,7 @@ SourceResultType PhysicalExternalResource::GetDataInternal(ExecutionContext &con
 		break;
 	case ExternalResourceOperation::REGISTER: {
 		auto handle = data.handle;
-		status = RecordExternalResource(context.client, data.name, data.type, handle);
+		status = RecordExternalResource(context.client, data.name, data.type, handle, Value(LogicalType::BOOLEAN));
 		record.name = data.name;
 		record.type = data.type;
 		record.handle = std::move(handle);

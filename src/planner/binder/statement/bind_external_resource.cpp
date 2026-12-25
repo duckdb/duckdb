@@ -1,4 +1,5 @@
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -31,9 +32,30 @@ static void SetRecordResult(BoundStatement &result) {
 	result.names = BoundExternalResource::GetResultNames();
 }
 
-//! REGISTER EXTERNAL RESOURCES FROM <source>: bind `SELECT type, handle, name FROM <source>` as the child of the
-//! operator, cast to the registry's types. The statement returns (status, name, type, handle) per source row.
+//! REGISTER EXTERNAL RESOURCES FROM <source>: bind `SELECT type, handle, name, teardown FROM <source>` as the
+//! child of the operator, cast to the registry's types; `teardown` is optional and reads as NULL when the
+//! source has no such column. The statement returns (status, name, type, handle) per source row.
 BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStatement &stmt) {
+	// Probe the bare source once: its column list says whether the optional teardown column is there, and a
+	// probe that does not bind tells a missing key column below apart from the source's own binder error.
+	bool source_binds = false;
+	bool has_teardown = false;
+	{
+		auto probe = make_uniq<SelectNode>();
+		probe->select_list.push_back(make_uniq<StarExpression>());
+		probe->from_table = stmt.source->Copy();
+		try {
+			auto bound_probe = Binder::CreateBinder(context)->Bind(*probe);
+			source_binds = true;
+			for (auto &name : bound_probe.names) {
+				if (StringUtil::CIEquals(name.GetIdentifierName(), "teardown")) {
+					has_teardown = true;
+				}
+			}
+		} catch (std::exception &) {
+		}
+	}
+
 	auto select_node = make_uniq<SelectNode>();
 	auto add_column = [&](const string &name, const LogicalType &type) {
 		auto column = make_uniq<CastExpression>(type, make_uniq<ColumnRefExpression>(Identifier(name)));
@@ -45,6 +67,14 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 	add_column("type", LogicalType::VARCHAR);
 	add_column("handle", LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	add_column("name", LogicalType::VARCHAR);
+	if (has_teardown) {
+		add_column("teardown", LogicalType::BOOLEAN);
+	} else {
+		// A source without the column keeps the current behavior for every row.
+		auto null_teardown = make_uniq<CastExpression>(LogicalType::BOOLEAN, ConstantExpression::Null());
+		null_teardown->SetAlias(Identifier("__register_teardown"));
+		select_node->select_list.push_back(std::move(null_teardown));
+	}
 	select_node->from_table = stmt.source->Copy();
 
 	BoundStatement source;
@@ -57,22 +87,12 @@ BoundStatement Binder::BindRegisterExternalResourcesFrom(ExternalResourceStateme
 		auto &extra_info = error.ExtraInfo();
 		auto subtype = extra_info.find("error_subtype");
 		auto column = extra_info.find("name");
-		bool missing_key_column = error.Type() == ExceptionType::BINDER && subtype != extra_info.end() &&
-		                          subtype->second == "COLUMN_NOT_FOUND" && column != extra_info.end() &&
+		// A missing column merely named like a key column inside a subquery of a source that binds by
+		// itself is the source's own error too.
+		bool missing_key_column = source_binds && error.Type() == ExceptionType::BINDER &&
+		                          subtype != extra_info.end() && subtype->second == "COLUMN_NOT_FOUND" &&
+		                          column != extra_info.end() &&
 		                          (column->second == "type" || column->second == "handle" || column->second == "name");
-		if (missing_key_column) {
-			// The missing column could still be the source's own: a subquery inside it may reference a
-			// missing column that merely shares a key column's name. Bind the bare source to tell the two
-			// apart - only on this error path, so the happy path binds once.
-			auto probe = make_uniq<SelectNode>();
-			probe->select_list.push_back(make_uniq<StarExpression>());
-			probe->from_table = stmt.source->Copy();
-			try {
-				Binder::CreateBinder(context)->Bind(*probe);
-			} catch (std::exception &) {
-				missing_key_column = false;
-			}
-		}
 		if (!missing_key_column) {
 			throw;
 		}

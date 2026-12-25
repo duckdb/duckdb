@@ -82,6 +82,10 @@ string QualifyTableCallback(ClientContext &context, const string &name);
 //! path applies instead.
 string CaptureDeleterSearchPath(ClientContext &context, const string &qualified_deleter, const string &type_name);
 
+//! Whether DESTROY would tear the record's resource down. A lazy record defers to its type's destroy function,
+//! so until the type is known (it may autoload only when used) the answer is NULL rather than a guess.
+Value TeardownValue(ClientContext &context, const ExternalResource &instance);
+
 //! A deleter binding for an external resource: runs `<deleter_function>(<deleter_payload>)` to tear the
 //! resource down. Used to reap a resource on a failed CREATE and to run DESTROY.
 class ResourceDeleter {
@@ -134,6 +138,8 @@ public:
 	//! The registered instance with the given name, or nullptr if none. Throws if several records share the
 	//! name: a use needs exactly one.
 	unique_ptr<ExternalResource> Lookup(const string &name) const;
+	//! The record with exactly this (name, type, handle) identity, or nullptr if none. At most one exists.
+	unique_ptr<ExternalResource> Find(const string &name, const string &type, const Value &handle) const;
 	//! Snapshot of all registered instances, in registration order.
 	vector<ExternalResource> List() const;
 	//! A handle as the registry stores it: an entry whose value is NULL means the same as an absent key (a

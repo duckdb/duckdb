@@ -191,6 +191,17 @@ string QualifyTableCallback(ClientContext &context, const string &name) {
 	return QualifiedName(entry->ParentCatalog().GetName(), entry->ParentSchema().name, entry->name).ToString();
 }
 
+Value TeardownValue(ClientContext &context, const ExternalResource &instance) {
+	if (!instance.lazy) {
+		return Value::BOOLEAN(!instance.deleter_function.empty());
+	}
+	auto type = ExternalResourceTypeRegistry::Get(context).Lookup(instance.type);
+	if (!type) {
+		return Value(LogicalType::BOOLEAN);
+	}
+	return Value::BOOLEAN(!type->destroy_function.empty());
+}
+
 Value ExternalResourcesManager::NormalizeHandle(const Value &handle) {
 	if (handle.IsNull() || handle.type().id() != LogicalTypeId::MAP) {
 		return handle;
@@ -361,6 +372,18 @@ unique_ptr<ExternalResource> ExternalResourcesManager::Remove(const string &name
 	auto result = make_uniq<ExternalResource>(std::move(instances[static_cast<idx_t>(index)]));
 	instances.erase(instances.begin() + index);
 	return result;
+}
+
+unique_ptr<ExternalResource> ExternalResourcesManager::Find(const string &name, const string &type,
+                                                            const Value &handle) const {
+	D_ASSERT(!type.empty() && !handle.IsNull());
+	auto handle_selector = NormalizeHandle(handle);
+	lock_guard<mutex> guard(lock);
+	auto index = FindUnique(instances, name, type, handle_selector);
+	if (index < 0) {
+		return nullptr;
+	}
+	return make_uniq<ExternalResource>(instances[static_cast<idx_t>(index)]);
 }
 
 unique_ptr<ExternalResource> ExternalResourcesManager::Lookup(const string &name) const {

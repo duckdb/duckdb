@@ -74,3 +74,45 @@ deregistered	lazy_no_teardown	nd@tc	{id=d}
 
 statement ok
 CALL deregister_external_resource('lazy_unknown');
+
+# A saved listing round-trips its teardown column: false comes back as a record without a deleter, so a
+# resource registered without teardown does not come back as one DESTROY tears down.
+statement ok
+CALL register_external_resource('td@tc', 'shared', MAP {'id': 'f'});
+
+statement ok
+CREATE TABLE saved AS FROM (SHOW EXTERNAL RESOURCES);
+
+query TT
+SELECT name, teardown FROM saved;
+----
+shared	false
+
+statement ok
+CALL deregister_external_resource('shared');
+
+statement ok
+REGISTER EXTERNAL RESOURCES FROM saved;
+
+query TTTT
+DESTROY EXTERNAL RESOURCE shared;
+----
+deregistered	shared	td@tc	{id=f}
+
+# teardown true keeps the current behavior: the record defers to its type.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'g'} AS handle, 'deferred' AS name, true AS teardown);
+
+query TTTT
+DESTROY EXTERNAL RESOURCE deferred;
+----
+destroyed	deferred	td@tc	{id=g}
+
+# And a source without the column keeps it too.
+statement ok
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'h'} AS handle, 'plain' AS name);
+
+query TTTT
+DESTROY EXTERNAL RESOURCE plain;
+----
+destroyed	plain	td@tc	{id=h}

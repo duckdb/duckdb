@@ -182,19 +182,6 @@ static unique_ptr<FunctionData> ExternalResourcesBind(ClientContext &context, Ta
 	return std::move(result);
 }
 
-//! Whether DESTROY would tear the record's resource down. A lazy record defers to its type's destroy function,
-//! so until the type is known (it may autoload only when used) the answer is NULL rather than a guess.
-static Value TeardownValue(ClientContext &context, const ExternalResource &instance) {
-	if (!instance.lazy) {
-		return Value::BOOLEAN(!instance.deleter_function.empty());
-	}
-	auto type = ExternalResourceTypeRegistry::Get(context).Lookup(instance.type);
-	if (!type) {
-		return Value(LogicalType::BOOLEAN);
-	}
-	return Value::BOOLEAN(!type->destroy_function.empty());
-}
-
 static unique_ptr<GlobalTableFunctionState> ExternalResourcesInit(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<ExternalResourcesBindData>();

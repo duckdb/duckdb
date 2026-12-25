@@ -155,7 +155,7 @@ REGISTER EXTERNAL RESOURCES FROM (
 ----
 <REGEX>:.*sub.*does not have a column named.*name.*
 
-# Other columns are ignored, so a saved listing feeds back in unchanged: SHOW EXTERNAL RESOURCES has eight columns.
+# Other columns are ignored, so a saved listing feeds back in unchanged: SHOW EXTERNAL RESOURCES has nine columns.
 statement ok
 CREATE TABLE saved AS FROM (SHOW EXTERNAL RESOURCES);
 
