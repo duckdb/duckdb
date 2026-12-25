@@ -1,0 +1,251 @@
+# name: test/sql/window/singleton_rank_constants.test
+# description: Propagate constant ranks from provably singleton window partitions
+# group: [window]
+
+statement ok
+CREATE TABLE rank_values(k INTEGER, j INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO rank_values VALUES (1, 1, 10), (1, 1, 20), (1, 2, 31), (2, 1, 40), (NULL, 1, 50), (NULL, 1, 60);
+
+# GROUP BY treats NULL as one key, so the complete grouping key identifies a partition.
+query IIIII rowsort
+SELECT k, j,
+       rank() OVER (PARTITION BY k, j ORDER BY sum(v)) r,
+       dense_rank() OVER (PARTITION BY k, j ORDER BY sum(v) DESC) d,
+       row_number() OVER (PARTITION BY k, j) n
+FROM rank_values GROUP BY k, j;
+----
+1	1	1	1	1
+1	2	1	1	1
+2	1	1	1	1
+NULL	1	1	1	1
+
+query I
+SELECT count(*) FROM (
+    SELECT k, rank() OVER (PARTITION BY k ORDER BY sum(v)) r
+    FROM rank_values GROUP BY k
+) t WHERE r > 1;
+----
+0
+
+# Keep unrelated window functions when only some outputs are constant.
+query III rowsort
+SELECT k,
+       rank() OVER (PARTITION BY k ORDER BY sum(v)),
+       rank() OVER (ORDER BY sum(v))
+FROM rank_values GROUP BY k;
+----
+1	1	2
+2	1	1
+NULL	1	3
+
+# A subset of the grouping key can contain multiple rows per partition.
+query III rowsort
+SELECT k, j, rank() OVER (PARTITION BY k ORDER BY sum(v))
+FROM rank_values GROUP BY k, j;
+----
+1	1	1
+1	2	2
+2	1	1
+NULL	1	1
+
+# Noninjective partition expressions cannot establish singleton partitions.
+query II rowsort
+SELECT k, rank() OVER (PARTITION BY k % 1 ORDER BY sum(v))
+FROM rank_values WHERE k IS NOT NULL GROUP BY k;
+----
+1	2
+2	1
+
+statement ok
+CREATE TABLE rank_keys(k INTEGER PRIMARY KEY, v VARCHAR);
+
+statement ok
+INSERT INTO rank_keys VALUES (1, 'abc'), (2, 'def');
+
+# Primary keys and injective casts also establish singleton partitions.
+query III rowsort
+SELECT k, rank() OVER (PARTITION BY k::BIGINT ORDER BY v),
+       row_number() OVER (PARTITION BY k ORDER BY v DESC)
+FROM rank_keys;
+----
+1	1	1
+2	1	1
+
+# A join that duplicates a primary key does not preserve singleton partitions.
+query II
+SELECT count(*), max(r) FROM (
+    SELECT row_number() OVER (PARTITION BY keys.k ORDER BY vals.j, vals.v) r
+    FROM rank_keys keys JOIN rank_values vals ON keys.k = vals.k
+) t;
+----
+4	3
+
+# Grouping proofs also apply to string and nested partition keys.
+query III
+SELECT count(*), min(r), max(r) FROM (
+    SELECT k::VARCHAR g, rank() OVER (PARTITION BY k::VARCHAR ORDER BY sum(v)) r
+    FROM rank_values GROUP BY k::VARCHAR
+) t;
+----
+3	1	1
+
+query III
+SELECT count(*), min(r), max(r) FROM (
+    SELECT {'k': k, 'j': j} g, rank() OVER (PARTITION BY {'k': k, 'j': j} ORDER BY sum(v)) r
+    FROM rank_values GROUP BY {'k': k, 'j': j}
+) t;
+----
+4	1	1
+
+# A nullable UNIQUE constraint permits several NULL rows.
+statement ok
+CREATE TABLE rank_nullable(k INTEGER UNIQUE, v INTEGER);
+
+statement ok
+INSERT INTO rank_nullable VALUES (1, 1), (NULL, 1), (NULL, 2);
+
+query II rowsort
+SELECT k, rank() OVER (PARTITION BY k ORDER BY v) FROM rank_nullable;
+----
+1	1
+NULL	1
+NULL	2
+
+# Repeated grouping sets do not prove uniqueness.
+query II rowsort
+SELECT k, row_number() OVER (PARTITION BY k ORDER BY sum(v))
+FROM rank_values GROUP BY GROUPING SETS ((k), (k));
+----
+1	1
+1	2
+2	1
+2	2
+NULL	1
+NULL	2
+
+# Preserve evaluation of fallible ordering expressions.
+statement error
+SELECT k, rank() OVER (PARTITION BY k % 1 ORDER BY v::INTEGER) FROM rank_keys;
+----
+Could not convert string
+
+# References to aggregate outputs must retain the producer's observable effects.
+statement ok
+CREATE SEQUENCE rank_calls;
+
+query II rowsort
+SELECT k, rank() OVER (PARTITION BY k ORDER BY sum(nextval('rank_calls')))
+FROM (VALUES (1), (2)) t(k) GROUP BY k;
+----
+1	1
+2	1
+
+query I
+SELECT currval('rank_calls');
+----
+2
+
+statement ok
+CREATE SEQUENCE rank_cte_calls;
+
+query II rowsort
+WITH m AS MATERIALIZED (
+    SELECT k, nextval('rank_cte_calls') v FROM (VALUES (1), (2)) t(k)
+)
+SELECT k, rank() OVER (PARTITION BY k ORDER BY sum(v)) FROM m GROUP BY k;
+----
+1	1
+2	1
+
+query I
+SELECT currval('rank_cte_calls');
+----
+2
+
+statement error
+SELECT k, rank() OVER (PARTITION BY k ORDER BY sum(v::INTEGER))
+FROM rank_keys GROUP BY k;
+----
+Could not convert string
+
+foreach rank_function rank dense_rank row_number
+
+# A false rank filter must still evaluate sibling window expressions.
+statement ok
+CREATE SEQUENCE rank_sibling_{rank_function};
+
+query I
+SELECT sum(nextval('rank_sibling_{rank_function}')) OVER ()
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+
+query I
+SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'rank_sibling_{rank_function}';
+----
+2
+
+statement error
+SELECT sum(v::INTEGER) OVER ()
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Could not convert string
+
+# Frame validation can fail even when the boundary expression cannot throw.
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN (k - 2) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be negative
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN CURRENT ROW AND (k - 2) FOLLOWING)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS FOLLOWING expression cannot be negative
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN NULLIF(k, k) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be NULL
+
+statement error
+SELECT sum(k) OVER (ROWS BETWEEN CURRENT ROW AND NULLIF(k, k) FOLLOWING)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS FOLLOWING expression cannot be NULL
+
+# Singleton aggregate windows also validate their frame boundaries.
+statement error
+SELECT sum(k) OVER (PARTITION BY k ROWS BETWEEN (k - 2) PRECEDING AND CURRENT ROW)
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+Window ROWS PRECEDING expression cannot be negative
+
+# Scalar subquery cardinality checks belong to the input operator.
+statement error
+SELECT {rank_function}() OVER (
+    PARTITION BY k ORDER BY (SELECT j FROM rank_values vals WHERE vals.k = keys.k)
+)
+FROM rank_keys keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+More than one row returned by a subquery
+
+statement error
+SELECT {rank_function}() OVER (PARTITION BY k ORDER BY (SELECT j FROM rank_values))
+FROM rank_keys QUALIFY {rank_function}() OVER (PARTITION BY k) > 1;
+----
+More than one row returned by a subquery
+
+endloop
+
+# Empty inputs remain empty.
+query I
+SELECT count(*) FROM (
+    SELECT k, rank() OVER (PARTITION BY k ORDER BY sum(v)) r
+    FROM rank_values WHERE false GROUP BY k
+) t WHERE r = 1;
+----
+0
