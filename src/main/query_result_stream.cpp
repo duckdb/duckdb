@@ -17,7 +17,7 @@ bool StreamsByDefault(StatementType written_type, const QueryResult &result, boo
 	if (properties.return_type != StatementReturnType::QUERY_RESULT) {
 		return false;
 	}
-	return reads_to_the_end || properties.IsReadOnly();
+	return reads_to_the_end || !properties.RequiresCompletion();
 }
 
 ResultStreamBase::ResultStreamBase(unique_ptr<QueryResult> result, const char *expected_format)

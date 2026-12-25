@@ -60,6 +60,12 @@ shared_ptr<CSVRejectsTable> CSVRejectsTable::GetOrCreate(ClientContext &context,
 	return cache.GetOrCreate<CSVRejectsTable>(key, rejects_scan, rejects_error);
 }
 
+void CSVRejectsTable::RegisterDBModify(ClientContext &context, StatementProperties &properties) {
+	// the tables are created when the scan starts, and the scan appends to them
+	auto &catalog = Catalog::GetCatalog(context, Identifier::TempCatalog());
+	properties.RegisterDBModify(catalog, context, DatabaseModificationType::SCAN_DIAGNOSTICS);
+}
+
 idx_t CSVRejectsTable::GetFileIndex(idx_t query_id, optional_ptr<const PhysicalOperator> scan_op, idx_t file_index) {
 	const lock_guard<mutex> lock(file_index_lock);
 	if (file_index_query_id != query_id) {

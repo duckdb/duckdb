@@ -20,8 +20,8 @@ namespace duckdb {
 //! Whether a reader that picks the consumption mode on its consumer's behalf streams a statement: only a SELECT that
 //! returns rows does. written_type is the statement as written, since a prepared execution reports the EXECUTE that
 //! runs it; the result's properties are read only for a SELECT, since a statement that expands into several has none
-//! before it runs. A reader that may stop reading also needs a statement that writes nothing, since a statement
-//! abandoned before its end is rolled back
+//! before it runs. A reader that may stop reading also needs a statement whose writes do not require its completion,
+//! since a statement abandoned before its end is rolled back
 DUCKDB_API bool StreamsByDefault(StatementType written_type, const QueryResult &result, bool reads_to_the_end = true);
 
 //! Opening a stream settles retention on draining and consumes the handle: no random access

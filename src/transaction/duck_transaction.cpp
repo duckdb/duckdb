@@ -386,6 +386,9 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		bool require_vacuum_lock = false;
 		require_vacuum_lock = require_vacuum_lock || type.InsertData();
 		require_vacuum_lock = require_vacuum_lock || type.DeleteData();
+		// a scan appends its diagnostics. The tables it creates for them have no index, and creating such a table
+		// takes no lock
+		require_vacuum_lock = require_vacuum_lock || type.ScanDiagnostics();
 
 		if (require_vacuum_lock) {
 			vacuum_lock = GetTransactionManager().SharedVacuumLock();

@@ -177,6 +177,8 @@ struct CSVReaderOptions {
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
+	//! If the scan stores its errors in the rejects tables - naming a rejects table turns that on, see Verify
+	bool StoresRejects() const;
 
 	void SetNewline(const string &input);
 	void SetNewlineTerminators(const vector<string> &terminators);

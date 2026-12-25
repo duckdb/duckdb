@@ -112,8 +112,19 @@ struct StatementProperties {
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
 
+	//! Whether the statement modifies no database. A scan that records diagnostics modifies one
 	bool IsReadOnly() const {
 		return modified_databases.empty();
+	}
+	//! Whether the statement modifies a database beyond the diagnostics of its scans. Such a write is only complete at
+	//! the end of the statement: stopped before, it is partial, and only ending the transaction drops it
+	bool RequiresCompletion() const {
+		for (auto &entry : modified_databases) {
+			if (!entry.second.modifications.OnlyScanDiagnostics()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void RegisterDBRead(Catalog &catalog, ClientContext &context);

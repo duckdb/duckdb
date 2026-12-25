@@ -210,6 +210,10 @@ bool CSVReaderOptions::IgnoreErrors() const {
 	return ignore_errors.GetValue() && !store_rejects.GetValue();
 }
 
+bool CSVReaderOptions::StoresRejects() const {
+	return store_rejects.GetValue() || rejects_scan_name.IsSetByUser() || rejects_table_name.IsSetByUser();
+}
+
 CSVOption<char> CSVReaderOptions::GetSingleByteDelimiter() const {
 	auto &delim = dialect_options.state_machine_options.delimiter;
 	return CSVOption<char>(delim.GetValue()[0], delim.IsSetByUser());

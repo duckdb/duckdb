@@ -327,6 +327,107 @@ TEST_CASE("Abandoning a streamed RETURNING insert invalidates the open transacti
 	REQUIRE(CHECK_COLUMN(count, 0, {0}));
 }
 
+// SQL cannot reach the three cases below: a sqllogictest reads every result to its end, and what they pin is a result
+// that is dropped before it
+TEST_CASE("Abandoning a streamed write to a temporary table invalidates the open transaction",
+          "[api][query_result_stream]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='16KB'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+
+	// a write to the temporary database alone is still a write that is only complete at the end of the statement
+	auto query = "WITH ins AS (INSERT INTO t SELECT i FROM range(1000000) t(i) RETURNING i) SELECT i FROM ins";
+	auto stream = OpenStream(con, query);
+	DrainWatchdog watchdog(con);
+	REQUIRE(stream->GetStatementProperties().RequiresCompletion());
+	REQUIRE(stream->Fetch());
+	stream->Close();
+
+	auto next = con.Query("SELECT 42");
+	REQUIRE(next->HasError());
+	REQUIRE(StringUtil::Contains(next->GetError(), "aborted"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+	auto count = con.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(count, 0, {0}));
+
+	// so a reader that may stop reading does not stream it
+	auto handle = con.Submit(query);
+	REQUIRE_NO_FAIL(*handle);
+	REQUIRE(!StreamsByDefault(StatementType::SELECT_STATEMENT, *handle, false));
+	REQUIRE(StreamsByDefault(StatementType::SELECT_STATEMENT, *handle));
+	handle->Complete();
+	REQUIRE_NO_FAIL(*handle);
+}
+
+static string RejectsScan(Connection &con, const string &file_name) {
+	auto path = TestCreatePath(file_name);
+	// only the first line does not parse
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT CASE WHEN i = 0 THEN 'x' ELSE i::VARCHAR END FROM range(1000000) t(i)) TO '" + path +
+	              "' (HEADER false)"));
+	return "SELECT a FROM read_csv('" + path +
+	       "', columns = {'a': 'BIGINT'}, auto_detect = false, header = false, store_rejects = true)";
+}
+
+TEST_CASE("Closing a stream of a scan that stores its rejects before its end keeps the open transaction",
+          "[api][query_result_stream]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET max_streaming_buffer_size='16KB'"));
+	auto query = RejectsScan(con, "stream_rejects_transaction.csv");
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+
+	auto stream = OpenStream(con, query);
+	DrainWatchdog watchdog(con);
+	// the statement states that it writes, and that the diagnostics of its scan are all it writes
+	REQUIRE(!stream->GetStatementProperties().IsReadOnly());
+	REQUIRE(!stream->GetStatementProperties().RequiresCompletion());
+	REQUIRE(stream->Fetch());
+	stream->Close();
+	REQUIRE(!stream->HasError());
+
+	// the scan created the rejects tables and did not finish the file, so it stored nothing: not the first line
+	// either, which it read. A scan that ends below a LIMIT leaves the same
+	auto rejects = con.Query("SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)");
+	REQUIRE(CHECK_COLUMN(rejects, 0, {0}));
+	REQUIRE(CHECK_COLUMN(rejects, 1, {0}));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+	auto count = con.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(count, 0, {1}));
+	rejects = con.Query("SELECT (SELECT count(*) FROM reject_errors), (SELECT count(*) FROM reject_scans)");
+	REQUIRE(CHECK_COLUMN(rejects, 0, {0}));
+	REQUIRE(CHECK_COLUMN(rejects, 1, {0}));
+}
+
+TEST_CASE("A scan that stores its rejects is streamed to a reader that may stop reading",
+          "[api][query_result_stream]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto query = RejectsScan(con, "stream_rejects_by_default.csv");
+
+	auto handle = con.Submit(query);
+	REQUIRE_NO_FAIL(*handle);
+	REQUIRE(StreamsByDefault(StatementType::SELECT_STATEMENT, *handle, false));
+	handle->Complete();
+	REQUIRE_NO_FAIL(*handle);
+	auto rejects = con.Query("SELECT line, column_name FROM reject_errors");
+	REQUIRE(CHECK_COLUMN(rejects, 0, {1}));
+	REQUIRE(CHECK_COLUMN(rejects, 1, {"a"}));
+
+	// together with a write of the statement itself it is not
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE t(i BIGINT)"));
+	handle =
+	    con.Submit("WITH ins AS (INSERT INTO t VALUES (1) RETURNING i) SELECT * FROM ins, (" + query + " LIMIT 1)");
+	REQUIRE_NO_FAIL(*handle);
+	REQUIRE(!StreamsByDefault(StatementType::SELECT_STATEMENT, *handle, false));
+	handle->Complete();
+	REQUIRE_NO_FAIL(*handle);
+}
+
 TEST_CASE("A fully drained RETURNING insert keeps its rows", "[api][query_result_stream]") {
 	DuckDB db(nullptr);
 	Connection con(db);
