@@ -526,6 +526,18 @@ static void ThrowDeferredReferencedKey() {
 	    "Failed to create foreign key: the referenced PRIMARY KEY or UNIQUE constraint cannot be DEFERRED");
 }
 
+static bool HasSameColumns(const vector<Identifier> &lhs, const vector<Identifier> &rhs) {
+	if (lhs.size() != rhs.size()) {
+		return false;
+	}
+	for (auto &column : lhs) {
+		if (std::find(rhs.begin(), rhs.end(), column) == rhs.end()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static void FindMatchingPrimaryKeyColumns(const ColumnList &columns, const vector<unique_ptr<Constraint>> &constraints,
                                           ForeignKeyConstraint &fk) {
 	// find the matching primary key constraint
@@ -569,7 +581,9 @@ static void FindMatchingPrimaryKeyColumns(const ColumnList &columns, const vecto
 			fk.pk_columns = std::move(pk_names);
 			return;
 		}
-		if (pk_names != fk.pk_columns) {
+		// The referenced columns may be listed in a different order than the
+		// columns in the unique constraint. They identify the same key as a set.
+		if (!HasSameColumns(pk_names, fk.pk_columns)) {
 			continue;
 		}
 		if (unique.IsDeferred()) {

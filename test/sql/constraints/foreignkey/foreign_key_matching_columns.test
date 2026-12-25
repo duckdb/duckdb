@@ -33,6 +33,31 @@ CREATE TABLE routes (
 	FOREIGN KEY (agency_id) REFERENCES agency
 );
 
+# referenced columns may use a different order than the unique key
+statement ok
+CREATE TABLE reordered_unique_parent (a INTEGER, b INTEGER, UNIQUE (a, b));
+
+statement ok
+CREATE TABLE reordered_unique_child (x INTEGER, y INTEGER,
+    FOREIGN KEY (x, y) REFERENCES reordered_unique_parent (b, a));
+
+statement ok
+INSERT INTO reordered_unique_parent VALUES (1, 2);
+
+statement ok
+INSERT INTO reordered_unique_child VALUES (2, 1);
+
+statement error
+INSERT INTO reordered_unique_child VALUES (1, 2);
+----
+
+statement ok
+CREATE TABLE reordered_primary_parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b));
+
+statement ok
+CREATE TABLE reordered_primary_child (x INTEGER, y INTEGER,
+    FOREIGN KEY (x, y) REFERENCES reordered_primary_parent (b, a));
+
 # verify foreign key functionality
 statement error
 INSERT INTO routes VALUES (1, 1);
