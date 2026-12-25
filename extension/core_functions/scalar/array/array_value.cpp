@@ -39,9 +39,16 @@ void ArrayValueFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		child_validity.Resize(num_rows * num_columns);
 	}
 
+	// ArrayValueResolveTypes makes the binder cast all arguments to the common child type,
+	// so no per-element cast is needed below.
+	for (idx_t col_idx = 0; col_idx < num_columns; col_idx++) {
+		D_ASSERT(args.data[col_idx].GetType() == child_type);
+	}
+	(void)child_type;
+
 	for (idx_t i = 0; i < num_rows; i++) {
 		for (idx_t j = 0; j < num_columns; j++) {
-			auto val = args.GetValue(j, i).CastAs(state.GetContext(), child_type);
+			auto val = args.GetValue(j, i);
 			child.SetValue((i * num_columns) + j, val);
 		}
 	}
