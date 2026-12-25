@@ -157,7 +157,7 @@ WITH ranks AS (
            rank(ORDER BY x + 1) OVER w AS tree_rank,
            percent_rank(ORDER BY x) OVER w AS fast_percent_rank,
            percent_rank(ORDER BY x + 1) OVER w AS tree_percent_rank
-    FROM (SELECT i // 2 AS x FROM range(8) t(i))
+    FROM (SELECT unnest([0, 0, 1, 1, 3, 3, 4, 4]) AS x)
     WINDOW w AS (ORDER BY x RANGE BETWEEN 3 PRECEDING AND 2 PRECEDING)
 )
 SELECT count(*) FROM ranks
