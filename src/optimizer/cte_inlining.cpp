@@ -97,6 +97,13 @@ static bool EndsInDummyScan(const LogicalOperator &op) {
 	    op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		return true;
 	}
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		for (auto &expression : op.expressions) {
+			if (expression->CanThrow()) {
+				return false;
+			}
+		}
+	}
 	if (op.children.size() != 1) {
 		return false;
 	}

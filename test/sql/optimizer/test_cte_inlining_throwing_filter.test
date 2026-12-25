@@ -1,0 +1,34 @@
+# name: test/sql/optimizer/test_cte_inlining_throwing_filter.test
+# description: Keep a throwing filter in a multiply referenced CTE
+# group: [optimizer]
+
+statement ok
+CREATE TABLE cte_throwing_filter(id INTEGER, ts TIMESTAMP, s VARCHAR);
+
+statement ok
+INSERT INTO cte_throwing_filter VALUES
+    (1, TIMESTAMP '2020-01-01', 'a'),
+    (2, TIMESTAMP '2025-06-01', 'b'),
+    (3, TIMESTAMP '2025-06-01', 'c');
+
+statement ok
+SET explain_output='optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH w AS (SELECT * FROM cte_throwing_filter),
+     r AS (SELECT * FROM w),
+     u AS (SELECT id, s FROM r WHERE CAST(ts AS DATE) >= DATE '2025-06-01')
+SELECT count(*), max(a.s)
+FROM u a JOIN u b ON a.id = b.id + 1;
+----
+logical_opt	<REGEX>:.*"CTE Name".*"u".*
+
+query II
+WITH w AS (SELECT * FROM cte_throwing_filter),
+     r AS (SELECT * FROM w),
+     u AS (SELECT id, s FROM r WHERE CAST(ts AS DATE) >= DATE '2025-06-01')
+SELECT count(*), max(a.s)
+FROM u a JOIN u b ON a.id = b.id + 1;
+----
+1	c
