@@ -39,6 +39,7 @@ class Logger;
 
 class Appender;
 class AttachedDatabase;
+class Binder;
 class Catalog;
 class CatalogSearchPath;
 class ColumnDataCollection;
@@ -129,6 +130,9 @@ public:
 	shared_ptr<ClientContext> base_context;
 	//! The number of internal connections between this client and its base client (0 for a base client)
 	idx_t internal_depth = 0;
+	//! Set while this client binds a statement on behalf of a statement that another client is binding: the binder
+	//! there that the statement is nested in. The two binds share a stack, so the depth of that binder continues.
+	optional_ptr<Binder> enclosing_binder;
 	//! The context of this ClientContext: owns the client configuration, logger, query profiler, file system, ...
 	shared_ptr<Context> context;
 	//! The set of client-specific data

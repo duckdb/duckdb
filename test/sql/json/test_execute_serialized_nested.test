@@ -1,0 +1,691 @@
+# name: test/sql/json/test_execute_serialized_nested.test
+# description: A statement bound by json_execute_serialized_sql is nested in the statement around it: the nesting is bounded and the binder depth and the expression depth continue
+# group: [json]
+
+require json
+
+set query_timeout 120
+
+statement ok
+CREATE TABLE t AS SELECT 42 AS i;
+
+statement ok
+CREATE VIEW plain AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW v AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain'));
+
+# the same view more than once in one statement is not a recursion
+query II
+SELECT * FROM v a, v b;
+----
+42	42
+
+query II
+SELECT * FROM plain, json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain'));
+----
+42	42
+
+query I
+SELECT * FROM v WHERE i IN (SELECT i FROM v) UNION ALL SELECT * FROM v;
+----
+42
+42
+
+# a view read beside the nested statement, by the nested statement and by a view below it
+statement ok
+CREATE VIEW thrice AS
+SELECT a.i AS i, b.i AS j, c.i AS k
+FROM plain a, json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain')) b, v c;
+
+query III
+FROM thrice;
+----
+42	42	42
+
+query I
+SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM thrice, thrice AS again, v'));
+----
+1
+
+# the same for macros
+statement ok
+CREATE MACRO tm() AS TABLE SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain'));
+
+query III
+SELECT * FROM tm() a, tm() b, v;
+----
+42	42	42
+
+statement ok
+CREATE MACRO tm_arg(x) AS TABLE SELECT i + x AS i FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM tm()'));
+
+query II
+SELECT * FROM tm_arg(1), tm_arg(2);
+----
+43	44
+
+statement ok
+CREATE MACRO sm() AS (SELECT max(i) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM plain')));
+
+query II
+SELECT sm(), sm() + (SELECT sm());
+----
+42	84
+
+# NULL
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT NULL::INT AS n'));
+----
+NULL
+
+# parameters of the enclosing statement stay its own
+statement ok
+PREPARE p1 AS SELECT i + ? FROM v;
+
+query I
+EXECUTE p1(1);
+----
+43
+
+statement ok
+PREPARE p2 AS
+SELECT a.i + ?, b.i + ?
+FROM v a, json_execute_serialized_sql(json_serialize_sql('SELECT * FROM v')) b
+WHERE a.i > ?;
+
+query II
+EXECUTE p2(1, 2, 3);
+----
+43	44
+
+statement ok
+PREPARE p3 AS SELECT ?::INT + (SELECT max(i) FROM v), $2::VARCHAR;
+
+query IT
+EXECUTE p3(1, 'x');
+----
+43	x
+
+# the nested statement cannot have parameters
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT ?'));
+----
+json_execute_serialized_sql cannot execute a statement with parameters
+
+# the nested statement inside statements that modify data
+statement ok
+CREATE TABLE u(i INT);
+
+statement ok
+INSERT INTO u SELECT * FROM v;
+
+query I
+INSERT INTO u SELECT * FROM v RETURNING i;
+----
+42
+
+query I
+WITH ins AS (INSERT INTO u SELECT * FROM v RETURNING i) SELECT count(*) FROM ins;
+----
+1
+
+statement ok
+UPDATE u SET i = i + 1 WHERE i IN (SELECT i FROM v);
+
+query I
+DELETE FROM u WHERE i - 1 IN (SELECT i FROM v) RETURNING i;
+----
+43
+43
+43
+
+statement ok
+INSERT INTO u SELECT * FROM v;
+
+statement ok
+MERGE INTO u USING v ON u.i = v.i WHEN MATCHED THEN UPDATE SET i = u.i + 100;
+
+statement ok
+PREPARE ins AS INSERT INTO u SELECT i + ? FROM v;
+
+statement ok
+EXECUTE ins(1000);
+
+query I
+FROM u ORDER BY i;
+----
+142
+1042
+
+statement ok
+CREATE TABLE ctas AS SELECT * FROM v;
+
+query I
+FROM ctas;
+----
+42
+
+# the nested statement reads the committed data on a connection of its own
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t VALUES (43);
+
+query I
+FROM v;
+----
+42
+
+statement ok
+ROLLBACK;
+
+# a table macro that runs its argument can run a statement that calls the macro again: the nesting ends
+statement ok
+CREATE MACRO run(q) AS TABLE SELECT * FROM json_execute_serialized_sql(json_serialize_sql(q));
+
+query I
+FROM run('SELECT * FROM run(''SELECT 42 AS i'')');
+----
+42
+
+query I
+FROM run('SELECT i + 1 AS i FROM run(''SELECT i + 1 AS i FROM run(''''SELECT 40 AS i'''')'')');
+----
+42
+
+query II
+SELECT a.i, b.i FROM run('SELECT 1 AS i') a, run('SELECT * FROM run(''SELECT 2 AS i'')') b;
+----
+1	2
+
+# a view whose statement depends on the session can read itself and end: the nested statement runs in a session
+# of its own, without the variable and in the default schema
+statement ok
+CREATE VIEW by_variable AS
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(coalesce(getvariable('q'), 'SELECT * FROM t')));
+
+query I
+FROM by_variable;
+----
+42
+
+statement ok
+SET VARIABLE q = 'SELECT i + 1 AS i FROM by_variable';
+
+query I
+FROM by_variable;
+----
+43
+
+statement ok
+PREPARE read_by_variable AS FROM by_variable;
+
+query I
+EXECUTE read_by_variable;
+----
+43
+
+statement ok
+RESET VARIABLE q;
+
+query I
+FROM by_variable;
+----
+42
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE VIEW by_schema AS
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql(
+	CASE WHEN current_schema() = 's1' THEN 'SELECT i + 1 AS i FROM main.by_schema' ELSE 'SELECT * FROM main.t' END));
+
+query I
+FROM by_schema;
+----
+42
+
+statement ok
+USE s1;
+
+query I
+FROM main.by_schema;
+----
+43
+
+statement ok
+USE main;
+
+# 16 nested statements are bound, 17 are not
+statement ok
+CREATE VIEW n17 AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW n16 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n17'));
+
+statement ok
+CREATE VIEW n15 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n16'));
+
+statement ok
+CREATE VIEW n14 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n15'));
+
+statement ok
+CREATE VIEW n13 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n14'));
+
+statement ok
+CREATE VIEW n12 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n13'));
+
+statement ok
+CREATE VIEW n11 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n12'));
+
+statement ok
+CREATE VIEW n10 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n11'));
+
+statement ok
+CREATE VIEW n9 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n10'));
+
+statement ok
+CREATE VIEW n8 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n9'));
+
+statement ok
+CREATE VIEW n7 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n8'));
+
+statement ok
+CREATE VIEW n6 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n7'));
+
+statement ok
+CREATE VIEW n5 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n6'));
+
+statement ok
+CREATE VIEW n4 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n5'));
+
+statement ok
+CREATE VIEW n3 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n4'));
+
+statement ok
+CREATE VIEW n2 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n3'));
+
+statement ok
+CREATE VIEW n1 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n2'));
+
+query I
+FROM n1;
+----
+42
+
+query I
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n2'));
+----
+42
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n1'));
+----
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+CREATE VIEW n0 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n1'));
+----
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+PREPARE too_deep AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n1'));
+----
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
+
+# the binder depth continues through a nested statement. 20 plain views above a nested statement (f1) are refused
+# where 20 plain views above a subquery (g1) are, and 15 nested statements (n2) where their binders do not fit
+statement ok
+CREATE VIEW f21 AS SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM t'));
+
+statement ok
+CREATE VIEW g21 AS SELECT * FROM (SELECT * FROM t);
+
+statement ok
+CREATE VIEW f20 AS SELECT * FROM f21;
+
+statement ok
+CREATE VIEW g20 AS SELECT * FROM g21;
+
+statement ok
+CREATE VIEW f19 AS SELECT * FROM f20;
+
+statement ok
+CREATE VIEW g19 AS SELECT * FROM g20;
+
+statement ok
+CREATE VIEW f18 AS SELECT * FROM f19;
+
+statement ok
+CREATE VIEW g18 AS SELECT * FROM g19;
+
+statement ok
+CREATE VIEW f17 AS SELECT * FROM f18;
+
+statement ok
+CREATE VIEW g17 AS SELECT * FROM g18;
+
+statement ok
+CREATE VIEW f16 AS SELECT * FROM f17;
+
+statement ok
+CREATE VIEW g16 AS SELECT * FROM g17;
+
+statement ok
+CREATE VIEW f15 AS SELECT * FROM f16;
+
+statement ok
+CREATE VIEW g15 AS SELECT * FROM g16;
+
+statement ok
+CREATE VIEW f14 AS SELECT * FROM f15;
+
+statement ok
+CREATE VIEW g14 AS SELECT * FROM g15;
+
+statement ok
+CREATE VIEW f13 AS SELECT * FROM f14;
+
+statement ok
+CREATE VIEW g13 AS SELECT * FROM g14;
+
+statement ok
+CREATE VIEW f12 AS SELECT * FROM f13;
+
+statement ok
+CREATE VIEW g12 AS SELECT * FROM g13;
+
+statement ok
+CREATE VIEW f11 AS SELECT * FROM f12;
+
+statement ok
+CREATE VIEW g11 AS SELECT * FROM g12;
+
+statement ok
+CREATE VIEW f10 AS SELECT * FROM f11;
+
+statement ok
+CREATE VIEW g10 AS SELECT * FROM g11;
+
+statement ok
+CREATE VIEW f9 AS SELECT * FROM f10;
+
+statement ok
+CREATE VIEW g9 AS SELECT * FROM g10;
+
+statement ok
+CREATE VIEW f8 AS SELECT * FROM f9;
+
+statement ok
+CREATE VIEW g8 AS SELECT * FROM g9;
+
+statement ok
+CREATE VIEW f7 AS SELECT * FROM f8;
+
+statement ok
+CREATE VIEW g7 AS SELECT * FROM g8;
+
+statement ok
+CREATE VIEW f6 AS SELECT * FROM f7;
+
+statement ok
+CREATE VIEW g6 AS SELECT * FROM g7;
+
+statement ok
+CREATE VIEW f5 AS SELECT * FROM f6;
+
+statement ok
+CREATE VIEW g5 AS SELECT * FROM g6;
+
+statement ok
+CREATE VIEW f4 AS SELECT * FROM f5;
+
+statement ok
+CREATE VIEW g4 AS SELECT * FROM g5;
+
+statement ok
+CREATE VIEW f3 AS SELECT * FROM f4;
+
+statement ok
+CREATE VIEW g3 AS SELECT * FROM g4;
+
+statement ok
+CREATE VIEW f2 AS SELECT * FROM f3;
+
+statement ok
+CREATE VIEW g2 AS SELECT * FROM g3;
+
+statement ok
+CREATE VIEW f1 AS SELECT * FROM f2;
+
+statement ok
+CREATE VIEW g1 AS SELECT * FROM g2;
+
+statement ok
+SET max_expression_depth = 36;
+
+query I
+FROM f11;
+----
+42
+
+query I
+FROM g11;
+----
+42
+
+query I
+FROM n14;
+----
+42
+
+statement error
+FROM f1;
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+FROM g1;
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+FROM n2;
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM n2'));
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+PREPARE deep AS SELECT * FROM n2;
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+# the limit is the one of the session that binds the statement around the nested one, also above the global one
+statement ok
+SET GLOBAL max_expression_depth = 20;
+
+statement ok
+SET max_expression_depth = 100;
+
+query I
+FROM f1;
+----
+42
+
+query I
+FROM g1;
+----
+42
+
+query I
+FROM n2;
+----
+42
+
+statement ok
+PREPARE deep AS SELECT * FROM n2;
+
+query I
+EXECUTE deep;
+----
+42
+
+statement ok
+SET max_expression_depth = 36;
+
+statement error
+FROM f1;
+----
+Max expression depth limit of 36 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement ok
+SET GLOBAL max_expression_depth = 1000;
+
+statement ok
+RESET max_expression_depth;
+
+query I
+FROM f1;
+----
+42
+
+query I
+FROM g1;
+----
+42
+
+query I
+FROM n1;
+----
+42
+
+# the expression depth continues as well. Two views with 100 levels of expression nesting around the nested
+# statement are bound
+statement ok
+CREATE VIEW pad2 AS SELECT * FROM t;
+
+statement ok
+CREATE VIEW pad1 AS SELECT 1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+((SELECT max(i) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM pad2'))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) AS i;
+
+statement ok
+CREATE OR REPLACE VIEW pad2 AS SELECT 1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+((SELECT max(i) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM t'))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) AS i;
+
+query I
+FROM pad1;
+----
+242
+
+# a view that reads itself from inside such an expression runs out of expression depth before it is nested too deeply
+statement ok
+CREATE OR REPLACE VIEW pad2 AS SELECT 1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+((SELECT max(i) FROM json_execute_serialized_sql(json_serialize_sql('SELECT * FROM pad2'))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) AS i;
+
+statement error
+FROM pad2;
+----
+Max expression depth limit of 1000 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+statement error
+FROM pad1;
+----
+Max expression depth limit of 1000 exceeded
+
+query I
+SELECT 42;
+----
+42
+
+# a scalar macro that calls itself through a nested statement
+statement ok
+CREATE MACRO s() AS (SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1')));
+
+query I
+SELECT s();
+----
+1
+
+statement ok
+CREATE OR REPLACE MACRO s() AS (SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT s()')));
+
+statement error
+SELECT s();
+----
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42
+
+# with 40 levels of expression nesting in the nested statement
+statement ok
+CREATE OR REPLACE MACRO s() AS (SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1')));
+
+statement ok
+CREATE OR REPLACE MACRO s() AS (SELECT count(*) FROM json_execute_serialized_sql(json_serialize_sql('SELECT 1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(1+(s()))))))))))))))))))))))))))))))))))))))))')));
+
+statement error
+SELECT s() > 0;
+----
+json_execute_serialized_sql statements are nested too deeply (maximum depth 16)
+
+query I
+SELECT 42;
+----
+42

@@ -42,7 +42,7 @@ void ExpressionBinder::InitializeStackCheck() {
 	if (binder.HasEnclosingScope()) {
 		stack_depth = binder.GetInnermostScope().stack_depth + INITIAL_DEPTH;
 	} else {
-		stack_depth = INITIAL_DEPTH;
+		stack_depth = binder.initial_expression_depth + INITIAL_DEPTH;
 	}
 }
 

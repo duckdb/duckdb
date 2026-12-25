@@ -107,6 +107,32 @@ static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_
 	return supported;
 }
 
+//! A call that is evaluated while a statement is planned (a constant argument of a table function, a constant that
+//! the optimizer folds) plans its statement on the stack of that statement, and that statement can contain such a
+//! call again - bound the nesting before it exhausts the stack
+static constexpr idx_t MAX_SERIALIZE_PLAN_DEPTH = 8;
+
+//! Counts the calls that are planning a statement on this thread
+struct SerializePlanScope {
+	SerializePlanScope() {
+		if (Depth() + 1 > MAX_SERIALIZE_PLAN_DEPTH) {
+			throw InvalidInputException("json_serialize_plan statements are nested too deeply (maximum depth %llu) - "
+			                            "does a view or macro read itself through json_serialize_plan?",
+			                            MAX_SERIALIZE_PLAN_DEPTH);
+		}
+		Depth()++;
+	}
+	~SerializePlanScope() {
+		Depth()--;
+	}
+
+private:
+	static idx_t &Depth() {
+		static thread_local idx_t depth = 0;
+		return depth;
+	}
+};
+
 static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
 	auto alc = local_state.json_allocator->GetYYAlc();
@@ -127,6 +153,7 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 		yyjson_mut_doc_set_root(doc, result_obj);
 
 		try {
+			SerializePlanScope plan_scope;
 			Parser parser(state.GetClientContext());
 			parser.ParseQuery(input.GetString());
 			auto plans_arr = yyjson_mut_arr(doc);
