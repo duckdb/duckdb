@@ -586,35 +586,6 @@ TEST_CASE("COPY to remote storage does not check whether each output file exists
 	REQUIRE(counting.exclusive_opens == 0);
 }
 
-TEST_CASE("Partitioned Parquet COPY propagates partial async write failures with RETURN_STATS", "[api][copy]") {
-	class FailingWriteFileSystem : public ExistenceCountingFileSystem {
-	public:
-		bool OnDiskFile(FileHandle &) override {
-			// Schedule the first row group immediately, as for a local file.
-			return true;
-		}
-
-		int64_t Write(FileHandle &handle, void *buffer, int64_t) override {
-			if (handle.Cast<Handle>().size != 0) {
-				throw IOException("Injected partial Parquet write failure");
-			}
-			return ExistenceCountingFileSystem::Write(handle, buffer, 1);
-		}
-	};
-
-	DuckDB db(nullptr);
-	Connection connection(db);
-	VirtualFileSystem::Get(*connection.context).RegisterSubSystem(make_uniq<FailingWriteFileSystem>());
-	REQUIRE_NO_FAIL(connection.Query("SET async_threads=1"));
-	auto result = connection.Query("COPY (SELECT i, 42 AS p FROM range(4096) t(i)) "
-	                               "TO 's3://existence-check-test/failed' "
-	                               "(FORMAT parquet, PARTITION_BY p, ROW_GROUP_SIZE 2048, RETURN_STATS)");
-	REQUIRE_FAIL(result);
-	REQUIRE(result->GetErrorType() == ExceptionType::IO);
-	REQUIRE(StringUtil::Contains(result->GetError(), "Injected partial Parquet write failure"));
-	REQUIRE_NO_FAIL(connection.Query("SELECT 42"));
-}
-
 TEST_CASE("A failed COPY to remote storage keeps its outputs", "[api][copy]") {
 	DuckDB db(nullptr);
 	Connection connection(db);

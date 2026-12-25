@@ -71,8 +71,6 @@ public:
 	DUCKDB_API void Flush();
 	//! Wait until all registered writes have reached the file handle, and rethrow any async write error.
 	DUCKDB_API void WaitAll();
-	//! Rethrow a reported async write error without waiting for pending writes.
-	DUCKDB_API void RethrowTaskError();
 	//! Help drain async writes when pending bytes exceed the current memory budget. No-op while a batch is open.
 	DUCKDB_API void ApplyBackpressure();
 	//! Wait for all writes, then close the file handle.
@@ -139,6 +137,8 @@ private:
 	void Write(data_ptr_t buffer, idx_t size, idx_t offset) override;
 	//! Write bytes to the underlying file handle's current position.
 	void Write(data_ptr_t buffer, idx_t size) override;
+	//! Surface an error thrown by an async drain task.
+	void RethrowTaskError();
 	//! Wait for scheduled writes, optionally restoring an active registration batch afterwards.
 	void WaitAllInternal(BatchDrainMode batch_drain_mode);
 
