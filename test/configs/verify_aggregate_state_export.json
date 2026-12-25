@@ -196,6 +196,12 @@
       "paths": [
         "test/sql/sql_export/rewritten_functions.test"
       ]
+    },
+    {
+      "reason": "The verification adds a second aggregation, which exceeds the memory limit of the test.",
+      "paths": [
+        "test/sql/join/hash_join/hash_join_limit_memory.test"
+      ]
     }
   ]
 }
