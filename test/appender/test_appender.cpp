@@ -1050,3 +1050,146 @@ TEST_CASE("Test AppendDefault with generated columns and out-of-bounds", "[appen
 		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Column index out of bounds")));
 	}
 }
+
+TEST_CASE("Test lazy buffer initialization in Appender", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("EndRow before first append throws") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INT, b INT)"));
+		Appender appender(con, "t");
+		appender.BeginRow();
+		REQUIRE_THROWS_MATCHES(
+		    appender.EndRow(), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT,
+		                     Catch::Contains("Call to EndRow before all columns have been appended to!")));
+	}
+
+	SECTION("Clear before first append followed by nullptr, Value, and default appends") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INT, b INT, c INT DEFAULT 7)"));
+		Appender appender(con, "t");
+		appender.Clear();
+
+		appender.BeginRow();
+		appender.Append(nullptr);
+		appender.Append(Value::INTEGER(20));
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		auto result = con.Query("SELECT a, b, c FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {20}));
+		REQUIRE(CHECK_COLUMN(result, 2, {7}));
+	}
+
+	SECTION("Flush memory threshold of zero with lazy collection") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INT)"));
+		Appender appender(con, "t", 0);
+		appender.AppendRow(1);
+
+		// Threshold 0 must flush immediately on EndRow even when collection was initially null.
+		auto mid_result = con.Query("SELECT a FROM t ORDER BY a");
+		REQUIRE(CHECK_COLUMN(mid_result, 0, {1}));
+
+		appender.AppendRow(2);
+		appender.Close();
+
+		auto result = con.Query("SELECT a FROM t ORDER BY a");
+		REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+	}
+
+	SECTION("Wide table AddColumn with AppendDataChunk and ClearColumns") {
+		constexpr idx_t col_count = 64;
+		string create_sql = "CREATE TABLE wide(";
+		for (idx_t i = 0; i < col_count; i++) {
+			if (i > 0) {
+				create_sql += ", ";
+			}
+			create_sql += "c" + to_string(i) + " INT DEFAULT " + to_string(i);
+		}
+		create_sql += ")";
+		REQUIRE_NO_FAIL(con.Query(create_sql));
+
+		Appender appender(con, "wide");
+		for (idx_t i = col_count; i > 0; i--) {
+			appender.AddColumn(Identifier("c" + to_string(i - 1)));
+		}
+
+		// AppendDataChunk with matching types (chunk never initialized).
+		DataChunk match_chunk;
+		match_chunk.Initialize(Allocator::DefaultAllocator(), appender.GetActiveTypes());
+		for (idx_t i = 0; i < col_count; i++) {
+			match_chunk.data[i].Append(Value::INTEGER(static_cast<int32_t>(100 + i)));
+		}
+		match_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(match_chunk);
+
+		// AppendDataChunk requiring a cast (SMALLINT -> INTEGER).
+		duckdb::vector<LogicalType> smallint_types(col_count, LogicalType::SMALLINT);
+		DataChunk cast_chunk;
+		cast_chunk.Initialize(Allocator::DefaultAllocator(), smallint_types);
+		for (idx_t i = 0; i < col_count; i++) {
+			cast_chunk.data[i].Append(Value::SMALLINT(static_cast<int16_t>(200 + i)));
+		}
+		cast_chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(cast_chunk);
+
+		// AppendDataChunk with wrong column count throws.
+		duckdb::vector<LogicalType> single_type = {LogicalType::INTEGER};
+		DataChunk bad_chunk;
+		bad_chunk.Initialize(Allocator::DefaultAllocator(), single_type);
+		bad_chunk.SetChildCardinality(0);
+		REQUIRE_THROWS_MATCHES(appender.AppendDataChunk(bad_chunk), std::exception,
+		                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+		                                        Catch::Contains("incorrect column count in AppendDataChunk")));
+
+		// ClearColumns followed directly by AddColumn and row-based append.
+		appender.ClearColumns();
+		appender.AddColumn("c0");
+		appender.AddColumn("c63");
+		appender.BeginRow();
+		appender.Append(nullptr);
+		appender.Append<int32_t>(999);
+		appender.EndRow();
+		appender.Close();
+
+		auto result = con.Query("SELECT c0, c1, c63 FROM wide");
+		REQUIRE(CHECK_COLUMN(result, 0, {163, 263, Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {162, 262, 1}));
+		REQUIRE(CHECK_COLUMN(result, 2, {100, 200, 999}));
+	}
+}
+
+TEST_CASE("Test BaseAppender::Append to target DataChunk", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INT, b BIGINT, c VARCHAR)"));
+
+	Appender appender(con, "t");
+	DataChunk target;
+	target.Initialize(Allocator::DefaultAllocator(), appender.GetActiveTypes());
+
+	// Exact type match, implicit cast, and SQLNULL cast.
+	appender.Append(target, Value::INTEGER(7), 0, 0);
+	appender.Append(target, Value::INTEGER(42), 1, 0);
+	appender.Append(target, Value(), 2, 0);
+
+	// Type mismatch and out-of-bounds column errors.
+	REQUIRE_THROWS_MATCHES(
+	    appender.Append(target, Value("abc"), 0, 1), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                     Catch::Contains("type mismatch in Append, expected INTEGER, got VARCHAR for column 0")));
+	REQUIRE_THROWS_MATCHES(
+	    appender.Append(target, Value::INTEGER(1), 3, 0), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Too many appends for chunk!")));
+
+	target.SetChildCardinality(1);
+	appender.AppendDataChunk(target);
+	appender.Close();
+
+	auto result = con.Query("SELECT a, b, c FROM t");
+	REQUIRE(CHECK_COLUMN(result, 0, {7}));
+	REQUIRE(CHECK_COLUMN(result, 1, {42}));
+	REQUIRE(CHECK_COLUMN(result, 2, {Value()}));
+}
