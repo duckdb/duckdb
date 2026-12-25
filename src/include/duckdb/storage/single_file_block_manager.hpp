@@ -180,8 +180,8 @@ private:
 	void CheckAndAddEncryptionKey(MainHeader &main_header, string &user_key);
 	void CheckAndAddEncryptionKey(MainHeader &main_header);
 
-	//! Return the blocks to which we will write the free list and modified blocks
-	vector<MetadataHandle> GetFreeListBlocks();
+	//! Reserve more blocks to write the free list and modified blocks to, until they hold more than min_size bytes
+	void ReserveFreeListBlocks(vector<MetadataHandle> &free_list_blocks, idx_t min_size = 0);
 	void TrimFreeBlocks(const set<block_id_t> &blocks);
 	void TrimFreeBlockRange(block_id_t start, block_id_t end);
 

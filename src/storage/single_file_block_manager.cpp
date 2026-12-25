@@ -1303,14 +1303,13 @@ void SingleFileBlockManager::Truncate() {
 	}
 }
 
-vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
-	vector<MetadataHandle> free_list_blocks;
+void SingleFileBlockManager::ReserveFreeListBlocks(vector<MetadataHandle> &free_list_blocks, idx_t min_size) {
 	auto &metadata_manager = GetMetadataManager();
 
 	// reserve all blocks that we are going to write the free list to
 	// since these blocks are no longer free we cannot just include them in the free list!
 	auto block_size = metadata_manager.GetMetadataBlockSize() - sizeof(idx_t);
-	idx_t allocated_size = 0;
+	idx_t allocated_size = free_list_blocks.size() * block_size;
 	while (true) {
 		idx_t free_list_count;
 		idx_t multi_use_blocks_count;
@@ -1325,7 +1324,7 @@ vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
 		    sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(uint32_t)) * multi_use_blocks_count;
 		auto metadata_blocks =
 		    sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(idx_t)) * GetMetadataManager().BlockCount();
-		auto total_size = free_list_size + multi_use_blocks_size + metadata_blocks;
+		auto total_size = MaxValue<idx_t>(free_list_size + multi_use_blocks_size + metadata_blocks, min_size);
 		if (total_size < allocated_size) {
 			break;
 		}
@@ -1333,8 +1332,6 @@ vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
 		free_list_blocks.push_back(std::move(free_list_handle));
 		allocated_size += block_size;
 	}
-
-	return free_list_blocks;
 }
 
 class FreeListBlockWriter : public MetadataWriter {
@@ -1379,40 +1376,57 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 }
 void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header, VisibilityBound bound,
                                          transaction_t read_stamp, transaction_t lowest_active_start) {
-	auto free_list_blocks = GetFreeListBlocks();
+	vector<MetadataHandle> free_list_blocks;
+	ReserveFreeListBlocks(free_list_blocks);
 
 	// now handle the free list
 	auto &metadata_manager = GetMetadataManager();
 	// a transaction that started before the header can still read what the header frees
 	bool has_readers = lowest_active_start < read_stamp;
 	auto freed_metadata_blocks = metadata_manager.MarkBlocksAsModified(has_readers);
-	// serialized here: the metadata manager's lock is taken before the lock below, never under it
+	auto free_list_block_size = metadata_manager.GetMetadataBlockSize() - sizeof(idx_t);
 	MemoryStream metadata_stream;
-	metadata_manager.Write(metadata_stream);
+	unique_lock<mutex> lock;
+	set<block_id_t> all_free_blocks;
+	unordered_set<block_id_t> checkpoint_freed_blocks;
+	unordered_map<block_id_t, uint32_t> written_multi_use_blocks;
+	while (true) {
+		// serialized here: the metadata manager's lock is taken before the lock below, never under it
+		metadata_stream.Rewind();
+		metadata_manager.Write(metadata_stream);
 
-	unique_lock<mutex> lock(single_file_block_lock);
+		lock = unique_lock<mutex>(single_file_block_lock);
+		all_free_blocks = free_list;
+		all_free_blocks.insert(free_blocks_in_use.begin(), free_blocks_in_use.end());
+		all_free_blocks.insert(free_blocks_pending_reuse.begin(), free_blocks_pending_reuse.end());
+		checkpoint_freed_blocks = modified_blocks;
+		for (auto &block : checkpoint_freed_blocks) {
+			all_free_blocks.insert(block);
+		}
+		written_multi_use_blocks = multi_use_blocks;
+		for (auto entry = newly_used_blocks.begin(); entry != newly_used_blocks.end();) {
+			if (entry->second < bound) {
+				// committed before the bound: this checkpoint includes the block
+				entry = newly_used_blocks.erase(entry);
+				continue;
+			}
+			// newly used blocks are still free blocks for this checkpoint - so add them to the free list that we write
+			all_free_blocks.insert(entry->first);
+			written_multi_use_blocks.erase(entry->first);
+			entry++;
+		}
+		auto required_size = sizeof(uint64_t) + sizeof(block_id_t) * all_free_blocks.size() + sizeof(uint64_t) +
+		                     (sizeof(block_id_t) + sizeof(uint32_t)) * written_multi_use_blocks.size() +
+		                     metadata_stream.GetPosition();
+		if (required_size < free_list_blocks.size() * free_list_block_size) {
+			break;
+		}
+		// blocks were freed concurrently after the reservation: reserve more without holding the lock
+		lock.unlock();
+		ReserveFreeListBlocks(free_list_blocks, required_size);
+	}
 	// set the iteration count
 	header.iteration = ++iteration_count;
-
-	set<block_id_t> all_free_blocks = free_list;
-	all_free_blocks.insert(free_blocks_in_use.begin(), free_blocks_in_use.end());
-	all_free_blocks.insert(free_blocks_pending_reuse.begin(), free_blocks_pending_reuse.end());
-	auto checkpoint_freed_blocks = modified_blocks;
-	for (auto &block : checkpoint_freed_blocks) {
-		all_free_blocks.insert(block);
-	}
-	auto written_multi_use_blocks = multi_use_blocks;
-	for (auto entry = newly_used_blocks.begin(); entry != newly_used_blocks.end();) {
-		if (entry->second < bound) {
-			// committed before the bound: this checkpoint includes the block
-			entry = newly_used_blocks.erase(entry);
-			continue;
-		}
-		// newly used blocks are still free blocks for this checkpoint - so add them to the free list that we write
-		all_free_blocks.insert(entry->first);
-		written_multi_use_blocks.erase(entry->first);
-		entry++;
-	}
 
 	if (!free_list_blocks.empty()) {
 		// there are blocks to write, either in the free_list or in the modified_blocks
