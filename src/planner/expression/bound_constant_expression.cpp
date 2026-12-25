@@ -61,11 +61,6 @@ static bool SameRepresentation(const Value &left, const Value &right) {
 	if (type.id() == LogicalTypeId::INTERVAL) {
 		return left.GetValueUnsafe<interval_t>().SameFields(right.GetValueUnsafe<interval_t>());
 	}
-	if (type.id() == LogicalTypeId::VARIANT) {
-		Vector left_vector(left, count_t(1));
-		Vector right_vector(right, count_t(1));
-		return VectorOperations::NotDistinctFrom(left_vector, right_vector, nullptr, 1, nullptr, nullptr) == 1;
-	}
 	if (!type.IsNested()) {
 		return !ValueOperations::DistinctFrom(left, right);
 	}
@@ -89,43 +84,6 @@ static bool SameRepresentation(const Value &left, const Value &right) {
 	}
 }
 
-static hash_t HashRepresentation(const Value &value);
-
-static hash_t HashRepresentationChildren(const vector<Value> &children) {
-	hash_t result = duckdb::Hash(children.size());
-	for (const auto &child : children) {
-		result = CombineHash(result, HashRepresentation(child));
-	}
-	return result;
-}
-
-static hash_t HashRepresentation(const Value &value) {
-	if (value.IsNull()) {
-		return value.Hash();
-	}
-	const auto &type = value.type();
-	if (type.id() == LogicalTypeId::INTERVAL) {
-		// Hash by the raw (months, days, micros) fields: Value::Hash normalizes first, which would put intervals
-		// that are only equal after normalization in the same bucket and make Equals the deciding factor.
-		auto interval = value.GetValueUnsafe<interval_t>();
-		return CombineHash(CombineHash(duckdb::Hash(interval.months), duckdb::Hash(interval.days)),
-		                   duckdb::Hash(interval.micros));
-	}
-	if (!type.IsNested() || !TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)) {
-		return value.Hash();
-	}
-	switch (type.InternalType()) {
-	case PhysicalType::STRUCT:
-		return HashRepresentationChildren(StructValue::GetChildren(value));
-	case PhysicalType::LIST:
-		return HashRepresentationChildren(ListValue::GetChildren(value));
-	case PhysicalType::ARRAY:
-		return HashRepresentationChildren(ArrayValue::GetChildren(value));
-	default:
-		return value.Hash();
-	}
-}
-
 bool BoundConstantExpression::Equals(const BaseExpression &other_p) const {
 	if (!Expression::Equals(other_p)) {
 		return false;
@@ -138,7 +96,15 @@ bool BoundConstantExpression::Equals(const BaseExpression &other_p) const {
 }
 
 hash_t BoundConstantExpression::Hash() const {
-	return CombineHash(HashRepresentation(value), Expression::Hash());
+	hash_t result = Expression::Hash();
+	if (value.type().id() == LogicalTypeId::INTERVAL && !value.IsNull()) {
+		// Hash by the raw (months, days, micros) fields: Value::Hash normalizes first, which would put intervals
+		// that are only equal after normalization in the same bucket and make Equals the deciding factor
+		auto interval = value.GetValueUnsafe<interval_t>();
+		return CombineHash(duckdb::Hash(interval.months) ^ duckdb::Hash(interval.days) ^ duckdb::Hash(interval.micros),
+		                   result);
+	}
+	return CombineHash(value.Hash(), result);
 }
 
 unique_ptr<Expression> BoundConstantExpression::Copy() const {
