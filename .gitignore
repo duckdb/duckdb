@@ -249,6 +249,7 @@ io_file
 
 # Python virtual env
 venv/
+api_spec/uv.lock
 
 # Editor temporaries
 *.swp
