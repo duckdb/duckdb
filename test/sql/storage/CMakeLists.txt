@@ -10,6 +10,7 @@ add_library_unity(
   test_storage_lock.cpp
   test_database_size.cpp
   test_dict_fsst_size_estimate.cpp
+  test_free_list_reservation.cpp
   test_revert_append_segments.cpp
   test_scan_range.cpp
   wal_checkpoint_marker.cpp
