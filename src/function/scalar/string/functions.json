@@ -357,7 +357,7 @@
                     {"name": "regex", "type": "VARCHAR"},
                     {"name": "name_list", "type": "VARCHAR[]"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('2023-04-15', '(\\d+)-(\\d+)-(\\d+)', ['y', 'm', 'd'])",
                 "categories": ["regex"]
             },
