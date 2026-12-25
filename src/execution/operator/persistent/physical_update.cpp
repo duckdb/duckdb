@@ -48,6 +48,18 @@ PhysicalUpdate::PhysicalUpdate(PhysicalPlan &physical_plan, vector<LogicalType> 
 		index_update = true;
 		break;
 	}
+
+	// `index_update` is also set when the index columns are only the read-only "i=i" columns added for RETURNING.
+	// The in-place path then writes only the non-index columns. Any real SET of an index column sets also the
+	// `update_is_del_and_insert` in `TableCatalogEntry::BindUpdateConstraints`, so it takes the delete + insert path.
+	if (index_update) {
+		for (idx_t i = 0; i < this->columns.size(); i++) {
+			if (index_columns.find(this->columns[i].index) == index_columns.end()) {
+				non_index_write_positions.push_back(i);
+				non_index_write_columns.push_back(this->columns[i]);
+			}
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -73,7 +85,8 @@ class UpdateLocalState : public LocalSinkState {
 public:
 	UpdateLocalState(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
 	                 const vector<LogicalType> &table_types, const vector<unique_ptr<Expression>> &bound_defaults,
-	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows)
+	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool capture_old_rows,
+	                 const vector<column_t> &write_positions)
 	    : default_executor(context, bound_defaults), bound_constraints(bound_constraints) {
 		// Initialize the update chunk.
 		auto &allocator = Allocator::Get(context);
@@ -83,6 +96,13 @@ public:
 			update_types.push_back(expr->GetReturnType());
 		}
 		update_chunk.Initialize(allocator, update_types);
+
+		vector<LogicalType> write_types;
+		write_types.reserve(write_positions.size());
+		for (auto position : write_positions) {
+			write_types.push_back(update_types[position]);
+		}
+		non_index_update_chunk.InitializeEmpty(write_types);
 
 		// Initialize the mock and delete chunk.
 		mock_chunk.Initialize(allocator, table_types);
@@ -97,6 +117,7 @@ public:
 	}
 
 	DataChunk update_chunk;
+	DataChunk non_index_update_chunk;
 	DataChunk mock_chunk;
 	DataChunk delete_chunk;
 	DataChunk combined_chunk;
@@ -177,7 +198,15 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 			mock_chunk.CheckCardinality(update_chunk.size());
 		}
 		auto &update_state = l_state.GetUpdateState(table, tableref, context.client);
-		table.Update(update_state, context.client, tableref, row_ids, columns, update_chunk);
+		if (index_update) {
+			// update_is_del_and_insert is false, so no index column is SET: the index columns are only here for
+			// RETURNING ("i=i"), so they are not written
+			l_state.non_index_update_chunk.ReferenceColumns(update_chunk, non_index_write_positions);
+			table.Update(update_state, context.client, tableref, row_ids, non_index_write_columns,
+			             l_state.non_index_update_chunk);
+		} else {
+			table.Update(update_state, context.client, tableref, row_ids, columns, update_chunk);
+		}
 
 		if (return_chunk) {
 			lock_guard<mutex> glock(g_state.lock);
@@ -261,7 +290,7 @@ unique_ptr<GlobalSinkState> PhysicalUpdate::GetGlobalSinkState(ClientContext &co
 
 unique_ptr<LocalSinkState> PhysicalUpdate::GetLocalSinkState(ExecutionContext &context) const {
 	return make_uniq<UpdateLocalState>(context.client, expressions, table.GetTypes(), bound_defaults, bound_constraints,
-	                                   capture_old_rows);
+	                                   capture_old_rows, non_index_write_positions);
 }
 
 SinkCombineResultType PhysicalUpdate::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
