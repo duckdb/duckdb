@@ -154,8 +154,8 @@ void Pipeline::GetDetailedProgress(PipelineProgress &progress) {
 			progress.pipeline = op.GetOperatorProgress(client, *op.op_state, progress.pipeline);
 		}
 	}
-	// A sink with shared local states only combines them after its last pipeline: until then it has no
-	// progress of its own to add to that of this pipeline
+	// Skip the progress of a sink whose local states are shared: rows of a state that waits for the next
+	// pipeline are not sorted yet, so the progress of that pipeline would stand still
 	if (sink && !SharesLocalSinkStates()) {
 		lock_guard<mutex> guard(sink->lock);
 		if (sink->sink_state) {

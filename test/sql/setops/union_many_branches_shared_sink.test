@@ -51,10 +51,16 @@ SELECT id, num, s FROM {src} ORDER BY num DESC, s, id;
 
 # window
 
+query III nosort window_order_{threads}
+SELECT id, row_number() OVER (ORDER BY num, id), sum(id) OVER (ORDER BY num, id ROWS 3 PRECEDING) FROM {src} ORDER BY id;
+
 query III nosort window_{threads}
 SELECT id, row_number() OVER (PARTITION BY id % 53 ORDER BY num, id), sum(id) OVER (PARTITION BY s ORDER BY id) FROM {src} ORDER BY id;
 
-# hash join with the union on either side
+# hash join with the union on either side: keep the written sides, only a build side shares states
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
 
 query IIR nosort join_build_{threads}
 SELECT count(*), count(n.id), sum(n.num) FROM probe p JOIN {src} n ON n.id = p.id;
@@ -80,16 +86,25 @@ SELECT count(*), count(n.id), sum(n.num) FROM probe p FULL JOIN {src} n ON n.id 
 query IIR nosort full_join_probe_{threads}
 SELECT count(*), count(p.id), sum(n.num) FROM {src} n FULL JOIN probe p ON n.id = p.id;
 
+statement ok
+RESET disabled_optimizers;
+
 query I nosort semi_join_{threads}
 SELECT count(*) FROM probe p WHERE p.id IN (SELECT id FROM {src});
 
 query I nosort anti_join_{threads}
 SELECT count(*) FROM probe p WHERE p.id NOT IN (SELECT id FROM {src});
 
-# sinks on top of each other
+# sinks on top of each other, without the perfect hash aggregate
+
+statement ok
+SET perfect_ht_threshold=0;
 
 query IRI nosort nested_{threads}
 SELECT k, sum(total), max(rn) FROM (SELECT id % 17 AS k, sum(num) AS total, row_number() OVER (ORDER BY id % 17) AS rn FROM {src} GROUP BY 1 UNION ALL SELECT id % 19, sum(num), 0 FROM {src} GROUP BY 1) GROUP BY k ORDER BY k;
+
+statement ok
+RESET perfect_ht_threshold;
 
 # the branches inside a recursive CTE are executed once per iteration
 
@@ -122,10 +137,16 @@ SELECT id FROM (SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UN
 ----
 branch failed
 
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
 statement error
 SELECT sum(n.num) FROM probe p JOIN (SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UNION ALL SELECT id, num, s FROM t2 UNION ALL SELECT id, num, s FROM t3 UNION ALL SELECT id, num, s FROM t4 UNION ALL SELECT id, num, s FROM t5 UNION ALL SELECT id, num, s FROM t6 UNION ALL SELECT id, num, s FROM t7 UNION ALL SELECT id, num, s FROM t8 UNION ALL SELECT id, num, s FROM t9 UNION ALL SELECT id, num, s FROM t10 UNION ALL SELECT id, num, s FROM t11 UNION ALL SELECT id, num, s FROM t12 UNION ALL SELECT id, num, s FROM t13 UNION ALL SELECT id, num, s FROM t14 UNION ALL SELECT id, num, s FROM t15 UNION ALL SELECT id, num, s FROM t16 UNION ALL SELECT id, CASE WHEN id = 17100 THEN error('branch failed') ELSE num END, s FROM t17 UNION ALL SELECT id, num, s FROM t18 UNION ALL SELECT id, num, s FROM t19 UNION ALL SELECT id, num, s FROM t20 UNION ALL SELECT id, num, s FROM t21 UNION ALL SELECT id, num, s FROM t22 UNION ALL SELECT id, num, s FROM t23 UNION ALL SELECT id, num, s FROM t24 UNION ALL SELECT id, num, s FROM t25 UNION ALL SELECT id, num, s FROM t26 UNION ALL SELECT id, num, s FROM t27 UNION ALL SELECT id, num, s FROM t28 UNION ALL SELECT id, num, s FROM t29 UNION ALL SELECT id, num, s FROM t30 UNION ALL SELECT id, num, s FROM t31 UNION ALL SELECT id, num, s FROM t32 UNION ALL SELECT id, num, s FROM t33 UNION ALL SELECT id, num, s FROM t34 UNION ALL SELECT id, num, s FROM t35 UNION ALL SELECT id, num, s FROM t36 UNION ALL SELECT id, num, s FROM t37 UNION ALL SELECT id, num, s FROM t38 UNION ALL SELECT id, num, s FROM t39) n ON n.id = p.id;
 ----
 branch failed
+
+statement ok
+RESET disabled_optimizers;
 
 query IR
 SELECT count(*), sum(num) FROM vu;
