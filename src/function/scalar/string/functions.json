@@ -368,7 +368,7 @@
                     {"name": "name_list", "type": "VARCHAR[]"},
                     {"name": "options", "type": "VARCHAR"}
                 ],
-                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values. A set of optional regex `options` can be set.",
+                "description": "If `string` contains the `regex` pattern, returns the capturing groups as a struct with corresponding names from `name_list`; otherwise, returns a struct with the same keys and empty strings as values, or `string` as every value with option `k`. A set of optional regex `options` can be set.",
                 "example": "regexp_extract('John Doe', '([a-z]+) ([a-z]+)', ['first_name', 'last_name'], 'i')",
                 "categories": ["regex"]
             }

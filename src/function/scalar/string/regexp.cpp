@@ -26,32 +26,27 @@ using regexp_util::ParseRegexOptions;
 using regexp_util::TryParseConstantPattern;
 using regexp_util::VerifyUTF8Result;
 
+// Result for one capture group. On no match, `k` returns the original input.
+static inline string_t CaptureResult(const string_t &input, const duckdb_re2::StringPiece &group, bool match,
+                                     bool no_match_returns_input) {
+	if (!match) {
+		return no_match_returns_input ? input : string_t(nullptr, 0);
+	}
+	VerifyUTF8Result(group.data(), group.size());
+	return string_t(group.data(), UnsafeNumericCast<uint32_t>(group.size()));
+}
+
 // Zero-copy slice of capture group `group_index` from `input`'s buffer; caller must call
 // StringVector::AddHeapReference(result, source) first.
 static inline string_t ExtractCaptureGroup(const string_t &input, const RE2 &re, int8_t group_index,
                                            bool no_match_returns_input) {
 	if (group_index < 0 || group_index > re.NumberOfCapturingGroups()) {
-		return no_match_returns_input ? input : string_t(nullptr, 0);
+		return CaptureResult(input, duckdb_re2::StringPiece(), false, no_match_returns_input);
 	}
-	duckdb_re2::StringPiece in_piece(input.GetData(), input.GetSize());
+	auto in_piece = CreateStringPiece(input);
 	duckdb_re2::StringPiece submatch[10];
-	const int nsubmatch = group_index + 1;
-	if (re.Match(in_piece, 0, in_piece.size(), duckdb_re2::RE2::UNANCHORED, submatch, nsubmatch)) {
-		auto &group = submatch[group_index];
-		VerifyUTF8Result(group.data(), group.size());
-		return string_t(group.data(), UnsafeNumericCast<uint32_t>(group.size()));
-	}
-	return no_match_returns_input ? input : string_t(nullptr, 0);
-}
-
-// Result for one named capture after PartialMatchN. On no match, `k` returns the original input.
-static inline string_t ExtractStructCapture(const string_t &input, const duckdb_re2::StringPiece &extracted, bool match,
-                                            bool no_match_returns_input) {
-	if (!match) {
-		return no_match_returns_input ? input : string_t(nullptr, 0);
-	}
-	VerifyUTF8Result(extracted.data(), extracted.size());
-	return string_t(extracted.data(), UnsafeNumericCast<uint32_t>(extracted.size()));
+	const bool match = re.Match(in_piece, 0, in_piece.size(), duckdb_re2::RE2::UNANCHORED, submatch, group_index + 1);
+	return CaptureResult(input, submatch[group_index], match, no_match_returns_input);
 }
 
 static bool RegexOptionsEquals(const duckdb_re2::RE2::Options &opt_a, const duckdb_re2::RE2::Options &opt_b) {
@@ -336,6 +331,8 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 
 	auto &child_entries = StructVector::GetEntries(result);
 	const auto groupSize = child_entries.size();
+	// Read the input before referencing its StringBuffer: decompressing an FSST vector replaces the buffer
+	auto entries = input.Values<string_t>();
 	// Reference the 'input' StringBuffer, because we won't need to allocate new data
 	// for the result, all returned strings are substrings of the originals
 	for (auto &child_entry : child_entries) {
@@ -365,7 +362,7 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 				auto &child_entry = child_entries[col];
 				ConstantVector::SetNull(child_entry, false);
 				auto cdata = ConstantVector::GetData<string_t>(child_entry);
-				cdata[0] = ExtractStructCapture(idata[0], ws[col], match, info.no_match_returns_input);
+				cdata[0] = CaptureResult(idata[0], ws[col], match, info.no_match_returns_input);
 			}
 		}
 	} else {
@@ -378,7 +375,7 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 			child_entry.SetVectorType(VectorType::FLAT_VECTOR);
 		}
 
-		for (auto entry : input.Values<string_t>()) {
+		for (auto entry : entries) {
 			if (!entry.IsValid()) {
 				FlatVector::SetNull(result, entry.GetIndex(), true);
 				continue;
@@ -389,8 +386,7 @@ static void RegexExtractStructFunction(DataChunk &args, ExpressionState &state, 
 			for (size_t col = 0; col < child_entries.size(); ++col) {
 				auto &child_entry = child_entries[col];
 				auto cdata = FlatVector::GetDataMutable<string_t>(child_entry);
-				cdata[entry.GetIndex()] =
-				    ExtractStructCapture(entry.GetValue(), ws[col], match, info.no_match_returns_input);
+				cdata[entry.GetIndex()] = CaptureResult(entry.GetValue(), ws[col], match, info.no_match_returns_input);
 			}
 		}
 	}
