@@ -222,10 +222,21 @@ bool Time::TryConvertTimeTZ(const char *buf, idx_t len, idx_t &pos, dtime_tz_t &
 		if (!strict) {
 			// last chance, check if we can parse as timestamp
 			timestamp_t timestamp;
-			if (Timestamp::TryConvertTimestamp(buf, len, timestamp, true, nanos) == TimestampCastResult::SUCCESS) {
+			string_t timezone(nullptr, 0);
+			bool timestamp_has_offset;
+			if (Timestamp::TryConvertTimestampTZ(buf, len, timestamp, true, timestamp_has_offset, timezone, nanos) ==
+			    TimestampCastResult::SUCCESS) {
 				if (!timestamp.IsFinite()) {
 					return false;
 				}
+				if (!timezone.Empty()) {
+					if (!StringUtil::CIEquals(timezone.GetData(), timezone.GetSize(), "UTC", 3)) {
+						return false;
+					}
+					timestamp_has_offset = true;
+				}
+				has_offset = timestamp_has_offset;
+				// Timestamp parsing already applied the offset; don't attach the session offset again.
 				result = dtime_tz_t(Timestamp::GetTime(timestamp), 0);
 				return true;
 			}
