@@ -34,6 +34,11 @@ void WriteValueResult(const optional<VariantNode> &node, VectorWriter<VectorVari
 }
 
 void VariantValueFunction(DataChunk &input, ExpressionState &state, Vector &result) {
+	const auto path = VariantPathFunction::GetSinglePath(input, state);
+	if (path) {
+		VariantPathFunction::ExecuteUnaryVariant(input.data[0], *path, result, input.size(), WriteValueResult);
+		return;
+	}
 	VariantPathFunction::Execute<VectorVariantType>(input, state, result, WriteValueResult);
 }
 
