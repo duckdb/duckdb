@@ -220,13 +220,14 @@ class TestParallelLoadNative(unittest.TestCase):
         return completed, self.root / "duckdb_benchmark_data/fixture.duckdb"
 
     def check_parallel_load(self, benchmark_runner, threads=2):
-        with self.parquet_server(threads if benchmark_runner else 21) as (url, seen, concurrent):
+        import_count = 21
+        with self.parquet_server(threads if benchmark_runner else import_count) as (url, seen, concurrent):
             load = self.root / "load.sql"
             load.write_text(
                 "\n".join(
                     f"-- independent import {index}\nCREATE TABLE imported.t{index} AS\n"
                     f"SELECT *, 'literal;semicolon' AS text FROM read_parquet('{url}/{index}.parquet');"
-                    for index in range(21)
+                    for index in range(import_count)
                 )
             )
             schema = "CREATE SCHEMA imported;"
@@ -238,14 +239,15 @@ class TestParallelLoadNative(unittest.TestCase):
                 workload = SQLBenchmark(
                     query_dir=self.root,
                     extensions=("httpfs", "parquet"),
-                    init_sql=schema,
+                    # All imports must acquire an HTTP client before the server releases the first request.
+                    init_sql=f"SET http_client_pool_capacity = {import_count}; {schema}",
                     parallel_load_file=load,
                 )
                 completed = workload.initialize(self.cli, str(db), capture_output=True, timeout=40)
                 self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertTrue(concurrent.is_set())
-            self.assertEqual(len(seen), 21)
-            tables = " UNION ALL ".join(f"SELECT * FROM imported.t{index}" for index in range(21))
+            self.assertEqual(len(seen), import_count)
+            tables = " UNION ALL ".join(f"SELECT * FROM imported.t{index}" for index in range(import_count))
             result = run_sql(
                 self.cli,
                 str(db),
