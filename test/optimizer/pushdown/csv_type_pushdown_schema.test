@@ -60,9 +60,24 @@ FROM schema_scan();
 # without a custom schema the cast is still pushed into the reader
 query II
 EXPLAIN SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
-    auto_detect = false, columns = {'id': 'INTEGER', 's': 'VARCHAR'});
+    names = ['id', 's']);
 ----
 physical_plan	<!REGEX>:.*CAST.*
+
+query I
+SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
+    names = ['id', 's']) ORDER BY 1;
+----
+1
+2
+3
+
+# but not into a column whose type the user gave, because the reader has to check the values are of that type
+query II
+EXPLAIN SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
+    auto_detect = false, columns = {'id': 'INTEGER', 's': 'VARCHAR'});
+----
+physical_plan	<REGEX>:.*CAST.*
 
 query I
 SELECT CAST(id AS VARCHAR) FROM read_csv('{TEST_DIR}/type_pushdown_schema.csv', header = false,
