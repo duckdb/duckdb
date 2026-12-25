@@ -185,6 +185,9 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 	case LogicalOperatorType::LOGICAL_TOP_N:
 		result = LogicalTopN::Deserialize(deserializer);
 		break;
+	case LogicalOperatorType::LOGICAL_TRAMPOLINE:
+		result = LogicalTrampoline::Deserialize(deserializer);
+		break;
 	case LogicalOperatorType::LOGICAL_TRANSACTION:
 		result = LogicalTransaction::Deserialize(deserializer);
 		break;
@@ -214,6 +217,11 @@ unique_ptr<LogicalOperator> LogicalOperator::Deserialize(Deserializer &deseriali
 		auto &get = result->Cast<LogicalGet>();
 		if (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {
 			throw SerializationException("Table function %s rejected a serialized multi-column row filter", get.function.GetName());
+		}
+	} else if (type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {
+		auto &trampoline = result->Cast<LogicalTrampoline>();
+		if (trampoline.children.empty() || !TrampolineBranchLabels::IsValid(trampoline.branch_labels, trampoline.children.size() - 1)) {
+			throw SerializationException("Failed to deserialize logical operator: invalid trampoline branch labels");
 		}
 	}
 	return result;
@@ -347,6 +355,7 @@ void LogicalCTERef::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<Identifier>>(203, "bound_columns", bound_columns);
 	/* [Deleted] (CTEMaterialize) "materialized_cte" */
 	serializer.WritePropertyWithDefault<bool>(205, "is_recurring", is_recurring);
+	serializer.WritePropertyWithDefault<bool>(206, "is_frontier", is_frontier);
 }
 
 unique_ptr<LogicalOperator> LogicalCTERef::Deserialize(Deserializer &deserializer) {
@@ -357,6 +366,7 @@ unique_ptr<LogicalOperator> LogicalCTERef::Deserialize(Deserializer &deserialize
 	auto result = duckdb::unique_ptr<LogicalCTERef>(new LogicalCTERef(table_index, cte_index, std::move(chunk_types), std::move(bound_columns)));
 	deserializer.ReadDeletedProperty<CTEMaterialize>(204, "materialized_cte");
 	deserializer.ReadPropertyWithDefault<bool>(205, "is_recurring", result->is_recurring);
+	deserializer.ReadPropertyWithDefault<bool>(206, "is_frontier", result->is_frontier);
 	return std::move(result);
 }
 
@@ -943,6 +953,31 @@ unique_ptr<LogicalOperator> LogicalTopN::Deserialize(Deserializer &deserializer)
 	auto offset = deserializer.ReadPropertyWithDefault<idx_t>(202, "offset");
 	auto result = duckdb::unique_ptr<LogicalTopN>(new LogicalTopN(std::move(orders), limit, offset));
 	deserializer.ReadPropertyWithExplicitDefault<optional_idx>(203, "unpruned_offset", result->unpruned_offset, optional_idx());
+	return std::move(result);
+}
+
+void LogicalTrampoline::Serialize(Serializer &serializer) const {
+	LogicalOperator::Serialize(serializer);
+	serializer.WritePropertyWithDefault<Identifier>(200, "ctename", ctename);
+	serializer.WritePropertyWithDefault<TableIndex>(201, "table_index", table_index);
+	serializer.WritePropertyWithDefault<idx_t>(202, "column_count", column_count);
+	serializer.WritePropertyWithDefault<idx_t>(203, "selector_idx", selector_idx);
+	serializer.WritePropertyWithDefault<vector<TrampolineBranchOptions>>(204, "branch_options", branch_options);
+	serializer.WritePropertyWithDefault<bool>(205, "reads_frontier", reads_frontier);
+	serializer.WritePropertyWithDefault<bool>(206, "emit_distinct", emit_distinct);
+	serializer.WritePropertyWithDefault<vector<idx_t>>(207, "branch_labels", branch_labels, vector<idx_t>());
+}
+
+unique_ptr<LogicalOperator> LogicalTrampoline::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<LogicalTrampoline>(new LogicalTrampoline());
+	deserializer.ReadPropertyWithDefault<Identifier>(200, "ctename", result->ctename);
+	deserializer.ReadPropertyWithDefault<TableIndex>(201, "table_index", result->table_index);
+	deserializer.ReadPropertyWithDefault<idx_t>(202, "column_count", result->column_count);
+	deserializer.ReadPropertyWithDefault<idx_t>(203, "selector_idx", result->selector_idx);
+	deserializer.ReadPropertyWithDefault<vector<TrampolineBranchOptions>>(204, "branch_options", result->branch_options);
+	deserializer.ReadPropertyWithDefault<bool>(205, "reads_frontier", result->reads_frontier);
+	deserializer.ReadPropertyWithDefault<bool>(206, "emit_distinct", result->emit_distinct);
+	deserializer.ReadPropertyWithExplicitDefault<vector<idx_t>>(207, "branch_labels", result->branch_labels, vector<idx_t>());
 	return std::move(result);
 }
 

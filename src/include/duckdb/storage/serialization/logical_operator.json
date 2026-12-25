@@ -28,6 +28,11 @@
       "\tif (!get.RebindTableFilters(deserializer.Get<ClientContext &>())) {",
       "\t\tthrow SerializationException(\"Table function %s rejected a serialized multi-column row filter\", get.function.GetName());",
       "\t}",
+      "} else if (type == LogicalOperatorType::LOGICAL_TRAMPOLINE) {",
+      "\tauto &trampoline = result->Cast<LogicalTrampoline>();",
+      "\tif (trampoline.children.empty() || !TrampolineBranchLabels::IsValid(trampoline.branch_labels, trampoline.children.size() - 1)) {",
+      "\t\tthrow SerializationException(\"Failed to deserialize logical operator: invalid trampoline branch labels\");",
+      "\t}",
       "}"
     ]
   },
@@ -527,6 +532,11 @@
         "id": 205,
         "name": "is_recurring",
         "type": "bool"
+      },
+      {
+        "id": 206,
+        "name": "is_frontier",
+        "type": "bool"
       }
     ],
     "constructor": [
@@ -746,6 +756,54 @@
         "id": 207,
         "name": "internal_types",
         "type": "vector<LogicalType>"
+      }
+    ]
+  },
+  {
+    "class": "LogicalTrampoline",
+    "base": "LogicalOperator",
+    "enum": "LOGICAL_TRAMPOLINE",
+    "members": [
+      {
+        "id": 200,
+        "name": "ctename",
+        "type": "Identifier"
+      },
+      {
+        "id": 201,
+        "name": "table_index",
+        "type": "TableIndex"
+      },
+      {
+        "id": 202,
+        "name": "column_count",
+        "type": "idx_t"
+      },
+      {
+        "id": 203,
+        "name": "selector_idx",
+        "type": "idx_t"
+      },
+      {
+        "id": 204,
+        "name": "branch_options",
+        "type": "vector<TrampolineBranchOptions>"
+      },
+      {
+        "id": 205,
+        "name": "reads_frontier",
+        "type": "bool"
+      },
+      {
+        "id": 206,
+        "name": "emit_distinct",
+        "type": "bool"
+      },
+      {
+        "id": 207,
+        "name": "branch_labels",
+        "type": "vector<idx_t>",
+        "default": "vector<idx_t>()"
       }
     ]
   },

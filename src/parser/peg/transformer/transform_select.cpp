@@ -20,6 +20,8 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/tableref/at_clause.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
+#include "duckdb/parser/query_node/trampoline_cte_node.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
@@ -1098,7 +1100,15 @@ PEGTransformerFactory::FinalizeWithClauseTrampoline(PEGTransformer &transformer,
 		}
 		result.macros.push_back(std::move(*with_entry.macro));
 	} else {
-		if (is_recursive) {
+		auto &entry_node = with_entry.cte->query_node;
+		if (entry_node && entry_node->type == QueryNodeType::TRAMPOLINE_CTE_NODE) {
+			if (!is_recursive) {
+				throw ParserException("USING TRAMPOLINE requires WITH RECURSIVE");
+			}
+			auto &trampoline_node = entry_node->Cast<TrampolineCTENode>();
+			trampoline_node.ctename = with_entry.name;
+			trampoline_node.aliases = with_entry.cte->aliases;
+		} else if (is_recursive) {
 			auto &query_node = with_entry.cte->query_node;
 			if (!query_node) {
 				throw ParserException("Recursive CTEs with DML statements are not supported");
@@ -1152,12 +1162,10 @@ PEGTransformerFactory::TransformWithMacroOverload(PEGTransformer &transformer,
 	return macro_definition;
 }
 
-WithEntry PEGTransformerFactory::TransformWithCTEStatement(PEGTransformer &transformer,
-                                                           const Identifier &col_id_or_string,
-                                                           const optional<vector<string>> &column_aliases,
-                                                           optional<vector<unique_ptr<ParsedExpression>>> using_key,
-                                                           const optional<bool> &materialized,
-                                                           unique_ptr<TableRef> cte_body) {
+WithEntry PEGTransformerFactory::TransformWithCTEStatement(
+    PEGTransformer &transformer, const Identifier &col_id_or_string, const optional<vector<string>> &column_aliases,
+    optional<vector<unique_ptr<ParsedExpression>>> using_key, const optional<Identifier> &using_trampoline,
+    bool emit_distinct, const optional<bool> &materialized, unique_ptr<TableRef> cte_body) {
 	VerifyNonEmptyName(col_id_or_string, "CTE");
 	auto result = make_uniq<CommonTableExpressionInfo>();
 	if (column_aliases) {
@@ -1165,6 +1173,26 @@ WithEntry PEGTransformerFactory::TransformWithCTEStatement(PEGTransformer &trans
 	}
 	if (using_key) {
 		result->key_targets = std::move(*using_key);
+	}
+	D_ASSERT(cte_body->type == TableReferenceType::SUBQUERY);
+	auto &body_node = *cte_body->Cast<SubqueryRef>().subquery->node;
+	const auto is_trampoline_body = body_node.type == QueryNodeType::TRAMPOLINE_CTE_NODE;
+	if (using_trampoline) {
+		if (!is_trampoline_body) {
+			throw ParserException("USING TRAMPOLINE requires a trampoline CTE body with BRANCH clauses");
+		}
+		if (using_key) {
+			throw ParserException("USING KEY and USING TRAMPOLINE cannot be combined");
+		}
+		if (materialized) {
+			throw ParserException("a TRAMPOLINE CTE cannot have a materialization hint");
+		}
+		body_node.Cast<TrampolineCTENode>().selector = *using_trampoline;
+		body_node.Cast<TrampolineCTENode>().emit_distinct = emit_distinct;
+	} else if (is_trampoline_body) {
+		throw ParserException("BRANCH clauses in a CTE require USING TRAMPOLINE");
+	} else if (emit_distinct) {
+		throw ParserException("EMIT DISTINCT requires USING TRAMPOLINE");
 	}
 	if (materialized) {
 		// If this has a result, we know it is either NEVER or ALWAYS
@@ -1187,6 +1215,97 @@ unique_ptr<TableRef>
 PEGTransformerFactory::TransformCTESelectBody(PEGTransformer &transformer,
                                               unique_ptr<SelectStatement> select_statement_internal) {
 	return make_uniq<SubqueryRef>(std::move(select_statement_internal));
+}
+
+//! A rule of its own so the label carries its query location
+unique_ptr<ParsedExpression>
+PEGTransformerFactory::TransformTrampolineBranchLabel(PEGTransformer &transformer,
+                                                      unique_ptr<ParsedExpression> number_literal) {
+	return number_literal;
+}
+
+string PEGTransformerFactory::TransformTrampolineDistinctModifier(PEGTransformer &transformer) {
+	return "DISTINCT";
+}
+
+string PEGTransformerFactory::TransformTrampolineMergeModifier(PEGTransformer &transformer) {
+	return "MERGE";
+}
+
+string PEGTransformerFactory::TransformTrampolineTeeModifier(PEGTransformer &transformer) {
+	return "TEE";
+}
+
+TrampolineBranch PEGTransformerFactory::TransformTrampolineBranchClause(PEGTransformer &transformer,
+                                                                        unique_ptr<ParsedExpression> label,
+                                                                        const optional<vector<string>> &modifiers,
+                                                                        unique_ptr<SelectStatement> body) {
+	// the modifiers may appear in any order, each at most once
+	bool distinct = false;
+	bool merge = false;
+	bool tee = false;
+	if (modifiers) {
+		for (auto &modifier : *modifiers) {
+			auto &flag = modifier == "DISTINCT" ? distinct : modifier == "MERGE" ? merge : tee;
+			if (flag) {
+				throw ParserException(label->GetQueryLocation(), "BRANCH modifier %s is given more than once",
+				                      modifier);
+			}
+			flag = true;
+		}
+	}
+	if (distinct && merge) {
+		throw ParserException(label->GetQueryLocation(), "a BRANCH cannot be both DISTINCT and MERGE");
+	}
+	TrampolineBranchOptions options;
+	if (distinct) {
+		options.input_mode = TrampolineBranchInputMode::DISTINCT;
+	} else if (merge) {
+		options.input_mode = TrampolineBranchInputMode::MERGE;
+	}
+	options.tee = tee;
+	if (label->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+		throw ParserException(label->GetQueryLocation(), "BRANCH label must be an integer literal");
+	}
+	auto &label_literal = label->Cast<ConstantExpression>().GetLiteral();
+	int64_t label_number;
+	if (!label_literal.TryGetInt64(label_number)) {
+		if (label_literal.kind == LiteralKind::INTEGER) {
+			throw ParserException(label->GetQueryLocation(), "BRANCH label %s is out of range",
+			                      label_literal.ToString());
+		}
+		throw ParserException(label->GetQueryLocation(), "BRANCH label must be an integer literal");
+	}
+	if (label_number < 1) {
+		throw ParserException(label->GetQueryLocation(), "BRANCH labels start at 1; selector 0 emits a result row");
+	}
+	return TrampolineBranch {NumericCast<idx_t>(label_number), label->GetQueryLocation(), options, std::move(body)};
+}
+
+unique_ptr<TableRef> PEGTransformerFactory::TransformTrampolineCTEBody(PEGTransformer &transformer,
+                                                                       unique_ptr<SelectStatement> seed,
+                                                                       vector<TrampolineBranch> branches) {
+	auto node = make_uniq<TrampolineCTENode>();
+	node->seed = std::move(seed->node);
+	// labels are any distinct positive integers: the branches are stored in ascending label order
+	unordered_set<idx_t> seen_labels;
+	for (auto &branch : branches) {
+		if (!seen_labels.insert(branch.label).second) {
+			throw ParserException(branch.label_location, "duplicate BRANCH label %llu", branch.label);
+		}
+	}
+	std::sort(branches.begin(), branches.end(),
+	          [](const TrampolineBranch &a, const TrampolineBranch &b) { return a.label < b.label; });
+	vector<idx_t> labels;
+	for (auto &branch : branches) {
+		labels.push_back(branch.label);
+		node->branches.push_back(std::move(branch.statement->node));
+		node->branch_options.push_back(branch.options);
+	}
+	node->branch_labels = TrampolineBranchLabels::Normalize(std::move(labels));
+	auto statement = make_uniq<SelectStatement>();
+	statement->node = std::move(node);
+	return make_uniq<SubqueryRef>(std::move(statement));
 }
 
 unique_ptr<TableRef> PEGTransformerFactory::TransformCTEDMLBody(PEGTransformer &transformer,

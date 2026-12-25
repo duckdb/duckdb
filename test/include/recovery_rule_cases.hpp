@@ -118,6 +118,8 @@ static constexpr RecoveryRuleCase RECOVERY_RULE_CASES[] = {
     {"CteWithEquals", RecoveryRuleCaseKind::VALID, "WITH c AS (SELECT 1) SELECT * FROM c"},
     {"CteRecursiveAfterName", RecoveryRuleCaseKind::FIRES, "WITH c RECURSIVE AS (SELECT 1) SELECT * FROM c"},
     {"CteRecursiveAfterName", RecoveryRuleCaseKind::VALID, "WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c"},
+    {"CteRecursiveAfterName", RecoveryRuleCaseKind::OVERLAPS, "WITH MACRO RECURSIVE() AS TABLE (SELECT 1) SELECT * FROM RECURSIVE()"},
+    {"CteRecursiveAfterName", RecoveryRuleCaseKind::OVERLAPS, "WITH FUNCTION RECURSIVE() AS 42 SELECT RECURSIVE()"},
     {"CteRecursiveBeforeWith", RecoveryRuleCaseKind::FIRES, "RECURSIVE WITH c AS (SELECT 1) SELECT * FROM c"},
     {"CteRecursiveBeforeWith", RecoveryRuleCaseKind::VALID, "WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c"},
     {"CteRepeatedWith", RecoveryRuleCaseKind::FIRES, "WITH c AS (SELECT 1), WITH d AS (SELECT 2) SELECT * FROM c"},

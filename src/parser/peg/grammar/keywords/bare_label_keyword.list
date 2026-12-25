@@ -21,6 +21,7 @@ between
 bigint
 bit
 boolean
+branch
 cache
 call
 called
@@ -82,6 +83,7 @@ domain
 double
 drop
 each
+emit
 enable
 encoding
 encrypted
@@ -297,6 +299,7 @@ system
 tables
 tablespace
 target
+tee
 temp
 template
 temporary
@@ -304,6 +307,7 @@ text
 ties
 time
 timestamp
+trampoline
 transaction
 transform
 treat

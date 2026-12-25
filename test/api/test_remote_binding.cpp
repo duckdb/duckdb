@@ -536,6 +536,8 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.myschema.t3 AS SELECT 42 AS k"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.main.both_t AS SELECT 1 AS k"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.myschema.both_t AS SELECT 2 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.frontier"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.frontier.x AS SELECT 3 AS k"));
 	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	REQUIRE_NO_FAIL(con.Query("USE s.myschema"));
 	check({"SELECT * FROM t3", {}, false});
@@ -547,6 +549,8 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"DELETE FROM s.t3", {}, false});
 	// a schema that is written is pushed along
 	check({"SELECT * FROM s.myschema.t3", {"SELECT * FROM myschema.t3"}, false});
+	// a schema named frontier is an ordinary schema outside a trampoline: its catalog is stripped as any other
+	check({"SELECT * FROM s.frontier.x", {"SELECT * FROM frontier.x"}, false});
 	REQUIRE_NO_FAIL(con.Query("USE s"));
 
 	// the default table of a catalog, referenced by the name of the catalog, is not pushed as a table of that name

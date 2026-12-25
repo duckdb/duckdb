@@ -24,6 +24,9 @@
 
 namespace duckdb {
 
+RecursiveExecutorPool::RecursiveExecutorPool() = default;
+RecursiveExecutorPool::~RecursiveExecutorPool() = default;
+
 RecursiveCTEEpochProgress::RecursiveCTEEpochProgress() {
 }
 
@@ -174,15 +177,25 @@ void RecursiveCTEEpochMetrics::RecordPipelineExecution(RecursiveCTEPipelineMetri
 }
 
 RecursiveCTEMetrics::RecursiveCTEMetrics(ClientContext &context, const PhysicalRecursiveCTE &op_p)
+    : RecursiveCTEMetrics(context, op_p, 0) {
+	if (enabled) {
+		identity->invocation_id = op_p.NextMetricsInvocation();
+		for (auto &projection : op_p.keyed.state_projections) {
+			state_projected_payloads += projection.IsValid() ? 1 : 0;
+		}
+	}
+}
+
+RecursiveCTEMetrics::RecursiveCTEMetrics(ClientContext &context, const PhysicalOperator &op_p, idx_t invocation_id)
     : logger(context.GetContext().GetLoggerPtr()),
       enabled(logger && logger->ShouldLog(PhysicalOperatorLogType::NAME, PhysicalOperatorLogType::LEVEL)) {
 	if (enabled) {
-		identity = make_uniq<RecursiveCTELogIdentity>(op_p.type, op_p.NextMetricsInvocation());
+		identity = make_uniq<RecursiveCTELogIdentity>(op_p.type, invocation_id);
+		if (op_p.type == PhysicalOperatorType::TRAMPOLINE) {
+			identity->class_name = "PhysicalTrampoline";
+		}
 		for (const auto &entry : op_p.ParamsToString()) {
 			identity->operator_parameters.emplace_back(entry.first, entry.second);
-		}
-		for (auto &projection : op_p.keyed.state_projections) {
-			state_projected_payloads += projection.IsValid() ? 1 : 0;
 		}
 	}
 }
@@ -258,11 +271,17 @@ void RecursiveCTEMetrics::LogDistinctPromotion(idx_t partitions, idx_t migrated_
 	}
 	D_ASSERT(identity);
 	DUCKDB_LOG(logger, PhysicalOperatorLogType, identity->operator_type, identity->operator_parameters,
-	           "PhysicalRecursiveCTE", "DistinctPromoted",
+	           identity->class_name, "DistinctPromoted",
 	           {{"invocation_id", to_string(identity->invocation_id)},
 	            {"partitions", to_string(partitions)},
 	            {"migrated_rows", to_string(migrated_rows)},
 	            {"elapsed_us", to_string(elapsed_us_p)}});
+}
+
+//! For operators without partial key indexes; the vector type needs the complete
+//! key-index class, which callers of this overload do not see
+void RecursiveCTEMetrics::Log() const {
+	Log(vector<unique_ptr<RecursiveCTEPartialKeyIndex>>());
 }
 
 void RecursiveCTEMetrics::Log(const vector<unique_ptr<RecursiveCTEPartialKeyIndex>> &partial_key_indexes) const {
@@ -277,7 +296,7 @@ void RecursiveCTEMetrics::Log(const vector<unique_ptr<RecursiveCTEPartialKeyInde
 		partial_index_bytes += index->SizeInBytes();
 	}
 	DUCKDB_LOG(logger, PhysicalOperatorLogType, identity->operator_type, identity->operator_parameters,
-	           "PhysicalRecursiveCTE", "RuntimeMetrics",
+	           identity->class_name, "RuntimeMetrics",
 	           {{"invocation_id", to_string(identity->invocation_id)},
 	            {"epochs", to_string(epochs)},
 	            {"scheduled_workers", to_string(scheduled_workers)},
@@ -314,7 +333,7 @@ void RecursiveCTEMetrics::LogEpochSummary(const RecursiveCTEEpochMetrics &epoch_
 	const auto distinct_inserted_rows = epoch_metrics.distinct_inserted_rows.load();
 	D_ASSERT(distinct_inserted_rows <= distinct_candidate_rows);
 	DUCKDB_LOG(
-	    logger, PhysicalOperatorLogType, identity->operator_type, identity->operator_parameters, "PhysicalRecursiveCTE",
+	    logger, PhysicalOperatorLogType, identity->operator_type, identity->operator_parameters, identity->class_name,
 	    "EpochSummary",
 	    {{"invocation_id", to_string(identity->invocation_id)},
 	     {"epochs", to_string(epoch_metrics.frontier_rows.count)},
@@ -731,6 +750,7 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 		}
 		auto &pipeline = *stage.pipeline;
 		bool has_source_tasks = false;
+		bool has_parallel_source = false;
 		if (stage.type == PipelineScheduleStageType::EXECUTE) {
 			plan->execute_pipeline_count++;
 			auto source = pipeline.GetSource();
@@ -748,11 +768,21 @@ BuildRecursivePipelineSchedulePlan(const vector<shared_ptr<MetaPipeline>> &meta_
 					plan->invalidate_operators.push_back(op_ref);
 				}
 			}
+			// capability alone (e.g. a dormant hash-join cleanup source) must not count as
+			// independent source work, so only concrete scans qualify
+			has_parallel_source =
+			    source && source->ParallelSource() && source->type == PhysicalOperatorType::TABLE_SCAN;
+			plan->has_parallel_source = plan->has_parallel_source || has_parallel_source;
+			if ((has_parallel_source || has_source_tasks) &&
+			    invariant_build_pipelines.find(pipeline) == invariant_build_pipelines.end()) {
+				plan->max_independent_source_rows =
+				    MaxValue(plan->max_independent_source_rows, source->estimated_cardinality);
+			}
 		}
 		recursive_stage_indices[stage_idx] = plan->stages.size();
 		auto metric_type = pipeline_metric_types.find(pipeline);
 		D_ASSERT(metric_type != pipeline_metric_types.end());
-		plan->stages.emplace_back(stage.type, pipeline, has_source_tasks, metric_type->second,
+		plan->stages.emplace_back(stage.type, pipeline, has_source_tasks, has_parallel_source, metric_type->second,
 		                          invariant_build_pipelines.find(pipeline) != invariant_build_pipelines.end());
 	}
 	for (idx_t stage_idx = 0; stage_idx < schedule->stages.size(); stage_idx++) {
@@ -795,7 +825,8 @@ static bool ContainsVisibleRecursiveScanInternal(const PhysicalOperator &op, Tab
 		return false;
 	}
 	if (op.type == PhysicalOperatorType::RECURSIVE_CTE_SCAN ||
-	    op.type == PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) {
+	    op.type == PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN ||
+	    op.type == PhysicalOperatorType::TRAMPOLINE_FRONTIER_SCAN) {
 		auto &scan = op.Cast<PhysicalColumnDataScan>();
 		if (scan.cte_index == cte_index) {
 			return true;
@@ -832,7 +863,8 @@ void CountDirectRecursiveReferences(const PhysicalOperator &op, TableIndex cte_i
 		return;
 	}
 	if (op.type != PhysicalOperatorType::RECURSIVE_CTE_SCAN &&
-	    op.type != PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN) {
+	    op.type != PhysicalOperatorType::RECURSIVE_RECURRING_CTE_SCAN &&
+	    op.type != PhysicalOperatorType::TRAMPOLINE_FRONTIER_SCAN) {
 		return;
 	}
 	auto &scan = op.Cast<PhysicalColumnDataScan>();
@@ -842,6 +874,7 @@ void CountDirectRecursiveReferences(const PhysicalOperator &op, TableIndex cte_i
 	if (op.type == PhysicalOperatorType::RECURSIVE_CTE_SCAN) {
 		references.frontier_scans++;
 	} else {
+		// the trampoline's round snapshot changes between rounds like the recurring table
 		references.recurring_scans++;
 	}
 }
@@ -1034,6 +1067,8 @@ bool InvariantRecursiveBuildsRemainReusable(const reference_set_t<const MetaPipe
 	return true;
 }
 
+//! Retention accounting lives beside the state transitions it describes, shared by the
+//! recursive CTE and the trampoline so the counters cannot drift between callers.
 void RecordInvariantRetentionTransition(RecursiveCTEMetrics &metrics,
                                         const reference_set_t<const MetaPipeline> &invariant_meta_pipelines) {
 	for (auto &meta_pipeline : invariant_meta_pipelines) {
@@ -1068,12 +1103,15 @@ void ScheduleRecursivePlan(const RecursiveCTEPipelineSchedulePlan &plan, const R
 	for (auto &stage : plan.stages) {
 		auto pipeline = stage.pipeline.get().shared_from_this();
 		switch (stage.type) {
-		case PipelineScheduleStageType::EXECUTE:
+		case PipelineScheduleStageType::EXECUTE: {
+			const auto source_sized =
+			    stage.has_source_tasks || (context.scan_sources_use_source_workers && stage.has_parallel_source);
 			events.push_back(make_shared_ptr<RecursiveCTEPipelineEvent>(
 			    std::move(pipeline), context,
-			    stage.is_invariant_build ? configured_threads : parallelism.WorkerCount(stage.has_source_tasks),
+			    stage.is_invariant_build ? configured_threads : parallelism.WorkerCount(source_sized),
 			    stage.metric_type));
 			break;
+		}
 		case PipelineScheduleStageType::PREPARE_FINISH:
 			events.push_back(make_shared_ptr<PipelinePrepareFinishEvent>(std::move(pipeline)));
 			break;
@@ -1189,6 +1227,12 @@ static bool DriveRecursiveInlinePlanInternal(RecursiveSchedulingContext context,
 			pipeline.PrepareFinalize();
 			break;
 		case PipelineScheduleStageType::FINISH: {
+			if (stage.trivial_finish) {
+				// the sink has no finalize work and no operator on this pipeline requires
+				// finalization, so the finish event machinery is skipped
+				pipeline.GetSink()->sink_state->state = SinkFinalizeType::READY;
+				break;
+			}
 			if (progress.step == RecursiveCTEStageStep::START) {
 				progress.stage_event = make_shared_ptr<RecursiveCTEInlineFinishEvent>(pipeline);
 				auto wake = make_shared_ptr<RecursiveCTEWakeEvent>(executor, interrupt_state);
@@ -1267,32 +1311,40 @@ void GatherColumnDataScans(const PhysicalOperator &op, vector<const_reference<Ph
 	}
 }
 
-static void GatherRecursiveScansInternal(PhysicalOperator &op, TableIndex cte_index,
-                                         vector<reference<PhysicalColumnDataScan>> &recursive_scans,
-                                         reference_set_t<const PhysicalOperator> &visited) {
+//! One scan-discovery traversal for every CTE scan kind: walks the owned children plus
+//! the delim join's hidden join and distinct operators, deduplicated by a visited set
+static void GatherCTEScansInternal(PhysicalOperator &op, PhysicalOperatorType scan_type, TableIndex cte_index,
+                                   vector<reference<PhysicalColumnDataScan>> &scans,
+                                   reference_set_t<const PhysicalOperator> &visited) {
 	if (!visited.insert(op).second) {
 		return;
 	}
-	if (op.type == PhysicalOperatorType::RECURSIVE_CTE_SCAN) {
+	if (op.type == scan_type) {
 		auto &scan = op.Cast<PhysicalColumnDataScan>();
 		if (scan.cte_index == cte_index) {
-			recursive_scans.push_back(scan);
+			scans.push_back(scan);
 		}
 	}
 	for (auto &child : op.children) {
-		GatherRecursiveScansInternal(child.get(), cte_index, recursive_scans, visited);
+		GatherCTEScansInternal(child.get(), scan_type, cte_index, scans, visited);
 	}
 	if (op.type == PhysicalOperatorType::LEFT_DELIM_JOIN || op.type == PhysicalOperatorType::RIGHT_DELIM_JOIN) {
 		auto &delim_join = op.Cast<PhysicalDelimJoin>();
-		GatherRecursiveScansInternal(delim_join.join, cte_index, recursive_scans, visited);
-		GatherRecursiveScansInternal(delim_join.distinct, cte_index, recursive_scans, visited);
+		GatherCTEScansInternal(delim_join.join, scan_type, cte_index, scans, visited);
+		GatherCTEScansInternal(delim_join.distinct, scan_type, cte_index, scans, visited);
 	}
 }
 
 void GatherRecursiveScans(PhysicalOperator &op, TableIndex cte_index,
                           vector<reference<PhysicalColumnDataScan>> &recursive_scans) {
 	reference_set_t<const PhysicalOperator> visited;
-	GatherRecursiveScansInternal(op, cte_index, recursive_scans, visited);
+	GatherCTEScansInternal(op, PhysicalOperatorType::RECURSIVE_CTE_SCAN, cte_index, recursive_scans, visited);
+}
+
+void GatherFrontierScans(PhysicalOperator &op, TableIndex cte_index,
+                         vector<reference<PhysicalColumnDataScan>> &frontier_scans) {
+	reference_set_t<const PhysicalOperator> visited;
+	GatherCTEScansInternal(op, PhysicalOperatorType::TRAMPOLINE_FRONTIER_SCAN, cte_index, frontier_scans, visited);
 }
 
 } // namespace duckdb

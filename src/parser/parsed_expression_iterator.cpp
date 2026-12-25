@@ -3,6 +3,7 @@
 #include "duckdb/parser/expression/list.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/trampoline_cte_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
@@ -218,6 +219,15 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 		Visit(*rcte_node.right);
 		break;
 	}
+	case QueryNodeType::TRAMPOLINE_CTE_NODE: {
+		// the trampoline node owns no expressions of its own, only the seed and branch query nodes
+		auto &tramp_node = node.Cast<TrampolineCTENode>();
+		Visit(*tramp_node.seed);
+		for (auto &branch : tramp_node.branches) {
+			Visit(*branch);
+		}
+		break;
+	}
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
 		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
@@ -420,6 +430,14 @@ void ParsedExpressionIterator::EnumerateQueryNodes(QueryNode &node,
 		EnumerateQueryNodes(*expr, callback);
 	};
 	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(node);
+}
+
+void ParsedExpressionIterator::EnumerateQueryNodes(TableRef &ref,
+                                                   const std::function<void(QueryNode &node)> &callback) {
+	std::function<void(unique_ptr<ParsedExpression> &)> expr_callback = [&](unique_ptr<ParsedExpression> &expr) {
+		EnumerateQueryNodes(*expr, callback);
+	};
+	QueryExpressionIterator {expr_callback, DefaultRefCallback, true, callback}.Visit(ref);
 }
 
 void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expression,

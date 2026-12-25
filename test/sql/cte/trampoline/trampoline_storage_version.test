@@ -1,0 +1,235 @@
+# name: test/sql/cte/trampoline/trampoline_storage_version.test
+# description: Stored trampoline CTEs require storage version v2.1.0, older files stay readable by older engines
+# group: [trampoline]
+
+# triggers cannot be catalog-qualified, USE switches to their database and back to scratch
+statement ok
+ATTACH ':memory:' AS scratch;
+
+# v2.0.0, the default storage version, cannot store a trampoline query node
+statement ok
+ATTACH '{TEST_DIR}/trampoline_storage_v200.db' AS old_db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE old_db.src AS SELECT 3 AS k;
+
+statement ok
+CREATE TABLE old_db.log (n INTEGER);
+
+statement error
+CREATE VIEW old_db.v AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 0)
+	BRANCH 1: (SELECT CASE WHEN n < 2 THEN 1 ELSE 0 END, n + 1 FROM t)
+) SELECT n FROM t;
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported for storage versions v2\.1\.0 and higher.*ATTACH with \(STORAGE_VERSION v2\.1\.0\), or create a TEMP view.*
+
+# a trampoline nested in a subquery expression, a set operation child and a subquery table reference
+statement error
+CREATE VIEW old_db.v AS SELECT k FROM old_db.src WHERE EXISTS (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n + 1 FROM t)) SELECT n FROM t
+);
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*
+
+statement error
+CREATE VIEW old_db.v AS SELECT 1 AS n UNION ALL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n + 1 FROM t)) SELECT n FROM t
+);
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*
+
+statement error
+CREATE VIEW old_db.v AS SELECT * FROM (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n + 1 FROM t)) SELECT n FROM t
+) s;
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*
+
+statement error
+CREATE MACRO old_db.tm(x) AS TABLE WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, x)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT n FROM t;
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*TEMP macro.*
+
+statement error
+CREATE MACRO old_db.sm(x) AS (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, x)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT max(n) FROM t);
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*TEMP macro.*
+
+statement ok
+USE old_db;
+
+statement error
+CREATE TRIGGER tr AFTER INSERT ON src INSERT INTO log
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n + 1 FROM t)) SELECT n FROM t;
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*TEMP trigger.*
+
+statement ok
+USE scratch;
+
+# ordinary recursive CTEs are stored as before
+statement ok
+CREATE VIEW old_db.rv AS WITH RECURSIVE r(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM r WHERE n < 2) SELECT n FROM r;
+
+# temporary objects are never written to the file
+statement ok
+CREATE TEMP VIEW tv AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, k FROM old_db.src)
+	BRANCH 1: (SELECT 0, n * 10 FROM t)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM tv;
+----
+30
+
+statement ok
+CREATE TEMP MACRO tsm(x) AS (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, x)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT max(n) FROM t);
+
+query I
+SELECT tsm(41);
+----
+42
+
+statement ok
+DETACH old_db;
+
+# the rejected statements left no trace, the file still opens with only the plain view
+statement ok
+ATTACH '{TEST_DIR}/trampoline_storage_v200.db' AS old_db;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'old_db' AND NOT internal;
+----
+1
+
+query I
+SELECT * FROM old_db.rv ORDER BY n;
+----
+0
+1
+2
+
+# in-memory databases are never serialized
+statement ok
+ATTACH ':memory:' AS mem_db;
+
+statement ok
+CREATE VIEW mem_db.v AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, 5)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT n FROM t;
+
+query I
+SELECT * FROM mem_db.v;
+----
+6
+
+# COPY FROM DATABASE bypasses the CREATE binder and is gated as well
+statement error
+COPY FROM DATABASE mem_db TO old_db;
+----
+<REGEX>:Binder Error: USING TRAMPOLINE CTEs are only supported.*
+
+statement ok
+DETACH old_db;
+
+# v2.1.0 stores trampoline views, macros and triggers across a restart
+statement ok
+ATTACH '{TEST_DIR}/trampoline_storage_v210.db' AS new_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE new_db.src AS SELECT 3 AS k;
+
+statement ok
+CREATE TABLE new_db.log (n INTEGER);
+
+statement ok
+CREATE VIEW new_db.v AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, k FROM new_db.src)
+	BRANCH 1: (SELECT CASE WHEN n < 5 THEN 2 ELSE 0 END, n + 1 FROM t)
+	BRANCH 2: (SELECT 1, n * 2 FROM t)
+) SELECT n FROM t;
+
+statement ok
+CREATE MACRO new_db.tm(x) AS TABLE WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, x)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT n FROM t;
+
+statement ok
+CREATE MACRO new_db.sm(x) AS (WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1, x)
+	BRANCH 1: (SELECT 0, n + 1 FROM t)
+) SELECT max(n) FROM t);
+
+statement ok
+USE new_db;
+
+statement ok
+CREATE TRIGGER tr AFTER INSERT ON src INSERT INTO log
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 1, 0) BRANCH 1: (SELECT 0, n + 7 FROM t)) SELECT n FROM t;
+
+statement ok
+USE scratch;
+
+statement ok
+DETACH new_db;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_storage_v210.db' AS new_db;
+
+query I
+SELECT * FROM new_db.v;
+----
+9
+
+query I
+SELECT * FROM new_db.tm(10);
+----
+11
+
+query I
+SELECT new_db.sm(20);
+----
+21
+
+statement ok
+USE new_db;
+
+statement ok
+INSERT INTO src VALUES (4);
+
+statement ok
+USE scratch;
+
+query I
+SELECT * FROM new_db.log;
+----
+7
+
+# a checkpoint writes the stored queries again
+statement ok
+CHECKPOINT new_db;
+
+statement ok
+DETACH new_db;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_storage_v210.db' AS new_db;
+
+query I
+SELECT * FROM new_db.v ORDER BY ALL;
+----
+9
+11

@@ -1,0 +1,412 @@
+# name: test/sql/cte/trampoline/trampoline_sparse_labels.test
+# description: BRANCH labels are any distinct positive integers, in any order; selector 0 still emits
+# group: [trampoline]
+
+# gaps and an arbitrary order
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 10, 0)
+	BRANCH 20: (SELECT 0, n + 100 FROM t)
+	BRANCH 10: (SELECT 20, n + 1 FROM t)
+	BRANCH 7: (SELECT 0, -1 FROM t)
+) SELECT * FROM t;
+----
+0	101
+
+# large labels route through a binary search instead of a table
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1000000, 0)
+	BRANCH 1000000: (SELECT CASE WHEN n < 3 THEN 1000000 ELSE 5 END, n + 1 FROM t)
+	BRANCH 5: (SELECT 0, n * 10 FROM t)
+) SELECT * FROM t;
+----
+0	40
+
+# the largest label
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 9223372036854775807, 0)
+	BRANCH 9223372036854775807: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 42, 0)
+	BRANCH 42: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+# a selector value naming no branch lists the valid values, for small and for large labels
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 5, 0)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 3: (SELECT 0, n FROM t)
+	BRANCH 7: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value 5 \(expected 0 or one of 1, 3, 7\).*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 6, 0)
+	BRANCH 5: (SELECT 0, n FROM t)
+	BRANCH 1000000: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value 6 \(expected 0 or one of 5, 1000000\).*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT -1, 0)
+	BRANCH 5: (SELECT 0, n FROM t)
+	BRANCH 1000000: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value -1 \(expected 0 or one of 5, 1000000\).*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT NULL::INTEGER, 0)
+	BRANCH 3: (SELECT 0, n FROM t)
+	BRANCH 8: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Invalid Input Error: TRAMPOLINE branch selector value may not be NULL \(expected 0 or one of 3, 8\).*
+
+# contiguous labels keep their message
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 3, 0)
+	BRANCH 2: (SELECT 0, n FROM t)
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Invalid Input Error: Invalid TRAMPOLINE branch selector value 3 \(expected 0 to 2\).*
+
+# a label must fit the selector type, signed or unsigned
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::TINYINT, 0)
+	BRANCH 1: (SELECT CASE WHEN n < 1 THEN 1000 ELSE 0 END, n + 1 FROM t)
+	BRANCH 1000: (SELECT 0, n + 100 FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 1000 of TRAMPOLINE CTE "t" is out of range for the TINYINT selector column "b" \(at most 127\).*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::SMALLINT, 0)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 32768: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 32768 of TRAMPOLINE CTE "t" is out of range for the SMALLINT selector column "b" \(at most 32767\).*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 255::UTINYINT, 0)
+	BRANCH 255: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UTINYINT, 0)
+	BRANCH 256: (SELECT 0, n + 1 FROM t)
+	BRANCH 1: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 256 of TRAMPOLINE CTE "t" is out of range for the UTINYINT selector column "b" \(at most 255\).*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::INTEGER, 0)
+	BRANCH 1: (SELECT 2147483647, n + 1 FROM t)
+	BRANCH 2147483647: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	2
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UINTEGER, 0)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 4294967296: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Binder Error: BRANCH label 4294967296 of TRAMPOLINE CTE "t" is out of range for the UINTEGER selector column "b" \(at most 4294967295\).*
+
+# a UBIGINT selector takes labels up to the BIGINT maximum, the parser's bound
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 9223372036854775807::UBIGINT, 0)
+	BRANCH 9223372036854775807: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+0	1
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1::UBIGINT, 0)
+	BRANCH 9223372036854775808: (SELECT 0, n + 1 FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Parser Error: BRANCH label 9223372036854775808 is out of range.*
+
+# duplicates and label 0 are still rejected
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 5, 0)
+	BRANCH 5: (SELECT 0, n FROM t)
+	BRANCH 1: (SELECT 0, n FROM t)
+	BRANCH 5: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Parser Error: duplicate BRANCH label 5.*
+
+statement error
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 5, 0)
+	BRANCH 5: (SELECT 0, n FROM t)
+	BRANCH 0: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+<REGEX>:Parser Error: BRANCH labels start at 1.*
+
+# wave merging maps constant CASE targets through the labels
+query II
+EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 10, 0)
+	BRANCH 10: (SELECT CASE WHEN n < 5 THEN 10 ELSE 0 END, n + 1 FROM t)
+	BRANCH 20: (SELECT 0, count(*)::INTEGER FROM t)
+) SELECT * FROM t;
+----
+physical_plan	<REGEX>:.*Waves: mixed.*Merged Branches: 10.*
+
+# a constant naming no label makes the targets unknown, as an out-of-range one does
+query II
+EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 10, 0)
+	BRANCH 10: (SELECT CASE WHEN n < 5 THEN 10 WHEN n = 100 THEN 99 ELSE 0 END, n + 1 FROM t)
+	BRANCH 20: (SELECT 0, count(*)::INTEGER FROM t)
+) SELECT * FROM t;
+----
+physical_plan	<REGEX>:.*Waves: per-batch.*
+
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 10, 0)
+	BRANCH 10: (SELECT CASE WHEN n < 5 THEN 10 ELSE 0 END, n + 1 FROM t)
+	BRANCH 20: (SELECT 0, count(*)::INTEGER FROM t)
+) SELECT * FROM t;
+----
+0	6
+
+# nonlinear fan-in: two waves arrive at branch 300 and are counted separately, unless it merges them
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (100, 0), (200, 0))
+	BRANCH 100: (SELECT 300, 1 FROM t)
+	BRANCH 200: (SELECT 300, 1 FROM t)
+	BRANCH 300: (SELECT 0, count(*)::INTEGER FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+1
+1
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (100, 0), (200, 0))
+	BRANCH 100: (SELECT 300, 1 FROM t)
+	BRANCH 200: (SELECT 300, 1 FROM t)
+	BRANCH 300 MERGE: (SELECT 0, count(*)::INTEGER FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+2
+
+# branch modifiers with sparse labels, and EXPLAIN lists the labels
+query II
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 50, 0)
+	BRANCH 50 TEE: (SELECT CASE WHEN n < 3 THEN 50 ELSE 0 END, n + 1 FROM t)
+) SELECT b, n FROM t ORDER BY n;
+----
+0	0
+0	1
+0	2
+0	3
+0	4
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (9, 1), (9, 1), (9, 2))
+	BRANCH 9 DISTINCT: (SELECT 0, n FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+1
+2
+
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) EMIT DISTINCT AS (
+	(VALUES (9, 1), (9, 1), (9, 2))
+	BRANCH 9: (SELECT 0, n FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+1
+2
+
+query II
+EXPLAIN WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 10, 0)
+	BRANCH 10 TEE: (SELECT CASE WHEN n < 5 THEN 10 ELSE 30 END, n + 1 FROM t)
+	BRANCH 30 MERGE: (SELECT 0, n FROM t)
+	BRANCH 7 DISTINCT: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+----
+physical_plan	<REGEX>:.*Tee Branches: 10.*Distinct Branches: 7.*Merge Branches: 30.*
+
+# frontier reads under rounds
+query I
+WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(VALUES (1000000, 1), (5, 2))
+	BRANCH 5: (SELECT 0, n + (SELECT count(*) FROM frontier.t)::INTEGER FROM t)
+	BRANCH 1000000: (SELECT 0, n + (SELECT count(*) FROM frontier.t)::INTEGER * 10 FROM t)
+) SELECT n FROM t ORDER BY n;
+----
+4
+21
+
+# correlated
+query II
+SELECT o.k, q.n FROM (VALUES (1), (2), (3)) o(k), LATERAL (
+	WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+		(SELECT CASE WHEN o.k = 2 THEN 0 ELSE 70 END, o.k)
+		BRANCH 70: (SELECT CASE WHEN n < 5 THEN 70 ELSE 9 END, n + 1 FROM t)
+		BRANCH 9: (SELECT 0, n * 100 + o.k FROM t)
+	) SELECT n FROM t
+) q ORDER BY ALL;
+----
+1	601
+2	2
+3	603
+
+# a view stores the labels (TEMP: the default storage of the persistent configs predates v2.1.0),
+# and a prepared statement re-executes with them
+statement ok
+CREATE TEMP VIEW sparse_view AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 20, 0)
+	BRANCH 20: (SELECT 0, n + 1 FROM t)
+	BRANCH 3 TEE: (SELECT 0, n FROM t)
+) SELECT * FROM t;
+
+query I
+SELECT sql LIKE '%BRANCH 3 TEE: (SELECT 0, n FROM t) BRANCH 20: %' FROM duckdb_views() WHERE view_name = 'sparse_view';
+----
+true
+
+query II
+SELECT * FROM sparse_view;
+----
+0	1
+
+statement ok
+PREPARE sparse_prepared AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1000000, $1::INTEGER)
+	BRANCH 1000000: (SELECT CASE WHEN n < 3 THEN 1000000 ELSE 5 END, n + 1 FROM t)
+	BRANCH 5: (SELECT 0, n * 10 FROM t)
+) SELECT n FROM t;
+
+query I
+EXECUTE sparse_prepared(0);
+----
+40
+
+query I
+EXECUTE sparse_prepared(10);
+----
+110
+
+# a persistent view at v2.1.0 survives DETACH and re-ATTACH
+require skip_reload
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_sparse_labels.db' AS sparse_db (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE VIEW sparse_db.v AS WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS (
+	(SELECT 1000000, 0)
+	BRANCH 1000000: (SELECT CASE WHEN n < 3 THEN 1000000 ELSE 5 END, n + 1 FROM t)
+	BRANCH 5: (SELECT 0, n * 10 FROM t)
+) SELECT n FROM t;
+
+statement ok
+DETACH sparse_db;
+
+statement ok
+ATTACH '{TEST_DIR}/trampoline_sparse_labels.db' AS sparse_db;
+
+query I
+SELECT * FROM sparse_db.v;
+----
+40
+
+# deserialization accepts only the label lists the parser produces
+require json
+
+# trampoline nodes serialize from v2.1.0 on, also under the v1.x storage test configs
+statement ok
+SET storage_compatibility_version = 'v2.1.0';
+
+statement ok
+SET VARIABLE sparse_json = json_serialize_sql('WITH RECURSIVE t(b, n) USING TRAMPOLINE (b) AS ((SELECT 7::UBIGINT, 0) BRANCH 7: (SELECT 0, n + 1 FROM t) BRANCH 9: (SELECT 0, n FROM t)) SELECT * FROM t');
+
+query I
+SELECT json_deserialize_sql(getvariable('sparse_json'));
+----
+WITH RECURSIVE t (b, n) USING TRAMPOLINE (b) AS ((SELECT CAST(7 AS UBIGINT), 0) BRANCH 7: (SELECT 0, (n + 1) FROM t) BRANCH 9: (SELECT 0, n FROM t)) SELECT * FROM t
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,18446744073709551615]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,9223372036854775808]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[0,9]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[9,7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT json_deserialize_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+statement error
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,18446744073709551615]'));
+----
+<REGEX>:Serialization Error: Failed to deserialize query node: invalid trampoline branch labels.*
+
+query II
+SELECT * FROM json_execute_serialized_sql(replace(getvariable('sparse_json'), '"branch_labels":[7,9]', '"branch_labels":[7,9223372036854775807]'));
+----
+0	1
