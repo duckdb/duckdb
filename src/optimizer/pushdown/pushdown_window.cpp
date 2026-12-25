@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/window_function.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -236,7 +237,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownWindow(unique_ptr<LogicalOpe
 		ExtractFilterBindings(*filters.at(i)->filter, bindings);
 		// Also a filter that compares a partition expression of every window expression with constants, when the
 		// window expressions can run for fewer partitions.
-		if ((CanPushdownFilter(window_exprs_partition_bindings, bindings) ||
+		if (((CanPushdownFilter(window_exprs_partition_bindings, bindings) &&
+		      FilterCombiner::TreatsEqualValuesAlike(*filters.at(i)->filter)) ||
 		     (only_ranks && ComparesWindowPartitions(window, *filters.at(i)->filter))) &&
 		    !filters.at(i)->filter->IsVolatile()) {
 			pushdown.filters.push_back(std::move(filters.at(i)));
