@@ -33,3 +33,14 @@ query I
 SELECT strptime('2020-01-01 10:00:00.123456789', '%Y-%m-%d %H:%M:%S.%n')::VARCHAR;
 ----
 2020-01-01 10:00:00.123456789
+
+query I
+SELECT epoch_ns(try_strptime('2262-04-11 23:47:16.854775806', '%Y-%m-%d %H:%M:%S.%n'));
+----
+9223372036854775806
+
+query I
+SELECT epoch_ns(try_strptime(s, ['%d/%m/%Y', '%Y-%m-%d %H:%M:%S.%n%z'])) FROM (VALUES ('bad'), ('1970-01-01 01:00:00.123456789+01')) t(s) ORDER BY ALL;
+----
+123456789
+NULL

@@ -1,0 +1,15 @@
+# name: benchmark/micro/cast/try_strptime_format_list.benchmark
+# description: try_strptime with two formats over a column where half the rows match only the second format
+# group: [cast]
+
+name try_strptime two formats, mixed column
+group cast
+
+load
+CREATE TABLE strings AS SELECT CASE WHEN i % 2 = 0 THEN strftime(TIMESTAMP '1992-01-01' + INTERVAL (i) SECOND, '%Y-%m-%d %H:%M:%S') ELSE strftime(DATE '1992-01-01' + (i % 10000)::INTEGER, '%d/%m/%Y') END AS s FROM range(0, 5000000) tbl(i);
+
+run
+SELECT count(try_strptime(s, ['%d/%m/%Y', '%Y-%m-%d %H:%M:%S'])) FROM strings
+
+result I
+5000000
