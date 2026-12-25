@@ -92,6 +92,10 @@ unique_ptr<Expression> Expression::Deserialize(Deserializer &deserializer) {
 	result->alias = std::move(alias);
 	result->query_location = query_location;
 	result->query_location.length = query_location_length;
+	if (deserializer.HasPolicy()) {
+		// a plan document can state another result type than the operands give
+		result->VerifyOperandTypes();
+	}
 	return result;
 }
 

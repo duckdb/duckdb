@@ -48,6 +48,10 @@ public:
 	vector<LogicalType> returned_types;
 	//! The names of ALL columns that can be returned by the table function
 	vector<Identifier> names;
+	//! The column names the bind of a table function call returned, before aliases
+	vector<Identifier> bound_names;
+	//! The column alias list of the table function call
+	vector<Identifier> bound_aliases;
 	//! A mapping of column index -> type/name for all virtual columns
 	virtual_column_map_t virtual_columns;
 	//! Columns that are used outside the scan
@@ -135,6 +139,10 @@ public:
 			return true;
 		}
 		return function.bind && (!bind_data || bind_data->SupportStatementCache());
+	}
+	//! Whether a serialized scan can be restored, through its callbacks or by binding it again from its call
+	bool SupportRebindSerialization() const {
+		return function.verify_serialization && (function.HasSerializationCallbacks() || function.bind);
 	}
 
 	void Serialize(Serializer &serializer) const override;

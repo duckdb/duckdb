@@ -86,14 +86,17 @@ unique_ptr<LogicalOperator> LogicalCopyToFile::Deserialize(Deserializer &deseria
 	auto file_path = deserializer.ReadProperty<string>(200, "file_path");
 	auto use_tmp_file = deserializer.ReadProperty<bool>(201, "use_tmp_file");
 	auto filename_pattern = deserializer.ReadProperty<FilenamePattern>(202, "filename_pattern");
-	auto overwrite_mode = deserializer.ReadProperty<CopyOverwriteMode>(203, "overwrite_mode");
+	auto overwrite_mode = deserializer.ReadProperty<CopyOverwriteMode>(203, "overwrite_or_ignore");
 	auto per_thread_output = deserializer.ReadProperty<bool>(204, "per_thread_output");
 	auto partition_output = deserializer.ReadProperty<bool>(205, "partition_output");
 	auto partition_columns = deserializer.ReadProperty<vector<idx_t>>(206, "partition_columns");
 	auto names = deserializer.ReadProperty<vector<Identifier>>(207, "names");
 	auto expected_types = deserializer.ReadProperty<vector<LogicalType>>(208, "expected_types");
-	auto copy_info =
-	    unique_ptr_cast<ParseInfo, CopyInfo>(deserializer.ReadProperty<unique_ptr<ParseInfo>>(209, "copy_info"));
+	auto parse_info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(209, "copy_info");
+	if (parse_info && parse_info->info_type != ParseInfoType::COPY_INFO) {
+		throw SerializationException("LogicalCopyToFile::Deserialize - copy_info is not the info of a COPY");
+	}
+	auto copy_info = unique_ptr_cast<ParseInfo, CopyInfo>(std::move(parse_info));
 
 	// Deserialize function
 	auto &context = deserializer.Get<ClientContext &>();
@@ -110,6 +113,10 @@ unique_ptr<LogicalOperator> LogicalCopyToFile::Deserialize(Deserializer &deseria
 	unique_ptr<FunctionData> bind_data;
 	auto has_serialize = deserializer.ReadProperty<bool>(211, "function_has_serialize");
 	if (has_serialize) {
+		if (!function.deserialize) {
+			throw SerializationException(
+			    "LogicalCopyToFile::Deserialize - copy function %s cannot deserialize its data", name);
+		}
 		// Just deserialize the bind data
 		deserializer.ReadObject(212, "function_data",
 		                        [&](Deserializer &obj) { bind_data = function.deserialize(obj, function); });

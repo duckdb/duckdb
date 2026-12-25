@@ -1,0 +1,244 @@
+# name: test/sql/json/test_json_deserialize_plan_scan_names.test
+# description: A scan that is bound again from its call is checked against the column names of its first binding
+# group: [json]
+
+require json
+
+require parquet
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g) TO '{TEMP_DIR}/drift.parquet';
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g) TO '{TEMP_DIR}/drift.csv' (HEADER);
+
+statement ok
+CREATE TABLE saved AS SELECT * FROM (VALUES
+	('parquet', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') WHERE a > 5', resolve_bindings := false)),
+	('parquet optimized', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') WHERE a > 5', optimize := true, resolve_bindings := false)),
+	('parquet alias', json_serialize_plan('SELECT y FROM read_parquet(''{TEMP_DIR}/drift.parquet'') AS r(x, y) WHERE x > 5', resolve_bindings := false)),
+	('parquet partial alias', json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift.parquet'') AS r(x) WHERE x > 5', resolve_bindings := false)),
+	('csv', json_serialize_plan('SELECT g FROM read_csv(''{TEMP_DIR}/drift.csv'') WHERE a > 5', resolve_bindings := false)),
+	('csv alias', json_serialize_plan('SELECT y FROM read_csv(''{TEMP_DIR}/drift.csv'') AS r(x, y) WHERE x > 5', resolve_bindings := false))
+) v(name, doc);
+
+# the document holds the names the binding returned, not the aliases
+query I
+SELECT count(*) FROM saved WHERE doc::VARCHAR LIKE '%"bound_names":["a","g"]%';
+----
+6
+
+# the file is unchanged: every document reads back, and its SQL returns the column the query selected
+query I
+SELECT count(*) FROM saved WHERE json_deserialize_plan(doc).sql IS NOT NULL;
+----
+6
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet alias');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv alias');
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+# names compare without case
+statement ok
+COPY (SELECT 10 AS "A", 20 AS "G") TO '{TEMP_DIR}/drift.parquet';
+
+query I
+SELECT count(*) FROM saved WHERE name LIKE 'parquet%' AND json_deserialize_plan(doc).sql IS NOT NULL;
+----
+4
+
+# both columns keep their type and swap their position
+statement ok
+COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift.parquet';
+
+statement ok
+COPY (SELECT 20 AS g, 10 AS a) TO '{TEMP_DIR}/drift.csv' (HEADER);
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+# the optimizer decides which column the scan reads first
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet optimized';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet alias';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'parquet partial alias';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM saved WHERE name = 'csv alias';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column 0 was serialized with name "a", but now has name "g"
+
+# the error leaves the database usable
+query I
+SELECT count(*) FROM saved;
+----
+6
+
+# a document without the names, as an older version wrote it, still reads
+query I
+SELECT count(*) FROM saved WHERE json_deserialize_plan(regexp_replace(doc::VARCHAR, '"bound_names":\[[^\]]*\],?', '')::JSON).sql IS NOT NULL;
+----
+6
+
+# a column that is not read may change its name
+statement ok
+COPY (SELECT 10 AS a, 20 AS g, 30 AS h) TO '{TEMP_DIR}/drift_unread.parquet';
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT g FROM read_parquet(''{TEMP_DIR}/drift_unread.parquet'') WHERE a > 5', resolve_bindings := false));
+
+statement ok
+COPY (SELECT 10 AS a, 20 AS g, 30 AS other) TO '{TEMP_DIR}/drift_unread.parquet';
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported'));
+----
+20
+
+# an ordinality column and an alias list keep the names aligned
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT * FROM (SELECT 3 AS k) s, generate_series(1, s.k) WITH ORDINALITY AS u(x, o)', resolve_bindings := false)).sql IS NOT NULL;
+----
+true
+
+# a consumed file filter names a column the scan does not read
+statement ok
+COPY (SELECT * FROM (VALUES (10, 1), (11, 1), (20, 2), (21, 2)) AS rows(a, h)) TO '{TEMP_DIR}/drift_hive' (FORMAT parquet, PARTITION_BY (h));
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT a FROM read_parquet(''{TEMP_DIR}/drift_hive/**/*.parquet'', hive_partitioning := true) WHERE h = 1', optimize := true, resolve_bindings := false));
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported')) ORDER BY ALL;
+----
+10
+11
+
+# a new partition key takes the position of the filtered one
+statement ok
+COPY (SELECT * FROM (VALUES (10, 2, 1), (11, 2, 1), (20, 1, 2), (21, 1, 2)) AS rows(a, g, h)) TO '{TEMP_DIR}/drift_hive' (FORMAT parquet, PARTITION_BY (g, h), OVERWRITE);
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 1 was serialized with name "h", but now has name "g"
+
+# a file that lost a column the scan reads
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEMP_DIR}/shrink.csv' (HEADER);
+
+statement ok
+COPY (SELECT 1 AS a, 2 AS b) TO '{TEMP_DIR}/shrink.parquet';
+
+statement ok
+CREATE TABLE shrunk AS SELECT * FROM (VALUES
+	('csv', json_serialize_plan('SELECT b FROM read_csv(''{TEMP_DIR}/shrink.csv'')', resolve_bindings := false)),
+	('parquet', json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/shrink.parquet'')', resolve_bindings := false)),
+	('parquet first column', json_serialize_plan('SELECT a FROM read_parquet(''{TEMP_DIR}/shrink.parquet'')', resolve_bindings := false))
+) v(name, doc);
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEMP_DIR}/shrink.csv' (HEADER);
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEMP_DIR}/shrink.parquet';
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'csv';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_csv" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+
+statement error
+SELECT json_deserialize_plan(doc).sql FROM shrunk WHERE name = 'parquet';
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column with name "b" at position 1 is no longer returned, the function now returns 1 columns
+
+# the error leaves the database usable, and a scan of the remaining column reads back
+query I
+SELECT json_deserialize_plan(doc).sql IS NOT NULL FROM shrunk WHERE name = 'parquet first column';
+----
+true
+
+# late materialization reads the file with a second scan, which keeps the names as well
+statement ok
+COPY (SELECT * FROM (VALUES (1, 10, 100), (2, 20, 200)) t(k, a, b)) TO '{TEMP_DIR}/drift_late.parquet';
+
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/drift_late.parquet'') ORDER BY k LIMIT 1', optimize := true, resolve_bindings := false));
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported'));
+----
+100
+
+statement ok
+COPY (SELECT k, b, a FROM (VALUES (1, 10, 100), (2, 20, 200)) t(k, a, b)) TO '{TEMP_DIR}/drift_late.parquet';
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function deserialization failure in function "read_parquet" - column 2 was serialized with name "b", but now has name "a"
+
+# a call with an alias list binds again under it: this function makes duplicate names unique only without one
+query I
+SELECT json_deserialize_plan(json_serialize_plan('SELECT y FROM json_execute_serialized_sql(json_serialize_sql(''SELECT 1 AS a, 2 AS a'')) AS r(x, y)', resolve_bindings := false)).sql LIKE '%json_execute_serialized_sql%';
+----
+true
+
+# late materialization joins two scans on the position of a file: both hold the consumed file filter
+statement ok
+COPY (SELECT * FROM (VALUES (1, 100, 1), (1, 200, 2)) t(k, b, h)) TO '{TEMP_DIR}/late_hive' (FORMAT parquet, PARTITION_BY (h));
+
+statement ok
+SET VARIABLE late_sql = (SELECT json_deserialize_plan(json_serialize_plan('SELECT b FROM read_parquet(''{TEMP_DIR}/late_hive/*/*.parquet'', hive_partitioning := true) WHERE h = 2 ORDER BY k LIMIT 1', optimize := true, resolve_bindings := false)).sql);
+
+query I
+FROM query(getvariable('late_sql'));
+----
+200

@@ -2,6 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/function/function_serialization.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/planner/expression/list.hpp"
@@ -145,6 +146,75 @@ bool Expression::Equals(const unique_ptr<Expression> &left, const unique_ptr<Exp
 
 bool Expression::ListEquals(const vector<unique_ptr<Expression>> &left, const vector<unique_ptr<Expression>> &right) {
 	return ExpressionUtil::ListEquals(left, right);
+}
+
+static void VerifyOperandType(const Expression &operand, const LogicalType &type, const char *operand_name) {
+	if (!FunctionSerializer::EqualsIgnoringAlias(operand.GetReturnType(), type)) {
+		throw SerializationException("The %s has type %s, expected %s", operand_name,
+		                             operand.GetReturnType().ToString(), type.ToString());
+	}
+}
+
+void Expression::VerifyOperandTypes() const {
+	switch (GetExpressionClass()) {
+	case ExpressionClass::BOUND_CASE: {
+		auto &case_expr = Cast<BoundCaseExpression>();
+		for (auto &check : case_expr.CaseChecks()) {
+			if (!check.when_expr || !check.then_expr) {
+				throw SerializationException("CASE without a condition or a result");
+			}
+			if (!case_expr.Operand()) {
+				VerifyOperandType(*check.when_expr, LogicalType::BOOLEAN, "condition of a CASE");
+			}
+			VerifyOperandType(*check.then_expr, return_type, "result of a CASE");
+		}
+		if (!case_expr.ElseExpression()) {
+			throw SerializationException("CASE without an ELSE");
+		}
+		VerifyOperandType(case_expr.Else(), return_type, "ELSE of a CASE");
+		break;
+	}
+	case ExpressionClass::BOUND_CONJUNCTION:
+		VerifyOperandType(*this, LogicalType::BOOLEAN, "conjunction");
+		for (auto &child : Cast<BoundConjunctionExpression>().GetChildren()) {
+			VerifyOperandType(*child, LogicalType::BOOLEAN, "operand of a conjunction");
+		}
+		break;
+	case ExpressionClass::BOUND_OPERATOR: {
+		auto &children = Cast<BoundOperatorExpression>().GetChildren();
+		switch (GetExpressionType()) {
+		case ExpressionType::OPERATOR_COALESCE:
+		case ExpressionType::OPERATOR_TRY:
+			for (auto &child : children) {
+				VerifyOperandType(*child, return_type, "operand of an operator");
+			}
+			break;
+		case ExpressionType::COMPARE_IN:
+		case ExpressionType::COMPARE_NOT_IN:
+			VerifyOperandType(*this, LogicalType::BOOLEAN, "IN operator");
+			for (idx_t child_idx = 1; child_idx < children.size(); child_idx++) {
+				VerifyOperandType(*children[child_idx], children[0]->GetReturnType(), "operand of an IN operator");
+			}
+			break;
+		case ExpressionType::OPERATOR_NOT:
+			VerifyOperandType(*this, LogicalType::BOOLEAN, "NOT operator");
+			for (auto &child : children) {
+				VerifyOperandType(*child, LogicalType::BOOLEAN, "operand of a NOT operator");
+			}
+			break;
+		case ExpressionType::OPERATOR_IS_NULL:
+		case ExpressionType::OPERATOR_IS_NOT_NULL:
+		case ExpressionType::OPERATOR_HAS_ERROR:
+			VerifyOperandType(*this, LogicalType::BOOLEAN, "operator");
+			break;
+		default:
+			break;
+		}
+		break;
+	}
+	default:
+		break;
+	}
 }
 
 void Expression::SetVerificationStats(unique_ptr<BaseStatistics> stats) {

@@ -1,0 +1,58 @@
+# name: test/sql/json/table/read_json_hive_consumed_filters.test
+# description: File filters consumed by two pushdown passes are pushed again in that order when a plan document is read
+# group: [table]
+
+require json
+
+# the cast of g fails for g=x, so it is consumed only after h = 1 pruned that file
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g) TO '{TEMP_DIR}/hive_two_pass' (FORMAT json, PARTITION_BY (h, g));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g) TO '{TEMP_DIR}/hive_two_pass' (FORMAT json, PARTITION_BY (h, g), APPEND);
+
+# the rows, from a table instead of the partitioned files
+statement ok
+CREATE TABLE rows_of_files AS SELECT a, h, g FROM read_json('{TEMP_DIR}/hive_two_pass/*/*/*.json');
+
+query III
+SELECT a, h, g FROM rows_of_files ORDER BY a;
+----
+10	1	1
+20	2	x
+
+# a scan that consumed both predicates, as a plan document
+statement ok
+SET VARIABLE doc = (SELECT json_serialize_plan('WITH c AS MATERIALIZED (SELECT a FROM read_json(''{TEMP_DIR}/hive_two_pass/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1) SELECT * FROM c', optimize := true, resolve_bindings := false));
+
+statement ok
+SET VARIABLE exported = (SELECT json_deserialize_plan(getvariable('doc')).sql);
+
+query I
+FROM query(getvariable('exported'));
+----
+10
+
+# a file under h=1 whose g does not cast: the new binding cannot consume the cast, and the document is refused
+statement ok
+COPY (SELECT 30 AS a, 1 AS h, 'y' AS g) TO '{TEMP_DIR}/hive_two_pass' (FORMAT json, PARTITION_BY (h, g), APPEND);
+
+statement error
+SELECT json_deserialize_plan(getvariable('doc')).sql;
+----
+Invalid Input Error: json_deserialize_plan: invalid plan document: Table function "read_json" no longer consumes the file filter (CAST(g AS INTEGER) = 1)
+
+# a predicate that is consumed only after a kept predicate pruned a file is not pushed again
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g, '1' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g, '1' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement ok
+COPY (SELECT 30 AS a, 1 AS h, '2' AS g, 'z' AS k) TO '{TEMP_DIR}/hive_kept' (FORMAT json, PARTITION_BY (h, g, k), APPEND);
+
+statement error
+SELECT json_deserialize_plan(json_serialize_plan('WITH c AS MATERIALIZED (SELECT a FROM read_json(''{TEMP_DIR}/hive_kept/*/*/*/*.json'') WHERE h = 1 AND g::INTEGER = 1 AND k::INTEGER = 1) SELECT * FROM c', optimize := true, resolve_bindings := false)).sql;
+----
+no longer consumes the file filter (CAST(k AS INTEGER) = 1)

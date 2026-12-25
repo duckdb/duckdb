@@ -504,6 +504,71 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(217, "table_filters_by_projection", true);
 	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
 	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
+	// a scan that is bound again is checked against the names of its first binding: older readers fail on the fields
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault(220, "bound_names",
+		                                    function.HasSerializationCallbacks() ? vector<Identifier>() : bound_names);
+		serializer.WritePropertyWithDefault(
+		    221, "bound_aliases", function.HasSerializationCallbacks() ? vector<Identifier>() : bound_aliases);
+	}
+}
+
+//! A scan bound again from its call arguments has the full file list. File predicates the first binding consumed
+//! are no longer in the plan, so they are pushed into the new binding again.
+static void ReapplyFileFilters(ClientContext &context, LogicalGet &get) {
+	auto &extra_info = get.extra_info;
+	if (!extra_info.file_filter_expressions) {
+		if (!extra_info.file_filters.empty()) {
+			throw SerializationException("Table function %s consumed file filters that the plan does not hold",
+			                             get.function.GetName());
+		}
+		return;
+	}
+	if (extra_info.file_filter_expressions->empty()) {
+		return;
+	}
+	if (!get.function.pushdown_complex_filter) {
+		throw SerializationException("Table function %s cannot take back its consumed file filters",
+		                             get.function.GetName());
+	}
+	auto filters = std::move(*extra_info.file_filter_expressions);
+	// the pushdown records what it consumes
+	extra_info.file_filter_expressions.reset();
+	extra_info.file_filters.clear();
+	extra_info.total_files = optional_idx();
+	extra_info.filtered_files = optional_idx();
+
+	// the predicates name source columns, which the scan may no longer project
+	auto projected_ids = get.GetColumnIds();
+	vector<ColumnIndex> source_ids;
+	for (idx_t i = 0; i < get.returned_types.size(); i++) {
+		source_ids.emplace_back(i);
+	}
+	get.SetColumnIds(std::move(source_ids));
+	for (auto &filter : filters) {
+		filter = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+		    std::move(filter), [&](const BoundColumnRefExpression &column) -> unique_ptr<Expression> {
+			    auto binding = column.Binding();
+			    if (binding.table_index != TableIndex(ExtraOperatorInfo::FILE_FILTER_TABLE_INDEX) ||
+			        binding.column_index.GetIndex() >= get.returned_types.size()) {
+				    throw SerializationException("Table function %s has a file filter on an unknown column",
+				                                 get.function.GetName());
+			    }
+			    return column.WithBinding(ColumnBinding(get.table_index, binding.column_index));
+		    });
+	}
+	// a filter is consumed against the files its predecessors left, which is how the first binding recorded them
+	for (auto &filter : filters) {
+		vector<unique_ptr<Expression>> pushed;
+		pushed.push_back(std::move(filter));
+		get.function.pushdown_complex_filter(context, get, get.bind_data.get(), pushed);
+		if (!pushed.empty()) {
+			get.SetColumnIds(std::move(projected_ids));
+			throw SerializationException("Table function %s no longer consumes the file filter %s",
+			                             get.function.GetName(), pushed[0]->ToString());
+		}
+	}
+	get.SetColumnIds(std::move(projected_ids));
 }
 
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
@@ -545,6 +610,8 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	result->has_pushed_projection =
 	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
 	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
+	deserializer.ReadPropertyWithDefault(220, "bound_names", result->bound_names);
+	deserializer.ReadPropertyWithDefault(221, "bound_aliases", result->bound_aliases);
 	if (!legacy_column_ids.empty()) {
 		if (!result->column_ids.empty()) {
 			throw SerializationException(
@@ -560,8 +627,14 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	result->table_filters = filters.TakeFilters();
 	auto &context = deserializer.Get<ClientContext &>();
 	virtual_column_map_t virtual_columns;
+	// a copy made by an optimizer pass is bound as before: only a plan document is checked against its first binding
+	const bool is_document = deserializer.HasPolicy();
 	if (!has_serialize) {
 		TableFunctionRef empty_ref;
+		if (is_document) {
+			// a function can bind differently under an alias list
+			empty_ref.column_name_alias = result->bound_aliases;
+		}
 		TableFunctionBindInput input(result->parameters, result->named_parameters, result->input_table_types,
 		                             result->input_table_names, function.function_info.get(), nullptr, result->function,
 		                             empty_ref, nullptr);
@@ -572,13 +645,45 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 			throw InternalException("Table function %s has neither bind nor (de)serialize", function.GetName());
 		}
 		bind_data = function.bind(context, input, bind_return_types, bind_names);
+		// a plan written by an older version does not hold the names of its first binding
+		auto check_names = is_document && !result->bound_names.empty();
+		auto saved_names = std::move(result->bound_names);
+		result->bound_names = bind_names;
 		if (result->ordinality_idx.IsValid()) {
+			// checked for every reader: the position becomes an iterator offset
+			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {
+				throw SerializationException("Table function deserialization failure in function %s - ordinality "
+				                             "column at position %llu, but the function returns %llu columns",
+				                             function.GetName(), result->ordinality_idx.GetIndex(),
+				                             bind_return_types.size());
+			}
 			auto ordinality_pos = bind_return_types.begin() + NumericCast<int64_t>(result->ordinality_idx.GetIndex());
 			bind_return_types.emplace(ordinality_pos, LogicalType::BIGINT);
+			// keep the names aligned with the types
+			auto ordinality_idx = result->ordinality_idx.GetIndex();
+			auto bind_pos = NumericCast<int64_t>(MinValue<idx_t>(ordinality_idx, bind_names.size()));
+			auto saved_pos = NumericCast<int64_t>(MinValue<idx_t>(ordinality_idx, saved_names.size()));
+			bind_names.emplace(bind_names.begin() + bind_pos);
+			saved_names.emplace(saved_names.begin() + saved_pos);
 		}
 		if (function.get_virtual_columns) {
 			virtual_columns = function.get_virtual_columns(context, bind_data.get());
 		}
+		auto check_name = [&](idx_t idx) {
+			if (!check_names) {
+				return;
+			}
+			if (idx >= saved_names.size() || idx >= bind_names.size()) {
+				throw SerializationException("Table function deserialization failure in function %s - column "
+				                             "%llu has no name to compare",
+				                             function.GetName(), idx);
+			}
+			if (!(saved_names[idx] == bind_names[idx])) {
+				throw SerializationException("Table function deserialization failure in function %s - column "
+				                             "%llu was serialized with name %s, but now has name %s",
+				                             function.GetName(), idx, saved_names[idx], bind_names[idx]);
+			}
+		};
 		for (auto &col_id : result->column_ids) {
 			if (col_id.IsVirtualColumn()) {
 				auto idx = col_id.GetPrimaryIndex();
@@ -591,11 +696,30 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 				auto idx = col_id.GetPrimaryIndex();
 				auto &ret_type = result->returned_types[idx];
 				auto &col_name = result->names[idx];
+				if (is_document && idx >= bind_return_types.size()) {
+					throw SerializationException("Table function deserialization failure in function %s - column with "
+					                             "name %s at position %llu is no longer returned, the function now "
+					                             "returns %llu columns",
+					                             function.GetName(), col_name, idx, bind_return_types.size());
+				}
 				if (bind_return_types[idx] != ret_type) {
 					throw SerializationException("Table function deserialization failure in function %s - column with "
 					                             "name %s was serialized with type %s, but now has type %s",
 					                             function.GetName(), col_name, ret_type, bind_return_types[idx]);
 				}
+				check_name(idx);
+			}
+		}
+		// consumed file filters name source columns that the scan may not read
+		if (check_names && result->extra_info.file_filter_expressions) {
+			for (auto &filter : *result->extra_info.file_filter_expressions) {
+				if (!filter) {
+					continue;
+				}
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    *filter, [&](const BoundColumnRefExpression &column) {
+					    check_name(column.Binding().column_index.GetIndex());
+				    });
 			}
 		}
 		result->returned_types = std::move(bind_return_types);
@@ -604,6 +728,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	}
 	result->virtual_columns = std::move(virtual_columns);
 	result->bind_data = std::move(bind_data);
+	if (!has_serialize && is_document) {
+		ReapplyFileFilters(context, *result);
+	}
 	ConvertLegacyTableFilters(*result);
 	if (row_group_order_options) {
 		result->SetScanOrder(std::move(row_group_order_options));

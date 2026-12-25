@@ -105,6 +105,7 @@
         "test/sql/optimizer/secure_view_statistics.test",
         "test/sql/sql_export/secure_view_sql_export.test",
         "test/sql/sql_export/secure_view_predicates.test",
+        "test/sql/json/test_json_deserialize_plan_secure_view.test",
         "test/sql/optimizer/secure_view_fallible_functions.test"
       ]
     },

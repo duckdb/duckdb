@@ -284,6 +284,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	unique_ptr<FunctionData> bind_data;
 	vector<LogicalType> return_types;
 	vector<Identifier> return_names;
+	vector<Identifier> bound_names;
 	auto constexpr ordinality_name = "ordinality";
 	string ordinality_column_name = ordinality_name;
 	optional_idx ordinality_column_id;
@@ -337,6 +338,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 			                      table_function.GetName());
 		}
 		bind_data = table_function.bind(context, bind_input, return_types, return_names);
+		bound_names = return_names;
 		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
 			// check if column name 'ordinality' already exists and if so, replace it iteratively until free name is
 			// found
@@ -390,6 +392,8 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	auto get = make_uniq<LogicalGet>(bind_index, table_function, std::move(bind_data), return_types, return_names,
 	                                 virtual_columns);
 	get->bind_info = ref.bind_info;
+	get->bound_names = std::move(bound_names);
+	get->bound_aliases = ref.column_name_alias;
 	get->parameters = std::move(parameters);
 	get->named_parameters = std::move(named_parameters);
 	get->source_ordinality = ref.with_ordinality;
