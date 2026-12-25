@@ -1,0 +1,96 @@
+# name: test/sql/aggregate/variant/variant_group_structure.test_slow
+# description: Test variant_group_structure on many rows and deeply nested values
+# group: [variant]
+
+require json
+
+# many rows, groups and long keys
+statement ok
+CREATE TABLE wide AS SELECT i, ('{"key_number_' || (i % 50) || '_with_a_long_name": '
+	|| CASE WHEN i % 50 < 10 THEN '"x"' ELSE i::VARCHAR END
+	|| ', "nested": {"k' || (i % 3) || '": [' || i || ']}}')::JSON::VARIANT AS v
+FROM range(200000) t(i);
+
+query I
+SELECT variant_group_structure(v)::JSON FROM wide WHERE i % 50 IN (1, 10);
+----
+{"key_number_10_with_a_long_name":"UBIGINT","key_number_1_with_a_long_name":"VARCHAR","nested":{"k0":["UBIGINT"],"k1":["UBIGINT"],"k2":["UBIGINT"]}}
+
+# the structure of the rows equals the structure of the elements of a list of the rows
+query I
+SELECT '[' || variant_group_structure(v)::JSON::VARCHAR || ']' = variant_structure(list(v)::VARIANT)::JSON::VARCHAR
+FROM wide;
+----
+true
+
+query II
+SELECT count(*), count(*) FILTER (WHERE same) FROM (
+	SELECT '[' || variant_group_structure(v)::JSON::VARCHAR || ']' = variant_structure(list(v)::VARIANT)::JSON::VARCHAR same
+	FROM wide GROUP BY i % 1000
+);
+----
+1000	1000
+
+query II
+SELECT count(*), count(DISTINCT s) FROM (
+	SELECT (variant_group_structure(v) OVER (PARTITION BY i % 7 ORDER BY i ROWS BETWEEN 100 PRECEDING AND 100 FOLLOWING))::JSON::VARCHAR s
+	FROM wide
+);
+----
+200000	1
+
+# each row group has its own structure, so the threads combine partial states of different structures
+statement ok
+CREATE TABLE row_groups AS SELECT i, CASE i // 122880
+	WHEN 0 THEN {'a': (i % 100)::TINYINT}::VARIANT
+	WHEN 1 THEN {'a': i::UBIGINT, 'b': [i]}::VARIANT
+	WHEN 2 THEN {'b': ['x'], 'c': 1.5}::VARIANT
+	WHEN 3 THEN {'c': i::INTEGER, 'd': {'e': true}}::VARIANT
+	ELSE NULL
+END AS v FROM range(614400) t(i);
+
+statement ok
+SET threads = 4
+
+query I
+SELECT variant_group_structure(v)::JSON FROM row_groups;
+----
+{"a":"HUGEINT","b":["VARIANT"],"c":"DECIMAL(11,1)","d":{"e":"BOOLEAN"}}
+
+query II
+SELECT count(*), count(*) FILTER (WHERE '[' || s || ']' = l) FROM (
+	SELECT variant_group_structure(v)::JSON::VARCHAR AS s, variant_structure(list(v)::VARIANT)::JSON::VARCHAR AS l
+	FROM row_groups GROUP BY i % 10
+);
+----
+10	10
+
+statement ok
+RESET threads
+
+# deep nesting is not bounded by the thread stack
+statement ok
+CREATE TABLE deep_json AS SELECT * FROM (VALUES
+	('arr', repeat('[', 50000) || '1' || repeat(']', 50000)),
+	('arr', repeat('[', 50000) || '"x"' || repeat(']', 50000)),
+	('obj', repeat('{"k":', 50000) || '1' || repeat('}', 50000))
+) t(kind, j);
+
+query II
+SELECT variant_typeof(s), s IS NOT NULL FROM (SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json);
+----
+VARCHAR	true
+
+query II
+SELECT variant_typeof(s), s IS NOT NULL FROM (
+	SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json WHERE kind = 'arr'
+);
+----
+ARRAY(1)	true
+
+query II
+SELECT variant_typeof(s), s IS NOT NULL FROM (
+	SELECT variant_group_structure(j::JSON::VARIANT) s FROM deep_json WHERE kind = 'obj'
+);
+----
+OBJECT(k)	true
