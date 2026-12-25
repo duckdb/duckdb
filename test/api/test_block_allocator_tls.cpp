@@ -799,6 +799,67 @@ TEST_CASE("BlockAllocator toggles allocation permission without changing pool ow
 	free(reused);
 }
 
+TEST_CASE("Aligned file buffers reuse only compatible cached allocations", "[api][allocation_cache]") {
+	constexpr idx_t SIZE = 512 * 1024;
+	const bool custom = GENERATE(false, true);
+	Allocator fallback(MisalignedFileBufferAllocator::Allocate, MisalignedFileBufferAllocator::Free,
+	                   MisalignedFileBufferAllocator::Reallocate, make_uniq<MisalignedFileBufferAllocator>());
+	BlockAllocator allocator(custom ? fallback : Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE, 0);
+	data_ptr_t first;
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		first = buffer.InternalBuffer();
+	}
+	REQUIRE(allocator.GetCachedMemory() == SIZE);
+
+	auto ordinary = allocator.AllocateData(SIZE);
+	CHECK(ordinary != first);
+	allocator.FreeData(ordinary, SIZE);
+	REQUIRE(allocator.GetCachedMemory() == 2 * SIZE);
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		CHECK(buffer.InternalBuffer() == first);
+		CHECK(allocator.GetCachedMemory() == SIZE);
+	}
+	allocator.FlushAll();
+	CHECK(allocator.GetCachedMemory() == 0);
+	CHECK(fallback.GetPrivateData()->Cast<MisalignedFileBufferAllocator>().live_bytes == 0);
+}
+
+TEST_CASE("A loadable extension can flush aligned buffers allocated by the host", "[api][allocation_cache]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.options.enable_block_allocator = false;
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	auto &backend = Allocator::Get(*db.instance);
+	allocator.FlushAll();
+	constexpr idx_t SIZE = 64 * 1024 * 1024;
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		CHECK(buffer.InternalBuffer() != nullptr);
+	}
+	REQUIRE(allocator.GetLargeCachedMemory() >= SIZE);
+	const auto mapped = backend.GetMappedMemory();
+	REQUIRE_NO_FAIL(con.Query("PRAGMA test_flush_block_allocator"));
+	CHECK(allocator.GetLargeCachedMemory() == 0);
+	if (mapped.IsValid()) {
+		// Purge the host's arenas to distinguish a released buffer from a leaked one removed from the cache.
+		allocator.FlushAll();
+		const auto after = backend.GetMappedMemory();
+		REQUIRE(after.IsValid());
+		CHECK(after.GetIndex() + SIZE / 2 < mapped.GetIndex());
+	}
+}
+
 TEST_CASE("Allocation cache reuses compatible allocations and releases retained backing", "[api][allocation_cache]") {
 	bool pinned = false;
 #if defined(__linux__)

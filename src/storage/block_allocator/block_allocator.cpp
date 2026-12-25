@@ -622,11 +622,20 @@ class AllocationCache {
 	// Retain at most 1 GiB per size class, or one larger allocation.
 	static constexpr idx_t MAX_CACHED_BYTES_PER_BUCKET = 1024ULL * 1024 * 1024;
 
+	struct FallbackQueue : duckdb_moodycamel::ConcurrentQueue<data_ptr_t> {
+#ifndef DUCKDB_NO_THREADS
+		// Most fallback shards stay empty. Allocate queue storage on first use.
+		FallbackQueue() : ConcurrentQueue(0) {
+		}
+#endif
+	};
+
 	struct alignas(64) Bucket {
-		explicit Bucket(idx_t shard_count) : queues(shard_count) {
+		// Ordinary and aligned buffers have separate shards but share the bucket capacity and idle timer.
+		explicit Bucket(idx_t shard_count) : queues(2 * shard_count) {
 		}
 
-		ShardedAllocatorQueue<data_ptr_t> queues;
+		ShardedAllocatorQueue<data_ptr_t, FallbackQueue> queues;
 		atomic<idx_t> last_return_ms {0};
 		// Keep queue metadata and the infrequently updated timestamp off the admission counter's cache line.
 		alignas(64) atomic<idx_t> count {0};
@@ -775,8 +784,8 @@ public:
 				return pointer;
 			}
 		}
-		if (!sector_aligned && SupportsSize(size)) {
-			if (auto pointer = TryAllocate(size)) {
+		if (SupportsSize(size)) {
+			if (auto pointer = TryAllocate(size, sector_aligned)) {
 				return pointer;
 			}
 		}
@@ -812,16 +821,20 @@ public:
 		}
 		return size;
 	}
-	data_ptr_t TryAllocate(idx_t size) {
+	data_ptr_t TryAllocate(idx_t size, bool sector_aligned) {
 		D_ASSERT(SupportsSize(size));
 		const auto shard = LocalShard();
+		const auto base = sector_aligned ? shard_count : 0;
 		auto &bucket = *buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT];
 		data_ptr_t pointer;
-		if (bucket.queues.Get(shard).TryDequeue(pointer)) {
+		if (bucket.queues.Get(base + shard).TryDequeue(pointer)) {
 			bucket.count.fetch_sub(1, std::memory_order_relaxed);
 			return pointer;
 		}
-		// Share surplus buffers, leaving a few local spares without reserving the entire budget.
+		if (bucket.count.load(std::memory_order_relaxed) == 0) {
+			return nullptr;
+		}
+		// Keep local spares only for ordinary allocations so file buffers can be reused after CPU migration.
 		const auto reserve = MinValue<idx_t>(MAX_LOCAL_SPARES, MAX_CACHED_BYTES_PER_BUCKET / size / (2 * shard_count));
 		// Prefer neighbours in the same coarse half before borrowing from the other half.
 		const auto group = BlockAllocator::GetShardGroup(shard, shard_count);
@@ -831,8 +844,8 @@ public:
 				if ((BlockAllocator::GetShardGroup(peer, shard_count) == group) != (pass == 0)) {
 					continue;
 				}
-				auto &queue = bucket.queues.Get(peer);
-				if ((reserve == 0 || queue.SizeApprox() > reserve) && queue.TryDequeue(pointer)) {
+				auto &queue = bucket.queues.Get(base + peer);
+				if ((sector_aligned || reserve == 0 || queue.SizeApprox() > reserve) && queue.TryDequeue(pointer)) {
 					bucket.count.fetch_sub(1, std::memory_order_relaxed);
 					return pointer;
 				}
@@ -875,11 +888,11 @@ public:
 			}
 			return true;
 		}
-		if (sector_aligned || !SupportsSize(size)) {
+		if (!SupportsSize(size)) {
 			return false;
 		}
 		// Fallback reuse remains available, but its physical placement is unknown.
-		const auto shard = LocalShard();
+		const auto shard = LocalShard() + (sector_aligned ? shard_count : 0);
 		auto &bucket = *buckets[CountZeros<idx_t>::Trailing(size) - MIN_SHIFT];
 		const auto capacity = MaxValue<idx_t>(MAX_CACHED_BYTES_PER_BUCKET / size, 1);
 		if (bucket.count.fetch_add(1, std::memory_order_relaxed) < capacity) {
@@ -945,11 +958,11 @@ public:
 					if (!queue.TryDequeue(pointer)) {
 						break;
 					}
-					Free(pointer, size, false);
+					const auto released = Free(pointer, size, shard >= shard_count);
 					bucket.count.fetch_sub(1, std::memory_order_relaxed);
 					freed += size;
 					if (fallback_freed) {
-						*fallback_freed += size;
+						*fallback_freed += released;
 					}
 					remaining--;
 				}
