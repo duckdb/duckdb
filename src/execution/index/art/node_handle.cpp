@@ -8,22 +8,24 @@ namespace duckdb {
 
 NodeHandle::NodeHandle(ART &art, const NodePtr node_ptr)
     : handle(NodePtr::GetAllocator(art, node_ptr.GetType()).GetHandle(node_ptr)), type(node_ptr.GetType()) {
-	handle.MarkModified();
 }
 
 NodeHandle::NodeHandle(FixedSizeAllocator &allocator, const NodePtr node_ptr, NType type)
     : handle(allocator.GetHandle(node_ptr)), type(type) {
 	D_ASSERT(node_ptr.GetType() == type);
-	handle.MarkModified();
 }
 
-NodeHandle::NodeHandle(NodeHandle &&other) noexcept : handle(std::move(other.handle)), type(other.type) {
+NodeHandle::NodeHandle(NodeHandle &&other) noexcept
+    : handle(std::move(other.handle)), type(other.type), modified(other.modified) {
+	other.modified = false;
 }
 
 NodeHandle &NodeHandle::operator=(NodeHandle &&other) noexcept {
 	if (this != &other) {
 		handle = std::move(other.handle);
 		type = other.type;
+		modified = other.modified;
+		other.modified = false;
 	}
 	return *this;
 }
@@ -56,19 +58,26 @@ NodePtrHandle NodePtrHandle::Unpinned(NodePtr &node_ptr) {
 
 NodePtrHandle NodePtrHandle::PrefixChild(const ART &art, NodeHandle &&prefix_handle) {
 	D_ASSERT(prefix_handle.GetType() == NType::PREFIX);
-	auto &child_ptr = PrefixHandle::ChildRef(art, prefix_handle);
+	auto &child_ptr = PrefixHandle::ChildRefWithCount(prefix_handle.handle.GetPtr(), art.PrefixCount());
 	return NodePtrHandle(child_ptr, std::move(prefix_handle));
 }
 
 optional<NodePtrHandle> NodePtrHandle::Child(NodeHandle &&node_handle, const uint8_t byte) {
-	auto child_ptr = NodePtr::GetChildMutable(node_handle, byte);
+	auto child_ptr = NodePtr::GetChildSlot(node_handle, byte);
 	if (!child_ptr) {
 		return nullopt;
 	}
 	return NodePtrHandle(*child_ptr, std::move(node_handle));
 }
 
+const NodePtr &NodePtrHandle::GetConst() const {
+	return *node_ptr;
+}
+
 NodePtr &NodePtrHandle::Get() {
+	if (handle) {
+		handle->MarkModified();
+	}
 	return *node_ptr;
 }
 

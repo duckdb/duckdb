@@ -1,0 +1,253 @@
+# name: test/sql/index/art/storage/test_art_dml_preserves_clean_buffers.test
+# description: ART insert and delete do not mark unmodified traversed buffers dirty for the next checkpoint
+# group: [storage]
+
+require skip_reload
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+SET debug_verify_blocks = true;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db (STORAGE_VERSION 'v1.5.0', BLOCK_SIZE 16384);
+
+# 4000 groups with long unique prefixes create ~80 PREFIX buffers and ~10 Node4 buffers at 16 KiB block size.
+statement ok
+CREATE TABLE dml_db.t AS
+SELECT (i // 2)::INTEGER AS k, (i % 2)::TINYINT AS s
+FROM range(8000) r(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_prefix ON dml_db.t (
+	(lpad(k::VARCHAR, 6, '0') || '-' || repeat(md5(k::VARCHAR), 6)),
+	s
+);
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+# Re-attach so all ART buffers start clean on disk.
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+statement ok
+CREATE TEMP TABLE initial_blocks AS
+SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'dml_db';
+
+# Insert a third byte into 400 Node4s spread across all PREFIX buffers (no Node4 growth, no prefix mutation).
+statement ok
+INSERT INTO dml_db.t
+SELECT i * 10, 2::TINYINT FROM range(400) r(i);
+
+statement ok
+CHECKPOINT dml_db;
+
+# If ARTOperator::Insert dirtied traversed PREFIX buffers, the checkpoint would nearly double total_blocks.
+query I
+SELECT total_blocks < (SELECT total_blocks FROM initial_blocks) * 1.35
+FROM pragma_database_size() WHERE database_name = 'dml_db';
+----
+1
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT count(*) FROM dml_db.t;
+----
+8400
+
+statement ok
+CREATE TEMP TABLE after_insert_blocks AS
+SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'dml_db';
+
+# Delete the inserted byte from those 400 Node4s (count 3 -> 2, no compression, no prefix mutation).
+statement ok
+DELETE FROM dml_db.t WHERE k % 10 = 0 AND s = 2;
+
+statement ok
+CHECKPOINT dml_db;
+
+# If ARTOperator::Delete dirtied traversed PREFIX buffers, total_blocks would jump significantly.
+query I
+SELECT total_blocks < (SELECT total_blocks FROM after_insert_blocks) * 1.35
+FROM pragma_database_size() WHERE database_name = 'dml_db';
+----
+1
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT count(*) FROM dml_db.t;
+----
+8000
+
+# Verify constraint enforcement and re-insertion after reload.
+statement error
+INSERT INTO dml_db.t VALUES (0, 0);
+----
+Constraint Error
+
+statement ok
+INSERT INTO dml_db.t VALUES (0, 2);
+
+query I
+SELECT count(*) FROM dml_db.t WHERE k = 0;
+----
+3
+
+# Exercise structural mutations (prefix split at pos == 0 and pos > 0, grow, shrink, compression, and gated leaves)
+# starting from clean on-disk buffers.
+statement ok
+CREATE TABLE dml_db.t_struct (k VARCHAR, s TINYINT, g INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX idx_struct_ks ON dml_db.t_struct(k, s);
+
+statement ok
+CREATE INDEX idx_struct_g ON dml_db.t_struct(g);
+
+statement ok
+INSERT INTO dml_db.t_struct VALUES
+	('aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 1),
+	('aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 1, 1);
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+# Split prefixes at pos > 0 and pos == 0 across a multi-node prefix chain.
+statement ok
+INSERT INTO dml_db.t_struct VALUES
+	('aaaaacccccccccccbbbbbbbbbbbbbbbb', 0, 2),
+	('baaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 3),
+	('aaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbb', 0, 4),
+	('aaaaaaaaaaaaaaaabbb_bbbbbbbbbbbb', 0, 5);
+
+# Duplicate key checks should not corrupt clean buffers.
+statement error
+INSERT INTO dml_db.t_struct VALUES ('aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 1);
+----
+Constraint Error
+
+statement ok
+INSERT OR IGNORE INTO dml_db.t_struct VALUES ('aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 1);
+
+# Grow internal nodes (Node4 -> Node16 -> Node48 -> Node256) and gated leaves (Node7Leaf -> Node15Leaf -> Node256Leaf).
+statement ok
+INSERT INTO dml_db.t_struct
+SELECT 'aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', i::TINYINT, 1 FROM range(2, 51) r(i);
+
+# Also add a gated key whose two row IDs are >256 apart so the gate forms PREFIX(gate) -> Node4 -> INLINED_LEAF,
+# exercising PrefixHandle::Concat's gated prefix-chain removal on clean on-disk buffers.
+statement ok
+INSERT INTO dml_db.t_struct VALUES ('gate_prefix_node4_a', 0, 99);
+
+statement ok
+INSERT INTO dml_db.t_struct
+SELECT 'pad_' || lpad(i::VARCHAR, 4, '0'), 0::TINYINT, (1000 + i)::INTEGER FROM range(300) r(i);
+
+statement ok
+INSERT INTO dml_db.t_struct VALUES ('gate_prefix_node4_b', 0, 99);
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE k = 'aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb' AND s = 50;
+----
+1
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE g = 1;
+----
+51
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE g = 99;
+----
+2
+
+# Shrink internal nodes back to Node4 and compress via PrefixHandle::Concat, shrink gated leaves to LEAF_INLINED,
+# and collapse the gated PREFIX -> Node4 -> INLINED_LEAF chain to LEAF_INLINED.
+statement ok
+DELETE FROM dml_db.t_struct WHERE (k = 'aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb' AND s >= 1) OR k = 'gate_prefix_node4_b';
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE g < 1000;
+----
+6
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE g = 1;
+----
+1
+
+query I
+SELECT count(*) FROM dml_db.t_struct WHERE g = 99;
+----
+1
+
+query TII
+SELECT k, s, g FROM dml_db.t_struct WHERE g < 1000 ORDER BY g;
+----
+aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb	0	1
+aaaaacccccccccccbbbbbbbbbbbbbbbb	0	2
+baaaaaaaaaaaaaaabbbbbbbbbbbbbbbb	0	3
+aaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbb	0	4
+aaaaaaaaaaaaaaaabbb_bbbbbbbbbbbb	0	5
+gate_prefix_node4_a	0	99
+
+# Verify idx_struct_ks itself enforces surviving keys after reload.
+statement error
+INSERT INTO dml_db.t_struct VALUES ('aaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 777);
+----
+Constraint Error
+
+statement error
+INSERT INTO dml_db.t_struct VALUES ('aaaaacccccccccccbbbbbbbbbbbbbbbb', 0, 777);
+----
+Constraint Error
+
+statement error
+INSERT INTO dml_db.t_struct VALUES ('baaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 777);
+----
+Constraint Error
+
+statement ok
+DETACH dml_db;

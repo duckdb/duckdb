@@ -80,7 +80,7 @@ public:
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 	//! Delete a byte.
-	static void DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+	static void DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtrHandle &parent_handle, const uint8_t byte,
 	                       const ARTKey &row_id);
 
 private:

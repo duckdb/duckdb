@@ -75,13 +75,14 @@ void Node4::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const N
 	Node16::InsertChild(art, node_ptr, byte, child_ptr);
 }
 
-void Node4::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+void Node4::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtrHandle &parent_handle, const uint8_t byte,
                         const GateStatus status) {
 	NodePtr child_ptr;
 	uint8_t remaining_byte;
 
 	{
-		auto handle = DeleteChildInternal(art, node_ptr_handle.Get(), byte);
+		auto node_ptr = node_ptr_handle.GetConst();
+		auto handle = DeleteChildInternal(art, node_ptr, byte);
 		auto &n = handle.Get<Node4>();
 
 		if (n.count != 1) {
@@ -93,11 +94,12 @@ void Node4::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent
 		remaining_byte = n.key[0];
 	}
 
-	auto prev_node4_status = node_ptr_handle.Get().GetGateStatus();
-	NodePtr::FreeNode(art, node_ptr_handle.Get());
+	auto &node_ptr = node_ptr_handle.Get();
+	auto prev_node4_status = node_ptr.GetGateStatus();
+	NodePtr::FreeNode(art, node_ptr);
 	// Propagate both the prev_node_4 status and the general gate status (if the gate was earlier on),
 	// since the concatenation logic depends on both.
-	PrefixHandle::Concat(art, parent_ptr, std::move(node_ptr_handle), child_ptr, remaining_byte, prev_node4_status,
+	PrefixHandle::Concat(art, parent_handle, std::move(node_ptr_handle), child_ptr, remaining_byte, prev_node4_status,
 	                     status);
 }
 
