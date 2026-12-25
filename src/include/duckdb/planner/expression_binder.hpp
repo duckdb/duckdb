@@ -266,6 +266,7 @@ public:
 	//! Returns true if the function name is an alias for the UNNEST function
 	static bool IsUnnestFunction(const Identifier &function_name);
 
+	//! Position of the lambda in the argument list after dot-call qualification.
 	static idx_t GetLambdaArgumentIndex(const Identifier &function_name);
 
 	//! Continues the expression depth of the binder this one binds a nested expression for

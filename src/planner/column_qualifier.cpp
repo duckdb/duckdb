@@ -269,8 +269,9 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
-optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
-                                                            FunctionQualification &result) {
+optional_ptr<CatalogEntry>
+ColumnQualifier::ResolveFunction(const FunctionExpression &function, FunctionQualification &result,
+                                 optional_ptr<const vector<identifier_set_t>> lambda_params) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
 	// lookup the function in the catalog
 	QueryErrorContext error_context(function.GetQueryLocation());
@@ -279,7 +280,8 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
 	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
-	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
+	    ((lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, function.GetQualifiedName().Schema())) ||
+	     IsActiveLambdaParameter(function.GetQualifiedName().Schema()))) {
 		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
 		                                   OnEntryNotFound::RETURN_NULL);
 		if (func) {

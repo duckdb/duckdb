@@ -5,6 +5,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
@@ -176,111 +177,137 @@ ColumnResolution ExpressionBinder::ResolveColumn(const ColumnRefExpression &colr
 	return result;
 }
 
-//! Collect the column references that decide which scope owns an expression. Subqueries are skipped:
-//! they bind in a chain of their own, so a column inside one says nothing about this expression.
-//! Lambda parameters are skipped for the same reason: they are bound by the lambda rather than by any
-//! scope, so a parameter that happens to share a name with an outer column must not pull the
-//! expression out to that scope. The parameter names are read exactly as `ColumnQualifier` reads them,
-//! so the resolver sees the same names a real bind would.
-static void CollectResolvableColumns(ColumnQualifier &qualifier, const ParsedExpression &expr,
-                                     vector<identifier_set_t> &lambda_params,
-                                     vector<const_reference<ColumnRefExpression>> &result, bool lambda_argument = false,
-                                     bool resolve_arrows = true) {
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::SUBQUERY:
-		return;
-	case ExpressionClass::COLUMN_REF: {
-		auto &col_ref = expr.Cast<ColumnRefExpression>();
-		// a lambda parameter is always a bare name, so a qualified reference is a column even when its
-		// last component happens to match one - `t.x` inside `lambda x: ...` names the table's column
-		if (!col_ref.IsQualified() && LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
-			return;
-		}
-		result.push_back(col_ref);
-		return;
+namespace {
+//! Subqueries own their references and lambda parameters are local to the body.
+//! Only an arrow passed directly to a possible lambda slot can introduce parameters.
+class ScopeColumnCollector {
+public:
+	ScopeColumnCollector(unique_ptr<ColumnQualifier> qualifier_p, ClientContext &context)
+	    : qualifier(std::move(qualifier_p)), syntax(Settings::Get<LambdaSyntaxSetting>(context)) {
 	}
-	case ExpressionClass::LAMBDA: {
-		auto &lambda = expr.Cast<LambdaExpression>();
-		string error_message;
-		auto parameters = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty() ||
-		    (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && resolve_arrows && !lambda_argument)) {
-			// JSON arrows have two ordinary expression operands.
-			CollectResolvableColumns(qualifier, lambda.Left(), lambda_params, result, false, resolve_arrows);
-			CollectResolvableColumns(qualifier, lambda.Right(), lambda_params, result, false, resolve_arrows);
-			return;
+
+	vector<const_reference<ColumnRefExpression>> columns;
+
+private:
+	enum class ArrowMode : uint8_t { JSON, LAMBDA };
+	unique_ptr<ColumnQualifier> qualifier;
+	LambdaSyntax syntax;
+	vector<identifier_set_t> lambda_params;
+	// ResolveOwner borrows references into these implicit arguments.
+	vector<unique_ptr<ParsedExpression>> receivers;
+
+private:
+	bool IsAmbiguousArrow(const ParsedExpression &expr) const {
+		if (expr.GetExpressionClass() != ExpressionClass::LAMBDA) {
+			return false;
 		}
-		lambda_params.emplace_back();
-		for (auto &parameter : parameters) {
-			lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
-		}
-		// only the body can reference anything outside the lambda
-		CollectResolvableColumns(qualifier, lambda.Right(), lambda_params, result, false, resolve_arrows);
-		lambda_params.pop_back();
-		return;
+		auto type = expr.Cast<LambdaExpression>().GetLambdaSyntaxType();
+		return type == LambdaSyntaxType::SINGLE_ARROW_STORAGE ||
+		       (type == LambdaSyntaxType::SINGLE_ARROW && syntax == LambdaSyntax::ENABLE_SINGLE_ARROW);
 	}
-	case ExpressionClass::FUNCTION: {
-		auto &function = expr.Cast<FunctionExpression>();
-		if (!resolve_arrows || ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-			break;
+
+	void CollectFunction(const FunctionExpression &function) {
+		bool has_arrow = false;
+		for (auto &arg : function.GetArguments()) {
+			if (IsAmbiguousArrow(arg.GetExpression())) {
+				has_arrow = true;
+				break;
+			}
 		}
-		FunctionExpression lookup(function.GetQualifiedName(), vector<FunctionArgument>());
-		lookup.SetQueryLocation(function.GetQueryLocation());
-		auto entry = qualifier.QualifyFunction(lookup);
-		optional_idx lambda_index;
-		if (entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
-			auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
-			if (scalar.functions.functions.front()->GetBindLambdaCallback()) {
-				const idx_t slot = ExpressionBinder::GetLambdaArgumentIndex(scalar.name);
-				if (slot >= lookup.GetArguments().size()) {
-					lambda_index = slot - lookup.GetArguments().size();
+		optional_ptr<const ParsedExpression> lambda_arg;
+		bool macro = false;
+		if (has_arrow || !function.GetQualifiedName().Schema().empty()) {
+			ColumnQualifier::FunctionQualification qualification;
+			auto entry = qualifier->ResolveFunction(function, qualification, lambda_params);
+			const idx_t offset = qualification.receiver ? 1 : 0;
+			if (qualification.receiver) {
+				receivers.push_back(std::move(qualification.receiver));
+				Collect(*receivers.back());
+			}
+			// A macro can forward a direct argument into a lambda slot.
+			macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
+			if (has_arrow && entry && entry->type == CatalogType::SCALAR_FUNCTION_ENTRY) {
+				auto &scalar = entry->Cast<ScalarFunctionCatalogEntry>();
+				const auto slot = ExpressionBinder::GetLambdaArgumentIndex(scalar.name);
+				if (scalar.functions.functions.front()->GetBindLambdaCallback() && slot >= offset &&
+				    slot - offset < function.GetArguments().size()) {
+					lambda_arg = function.GetArguments()[slot - offset].GetExpression();
 				}
 			}
 		}
-		// Macro arguments retain existing ownership handling; selected bodies are not inspected here.
-		const bool unresolved_macro = !entry || entry->type == CatalogType::MACRO_ENTRY;
-		optional_ptr<const ParsedExpression> lambda_expr;
-		if (lambda_index.IsValid() && lambda_index.GetIndex() < function.GetArguments().size()) {
-			lambda_expr = function.GetArguments()[lambda_index.GetIndex()].GetExpression();
-		}
 		ParsedExpressionIterator::EnumerateChildren(function, [&](const ParsedExpression &child) {
-			CollectResolvableColumns(qualifier, child, lambda_params, result, lambda_expr.get() == &child,
-			                         !unresolved_macro);
+			const auto mode =
+			    (macro || lambda_arg.get() == &child) && IsAmbiguousArrow(child) ? ArrowMode::LAMBDA : ArrowMode::JSON;
+			Collect(child, mode);
 		});
-		return;
 	}
-	default:
-		break;
+
+public:
+	void Collect(const ParsedExpression &expr, ArrowMode mode = ArrowMode::JSON) {
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::SUBQUERY:
+			return;
+		case ExpressionClass::COLUMN_REF: {
+			auto &col_ref = expr.Cast<ColumnRefExpression>();
+			if (col_ref.IsQualified() || !LambdaExpression::IsLambdaParameter(lambda_params, col_ref.GetColumnName())) {
+				columns.push_back(col_ref);
+			}
+			return;
+		}
+		case ExpressionClass::LAMBDA: {
+			auto &lambda = expr.Cast<LambdaExpression>();
+			if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && mode == ArrowMode::JSON) {
+				break;
+			}
+			string error_message;
+			auto parameters = lambda.ExtractColumnRefExpressions(error_message);
+			if (!error_message.empty()) {
+				break;
+			}
+			lambda_params.emplace_back();
+			for (auto &parameter : parameters) {
+				lambda_params.back().emplace(parameter.get().Cast<ColumnRefExpression>().GetName());
+			}
+			Collect(lambda.Right());
+			lambda_params.pop_back();
+			return;
+		}
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			if (!ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+				CollectFunction(function);
+				return;
+			}
+			break;
+		}
+		default:
+			break;
+		}
+		ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) { Collect(child); });
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) {
-		CollectResolvableColumns(qualifier, child, lambda_params, result, false, resolve_arrows);
-	});
-}
+};
+} // namespace
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
-	vector<identifier_set_t> lambda_params;
-	auto qualifier = CreateColumnQualifier();
+	ScopeColumnCollector collector(CreateColumnQualifier(), context);
 	for (auto &child : aggregate.GetArguments()) {
-		CollectResolvableColumns(*qualifier, child.GetExpression(), lambda_params, columns);
+		collector.Collect(child.GetExpression());
 	}
 	if (aggregate.Filter()) {
-		CollectResolvableColumns(*qualifier, *aggregate.Filter(), lambda_params, columns);
+		collector.Collect(*aggregate.Filter());
 	}
 	if (aggregate.OrderBy()) {
 		for (auto &order : aggregate.OrderBy()->orders) {
-			CollectResolvableColumns(*qualifier, *order.expression, lambda_params, columns);
+			collector.Collect(*order.expression);
 		}
 	}
-	return ResolveOwner(columns, start);
+	return ResolveOwner(collector.columns, start);
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
-	vector<const_reference<ColumnRefExpression>> columns;
-	vector<identifier_set_t> lambda_params;
-	auto qualifier = CreateColumnQualifier();
-	CollectResolvableColumns(*qualifier, expr, lambda_params, columns);
-	return ResolveOwner(columns, start);
+	ScopeColumnCollector collector(CreateColumnQualifier(), context);
+	collector.Collect(expr);
+	return ResolveOwner(collector.columns, start);
 }
 
 optional_idx ExpressionBinder::ResolveOwner(vector<const_reference<ColumnRefExpression>> &columns, idx_t start) {

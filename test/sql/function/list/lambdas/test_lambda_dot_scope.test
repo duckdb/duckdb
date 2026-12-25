@@ -1,0 +1,39 @@
+# name: test/sql/function/list/lambdas/test_lambda_dot_scope.test
+# description: Resolve dot calls before WHERE and JOIN conditions are qualified
+# group: [lambdas]
+
+# A lambda parameter takes precedence over both local columns named x.
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) a(x), (VALUES (2)) b(x)
+        WHERE max(list_transform([y], lambda x: x.abs())[1]) = 20)
+FROM (VALUES (10), (20)) t(y);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(x)
+        ON [x.abs() FOR x IN [a.x]][1] = 1)
+FROM (VALUES (1), (2)) t(y)
+GROUP BY y + 1;
+----
+1
+1
+
+# An implicit column argument determines the aggregate owner just like an explicit one.
+query I
+SELECT (SELECT 1 WHERE max(k.upper()) = 'B') FROM (VALUES ('a'), ('b')) t(k);
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(x)
+        ON max(k.upper()) = 'B')
+FROM (VALUES ('a'), ('b')) t(k);
+----
+1
+
+# A schema qualifier is not an implicit column argument.
+statement error
+SELECT (SELECT 1 WHERE max(main.upper('b')) = 'B') FROM (VALUES ('a'), ('b')) t(main);
+----
+WHERE clause cannot contain aggregates

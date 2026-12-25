@@ -58,6 +58,10 @@ public:
 		unique_ptr<ParsedExpression> receiver;
 	};
 
+	//! Resolve a call without copying its arguments, accounting for parameters in the enclosing expression.
+	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result,
+	                                           optional_ptr<const vector<identifier_set_t>> lambda_params = nullptr);
+
 private:
 	Binder &binder;
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
@@ -75,7 +79,6 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
-	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

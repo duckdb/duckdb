@@ -25,6 +25,22 @@ SELECT (SELECT max(coalesce(j -> 'a', '0'))) FROM t;
 ----
 2
 
+query I
+SELECT (SELECT max(length(j -> 'a'))) FROM t;
+----
+1
+
+query T
+SELECT (SELECT max(nullif(j -> 'a', '0'))) FROM t;
+----
+2
+
+query T rowsort
+SELECT (SELECT coalesce(j -> 'a', '0')) FROM t GROUP BY coalesce(j -> 'a', '0');
+----
+1
+2
+
 # References in aggregate modifiers also determine the owner.
 query I
 SELECT (SELECT count(*) FILTER (WHERE (j -> 'a') = '1')) FROM t;
@@ -56,15 +72,13 @@ SELECT (SELECT max(xs.list_transform(lambda j: j + 1)[1])) FROM (VALUES ([1]), (
 ----
 3
 
-# An unexpanded macro argument need not contribute to the aggregate.
+# Ownership is determined from macro arguments before expansion, just as for json_extract.
 statement ok
 CREATE MACRO discard(x) AS 7;
 
 query I
 SELECT (SELECT max(discard(coalesce(j -> 'a', '0')))) FROM t;
 ----
-7
-7
 7
 
 query T

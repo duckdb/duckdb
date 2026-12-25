@@ -96,8 +96,20 @@ SELECT (SELECT max(invoke(i -> i + 1, 4))) FROM test;
 5
 
 # WHERE reaches ownership resolution before the named dot receiver is inserted.
-statement error
+query I
 SELECT (SELECT 1 WHERE max(xs.list_transform(i -> i + 1)[1]) = 5)
 FROM test, (VALUES ([4])) t(xs);
 ----
-Binder Error: WHERE clause cannot contain aggregates!
+1
+
+# A nested arrow cannot be forwarded as a lambda, even with legacy syntax enabled.
+require json
+
+statement ok
+CREATE MACRO discard(x) AS 7;
+
+query I
+SELECT (SELECT max(discard(coalesce(j -> 'a', '0'))))
+FROM (VALUES ('{"a":1}'::JSON), ('{"a":2}'::JSON)) t(j);
+----
+7
