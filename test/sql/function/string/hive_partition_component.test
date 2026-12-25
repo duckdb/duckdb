@@ -59,3 +59,25 @@ SELECT k, hive_partition_component('p', k) FROM (VALUES ('a'), (NULL), ('b')) v(
 a	p=a
 b	p=b
 NULL	p=__HIVE_DEFAULT_PARTITION__
+
+# a NULL name returns NULL
+query I
+SELECT hive_partition_component(NULL::VARCHAR, '2024') IS NULL;
+----
+true
+
+# a NULL name returns NULL even when the value is NULL
+query I
+SELECT hive_partition_component(NULL::VARCHAR, NULL) IS NULL;
+----
+true
+
+# a NULL name is not confused with the literal name 'NULL'
+query II
+SELECT id, hive_partition_component(name, val)
+FROM (VALUES (1, 'year', 2024), (2, NULL, 7), (3, 'NULL', 7)) t(id, name, val)
+ORDER BY id;
+----
+1	year=2024
+2	NULL
+3	NULL=7
