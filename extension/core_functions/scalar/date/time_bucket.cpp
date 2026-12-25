@@ -355,7 +355,11 @@ struct TimeBucketBindData : public FunctionData {
 
 static bool TryCreateTimeBucketDictionary(ClientContext &context, FunctionStatisticsInput &input,
                                           const BaseStatistics &stats) {
-	if (!input.node_stats || !input.node_stats->has_estimated_cardinality) {
+	if (!input.propagator) {
+		return false;
+	}
+	const auto cardinality = input.propagator->GetEstimatedCardinality();
+	if (!cardinality.IsValid()) {
 		return false;
 	}
 
@@ -381,8 +385,7 @@ static bool TryCreateTimeBucketDictionary(ClientContext &context, FunctionStatis
 	D_ASSERT(uint64_t(first.value) + last_index * uint64_t(width_micros) == uint64_t(last.value));
 
 	// Amortize dictionary construction over at least two estimated input rows per bucket.
-	const auto max_count =
-	    MinValue<idx_t>(TimeBucketBindData::MAX_BUCKETS, input.node_stats->estimated_cardinality / 2);
+	const auto max_count = MinValue<idx_t>(TimeBucketBindData::MAX_BUCKETS, cardinality.GetIndex() / 2);
 	if (last_index >= max_count) {
 		return false;
 	}

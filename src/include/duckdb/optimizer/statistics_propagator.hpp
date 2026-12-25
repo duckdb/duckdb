@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/enums/filter_propagate_result.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/table_index.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -66,6 +67,12 @@ public:
 
 	column_binding_map_t<unique_ptr<BaseStatistics>> GetStatisticsMap() {
 		return std::move(statistics_map);
+	}
+	optional_idx GetEstimatedCardinality() const {
+		if (!node_stats || !node_stats->has_estimated_cardinality) {
+			return optional_idx();
+		}
+		return node_stats->estimated_cardinality;
 	}
 	bool FilterBindingsChanged() const {
 		return filter_bindings_changed;

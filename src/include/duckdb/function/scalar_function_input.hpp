@@ -12,8 +12,6 @@
 
 namespace duckdb {
 
-class NodeStatistics;
-
 //! Optional context passed to lambda bind callbacks
 struct BindLambdaContext {
 	virtual ~BindLambdaContext() = default;
@@ -56,10 +54,9 @@ struct FunctionStatisticsPruneInput {
 struct FunctionStatisticsInput {
 	FunctionStatisticsInput(BoundFunctionExpression &expr_p, cow_ptr<FunctionData> &bind_data_p,
 	                        vector<BaseStatistics> &child_stats_p, unique_ptr<Expression> *expr_ptr_p,
-	                        optional_ptr<StatisticsPropagator> propagator_p = nullptr,
-	                        optional_ptr<const NodeStatistics> node_stats_p = nullptr)
+	                        optional_ptr<StatisticsPropagator> propagator_p = nullptr)
 	    : expr(expr_p), bind_data(bind_data_p), child_stats(child_stats_p), expr_ptr(expr_ptr_p),
-	      propagator(propagator_p), node_stats(node_stats_p) {
+	      propagator(propagator_p) {
 	}
 
 	BoundFunctionExpression &expr;
@@ -72,8 +69,6 @@ struct FunctionStatisticsInput {
 	//! The StatisticsPropagator optimizer pass that invokes this callback. Null when another caller invokes it,
 	//! e.g. during filter pruning or cardinality estimation.
 	optional_ptr<StatisticsPropagator> propagator;
-	//! Statistics of the current operator, when available during statistics propagation.
-	optional_ptr<const NodeStatistics> node_stats;
 
 	//! Returns the statistics of the body of the lambda that is the argument at the given index, or nullptr if
 	//! they cannot be derived or the argument is not a lambda.

@@ -286,7 +286,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 		return constant_stats;
 	}
 	if (func.Function().HasStatisticsCallback()) {
-		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr, this, node_stats.get());
+		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr, this);
 		return func.Function().GetStatisticsCallback()(context, input);
 	}
 	return PropagateMonotoneBounds(context, func, stats);
