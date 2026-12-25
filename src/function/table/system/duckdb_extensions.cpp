@@ -7,6 +7,7 @@
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/extension/external_extension_provider.hpp"
 #include "duckdb/main/extension_helper.hpp"
 
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
@@ -116,7 +117,11 @@ unique_ptr<GlobalTableFunctionState> DuckDBExtensionsInit(ClientContext &context
 
 	// Secondly we scan all installed extensions and their install info
 #ifndef WASM_LOADABLE_EXTENSIONS
-	for (const auto &directory : ExtensionHelper::GetInstalledExtensionDirectories(context)) {
+	vector<InstalledExtensionDirectory> ext_directories;
+	if (DBConfig::GetConfig(context).GetExternalExtensionProvider().UsesExtensionDirectory()) {
+		ext_directories = ExtensionHelper::GetInstalledExtensionDirectories(context);
+	}
+	for (const auto &directory : ext_directories) {
 		const auto &ext_directory = directory.path;
 		fs.ListFiles(ext_directory, [&](const string &path, bool is_directory) {
 			if (!ExtensionHelper::IsInstalledExtensionFile(path)) {
