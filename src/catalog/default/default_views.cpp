@@ -117,15 +117,14 @@ static const DefaultView internal_views[] = {
      "SELECT oid, schema_name nspname, 0 nspowner, NULL nspacl FROM duckdb_schemas() where "
      "database_name=current_database()"},
     {"pg_catalog", "pg_proc",
-     "SELECT f.function_oid oid, function_name proname, s.oid pronamespace,  NULL proowner, NULL prolang, 0 procost, 0 "
+     "SELECT function_oid oid, function_name proname, schema_oid pronamespace,  NULL proowner, NULL prolang, 0 procost, 0 "
      "prorows, varargs provariadic,  0 prosupport, CASE function_type WHEN 'aggregate' THEN 'a' ELSE 'f' END prokind, "
      "false prosecdef, false proleakproof, false proisstrict, function_type = 'table' proretset,  case (stability) "
      "when 'CONSISTENT' then 'i' when 'CONSISTENT_WITHIN_QUERY' then 's' when 'VOLATILE' then 'v' end provolatile, 'u' "
      "proparallel, length(parameters)  pronargs, 0 pronargdefaults, return_type prorettype,  parameter_types "
      "proargtypes,  NULL proallargtypes, NULL proargmodes, parameters proargnames, NULL proargdefaults, NULL "
      "protrftypes, NULL prosrc, NULL probin, macro_definition prosqlbody, NULL proconfig, NULL proacl, function_type = "
-     "'aggregate' proisagg,  FROM duckdb_functions() f LEFT JOIN duckdb_schemas() s USING (database_name, "
-     "schema_name) WHERE f.function_type <> 'copy'"},
+     "'aggregate' proisagg,  FROM duckdb_functions() WHERE function_type <> 'copy'"},
     {"pg_catalog", "pg_sequence",
      "SELECT sequence_oid seqrelid, 0 seqtypid, start_value seqstart, increment_by seqincrement, max_value seqmax, "
      "min_value seqmin, 0 seqcache, cycle seqcycle FROM duckdb_sequences()"},
