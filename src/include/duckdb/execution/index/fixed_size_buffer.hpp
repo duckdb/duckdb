@@ -25,11 +25,6 @@ class FixedSizeBuffer : public BlockPackable {
 	friend class SegmentHandle;
 
 public:
-	//! Constants for fast offset calculations in the bitmask
-	static constexpr idx_t BASE[] = {0x00000000FFFFFFFF, 0x0000FFFF, 0x00FF, 0x0F, 0x3, 0x1};
-	static constexpr uint8_t SHIFT[] = {32, 16, 8, 4, 2, 1};
-
-public:
 	//! Constructor for checkpoint metadata awaiting its packed backing buffer
 	FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size);
 	//! Constructor for a new in-memory buffer
@@ -108,6 +103,8 @@ private:
 	idx_t segment_count;
 	//! The size of allocated memory in this buffer (necessary for copying while pinning)
 	idx_t allocation_size;
+	//! Lower bound on the first bitmask word with a free segment
+	idx_t first_free_word_hint;
 
 	//! True: the in-memory buffer is no longer consistent with its optional copy on disk.
 	bool dirty;
