@@ -1,9 +1,11 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
+#include "duckdb/common/vector/fsst_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -11,6 +13,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "fsst.h"
 
 using namespace duckdb; // NOLINT
 
@@ -366,4 +369,45 @@ TEST_CASE("TRY restores the outer CASE operand and selected input", "[expression
 	for (idx_t i = 1; i < count; i++) {
 		REQUIRE(result.GetValue(i) == Value::INTEGER(10 + sel.get_index(i)));
 	}
+}
+
+TEST_CASE("Struct regexp_extract owns the strings decompressed from an FSST input", "[expression_executor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+
+	// without symbols, every byte of an FSST string follows an escape code
+	const string value = "a string that is not inlined";
+	string compressed;
+	for (auto &c : value) {
+		compressed += static_cast<char>(FSST_ESC);
+		compressed += c;
+	}
+	buffer_ptr<void> decoder = make_buffer<duckdb_fsst_decoder_t>();
+	DataChunk input;
+	input.InitializeEmpty({LogicalType::VARCHAR});
+	auto &strings = input.data[0];
+	FSSTVector::Create(strings, decoder, value.size(), 1);
+	FSSTVector::GetCompressedData(strings)[0] =
+	    FSSTVector::AddCompressedString(strings, compressed.c_str(), compressed.size());
+	FSSTVector::SetCount(strings, 1);
+	input.SetChildCardinality(1);
+
+	vector<unique_ptr<Expression>> children;
+	children.push_back(make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0));
+	children.push_back(make_uniq<BoundConstantExpression>(Value("(zzz)")));
+	children.push_back(make_uniq<BoundConstantExpression>(Value::LIST({Value("g")})));
+	children.push_back(make_uniq<BoundConstantExpression>(Value("k")));
+	auto expr = FunctionBinder(*con.context)
+	                .BindScalarFunction(Identifier::DefaultSchema(), "regexp_extract", std::move(children));
+	ExpressionExecutor executor(*con.context, *expr);
+	Vector result(expr->GetReturnType());
+	executor.ExecuteExpression(input, result);
+	REQUIRE(result.GetValue(0) == Value::STRUCT({{"g", Value(value)}}));
+
+	// the executor drops its decompressed argument with the next chunk, so the result has to share its heap
+	auto &argument = executor.GetStates()[0]->root_state->intermediate_chunk.data[0];
+	auto &heap = argument.GetBufferRef()->GetAuxiliaryData();
+	REQUIRE(heap);
+	REQUIRE(heap.use_count() > 1);
 }
