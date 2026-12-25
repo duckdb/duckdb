@@ -324,7 +324,6 @@ void BuiltinFunctions::RegisterCollations() {
 	AddCollation("nocase", LowerFun::GetFunction(), true);
 	AddCollation("noaccent", StripAccentsFun::GetFunction(), true);
 	AddCollation("nfc", NFCNormalizeFun::GetFunction());
-	AddCollation("nfkc", NFKCNormalizeFun::GetFunction());
 }
 
 void BuiltinFunctions::Initialize() {

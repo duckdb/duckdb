@@ -19,7 +19,7 @@ struct NormalizeOperator {
 		}
 		char *normalized;
 		auto normalized_size = Normalize(input_data, input_length, &normalized);
-		if (normalized_size < 0 || !normalized) {
+		if (!normalized) {
 			return input;
 		}
 		auto result_str = heap.AddString(normalized, UnsafeNumericCast<idx_t>(normalized_size));
