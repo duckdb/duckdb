@@ -70,6 +70,7 @@ void PhysicalUnion::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipelin
 	auto child_it = children.begin();
 	PhysicalOperator &first_child = *child_it;
 	first_child.BuildPipelines(current, meta_pipeline);
+	reference<Pipeline> previous_pipeline = current;
 	bool can_saturate_threads = ContainsSink(first_child) && first_child.CanSaturateThreads(current.GetClientContext());
 	for (idx_t i = 1; i < children.size(); i++) {
 		PhysicalOperator &previous_child = *child_it;
@@ -98,7 +99,11 @@ void PhysicalUnion::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipelin
 			if (!allow_out_of_order || can_saturate_threads) {
 				last_child_ptr = meta_pipeline.GetLastChild();
 			}
+		} else if (sink && sink->type == PhysicalOperatorType::HASH_GROUP_BY) {
+			// Suspended branches retain local hash tables until their pipelines combine.
+			MetaPipeline::AddOptionalDependency(union_pipeline, previous_pipeline.get());
 		}
+		previous_pipeline = union_pipeline;
 		// Assign proper batch index to the union pipeline
 		meta_pipeline.AssignNextBatchIndex(union_pipeline);
 		// build the union pipeline

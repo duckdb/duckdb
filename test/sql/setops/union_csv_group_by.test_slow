@@ -1,0 +1,39 @@
+# name: test/sql/setops/union_csv_group_by.test_slow
+# description: Group repeated CSV scans under a shared memory limit
+# group: [setops]
+
+require vector_size 2048
+
+statement ok
+SET threads=2
+
+statement ok
+SET memory_limit='2GB'
+
+statement ok
+COPY (SELECT 'type' || (i % 2) AS a, 'S' || (i % 50) AS b, lpad(i::VARCHAR, 11, '0') AS c,
+             '2024' AS d, (i % 4)::VARCHAR AS e, 'name ' || (i % 9000) AS f, (i * 1.5)::VARCHAR AS g
+      FROM range(5000000) t(i)) TO '{TEST_DIR}/union_group.csv' (HEADER);
+
+statement ok
+CREATE VIEW scan_branch AS
+SELECT a, b, c, d, e
+FROM read_csv('{TEST_DIR}/union_group.csv', header=true, auto_detect=false,
+              columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR'})
+
+query I
+SELECT count(*) FROM (
+    SELECT a, b, c, d, e FROM (
+        SELECT * FROM scan_branch
+        UNION ALL
+        SELECT * FROM scan_branch
+        UNION ALL
+        SELECT * FROM scan_branch
+        UNION ALL
+        SELECT * FROM scan_branch
+        UNION ALL
+        SELECT * FROM scan_branch
+    ) GROUP BY ALL HAVING count(*) = 5
+)
+----
+5000000
