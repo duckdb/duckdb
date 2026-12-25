@@ -319,16 +319,11 @@ void Vector::Reserve(idx_t to_reserve_p) {
 		// a constant holds one physical entry regardless of its logical size
 		return;
 	}
-	auto reserve_size = VectorBuffer::GetReserveSize(to_reserve_p);
 	if (!buffer) {
-		Initialize(VectorDataInitialization::UNINITIALIZED, reserve_size);
+		Initialize(VectorDataInitialization::UNINITIALIZED, VectorBuffer::GetReserveSize(to_reserve_p));
 		return;
 	}
-	auto capacity = buffer->Capacity();
-	if (reserve_size <= capacity) {
-		return;
-	}
-	buffer->Reserve(reserve_size, VectorAppendMode::ALLOW_RESIZE);
+	buffer->Reserve(to_reserve_p, VectorAppendMode::ALLOW_RESIZE);
 }
 
 void Vector::Resize(idx_t, idx_t to_reserve_p) {
