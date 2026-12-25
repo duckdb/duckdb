@@ -741,10 +741,7 @@ void EnableExternalAccessSetting::OnSet(SettingCallbackInfo &info, Value &input)
 		auto &db_manager = DatabaseManager::Get(*info.db);
 		auto attached_paths = db_manager.GetAttachedDatabasePaths();
 		for (auto &path : attached_paths) {
-			config.AddAllowedPath(services, path);
-			config.AddAllowedPath(services, path + ".wal");
-			config.AddAllowedPath(services, path + ".wal.checkpoint");
-			config.AddAllowedPath(services, path + ".wal.recovery");
+			config.AddAllowedDatabasePath(services, path);
 		}
 	}
 	if (config.options.use_temporary_directory && !config.options.temporary_directory.empty()) {

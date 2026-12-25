@@ -413,7 +413,11 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 
 	// resolve the type of the database we are opening
 	auto &fs = FileSystem::GetFileSystem(*this);
+	auto original_database_path = config.options.database_path;
 	DBPathAndType::ResolveDatabaseType(GetContext(), fs, config.options.database_path, config.options.database_type);
+	if (config.options.database_path != original_database_path && !Settings::Get<EnableExternalAccessSetting>(*this)) {
+		config.AddAllowedDatabasePath(GetContext(), config.options.database_path);
+	}
 
 	if (!config.options.database_type.empty() && !StringUtil::CIEquals(config.options.database_type, "duckdb")) {
 		// if we are opening an extension database - load the extension
