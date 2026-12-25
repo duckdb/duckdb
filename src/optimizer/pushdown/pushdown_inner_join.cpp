@@ -38,16 +38,9 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownInnerJoin(unique_ptr<Logical
 		op = PushFiltersIntoDelimJoin(std::move(op));
 		return FinishPushdown(std::move(op));
 	}
-	// Preserve the evaluation boundary of computed keys before collecting their input predicates.
-	vector<unique_ptr<Expression>> deferred_filters;
-	if (HasComputedEqualityKey(*op)) {
-		for (idx_t i = 0; i < filters.size(); i++) {
-			if (filters[i]->filter->CanThrow()) {
-				deferred_filters.push_back(std::move(filters[i]->filter));
-				filters.erase_at(i--);
-			}
-		}
-	}
+	// Hold back throwing WHERE predicates before ON conditions enter the filter list.
+	auto deferred_filters = ExtractDeferredFilters(HasComputedEqualityKey(*op) ? DeferFilters::COMPUTED_JOIN_KEY
+	                                                                           : DeferFilters::SINGLE_INPUT);
 	// inner join: gather all the conditions of the inner join and add to the filter list
 	if (op->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
 		auto &any_join = join.Cast<LogicalAnyJoin>();

@@ -46,15 +46,25 @@ bool FilterPushdown::BarrierCanPassThrough(LogicalOperatorType type) {
 	}
 }
 
-vector<unique_ptr<Expression>> FilterPushdown::ExtractBarrierFilters() {
+vector<unique_ptr<Expression>> FilterPushdown::ExtractDeferredFilters(DeferFilters mode) {
+	// Keep fallible conjuncts together: an earlier one can guard a later computed join key.
+	bool defer_throwing = mode == DeferFilters::COMPUTED_JOIN_KEY;
+	if (mode == DeferFilters::SINGLE_INPUT) {
+		for (auto &filter : filters) {
+			if (filter->bindings.size() == 1 && filter->filter->CanThrow() && !filter->filter->IsVolatile()) {
+				defer_throwing = true;
+				break;
+			}
+		}
+	}
 	vector<unique_ptr<Expression>> result;
 	for (idx_t i = 0; i < filters.size(); i++) {
-		if (!filters[i]->has_barrier) {
-			continue;
+		auto &filter = *filters[i];
+		if (filter.has_barrier || (defer_throwing && filter.filter->CanThrow() &&
+		                           (mode == DeferFilters::COMPUTED_JOIN_KEY || !filter.filter->IsVolatile()))) {
+			result.push_back(std::move(filter.filter));
+			filters.erase_at(i--);
 		}
-		result.push_back(std::move(filters[i]->filter));
-		filters.erase_at(i);
-		i--;
 	}
 	return result;
 }
@@ -62,11 +72,13 @@ vector<unique_ptr<Expression>> FilterPushdown::ExtractBarrierFilters() {
 unique_ptr<LogicalOperator> FilterPushdown::Rewrite(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(!combiner.HasFilters());
 	if (!BarrierCanPassThrough(op->type)) {
-		// this operator can remove rows - barred expressions must be evaluated on top of it instead of below it
-		auto barrier_expressions = ExtractBarrierFilters();
-		if (!barrier_expressions.empty()) {
+		// Keep deferred predicates on the rows that survive this operator.
+		auto deferred =
+		    ExtractDeferredFilters(op->type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ? DeferFilters::SINGLE_INPUT
+		                                                                                  : DeferFilters::BARRIERS);
+		if (!deferred.empty()) {
 			auto result = Rewrite(std::move(op));
-			return AddLogicalFilter(std::move(result), std::move(barrier_expressions));
+			return AddLogicalFilter(std::move(result), std::move(deferred));
 		}
 	}
 	switch (op->type) {

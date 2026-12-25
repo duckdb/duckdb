@@ -5,10 +5,14 @@
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
@@ -346,11 +350,68 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 	return prune_result;
 }
 
+// A deferred predicate can still prove that no joined row matches without evaluating it on the scan.
+static bool CanPruneJoinFilter(ClientContext &context, const LogicalOperator &input, const Expression &expr,
+                               const column_binding_map_t<unique_ptr<BaseStatistics>> &stats) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	const auto &function = expr.Cast<BoundFunctionExpression>();
+	if (!function.Function().HasFilterPruneCallback() || !expr.IsConsistent() || ExpressionBarrier::Contains(expr)) {
+		return false;
+	}
+	// Compression can add projections above the join. Use their output statistics without moving the predicate.
+	optional_ptr<const LogicalOperator> source = &input;
+	while (source->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		for (auto &projection : source->expressions) {
+			if (ExpressionBarrier::Required(*projection) || ExpressionBarrier::Contains(*projection)) {
+				return false;
+			}
+		}
+		source = source->children[0].get();
+	}
+	if (source->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	const auto &join = source->Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::INNER) {
+		return false;
+	}
+	for (auto &condition : join.conditions) {
+		if (!condition.IsComparison() || condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+	}
+	for (auto &arg : function.GetChildren()) {
+		// A proof about the function cannot discharge an error in an argument.
+		if (arg->CanThrow()) {
+			return false;
+		}
+	}
+	vector<optional_ptr<const BaseStatistics>> inputs;
+	auto predicate = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+	    expr.Copy(), [&](const BoundColumnRefExpression &ref) {
+		    auto entry = stats.find(ref.Binding());
+		    inputs.push_back(entry == stats.end() ? nullptr : entry->second.get());
+		    return make_uniq<BoundReferenceExpression>(ref.GetReturnType(), inputs.size() - 1);
+	    });
+	auto result = ExpressionFilter::CheckRowStatistics(context, *predicate, inputs);
+	return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+}
+
 unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalFilter &filter,
                                                                      unique_ptr<LogicalOperator> &node_ptr) {
 	// first propagate to the child
 	node_stats = PropagateStatistics(filter.children[0]);
 	if (filter.children[0]->type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+		ReplaceWithEmptyResult(node_ptr);
+		return make_uniq<NodeStatistics>(0U, 0U);
+	}
+
+	if (filter.expressions.size() == 1 &&
+	    CanPruneJoinFilter(context, *filter.children[0], *filter.expressions[0], statistics_map)) {
 		ReplaceWithEmptyResult(node_ptr);
 		return make_uniq<NodeStatistics>(0U, 0U);
 	}

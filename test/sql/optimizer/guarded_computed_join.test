@@ -1,0 +1,92 @@
+# name: test/sql/optimizer/guarded_computed_join.test
+# description: Guard a computed hash key without evaluating it on an empty product
+# group: [optimizer]
+
+statement ok
+CREATE TABLE a(x VARCHAR);
+
+statement ok
+INSERT INTO a VALUES ('0'), ('2'), ('-1'), (NULL);
+
+statement ok
+CREATE TABLE b(k BIGINT);
+
+statement ok
+INSERT INTO b VALUES (500000), (500000), (NULL);
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output='physical_only';
+
+# This plan check needs the filter directly above the product.
+statement ok
+SET SESSION debug_verification_projection = false;
+
+query II
+EXPLAIN SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+physical_plan	<REGEX>:.*HASH_JOIN.*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+query TI
+SELECT a.x, b.k FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND b.k = CAST(1000000 / a.x::BIGINT AS BIGINT);
+----
+2	500000
+2	500000
+
+# Reject NULL keys even when the guard itself evaluates to NULL.
+query I
+SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+2
+
+statement ok
+DELETE FROM b;
+
+statement ok
+INSERT INTO a VALUES ('bad');
+
+query I
+SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+0
+
+statement ok
+INSERT INTO b VALUES (NULL);
+
+statement error
+SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+Could not convert string
+
+statement ok
+INSERT INTO b VALUES (1);
+
+statement error
+SELECT count(*) FROM a CROSS JOIN b
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
+----
+Could not convert string
+
+# The build is empty only at execution time.
+query I
+SELECT count(*) FROM a CROSS JOIN (SELECT k FROM b WHERE k % 2 = 0) t
+WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = t.k;
+----
+0
+
+# A guard on the other input cannot protect a probe key.
+query I
+SELECT count(*) FROM a CROSS JOIN b
+WHERE CAST(b.k AS TINYINT) > 1 AND a.x::BIGINT = b.k;
+----
+0

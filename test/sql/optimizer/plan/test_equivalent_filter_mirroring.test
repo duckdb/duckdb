@@ -20,14 +20,14 @@ CREATE TABLE t (f VARCHAR);
 statement ok
 INSERT INTO t (f) VALUES ('42'), ('43');
 
-# right(...) should be pushed to both scans
+# lower(...) should be pushed to both scans
 query II
 explain SELECT *
 FROM t AS t1
 JOIN t AS t2 on t1.f = t2.f
-WHERE right(t1.f, 1) = '2'
+WHERE lower(t1.f) = '42'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<REGEX>:.*lower.*lower.*
 
 
 # same for a LEFT join. The filter must be pushed to the right side
@@ -35,9 +35,9 @@ query II
 explain SELECT *
 FROM t AS t1
 LEFT JOIN t AS t2 on t1.f = t2.f
-WHERE right(t1.f, 1) = '2'
+WHERE lower(t1.f) = '42'
 ----
-physical_plan	<REGEX>:.*right.*right.*
+physical_plan	<REGEX>:.*lower.*lower.*
 
 
 # volatile expressions must NOT be propagated across the join
