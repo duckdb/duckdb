@@ -2,6 +2,7 @@
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/operator/integer_cast_operator.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/types/decimal_helper.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/time.hpp"
@@ -21,6 +22,11 @@ vector<char> ExactAllocation(const string &text) {
 template <class T>
 bool SameBits(const T &left, const T &right) {
 	return memcmp(&left, &right, sizeof(T)) == 0;
+}
+
+//! The text for the message of a failed check, a byte outside of printable ASCII as \x and two hexadecimal digits
+string Printable(const string &text) {
+	return Blob::ToString(string_t(text));
 }
 
 //! Whether the text has the shape from `start` on, a 0 in the shape stands for any digit
@@ -120,7 +126,7 @@ bool CheckInteger(const string &text) {
 	const bool fast = CSVValueParser::TryInteger(value.data(), value.size(), result);
 	const bool valid =
 	    TrySimpleIntegerCast<T, NumericLimits<T>::IsSigned()>(text.c_str(), text.size(), expected, false);
-	INFO(text);
+	INFO(Printable(text));
 	if (fast) {
 		REQUIRE(valid);
 		REQUIRE(result == expected);
@@ -138,7 +144,7 @@ bool CheckFloat(const string &text, char separator) {
 	T expected;
 	const bool fast = CSVValueParser::TryFloat(value.data(), value.size(), separator, result);
 	const bool valid = TryDoubleCast<T>(text.c_str(), text.size(), expected, false, separator);
-	INFO(text);
+	INFO(Printable(text));
 	if (fast) {
 		REQUIRE(valid);
 		REQUIRE(SameBits(result, expected));
@@ -162,7 +168,7 @@ bool CheckDecimalAs(const string &text, char separator, uint32_t width, uint32_t
 	typename DecimalHelper<T>::OWNED expected;
 	const bool fast = CSVValueParser::TryDecimal(value.data(), value.size(), separator, width, scale, result);
 	const bool valid = DecimalHelper<T>::TryParse(text.c_str(), text.size(), width, scale, expected, separator);
-	INFO(text << " as DECIMAL(" << width << "," << scale << ")");
+	INFO(Printable(text) << " as DECIMAL(" << width << "," << scale << ")");
 	if (fast) {
 		REQUIRE(valid);
 		REQUIRE(result == expected);
@@ -195,7 +201,7 @@ bool CheckDate(const string &text) {
 	const bool fast = CSVValueParser::TryDate(value.data(), value.size(), result);
 	const bool valid =
 	    Date::TryConvertDate(text.c_str(), text.size(), pos, expected, special, false) == DateCastResult::SUCCESS;
-	INFO(text);
+	INFO(Printable(text));
 	if (fast) {
 		REQUIRE(valid);
 		REQUIRE(result == expected);
@@ -210,7 +216,7 @@ bool CheckTimestamp(const string &text) {
 	const auto value = ExactAllocation(text);
 	timestamp_t result;
 	const bool fast = CSVValueParser::TryTimestamp(value.data(), value.size(), result);
-	INFO(text);
+	INFO(Printable(text));
 	// the cast of a TIMESTAMP ignores an offset, the cast of a TIMESTAMPTZ applies it
 	for (const bool use_offset : {false, true}) {
 		timestamp_t expected;
@@ -288,7 +294,7 @@ vector<string> DateSpellings() {
 	    "2024-1-2",        "2024-01-2",           "2024-1-02",  "24-01-02",   "12024-01-02", "-2024-01-02",
 	    "-044-03-15",      "2024/01/02",          "2024-01/02", "2024 01 02", " 2024-01-02", "2024-01-02 ",
 	    "2024-01-0a",      "2O24-01-02",          "2024-0:-02", "2024-01-/2", "20240102",    "2024-01-02 (BC)",
-	    "0044-03-15 (BC)", "2024-01-02 03:04:05", "infinity",   "-infinity",  "epoch"};
+	    "0044-03-15 (BC)", "2024-01-02 03:04:05", "2024.01.02", "infinity",   "-infinity",   "epoch"};
 	for (const int32_t year : {0, 1, 1600, 1900, 1969, 1970, 2000, 2023, 2024, 2369, 2370, 9999}) {
 		for (int32_t month = 0; month <= 13; month++) {
 			for (int32_t day = 0; day <= 32; day++) {
@@ -317,6 +323,18 @@ vector<string> TimestampSpellings() {
 					result.push_back(date + separator + time + suffix);
 				}
 			}
+		}
+	}
+	return result;
+}
+
+//! The text with each of its bytes replaced by all 256 values
+vector<string> ByteReplacements(const string &text) {
+	vector<string> result;
+	for (idx_t pos = 0; pos < text.size(); pos++) {
+		for (idx_t byte = 0; byte < 256; byte++) {
+			result.push_back(text);
+			result.back()[pos] = static_cast<char>(byte);
 		}
 	}
 	return result;
@@ -482,5 +500,21 @@ TEST_CASE("CSV value parser strings", "[csv]") {
 			REQUIRE(memcmp(target[0].GetPrefix(), expected.GetPrefix(), string_t::PREFIX_BYTES) == 0);
 			REQUIRE(target[0].GetData() == expected.GetData());
 		}
+	}
+}
+
+TEST_CASE("CSV value parser bytes", "[csv]") {
+	for (const string text : {"12", "1234567890", "1.5", "1234567.89"}) {
+		for (const auto &changed : ByteReplacements(text)) {
+			CheckInteger<int64_t>(changed);
+			CheckFloat<double>(changed, '.');
+			CheckDecimal(changed, '.', 18, 2);
+		}
+	}
+	for (const auto &changed : ByteReplacements("2024-02-29")) {
+		CheckDate(changed);
+	}
+	for (const auto &changed : ByteReplacements("2024-02-29 23:59:59.123Z")) {
+		CheckTimestamp(changed);
 	}
 }
