@@ -26,6 +26,14 @@ shared_ptr<ColumnData> ColumnCheckpointState::CreateEmptyColumnData() {
 	throw InternalException("CreateEmptyColumnData not implemented for this column checkpoint state");
 }
 
+void ColumnCheckpointState::InitializeSegmentScan(ColumnScanState &state) {
+	original_column_mutable.InitializeSegmentScan(state);
+}
+
+idx_t ColumnCheckpointState::ScanSegmentRange(ColumnScanState &state, Vector &result, idx_t scan_count) {
+	return original_column_mutable.ScanSegmentRange(state, result, scan_count);
+}
+
 ColumnData &ColumnCheckpointState::GetResultColumn() {
 	if (!result_column) {
 		result_column = CreateEmptyColumnData();
