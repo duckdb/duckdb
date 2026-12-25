@@ -506,6 +506,7 @@ static void ParquetWriteCombine(ExecutionContext &context, const FunctionData &b
 
 static void ParquetWriteFinalize(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	global_state.writer->GetWriter().RethrowTaskError();
 	// flush the combine buffer (if it's there)
 	if (global_state.combine_buffer) {
 		global_state.writer->Flush(*global_state.combine_buffer, global_state.transform_data);

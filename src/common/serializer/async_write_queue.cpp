@@ -310,8 +310,7 @@ void AsyncWriteQueue::DrainRequests() {
 			WriteRequest(std::move(requests[request_idx].request));
 		}
 	} catch (...) {
-		auto error_ptr = std::current_exception();
-		auto error = ErrorDataFromExceptionPtr(error_ptr);
+		auto error = ErrorDataFromExceptionPtr(std::current_exception());
 		request_idx++;
 		for (; request_idx < requests.size(); request_idx++) {
 			auto &request = requests[request_idx].request;
@@ -319,7 +318,11 @@ void AsyncWriteQueue::DrainRequests() {
 			request.payload.reset();
 			CompleteRequest(request, request_size, error);
 		}
-		std::rethrow_exception(error_ptr);
+		// WriteRequest already reported write errors, but a callback can also throw.
+		if (!HasError()) {
+			throw;
+		}
+		return;
 	}
 	guard.Finish();
 	ScheduleTasksInternal();
@@ -333,23 +336,25 @@ void AsyncWriteQueue::CompleteRequest(AsyncWriteRequest &request, idx_t size, op
 
 void AsyncWriteQueue::WriteRequest(AsyncWriteRequest request) {
 	auto request_size = request.Size();
-	ErrorData write_error;
-	bool has_error = false;
+	auto fail = [&](const auto &ex) {
+		// Publish the error before a completion callback can submit another write.
+		if (executor) {
+			executor->PushTaskError(ex);
+		}
+		ErrorData error(ex);
+		request.payload.reset();
+		CompleteRequest(request, request_size, error);
+		error.Throw();
+	};
 	try {
 		WriteBuffer(request.payload->Ptr(), request_size, request.offset);
 	} catch (const std::exception &ex) {
-		write_error = ErrorData(ex);
-		has_error = true;
+		return fail(ex);
 	} catch (...) { // LCOV_EXCL_START
-		write_error = ErrorData("Unknown exception during async write");
-		has_error = true;
+		return fail("Unknown exception during async write");
 	} // LCOV_EXCL_STOP
 
 	request.payload.reset();
-	if (has_error) {
-		CompleteRequest(request, request_size, write_error);
-		write_error.Throw();
-	}
 	CompleteRequest(request, request_size, nullptr);
 }
 

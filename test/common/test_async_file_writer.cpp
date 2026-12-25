@@ -929,6 +929,25 @@ TEST_CASE("AsyncWriteQueue classifies serialized write errors without exception 
 	      (error_type == ExceptionType::IO || error_type == ExceptionType::HTTP));
 }
 
+TEST_CASE("AsyncWriteQueue rejects writes from a failed completion", "[async_write_queue]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db);
+	FailingAsyncWriteTarget target;
+	AsyncWriteQueue queue(con->context->GetContext(), target);
+
+	string submit_error;
+	auto completion = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		if (error) {
+			submit_error =
+			    CaptureException([&]() { queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("b"), 1)); });
+		}
+	};
+	queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("a"), 0, completion));
+	auto close_error = CaptureException([&]() { queue.Close(); });
+	REQUIRE(StringUtil::Contains(close_error, "Injected managed queue failure"));
+	REQUIRE(submit_error == close_error);
+}
+
 TEST_CASE("AsyncWriteQueue drains positional requests on multiple async threads", "[async_write_queue]") {
 	DuckDB db(nullptr);
 	auto con = CreateConnectionWithAsyncThreads(db, 2);
