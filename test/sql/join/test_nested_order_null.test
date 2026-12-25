@@ -1,0 +1,34 @@
+# name: test/sql/join/test_nested_order_null.test
+# description: Outer joins with ordinary ordering on nullable lists
+# group: [join]
+
+statement ok
+CREATE TABLE a(k INTEGER, l INTEGER[]);
+
+statement ok
+CREATE TABLE b(k INTEGER, l INTEGER[]);
+
+statement ok
+INSERT INTO a VALUES (1, [1]), (2, [2]), (3, [3]);
+
+statement ok
+INSERT INTO b VALUES (1, NULL), (2, [NULL]);
+
+# A NULL list cannot match, but a NULL element participates in list ordering.
+foreach op < <=
+
+query II rowsort
+SELECT b.k, a.k FROM b LEFT JOIN a ON a.k = b.k AND a.l {op} b.l;
+----
+1	NULL
+2	2
+
+query II rowsort
+SELECT b.k, a.k FROM a FULL JOIN b ON a.k = b.k AND a.l {op} b.l;
+----
+1	NULL
+2	2
+NULL	1
+NULL	3
+
+endloop
