@@ -121,6 +121,7 @@ set(TEST_COMMON_EXECUTION
     test_pipeline_broadcast_exchange.cpp
     test_recursive_cte_metrics.cpp
     test_scan_affinity.cpp
+    test_scan_read_ahead.cpp
     test_versioning_utils.cpp
     test_thread_stack_size.cpp)
 set_source_files_properties(${TEST_COMMON_EXECUTION} PROPERTIES UNITY_GROUP
