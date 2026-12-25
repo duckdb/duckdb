@@ -23,10 +23,10 @@ CREATE TABLE t_ins (id INTEGER);
 loop i 0 2
 
 statement ok
-INSERT INTO t_ins SELECT ${i} * 2048 + j FROM range(1024) r(j);
+INSERT INTO t_ins SELECT {i} * 2048 + j FROM range(1024) r(j);
 
 statement ok
-INSERT INTO t_ins SELECT ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+INSERT INTO t_ins SELECT {i} * 2048 + 1024 + j FROM range(1024) r(j);
 
 endloop
 
@@ -59,13 +59,13 @@ CREATE TABLE t_upd (id INTEGER, v INTEGER);
 loop i 0 16
 
 statement ok
-INSERT INTO t_upd SELECT ${i} * 2048 + j, 1 FROM range(1024) r(j);
+INSERT INTO t_upd SELECT {i} * 2048 + j, 1 FROM range(1024) r(j);
 
 statement ok
-UPDATE t_upd SET v = 10 WHERE id = ${i} * 2048;
+UPDATE t_upd SET v = 10 WHERE id = {i} * 2048;
 
 statement ok
-INSERT INTO t_upd SELECT ${i} * 2048 + 1024 + j, 1 FROM range(1024) r(j);
+INSERT INTO t_upd SELECT {i} * 2048 + 1024 + j, 1 FROM range(1024) r(j);
 
 endloop
 
@@ -107,13 +107,13 @@ CREATE TABLE t_del (id INTEGER);
 loop i 0 16
 
 statement ok
-INSERT INTO t_del SELECT ${i} * 2048 + j FROM range(1024) r(j);
+INSERT INTO t_del SELECT {i} * 2048 + j FROM range(1024) r(j);
 
 statement ok
-DELETE FROM t_del WHERE id = ${i} * 2048;
+DELETE FROM t_del WHERE id = {i} * 2048;
 
 statement ok
-INSERT INTO t_del SELECT ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+INSERT INTO t_del SELECT {i} * 2048 + 1024 + j FROM range(1024) r(j);
 
 endloop
 
@@ -337,16 +337,16 @@ CREATE TABLE t_arr (id INTEGER PRIMARY KEY, v INTEGER);
 loop i 0 12
 
 statement ok
-INSERT INTO t_arr SELECT ${i} * 2048 + j, ${i} * 2048 + j FROM range(1024) r(j);
+INSERT INTO t_arr SELECT {i} * 2048 + j, {i} * 2048 + j FROM range(1024) r(j);
 
 statement ok
-UPDATE t_arr SET v = v + 100 WHERE id = ${i} * 2048;
+UPDATE t_arr SET v = v + 100 WHERE id = {i} * 2048;
 
 statement ok
-UPDATE t_arr SET v = v + 200 WHERE id = ${i} * 2048 + 1;
+UPDATE t_arr SET v = v + 200 WHERE id = {i} * 2048 + 1;
 
 statement ok
-INSERT INTO t_arr SELECT ${i} * 2048 + 1024 + j, ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+INSERT INTO t_arr SELECT {i} * 2048 + 1024 + j, {i} * 2048 + 1024 + j FROM range(1024) r(j);
 
 endloop
 
@@ -354,16 +354,16 @@ endloop
 loop i 12 14
 
 statement ok
-INSERT INTO t_arr SELECT ${i} * 2048 + j, ${i} * 2048 + j FROM range(1024) r(j);
+INSERT INTO t_arr SELECT {i} * 2048 + j, {i} * 2048 + j FROM range(1024) r(j);
 
 statement ok
-DELETE FROM t_arr WHERE id = ${i} * 2048;
+DELETE FROM t_arr WHERE id = {i} * 2048;
 
 statement ok
-DELETE FROM t_arr WHERE id = ${i} * 2048 + 1;
+DELETE FROM t_arr WHERE id = {i} * 2048 + 1;
 
 statement ok
-INSERT INTO t_arr SELECT ${i} * 2048 + 1024 + j, ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+INSERT INTO t_arr SELECT {i} * 2048 + 1024 + j, {i} * 2048 + 1024 + j FROM range(1024) r(j);
 
 endloop
 
