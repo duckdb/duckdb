@@ -246,12 +246,16 @@ static void GatherSetOpBinders(vector<BoundStatement> &children, vector<shared_p
 	}
 }
 
-// whether an ORDER BY expression of a set operation can be resolved against the select lists of its leaves
-static bool SetOpProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node) {
+// whether an ORDER BY expression of a set operation can be resolved against the select lists of its leaves, or only
+// against the select list of its first leaf
+static bool SetOpProvidesOrderExpression(const ParsedExpression &expr, const QueryNode &node, bool first_leaf_only) {
 	if (node.type == QueryNodeType::SET_OPERATION_NODE) {
 		for (auto &child : node.Cast<SetOperationNode>().children) {
-			if (SetOpProvidesOrderExpression(expr, *child)) {
+			if (SetOpProvidesOrderExpression(expr, *child, first_leaf_only)) {
 				return true;
+			}
+			if (first_leaf_only) {
+				return false;
 			}
 		}
 		return false;
@@ -290,10 +294,19 @@ static bool HasStar(const ParsedExpression &expr) {
 
 // ORDER BY and LIMIT BY expressions over the columns of a set operation (e.g. "ORDER BY col IS NULL, col") and
 // LIMIT BY * are evaluated over the result, by binding SELECT * FROM (set operation) ORDER BY ...
-static bool SetOpModifiersNeedResult(const SetOperationNode &statement) {
+// an expression that only a later leaf provides is added to later_leaf_matches: the caller evaluates it over the
+// result if it only refers to columns of the result, as their names come from the first leaf
+static bool SetOpModifiersNeedResult(const SetOperationNode &statement,
+                                     vector<reference<const ParsedExpression>> &later_leaf_matches) {
 	auto needs_result = [&](const ParsedExpression &expr) {
-		// an expression that a child provides is still resolved against the select lists
-		return !OrderExpressionIsSimple(expr) && !SetOpProvidesOrderExpression(expr, statement);
+		if (OrderExpressionIsSimple(expr) || SetOpProvidesOrderExpression(expr, statement, true)) {
+			return false;
+		}
+		if (SetOpProvidesOrderExpression(expr, statement, false)) {
+			later_leaf_matches.push_back(expr);
+			return false;
+		}
+		return true;
 	};
 	for (auto &modifier : statement.modifiers) {
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
@@ -389,7 +402,8 @@ static unique_ptr<SelectNode> MoveSetOpModifiersToResult(OrderBinder &order_bind
 
 BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// looks at the select lists as they are written: binding the children qualifies their column names
-	auto modifiers_need_result = SetOpModifiersNeedResult(statement);
+	vector<reference<const ParsedExpression>> later_leaf_matches;
+	auto modifiers_need_result = SetOpModifiersNeedResult(statement, later_leaf_matches);
 	BoundSetOperationNode result;
 	result.setop_type = statement.setop_type;
 	result.setop_all = statement.setop_all;
@@ -451,6 +465,12 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		if (statement.setop_type == SetOperationType::UNION ||
 		    statement.setop_type == SetOperationType::UNION_BY_NAME) {
 			result.setop_all = true;
+		}
+	}
+
+	for (auto &expr : later_leaf_matches) {
+		if (OnlyResultColumns(expr.get(), result.names)) {
+			modifiers_need_result = true;
 		}
 	}
 
