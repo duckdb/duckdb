@@ -110,8 +110,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("read_single_json_file requires a non-NULL file name");
 	}
-	result->sample_files_truncated = file_input.multi_file_options &&
-	                                 file_input.multi_file_options->sample_files_truncated;
+	result->sample_files_truncated =
+	    file_input.multi_file_options && file_input.multi_file_options->sample_files_truncated;
 	if (file_input.expected_bind_data && file_input.HasExpectedSchema()) {
 		// the schema of the scan was already determined - read this file exactly the way it was determined, so that
 		// every file of the scan produces the same columns from the same JSON keys
