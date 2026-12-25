@@ -60,6 +60,8 @@ public:
 	DUCKDB_API bool ExtensionIsLoaded(const string &name);
 	DUCKDB_API vector<string> GetExtensions();
 	DUCKDB_API shared_ptr<ExtensionInfo> GetExtensionInfo(const string &name);
+	//! The info registered under `name` as is: an alias, or an extension name that GetExtensions() returns
+	DUCKDB_API shared_ptr<ExtensionInfo> GetRegisteredExtensionInfo(const string &name);
 	DUCKDB_API unique_ptr<ExtensionActiveLoad> BeginLoad(const ExtensionLoadOptions &options);
 
 	DUCKDB_API static ExtensionManager &Get(DatabaseInstance &db);

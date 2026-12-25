@@ -69,6 +69,15 @@ shared_ptr<ExtensionInfo> ExtensionManager::GetExtensionInfo(const string &name)
 	return entry->second;
 }
 
+shared_ptr<ExtensionInfo> ExtensionManager::GetRegisteredExtensionInfo(const string &name) {
+	lock_guard<mutex> guard(lock);
+	auto entry = loaded_extensions_info.find(Identifier(name));
+	if (entry == loaded_extensions_info.end()) {
+		return nullptr;
+	}
+	return entry->second;
+}
+
 vector<string> ExtensionManager::GetExtensions() {
 	lock_guard<mutex> guard(lock);
 

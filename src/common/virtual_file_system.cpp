@@ -284,6 +284,21 @@ unique_ptr<BaseFileSystem> VirtualFileSystem::ExtractSubSystem(const string &nam
 	return result;
 }
 
+void VirtualFileSystem::ReleaseExtensionSubSystems() {
+	lock_guard<mutex> guard(registry_lock);
+	auto &sub_systems = file_system_registry->sub_systems;
+	for (auto &sub_system : sub_systems) {
+		if (!sub_system->extension_name.empty()) {
+			sub_system->file_system.reset();
+		}
+	}
+	sub_systems.erase(std::remove_if(sub_systems.begin(), sub_systems.end(),
+	                                 [](const shared_ptr<FileSystemHandle> &sub_system) {
+		                                 return !sub_system->extension_name.empty();
+	                                 }),
+	                  sub_systems.end());
+}
+
 vector<string> VirtualFileSystem::ListSubSystems() {
 	auto registry = file_system_registry.atomic_load();
 	auto &sub_systems = registry->sub_systems;
