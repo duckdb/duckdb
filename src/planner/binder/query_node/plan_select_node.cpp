@@ -7,6 +7,8 @@
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/function/scalar/system_functions.hpp"
@@ -224,6 +226,15 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 		// now visit all aggregate expressions
 		for (auto &expr : statement.aggregates) {
 			PlanSubqueries(expr, root);
+		}
+
+		if (statement.aggregates.empty() && statement.groups.group_expressions.empty()) {
+			// A HAVING or repeated empty grouping sets without any aggregates or groups would leave the aggregate
+			// without any output columns. Add a COUNT(*) so its rows have a column to carry them.
+			FunctionBinder function_binder(context);
+			statement.aggregates.push_back(
+			    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, CountStarFun::Name, {}), {},
+			                                          nullptr, AggregateType::NON_DISTINCT));
 		}
 
 		if (!DebugAggregateStateExportVerify(statement, root)) {
