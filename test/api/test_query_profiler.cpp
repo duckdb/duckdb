@@ -282,3 +282,63 @@ TEST_CASE("Test bytes scanned by a LIMIT with read-ahead", "[api][parquet]") {
 	REQUIRE_NO_FAIL(con.Query("SELECT * FROM read_parquet('" + path + "') LIMIT 10"));
 	REQUIRE(QueryProfiler::Get(*con.context).GetBytesScanned() == first_row_group);
 }
+
+TEST_CASE("Test query profiler parameter string collection", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range AS i FROM range(100)"));
+	con.EnableProfiling();
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "no_output";
+
+	auto check_extra_info = [&](bool expected) {
+		REQUIRE_NO_FAIL(con.Query("SELECT sum(i) FROM t WHERE i > 10"));
+
+		auto &profiler = QueryProfiler::Get(*con.context);
+		profiler.GetFinalizedProfileUnderLock(
+		    [&](optional_ptr<const GatheredMetrics>, optional_ptr<const ProfilingNode> root) {
+			    REQUIRE(root);
+
+			    bool found_scan = false;
+			    vector<const ProfilingNode *> nodes;
+			    nodes.push_back(root.get());
+
+			    while (!nodes.empty()) {
+				    auto node = nodes.back();
+				    nodes.pop_back();
+
+				    auto &info = node->GetOperatorMetrics();
+				    if (info.operator_type == PhysicalOperatorType::TABLE_SCAN) {
+					    found_scan = true;
+					    REQUIRE(info.GetExtraInfo().empty() == !expected);
+				    }
+
+				    for (auto &child : node->children) {
+					    nodes.push_back(child.get());
+				    }
+			    }
+
+			    REQUIRE(found_scan);
+		    });
+	};
+
+	// Extra info is collected by default.
+	check_extra_info(true);
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['operator.timing']"));
+	check_extra_info(false);
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['operator.extra_info']"));
+	check_extra_info(true);
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['*']"));
+	check_extra_info(true);
+
+	REQUIRE_NO_FAIL(con.Query("SET tracked_metrics = ['operator.timing']"));
+
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "json";
+	check_extra_info(false);
+
+	ClientConfig::GetConfig(*con.context).profiler_print_format = "query_tree";
+	check_extra_info(true);
+}
