@@ -545,12 +545,13 @@ static Value PlaceOption(ClientContext &context, Expression &expr, const TypedKw
 //! name the caller wrote - or, for an option "**kwargs" declares, by the name of the option, cast to its type. A
 //! parameter the call leaves out receives its default; an option the call leaves out is not passed. Overload selection
 //! has already established that every parameter's cast is one the implicit rules allow. An option takes no part in
-//! selection, so it is cast to its type like an explicit cast.
+//! selection, so it is cast to its type like an explicit cast. Without "place_positional" only the named options are
+//! placed - a table in-out call keeps its positional inputs as the columns of its input subquery.
 template <class T>
 static void PlaceArguments(ClientContext &context, const T &function,
                            vector<unique_ptr<Expression>> &positional_arguments,
                            vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments, vector<Value> &parameters,
-                           named_argument_map_t &named_parameters) {
+                           named_argument_map_t &named_parameters, bool place_positional = true) {
 	auto &signature = function.GetSignature();
 	const auto positional_count = signature.GetPositionalParameterCount();
 	const auto passed_count = positional_arguments.size();
@@ -617,6 +618,10 @@ static void PlaceArguments(ClientContext &context, const T &function,
 		named_slots[param_idx.GetIndex()] = *named_argument.second;
 	}
 
+	if (!place_positional) {
+		signature.FillNamedDefaults(context, named_parameters);
+		return;
+	}
 	for (idx_t i = 0; i < positional_count; i++) {
 		auto &param = signature.GetParameter(i);
 		if (i < passed_count) {
@@ -660,6 +665,42 @@ optional_idx FunctionBinder::BindFunction(const Identifier &name, const TableFun
 optional_idx FunctionBinder::BindTableInOutFunction(const Identifier &name, const TableFunctionSet &functions,
                                                     const vector<LogicalType> &input_types, ErrorData &error) {
 	return BindFunctionFromArguments(name, functions, input_types, {}, error);
+}
+
+optional_idx FunctionBinder::BindTableInOutFunction(const Identifier &name, const TableFunctionSet &functions,
+                                                    const vector<LogicalType> &input_types,
+                                                    vector<pair<Identifier, unique_ptr<Expression>>> &named_arguments,
+                                                    named_argument_map_t &named_parameters, ErrorData &error) {
+	VerifyNamedArgumentsAccepted(name, functions, named_arguments);
+	vector<pair<Identifier, LogicalType>> named_types;
+	identifier_set_t seen_names;
+	for (auto &named_argument : named_arguments) {
+		// reject a repeated name before overload selection, which would otherwise report no matching overload
+		if (!seen_names.insert(named_argument.first).second) {
+			throw BinderException("Duplicate named argument %s for function %s", named_argument.first,
+			                      name.GetIdentifierName());
+		}
+		named_types.emplace_back(named_argument.first,
+		                         ExpressionBinder::GetExpressionReturnType(*named_argument.second));
+	}
+	auto entry = BindFunctionFromArguments(name, functions, input_types, named_types, error);
+	if (!entry.IsValid()) {
+		return entry;
+	}
+	auto &function = *functions.GetFunctionByOffset(entry.GetIndex());
+	auto &signature = function.GetSignature();
+	for (auto &named_argument : named_arguments) {
+		auto param_idx = signature.GetParameterIndexByName(named_argument.first);
+		if (param_idx.IsValid() && signature.GetParameter(param_idx.GetIndex()).AcceptsPosition()) {
+			throw BinderException("Table in-out function input columns must be passed positionally: %s",
+			                      named_argument.first);
+		}
+	}
+	// the input columns remain in the subquery - only the named options are checked, folded and cast here
+	vector<unique_ptr<Expression>> no_positional_arguments;
+	vector<Value> no_parameters;
+	PlaceArguments(context, function, no_positional_arguments, named_arguments, no_parameters, named_parameters, false);
+	return entry;
 }
 
 optional_idx FunctionBinder::BindFunction(const Identifier &name, const PragmaFunctionSet &functions,
