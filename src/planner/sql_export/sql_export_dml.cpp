@@ -114,8 +114,17 @@ static LogicalPlanSQLExportResult ExportInsertNode(LogicalInsert &op, LogicalPla
 	return LogicalPlanSQLExportResult::Success({std::move(node), std::move(fields.GetValue())});
 }
 
+// Rejoining by row ID would evaluate generated columns again on the target scan.
+static LogicalPlanSQLExportResult UnsupportedGeneratedDeleteReturning(const LogicalPlanVerificationPath &path) {
+	return LogicalPlanSQLExportResult::Failure({UnsupportedDML(
+	    path, "dml_delete_generated", "SQL export cannot preserve generated columns returned from deleted rows")});
+}
+
 static LogicalPlanSQLExportResult ExportDeleteNode(LogicalDelete &op, LogicalPlanSQLExportContext &context,
                                                    const LogicalPlanVerificationPath &path) {
+	if (!op.returning.generated.empty()) {
+		return UnsupportedGeneratedDeleteReturning(path);
+	}
 	if (op.children.size() != 1) {
 		return LogicalPlanSQLExportResult::Failure(
 		    {UnsupportedDML(path, "dml_source", "DELETE without a source relation cannot be exported")});
@@ -270,6 +279,9 @@ static LogicalPlanSQLExportResult ExportMergeNode(LogicalMergeInto &op, LogicalP
 	vector<reference<const Expression>> action_inputs;
 	for (auto &entry : op.actions) {
 		for (auto &action : entry.second) {
+			if (action->action_type == MergeActionType::MERGE_DELETE && !op.returning.generated.empty()) {
+				return UnsupportedGeneratedDeleteReturning(path);
+			}
 			if (action->condition) {
 				action_inputs.push_back(*action->condition);
 			}
@@ -557,18 +569,22 @@ optional_ptr<LogicalProjection> SQLExportDMLHelpers::MatchReturningRoot(LogicalO
 	return &root.Cast<LogicalProjection>();
 }
 
-//! Binding context resolving the modified rows a RETURNING projection references: the table's physical
-//! columns bind positionally, and each referenced virtual column (e.g. rowid) is appended behind them
-//! carrying the column name it was bound from.
+//! Stored and generated outputs have known positions. Virtual columns keep their bound names.
 static LogicalPlanVerificationResult<BoundExpressionSQLExportContext>
 ReturningBindingContext(ClientContext &client, const LogicalProjection &projection, const TableCatalogEntry &table,
-                        TableIndex table_index, const LogicalPlanVerificationPath &path,
-                        vector<TableColumn> statement_columns = {}) {
+                        TableIndex table_index, const vector<column_t> &generated,
+                        const LogicalPlanVerificationPath &path, vector<TableColumn> statement_columns = {}) {
 	column_binding_map_t<ResolvedSQLColumnReference> entries;
-	idx_t physical_count = 0;
-	for (auto &column : table.GetColumns().Physical()) {
-		entries.emplace(ColumnBinding(table_index, ProjectionIndex(physical_count++)),
+	idx_t column_count = 0;
+	auto add_column = [&](const ColumnDefinition &column) {
+		entries.emplace(ColumnBinding(table_index, ProjectionIndex(column_count++)),
 		                ResolvedSQLColumnReference {{column.Name()}, column.Type()});
+	};
+	for (auto &column : table.GetColumns().Physical()) {
+		add_column(column);
+	}
+	for (auto id : generated) {
+		add_column(table.GetColumn(LogicalIndex(id)));
 	}
 	for (auto &entry : table.GetVirtualColumns()) {
 		statement_columns.push_back(entry.second);
@@ -578,7 +594,7 @@ ReturningBindingContext(ClientContext &client, const LogicalProjection &projecti
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 		    *expression, [&](const BoundColumnRefExpression &column) {
 			    if (unsupported || column.Binding().table_index != table_index ||
-			        column.Binding().column_index < physical_count) {
+			        column.Binding().column_index < column_count) {
 				    return;
 			    }
 			    for (auto &entry : statement_columns) {
@@ -624,13 +640,18 @@ LogicalPlanSQLExportResult SQLExportDMLHelpers::ExportReturning(LogicalPlanSQLEx
 	LogicalPlanSQLExportContext::AncestorScope op_scope(context, op);
 	optional_ptr<const TableCatalogEntry> table;
 	TableIndex table_index;
+	optional_ptr<const vector<column_t>> generated;
+	auto set_target = [&](const auto &target) {
+		table = &target.table;
+		table_index = target.table_index;
+		generated = &target.returning.generated;
+	};
 	vector<TableColumn> statement_columns;
 	auto exported = [&]() -> LogicalPlanSQLExportResult {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_INSERT: {
 			auto &insert = op.Cast<LogicalInsert>();
-			table = &insert.table;
-			table_index = insert.table_index;
+			set_target(insert);
 			return ExportInsertNode(insert, context, child_path);
 		}
 		case LogicalOperatorType::LOGICAL_UPDATE: {
@@ -639,22 +660,19 @@ LogicalPlanSQLExportResult SQLExportDMLHelpers::ExportReturning(LogicalPlanSQLEx
 				return LogicalPlanSQLExportResult::Failure(
 				    {UnsupportedDML(child_path, "dml_old_rows", "UPDATE with OLD row capture cannot be exported")});
 			}
-			table = &update.table;
-			table_index = update.table_index;
+			set_target(update);
 			return ExportUpdateNode(update, context, child_path);
 		}
 		case LogicalOperatorType::LOGICAL_MERGE_INTO: {
 			auto &merge = op.Cast<LogicalMergeInto>();
-			table = &merge.table;
-			table_index = merge.table_index;
+			set_target(merge);
 			// MERGE RETURNING binds the statement-provided merge_action column instead of the table's virtuals
 			statement_columns.emplace_back(Identifier("merge_action"), LogicalType::VARCHAR);
 			return ExportMergeNode(merge, context, child_path);
 		}
 		default: {
 			auto &del = op.Cast<LogicalDelete>();
-			table = &del.table;
-			table_index = del.table_index;
+			set_target(del);
 			return ExportDeleteNode(del, context, child_path);
 		}
 		}
@@ -662,8 +680,8 @@ LogicalPlanSQLExportResult SQLExportDMLHelpers::ExportReturning(LogicalPlanSQLEx
 	if (exported.HasError()) {
 		return exported;
 	}
-	auto expression_context = ReturningBindingContext(context.GetClientContext(), root, *table, table_index, path,
-	                                                  std::move(statement_columns));
+	auto expression_context = ReturningBindingContext(context.GetClientContext(), root, *table, table_index, *generated,
+	                                                  path, std::move(statement_columns));
 	if (expression_context.HasError()) {
 		return LogicalPlanSQLExportResult::Failure(expression_context);
 	}

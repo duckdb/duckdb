@@ -598,19 +598,13 @@ SinkFinalizeType PhysicalBatchInsert::Finalize(Pipeline &pipeline, Event &event,
 	// Thus, we append directly to the transaction local storage.
 	LocalAppendState append_state;
 	data_table.InitializeLocalAppend(append_state, table, context, bound_constraints);
-	auto &transaction = DuckTransaction::Get(context, table.catalog);
 	for (auto &entry : g_state.collections) {
 		if (entry.type != RowGroupBatchType::NOT_FLUSHED) {
 			throw InternalException("Encountered a flushed batch");
 		}
 
 		memory_manager.ReduceUnflushedMemory(entry.unflushed_memory);
-		auto &optimistic_collection = data_table.GetOptimisticCollection(context, entry.collection_index);
-		auto &collection = *optimistic_collection.collection;
-		for (auto &insert_chunk : collection.Chunks(transaction)) {
-			data_table.LocalAppend(append_state, table, context, insert_chunk, false);
-		}
-		data_table.ResetOptimisticCollection(context, entry.collection_index);
+		data_table.LocalAppendOptimisticCollection(append_state, table, context, entry.collection_index);
 	}
 
 	g_state.collections.clear();

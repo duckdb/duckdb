@@ -115,6 +115,14 @@ vector<string> ColumnList::GetColumnNames() const {
 	return names;
 }
 
+vector<Identifier> ColumnList::GetColumnIdentifiers() const {
+	auto result = vector<Identifier>::WithCapacity(columns.size());
+	for (auto &column : columns) {
+		result.emplace_back(column.Name());
+	}
+	return result;
+}
+
 vector<LogicalType> ColumnList::GetColumnTypes() const {
 	vector<LogicalType> types;
 	types.reserve(columns.size());

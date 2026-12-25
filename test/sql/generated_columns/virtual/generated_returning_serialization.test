@@ -1,0 +1,71 @@
+# name: test/sql/generated_columns/virtual/generated_returning_serialization.test
+# description: Bound writes preserve the order of requested generated values across serialization
+# group: [virtual]
+
+statement ok
+SET storage_compatibility_version = 'v2.1.0';
+
+statement ok
+SET debug_verify_serializer = true;
+
+statement ok
+CREATE TABLE t(k INT PRIMARY KEY, g AS (v+1), v INT, h AS (g*2));
+
+query IIII
+INSERT INTO t VALUES (1, 3) RETURNING h, k, g, h;
+----
+8	1	4	8
+
+query III
+UPDATE t SET v = 4 RETURNING h, g, v;
+----
+10	5	4
+
+query TII
+MERGE INTO t USING (VALUES (1)) s(i) ON i=k
+WHEN MATCHED THEN UPDATE SET v=5
+RETURNING merge_action, h, g;
+----
+UPDATE	12	6
+
+query III
+DELETE FROM t RETURNING rowid IS NOT NULL, h, g;
+----
+true	12	6
+
+# Older plans can still return stored columns on tables with generated columns.
+statement ok
+SET storage_compatibility_version = 'v2.0.0';
+
+query II
+INSERT INTO t VALUES (1, 7) RETURNING v, k;
+----
+7	1
+
+# Reject an unsupported output layout before executing any write.
+statement error
+INSERT INTO t VALUES (2, 8) RETURNING g;
+----
+returning generated columns requires storage version v2.1.0
+
+statement error
+UPDATE t SET v = 9 RETURNING g;
+----
+returning generated columns requires storage version v2.1.0
+
+statement error
+MERGE INTO t USING (VALUES (1)) s(i) ON i=k
+WHEN MATCHED THEN UPDATE SET v=10
+RETURNING g;
+----
+returning generated columns requires storage version v2.1.0
+
+statement error
+DELETE FROM t RETURNING g;
+----
+returning generated columns requires storage version v2.1.0
+
+query II
+SELECT k, v FROM t;
+----
+1	7

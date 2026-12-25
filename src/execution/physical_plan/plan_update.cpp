@@ -15,6 +15,7 @@ PhysicalOperator &DuckCatalog::PlanUpdate(ClientContext &context, PhysicalPlanGe
 	                                            op.return_chunk, op.capture_old_rows, std::move(op.old_row_columns));
 	auto &cast_update = update.Cast<PhysicalUpdate>();
 	cast_update.update_is_del_and_insert = op.update_is_del_and_insert;
+	cast_update.returning_generated_columns = std::move(op.returning.generated);
 	cast_update.children.push_back(plan);
 	return update;
 }

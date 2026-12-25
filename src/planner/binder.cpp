@@ -20,6 +20,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/parser/query_node/list.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -151,7 +152,11 @@ BoundStatement Binder::Bind(SQLStatement &statement) {
 }
 
 BoundStatement Binder::Bind(QueryNode &node) {
-	return BindNode(node);
+	auto result = BindNode(node);
+	if (result.plan && global_binder_state->has_generated_columns) {
+		FinalizeTableBindings(result.plan);
+	}
+	return result;
 }
 
 BoundStatement Binder::Bind(TableRef &ref) {
@@ -493,7 +498,7 @@ identifier_map_t<unique_ptr<TableRef>> &Binder::GetReplacementScans() {
 }
 
 // FIXME: this is extremely naive
-void VerifyNotExcluded(const ParsedExpression &root_expr) {
+static void VerifyNotExcluded(const ParsedExpression &root_expr) {
 	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
 	    root_expr, [&](const ColumnRefExpression &column_ref) {
 		    if (!column_ref.IsQualified()) {
@@ -508,159 +513,119 @@ void VerifyNotExcluded(const ParsedExpression &root_expr) {
 	    });
 }
 
-void Binder::BindDeleteReturningColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns) {
-	// Build a mapping from storage column index to scan chunk index for RETURNING.
-	// This allows PhysicalDelete to pass columns through from the scan instead of
-	// fetching them by row ID. Generated columns will be computed by the RETURNING projection.
-	auto &column_ids = get.GetColumnIds();
+void Binder::BindDeleteColumns(TableCatalogEntry &table, LogicalGet &get, bool returning,
+                               const vector<column_t> &returning_generated_columns, vector<idx_t> &slots,
+                               optional_ptr<vector<unique_ptr<Expression>>> projection) {
+	unordered_set<column_t> indexed;
+	if (!returning) {
+		if (!table.IsDuckTable()) {
+			return;
+		}
+		indexed = table.GetStorage().GetDataTableInfo()->GetIndexes().GetUniqueIndexColumns();
+		if (indexed.empty()) {
+			return;
+		}
+	}
+
+	// Reuse existing scan slots, including generated values read by the predicate.
 	auto &columns = table.GetColumns();
-	auto physical_count = columns.PhysicalColumnCount();
-
-	// Initialize the mapping with INVALID_INDEX
-	return_columns.resize(physical_count, DConstants::INVALID_INDEX);
-
-	// First, map columns already in the scan to their storage indices
-	for (idx_t chunk_idx = 0; chunk_idx < column_ids.size(); chunk_idx++) {
-		auto &col_id = column_ids[chunk_idx];
-		if (col_id.IsVirtualColumn()) {
-			continue;
-		}
-		// Get the column by logical index, then get its storage index
-		auto logical_idx = col_id.GetPrimaryIndex();
-		auto &col = columns.GetColumn(LogicalIndex(logical_idx));
-		if (!col.Generated()) {
-			auto storage_idx = col.StorageOid();
-			return_columns[storage_idx] = chunk_idx;
+	vector<ProjectionIndex> scan_slots(columns.LogicalColumnCount());
+	auto &ids = get.GetColumnIds();
+	for (idx_t i = 0; i < ids.size(); i++) {
+		if (!ids[i].IsVirtualColumn()) {
+			scan_slots[ids[i].GetPrimaryIndex()] = ProjectionIndex(i);
 		}
 	}
-
-	// Add any missing physical columns to the scan
-	for (auto &col : columns.Physical()) {
-		auto storage_idx = col.StorageOid();
-		if (return_columns[storage_idx] == DConstants::INVALID_INDEX) {
-			return_columns[storage_idx] = column_ids.size();
-			get.AddColumnId(col.Logical().index);
+	auto request = [&](column_t id) {
+		auto &slot = scan_slots[id];
+		if (!slot.IsValid()) {
+			slot = get.AddColumnId(id);
 		}
-	}
-}
-
-//! Helper: convert scan column mapping to expression mapping
-static void ConvertScanToProjectionMapping(TableCatalogEntry &table, const vector<idx_t> &scan_return_columns,
-                                           vector<idx_t> &return_columns,
-                                           vector<unique_ptr<Expression>> &projection_expressions,
-                                           LogicalOperator &target_binding) {
-	target_binding.ResolveOperatorTypes();
-	auto target_bindings = target_binding.GetColumnBindings();
-	auto &target_types = target_binding.types;
-
-	auto physical_count = table.GetColumns().PhysicalColumnCount();
-	return_columns.resize(physical_count, DConstants::INVALID_INDEX);
-
-	for (idx_t storage_idx = 0; storage_idx < scan_return_columns.size(); storage_idx++) {
-		auto scan_idx = scan_return_columns[storage_idx];
-		if (scan_idx != DConstants::INVALID_INDEX && scan_idx < target_bindings.size()) {
-			return_columns[storage_idx] = projection_expressions.size();
-			projection_expressions.push_back(
-			    make_uniq<BoundColumnRefExpression>(target_types[scan_idx], target_bindings[scan_idx]));
+		if (!projection) {
+			return slot.GetIndex();
 		}
-	}
-}
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(get.GetColumnType(ids[slot]), ColumnBinding(get.table_index, slot));
+		return ColumnBinding::PushExpression(*projection, std::move(ref)).GetIndex();
+	};
 
-void Binder::BindDeleteReturningColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns,
-                                        vector<unique_ptr<Expression>> &projection_expressions,
-                                        LogicalOperator &target_binding) {
-	vector<idx_t> scan_return_columns;
-	BindDeleteReturningColumns(table, get, scan_return_columns);
-	ConvertScanToProjectionMapping(table, scan_return_columns, return_columns, projection_expressions, target_binding);
-}
-
-void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns) {
-	// Build a mapping from storage column index to scan chunk index for unique index tracking.
-	// This is a sparse mapping - only indexed columns have valid indices.
-	// Used when DELETE has no RETURNING but table has unique indexes.
-	auto &storage = table.GetStorage();
-	auto &info = storage.GetDataTableInfo();
-	auto &indexes = info->GetIndexes();
-
-	// Collect column IDs from unique indexes
-	auto indexed_column_ids = indexes.GetUniqueIndexColumns();
-
-	if (indexed_column_ids.empty()) {
+	// Index maintenance needs only a sparse subset of the stored columns.
+	slots.resize(columns.PhysicalColumnCount(), DConstants::INVALID_INDEX);
+	if (!returning) {
+		for (auto storage_id : indexed) {
+			slots[storage_id] = request(columns.PhysicalToLogical(PhysicalIndex(storage_id)).index);
+		}
 		return;
 	}
-
-	auto &column_ids = get.GetColumnIds();
-	auto &columns = table.GetColumns();
-	auto physical_count = columns.PhysicalColumnCount();
-
-	// Initialize the mapping with INVALID_INDEX
-	return_columns.resize(physical_count, DConstants::INVALID_INDEX);
-
-	// First, map columns already in the scan to their storage indices
-	for (idx_t chunk_idx = 0; chunk_idx < column_ids.size(); chunk_idx++) {
-		auto &col_id = column_ids[chunk_idx];
-		if (col_id.IsVirtualColumn()) {
-			continue;
-		}
-		auto logical_idx = col_id.GetPrimaryIndex();
-		auto &col = columns.GetColumn(LogicalIndex(logical_idx));
-		if (!col.Generated()) {
-			auto storage_idx = col.StorageOid();
-			// Only map if this column is in a unique index
-			if (indexed_column_ids.count(storage_idx)) {
-				return_columns[storage_idx] = chunk_idx;
-			}
-		}
+	for (auto &column : columns.Physical()) {
+		slots[column.StorageOid()] = request(column.Oid());
 	}
-
-	// Add any missing indexed columns to the scan
-	for (auto col_idx : indexed_column_ids) {
-		if (return_columns[col_idx] == DConstants::INVALID_INDEX) {
-			return_columns[col_idx] = column_ids.size();
-			// Find the logical index for this storage index
-			for (auto &col : columns.Physical()) {
-				if (col.StorageOid() == col_idx) {
-					get.AddColumnId(col.Logical().index);
-					break;
-				}
-			}
-		}
-	}
-}
-
-void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns,
-                                    vector<unique_ptr<Expression>> &projection_expressions,
-                                    LogicalOperator &target_binding) {
-	vector<idx_t> scan_return_columns;
-	BindDeleteIndexColumns(table, get, scan_return_columns);
-	if (!scan_return_columns.empty()) {
-		ConvertScanToProjectionMapping(table, scan_return_columns, return_columns, projection_expressions,
-		                               target_binding);
+	for (auto id : returning_generated_columns) {
+		slots.push_back(request(id));
 	}
 }
 
 BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
-                                     const Identifier &alias, TableIndex update_table_index,
-                                     unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns) {
-	auto types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
-	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
+                                     const Identifier &alias, TableIndex table_index,
+                                     vector<column_t> &returning_generated_columns,
+                                     virtual_column_map_t virtual_columns) {
+	auto &columns = table.GetColumns();
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(columns.PhysicalColumnCount());
+	for (auto &col : columns.Physical()) {
+		bound_columns.emplace_back(col.Logical().index);
+	}
+	const bool provide_values = table.IsDuckTable() && table.HasGeneratedColumns();
+	auto result = BindReturningProjection(std::move(returning_list), table, alias, table_index,
+	                                      std::move(virtual_columns), bound_columns, provide_values);
+	GetStatementProperties().return_type = StatementReturnType::QUERY_RESULT;
+	if (!provide_values) {
+		return result;
+	}
+	// The actions emit generated values in request order, followed by any virtual columns.
+	auto stored_count = columns.PhysicalColumnCount();
+	bool reorder = false;
+	for (idx_t i = stored_count; i < bound_columns.size(); i++) {
+		if (!bound_columns[i].IsVirtualColumn()) {
+			reorder |= i != stored_count + returning_generated_columns.size();
+			returning_generated_columns.push_back(bound_columns[i].GetPrimaryIndex());
+		}
+	}
+	if (reorder) {
+		auto bindings = LogicalOperator::GenerateColumnBindings(table_index, bound_columns.size());
+		idx_t next_generated = stored_count;
+		idx_t next_virtual = stored_count + returning_generated_columns.size();
+		for (idx_t i = stored_count; i < bound_columns.size(); i++) {
+			bindings[i].column_index =
+			    ProjectionIndex(bound_columns[i].IsVirtualColumn() ? next_virtual++ : next_generated++);
+		}
+		RebindReturning(result, table_index, bindings);
+	}
+	return result;
+}
 
+void Binder::RebindReturning(BoundStatement &returning, TableIndex table_index, const vector<ColumnBinding> &bindings) {
+	for (auto &expr : returning.plan->expressions) {
+		expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+		    std::move(expr), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+			    if (ref.Binding().table_index != table_index) {
+				    return nullptr;
+			    }
+			    return ref.WithBinding(bindings[ref.Binding().column_index]);
+		    });
+	}
+}
+
+BoundStatement Binder::BindReturningProjection(vector<unique_ptr<ParsedExpression>> returning_list,
+                                               TableCatalogEntry &table, const Identifier &alias,
+                                               TableIndex table_index, virtual_column_map_t virtual_columns,
+                                               vector<ColumnIndex> &bound_columns, bool provides_generated_columns) {
 	auto binder = Binder::CreateBinder(context);
 	binder->InheritScopedMacros(*this);
-
-	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
-	idx_t column_count = 0;
-	for (auto &col : table.GetColumns().Logical()) {
-		names.emplace_back(col.Name());
-		types.push_back(col.Type());
-		if (!col.Generated()) {
-			bound_columns.emplace_back(column_count);
-		}
-		column_count++;
-	}
-
-	binder->bind_context.AddBaseTable(update_table_index, alias, names, types, bound_columns, table,
-	                                  std::move(virtual_columns));
+	auto &columns = table.GetColumns();
+	auto &binding =
+	    binder->bind_context.AddBaseTable(table_index, alias, columns.GetColumnIdentifiers(), columns.GetColumnTypes(),
+	                                      bound_columns, table, std::move(virtual_columns));
+	binding.provides_generated_columns = provides_generated_columns;
 	ReturningBinder returning_binder(*binder, context);
 
 	vector<unique_ptr<ParsedExpression>> new_returning_list;
@@ -681,11 +646,8 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 		throw BinderException("RETURNING list is empty!");
 	}
 	auto projection = make_uniq<LogicalProjection>(GenerateTableIndex(), std::move(projection_expressions));
-	projection->AddChild(std::move(child_operator));
 	D_ASSERT(result.types.size() == result.names.size());
 	result.plan = std::move(projection);
-	auto &properties = GetStatementProperties();
-	properties.return_type = StatementReturnType::QUERY_RESULT;
 	return result;
 }
 

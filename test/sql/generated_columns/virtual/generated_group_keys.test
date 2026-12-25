@@ -1,0 +1,417 @@
+# name: test/sql/generated_columns/virtual/generated_group_keys.test
+# description: Recover a generated value only when group keys determine the bound definition
+# group: [virtual]
+
+statement ok
+CREATE TABLE r(k INT, i INT, j INT, g AS (i + 1), product AS ((i + 1) * j),
+               fallback AS (coalesce(i, 0)), flag AS (i IS NULL), fixed AS (42), h AS (g * 2));
+
+statement ok
+INSERT INTO r VALUES (1, 2, 3), (2, NULL, 3), (3, 2, 3);
+
+# A complete key, an input and a mix of the two.
+query II
+SELECT g, count(*) FROM r GROUP BY i + 1 ORDER BY g NULLS LAST;
+----
+3	2
+NULL	1
+
+query II
+SELECT g, count(*) FROM r GROUP BY i HAVING g > 0 ORDER BY g;
+----
+3	2
+
+query II
+SELECT product, count(*) FROM r GROUP BY i + 1, j ORDER BY product NULLS LAST;
+----
+9	2
+NULL	1
+
+statement error
+SELECT product FROM r GROUP BY i + 1;
+----
+must appear in the GROUP BY clause
+
+# A grouped generated input is itself an ordinary group key.
+query II
+SELECT h, count(*) FROM r GROUP BY g ORDER BY h NULLS LAST;
+----
+6	2
+NULL	1
+
+# Follow the generated dependency graph when the intermediate column is not a group key.
+query II
+SELECT h, count(*) FROM r GROUP BY i ORDER BY h NULLS LAST;
+----
+6	2
+NULL	1
+
+query II
+SELECT h, 2 * first(g) FROM r GROUP BY i + 1 HAVING h > 0;
+----
+6	6
+
+query II
+SELECT q.doubled, count(*) FROM r q(id, x, y, plus_one, product, fallback, flag, fixed, doubled)
+GROUP BY q.x ORDER BY 1 NULLS LAST;
+----
+6	2
+NULL	1
+
+query I
+SELECT (SELECT h) FROM r GROUP BY i ORDER BY 1 NULLS LAST;
+----
+6
+NULL
+
+query II
+SELECT q.plus_one, count(*) FROM r q(id, x, y, plus_one) GROUP BY q.x ORDER BY 1 NULLS LAST;
+----
+3	2
+NULL	1
+
+statement error
+SELECT a.g FROM r a CROSS JOIN r b GROUP BY b.i + 1;
+----
+must appear in the GROUP BY clause
+
+# A real NULL and an absent row agree for a strict key.
+query II
+SELECT r.g, count(*) FROM (VALUES (1), (2), (4)) l(k) LEFT JOIN r USING (k)
+GROUP BY r.i + 1 ORDER BY r.g NULLS LAST;
+----
+3	1
+NULL	2
+
+# Fallible arithmetic can use the generated value without evaluating on a missing row.
+query III
+SELECT r.g, r.h, count(*) FROM (VALUES (1), (2), (4)) l(k) LEFT JOIN r USING (k)
+GROUP BY r.i ORDER BY r.g NULLS LAST;
+----
+3	6	1
+NULL	NULL	2
+
+# Non-strict definitions remain valid on the preserved side.
+query III
+SELECT r.fallback, r.flag, count(*) FROM r LEFT JOIN (VALUES (1)) l(k) USING (k)
+GROUP BY r.i ORDER BY r.fallback;
+----
+0	true	1
+2	false	2
+
+# On the nullable side the same grouped input would stand for two different generated values.
+statement error
+SELECT r.fallback FROM (VALUES (2), (4)) l(k) LEFT JOIN r USING (k) GROUP BY r.i;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT r.flag FROM (VALUES (2), (4)) l(k) LEFT JOIN r USING (k) GROUP BY r.i IS NULL;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT r.fixed FROM (VALUES (2), (4)) l(k) LEFT JOIN r USING (k) GROUP BY r.i;
+----
+must appear in the GROUP BY clause
+
+query III
+SELECT r.fallback, coalesce(r.i, 0), count(*) FROM (VALUES (2), (4)) l(k) LEFT JOIN r USING (k)
+GROUP BY r.fallback, coalesce(r.i, 0) ORDER BY r.fallback NULLS LAST;
+----
+0	0	1
+NULL	0	1
+
+# The common key determines the generated columns at both detail and subtotal levels.
+query IIIII
+SELECT g, h, fallback, grouping(j), count(*) FROM r GROUP BY i, ROLLUP(j)
+ORDER BY i NULLS LAST, grouping(j);
+----
+3	6	2	0	2
+3	6	2	1	2
+NULL	NULL	0	0	1
+NULL	NULL	0	1	1
+
+# The common key can itself be an expression.
+query II rowsort
+SELECT h, count(*) FROM r GROUP BY GROUPING SETS ((i+1, j), (i+1));
+----
+6	2
+6	2
+NULL	1
+NULL	1
+
+# A redundant cast gives two equivalent keys. The common one wins in either order.
+query III
+SELECT g, h, count(*) FROM r WHERE i IS NOT NULL GROUP BY ROLLUP(CAST(i AS INTEGER)), i;
+----
+3	6	2
+3	6	2
+
+query III
+SELECT g, h, count(*) FROM r WHERE i IS NOT NULL GROUP BY i, ROLLUP(CAST(i AS INTEGER));
+----
+3	6	2
+3	6	2
+
+# The same rule applies to a whole definition, an intermediate and a partial expression.
+query IIII
+SELECT g, h, product, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY ROLLUP(CAST(i AS INTEGER)+1), i+1, j;
+----
+3	6	9	2
+3	6	9	2
+
+query IIII
+SELECT g, h, product, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY i+1, j, ROLLUP(CAST(i AS INTEGER)+1);
+----
+3	6	9	2
+3	6	9	2
+
+# Equivalent optional keys can supply the whole definition only if they agree on the subtotals.
+query II rowsort
+SELECT g, count(*) FROM r WHERE i IS NOT NULL
+GROUP BY GROUPING SETS ((i+1, CAST(i AS INTEGER)+1), ());
+----
+3	2
+NULL	2
+
+statement error
+SELECT g FROM r GROUP BY GROUPING SETS ((i+1), (CAST(i AS INTEGER)+1, j));
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT g FROM r GROUP BY GROUPING SETS ((CAST(i AS INTEGER)+1, j), (i+1));
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT product FROM r GROUP BY i, ROLLUP(j);
+----
+must appear in the GROUP BY clause
+
+# A whole key gets the grouping set's NULL even if all its inputs are available.
+query II
+SELECT g, grouping(i+1) FROM r WHERE i IS NOT NULL GROUP BY i, ROLLUP(i+1) ORDER BY 2;
+----
+3	0
+NULL	1
+
+# A partial key omitted at a subtotal cannot be replaced with a different value from its inputs.
+statement error
+SELECT product FROM r GROUP BY i, j, ROLLUP(i+1);
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT h FROM r GROUP BY i, ROLLUP(g);
+----
+must appear in the GROUP BY clause
+
+# Reconstructing from omitted parts can manufacture values.
+query II rowsort
+SELECT g, count(*) FROM r GROUP BY ROLLUP(i + 1);
+----
+3	2
+NULL	1
+NULL	3
+
+statement error
+SELECT fallback FROM r GROUP BY ROLLUP(i);
+----
+must appear in the GROUP BY clause
+
+# A grand total over no rows cannot use first() to reconstruct a chain.
+statement ok
+CREATE TABLE constants(i INT, a AS (42), b AS (a + 1));
+
+query II
+SELECT a, count(*) FROM constants GROUP BY ROLLUP(i);
+----
+42	0
+
+statement error
+SELECT b, count(*) FROM constants GROUP BY ROLLUP(i);
+----
+must appear in the GROUP BY clause
+
+# A directly grouped column takes precedence over any alternate match.
+query II rowsort
+SELECT g, count(*) FROM r WHERE i IS NOT NULL GROUP BY GROUPING SETS ((g), (i + 1));
+----
+3	2
+NULL	2
+
+# A volatile definition cannot be substituted even if it is written verbatim in GROUP BY.
+statement ok
+CREATE SEQUENCE s;
+
+statement ok
+CREATE TABLE seq(i INTEGER, v AS (nextval('s')), twice AS (v+v), four AS (twice+twice));
+
+statement ok
+INSERT INTO seq VALUES (1),(1),(2);
+
+statement error
+SELECT v FROM seq GROUP BY i;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT v FROM seq GROUP BY nextval('s');
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT twice FROM seq GROUP BY i;
+----
+must appear in the GROUP BY clause
+
+query II
+SELECT count(*), bool_and(twice=2*v AND four=4*v) FROM (SELECT v, twice, four FROM seq GROUP BY v);
+----
+3	true
+
+# Keep caller-local functions separate from those used by the definition.
+statement ok
+CREATE TABLE strings(x VARCHAR, g AS (lower(x)));
+
+statement ok
+INSERT INTO strings VALUES ('A'), ('a');
+
+query TI
+WITH MACRO lower(x) AS 'caller' SELECT g, count(*) FROM strings GROUP BY x ORDER BY g;
+----
+a	1
+a	1
+
+statement error
+WITH MACRO lower(x) AS upper(x) SELECT g FROM strings GROUP BY lower(x);
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT g FROM strings GROUP BY x COLLATE nocase;
+----
+must appear in the GROUP BY clause
+
+# Rebuilding from a nullable input is safe for a non-throwing strict function.
+query TI
+SELECT s.g, count(*) FROM (VALUES ('a'), ('b')) l(x) LEFT JOIN strings s USING (x)
+GROUP BY s.x ORDER BY s.g NULLS LAST;
+----
+a	1
+NULL	1
+
+# A NULL result on a missing input does not imply that evaluating the expression is safe.
+statement ok
+CREATE TABLE empty_input(i INT, dangerous AS (i + CAST('bad' AS INT)));
+
+query I
+SELECT dangerous FROM (VALUES (1)) l(i) LEFT JOIN empty_input r USING (i) GROUP BY dangerous;
+----
+NULL
+
+query I
+SELECT dangerous FROM (VALUES (1)) l(i) LEFT JOIN empty_input r USING (i) GROUP BY r.i;
+----
+NULL
+
+# Null propagation alone does not guard a function that checks its constant arguments.
+statement ok
+CREATE TABLE dates(i DATE, g AS (date_diff('invalid', i, i)));
+
+query I
+SELECT g FROM (VALUES (1)) l(k) LEFT JOIN dates ON false GROUP BY dates.i;
+----
+NULL
+
+# Grouping by an input must not move a generated cast inside the caller's TRY.
+statement ok
+SET VARIABLE offset_value = 1;
+
+statement ok
+CREATE TABLE narrow(x INT, y INT, g AS (CAST(x + getvariable('offset_value') AS TINYINT)),
+                    fixed AS (CAST(getvariable('offset_value') AS TINYINT)));
+
+statement ok
+INSERT INTO narrow VALUES (1, 2);
+
+statement ok
+SET VARIABLE offset_value = 500;
+
+statement error
+SELECT TRY(g) FROM narrow GROUP BY x;
+----
+out of range
+
+statement error
+SELECT TRY(g) FROM narrow GROUP BY x, ROLLUP(y);
+----
+out of range
+
+query I
+SELECT TRY(CAST(x + getvariable('offset_value') AS TINYINT)) FROM narrow GROUP BY x;
+----
+NULL
+
+# A scalar definition still has a source value on populated groups.
+statement error
+SELECT TRY(fixed) FROM narrow GROUP BY ROLLUP(x);
+----
+out of range
+
+statement ok
+SET VARIABLE offset_value = 7;
+
+# TRY still catches errors in operations on the grouped value.
+query II
+SELECT g, TRY(CAST(g + 120 AS TINYINT)) FROM narrow GROUP BY x;
+----
+8	NULL
+
+query II
+SELECT fixed, count(*) FROM narrow WHERE false GROUP BY ROLLUP(x);
+----
+7	0
+
+statement ok
+RESET VARIABLE offset_value;
+
+# Repeated references to an intermediate input must not duplicate its evaluation.
+statement ok
+CREATE TABLE chain(i INT, a AS (i + 1), b AS (a + a), c AS (b + b), d AS (c + c),
+                   e AS (d + d), f AS (e + e), z AS (coalesce(i, 0)), z2 AS (z + 1));
+
+statement ok
+INSERT INTO chain VALUES (1), (1), (NULL);
+
+query II
+SELECT f, count(*) FROM chain GROUP BY i ORDER BY 1 NULLS LAST;
+----
+64	2
+NULL	1
+
+statement error
+SELECT z2 FROM (VALUES (1), (2)) l(k) LEFT JOIN chain ON l.k = chain.i GROUP BY chain.i;
+----
+must appear in the GROUP BY clause
+
+statement error
+SELECT f FROM chain GROUP BY ROLLUP(i);
+----
+must appear in the GROUP BY clause
+
+# Binding honors the declared result type and reuses a typed group key inside the definition.
+statement ok
+CREATE TABLE typed(i INTEGER, g BIGINT AS (i + 1));
+
+statement ok
+INSERT INTO typed VALUES (3);
+
+query TI
+SELECT typeof(g), g FROM typed GROUP BY i + 1;
+----
+BIGINT	4

@@ -14,6 +14,7 @@
 namespace duckdb {
 class BoundColumnRefExpression;
 class WindowExpression;
+struct TableBinding;
 
 class BoundSelectNode;
 
@@ -46,6 +47,12 @@ protected:
 	BindResult BindAggregate(const FunctionExpression &expr, AggregateFunctionCatalogEntry &function,
 	                         idx_t depth) override;
 
+	//! Select a source column after the group keys have been shown to determine it.
+	unique_ptr<Expression> BindDependentColumn(TableBinding &source, column_t input, idx_t depth,
+	                                           unique_ptr<Expression> empty_group_value);
+	unique_ptr<Expression> BindAggregateReference(unique_ptr<Expression> aggregate, const Identifier &alias,
+	                                              idx_t depth);
+
 	BindResult BindGroupingFunction(const OperatorExpression &op, idx_t depth) override;
 
 	//! Binds a WINDOW expression and returns the result.
@@ -61,6 +68,7 @@ protected:
 	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
 	ProjectionIndex TryBindGroup(const ParsedExpression &expr);
+	unique_ptr<Expression> TryBindGeneratedGroup(const ColumnRefExpression &colref, idx_t depth);
 	ProjectionIndex FindGroup(const ParsedExpression &expr);
 	bool MatchesGroup(const ParsedExpression &expr) override;
 	bool MatchesGroupWithoutSubquery(const ParsedExpression &expr) override;

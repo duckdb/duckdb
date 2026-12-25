@@ -1,0 +1,139 @@
+# name: test/sql/generated_columns/virtual/generated_demand.test
+# description: Evaluation boundaries for generated definitions and write validation
+# group: [virtual]
+
+statement ok
+CREATE SEQUENCE phase;
+
+statement ok
+SELECT nextval('phase');
+
+statement ok
+CREATE TABLE live(i INTEGER, g AS(CASE WHEN currval('phase')>1 AND i=2 THEN error('invalid real row') ELSE i END));
+
+statement ok
+INSERT INTO live VALUES (1),(2);
+
+statement ok
+SELECT nextval('phase');
+
+query I rowsort
+SELECT i FROM live;
+----
+1
+2
+
+# The outer CASE cannot guarantee that the input projection skips the real row.
+statement error
+SELECT CASE WHEN i=1 THEN g END FROM live;
+----
+invalid real row
+
+# TRY handles errors in its argument. A generated input is computed before that expression.
+statement ok
+CREATE TABLE narrow(x INTEGER, g AS (CAST(x AS TINYINT)));
+
+statement ok
+INSERT INTO narrow VALUES (1);
+
+statement error
+UPDATE narrow SET x=500 RETURNING TRY(g);
+----
+out of range
+
+query I
+SELECT x FROM narrow;
+----
+1
+
+query I
+UPDATE narrow SET x=500 RETURNING TRY(CAST(x AS TINYINT));
+----
+NULL
+
+statement error
+SELECT TRY(g) FROM narrow;
+----
+out of range
+
+query I
+SELECT TRY(CAST(x AS TINYINT)) FROM narrow;
+----
+NULL
+
+statement ok
+CREATE SEQUENCE counter;
+
+statement ok
+CREATE TABLE draws(i BIGINT, v AS(nextval('counter')), d AS(v+v));
+
+statement ok
+SET threads=4;
+
+statement ok
+INSERT INTO draws SELECT i FROM range(10000) t(i);
+
+query I
+SELECT currval('counter');
+----
+10000
+
+statement ok
+SET preserve_insertion_order=false;
+
+statement ok
+INSERT INTO draws SELECT i FROM range(10000) t(i);
+
+query I
+SELECT currval('counter');
+----
+20000
+
+query II
+SELECT count(*), bool_and(d=2*v) FROM (SELECT * FROM draws ORDER BY i LIMIT 10);
+----
+10	true
+
+query II
+SELECT count(*), bool_and(d=2*v) FROM draws;
+----
+20000	true
+
+# A second physical batch must use new vectors and preserve values across writes.
+statement ok
+INSERT INTO draws SELECT i FROM range(300000) t(i);
+
+query II
+SELECT count(*), bool_and(d=2*v) FROM draws;
+----
+320000	true
+
+statement ok
+CREATE VIEW draw_view AS SELECT * FROM draws;
+
+statement ok
+CREATE TABLE draw_snapshot AS SELECT * FROM draw_view WHERE i<10;
+
+query II
+SELECT count(*), bool_and(d=2*v) FROM draw_snapshot;
+----
+30	true
+
+query II
+SELECT count(*), bool_and(d=2*v) FROM (SELECT * FROM draws ORDER BY v LIMIT 10);
+----
+10	true
+
+# Stored constraints still apply across batches after the sink validates generated values.
+statement ok
+CREATE TABLE keys_with_generated(i INTEGER PRIMARY KEY, g AS (i+i));
+
+statement error
+INSERT INTO keys_with_generated SELECT CASE WHEN i=8192 THEN 0 ELSE i END FROM range(8193) r(i);
+----
+<REGEX>:.*[Dd]uplicate key.*
+
+query I
+SELECT count(*) FROM keys_with_generated;
+----
+0

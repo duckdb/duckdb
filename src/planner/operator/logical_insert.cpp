@@ -33,14 +33,15 @@ vector<TableIndex> LogicalInsert::GetTableIndex() const {
 
 vector<ColumnBinding> LogicalInsert::GetColumnBindings() {
 	if (return_chunk) {
-		return GenerateColumnBindings(table_index, table.GetTypes().size());
+		auto count = returning.ColumnCount(table);
+		return GenerateColumnBindings(table_index, count);
 	}
 	return {ColumnBinding(table_index, ProjectionIndex(0))};
 }
 
 void LogicalInsert::ResolveTypes() {
 	if (return_chunk) {
-		types = table.GetTypes();
+		types = returning.GetTypes(table);
 	} else {
 		types.emplace_back(LogicalType::BIGINT);
 	}

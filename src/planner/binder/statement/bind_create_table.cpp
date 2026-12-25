@@ -1,6 +1,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/generated_column_plan.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/constraints/list.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -350,21 +351,7 @@ void Binder::BindGeneratedColumns(BoundCreateTableInfo &info) {
 		}
 		D_ASSERT(col.Generated());
 
-		auto &expression = col.GeneratedExpression();
-		// a positional reference would resolve against the table itself, it cannot name a dependency
-		ParsedExpressionIterator::VisitExpression<PositionalReferenceExpression>(
-		    expression, [&](const PositionalReferenceExpression &) {
-			    throw BinderException(
-			        "Failed to bind generated column %s because the expression contains a positional reference",
-			        col.Name());
-		    });
-
-		auto bound_expression = expr_binder.Bind(expression);
-		D_ASSERT(bound_expression);
-		if (bound_expression->HasSubquery()) {
-			throw BinderException("Failed to bind generated column %s because the expression contains a subquery",
-			                      col.Name());
-		}
+		auto bound_expression = GeneratedColumnPlan::BindDefinition(expr_binder, col);
 		if (col.Type().id() == LogicalTypeId::ANY) {
 			// Do this before changing the type, so we know it's the first time the type is set
 			col.ChangeGeneratedExpressionType(bound_expression->GetReturnType());

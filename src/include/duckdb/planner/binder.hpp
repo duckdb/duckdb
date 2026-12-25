@@ -82,6 +82,7 @@ class BoundAtClause;
 struct CreateInfo;
 struct CreateSchemaInfo;
 struct CreateTriggerInfo;
+struct TriggerTransition;
 struct QualifiedName;
 struct BoundCreateTableInfo;
 struct CreateMacroInfo;
@@ -217,6 +218,8 @@ private:
 struct GlobalBinderState {
 	//! The count of bound_tables
 	idx_t bound_tables = 0;
+	//! Whether a native scan may require a generated column projection.
+	bool has_generated_columns = false;
 	//! Statement properties
 	StatementProperties prop;
 	//! Binding mode
@@ -233,13 +236,8 @@ struct GlobalBinderState {
 	identifier_map_t<idx_t> statement_parameters;
 	//! Tables whose triggers have already been expanded in this query (recursion detection)
 	reference_set_t<TableCatalogEntry> trigger_expanded_tables;
-	//! Generated base-UPDATE nodes that must capture the pre-update (OLD) row image (the capture request),
-	//! keyed by node identity. Internal trigger-expansion state; never set by SQL parsing and never serialized.
-	reference_set_t<QueryNode> trigger_old_capture;
-	//! Optional presentation detail for the statement-trigger CTE consumer: the reserved column names, in physical
-	//! table order, under which the captured OLD image is exposed via SQL aliases. Only populated for capture
-	//! requests presented through a CTE; a consumer that reads the OLD image directly leaves it absent.
-	reference_map_t<QueryNode, vector<Identifier>> trigger_old_capture_cte_names;
+	//! Statement trigger base DML and the transition table aliases scoped to its actions.
+	reference_map_t<QueryNode, reference<TriggerTransition>> trigger_transitions;
 	//! Query nodes owned by the catalog (e.g. trigger bodies) that do not see the macros of the enclosing WITH clauses
 	reference_set_t<QueryNode> scoped_macro_barriers;
 	//! Set during CREATE TRIGGER body validation to detect self-recursive writes
@@ -522,6 +520,8 @@ public:
 	Identifier GetExpressionName(const ParsedExpression &expr);
 
 private:
+	void FinalizeTableBindings(unique_ptr<LogicalOperator> &plan);
+
 	//! The parent binder (if any)
 	shared_ptr<Binder> parent;
 	//! What kind of node we are binding using this binder
@@ -634,29 +634,23 @@ private:
 	//! and registers the catalog modification. IF EXISTS only guards the trigger, not the table.
 	void BindDropTrigger(DropStatement &stmt, StatementProperties &properties);
 	void BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<unique_ptr<Expression>> &expressions);
-	//! Append references to the scanned pre-update (OLD) value of every physical column, in table order, to the
-	//! UPDATE child projection (before rowid). Records the input-chunk offset of the OLD block on the update.
-	void BindOldRowCapture(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj, LogicalUpdate &update);
-	//! Build a mapping from storage column index to scan chunk index for RETURNING.
-	//! Ensures all physical columns are present in the scan.
-	//! return_columns[storage_idx] = scan_chunk_idx
-	void BindDeleteReturningColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns);
-	//! Overload for MERGE INTO: also creates projection expressions and maps to projection indices
-	//! return_columns[storage_idx] = projection_expr_idx
-	void BindDeleteReturningColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns,
-	                                vector<unique_ptr<Expression>> &projection_expressions,
-	                                LogicalOperator &target_binding);
-	//! Build a sparse mapping for unique index columns only (for DELETE without RETURNING)
-	//! return_columns[storage_idx] = scan_chunk_idx (only for indexed columns)
-	void BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns);
-	//! Overload for MERGE INTO: builds projection expressions and maps storage_idx -> projection_expr_idx
-	void BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, vector<idx_t> &return_columns,
-	                            vector<unique_ptr<Expression>> &projection_expressions,
-	                            LogicalOperator &target_binding);
+	//! Map deleted values to the input of a DELETE or MERGE action.
+	void BindDeleteColumns(TableCatalogEntry &table, LogicalGet &get, bool returning,
+	                       const vector<column_t> &returning_generated_columns, vector<idx_t> &slots,
+	                       optional_ptr<vector<unique_ptr<Expression>>> projection);
+	//! Bind the projection before finishing the write operator so it can supply the requested columns.
 	BoundStatement BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
-	                             const Identifier &alias, TableIndex update_table_index,
-	                             unique_ptr<LogicalOperator> child_operator,
-	                             virtual_column_map_t virtual_columns = virtual_column_map_t());
+	                             const Identifier &alias, TableIndex table_index,
+	                             vector<column_t> &returning_generated_columns,
+	                             virtual_column_map_t virtual_columns = {});
+	BoundStatement BindReturningProjection(vector<unique_ptr<ParsedExpression>> returning_list,
+	                                       TableCatalogEntry &table, const Identifier &alias, TableIndex table_index,
+	                                       virtual_column_map_t virtual_columns, vector<ColumnIndex> &columns,
+	                                       bool provides_generated_columns);
+
+	//! Connect a bound RETURNING projection to the columns supplied by its producer.
+	static void RebindReturning(BoundStatement &returning, TableIndex table_index,
+	                            const vector<ColumnBinding> &bindings);
 
 	unique_ptr<QueryNode> BindTableMacro(FunctionExpression &function, TableMacroCatalogEntry &macro_func, idx_t depth);
 

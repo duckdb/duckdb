@@ -22,12 +22,14 @@ add_library_unity(
   table_binding.cpp
   expression_binder.cpp
   expression_nullability.cpp
+  generated_column_plan.cpp
   joinside.cpp
   logical_operator.cpp
   logical_operator_repeatability.cpp
   binder.cpp
   bind_context.cpp
   planner.cpp
+  returning_columns.cpp
   statement_preprocessor.cpp
   logical_operator_deep_copy.cpp
   logical_operator_visitor.cpp

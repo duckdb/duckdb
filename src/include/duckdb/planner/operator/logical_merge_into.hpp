@@ -12,6 +12,7 @@
 #include "duckdb/common/enums/merge_action_type.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
+#include "duckdb/planner/returning_columns.hpp"
 
 namespace duckdb {
 struct CreateInfo;
@@ -56,7 +57,8 @@ public:
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	//! Whether or not to return the input data
 	bool return_chunk = false;
-	//! For DELETE with RETURNING: maps storage_idx -> input chunk position
+	ReturningColumns returning;
+	//! For DELETE with RETURNING: maps output slot -> input chunk position
 	//! Used to pass columns through instead of fetching by row ID
 	vector<idx_t> delete_return_columns;
 

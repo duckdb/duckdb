@@ -12,6 +12,7 @@
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
+#include "duckdb/planner/returning_columns.hpp"
 
 namespace duckdb {
 struct CreateInfo;
@@ -64,6 +65,7 @@ public:
 	TableIndex table_index;
 	//! if returning option is used, return actual chunk to projection
 	bool return_chunk;
+	ReturningColumns returning;
 	//! The default statements used by the table
 	vector<unique_ptr<Expression>> bound_defaults;
 	//! The constraints used by the table

@@ -7,6 +7,7 @@
 #include "duckdb/common/types/constraint_conflict_info.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/execution/generated_column_executor.hpp"
 #include "duckdb/execution/operator/persistent/collection_merger.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/function/create_sort_key.hpp"
@@ -130,7 +131,11 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 }
 
 unique_ptr<LocalSinkState> PhysicalInsert::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<InsertLocalState>(context.client, bound_constraints, action_type);
+	auto result = make_uniq<InsertLocalState>(context.client, bound_constraints, action_type);
+	if (!returning_generated_columns.empty()) {
+		result->returning_chunk.InitializeEmpty(GetTypes());
+	}
+	return std::move(result);
 }
 
 bool AllConflictsMeetCondition(DataChunk &result) {
@@ -612,7 +617,13 @@ SinkResultType PhysicalInsert::Sink(ExecutionContext &context, DataChunk &insert
 
 		gstate.insert_count += insert_chunk.size();
 		gstate.insert_count += updated_tuples;
-		if (return_chunk) {
+		if (!returning_generated_columns.empty()) {
+			auto &rows = lstate.returning_chunk;
+			rows.Reference(insert_chunk);
+			lstate.constraint_state->generated_executor->ReferenceGeneratedColumns(rows, returning_generated_columns);
+			rows.CheckCardinality(insert_chunk.size());
+			gstate.return_collection.Append(rows);
+		} else if (return_chunk) {
 			gstate.return_collection.Append(insert_chunk);
 		}
 		// When action_type is throw, we already verify constraints in `OnConflictHandling`
@@ -785,13 +796,8 @@ SinkFinalizeType PhysicalInsert::Finalize(Pipeline &pipeline, Event &event, Clie
 		// we are inserting a small amount of data - append directly to the transaction-local storage
 		LocalAppendState append_state;
 		data_table.InitializeLocalAppend(append_state, table, context, bound_constraints);
-		auto &transaction = DuckTransaction::Get(context, table.catalog);
 		for (auto &collection_index : gstate.unmerged_collections) {
-			auto &optimistic_collection = data_table.GetOptimisticCollection(context, collection_index);
-			for (auto &insert_chunk : optimistic_collection.collection->Chunks(transaction)) {
-				data_table.LocalAppend(append_state, table, context, insert_chunk, false);
-			}
-			data_table.ResetOptimisticCollection(context, collection_index);
+			data_table.LocalAppendOptimisticCollection(append_state, table, context, collection_index);
 		}
 		data_table.FinalizeLocalAppend(append_state);
 		gstate.unmerged_collections.clear();
