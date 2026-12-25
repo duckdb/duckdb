@@ -12,6 +12,7 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "core_functions/scalar/date_functions.hpp"
@@ -403,13 +404,45 @@ static bool TryCreateTimeBucketDictionary(ClientContext &context, FunctionStatis
 	return true;
 }
 
+static unique_ptr<BaseStatistics> TimeBucketInfinityStatistics(ClientContext &context,
+                                                               const FunctionStatisticsInput &input) {
+	const auto &stats = input.child_stats[1];
+	if (!NumericStats::HasMinMax(stats)) {
+		return nullptr;
+	}
+	const auto min = NumericStats::GetMin<timestamp_t>(stats);
+	const auto max = NumericStats::GetMax<timestamp_t>(stats);
+	const auto ninfinity = timestamp_t::ninfinity();
+	// Bucketing a finite minimum below -infinity can overflow.
+	if (min != ninfinity) {
+		return nullptr;
+	}
+
+	// Evaluate the upper endpoint with the original width and origin.
+	auto expr = input.expr.Copy();
+	auto &children = expr->Cast<BoundFunctionExpression>().GetChildrenMutable();
+	children[1] = make_uniq<BoundConstantExpression>(Value::TIMESTAMP(max));
+	Value upper;
+	if (!expr->IsFoldable() || !ExpressionExecutor::TryEvaluateScalar(context, *expr, upper) || upper.IsNull()) {
+		return nullptr;
+	}
+
+	// The smallest finite timestamp sorts below -infinity, which time_bucket preserves.
+	auto result = NumericStats::CreateEmpty(LogicalType::TIMESTAMP);
+	NumericStats::SetMin(result, NumericLimits<int64_t>::Minimum());
+	NumericStats::SetMax(result, MaxValue(upper.GetValue<timestamp_t>(), ninfinity).value);
+	result.CopyValidity(stats);
+	return result.ToUnique();
+}
+
 static unique_ptr<BaseStatistics> TimeBucketStatistics(ClientContext &context, FunctionStatisticsInput &input) {
 	// Derive fresh bounds without any dictionary attached to the expression.
 	input.bind_data.reset();
 	auto result = StatisticsPropagator::PropagateFiniteMonotoneBounds(context, input);
-	if (result) {
-		TryCreateTimeBucketDictionary(context, input, *result);
+	if (!result) {
+		return TimeBucketInfinityStatistics(context, input);
 	}
+	TryCreateTimeBucketDictionary(context, input, *result);
 	return result;
 }
 
