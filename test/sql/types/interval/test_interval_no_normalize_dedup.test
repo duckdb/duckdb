@@ -67,3 +67,115 @@ query TT
 SELECT (SELECT d + INTERVAL 1 MONTH FROM t), (SELECT d + INTERVAL 30 DAY FROM t);
 ----
 2008-06-17 00:00:00	2008-06-16 00:00:00
+
+# Issue #30821: intervals nested inside STRUCT, LIST, ARRAY, MAP, UNION, or mixed with VARIANT
+# must also compare by raw fields and not be merged as common subexpressions.
+statement ok
+CREATE TABLE nested_t(
+    id INTEGER,
+    d DATE,
+    s STRUCT(v INTERVAL),
+    l INTERVAL[],
+    a INTERVAL[1],
+    m MAP(INT, INTERVAL),
+    u UNION(iv INTERVAL, x INT),
+    sv STRUCT(a VARIANT, b INTERVAL),
+    deep STRUCT(x STRUCT(v INTERVAL)[])
+);
+
+statement ok
+INSERT INTO nested_t VALUES (1, DATE '2008-05-17', NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+# STRUCT: both column orders and direct struct output
+query ITT
+SELECT id, d + coalesce(s, {'v': INTERVAL '1 month'}).v AS a, d + coalesce(s, {'v': INTERVAL '30 days'}).v AS b
+FROM nested_t;
+----
+1	2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query ITT
+SELECT id, d + coalesce(s, {'v': INTERVAL '30 days'}).v AS b, d + coalesce(s, {'v': INTERVAL '1 month'}).v AS a
+FROM nested_t;
+----
+1	2008-06-16 00:00:00	2008-06-17 00:00:00
+
+query ITT
+SELECT id, coalesce(s, {'v': INTERVAL '1 month'}) AS a, coalesce(s, {'v': INTERVAL '30 days'}) AS b
+FROM nested_t;
+----
+1	{'v': 1 month}	{'v': 30 days}
+
+# Duplicate-aggregate elimination with nested STRUCT interval constants
+query TT
+SELECT max(d + coalesce(s, {'v': INTERVAL '1 month'}).v), max(d + coalesce(s, {'v': INTERVAL '30 days'}).v)
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+# LIST, ARRAY, MAP, UNION
+query TT
+SELECT d + coalesce(l, [INTERVAL '1 month'])[1], d + coalesce(l, [INTERVAL '30 days'])[1]
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query TT
+SELECT d + coalesce(a, [INTERVAL '1 month']::INTERVAL[1])[1], d + coalesce(a, [INTERVAL '30 days']::INTERVAL[1])[1]
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query TT
+SELECT d + coalesce(m, MAP {1: INTERVAL '1 month'})[1], d + coalesce(m, MAP {1: INTERVAL '30 days'})[1]
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query TT
+SELECT d + union_extract(coalesce(u, union_value(iv := INTERVAL '1 month')::UNION(iv INTERVAL, x INT)), 'iv'),
+       d + union_extract(coalesce(u, union_value(iv := INTERVAL '30 days')::UNION(iv INTERVAL, x INT)), 'iv')
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+# Mixed VARIANT + INTERVAL inside a single STRUCT: both VARIANT type identity and INTERVAL raw fields are preserved
+query TT
+SELECT d + coalesce(sv, {'a': 1::VARIANT, 'b': INTERVAL '1 month'}).b,
+       d + coalesce(sv, {'a': 1::VARIANT, 'b': INTERVAL '30 days'}).b
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query TT
+SELECT variant_typeof(coalesce(sv, {'a': 1::TINYINT::VARIANT, 'b': INTERVAL '1 month'}).a),
+       variant_typeof(coalesce(sv, {'a': 1::INTEGER::VARIANT, 'b': INTERVAL '1 month'}).a)
+FROM nested_t;
+----
+INT8	INT32
+
+# Deeply nested STRUCT -> LIST -> STRUCT -> INTERVAL and NULL child handling
+query TT
+SELECT d + coalesce(deep, {'x': [{'v': INTERVAL '1 month'}]}).x[1].v,
+       d + coalesce(deep, {'x': [{'v': INTERVAL '30 days'}]}).x[1].v
+FROM nested_t;
+----
+2008-06-17 00:00:00	2008-06-16 00:00:00
+
+query TT
+SELECT coalesce(s, {'v': NULL::INTERVAL}), coalesce(s, {'v': INTERVAL '1 month'})
+FROM nested_t;
+----
+{'v': NULL}	{'v': 1 month}
+
+# Identical nested INTERVAL constants must still be deduplicated by CSE
+query TT
+SELECT d + coalesce(s, {'v': INTERVAL '30 days'}).v, d + coalesce(s, {'v': INTERVAL '0 months 30 days'}).v
+FROM nested_t;
+----
+2008-06-16 00:00:00	2008-06-16 00:00:00
+
+query II
+EXPLAIN SELECT d + coalesce(s, {'v': INTERVAL '30 days'}).v, d + coalesce(s, {'v': INTERVAL '0 months 30 days'}).v
+FROM nested_t;
+----
+physical_plan	<REGEX>:(?s).*#0, #0.*
