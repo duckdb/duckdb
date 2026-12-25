@@ -880,3 +880,171 @@ TEST_CASE("Null-only scalar producers have physical storage", "[lazy_vector]") {
 	REQUIRE(chunk.data[0].GetValue(0).IsNull());
 	REQUIRE(chunk.data[0].GetValue(1).IsNull());
 }
+
+TEST_CASE("StringVector avoids allocating a StringHeap for inlined strings", "[lazy_vector]") {
+	const string inlined(string_t::INLINE_LENGTH, 'a');
+	const string non_inlined(string_t::INLINE_LENGTH + 1, 'b');
+
+	SECTION("SetValue and constant vectors") {
+		Vector const_short(Value(inlined), count_t(4));
+		REQUIRE(const_short.Buffer().GetAuxiliaryData().get() == nullptr);
+		REQUIRE(const_short.GetValue(0) == Value(inlined));
+
+		Vector const_null(Value(LogicalType::VARCHAR), count_t(4));
+		REQUIRE(const_null.Buffer().GetAuxiliaryData().get() == nullptr);
+		REQUIRE(const_null.GetValue(0).IsNull());
+
+		Vector const_long(Value(non_inlined), count_t(4));
+		REQUIRE(const_long.Buffer().GetAuxiliaryData().get() != nullptr);
+		REQUIRE(const_long.GetValue(0) == Value(non_inlined));
+
+		Vector flat(LogicalType::VARCHAR, 4);
+		flat.SetValue(0, Value(LogicalType::VARCHAR));
+		flat.SetValue(1, Value(""));
+		flat.SetValue(2, Value(inlined));
+		FlatVector::SetSize(flat, 3);
+		REQUIRE(flat.Buffer().GetAuxiliaryData().get() == nullptr);
+		REQUIRE(flat.GetValue(0).IsNull());
+		REQUIRE(flat.GetValue(1) == Value(""));
+		REQUIRE(flat.GetValue(2) == Value(inlined));
+
+		flat.SetValue(3, Value(non_inlined));
+		FlatVector::SetSize(flat, 4);
+		REQUIRE(flat.Buffer().GetAuxiliaryData().get() != nullptr);
+		REQUIRE(flat.GetValue(3) == Value(non_inlined));
+
+		auto type_val = Value::TYPE(LogicalType::INTEGER);
+		Vector const_type(type_val, count_t(1));
+		if (TypeValue::GetSerialized(type_val).size() <= string_t::INLINE_LENGTH) {
+			REQUIRE(const_type.Buffer().GetAuxiliaryData().get() == nullptr);
+		}
+		REQUIRE(const_type.GetValue(0) == type_val);
+	}
+
+	SECTION("CopyInternal lazily initializes the string heap") {
+		const string non_inlined_2(string_t::INLINE_LENGTH + 5, 'c');
+
+		Vector short_src(LogicalType::VARCHAR, 3);
+		short_src.SetValue(0, Value(LogicalType::VARCHAR));
+		short_src.SetValue(1, Value(""));
+		short_src.SetValue(2, Value(inlined));
+		FlatVector::SetSize(short_src, 3);
+
+		Vector short_dst(LogicalType::VARCHAR, 3);
+		short_dst.Copy(short_src, *FlatVector::IncrementalSelectionVector(), 3, 0, 0, 3);
+		FlatVector::SetSize(short_dst, 3);
+		REQUIRE(short_dst.Buffer().GetAuxiliaryData().get() == nullptr);
+		short_dst.Buffer().Verify(short_dst.GetType());
+		REQUIRE(short_dst.GetValue(0).IsNull());
+		REQUIRE(short_dst.GetValue(1) == Value(""));
+		REQUIRE(short_dst.GetValue(2) == Value(inlined));
+
+		Vector mixed_dst(LogicalType::VARCHAR, 5);
+		DataChunk reset_chunk;
+		reset_chunk.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR}, 5);
+		{
+			Vector mixed_src(LogicalType::VARCHAR, 5);
+			mixed_src.SetValue(0, Value(LogicalType::VARCHAR));
+			mixed_src.SetValue(1, Value(inlined));
+			mixed_src.SetValue(2, Value(non_inlined));
+			mixed_src.SetValue(3, Value(inlined));
+			mixed_src.SetValue(4, Value(non_inlined_2));
+			FlatVector::SetSize(mixed_src, 5);
+			mixed_dst.Copy(mixed_src, *FlatVector::IncrementalSelectionVector(), 5, 0, 0, 5);
+			reset_chunk.data[0].Copy(mixed_src, *FlatVector::IncrementalSelectionVector(), 5, 0, 0, 5);
+		}
+		FlatVector::SetSize(mixed_dst, 5);
+		REQUIRE(mixed_dst.Buffer().GetAuxiliaryData().get() != nullptr);
+		mixed_dst.Buffer().Verify(mixed_dst.GetType());
+		REQUIRE(mixed_dst.GetValue(0).IsNull());
+		REQUIRE(mixed_dst.GetValue(1) == Value(inlined));
+		REQUIRE(mixed_dst.GetValue(2) == Value(non_inlined));
+		REQUIRE(mixed_dst.GetValue(3) == Value(inlined));
+		REQUIRE(mixed_dst.GetValue(4) == Value(non_inlined_2));
+
+		REQUIRE(reset_chunk.data[0].Buffer().GetAuxiliaryData().get() != nullptr);
+		reset_chunk.Reset();
+		reset_chunk.data[0].Copy(short_src, *FlatVector::IncrementalSelectionVector(), 3, 0, 0, 3);
+		FlatVector::SetSize(reset_chunk.data[0], 3);
+		REQUIRE(reset_chunk.data[0].Buffer().GetAuxiliaryData().get() == nullptr);
+		REQUIRE(reset_chunk.data[0].GetValue(2) == Value(inlined));
+	}
+
+	SECTION("StringVector::AddString, AddStringOrBlob, and EmptyString") {
+		Vector vec(LogicalType::VARCHAR, 5);
+		auto data = FlatVector::GetDataMutable<string_t>(vec);
+		data[0] = StringVector::AddString(vec, inlined);
+		data[1] = StringVector::AddString(vec, inlined.c_str(), inlined.size());
+		data[2] = StringVector::AddStringOrBlob(vec, inlined.c_str(), inlined.size());
+		auto empty = StringVector::EmptyString(vec, inlined.size());
+		if (!inlined.empty()) {
+			memcpy(empty.GetDataWriteable(), inlined.data(), inlined.size());
+		}
+		empty.Finalize();
+		data[3] = empty;
+		FlatVector::SetSize(vec, 4);
+		REQUIRE(vec.Buffer().GetAuxiliaryData().get() == nullptr);
+		vec.Buffer().Verify(vec.GetType());
+		for (idx_t i = 0; i < 4; i++) {
+			REQUIRE(vec.GetValue(i) == Value(inlined));
+		}
+
+		data[4] = StringVector::AddString(vec, non_inlined);
+		FlatVector::SetSize(vec, 5);
+		REQUIRE(vec.Buffer().GetAuxiliaryData().get() != nullptr);
+		vec.Buffer().Verify(vec.GetType());
+		REQUIRE(vec.GetValue(4) == Value(non_inlined));
+
+		Vector empty_long(LogicalType::VARCHAR, 1);
+		auto long_str = StringVector::EmptyString(empty_long, non_inlined.size());
+		memcpy(long_str.GetDataWriteable(), non_inlined.data(), non_inlined.size());
+		long_str.Finalize();
+		FlatVector::GetDataMutable<string_t>(empty_long)[0] = long_str;
+		FlatVector::SetSize(empty_long, 1);
+		REQUIRE(empty_long.Buffer().GetAuxiliaryData().get() != nullptr);
+		REQUIRE(empty_long.GetValue(0) == Value(non_inlined));
+
+		Vector ref_target(LogicalType::VARCHAR, 1);
+		{
+			Vector scratch(LogicalType::VARCHAR, nullptr);
+			auto inlined_str = StringVector::AddString(scratch, inlined);
+			REQUIRE(inlined_str.GetString() == inlined);
+			REQUIRE(scratch.GetBufferRef().get() == nullptr);
+			StringVector::AddHeapReference(ref_target, scratch);
+			REQUIRE(ref_target.Buffer().GetAuxiliaryData().get() == nullptr);
+
+			auto heap_str = StringVector::AddString(scratch, non_inlined);
+			REQUIRE(scratch.GetBufferRef().get() != nullptr);
+			FlatVector::GetDataMutable<string_t>(ref_target)[0] = heap_str;
+			FlatVector::SetSize(ref_target, 1);
+			StringVector::AddHeapReference(ref_target, scratch);
+		}
+		REQUIRE(ref_target.Buffer().GetAuxiliaryData().get() != nullptr);
+		REQUIRE(ref_target.GetValue(0) == Value(non_inlined));
+	}
+
+	SECTION("VectorStringBuffer constructors defer heap allocation") {
+		auto state = make_uniq<LazyAllocationState>();
+		auto &allocations = *state;
+		Allocator allocator(LazyAllocationState::Allocate, LazyAllocationState::Free, LazyAllocationState::Reallocate,
+		                    std::move(state));
+		{
+			auto empty_buf = make_buffer<VectorStringBuffer>(allocator);
+			REQUIRE(empty_buf->GetAuxiliaryData().get() == nullptr);
+			REQUIRE(allocations.allocations == 0);
+			auto empty_heap_str = empty_buf->GetHeap().AddBlob(non_inlined);
+			REQUIRE(empty_heap_str.GetString() == non_inlined);
+			REQUIRE(allocations.allocations > 0);
+
+			auto before_owned = allocations.allocations.load();
+			auto owned_data = allocator.Allocate(sizeof(string_t) * 2);
+			auto owned_buf = make_buffer<VectorStringBuffer>(std::move(owned_data), count_t(2));
+			REQUIRE(owned_buf->GetAuxiliaryData().get() == nullptr);
+			REQUIRE(allocations.allocations == before_owned + 1);
+			auto owned_heap_str = owned_buf->GetHeap().AddBlob(non_inlined);
+			REQUIRE(owned_heap_str.GetString() == non_inlined);
+			REQUIRE(allocations.allocations > before_owned + 1);
+		}
+		REQUIRE(allocations.live_bytes == 0);
+	}
+}
