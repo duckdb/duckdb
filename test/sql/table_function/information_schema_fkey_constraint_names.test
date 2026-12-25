@@ -147,6 +147,13 @@ WHERE table_name = 'duplicate_child';
 ----
 2
 
+query I
+SELECT count(*)
+FROM information_schema.referential_constraints
+WHERE constraint_name = 'duplicate_child_x_y_b_a_fkey';
+----
+1
+
 # multiple constraints
 statement ok
 DROP TABLE reordered_child;

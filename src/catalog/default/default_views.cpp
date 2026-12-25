@@ -190,12 +190,13 @@ static const DefaultView internal_views[] = {
      "SELECT f.database_name constraint_catalog, f.schema_name constraint_schema, f.constraint_name constraint_name, "
      "c.database_name unique_constraint_catalog, c.schema_name unique_constraint_schema, c.constraint_name "
      "unique_constraint_name, 'NONE' match_option, 'NO ACTION' update_rule, 'NO ACTION' delete_rule FROM "
-     "duckdb_constraints() c, duckdb_constraints() f WHERE f.constraint_type = 'FOREIGN KEY' AND (c.constraint_type = "
-     "'UNIQUE' OR c.constraint_type = 'PRIMARY KEY') AND f.database_oid = c.database_oid AND f.schema_oid = "
-     "c.schema_oid AND lower(f.referenced_table) = lower(c.table_name) AND "
+     "duckdb_constraints() f JOIN LATERAL (SELECT c.database_name, c.schema_name, c.constraint_name FROM "
+     "duckdb_constraints() c WHERE c.constraint_type IN ('UNIQUE', 'PRIMARY KEY') AND f.database_oid = c.database_oid "
+     "AND f.schema_oid = c.schema_oid AND lower(f.referenced_table) = lower(c.table_name) AND "
      "len(f.referenced_column_names) = len(c.constraint_column_names) AND list_has_all([lower(x) for x in "
      "f.referenced_column_names], [lower(x) for x in c.constraint_column_names]) AND list_has_all([lower(x) for x in "
-     "c.constraint_column_names], [lower(x) for x in f.referenced_column_names])"},
+     "c.constraint_column_names], [lower(x) for x in f.referenced_column_names]) ORDER BY CASE WHEN c.constraint_type = "
+     "'PRIMARY KEY' THEN 0 ELSE 1 END, c.constraint_index LIMIT 1) c ON true WHERE f.constraint_type = 'FOREIGN KEY'"},
     {"information_schema", "key_column_usage",
      "WITH matched_foreign_keys AS (SELECT f.*, c.key_columns FROM duckdb_constraints() f LEFT JOIN LATERAL (SELECT "
      "c.constraint_column_names AS key_columns FROM duckdb_constraints() c WHERE c.constraint_type IN ('UNIQUE', "
