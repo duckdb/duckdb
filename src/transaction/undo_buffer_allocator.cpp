@@ -31,7 +31,11 @@ UndoBufferAllocator::UndoBufferAllocator(BufferManager &buffer_manager, bool hol
 UndoBufferReference UndoBufferAllocator::Allocate(idx_t alloc_len) {
 	// Unpins the previous head after the lock is released
 	BufferHandle previous_head_pin;
-	lock_guard<mutex> guard(lock);
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	return AllocateLocked(alloc_len, previous_head_pin);
+}
+
+UndoBufferReference UndoBufferAllocator::AllocateLocked(idx_t alloc_len, BufferHandle &previous_head_pin) {
 	D_ASSERT(!head || head->position <= head->capacity);
 	BufferHandle handle;
 	if (!head || head->position + alloc_len > head->capacity) {

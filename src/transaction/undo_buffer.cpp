@@ -13,7 +13,9 @@
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/transaction/cleanup_state.hpp"
 #include "duckdb/transaction/commit_state.hpp"
+#ifdef DEBUG
 #include "duckdb/transaction/delete_info.hpp"
+#endif
 #include "duckdb/transaction/rollback_state.hpp"
 #include "duckdb/transaction/wal_write_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -25,9 +27,9 @@ UndoBuffer::UndoBuffer(DuckTransaction &transaction_p, DatabaseInstance &db)
     : transaction(transaction_p), allocator(db.GetBufferManager(), true) {
 }
 
-UndoBufferReference UndoBuffer::CreateEntry(UndoFlags type, idx_t len) {
+UndoBufferReference UndoBuffer::CreateEntryLocked(UndoFlags type, idx_t len, BufferHandle &previous_head_pin) {
 	idx_t alloc_len = AlignValue<idx_t>(len + UNDO_ENTRY_HEADER_SIZE);
-	auto handle = allocator.Allocate(alloc_len);
+	auto handle = allocator.AllocateLocked(alloc_len, previous_head_pin);
 	auto data = handle.GetDataMutable();
 	// write the undo entry metadata
 	Store<UndoFlags>(type, data);
@@ -35,7 +37,55 @@ UndoBufferReference UndoBuffer::CreateEntry(UndoFlags type, idx_t len) {
 	Store<uint32_t>(UnsafeNumericCast<uint32_t>(alloc_len - UNDO_ENTRY_HEADER_SIZE), data);
 	// increment the position of the header past the undo entry metadata
 	handle.position += UNDO_ENTRY_HEADER_SIZE;
+	properties.estimated_size += alloc_len;
 	return handle;
+}
+
+UndoBufferReference UndoBuffer::CreateEntry(UndoFlags type, idx_t len, idx_t extra_estimated_size) {
+	D_ASSERT(type != UndoFlags::CATALOG_ENTRY);
+	// Unpins the previous head after the lock is released
+	BufferHandle previous_head_pin;
+	annotated_lock_guard<annotated_mutex> guard(allocator.lock);
+	auto handle = CreateEntryLocked(type, len, previous_head_pin);
+	properties.estimated_size += extra_estimated_size;
+	if (type == UndoFlags::UPDATE_TUPLE) {
+		properties.has_updates = true;
+	} else if (type == UndoFlags::DELETE_TUPLE) {
+		properties.has_deletes = true;
+	}
+	return handle;
+}
+
+void UndoBuffer::CreateCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size) {
+	idx_t alloc_size = sizeof(CatalogEntry *);
+	if (extra_data_size > 0) {
+		alloc_size += extra_data_size + sizeof(idx_t);
+	}
+	auto &parent = entry.Parent();
+	// Unpins the previous head after the lock is released
+	BufferHandle previous_head_pin;
+	annotated_lock_guard<annotated_mutex> guard(allocator.lock);
+	auto handle = CreateEntryLocked(UndoFlags::CATALOG_ENTRY, alloc_size, previous_head_pin);
+	auto ptr = handle.GetDataMutable();
+	// Initialize the undo payload before growing index_entries so rollback can undo the catalog entry on throw
+	Store<CatalogEntry *>(&entry, ptr);
+	if (extra_data_size > 0) {
+		ptr += sizeof(CatalogEntry *);
+		Store<idx_t>(extra_data_size, ptr);
+		ptr += sizeof(idx_t);
+		memcpy(ptr, extra_data, extra_data_size);
+	}
+	properties.has_catalog_changes = true;
+	switch (parent.type) {
+	case CatalogType::DELETED_ENTRY:
+		properties.has_dropped_entries = true;
+		break;
+	case CatalogType::INDEX_ENTRY:
+		index_entries.push_back(parent.Cast<DuckIndexEntry>());
+		break;
+	default:
+		break;
+	}
 }
 
 template <class T>
@@ -105,60 +155,68 @@ void UndoBuffer::ReverseIterateEntries(T &&callback) {
 
 bool UndoBuffer::ChangesMade() {
 	// statements of connections that share the transaction can add entries concurrently
-	lock_guard<mutex> guard(allocator.lock);
+	annotated_lock_guard<annotated_mutex> guard(allocator.lock);
 	return allocator.head.get();
 }
 
 UndoBufferProperties UndoBuffer::GetProperties() {
-	UndoBufferProperties properties;
-	if (!ChangesMade()) {
-		return properties;
+	annotated_lock_guard<annotated_mutex> guard(allocator.lock);
+	auto result = properties;
+	for (const auto &index : index_entries) {
+		result.estimated_size += index.get().initial_index_size;
 	}
-	auto node = allocator.head.get();
-	while (node) {
-		properties.estimated_size += node->position;
-		node = node->next.get();
-	}
-
-	// we need to search for any index creation entries
-	IteratorState iterator_state;
-	IterateEntries(iterator_state, [&](UndoFlags entry_type, data_ptr_t data) {
-		switch (entry_type) {
-		case UndoFlags::UPDATE_TUPLE:
-			properties.has_updates = true;
-			break;
-		case UndoFlags::DELETE_TUPLE: {
-			auto info = reinterpret_cast<DeleteInfo *>(data);
-			if (info->is_consecutive) {
-				properties.estimated_size += sizeof(row_t) * info->count;
-			}
-			properties.has_deletes = true;
-			break;
+#ifdef DEBUG
+	UndoBufferProperties scanned;
+	if (allocator.head) {
+		auto node = allocator.head.get();
+		while (node) {
+			scanned.estimated_size += node->position;
+			node = node->next.get();
 		}
-		case UndoFlags::CATALOG_ENTRY: {
-			properties.has_catalog_changes = true;
-
-			auto catalog_entry = Load<CatalogEntry *>(data);
-			auto &parent = catalog_entry->Parent();
-			switch (parent.type) {
-			case CatalogType::DELETED_ENTRY:
-				properties.has_dropped_entries = true;
+		IteratorState iterator_state;
+		IterateEntries(iterator_state, [&](UndoFlags entry_type, data_ptr_t data) {
+			switch (entry_type) {
+			case UndoFlags::UPDATE_TUPLE:
+				scanned.has_updates = true;
 				break;
-			case CatalogType::INDEX_ENTRY: {
-				auto &index = parent.Cast<DuckIndexEntry>();
-				properties.estimated_size += index.initial_index_size;
+			case UndoFlags::DELETE_TUPLE: {
+				auto info = reinterpret_cast<DeleteInfo *>(data);
+				if (info->is_consecutive) {
+					scanned.estimated_size += sizeof(row_t) * info->count;
+				}
+				scanned.has_deletes = true;
+				break;
+			}
+			case UndoFlags::CATALOG_ENTRY: {
+				scanned.has_catalog_changes = true;
+				auto catalog_entry = Load<CatalogEntry *>(data);
+				auto &parent = catalog_entry->Parent();
+				switch (parent.type) {
+				case CatalogType::DELETED_ENTRY:
+					scanned.has_dropped_entries = true;
+					break;
+				case CatalogType::INDEX_ENTRY: {
+					auto &index = parent.Cast<DuckIndexEntry>();
+					scanned.estimated_size += index.initial_index_size;
+					break;
+				}
+				default:
+					break;
+				}
 				break;
 			}
 			default:
 				break;
 			}
-			break;
-		}
-		default:
-			break;
-		}
-	});
-	return properties;
+		});
+	}
+	D_ASSERT(result.estimated_size == scanned.estimated_size);
+	D_ASSERT(result.has_updates == scanned.has_updates);
+	D_ASSERT(result.has_deletes == scanned.has_deletes);
+	D_ASSERT(result.has_catalog_changes == scanned.has_catalog_changes);
+	D_ASSERT(result.has_dropped_entries == scanned.has_dropped_entries);
+#endif
+	return result;
 }
 
 void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
