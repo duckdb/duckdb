@@ -535,4 +535,24 @@ struct SHA256Fun {
 	static ScalarFunctionSet GetFunctions();
 };
 
+struct QuoteIdentFun {
+	static constexpr const char *Name = "quote_ident";
+	static constexpr const char *Parameters = "string";
+	static constexpr const char *Description = "Quotes a SQL identifier if necessary so it can be used safely in a SQL statement.";
+	static constexpr const char *Example = "quote_ident('Foo bar')";
+	static constexpr const char *Categories = "string";
+
+	static ScalarFunction GetFunction();
+};
+
+struct ParseIdentFun {
+	static constexpr const char *Name = "parse_ident";
+	static constexpr const char *Parameters = "string::VARCHAR\001string::VARCHAR,strict::BOOLEAN";
+	static constexpr const char *Description = "Splits a qualified SQL identifier into an array of unquoted, normalized identifier parts.\001Splits a qualified SQL identifier into an array of identifier parts, optionally ignoring trailing characters when `strict` is `false`.";
+	static constexpr const char *Example = "parse_ident('\"SomeSchema\".someTable')\001parse_ident('foo-bar', false)";
+	static constexpr const char *Categories = "string\001string";
+
+	static ScalarFunctionSet GetFunctions();
+};
+
 } // namespace duckdb
