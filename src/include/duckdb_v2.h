@@ -23748,8 +23748,8 @@ typedef struct _duckdb_v2_vcatalog_schema_builder {
 /*!
  * An owned opaque handle to a schema of a database attached with a vcatalog. Built with
  * `duckdb_v2_vcatalog_schema_builder_build()`, handed to DuckDB by the schema find and list callbacks, and destroyed
- * with `duckdb_v2_vcatalog_schema_destroy()` within the rules of the module notes. It carries a name and the
- * implementation's own state, and is immutable.
+ * with `duckdb_v2_vcatalog_schema_destroy()` at any time: DuckDB keeps the schema alive while it uses it, see the
+ * module notes. It carries a name and the implementation's own state, and is immutable.
  */
 typedef struct _duckdb_v2_vcatalog_schema {
 	void *internal_ptr;
@@ -23759,9 +23759,9 @@ typedef struct _duckdb_v2_vcatalog_schema {
  * An owned opaque handle to a table or a view of a schema of a database attached with a vcatalog, told apart by its
  * kind, see `duckdb_v2_vcatalog_entry_get_kind()`. Tables and views share a namespace, so they share a handle. Built
  * with `duckdb_v2_vcatalog_table_builder_build()` or `duckdb_v2_vcatalog_view_builder_build()`, handed to DuckDB by the
- * table find and list callbacks, and destroyed with `duckdb_v2_vcatalog_entry_destroy()` within the rules of the module
- * notes. It carries a name and the implementation's own state, and is immutable. Entry kinds added later, e.g. macros
- * or sequences, are handed out through the same handle.
+ * table find and list callbacks, and destroyed with `duckdb_v2_vcatalog_entry_destroy()` at any time: DuckDB keeps the
+ * entry alive while it uses it, see the module notes. It carries a name and the implementation's own state, and is
+ * immutable. Entry kinds added later, e.g. macros or sequences, are handed out through the same handle.
  *
  * A table also carries its columns and the scan its rows are read with. A view carries a query, which DuckDB runs in
  * place of a statement's reference to the view: it binds the query every time, resolving unqualified names in the
@@ -24298,10 +24298,10 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_schema_create_callback(
  *
  * The callback drops the schema it receives in the backing store. What becomes of the tables and views of the schema is
  * up to the vcatalog; `duckdb_v2_vcatalog_entry_drop_is_cascade()` tells whether the statement asked for them to be
- * dropped along. The handle of the schema stays owned by the implementation, which must keep it alive as the module
- * notes describe: the transaction dropping it may still be using it. Without a schema drop callback, dropping a schema
- * fails as not supported. The callback is never invoked for a schema named `main`, which is internal and cannot be
- * dropped or replaced, see `duckdb_v2_vcatalog_schema_builder_create()`.
+ * dropped along. The handle of the schema stays owned by the implementation, which may destroy it right away: DuckDB
+ * keeps the schema alive while the transaction dropping it, or any other, still uses it, see the module notes. Without
+ * a schema drop callback, dropping a schema fails as not supported. The callback is never invoked for a schema named
+ * `main`, which is internal and cannot be dropped or replaced, see `duckdb_v2_vcatalog_schema_builder_create()`.
  *
  * history:
  * - unstable: v2.1.0
@@ -24347,8 +24347,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_table_create_callback(
  * type, and for `CREATE OR REPLACE TABLE` of an existing table, before its create callback.
  *
  * The callback drops the table it receives in the backing store. The handle of the table stays owned by the
- * implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be using
- * it. Without a table drop callback, dropping a table fails as not supported.
+ * implementation, which may destroy it right away: DuckDB keeps the table alive while the transaction dropping it, or
+ * any other, still uses it, see the module notes. Without a table drop callback, dropping a table fails as not
+ * supported.
  *
  * history:
  * - unstable: v2.1.0
@@ -24394,8 +24395,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_set_view_create_callback(
  * and for `CREATE OR REPLACE VIEW` of an existing view, before its create callback.
  *
  * The callback drops the view it receives in the backing store. The handle of the view stays owned by the
- * implementation, which must keep it alive as the module notes describe: the transaction dropping it may still be using
- * it. Without a view drop callback, dropping a view fails as not supported.
+ * implementation, which may destroy it right away: DuckDB keeps the view alive while the transaction dropping it, or
+ * any other, still uses it, see the module notes. Without a view drop callback, dropping a view fails as not supported.
  *
  * history:
  * - unstable: v2.1.0
@@ -24713,8 +24714,8 @@ duckdb_v2_vcatalog_schema_builder_destroy(duckdb_v2_vcatalog_schema_builder_hand
  * `duckdb_v2_vcatalog_schema_get_state()`.
  *
  * DuckDB never reads the state itself. The schema takes it over when built. The opaque handle bundles the pointer with
- * an optional destructor, invoked once the schema is destroyed, or once the builder is destroyed without having been
- * built. Calling this again replaces the previous state, destroying it.
+ * an optional destructor, invoked once the schema is destroyed, see `duckdb_v2_vcatalog_schema_destroy()`, or once the
+ * builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
  *
  * history:
  * - unstable: v2.1.0
@@ -24735,7 +24736,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_set_state(
  *
  * The schema receives the name and the state of the builder. Building it does not make it visible: DuckDB only sees the
  * schemas the find and list callbacks hand it. The caller owns the returned handle and must destroy it with
- * `duckdb_v2_vcatalog_schema_destroy()`, within the rules of the module notes.
+ * `duckdb_v2_vcatalog_schema_destroy()`, which it may do at any time, see the module notes.
  *
  * Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
  * per schema.
@@ -24756,11 +24757,17 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_build(duckdb_v2_v
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Destroys the schema, and its state.
+ * Destroys the caller's handle of the schema.
  *
- * Destroy a schema only once every transaction it was handed out in has ended, and after every entry built in it and
- * every builder created for it. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null
- * on return to prevent double-destruction.
+ * The schema, and with it its state, is destroyed once nothing uses it any more: at once, unless a transaction it was
+ * handed out in is still running, or an entry built in it or a builder created for it is still alive, see the module
+ * notes. So a schema may be destroyed at any time, e.g. from the schema drop callback. Null-safe: passing a null
+ * pointer or null handle is a no-op. The handle is set to null on return to prevent double-destruction, and must not be
+ * used afterwards.
+ *
+ * The destructor of the state may therefore run later, on any thread, as the last transaction using the schema ends,
+ * and always after the states of the tables and views built in it. Do not keep the handles of those tables and views in
+ * the state of the schema: they keep the schema alive, so neither would ever be destroyed.
  *
  * history:
  * - unstable: v2.1.0
@@ -24850,9 +24857,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_find_get_name(duckdb_v2_v
 /*!
  * Reports the schema the name refers to.
  *
- * The schema must have been built in the database the request is for. It stays owned by the caller, which must keep it
- * alive as the module notes describe. Calling this again replaces the previous schema. If the callback reports none, no
- * schema is found.
+ * The schema must have been built in the database the request is for. It stays owned by the caller; DuckDB keeps it
+ * alive until the transaction ends, see the module notes. Calling this again replaces the previous schema. If the
+ * callback reports none, no schema is found.
  *
  * history:
  * - unstable: v2.1.0
@@ -24872,9 +24879,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_find_set_schema(duckdb_v2
 /*!
  * Adds a schema to the listing.
  *
- * The schema must have been built in the database the listing runs on. It stays owned by the caller, which must keep it
- * alive as the module notes describe. DuckDB visits the schemas in the order they were added, once the callback has
- * returned; a schema added twice is visited once.
+ * The schema must have been built in the database the listing runs on. It stays owned by the caller; DuckDB keeps it
+ * alive until the transaction ends, see the module notes. DuckDB visits the schemas in the order they were added, once
+ * the callback has returned; a schema added twice is visited once.
  *
  * history:
  * - unstable: v2.1.0
@@ -24897,7 +24904,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_list_add_schema(duckdb_v2
  * The builder starts out with the given name, no columns and no state. Configure it with
  * `duckdb_v2_vcatalog_table_builder_add_column()` and the setter functions, then build the table with
  * `duckdb_v2_vcatalog_table_builder_build()`. The caller owns the returned handle and must destroy it with
- * `duckdb_v2_vcatalog_table_builder_destroy()` unless it is built, and before the schema.
+ * `duckdb_v2_vcatalog_table_builder_destroy()` unless it is built. The builder keeps the schema alive.
  *
  * history:
  * - unstable: v2.1.0
@@ -24983,8 +24990,8 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_not_nul
  * `duckdb_v2_vcatalog_entry_get_state()`.
  *
  * DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer with
- * an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having been
- * built. Calling this again replaces the previous state, destroying it.
+ * an optional destructor, invoked once the entry is destroyed, see `duckdb_v2_vcatalog_entry_destroy()`, or once the
+ * builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
  *
  * history:
  * - unstable: v2.1.0
@@ -25133,7 +25140,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_set_column_comment
  * The entry receives the name, the columns, the scan and the state of the builder. A table needs at least one column:
  * building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the find and
  * list callbacks hand it. The caller owns the returned handle and must destroy it with
- * `duckdb_v2_vcatalog_entry_destroy()`, within the rules of the module notes, and before the schema.
+ * `duckdb_v2_vcatalog_entry_destroy()`, which it may do at any time, see the module notes.
  *
  * Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
  * per table.
@@ -25154,10 +25161,15 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_build(duckdb_v2_vc
 
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 /*!
- * Destroys the entry, and its state.
+ * Destroys the caller's handle of the entry.
  *
- * Destroy an entry only once every transaction it was handed out in has ended. Null-safe: passing a null pointer or
- * null handle is a no-op. The handle is set to null on return to prevent double-destruction.
+ * The entry, and with it its state, is destroyed once nothing uses it any more: at once, unless a transaction it was
+ * handed out in is still running, see the module notes. So an entry may be destroyed at any time, e.g. from the drop
+ * callback of its kind. Null-safe: passing a null pointer or null handle is a no-op. The handle is set to null on
+ * return to prevent double-destruction, and must not be used afterwards.
+ *
+ * The destructor of the state may therefore run later, on any thread, as the last transaction using the entry ends, and
+ * always before the state of its schema.
  *
  * history:
  * - unstable: v2.1.0
@@ -25212,7 +25224,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_get_name(duckdb_v2_vcatalo
  * - unstable: v2.1.0
  *
  * @param entry The entry.
- * @param schema Receives the borrowed schema handle.
+ * @param schema Receives the borrowed schema handle, valid for as long as the entry is.
  * @param err Optional. On failure, receives an opaque info handle the caller must destroy via
  * `duckdb_v2_error_info_destroy()`.
  * @return DUCKDB_V2_ERROR
@@ -25343,9 +25355,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_get_name(duckdb_v2_vc
 /*!
  * Reports the table or view the name refers to.
  *
- * The entry must have been built in the schema it is searched for in. It stays owned by the caller, which must keep it
- * alive as the module notes describe. Calling this again replaces what was reported before. If the callback reports
- * none, nothing is found.
+ * The entry must have been built in the schema it is searched for in. It stays owned by the caller; DuckDB keeps it
+ * alive until the transaction ends, see the module notes. Calling this again replaces what was reported before. If the
+ * callback reports none, nothing is found.
  *
  * history:
  * - unstable: v2.1.0
@@ -25365,9 +25377,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_entry(duckdb_v2_v
 /*!
  * Adds a table or view to the listing.
  *
- * The entry must have been built in the schema the listing runs in. It stays owned by the caller, which must keep it
- * alive as the module notes describe. DuckDB visits the entries in the order they were added, once the callback has
- * returned; an entry added twice is visited once. A table added to a listing of views, see
+ * The entry must have been built in the schema the listing runs in. It stays owned by the caller; DuckDB keeps it alive
+ * until the transaction ends, see the module notes. DuckDB visits the entries in the order they were added, once the
+ * callback has returned; an entry added twice is visited once. A table added to a listing of views, see
  * `duckdb_v2_vcatalog_table_list_get_kind()`, is skipped.
  *
  * history:
@@ -25411,7 +25423,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_get_kind(duckdb_v2_vc
  * The builder starts out with the given name, no query, no column aliases and no state. Set its query with
  * `duckdb_v2_vcatalog_view_builder_set_query()`, then build the view with `duckdb_v2_vcatalog_view_builder_build()`.
  * The caller owns the returned handle and must destroy it with `duckdb_v2_vcatalog_view_builder_destroy()` unless it is
- * built, and before the schema.
+ * built. The builder keeps the schema alive.
  *
  * history:
  * - unstable: v2.1.0
@@ -25440,7 +25452,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_create(duckdb_v2_vc
  * schema the statement qualifies the name with is ignored: the view is one of the given schema. The statement is parsed
  * with DuckDB's built-in grammar, without the syntax extensions add; fails with `ERROR_INPUT_INVALID` when it does not
  * parse, or is not a single `CREATE VIEW` statement. The caller owns the returned handle and must destroy it with
- * `duckdb_v2_vcatalog_view_builder_destroy()`, also after building, and before the schema.
+ * `duckdb_v2_vcatalog_view_builder_destroy()`, also after building. The builder keeps the schema alive.
  *
  * history:
  * - unstable: v2.1.0
@@ -25529,8 +25541,8 @@ duckdb_v2_vcatalog_view_builder_add_column_alias(duckdb_v2_vcatalog_view_builder
  * `duckdb_v2_vcatalog_entry_get_state()`.
  *
  * DuckDB never reads the state itself. The entry takes it over when built. The opaque handle bundles the pointer with
- * an optional destructor, invoked once the entry is destroyed, or once the builder is destroyed without having been
- * built. Calling this again replaces the previous state, destroying it.
+ * an optional destructor, invoked once the entry is destroyed, see `duckdb_v2_vcatalog_entry_destroy()`, or once the
+ * builder is destroyed without having been built. Calling this again replaces the previous state, destroying it.
  *
  * history:
  * - unstable: v2.1.0
@@ -25573,7 +25585,7 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_set_comment(duckdb_
  * The entry receives the name, the column aliases, the query and the state of the builder. A view needs a query:
  * building one without fails. Building an entry does not make it visible: DuckDB only sees the entries the find and
  * list callbacks hand it. The caller owns the returned handle and must destroy it with
- * `duckdb_v2_vcatalog_entry_destroy()`, within the rules of the module notes, and before the schema.
+ * `duckdb_v2_vcatalog_entry_destroy()`, which it may do at any time, see the module notes.
  *
  * Building consumes the builder: the handle is destroyed and set to null on return, also on failure. Build a builder
  * per view.
@@ -25756,8 +25768,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_create_get_name(duckdb_v2_
 /*!
  * Reports the schema the callback created.
  *
- * The schema must have been built in the database it is created in. It stays owned by the caller, which must keep it
- * alive as the module notes describe. A callback that reports neither a schema nor an error fails the statement.
+ * The schema must have been built in the database it is created in. It stays owned by the caller; DuckDB keeps it alive
+ * until the transaction ends, see the module notes. A callback that reports neither a schema nor an error fails the
+ * statement.
  *
  * history:
  * - unstable: v2.1.0
@@ -25918,8 +25931,8 @@ duckdb_v2_vcatalog_table_create_get_constraint(duckdb_v2_vcatalog_table_create_i
  * Reports the table the callback created.
  *
  * The entry must be of the table kind, and have been built in the schema it is created in. It stays owned by the
- * caller, which must keep it alive as the module notes describe. A callback that reports neither a table nor an error
- * fails the statement.
+ * caller; DuckDB keeps it alive until the transaction ends, see the module notes. A callback that reports neither a
+ * table nor an error fails the statement.
  *
  * history:
  * - unstable: v2.1.0
@@ -25998,9 +26011,9 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_get_column_alias(
 /*!
  * Reports the view the callback created.
  *
- * The entry must be of the view kind, and have been built in the schema it is created in. It stays owned by the caller,
- * which must keep it alive as the module notes describe. A callback that reports neither a view nor an error fails the
- * statement.
+ * The entry must be of the view kind, and have been built in the schema it is created in. It stays owned by the caller;
+ * DuckDB keeps it alive until the transaction ends, see the module notes. A callback that reports neither a view nor an
+ * error fails the statement.
  *
  * history:
  * - unstable: v2.1.0

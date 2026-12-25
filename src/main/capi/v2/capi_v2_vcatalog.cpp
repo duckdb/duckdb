@@ -75,11 +75,43 @@ static void *GetState(const shared_ptr<CV2UserData> &state) {
 }
 
 //----------------------------------------------------------------------------------------------------------------------
+// Shared Ownership
+//----------------------------------------------------------------------------------------------------------------------
+//! Shared by the schemas, tables and views of a vcatalog database: each is referenced by its handle, until the handle
+//! is destroyed, and by DuckDB, while it uses it. The handle is the address of the object, which is why this is the
+//! second base class: the catalog entry stays at that address.
+class CV2VCatalogObject {
+public:
+	//! Throws once the object is being destroyed
+	shared_ptr<CatalogEntry> GetReference() const {
+		auto result = self.lock();
+		if (!result) {
+			throw InvalidInputException("The schema, table or view was destroyed.");
+		}
+		return result;
+	}
+
+public:
+	//! The reference of the handle, released by its destroy function
+	shared_ptr<CatalogEntry> handle_reference;
+	weak_ptr<CatalogEntry> self;
+};
+
+//! The handle of a schema, table or view just built, which holds the first reference to it
+template <class T>
+static auto CreateHandle(shared_ptr<T> object) -> T * {
+	object->self = object;
+	auto &result = *object;
+	result.handle_reference = std::move(object);
+	return &result;
+}
+
+//----------------------------------------------------------------------------------------------------------------------
 // Schema
 //----------------------------------------------------------------------------------------------------------------------
-//! A schema of a vcatalog database. Built and owned by the implementation, which hands it to DuckDB from its find and
-//! list callbacks.
-class CV2VCatalogSchema final : public SchemaCatalogEntry {
+//! A schema of a vcatalog database. Built by the implementation, which hands it to DuckDB from its find and list
+//! callbacks.
+class CV2VCatalogSchema final : public SchemaCatalogEntry, public CV2VCatalogObject {
 public:
 	CV2VCatalogSchema(Catalog &catalog, CreateSchemaInfo &info, shared_ptr<CV2UserData> state_p)
 	    : SchemaCatalogEntry(catalog, info), state(std::move(state_p)) {
@@ -153,13 +185,13 @@ static auto Convert(CV2VCatalogScan *scan) -> duckdb_v2_vcatalog_scan_handle {
 	return reinterpret_cast<duckdb_v2_vcatalog_scan_handle>(scan);
 }
 
-//! A table of a vcatalog schema. Built and owned by the implementation, like its schema.
-class CV2VCatalogTable final : public TableCatalogEntry {
+//! A table of a vcatalog schema. Built by the implementation, like its schema, which it keeps alive.
+class CV2VCatalogTable final : public TableCatalogEntry, public CV2VCatalogObject {
 public:
-	CV2VCatalogTable(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info,
-	                 shared_ptr<CV2UserData> state_p, shared_ptr<const CV2VCatalogScan> scan_p)
-	    : TableCatalogEntry(catalog, schema, info), state(std::move(state_p)), scan(std::move(scan_p)),
-	      columns(std::move(info.columns)) {
+	CV2VCatalogTable(CV2VCatalogSchema &schema, CreateTableInfo &info, shared_ptr<CV2UserData> state_p,
+	                 shared_ptr<const CV2VCatalogScan> scan_p)
+	    : TableCatalogEntry(schema.ParentCatalog(), schema, info), schema_reference(schema.GetReference()),
+	      state(std::move(state_p)), scan(std::move(scan_p)), columns(std::move(info.columns)) {
 	}
 
 	const ColumnList &GetColumns() const override {
@@ -211,6 +243,9 @@ public:
 		}
 	}
 
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
+
 public:
 	const shared_ptr<CV2UserData> state;
 	const shared_ptr<const CV2VCatalogScan> scan;
@@ -222,11 +257,12 @@ private:
 //----------------------------------------------------------------------------------------------------------------------
 // View
 //----------------------------------------------------------------------------------------------------------------------
-//! A view of a vcatalog schema. Built and owned by the implementation, like its schema.
-class CV2VCatalogView final : public ViewCatalogEntry {
+//! A view of a vcatalog schema. Built by the implementation, like its schema, which it keeps alive.
+class CV2VCatalogView final : public ViewCatalogEntry, public CV2VCatalogObject {
 public:
-	CV2VCatalogView(Catalog &catalog, SchemaCatalogEntry &schema, CreateViewInfo &info, shared_ptr<CV2UserData> state_p)
-	    : ViewCatalogEntry(catalog, schema, info), state(std::move(state_p)) {
+	CV2VCatalogView(CV2VCatalogSchema &schema, CreateViewInfo &info, shared_ptr<CV2UserData> state_p)
+	    : ViewCatalogEntry(schema.ParentCatalog(), schema, info), schema_reference(schema.GetReference()),
+	      state(std::move(state_p)) {
 	}
 
 	//! Throws unless the view can be handed to DuckDB as a view of `schema`.
@@ -236,9 +272,30 @@ public:
 		}
 	}
 
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
+
 public:
 	const shared_ptr<CV2UserData> state;
 };
+
+static auto GetVCatalogObject(CatalogEntry &entry) -> CV2VCatalogObject & {
+	switch (entry.type) {
+	case CatalogType::SCHEMA_ENTRY:
+		return entry.Cast<CV2VCatalogSchema>();
+	case CatalogType::TABLE_ENTRY:
+		return entry.Cast<CV2VCatalogTable>();
+	case CatalogType::VIEW_ENTRY:
+		return entry.Cast<CV2VCatalogView>();
+	default:
+		throw InternalException("Unsupported entry type in GetVCatalogObject");
+	}
+}
+
+//! Releases the reference of the handle of a schema, table or view: it is destroyed here unless DuckDB still uses it
+static void ReleaseHandle(CatalogEntry &entry) {
+	auto released = std::move(GetVCatalogObject(entry).handle_reference);
+}
 
 //! Tables and views are told apart by their catalog type
 static auto Convert(duckdb_v2_vcatalog_entry_handle entry) -> CatalogEntry * {
@@ -417,8 +474,8 @@ public:
 		info.internal = StringUtil::CIEquals(name.GetIdentifierName(), DEFAULT_SCHEMA);
 	}
 
-	unique_ptr<CV2VCatalogSchema> Build() {
-		return make_uniq<CV2VCatalogSchema>(catalog, info, std::move(state));
+	shared_ptr<CV2VCatalogSchema> Build() {
+		return make_shared_ptr<CV2VCatalogSchema>(catalog, info, std::move(state));
 	}
 
 public:
@@ -436,10 +493,11 @@ static auto Convert(CV2VCatalogSchemaBuilder *builder) -> duckdb_v2_vcatalog_sch
 	return reinterpret_cast<duckdb_v2_vcatalog_schema_builder_handle>(builder);
 }
 
-//! Builds tables of a vcatalog schema, which share its state.
+//! Builds tables of a vcatalog schema, which share its state. Keeps the schema alive.
 class CV2VCatalogTableBuilder {
 public:
-	CV2VCatalogTableBuilder(CV2VCatalogSchema &schema, const Identifier &name) : schema(schema), info(schema, name) {
+	CV2VCatalogTableBuilder(CV2VCatalogSchema &schema, const Identifier &name)
+	    : schema_reference(schema.GetReference()), schema(schema), info(schema, name) {
 	}
 
 	void AddColumn(ColumnDefinition column) {
@@ -553,15 +611,17 @@ public:
 	}
 
 	//! Takes the table over from the builder, which is destroyed afterwards
-	unique_ptr<CV2VCatalogTable> Build() {
+	shared_ptr<CV2VCatalogTable> Build() {
 		if (info.columns.empty()) {
 			throw InvalidInputException("The table %s has no columns.", info.GetTableName());
 		}
 		// The table takes the columns of the info it is created from
 		auto table_info = unique_ptr_cast<CreateInfo, CreateTableInfo>(info.Copy());
-		return make_uniq<CV2VCatalogTable>(schema.ParentCatalog(), schema, *table_info, std::move(state),
-		                                   std::move(scan));
+		return make_shared_ptr<CV2VCatalogTable>(schema, *table_info, std::move(state), std::move(scan));
 	}
+
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
 
 public:
 	shared_ptr<CV2UserData> state;
@@ -613,15 +673,16 @@ static auto Convert(CV2VCatalogTableBuilder *builder) -> duckdb_v2_vcatalog_tabl
 	return reinterpret_cast<duckdb_v2_vcatalog_table_builder_handle>(builder);
 }
 
-//! Builds views of a vcatalog schema, which share its state.
+//! Builds views of a vcatalog schema, which share its state. Keeps the schema alive.
 class CV2VCatalogViewBuilder {
 public:
 	CV2VCatalogViewBuilder(CV2VCatalogSchema &schema, const Identifier &name)
-	    : schema(schema), info(make_uniq<CreateViewInfo>(schema, name)) {
+	    : schema_reference(schema.GetReference()), schema(schema), info(make_uniq<CreateViewInfo>(schema, name)) {
 	}
 
 	//! Takes the name, the column aliases and the query of the view from a CREATE VIEW statement.
-	CV2VCatalogViewBuilder(CV2VCatalogSchema &schema, const string &sql) : schema(schema) {
+	CV2VCatalogViewBuilder(CV2VCatalogSchema &schema, const string &sql)
+	    : schema_reference(schema.GetReference()), schema(schema) {
 		// A builder has no connection to parse for, so syntax added by extensions is not available
 		auto parser = Parser::GetBuiltinParser();
 		parser.ParseQuery(sql);
@@ -655,14 +716,17 @@ public:
 	}
 
 	//! Takes the view over from the builder, which is destroyed afterwards
-	unique_ptr<CV2VCatalogView> Build() {
+	shared_ptr<CV2VCatalogView> Build() {
 		if (!info->query) {
 			throw InvalidInputException("The view %s has no query.", info->GetViewName());
 		}
 		// The view takes the query of the info it is created from
 		auto view_info = unique_ptr_cast<CreateInfo, CreateViewInfo>(info->Copy());
-		return make_uniq<CV2VCatalogView>(schema.ParentCatalog(), schema, *view_info, std::move(state));
+		return make_shared_ptr<CV2VCatalogView>(schema, *view_info, std::move(state));
 	}
+
+private:
+	const shared_ptr<CatalogEntry> schema_reference;
 
 public:
 	shared_ptr<CV2UserData> state;
@@ -734,7 +798,25 @@ public:
 	CV2VCatalogTransaction(TransactionManager &manager, Context &context) : Transaction(manager, context) {
 	}
 
+	//! Keeps a schema, table or view handed to DuckDB in the transaction alive until the transaction ends: binding and
+	//! execution use it long after the callback handing it out returned. Several threads of a query may hand out
+	//! entries at once.
+	void KeepAlive(CatalogEntry &entry) {
+		lock_guard<mutex> guard(kept_entries_lock);
+		if (kept_entries.find(entry) != kept_entries.end()) {
+			return;
+		}
+		auto reference = GetVCatalogObject(entry).GetReference();
+		kept_entries.emplace(entry, std::move(reference));
+	}
+
+public:
 	unique_ptr<CV2UserData> transaction_state;
+
+private:
+	mutex kept_entries_lock;
+	//! Declared after the transaction state: the entries are released before it is destroyed
+	reference_map_t<CatalogEntry, shared_ptr<CatalogEntry>> kept_entries;
 };
 
 static auto Convert(duckdb_v2_vcatalog_transaction_handle transaction) -> CV2VCatalogTransaction * {
@@ -994,10 +1076,12 @@ static auto Convert(CV2VCatalogEntryCreateInfo *info) -> duckdb_v2_vcatalog_entr
 //! Backs the schema create info handle.
 class CV2VCatalogSchemaCreateInfo {
 public:
-	explicit CV2VCatalogSchemaCreateInfo(CV2VirtualCatalog &catalog) : catalog(catalog) {
+	CV2VCatalogSchemaCreateInfo(CV2VirtualCatalog &catalog, CV2VCatalogTransaction &transaction)
+	    : catalog(catalog), transaction(transaction) {
 	}
 
 	CV2VirtualCatalog &catalog;
+	CV2VCatalogTransaction &transaction;
 	optional_ptr<CV2VCatalogSchema> result;
 };
 
@@ -1011,8 +1095,10 @@ static auto Convert(CV2VCatalogSchemaCreateInfo *info) -> duckdb_v2_vcatalog_sch
 //! Backs the table create info handle.
 class CV2VCatalogTableCreateInfo {
 public:
-	CV2VCatalogTableCreateInfo(CV2VCatalogSchema &schema, const CreateTableInfo &info)
-	    : schema(schema), columns(info.columns), not_null(columns.LogicalColumnCount(), false) {
+	CV2VCatalogTableCreateInfo(CV2VCatalogTransaction &transaction, CV2VCatalogSchema &schema,
+	                           const CreateTableInfo &info)
+	    : transaction(transaction), schema(schema), columns(info.columns),
+	      not_null(columns.LogicalColumnCount(), false) {
 		for (auto &column : columns.Logical()) {
 			defaults.push_back(column.HasDefaultValue() ? column.DefaultValue().ToString() : string());
 		}
@@ -1046,6 +1132,7 @@ public:
 		return columns.GetColumn(LogicalIndex(index));
 	}
 
+	CV2VCatalogTransaction &transaction;
 	CV2VCatalogSchema &schema;
 	const ColumnList &columns;
 	//! Whether a column is declared NOT NULL
@@ -1067,10 +1154,12 @@ static auto Convert(CV2VCatalogTableCreateInfo *info) -> duckdb_v2_vcatalog_tabl
 //! Backs the view create info handle.
 class CV2VCatalogViewCreateInfo {
 public:
-	CV2VCatalogViewCreateInfo(CV2VCatalogSchema &schema, const CreateViewInfo &info)
-	    : schema(schema), query(info.query->ToString()), aliases(info.aliases) {
+	CV2VCatalogViewCreateInfo(CV2VCatalogTransaction &transaction, CV2VCatalogSchema &schema,
+	                          const CreateViewInfo &info)
+	    : transaction(transaction), schema(schema), query(info.query->ToString()), aliases(info.aliases) {
 	}
 
+	CV2VCatalogTransaction &transaction;
 	CV2VCatalogSchema &schema;
 	const string query;
 	const vector<Identifier> &aliases;
@@ -1172,7 +1261,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateSchema(CatalogTransaction tr
 		return nullptr;
 	}
 	CV2VCatalogEntryCreateInfo create_info(GetTransaction(transaction), name);
-	CV2VCatalogSchemaCreateInfo schema_info(*this);
+	CV2VCatalogSchemaCreateInfo schema_info(*this, create_info.transaction);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&schema_info), Convert(this),
@@ -1211,7 +1300,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateTable(CatalogTransaction tra
 		return nullptr;
 	}
 	CV2VCatalogEntryCreateInfo create_info(GetTransaction(transaction), name);
-	CV2VCatalogTableCreateInfo table_info(schema, info);
+	CV2VCatalogTableCreateInfo table_info(create_info.transaction, schema, info);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&table_info), Convert(this),
@@ -1238,7 +1327,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateView(CatalogTransaction tran
 		return nullptr;
 	}
 	CV2VCatalogEntryCreateInfo create_info(GetTransaction(transaction), name);
-	CV2VCatalogViewCreateInfo view_info(schema, info);
+	CV2VCatalogViewCreateInfo view_info(create_info.transaction, schema, info);
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&view_info), Convert(this),
@@ -1747,7 +1836,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_builder_build(duckdb_v2_vcatalog_schem
 	// Consumed whatever the outcome
 	duckdb::unique_ptr<CV2VCatalogSchemaBuilder> owned(Convert(*builder));
 	*builder = nullptr;
-	return WithErrorHandler(err, [&]() { *schema = Convert(owned->Build().release()); });
+	return WithErrorHandler(err, [&]() { *schema = Convert(CreateHandle(owned->Build())); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_destroy(duckdb_v2_vcatalog_schema_handle *schema) {
@@ -1756,7 +1845,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_destroy(duckdb_v2_vcatalog_schema_hand
 			return;
 		}
 		if (*schema) {
-			delete Convert(*schema);
+			ReleaseHandle(*Convert(*schema));
 			*schema = nullptr;
 		}
 	});
@@ -1818,6 +1907,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_find_set_schema(duckdb_v2_vcatalog_sch
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
 		CheckSchemaOf(request.catalog, *Convert(schema));
+		request.transaction.KeepAlive(*Convert(schema));
 		request.result = Convert(schema);
 	});
 }
@@ -1830,6 +1920,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_list_add_schema(duckdb_v2_vcatalog_sch
 	return WithErrorHandler(err, [&]() {
 		auto &listing = *Convert(info);
 		CheckSchemaOf(listing.catalog, *Convert(schema));
+		listing.transaction.KeepAlive(*Convert(schema));
 		listing.AddSchema(*Convert(schema));
 	});
 }
@@ -2008,10 +2099,8 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_builder_build(duckdb_v2_vcatalog_table_
 	// Consumed whatever the outcome
 	duckdb::unique_ptr<CV2VCatalogTableBuilder> owned(Convert(*builder));
 	*builder = nullptr;
-	return WithErrorHandler(err, [&]() {
-		duckdb::unique_ptr<duckdb::CatalogEntry> table = owned->Build();
-		*entry = Convert(table.release());
-	});
+	return WithErrorHandler(
+	    err, [&]() { *entry = Convert(static_cast<duckdb::CatalogEntry *>(CreateHandle(owned->Build()))); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_destroy(duckdb_v2_vcatalog_entry_handle *entry) {
@@ -2020,7 +2109,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_entry_destroy(duckdb_v2_vcatalog_entry_handle
 			return;
 		}
 		if (*entry) {
-			duckdb::unique_ptr<duckdb::CatalogEntry> owned(Convert(*entry));
+			ReleaseHandle(*Convert(*entry));
 			*entry = nullptr;
 		}
 	});
@@ -2119,6 +2208,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_find_set_entry(duckdb_v2_vcatalog_table
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
 		VerifyEntry(*Convert(entry), request.schema);
+		request.transaction.KeepAlive(*Convert(entry));
 		request.result = Convert(entry);
 	});
 }
@@ -2131,6 +2221,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_list_add_entry(duckdb_v2_vcatalog_table
 	return WithErrorHandler(err, [&]() {
 		auto &listing = *Convert(info);
 		VerifyEntry(*Convert(entry), listing.schema);
+		listing.transaction.KeepAlive(*Convert(entry));
 		listing.AddEntry(*Convert(entry));
 	});
 }
@@ -2224,10 +2315,8 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_builder_build(duckdb_v2_vcatalog_view_bu
 	// Consumed whatever the outcome
 	duckdb::unique_ptr<CV2VCatalogViewBuilder> owned(Convert(*builder));
 	*builder = nullptr;
-	return WithErrorHandler(err, [&]() {
-		duckdb::unique_ptr<duckdb::CatalogEntry> view = owned->Build();
-		*entry = Convert(view.release());
-	});
+	return WithErrorHandler(
+	    err, [&]() { *entry = Convert(static_cast<duckdb::CatalogEntry *>(CreateHandle(owned->Build()))); });
 }
 
 DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_scan_bind_set_bind_data(duckdb_v2_vcatalog_table_scan_bind_info_handle info,
@@ -2320,6 +2409,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_schema_create_set_schema(duckdb_v2_vcatalog_s
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
 		CheckSchemaOf(request.catalog, *Convert(schema));
+		request.transaction.KeepAlive(*Convert(schema));
 		request.result = Convert(schema);
 	});
 }
@@ -2407,6 +2497,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_table_create_set_entry(duckdb_v2_vcatalog_tab
 	return WithErrorHandler(err, [&]() {
 		auto &request = *Convert(info);
 		GetTable(*Convert(entry)).VerifyParent(request.schema);
+		request.transaction.KeepAlive(*Convert(entry));
 		request.result = Convert(entry);
 	});
 }
@@ -2453,6 +2544,7 @@ DUCKDB_V2_ERROR duckdb_v2_vcatalog_view_create_set_entry(duckdb_v2_vcatalog_view
 			throw duckdb::InvalidInputException("The entry %s is not a view.", Convert(entry)->name);
 		}
 		Convert(entry)->Cast<CV2VCatalogView>().VerifyParent(request.schema);
+		request.transaction.KeepAlive(*Convert(entry));
 		request.result = Convert(entry);
 	});
 }
