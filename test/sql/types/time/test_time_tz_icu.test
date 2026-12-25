@@ -96,3 +96,32 @@ query I
 SELECT TRY_CAST(TIMESTAMPTZ 'infinity' AS TIMETZ);
 ----
 NULL
+
+# A date-prefixed explicit UTC offset is already applied by the timestamp parser.
+# The session offset must not be applied again (issue #30817).
+statement ok
+SET TimeZone='Asia/Singapore';
+
+query III
+SELECT '2024-01-02 07:59:59+08'::TIMETZ,
+       '2024-01-02T07:59:59Z'::TIMETZ,
+       '2024-01-02 07:59:59 UTC'::TIMETZ;
+----
+23:59:59+00	07:59:59+00	07:59:59+00
+
+query III
+SELECT '2024-01-02 07:59:59'::TIMETZ,
+       '2024-01-02'::TIMETZ,
+       '07:59:59+08'::TIMETZ;
+----
+07:59:59+08	00:00:00+08	07:59:59+08
+
+statement ok
+SET TimeZone='America/Phoenix';
+
+query III
+SELECT '2024-01-02 23:30:00.123456-05:30'::TIMETZ,
+       '2024-01-02 00:00:00+00'::TIMETZ,
+       TRY_CAST('2024-01-02 07:59:59 GMT' AS TIMETZ);
+----
+05:00:00.123456+00	00:00:00+00	NULL
