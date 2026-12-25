@@ -8483,6 +8483,11 @@ auto VirtualFileSystem::AddPrefix(std::string_view prefix) & -> VirtualFileSyste
 	return *this;
 }
 
+auto VirtualFileSystem::SetHasPipes(bool has_pipes_p) & -> VirtualFileSystem & {
+	has_pipes = has_pipes_p;
+	return *this;
+}
+
 auto VirtualFileSystem::SetClaimCallback(ClaimCallback callback) & -> VirtualFileSystem & {
 	claim = callback;
 	return *this;
@@ -8602,6 +8607,10 @@ auto VirtualFileSystem::RegisterInternal(void *vfs) -> void {
 	CheckedAPICall(duckdb_v2_vfs_set_file_truncate_callback, handle, file_truncate ? TruncateTrampoline : nullptr);
 	CheckedAPICall(duckdb_v2_vfs_set_file_close_callback, handle, file_close ? CloseTrampoline : nullptr);
 	CheckedAPICall(duckdb_v2_vfs_set_file_abort_callback, handle, file_abort ? AbortTrampoline : nullptr);
+	if (!has_pipes) {
+		// Only when set, so that a file system that keeps the default registers on a runtime without the property.
+		CheckedAPICall(duckdb_v2_vfs_set_property, handle, DUCKDB_V2_VFS_PROPERTY_HAS_PIPES, false);
+	}
 
 	// The callback table rides the C user_data slot so the trampolines can find it; the user's own data (SetUserData,
 	// moved out here) rides inside it. Registration consumes it: a failed registration destroys it with the builder.
