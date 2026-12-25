@@ -1358,7 +1358,9 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
 	duckdb_parquet::BloomFilterHeader filter_header;
 	CryptoMetaData bloom_crypto_metadata(allocator);
 	if (encrypted) {
-		bloom_crypto_metadata.Initialize(file_crypto_metadata->encryption_algorithm.AES_GCM_V1.aad_file_unique,
+		const auto &algorithm = file_crypto_metadata->encryption_algorithm.AES_GCM_V1;
+		const auto &encryption_config = *reader.parquet_options.encryption_config;
+		bloom_crypto_metadata.Initialize(algorithm.aad_file_unique, encryption_config.ResolveAADPrefix(algorithm),
 		                                 row_group_ordinal, NumericCast<int16_t>(column_ordinal),
 		                                 ParquetCrypto::BLOOM_FILTER_HEADER);
 		reader.ReadEncrypted(filter_header, file_proto, bloom_crypto_metadata);

@@ -413,19 +413,20 @@ void ColumnReader::PlainSelect(shared_ptr<ResizeableBuffer> &plain_data, uint8_t
 	throw NotImplementedException("PlainSelect not implemented");
 }
 
-void ColumnReader::InitializeCryptoMetadata(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm,
-                                            idx_t row_group_ordinal_p) {
-	std::string unique_file_identifier;
+void ColumnReader::InitializeCryptoMetadata(idx_t row_group_ordinal_p) {
+	D_ASSERT(reader.metadata->crypto_metadata);
+	D_ASSERT(reader.parquet_options.encryption_config);
+	const auto &encryption_algorithm = reader.metadata->crypto_metadata->encryption_algorithm;
+	const auto &encryption_config = *reader.parquet_options.encryption_config;
 	if (encryption_algorithm.__isset.AES_GCM_V1) {
-		unique_file_identifier = encryption_algorithm.AES_GCM_V1.aad_file_unique;
+		const auto &algorithm = encryption_algorithm.AES_GCM_V1;
+		aad_crypto_metadata.Initialize(algorithm.aad_file_unique, encryption_config.ResolveAADPrefix(algorithm),
+		                               NumericCast<int16_t>(row_group_ordinal_p), NumericCast<int16_t>(ColumnIndex()));
 	} else if (encryption_algorithm.__isset.AES_GCM_CTR_V1) {
 		throw InvalidInputException("File is encrypted with AES_GCM_CTR_V1, but this is not supported by DuckDB");
 	} else {
 		throw InvalidInputException("File is encrypted but no encryption algorithm is set");
 	}
-
-	aad_crypto_metadata.Initialize(unique_file_identifier, NumericCast<int16_t>(row_group_ordinal_p),
-	                               NumericCast<int16_t>(ColumnIndex()));
 }
 
 void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_rows,
@@ -444,7 +445,7 @@ void ColumnReader::InitializeRead(idx_t row_group_idx_p, idx_t row_group_num_row
 	if (crypto_metadata && crypto_metadata->encryption_algorithm.__isset.AES_GCM_V1) {
 		// track the column and row group ordinal of this leaf reader for the AAD of encrypted files
 		auto &row_group = reader.GetFileMetadata()->row_groups[row_group_idx_p];
-		InitializeCryptoMetadata(crypto_metadata->encryption_algorithm, row_group.ordinal);
+		InitializeCryptoMetadata(row_group.ordinal);
 	}
 	if (!chunk->__isset.meta_data) {
 		throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
