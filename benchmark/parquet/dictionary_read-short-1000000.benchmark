@@ -5,3 +5,6 @@
 template benchmark/parquet/dictionary_read.benchmark.in
 UNIQUE_COUNT=1000000
 PREFIX=''
+NULL_ROWS_FACTOR=0.1
+EXPECTED_COUNT=90000000
+
