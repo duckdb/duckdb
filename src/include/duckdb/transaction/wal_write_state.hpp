@@ -30,13 +30,15 @@ public:
 
 public:
 	void CommitEntry(UndoFlags type, data_ptr_t data);
+	//! The estimated size of the values that an altered entry writes to the WAL next to the ALTER itself
+	static idx_t EstimatedAlterSize(CatalogEntry &entry, data_ptr_t extra_data);
 
 private:
 	void SwitchTable(DuckTableEntry &table_entry, UndoFlags new_op);
 
 	void WriteCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data);
-	//! Writes the converted values of an ALTER TYPE, or returns false if the type does not allow it
-	bool WriteAlterColumnType(DuckTableEntry &old_table, DuckTableEntry &new_table, const ChangeColumnTypeInfo &info);
+	//! Writes the converted values of an ALTER TYPE
+	void WriteAlterColumnType(DuckTableEntry &old_table, DuckTableEntry &new_table, const ChangeColumnTypeInfo &info);
 	void WriteDelete(DeleteInfo &info);
 	void WriteUpdate(UpdateInfo &info);
 

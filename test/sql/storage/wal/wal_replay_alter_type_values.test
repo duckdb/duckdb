@@ -96,6 +96,83 @@ ALTER TABLE nested_tbl ALTER l TYPE INTEGER[];
 statement ok
 ALTER TABLE nested_tbl ALTER s TYPE STRUCT(a INTEGER);
 
+# a NULL stays NULL
+statement ok
+CREATE TABLE null_tbl (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO null_tbl VALUES (1, 10), (2, NULL), (3, 30);
+
+statement ok
+ALTER TABLE null_tbl ALTER v TYPE VARCHAR USING v || getvariable('suffix');
+
+# statements that follow the conversion in its transaction are replayed after it
+statement ok
+CREATE TABLE later_tbl (v INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO later_tbl VALUES (1, 1);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE later_tbl ALTER v TYPE BIGINT;
+
+statement ok
+ALTER TABLE later_tbl ALTER w TYPE STRUCT(a BIGINT) USING {'a': v};
+
+statement ok
+UPDATE later_tbl SET v = 100;
+
+statement ok
+COMMIT;
+
+statement ok
+CREATE TABLE later_null_tbl (v INTEGER NOT NULL);
+
+statement ok
+INSERT INTO later_null_tbl VALUES (1);
+
+statement ok
+BEGIN;
+
+statement ok
+ALTER TABLE later_null_tbl ALTER v TYPE BIGINT;
+
+statement ok
+ALTER TABLE later_null_tbl ALTER v DROP NOT NULL;
+
+statement ok
+UPDATE later_null_tbl SET v = NULL;
+
+statement ok
+COMMIT;
+
+# rows that another transaction commits after the converting transaction started
+statement ok
+CREATE TABLE concurrent_tbl (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO concurrent_tbl VALUES (1, 10);
+
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT count(*) FROM concurrent_tbl;
+----
+1
+
+statement ok
+INSERT INTO concurrent_tbl VALUES (2, 20);
+
+statement ok con1
+ALTER TABLE concurrent_tbl ALTER v TYPE VARCHAR USING v || '_converted';
+
+statement ok con1
+COMMIT;
+
 # the connection that replays the WAL does not have the variable
 restart
 
@@ -131,3 +208,26 @@ query TT
 SELECT * FROM nested_tbl;
 ----
 [1, 2]	{'a': 2}
+
+query IT
+SELECT * FROM null_tbl ORDER BY id;
+----
+1	10_converted
+2	NULL
+3	30_converted
+
+query IT
+SELECT * FROM later_tbl;
+----
+100	{'a': 1}
+
+query I
+SELECT * FROM later_null_tbl;
+----
+NULL
+
+query IT
+SELECT * FROM concurrent_tbl ORDER BY id;
+----
+1	10_converted
+2	20_converted

@@ -2630,7 +2630,7 @@ void RowGroupCollection::VerifyNewConstraint(Context &context, DuckTransaction &
 	}
 }
 
-void RowGroupCollection::ScanColumnWithRowIds(DuckTransaction &transaction, idx_t column_index, idx_t row_count,
+void RowGroupCollection::ScanColumnWithRowIds(idx_t column_index, idx_t row_count,
                                               const std::function<void(DataChunk &chunk)> &function) {
 	D_ASSERT(column_index < types.size());
 	vector<StorageIndex> column_ids;
@@ -2652,7 +2652,7 @@ void RowGroupCollection::ScanColumnWithRowIds(DuckTransaction &transaction, idx_
 	}
 	InitializeCreateIndexScan(state);
 
-	ScanOptions scan_options {TransactionData(transaction)};
+	ScanOptions scan_options {TransactionData::Unversioned()};
 	scan_options.insert_type = InsertedScanType::ALL_ROWS;
 	scan_options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
 	while (true) {

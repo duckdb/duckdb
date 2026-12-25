@@ -1990,9 +1990,9 @@ idx_t DataTable::GetNextRowId() const {
 	return row_groups->GetNextRowId();
 }
 
-void DataTable::ScanColumnWithRowIds(DuckTransaction &transaction, idx_t column_index, idx_t row_count,
+void DataTable::ScanColumnWithRowIds(idx_t column_index, idx_t row_count,
                                      const std::function<void(DataChunk &chunk)> &function) {
-	row_groups->ScanColumnWithRowIds(transaction, column_index, row_count, function);
+	row_groups->ScanColumnWithRowIds(column_index, row_count, function);
 }
 
 void DataTable::CommitDropTable(CommitDropState &drop_state) {

@@ -255,8 +255,8 @@ public:
 	idx_t ColumnCount() const;
 	idx_t GetTotalRows() const;
 	idx_t GetNextRowId() const;
-	//! Scans a column and the row ids of the first row_count rows, including rows the transaction cannot see
-	void ScanColumnWithRowIds(DuckTransaction &transaction, idx_t column_index, idx_t row_count,
+	//! Scans the stored values of a column and the row ids of the first row_count rows, without updates
+	void ScanColumnWithRowIds(idx_t column_index, idx_t row_count,
 	                          const std::function<void(DataChunk &chunk)> &function);
 	idx_t GetRowGroupCount() const;
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
