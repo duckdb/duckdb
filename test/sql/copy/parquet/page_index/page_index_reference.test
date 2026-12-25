@@ -172,6 +172,26 @@ SELECT count(*), sum(n) FROM 'data/parquet-testing/page_index/spark_sorted.parqu
 ----
 0	NULL
 
+# their null counts match their row counts, so exactly these 1000 rows are skipped when every value matches
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/page_index/spark_sorted.parquet' WHERE n >= 0
+----
+2400
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT sum(info['rows_skipped']::BIGINT) FROM duckdb_logs_parsed('PhysicalOperator') WHERE class = 'ParquetReader' AND event = 'SkipPages'
+----
+1000
+
 query I
 SELECT count(*) = (SELECT count(*) FROM ref WHERE n IS NULL AND id BETWEEN 900 AND 2100) FROM 'data/parquet-testing/page_index/spark_sorted.parquet' WHERE n IS NULL AND id BETWEEN 900 AND 2100
 ----

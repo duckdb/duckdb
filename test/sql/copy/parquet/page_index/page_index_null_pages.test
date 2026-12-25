@@ -1,0 +1,51 @@
+# name: test/sql/copy/parquet/page_index/page_index_null_pages.test
+# description: A ColumnIndex that flags pages with values as null pages is ignored
+# group: [page_index]
+
+require parquet
+
+# written by generate_polars_null_pages.py: Polars before 2.1.0 flags every page without min/max as a null page
+
+# a page with a NaN and no NULLs: null_count is 0
+query I
+SELECT x FROM 'data/parquet-testing/page_index/polars_nan.parquet' WHERE x > 0
+----
+1.0
+nan
+3.0
+4.0
+5.0
+6.0
+
+query I
+SELECT x FROM 'data/parquet-testing/page_index/polars_nan.parquet' WHERE x = 1
+----
+1.0
+
+# a page with a NaN and a NULL: null_count is 1 for three rows
+query I
+SELECT x FROM 'data/parquet-testing/page_index/polars_nan_null.parquet' WHERE x > 0
+----
+1.0
+nan
+4.0
+5.0
+6.0
+
+query I
+SELECT count(*) FROM 'data/parquet-testing/page_index/polars_nan_null.parquet' WHERE x IS NOT NULL
+----
+5
+
+# pages written without min/max, for other types
+query II
+SELECT i, s FROM 'data/parquet-testing/page_index/polars_no_min_max.parquet' WHERE i > 0
+----
+1	a
+3	c
+
+query II
+SELECT i, s FROM 'data/parquet-testing/page_index/polars_no_min_max.parquet' WHERE s >= 'a'
+----
+1	a
+3	c
