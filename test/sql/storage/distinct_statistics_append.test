@@ -1,0 +1,192 @@
+# name: test/sql/storage/distinct_statistics_append.test
+# description: Test distinct statistics reuse and lazy hash allocation during non-bulk appends
+# group: [storage]
+
+load {TEST_DIR}/distinct_statistics_append.db
+
+statement ok
+SET threads=1;
+
+# Create a non-empty persistent table with supported and unsupported distinct-stats column types.
+statement ok
+CREATE TABLE t (i INTEGER, s VARCHAR, c INTEGER, b BOOLEAN, l INTEGER[]);
+
+statement ok
+INSERT INTO t VALUES (0, '0', 42, true, [0]);
+
+# Non-bulk appends across varying chunk sizes (1, 10, 500, 2048), constants, and NULLs
+# exercise lazy hash allocation and precomputed distinct-stats reuse in AppendToTable.
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t VALUES (1, '1', 42, false, [1]);
+
+statement ok
+INSERT INTO t SELECT i, i::VARCHAR, 42, i % 2 = 0, [i] FROM range(2, 12) r(i);
+
+statement ok
+INSERT INTO t SELECT i, CASE WHEN i % 10 = 0 THEN NULL ELSE i::VARCHAR END, 42, true, [i] FROM range(12, 512) r(i);
+
+statement ok
+INSERT INTO t SELECT i, i::VARCHAR, 42, false, [i] FROM range(512, 2560) r(i);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t;
+----
+2560
+
+query IIIIII
+SELECT (stats(i)).min, (stats(i)).max,
+       (stats(s)).has_null,
+       (stats(i)).approx_unique BETWEEN 1000 AND 5000,
+       (stats(s)).approx_unique BETWEEN 1000 AND 5000,
+       (stats(c)).approx_unique
+FROM t LIMIT 1;
+----
+0	2559	true	true	true	1
+
+query III nosort append_distinct_stats
+SELECT (stats(i)).approx_unique, (stats(s)).approx_unique, (stats(c)).approx_unique
+FROM t LIMIT 1;
+----
+
+restart
+
+query III nosort append_distinct_stats
+SELECT (stats(i)).approx_unique, (stats(s)).approx_unique, (stats(c)).approx_unique
+FROM t LIMIT 1;
+----
+
+# When deleted_rows > 0, AppendToTable falls back to recomputing distinct stats on surviving rows only.
+statement ok
+CREATE TABLE t_del (i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t_del VALUES (0, '0');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_del SELECT i, i::VARCHAR FROM range(1, 1001) r(i);
+
+statement ok
+DELETE FROM t_del WHERE i > 1;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t_del;
+----
+2
+
+query II
+SELECT (stats(i)).approx_unique BETWEEN 1 AND 10,
+       (stats(s)).approx_unique BETWEEN 1 AND 10
+FROM t_del LIMIT 1;
+----
+true	true
+
+# Single TableAppendState receiving growing chunk sizes (1 -> 10 -> 904) via AppendToTable fallback
+# exercises lazy hash buffer reallocation in DistinctStatistics::UpdateInternal.
+statement ok
+CREATE TABLE t_grow (i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t_grow VALUES (0, '0');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_grow SELECT i, i::VARCHAR FROM range(1, 5001) r(i);
+
+statement ok
+DELETE FROM t_grow WHERE (i > 1 AND i <= 2048) OR (i > 2058 AND i <= 4096);
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t_grow;
+----
+916
+
+query II
+SELECT (stats(i)).approx_unique BETWEEN 500 AND 1500,
+       (stats(s)).approx_unique BETWEEN 500 AND 1500
+FROM t_grow LIMIT 1;
+----
+true	true
+
+# In-transaction UPDATE still updates BaseStatistics min/max accurately on AppendToTable.
+statement ok
+CREATE TABLE t_upd (i INTEGER);
+
+statement ok
+INSERT INTO t_upd VALUES (0);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_upd VALUES (1), (2), (3);
+
+statement ok
+UPDATE t_upd SET i = 100 WHERE i = 3;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t_upd;
+----
+4
+
+query III
+SELECT (stats(i)).min, (stats(i)).max, (stats(i)).approx_unique BETWEEN 2 AND 10
+FROM t_upd LIMIT 1;
+----
+0	100	true
+
+# In-transaction ALTER TABLE operations keep precomputed distinct stats aligned with the new schema.
+statement ok
+CREATE TABLE t_alter (a INTEGER, b VARCHAR);
+
+statement ok
+INSERT INTO t_alter VALUES (0, '0');
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_alter SELECT i, i::VARCHAR FROM range(1, 501) r(i);
+
+statement ok
+ALTER TABLE t_alter ADD COLUMN c DOUBLE DEFAULT 3.14;
+
+statement ok
+ALTER TABLE t_alter ALTER COLUMN a TYPE BIGINT;
+
+statement ok
+ALTER TABLE t_alter DROP COLUMN b;
+
+statement ok
+COMMIT;
+
+query I
+SELECT count(*) FROM t_alter;
+----
+501
+
+query II
+SELECT (stats(a)).approx_unique BETWEEN 200 AND 1000,
+       (stats(c)).approx_unique
+FROM t_alter LIMIT 1;
+----
+true	1
