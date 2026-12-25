@@ -1,0 +1,411 @@
+# name: test/sql/copy/parquet/writer/parquet_write_content_defined_pages.test
+# description: Test the content_defined_chunking COPY option
+# group: [writer]
+
+require parquet
+
+# three shapes of the same data: pages cut by size only, pages cut by content at the defaults, and pages
+# cut by content with a small minimum. The data has enough distinct values that the string column is not
+# dictionary-encoded, so its pages are a readable size.
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/by_size.parquet' (format parquet, compression uncompressed);
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/by_content.parquet' (format parquet, compression uncompressed, content_defined_chunking true);
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/content_small.parquet' (format parquet, compression uncompressed, content_defined_chunking {min_chunk_size: '64KB', max_chunk_size: '128KB'});
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/content_big.parquet' (format parquet, compression uncompressed, content_defined_chunking {min_chunk_size: '1MB', max_chunk_size: '2MB'});
+
+# false has to mean "do not touch the writer's normal page cutting", not "cut at some default size"
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/turned_off.parquet' (format parquet, compression uncompressed, content_defined_chunking false);
+
+query I
+select hash(content) = (select hash(content) from read_blob('{TEST_DIR}/by_size.parquet'))
+from read_blob('{TEST_DIR}/turned_off.parquet');
+----
+true
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/by_content_b.parquet' (format parquet, compression uncompressed, content_defined_chunking true);
+
+# writing the same thing twice gives the same bytes, which is the whole premise
+query I
+select hash(a.content) = hash(b.content)
+from read_blob('{TEST_DIR}/by_content.parquet') a, read_blob('{TEST_DIR}/by_content_b.parquet') b;
+----
+true
+
+# round trip: the option moves page boundaries and nothing else
+query II
+select count(*), sum(i) from '{TEST_DIR}/by_content.parquet';
+----
+50000	1249975000
+
+query I
+select count(*) from (select * from '{TEST_DIR}/by_size.parquet' except all select * from '{TEST_DIR}/by_content.parquet');
+----
+0
+
+query I
+select count(*) from (select * from '{TEST_DIR}/by_content.parquet' except all select * from '{TEST_DIR}/content_small.parquet');
+----
+0
+
+query I
+select count(*) from (select * from '{TEST_DIR}/by_content.parquet' except all select * from '{TEST_DIR}/content_big.parquet');
+----
+0
+
+# one data page per column chunk without the option, and many more with it
+query I
+select pages
+from (select sum(s.count) pages from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/by_size.parquet') where path_in_schema = 's'));
+----
+1
+
+query I
+select pages > 10
+from (select sum(s.count) pages from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/by_content.parquet') where path_in_schema = 's'));
+----
+true
+
+# the minimum and the maximum are both honoured, on uncompressed value bytes: the mean page size of a
+# column sits between them, and follows them when they move
+query I
+select mean between 65536 and 131072
+from (select (select sum(total_uncompressed_size) from parquet_metadata('{TEST_DIR}/content_small.parquet') where path_in_schema = 's') /
+           (select sum(s.count) from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/content_small.parquet') where path_in_schema = 's')) mean);
+----
+true
+
+query I
+select mean > 131072
+from (select (select sum(total_uncompressed_size) from parquet_metadata('{TEST_DIR}/content_big.parquet') where path_in_schema = 's') /
+           (select sum(s.count) from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/content_big.parquet') where path_in_schema = 's')) mean);
+----
+true
+
+# fewer pages for a bigger minimum, more for a smaller one
+query I
+select small_pages > content_pages
+from (select sum(s.count) small_pages from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/content_small.parquet') where path_in_schema = 's')),
+     (select sum(s.count) content_pages from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/by_content.parquet') where path_in_schema = 's'));
+----
+true
+
+# encoding_stats counts the pages of a column chunk, which makes it enough to pin a column's page count
+statement ok
+create macro cdc_pages(path, file) as
+	(select sum(s.count) from (select unnest(encoding_stats) s from parquet_metadata(file) where path_in_schema = path) where s.page_type = 'DATA_PAGE');
+
+# The page counts below are pinned so that a change to the gear tables, to the size gate, or to which side
+# of a boundary a value lands on fails here instead of quietly moving every boundary after it. A count on
+# its own can survive a boundary moving between pages, so the positions themselves are pinned by
+# test/api/test_parquet_cdc_chunker.cpp. The pinned numbers are not arbitrary: parquet-cpp cuts the same
+# pages from the same data, which is what scripts/cdc_conformance.py of the hf extension checks (it
+# compares per-page value counts, not just how many there are). Most of these are written into one row
+# group, so that the counts do not move with the row group size.
+statement ok
+copy (select range i from range(200_000)) to '{TEST_DIR}/pin_i.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/pin_s.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/pin_s_norm2.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072, norm_level: 2});
+
+statement ok
+copy (select range i, case when range % 977 = 0 then null else repeat(md5(range::varchar), 4) end s from range(50_000)) to '{TEST_DIR}/pin_s_null.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/pin_s_no_floor.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, content_defined_chunking {min_chunk_size: 0, max_chunk_size: 65536});
+
+# a bare number is a byte count, which is the form to use when comparing against another writer: '64KB'
+# would mean 64000 here and 65536 anywhere else, and a size that moves by 2% moves every boundary after
+# the first page
+query II
+select cdc_pages('i', '{TEST_DIR}/pin_i.parquet'), cdc_pages('s', '{TEST_DIR}/pin_s.parquet');
+----
+22	61
+
+# a looser mask cuts more, smaller pages: norm_level takes bits off the mask, so boundaries come up sooner
+query I
+select cdc_pages('s', '{TEST_DIR}/pin_s_norm2.parquet');
+----
+84
+
+# a null is hashed too (it is a definition level, and Arrow hashes those), so nulls move boundaries. They
+# do not move the count of pages much - a page that stops early starts again early - so this is a check
+# that the column is still being cut at all, at the same average, with levels in the feed.
+query I
+select cdc_pages('s', '{TEST_DIR}/pin_s_null.parquet');
+----
+61
+
+# no minimum at all: the hash runs from the first byte of every page, which is 156 pages instead of 61
+query I
+select cdc_pages('s', '{TEST_DIR}/pin_s_no_floor.parquet');
+----
+156
+
+# data_page_size_limit cuts on top of the content boundaries without moving them, like Arrow's data_pagesize:
+# even below min_chunk_size, the content cuts are kept in addition to the size cuts
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/pin_s_size_limited.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, data_page_size_limit 40000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/size_limited.parquet' (format parquet, compression uncompressed, row_group_size 10_000_000, data_page_size_limit 40000);
+
+query II
+select cdc_pages('s', '{TEST_DIR}/pin_s_size_limited.parquet'), cdc_pages('s', '{TEST_DIR}/size_limited.parquet');
+----
+193	165
+
+# the chunker state carries over from one row group to the next, as in Arrow: row group boundaries add page
+# boundaries without moving the content ones, so this is the 61 pages above plus one per extra row group
+# (a fresh chunker per row group would give 64)
+statement ok
+copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/pin_s_row_groups.parquet' (format parquet, compression uncompressed, row_group_size 10_000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+query II
+select count(*), cdc_pages('s', '{TEST_DIR}/pin_s_row_groups.parquet')
+from parquet_metadata('{TEST_DIR}/pin_s_row_groups.parquet') where path_in_schema = 's';
+----
+5	65
+
+# a column under a list keeps size-based page cuts: its values are interleaved with the parent's levels,
+# and a page there can only be cut at a record boundary
+statement ok
+copy (select range i, [repeat(md5(range::varchar), 4)] l from range(50_000)) to '{TEST_DIR}/nested_list.parquet' (format parquet, compression uncompressed, content_defined_chunking true);
+
+query I
+select sum(s.count) pages
+from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/nested_list.parquet') where path_in_schema = 'l, list, element')
+where s.page_type = 'DATA_PAGE';
+----
+1
+
+# nulls, empty and single-row files round trip
+statement ok
+copy (select range i, case when range % 7 = 0 then null else repeat(md5(range::varchar), 4) end s from range(50_000)) to '{TEST_DIR}/with_nulls.parquet' (format parquet, content_defined_chunking {min_chunk_size: '32KB'});
+
+query II
+select count(*), count(*) - count(s) from '{TEST_DIR}/with_nulls.parquet';
+----
+50000	7143
+
+query I
+select count(*) from (
+	select * from '{TEST_DIR}/with_nulls.parquet'
+	except all
+	select range i, case when range % 7 = 0 then null else repeat(md5(range::varchar), 4) end s from range(50_000));
+----
+0
+
+statement ok
+copy (select 1 i where false) to '{TEST_DIR}/empty_cdc.parquet' (format parquet, content_defined_chunking true);
+
+query I
+select count(*) from '{TEST_DIR}/empty_cdc.parquet';
+----
+0
+
+statement ok
+copy (select repeat('x', 4_000_000) s) to '{TEST_DIR}/oversized_value.parquet' (format parquet, content_defined_chunking {min_chunk_size: '1KB', max_chunk_size: '64KB'});
+
+query I
+select length(s) = 4000000 from '{TEST_DIR}/oversized_value.parquet';
+----
+true
+
+
+# A VARIANT transform rewrites the whole row group collection, which can repack the input chunks of the
+# scalar columns. Cuts are stored row-group-relative, so the scalar column's pages stay the same.
+statement ok
+copy (select i from range(20_000) t(i)) to '{TEST_DIR}/scalar_partial.parquet' (format parquet, compression uncompressed, row_group_size 1000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+statement ok
+copy (select i, case when i % 3 = 0 then {'a': i} else {'a': -i, 'b': 'x'} end::variant v from range(20_000) t(i)) to '{TEST_DIR}/variant_partial.parquet' (format parquet, compression uncompressed, row_group_size 1000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072}, shredding {v: 'STRUCT(a INTEGER, b VARCHAR)'});
+
+query I
+select count(*) from (
+	select row_group_id, sum(s.count) pages from (select row_group_id, unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/scalar_partial.parquet') where path_in_schema = 'i') where s.page_type = 'DATA_PAGE' group by row_group_id
+	except all
+	select row_group_id, sum(s.count) from (select row_group_id, unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/variant_partial.parquet') where path_in_schema = 'i') where s.page_type = 'DATA_PAGE' group by row_group_id);
+----
+0
+
+query I
+select count(*) from '{TEST_DIR}/variant_partial.parquet';
+----
+20000
+
+# a value bigger than the page size still lands on a page of its own, and pages stay under the 100MB
+# ceiling
+query I
+select sum(s.count) = 1
+from (select unnest(encoding_stats) s from parquet_metadata('{TEST_DIR}/oversized_value.parquet'))
+where s.page_type = 'DATA_PAGE';
+----
+true
+
+# a prepared COPY retains its bound plan: the prepared statement writes exactly what it was prepared with
+statement ok
+prepare cdc_copy as copy (select range i, repeat(md5(range::varchar), 4) s from range(50_000)) to '{TEST_DIR}/prepared.parquet' (format parquet, compression uncompressed, content_defined_chunking {min_chunk_size: '64KB', max_chunk_size: '128KB'});
+
+statement ok
+execute cdc_copy;
+
+query I
+select hash(content) = (select hash(content) from read_blob('{TEST_DIR}/content_small.parquet'))
+from read_blob('{TEST_DIR}/prepared.parquet');
+----
+true
+
+# the option is write-only: reading a file does not take it
+statement error
+select count(*) from read_parquet('{TEST_DIR}/by_content.parquet', content_defined_chunking := true);
+----
+Invalid named parameter
+
+
+# the boundary value opens the page AFTER it, which is Arrow's cut-before convention: with an 8-byte value
+# plus a 2-byte definition level, the row that pushes the chunk to the 96-byte maximum starts page two - the
+# same row for both columns, which carry the same NULL pattern so their repetition type is statistics-stable.
+# The page index pins where each page starts.
+statement ok
+create table boundary_input(i bigint, n bigint);
+insert into boundary_input select case when k = 0 then null else k end,
+                                   case when k = 0 then null else k end from range(13) t(k);
+
+statement ok
+copy boundary_input to '{TEST_DIR}/boundary.parquet' (format parquet, compression uncompressed, dictionary_size_limit 0, write_page_index true, content_defined_chunking {min_chunk_size: 64, max_chunk_size: 96});
+
+query III
+select path_in_schema, list(first_row_index order by page_id) starts, list(num_rows order by page_id) "rows" from parquet_page_index('{TEST_DIR}/boundary.parquet') group by path_in_schema order by path_in_schema;
+----
+i	[0, 10]	[10, 3]
+n	[0, 10]	[10, 3]
+
+# all supported physical types are hashed without error and round-trip
+statement ok
+copy (
+	select
+		(i % 2 = 0) b,
+		(i % 100)::tinyint t8,
+		(i % 1000)::smallint t16,
+		i::integer t32,
+		(i * 1000)::bigint t64,
+		(i % 200)::utinyint u8,
+		(i % 1000)::usmallint u16,
+		i::uinteger u32,
+		(i * 1000)::ubigint u64,
+		(i * 0.5)::float f,
+		(i * 0.5)::double d,
+		date '2020-01-01' + i::integer dt,
+		epoch_ms(i::bigint * 1000) ts,
+		'val' || i v,
+		('blob' || i)::blob bl
+	from range(20_000) t(i)
+) to '{TEST_DIR}/all_types.parquet' (format parquet, compression uncompressed, row_group_size 100000, content_defined_chunking {min_chunk_size: 65536, max_chunk_size: 131072});
+
+# every value round-trips through the content-cut pages, checked in both directions so dropped or repeated
+# values cannot hide behind the row count
+query I
+select count(*) from (
+	(select * from read_parquet('{TEST_DIR}/all_types.parquet') except all
+	 select (i % 2 = 0), (i % 100)::tinyint, (i % 1000)::smallint, i::integer, (i * 1000)::bigint,
+	        (i % 200)::utinyint, (i % 1000)::usmallint, i::uinteger, (i * 1000)::ubigint, (i * 0.5)::float,
+	        (i * 0.5)::double, date '2020-01-01' + i::integer, epoch_ms(i::bigint * 1000), 'val' || i,
+	        ('blob' || i)::blob
+	 from range(20_000) t(i))
+	union all
+	(select (i % 2 = 0), (i % 100)::tinyint, (i % 1000)::smallint, i::integer, (i * 1000)::bigint,
+	        (i % 200)::utinyint, (i % 1000)::usmallint, i::uinteger, (i * 1000)::ubigint, (i * 0.5)::float,
+	        (i * 0.5)::double, date '2020-01-01' + i::integer, epoch_ms(i::bigint * 1000), 'val' || i,
+	        ('blob' || i)::blob
+	 from range(20_000) t(i) except all
+	 select * from read_parquet('{TEST_DIR}/all_types.parquet'))
+);
+----
+0
+
+query I
+select count(*) from read_parquet('{TEST_DIR}/all_types.parquet');
+----
+20000
+
+# struct field names are identifiers, so their casing does not matter
+statement ok
+copy (select range i from range(10_000)) to '{TEST_DIR}/upper_fields.parquet' (format parquet, content_defined_chunking {MIN_CHUNK_SIZE: 1024, MAX_CHUNK_SIZE: 4096});
+
+query I
+select count(*) from '{TEST_DIR}/upper_fields.parquet';
+----
+10000
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/null_cdc.parquet' (format parquet, content_defined_chunking NULL);
+----
+cannot be NULL
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/bad_norm.parquet' (format parquet, content_defined_chunking {norm_level: 'abc'});
+----
+invalid 'norm_level'
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/bad_field.parquet' (format parquet, content_defined_chunking {bogus: 1});
+----
+unknown field
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/min_over_max.parquet' (format parquet, content_defined_chunking {min_chunk_size: '5MB', max_chunk_size: '1MB'});
+----
+must be greater than
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/max_too_small.parquet' (format parquet, content_defined_chunking {max_chunk_size: 0});
+----
+at least 1 byte
+
+# a minimum equal to the maximum is refused like in Arrow, even when a negative norm_level would leave a usable mask
+statement error
+copy (select 42 i) to '{TEST_DIR}/equal_sizes.parquet' (format parquet, content_defined_chunking {min_chunk_size: 100, max_chunk_size: 100});
+----
+must be greater than
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/equal_sizes_norm.parquet' (format parquet, content_defined_chunking {min_chunk_size: 100, max_chunk_size: 100, norm_level: -1});
+----
+must be greater than
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/far_norm.parquet' (format parquet, content_defined_chunking {min_chunk_size: '1MB', max_chunk_size: '2MB', norm_level: 40});
+----
+must be between 1 and 63
+
+# norm_level is a 32-bit integer, as in Arrow
+statement error
+copy (select 42 i) to '{TEST_DIR}/huge_norm.parquet' (format parquet, content_defined_chunking {norm_level: -9223372036854775807});
+----
+out of range
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/not_a_size.parquet' (format parquet, content_defined_chunking {min_chunk_size: 'nonsense'});
+----
+is not a size
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/oversized_chunk.parquet' (format parquet, content_defined_chunking {max_chunk_size: '1GB'});
+----
+cannot exceed
+
+statement error
+copy (select 42 i) to '{TEST_DIR}/null_chunk.parquet' (format parquet, content_defined_chunking {min_chunk_size: null});
+----
+cannot be NULL

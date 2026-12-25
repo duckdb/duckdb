@@ -5264,7 +5264,8 @@ PhysicalCopyToFile::PrepareBatch(ClientContext &context, GlobalSinkState &gstate
 	}
 
 	// Prepare the batch
-	return {batch_analyzer, function.prepare_batch(context, *bind_data, *prepare_global_state->data, std::move(batch))};
+	return {batch_analyzer,
+	        function.prepare_batch(context, *bind_data, *prepare_global_state->data, CopyBatch(std::move(batch)))};
 }
 
 void PhysicalCopyToFile::FlushBatch(ClientContext &context, GlobalSinkState &gstate_p, FileStateHandle &file_state,

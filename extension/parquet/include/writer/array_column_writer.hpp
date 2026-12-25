@@ -23,7 +23,7 @@ public:
 public:
 	void Analyze(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count) override;
 	void Prepare(ColumnWriterState &state, ColumnWriterState *parent, Vector &vector, idx_t count,
-	             bool vector_can_span_multiple_pages) override;
+	             bool vector_can_span_multiple_pages, PageCutCursor *page_cuts) override;
 	void Write(ColumnWriterState &state, Vector &vector, idx_t count) override;
 
 protected:

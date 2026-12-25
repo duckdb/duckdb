@@ -16,6 +16,7 @@
 #include "parquet_shredding.hpp"
 #include "parquet_compression.hpp"
 #include "zstd.h"
+#include "writer/parquet_cdc_config.hpp"
 #include "writer/primitive_column_writer.hpp"
 #include "writer/variant_column_writer.hpp"
 #include "reader/variant_column_reader.hpp"
@@ -112,6 +113,9 @@ struct ParquetWriteBindData : public TableFunctionData {
 	//! 0 when not set by the user: the default then depends on whether the page index is written
 	idx_t data_page_size_limit = 0;
 
+	//! Cut data pages at content-defined boundaries rather than only when they hit the limit above
+	ParquetCdcConfig cdc_config;
+
 	bool enable_bloom_filters = true;
 	bool write_page_index = false;
 	//! What false positive rate are we willing to accept for bloom filters
@@ -157,6 +161,11 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["dictionary_size_limit"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
 	copy_options["string_dictionary_page_size_limit"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
 	copy_options["data_page_size_limit"] = CopyOption(LogicalType::UBIGINT, CopyOptionMode::WRITE_ONLY);
+	// Either a BOOLEAN, which takes the default sizes, or a STRUCT of sizes that picks them: the fields are
+	// optional, so {min_chunk_size: '64KB'} means the default maximum. It is a copy option rather than a setting
+	// because a COPY that is prepared, stored or logged has to carry the decision with it - a session setting
+	// would silently change what an already-written script produces.
+	copy_options["content_defined_chunking"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["bloom_filter_false_positive_ratio"] = CopyOption(LogicalType::DOUBLE, CopyOptionMode::WRITE_ONLY);
 	copy_options["debug_use_openssl"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
 	copy_options["write_bloom_filter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
@@ -327,6 +336,9 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 				                      PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE);
 			}
 			bind_data->data_page_size_limit = val;
+		} else if (option_name == "content_defined_chunking") {
+			bind_data->cdc_config =
+			    ParquetCdcConfig::Parse(option_values[0], PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE);
 		} else if (option_name == "write_bloom_filter") {
 			bind_data->enable_bloom_filters = option_values[0].GetValue<bool>();
 		} else if (option_name == "bloom_filter_fallback_size_threshold") {
@@ -431,6 +443,7 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	options.write_page_index = parquet_bind.write_page_index;
 	options.bloom_filter_false_positive_ratio = parquet_bind.bloom_filter_false_positive_ratio;
 	options.bloom_filter_fallback_size_threshold = parquet_bind.bloom_filter_fallback_size_threshold;
+	options.cdc_config = parquet_bind.cdc_config;
 	options.compression_level = parquet_bind.compression_level;
 	options.parquet_version = parquet_bind.parquet_version,
 	options.geoparquet_version = parquet_bind.geoparquet_version;
@@ -841,6 +854,8 @@ static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bin
 	serializer.WritePropertyWithDefault(124, "bloom_filter_fallback_size_threshold",
 	                                    bind_data.bloom_filter_fallback_size_threshold,
 	                                    default_value.bloom_filter_fallback_size_threshold);
+	serializer.WritePropertyWithDefault<ParquetCdcConfig>(125, "content_defined_chunking", bind_data.cdc_config,
+	                                                      default_value.cdc_config);
 }
 
 static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserializer, CopyFunction &function) {
@@ -889,6 +904,8 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 	    deserializer.ReadPropertyWithExplicitDefault(123, "enable_bloom_filters", default_value.enable_bloom_filters);
 	data->bloom_filter_fallback_size_threshold = deserializer.ReadPropertyWithExplicitDefault(
 	    124, "bloom_filter_fallback_size_threshold", default_value.bloom_filter_fallback_size_threshold);
+	data->cdc_config = deserializer.ReadPropertyWithExplicitDefault<ParquetCdcConfig>(125, "content_defined_chunking",
+	                                                                                  default_value.cdc_config);
 
 	return std::move(data);
 }
@@ -921,15 +938,49 @@ struct ParquetWriteBatchData : public PreparedBatchData {
 	}
 
 	PreparedRowGroup prepared_row_group;
+	//! A copy without an ordered plan (rotating or unordered output) prepares at flush time against the
+	//! file being written
+	unique_ptr<ColumnDataCollection> deferred_collection;
 };
 
-static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &context, const FunctionData &bind_data,
-                                                              GlobalFunctionData &gstate,
-                                                              unique_ptr<ColumnDataCollection> collection) {
+//! The owned result of one batch's ordered planning: the row-group-relative page cuts of its columns
+struct ParquetCdcPlan : public CopyBatchPlan {
+	explicit ParquetCdcPlan(unique_ptr<ParquetCdcBoundaries> boundaries_p) : boundaries(std::move(boundaries_p)) {
+	}
+
+	unique_ptr<ParquetCdcBoundaries> boundaries;
+};
+
+static unique_ptr<CopyBatchPlan> ParquetWritePlanBatch(ClientContext &, const FunctionData &,
+                                                       GlobalFunctionData &gstate, ColumnDataCollection &collection,
+                                                       idx_t) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	if (!global_state.writer->ContentDefinedChunking()) {
+		return nullptr;
+	}
+	return make_uniq<ParquetCdcPlan>(global_state.writer->ScanRowGroup(collection));
+}
+
+static unique_ptr<PreparedBatchData> ParquetWritePrepareBatch(ClientContext &context, const FunctionData &bind_data,
+                                                              GlobalFunctionData &gstate, CopyBatch batch) {
+	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
+	auto collection = std::move(batch.collection);
 	auto result = make_uniq<ParquetWriteBatchData>(BufferAllocator::Get(context));
+	if (!global_state.writer->ContentDefinedChunking()) {
+		unique_ptr<ParquetWriteTransformData> transform_data;
+		global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data);
+		return std::move(result);
+	}
+	if (!batch.plan) {
+		// the chunkers need file order, which this path does not track - prepare on the flushing thread
+		// against the file being written
+		result->deferred_collection = std::move(collection);
+		return std::move(result);
+	}
+	auto &plan = batch.plan->Cast<ParquetCdcPlan>();
 	unique_ptr<ParquetWriteTransformData> transform_data;
-	global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data);
+	global_state.writer->PrepareRowGroup(*collection, result->prepared_row_group, transform_data,
+	                                     plan.boundaries.get());
 	return std::move(result);
 }
 
@@ -940,6 +991,13 @@ static void ParquetWriteFlushBatch(ClientContext &context, const FunctionData &b
                                    PreparedBatchData &batch_p) {
 	auto &global_state = gstate.Cast<ParquetWriteGlobalState>();
 	auto &batch = batch_p.Cast<ParquetWriteBatchData>();
+	if (batch.deferred_collection) {
+		// a copy without an ordered plan: roll the chunkers and write, in write order, right here
+		unique_ptr<ParquetWriteTransformData> transform_data;
+		global_state.writer->Flush(*batch.deferred_collection, transform_data);
+		batch.deferred_collection.reset();
+		return;
+	}
 	global_state.writer->FlushRowGroup(batch.prepared_row_group);
 }
 
@@ -1150,6 +1208,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	function.copy_from_bind = ParquetCopyFromBind;
 	function.copy_from_function = *scan_fun.functions[0];
 
+	function.plan_batch = ParquetWritePlanBatch;
 	function.prepare_batch = ParquetWritePrepareBatch;
 	function.flush_batch = ParquetWriteFlushBatch;
 	function.file_size_bytes = ParquetWriteFileSizeBytes;

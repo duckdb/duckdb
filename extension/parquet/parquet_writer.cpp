@@ -634,6 +634,12 @@ ParquetWriter::ParquetWriter(ClientContext &context, FileSystem &fs, ParquetWrit
 	}
 
 	InitializeColumnWriters();
+
+	if (options.cdc_config.enabled) {
+		// the CDC component is built from the file's schema once, when the file is opened: which columns
+		// get their pages cut by content, and the chunkers whose state carries across its row groups
+		cdc = make_uniq<ParquetCdc>(options.cdc_config, column_writers);
+	}
 }
 
 void ParquetWriter::InitializeColumnWriters() {
@@ -798,7 +804,10 @@ void ParquetWriter::ReturnPageCompressor(unique_ptr<ParquetPageCompressor> compr
 }
 
 void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRowGroup &result,
-                                    unique_ptr<ParquetWriteTransformData> &transform_data) {
+                                    unique_ptr<ParquetWriteTransformData> &transform_data,
+                                    const ParquetCdcBoundaries *boundaries) {
+	// content-defined files are always prepared from cuts taken in file order
+	D_ASSERT(boundaries || !ContentDefinedChunking());
 	AnalyzeSchema(raw_buffer, column_writers);
 
 	bool requires_transform = false;
@@ -844,11 +853,17 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 		vector<column_t> column_ids;
 		vector<reference<ColumnWriter>> col_writers;
 		vector<unique_ptr<ColumnWriterState>> write_states;
+		//! the page cuts of this pass's columns; null for the columns that are not cut by content
+		vector<unique_ptr<PageCutCursor>> page_cuts;
 		for (idx_t i = 0; i < next; i++) {
 			column_ids.emplace_back(col_idx + i);
 			col_writers.emplace_back(*column_writers[column_ids.back()]);
-			write_states.emplace_back(col_writers.back().get().InitializeWriteState(row_group));
+			auto &col_writer = col_writers.back().get();
+			write_states.emplace_back(col_writer.InitializeWriteState(row_group));
 			write_states.back()->fallback_filter_bytes_remaining = &result.fallback_filter_bytes_remaining;
+			// cuts are row-group-relative, so Prepare can apply them independent of its input chunks; the
+			// cursor is scoped to this preparation and checked for full consumption below
+			page_cuts.push_back(ParquetCdc::CutCursorForColumn(boundaries, column_ids.back()));
 		}
 
 		for (auto &chunk : buffer.Chunks(column_ids)) {
@@ -879,7 +894,18 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 			// page size estimation and definition levels read rows through the flat layout
 			chunk.Flatten();
 			for (idx_t i = 0; i < next; i++) {
-				col_writers[i].get().Prepare(*write_states[i], nullptr, chunk.data[i], chunk.size(), true);
+				col_writers[i].get().Prepare(*write_states[i], nullptr, chunk.data[i], chunk.size(), true,
+				                             page_cuts[i].get());
+			}
+		}
+
+		if (boundaries) {
+			// preparation of this pass is done: every cut column must have consumed all of its cuts and all
+			// of its rows, after which the cursor is dropped - a prepared row group carries no CDC state
+			for (idx_t i = 0; i < next; i++) {
+				if (page_cuts[i]) {
+					page_cuts[i]->Finish(buffer.Count());
+				}
 			}
 		}
 
@@ -906,6 +932,11 @@ void ParquetWriter::PrepareRowGroup(ColumnDataCollection &raw_buffer, PreparedRo
 			states.push_back(std::move(write_state));
 		}
 	}
+}
+
+unique_ptr<ParquetCdcBoundaries> ParquetWriter::ScanRowGroup(ColumnDataCollection &buffer) {
+	D_ASSERT(cdc);
+	return cdc->Scan(buffer, context);
 }
 
 // Validation code adapted from Impala
@@ -998,7 +1029,13 @@ void ParquetWriter::Flush(ColumnDataCollection &buffer, unique_ptr<ParquetWriteT
 	}
 
 	PreparedRowGroup prepared_row_group(BufferAllocator::Get(context));
-	PrepareRowGroup(buffer, prepared_row_group, transform_data);
+	if (ContentDefinedChunking()) {
+		// row groups are written one at a time, so the chunkers see the values in file order
+		auto boundaries = ScanRowGroup(buffer);
+		PrepareRowGroup(buffer, prepared_row_group, transform_data, boundaries.get());
+	} else {
+		PrepareRowGroup(buffer, prepared_row_group, transform_data);
+	}
 	buffer.Reset();
 
 	FlushRowGroup(prepared_row_group);
@@ -1719,5 +1756,10 @@ void ParquetWriter::SetWrittenStatistics(CopyFunctionFileStatistics &written_sta
 }
 
 ParquetWriteGlobalState::ParquetWriteGlobalState() = default;
+
+bool ParquetWriteGlobalState::NeedsBatchPlanning() const {
+	// ordinary parquet exports never enter the ordered planning stage
+	return writer && writer->ContentDefinedChunking();
+}
 
 } // namespace duckdb

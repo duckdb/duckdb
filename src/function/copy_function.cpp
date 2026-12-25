@@ -16,8 +16,9 @@ CopyFunction::CopyFunction(const Identifier &name)
     : Function(name), plan(nullptr), copy_to_select(nullptr), copy_to_bind(nullptr), copy_options(nullptr),
       copy_to_initialize_local(nullptr), copy_to_initialize_global(nullptr), copy_to_get_written_statistics(nullptr),
       copy_to_sink(nullptr), copy_to_combine(nullptr), copy_to_finalize(nullptr), execution_mode(nullptr),
-      initialize_operator(nullptr), prepare_batch(nullptr), flush_batch(nullptr), file_size_bytes(nullptr),
-      desired_batch_size(nullptr), serialize(nullptr), deserialize(nullptr), copy_from_bind(nullptr) {
+      initialize_operator(nullptr), plan_batch(nullptr), prepare_batch(nullptr), flush_batch(nullptr),
+      file_size_bytes(nullptr), desired_batch_size(nullptr), serialize(nullptr), deserialize(nullptr),
+      copy_from_bind(nullptr) {
 }
 
 optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSignature &signature,
@@ -155,6 +156,16 @@ unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyF
 	input.call = std::move(call);
 	return bind_data;
 }
+
+CopyBatch::CopyBatch() = default;
+CopyBatch::CopyBatch(unique_ptr<ColumnDataCollection> collection_p) : collection(std::move(collection_p)) {
+}
+CopyBatch::CopyBatch(unique_ptr<ColumnDataCollection> collection_p, unique_ptr<CopyBatchPlan> plan_p)
+    : collection(std::move(collection_p)), plan(std::move(plan_p)) {
+}
+CopyBatch::~CopyBatch() = default;
+CopyBatch::CopyBatch(CopyBatch &&other) noexcept = default;
+CopyBatch &CopyBatch::operator=(CopyBatch &&other) noexcept = default;
 
 CopyOption::CopyOption() : type(LogicalType::ANY), mode(CopyOptionMode::READ_WRITE) {
 }

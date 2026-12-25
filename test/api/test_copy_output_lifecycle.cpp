@@ -17,6 +17,7 @@
 #include "duckdb/parallel/thread_context.hpp"
 #include "test_helpers.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -27,10 +28,23 @@ namespace {
 
 struct LifecycleCopyInfo : CopyFunctionInfo {
 	idx_t fail_finalize_after = DConstants::INVALID_INDEX;
+	idx_t fail_plan_at = DConstants::INVALID_INDEX;
 	atomic<idx_t> finalize_attempts {0};
+	//! Total flushed batches, mirrored from the global state so tests can observe it after COPY returns
+	atomic<idx_t> flushed_batches {0};
+	//! Whether the copy wants the ordered planning stage; false exercises the COPY-side bypass
+	bool wants_planning = true;
 	mutex lock;
 	vector<string> initialized_paths;
 	vector<string> finalized_paths;
+	vector<idx_t> plan_batches;
+	vector<idx_t> prepared_batches;
+	//! Rows each plan was taken over, in plan order; preparation checks the plan against its batch
+	vector<idx_t> planned_rows;
+	vector<idx_t> prepared_rows;
+	bool block_second_plan = false;
+	bool plan_one_entered = false;
+	std::condition_variable plan_cv;
 };
 
 struct LifecycleCopyBindData : FunctionData {
@@ -55,6 +69,32 @@ struct LifecycleCopyBindData : FunctionData {
 struct LifecycleCopyLocalData : LocalFunctionData {};
 
 struct LifecycleCopyPreparedData : PreparedBatchData {};
+
+struct LifecyclePlanData : CopyBatchPlan {
+	LifecyclePlanData(idx_t batch_index_p, idx_t rows_p, idx_t checksum_p)
+	    : batch_index(batch_index_p), rows(rows_p), checksum(checksum_p) {
+	}
+
+	idx_t batch_index;
+	//! How many rows the scan saw, checked against the batch that arrives for preparation
+	idx_t rows;
+	//! A checksum over those rows, so a plan applied to another batch's rows cannot go unnoticed
+	idx_t checksum;
+};
+
+//! Sums the first column, so preparation can verify the plan describes exactly these rows
+static idx_t LifecycleChecksum(ColumnDataCollection &collection) {
+	idx_t sum = 0;
+	for (auto &chunk : collection.Chunks()) {
+		auto values = chunk.data[0].Values<int64_t>();
+		for (auto entry : values) {
+			if (entry.IsValid()) {
+				sum += NumericCast<idx_t>(entry.GetValue());
+			}
+		}
+	}
+	return sum;
+}
 
 // A remote output sink for the lifecycle COPY function, which does not write payloads.
 // No network service or local backing files are needed to exercise partition path construction.
@@ -191,7 +231,14 @@ struct LifecycleCopyGlobalData : GlobalFunctionData {
 
 	string path;
 	unique_ptr<FileHandle> handle;
+	//! Mirrored in the info so tests can observe it after COPY returns
+	shared_ptr<CopyFunctionInfo> info;
 	idx_t flushed_batches = 0;
+	bool wants_planning = true;
+
+	bool NeedsBatchPlanning() const override {
+		return wants_planning;
+	}
 };
 
 unique_ptr<FunctionData> LifecycleCopyBind(ClientContext &, CopyFunctionBindInput &input, const vector<Identifier> &,
@@ -208,6 +255,8 @@ unique_ptr<GlobalFunctionData> LifecycleCopyInitializeGlobal(ClientContext &cont
 	auto state = make_uniq<LifecycleCopyGlobalData>(context, path);
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
 	lock_guard<mutex> guard(info.lock);
+	state->wants_planning = info.wants_planning;
+	state->info = bind_data.Cast<LifecycleCopyBindData>().info;
 	info.initialized_paths.push_back(path);
 	return std::move(state);
 }
@@ -245,14 +294,66 @@ CopyFunctionExecutionMode LifecycleBatchExecutionMode(bool, bool) {
 	return CopyFunctionExecutionMode::BATCH_COPY_TO_FILE;
 }
 
-unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, const FunctionData &, GlobalFunctionData &,
-                                                        unique_ptr<ColumnDataCollection>) {
+unique_ptr<CopyBatchPlan> LifecycleCopyPlanBatch(ClientContext &, const FunctionData &bind_data, GlobalFunctionData &,
+                                                 ColumnDataCollection &collection, idx_t batch_index) {
+	auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+	if (batch_index == info.fail_plan_at) {
+		throw IOException("Injected COPY planning failure");
+	}
+	if (info.block_second_plan && batch_index == 1) {
+		// a two-way handshake: announce that the scan of batch 1 is active, then hold it until batch 0 has
+		// completed preparation, been published and been flushed - publication and flushing have to proceed
+		// while a later scan is running
+		unique_lock<mutex> guard(info.lock);
+		info.plan_one_entered = true;
+		info.plan_cv.notify_all();
+		if (!info.plan_cv.wait_for(guard, std::chrono::seconds(30),
+		                           [&]() { return info.flushed_batches.load() >= 1; })) {
+			throw IOException("batch 0 was not prepared, published and flushed while the batch 1 plan was active");
+		}
+	}
+	lock_guard<mutex> guard(info.lock);
+	info.plan_batches.push_back(batch_index);
+	info.planned_rows.push_back(collection.Count());
+	return make_uniq<LifecyclePlanData>(batch_index, collection.Count(), LifecycleChecksum(collection));
+}
+
+unique_ptr<PreparedBatchData> LifecycleCopyPrepareBatch(ClientContext &, const FunctionData &bind_data,
+                                                        GlobalFunctionData &, CopyBatch batch) {
+	if (batch.plan) {
+		auto &plan = batch.plan->Cast<LifecyclePlanData>();
+		auto &info = bind_data.Cast<LifecycleCopyBindData>().GetInfo();
+		// the plan has to describe exactly the rows this batch carries: a plan applied to another batch's
+		// rows would cut someone else's pages
+		if (plan.rows != batch.collection->Count() || plan.checksum != LifecycleChecksum(*batch.collection)) {
+			throw IOException("planned batch rows do not match the rows prepared");
+		}
+		if (info.block_second_plan && plan.batch_index == 0) {
+			// the second half of the handshake: batch 0 only finishes preparing once the scan of batch 1
+			// has started, so its flush happens under an active scan
+			unique_lock<mutex> guard(info.lock);
+			if (!info.plan_cv.wait_for(guard, std::chrono::seconds(30), [&]() { return info.plan_one_entered; })) {
+				throw IOException("the scan of batch 1 never started while batch 0 was preparing");
+			}
+		}
+		lock_guard<mutex> guard(info.lock);
+		info.prepared_batches.push_back(plan.batch_index);
+		info.prepared_rows.push_back(plan.rows);
+	}
 	return make_uniq<LifecycleCopyPreparedData>();
 }
 
 void LifecycleCopyFlushBatch(ClientContext &, const FunctionData &, GlobalFunctionData &global_data,
                              PreparedBatchData &) {
-	global_data.Cast<LifecycleCopyGlobalData>().flushed_batches++;
+	auto &global = global_data.Cast<LifecycleCopyGlobalData>();
+	global.flushed_batches++;
+	if (global.info) {
+		auto &info = global.info->Cast<LifecycleCopyInfo>();
+		info.flushed_batches++;
+		// a held plan waits for exactly this: the previous batch has been flushed
+		lock_guard<mutex> guard(info.lock);
+		info.plan_cv.notify_all();
+	}
 }
 
 idx_t LifecycleCopyFileSize(GlobalFunctionData &global_data) {
@@ -260,7 +361,7 @@ idx_t LifecycleCopyFileSize(GlobalFunctionData &global_data) {
 }
 
 CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<LifecycleCopyInfo> &info,
-                                         bool batch_mode = false) {
+                                         bool batch_mode = false, bool scan_mode = false) {
 	CopyFunction function {Identifier(name)};
 	function.copy_to_bind = LifecycleCopyBind;
 	function.copy_to_initialize_local = LifecycleCopyInitializeLocal;
@@ -271,6 +372,9 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 	function.copy_to_finalize = LifecycleCopyFinalize;
 	function.execution_mode = batch_mode ? LifecycleBatchExecutionMode : LifecycleRegularExecutionMode;
 	function.prepare_batch = LifecycleCopyPrepareBatch;
+	if (scan_mode) {
+		function.plan_batch = LifecycleCopyPlanBatch;
+	}
 	function.flush_batch = LifecycleCopyFlushBatch;
 	function.file_size_bytes = LifecycleCopyFileSize;
 	function.extension = "test";
@@ -279,11 +383,11 @@ CopyFunction CreateLifecycleCopyFunction(const string &name, const shared_ptr<Li
 }
 
 void RegisterLifecycleCopyFunction(DuckDB &db, const string &name, const shared_ptr<LifecycleCopyInfo> &info,
-                                   bool batch_mode = false) {
+                                   bool batch_mode = false, bool scan_mode = false) {
 	ExtensionInfo extension_info {};
 	ExtensionActiveLoad load_info {*db.instance, extension_info, "copy_output_lifecycle_test", ""};
 	ExtensionLoader loader {load_info};
-	loader.RegisterFunction(CreateLifecycleCopyFunction(name, info, batch_mode));
+	loader.RegisterFunction(CreateLifecycleCopyFunction(name, info, batch_mode, scan_mode));
 }
 
 void RemoveDirectoryIfPresent(FileSystem &fs, const string &path) {
@@ -320,7 +424,8 @@ struct BackpressurePreparedData : PreparedBatchData {
 };
 
 unique_ptr<PreparedBatchData> BackpressurePrepare(ClientContext &, const FunctionData &bind_data, GlobalFunctionData &,
-                                                  unique_ptr<ColumnDataCollection> collection) {
+                                                  CopyBatch batch_input) {
+	auto collection = std::move(batch_input.collection);
 	auto &info = bind_data.Cast<LifecycleCopyBindData>().info->Cast<BackpressureCopyInfo>();
 	{
 		unique_lock<mutex> guard(info.lock);
@@ -384,6 +489,87 @@ struct BackpressureFlushGuard {
 };
 
 } // namespace
+
+TEST_CASE("Batch COPY plans batches in order and prepares their plans", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->block_second_plan = true;
+	RegisterLifecycleCopyFunction(db, "copy_scan_order", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_order_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_order");
+	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(
+	    "COPY copy_scan_order_input TO '%s' (FORMAT copy_scan_order, ROW_GROUP_SIZE 2048)", output)));
+
+	lock_guard<mutex> guard(info->lock);
+	REQUIRE(!info->plan_batches.empty());
+	for (idx_t i = 0; i < info->plan_batches.size(); i++) {
+		REQUIRE(info->plan_batches[i] == i);
+	}
+	// the held plan of batch 1 only resumed once batch 0 was prepared, published and flushed
+	REQUIRE(info->flushed_batches >= 1);
+	REQUIRE(info->prepared_batches.size() == info->plan_batches.size());
+	auto prepared = info->prepared_batches;
+	std::sort(prepared.begin(), prepared.end());
+	for (idx_t i = 0; i < prepared.size(); i++) {
+		REQUIRE(prepared[i] == i);
+	}
+	// every plan was taken over rows, and reached preparation for exactly its own batch's rows
+	std::unordered_map<idx_t, idx_t> prepared_by_batch;
+	for (idx_t i = 0; i < info->prepared_batches.size(); i++) {
+		REQUIRE(prepared_by_batch.emplace(info->prepared_batches[i], info->prepared_rows[i]).second);
+	}
+	REQUIRE(prepared_by_batch.size() == info->plan_batches.size());
+	idx_t planned_total = 0;
+	for (idx_t i = 0; i < info->plan_batches.size(); i++) {
+		auto prepared = prepared_by_batch.find(info->plan_batches[i]);
+		REQUIRE(prepared != prepared_by_batch.end());
+		REQUIRE(prepared->second == info->planned_rows[i]);
+		REQUIRE(info->planned_rows[i] > 0);
+		planned_total += info->planned_rows[i];
+	}
+	REQUIRE(planned_total == 20000);
+}
+
+TEST_CASE("Batch COPY bypasses the planning stage when the copy does not want it", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->wants_planning = false;
+	RegisterLifecycleCopyFunction(db, "copy_scan_bypass", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_bypass_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_bypass");
+	REQUIRE_NO_FAIL(connection.Query(StringUtil::Format(
+	    "COPY copy_scan_bypass_input TO '%s' (FORMAT copy_scan_bypass, ROW_GROUP_SIZE 2048)", output)));
+
+	// the copy function defines plan_batch, but the global state opted out - no batch is planned and
+	// preparation sees no plans
+	REQUIRE(info->flushed_batches > 0);
+	lock_guard<mutex> guard(info->lock);
+	REQUIRE(info->plan_batches.empty());
+	REQUIRE(info->prepared_batches.empty());
+}
+
+TEST_CASE("Batch COPY surfaces planning failures and leaves no output", "[api][copy]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("SET threads=4"));
+	auto &fs = FileSystem::GetFileSystem(*connection.context);
+	auto info = make_shared_ptr<LifecycleCopyInfo>();
+	info->fail_plan_at = 1;
+	RegisterLifecycleCopyFunction(db, "copy_scan_failure", info, true, true);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE copy_scan_failure_input AS FROM range(20000)"));
+	auto output = TestCreatePath("copy_scan_failure");
+	auto result = connection.Query(StringUtil::Format(
+	    "COPY copy_scan_failure_input TO '%s' (FORMAT copy_scan_failure, ROW_GROUP_SIZE 2048)", output));
+	REQUIRE_FAIL(result);
+	REQUIRE(result->GetError().find("Injected COPY planning failure") != string::npos);
+	result.reset();
+	REQUIRE(info->initialized_paths.size() == 1);
+	REQUIRE(!fs.FileExists(output));
+}
 
 TEST_CASE("Partitioned COPY bounds overlapping input and wakes combined producers", "[api][copy]") {
 	DuckDB db(nullptr);
