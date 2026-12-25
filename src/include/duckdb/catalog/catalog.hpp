@@ -447,7 +447,9 @@ public:
 	//! FIXME: these should be virtual methods
 	DUCKDB_API bool HasDefaultTable() const;
 	DUCKDB_API void SetDefaultTable(const Identifier &schema, const Identifier &name);
+	DUCKDB_API void SetDefaultTable(const vector<Identifier> &schema_path, const Identifier &name);
 	DUCKDB_API Identifier GetDefaultTable() const;
+	//! The innermost schema of the default table
 	DUCKDB_API Identifier GetDefaultTableSchema() const;
 
 	//! Returns the dependency manager of this catalog - if the catalog has any
@@ -525,7 +527,8 @@ protected:
 	//! (optionally) a default table to query for `SELECT * FROM <catalog_name>;`
 	mutable mutex default_table_lock;
 	Identifier default_table;
-	Identifier default_table_schema;
+	//! Empty means the default schema
+	vector<Identifier> default_table_schema_path;
 
 public:
 	//! Lookup an entry using TryLookupEntry, throws if entry not found and if_not_found == THROW_EXCEPTION
