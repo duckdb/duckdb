@@ -1,3 +1,6 @@
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
@@ -66,6 +69,19 @@ static void ConstantOrNullFunction(DataChunk &args, ExpressionState &state, Vect
 			}
 			break;
 		}
+		}
+	}
+	// the fields of a NULL STRUCT entry must be NULL as well
+	if (result.GetType().InternalType() != PhysicalType::STRUCT || result.GetVectorType() != VectorType::FLAT_VECTOR) {
+		return;
+	}
+	auto &result_mask = FlatVector::ValidityMutable(result);
+	if (!result_mask.CanHaveNull()) {
+		return;
+	}
+	for (idx_t i = 0; i < args.size(); i++) {
+		if (!result_mask.RowIsValid(i)) {
+			FlatVector::SetNull(result, i, true);
 		}
 	}
 }

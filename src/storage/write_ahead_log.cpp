@@ -1,4 +1,5 @@
 #include "duckdb/storage/write_ahead_log.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -11,7 +12,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/thread.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
@@ -50,7 +51,7 @@ StorageManager &WriteAheadLog::GetStorageManager() {
 	return storage_manager;
 }
 
-BufferedFileWriter &WriteAheadLog::Initialize() {
+WriteStream &WriteAheadLog::Initialize() {
 	if (Initialized()) {
 		return *writer;
 	}
@@ -80,6 +81,13 @@ idx_t WriteAheadLog::GetTotalWritten() const {
 		return 0;
 	}
 	return writer->GetTotalWritten();
+}
+
+idx_t WriteAheadLog::GetFileSize() const {
+	if (!Initialized()) {
+		return storage_manager.GetWALSize();
+	}
+	return GetCurrentFileSize();
 }
 
 void WriteAheadLog::Truncate(idx_t size) {
@@ -162,8 +170,6 @@ public:
 		stream->Write<uint64_t>(checksum);
 		// write data to the underlying stream
 		stream->WriteData(data, size);
-		// rewind the buffer
-		Rewind();
 	}
 
 	void FlushEncrypted() {
@@ -217,9 +223,6 @@ public:
 			D_ASSERT(!tag.IsAllZeros());
 			stream->WriteData(tag.data(), tag.size());
 		}
-
-		// rewind the buffer
-		Rewind();
 	}
 
 	WriteAheadLog &GetWAL() {
@@ -233,13 +236,6 @@ private:
 
 	idx_t GetSize() const {
 		return overflow_stream ? overflow_stream->GetPosition() : inline_size;
-	}
-
-	void Rewind() {
-		inline_size = 0;
-		if (overflow_stream) {
-			overflow_stream->Rewind();
-		}
 	}
 
 private:
@@ -320,7 +316,7 @@ void WriteAheadLog::WriteHeader() {
 	auto &single_file_block_manager = database.GetStorageManager().GetBlockManager().Cast<SingleFileBlockManager>();
 	auto file_version_number = single_file_block_manager.GetVersionNumber();
 	// double check
-	if (StorageManager::TargetAtLeastVersion(StorageVersion::V1_3_0, file_version_number)) {
+	if (StorageManager::TargetAtLeastVersion(StorageVersion::V1_4_0, file_version_number)) {
 		auto db_identifier = single_file_block_manager.GetDBIdentifier();
 		serializer.WriteList(102, "db_identifier", MainHeader::DB_IDENTIFIER_LEN,
 		                     [&](Serializer::List &list, idx_t i) { list.WriteElement(db_identifier[i]); });
@@ -675,6 +671,14 @@ void WriteAheadLog::SyncUpTo(idx_t offset) {
 			error.Throw();
 		}
 	}
+}
+
+void WriteAheadLog::Sync() {
+	if (!writer) {
+		return;
+	}
+	writer->Sync();
+	storage_manager.SetWALSize(GetCurrentFileSize());
 }
 
 void WriteAheadLog::IncrementWALEntriesCount() {

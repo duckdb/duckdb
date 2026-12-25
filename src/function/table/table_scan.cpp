@@ -1,4 +1,5 @@
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -25,7 +26,7 @@
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -51,6 +52,8 @@
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 
 namespace duckdb {
 
@@ -406,9 +409,9 @@ public:
 		// add the entry first: commits up to its commit are scanned, later ones reach its deltas,
 		// and the scan range fixed after this covers every row of those commits
 		if (bind_data.index_template) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_template);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_template);
 		} else if (bind_data.index_build_info) {
-			index_build = storage.AddBuildingIndex(tx, *bind_data.index_build_info);
+			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_build_info);
 		}
 	}
 

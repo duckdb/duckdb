@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/limits.hpp"
@@ -36,6 +38,8 @@ struct LeftRightGrapheme {
 template <class OP>
 static string_t LeftScalarFunction(Vector &result, const string_t str, int64_t pos) {
 	if (pos >= 0) {
+		// a count beyond the number of characters returns the whole string, as right does
+		pos = MinValue<int64_t>(pos, UnsafeNumericCast<int64_t>(str.GetSize()));
 		return OP::Substring(result, str, 1, pos);
 	}
 

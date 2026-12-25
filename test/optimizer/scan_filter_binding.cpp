@@ -9,6 +9,7 @@
 #include "duckdb/common/vector_operations/binary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_serialization.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/optimizer/filter_combiner.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
@@ -1153,15 +1154,17 @@ TEST_CASE("Unary scan predicates specialize arithmetic on the original input bou
 	auto &projection = planner.plan->Cast<LogicalProjection>();
 	auto root = std::move(projection.children[0]);
 	auto &get = root->Cast<LogicalGet>();
-	get.function.pushdown_expression =
-	    accepted ? [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		    REQUIRE_FALSE(expression.CanThrow());
-		    return true;
-	    }
-	             : [](ClientContext &, const LogicalGet &get, Expression &expression) {
-		           REQUIRE_FALSE(expression.CanThrow());
-		           return false;
-	             };
+	if (accepted) {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return true;
+		};
+	} else {
+		get.function.pushdown_expression = [](ClientContext &, const LogicalGet &get, Expression &expression) {
+			REQUIRE_FALSE(expression.CanThrow());
+			return false;
+		};
+	}
 	vector<ProjectionIndex> columns {ProjectionIndex(0)};
 	auto predicate = ExpressionFilter::ToScanExpression(
 	    std::move(projection.expressions[0]), get, array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
