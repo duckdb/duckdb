@@ -1,70 +1,65 @@
 # name: test/sql/function/array/array_fold_long.test
-# description: Array distance functions on arrays longer than their partial sum width, with NULL elements
+# description: Array and list distance functions around the lengths where partial sums are used, with NULL elements
 # group: [array]
 
 foreach type FLOAT DOUBLE
 
-foreach size 15 16 37
+foreach size 3 127 128 205
+
+statement ok
+CREATE OR REPLACE TABLE elements AS
+SELECT id, j, (id * 7 + j) % 11 - 5 AS x, (id * 3 + j * 5) % 13 - 6 AS y
+FROM range(1, 51) r(id), range({size}) s(j);
 
 statement ok
 CREATE OR REPLACE TABLE t AS
-SELECT id,
-       list_transform(range({size}), lambda j: (id * 7 + j) % 11 - 5)::{type}[{size}] AS a,
-       list_transform(range({size}), lambda j: (id * 3 + j * 5) % 13 - 6)::{type}[{size}] AS b
-FROM range(1, 3001) r(id);
+SELECT id, list(x ORDER BY j)::{type}[{size}] AS a, list(y ORDER BY j)::{type}[{size}] AS b
+FROM elements
+GROUP BY id;
 
 # a NULL array and an array with a NULL element
 statement ok
 INSERT INTO t VALUES
-	(3001, NULL, list_transform(range({size}), lambda j: j)::{type}[{size}]),
-	(3002, list_transform(range({size}), lambda j: CASE WHEN j = 3 THEN NULL ELSE j END)::{type}[{size}], list_transform(range({size}), lambda j: j)::{type}[{size}]);
+	(51, NULL, range({size})::{type}[{size}]),
+	(52, list_transform(range({size}), lambda j: CASE WHEN j = 1 THEN NULL ELSE j END)::{type}[{size}], range({size})::{type}[{size}]);
 
 statement ok
 CREATE OR REPLACE TABLE expected AS
-SELECT id,
-       list_sum(list_transform(range({size}), lambda j: a[j + 1]::DOUBLE * b[j + 1])) AS dot,
-       list_sum(list_transform(range({size}), lambda j: (a[j + 1]::DOUBLE - b[j + 1]) ** 2)) AS dist_sq,
-       list_sum(list_transform(range({size}), lambda j: a[j + 1]::DOUBLE ** 2)) AS norm_a,
-       list_sum(list_transform(range({size}), lambda j: b[j + 1]::DOUBLE ** 2)) AS norm_b
-FROM t
-WHERE id <= 3000;
+SELECT id, sum(x * y) AS dot, sum((x - y) ** 2) AS dist_sq, sum(x ** 2) AS norm_a, sum(y ** 2) AS norm_b,
+       sum(x * (j % 4)) AS dot_constant
+FROM elements
+GROUP BY id;
 
 # all inputs are small integers, so the inner product is exact regardless of the summation order
-query IIIII
-SELECT count(*),
-       count(*) FILTER (WHERE array_inner_product(a, b) = dot),
-       count(*) FILTER (WHERE array_negative_inner_product(a, b) = -dot),
-       count(*) FILTER (WHERE abs(array_distance(a, b) - sqrt(dist_sq)) <= 1e-5 * sqrt(dist_sq)),
-       count(*) FILTER (WHERE abs(array_cosine_similarity(a, b) - dot / sqrt(norm_a * norm_b)) <= 1e-5)
-FROM t JOIN expected USING (id);
-----
-3000	3000	3000	3000	3000
+foreach prefix array list
 
-query I
-SELECT count(*) FILTER (WHERE abs(array_cosine_distance(a, b) - (1 - dot / sqrt(norm_a * norm_b))) <= 1e-5)
+query IIIIII
+SELECT count(*),
+       count(*) FILTER (WHERE {prefix}_inner_product(a, b) = dot),
+       count(*) FILTER (WHERE {prefix}_negative_inner_product(a, b) = -dot),
+       count(*) FILTER (WHERE abs({prefix}_distance(a, b) - sqrt(dist_sq)) <= 1e-5 * sqrt(dist_sq)),
+       count(*) FILTER (WHERE abs({prefix}_cosine_similarity(a, b) - dot / sqrt(norm_a * norm_b)) <= 1e-5),
+       count(*) FILTER (WHERE abs({prefix}_cosine_distance(a, b) - (1 - dot / sqrt(norm_a * norm_b))) <= 1e-5)
 FROM t JOIN expected USING (id);
 ----
-3000
+50	50	50	50	50	50
+
+endloop
 
 # one side constant
 query I
-SELECT count(*) FILTER (WHERE array_inner_product(a, list_transform(range({size}), lambda j: j % 4 - 1)::{type}[{size}]) =
-                              list_sum(list_transform(range({size}), lambda j: a[j + 1]::DOUBLE * (j % 4 - 1))))
-FROM t
-WHERE id <= 3000;
+SELECT count(*) FILTER (WHERE array_inner_product(a, list_transform(range({size}), lambda j: j % 4)::{type}[{size}]) = dot_constant)
+FROM t JOIN expected USING (id);
 ----
-3000
+50
 
 # the rows next to the array with a NULL element are not affected by it
-query II
-SELECT count(array_inner_product(a, b)), count(*) FROM t WHERE id <> 3002;
+query III
+SELECT count(array_inner_product(a, b)), count(*), sum(array_inner_product(a, b)) = (SELECT sum(dot) FROM expected)
+FROM t
+WHERE id <> 52;
 ----
-3000	3001
-
-query I
-SELECT sum(array_inner_product(a, b)) = (SELECT sum(dot) FROM expected) FROM t WHERE id <> 3002;
-----
-true
+50	51	true
 
 statement error
 SELECT array_inner_product(a, b) FROM t;
@@ -72,10 +67,30 @@ SELECT array_inner_product(a, b) FROM t;
 left argument can not contain NULL values
 
 statement error
-SELECT array_cosine_distance(b, a) FROM t WHERE id >= 3000;
+SELECT array_cosine_distance(b, a) FROM t;
 ----
 right argument can not contain NULL values
 
 endloop
+
+endloop
+
+# partial sums can overflow in both directions where the sum in order does not overflow
+# powers of two keep the products exact
+foreach type,x,y FLOAT,64,63 DOUBLE,512,511
+
+query III
+SELECT array_inner_product(a, b), array_negative_inner_product(a, b) = 0, list_inner_product(a::{type}[], b::{type}[])
+FROM (SELECT list_transform(range(128), lambda i: 2.0 ** {x})::{type}[128] AS a,
+             list_transform(range(128), lambda i: CASE WHEN i % 2 = 0 THEN 2.0 ** {y} ELSE -(2.0 ** {y}) END)::{type}[128] AS b);
+----
+0.0	true	0.0
+
+# a sum that overflows in order is still infinite
+query I
+SELECT array_inner_product(a, a)
+FROM (SELECT list_transform(range(128), lambda i: 2.0 ** {x})::{type}[128] AS a);
+----
+inf
 
 endloop
