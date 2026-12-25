@@ -192,15 +192,28 @@ static const DefaultView internal_views[] = {
      "unique_constraint_name, 'NONE' match_option, 'NO ACTION' update_rule, 'NO ACTION' delete_rule FROM "
      "duckdb_constraints() c, duckdb_constraints() f WHERE f.constraint_type = 'FOREIGN KEY' AND (c.constraint_type = "
      "'UNIQUE' OR c.constraint_type = 'PRIMARY KEY') AND f.database_oid = c.database_oid AND f.schema_oid = "
-     "c.schema_oid AND lower(f.referenced_table) = lower(c.table_name) AND [lower(x) for x in "
-     "f.referenced_column_names] = [lower(x) for x in c.constraint_column_names]"},
+     "c.schema_oid AND lower(f.referenced_table) = lower(c.table_name) AND "
+     "len(f.referenced_column_names) = len(c.constraint_column_names) AND list_has_all([lower(x) for x in "
+     "f.referenced_column_names], [lower(x) for x in c.constraint_column_names]) AND list_has_all([lower(x) for x in "
+     "c.constraint_column_names], [lower(x) for x in f.referenced_column_names])"},
     {"information_schema", "key_column_usage",
+     "WITH matched_foreign_keys AS (SELECT f.*, c.key_columns FROM duckdb_constraints() f LEFT JOIN LATERAL (SELECT "
+     "c.constraint_column_names AS key_columns FROM duckdb_constraints() c WHERE c.constraint_type IN ('UNIQUE', "
+     "'PRIMARY KEY') AND f.database_oid = c.database_oid AND f.schema_oid = c.schema_oid AND lower(f.referenced_table) "
+     "= lower(c.table_name) AND len(f.referenced_column_names) = len(c.constraint_column_names) AND "
+     "list_has_all([lower(x) for x in f.referenced_column_names], [lower(x) for x in c.constraint_column_names]) AND "
+     "list_has_all([lower(x) for x in c.constraint_column_names], [lower(x) for x in f.referenced_column_names]) ORDER BY "
+     "CASE WHEN c.constraint_type = 'PRIMARY KEY' THEN 0 ELSE 1 END, c.constraint_index LIMIT 1) c ON true WHERE "
+     "f.constraint_type = 'FOREIGN KEY'), foreign_key_columns AS (SELECT *, "
+     "UNNEST(constraint_column_names) AS column_name, UNNEST(referenced_column_names) AS referenced_column_name, "
+     "UNNEST(generate_series(1, len(constraint_column_names))) AS ordinal_position FROM matched_foreign_keys) "
      "SELECT database_name constraint_catalog, schema_name constraint_schema, constraint_name, database_name "
-     "table_catalog, schema_name table_schema, table_name, UNNEST(constraint_column_names) column_name, "
-     "UNNEST(generate_series(1, len(constraint_column_names))) ordinal_position, CASE constraint_type WHEN 'FOREIGN "
-     "KEY' THEN UNNEST (generate_series(1, len(constraint_column_names))) ELSE NULL END position_in_unique_constraint "
-     "FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY' OR constraint_type = 'PRIMARY KEY' OR "
-     "constraint_type = 'UNIQUE';"},
+     "table_catalog, schema_name table_schema, table_name, column_name, ordinal_position, "
+     "list_position([lower(x) for x in key_columns], lower(referenced_column_name)) position_in_unique_constraint "
+     "FROM foreign_key_columns "
+     "UNION ALL SELECT database_name, schema_name, constraint_name, database_name, schema_name, table_name, "
+     "UNNEST(constraint_column_names), UNNEST(generate_series(1, len(constraint_column_names))), NULL FROM "
+     "duckdb_constraints() WHERE constraint_type = 'PRIMARY KEY' OR constraint_type = 'UNIQUE';"},
     {"information_schema", "table_constraints",
      "SELECT database_name constraint_catalog, schema_name constraint_schema, constraint_name, database_name "
      "table_catalog, schema_name table_schema, table_name, CASE constraint_type WHEN 'NOT NULL' THEN 'CHECK' ELSE "
