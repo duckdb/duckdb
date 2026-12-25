@@ -52,6 +52,12 @@ public:
 	           idx_t scan_count) override;
 	idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0) override;
 
+	void Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	            SelectionVector &sel, idx_t &sel_count, const TableFilter &filter,
+	            TableFilterState &filter_state) override;
+	void Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	            SelectionVector &sel, idx_t sel_count) override;
+
 	void Skip(ColumnScanState &state, idx_t count = STANDARD_VECTOR_SIZE) override;
 
 	void InitializeAppend(ColumnAppendState &state) override;
@@ -92,6 +98,9 @@ public:
 	const ColumnData &GetChildColumn(idx_t index) const;
 
 	const BaseStatistics &GetChildStats(const ColumnData &child) const override;
+
+private:
+	ColumnData &GetPushdownExtractChild(const StorageIndex &storage_index) const;
 
 protected:
 	//! The sub-columns of the struct
