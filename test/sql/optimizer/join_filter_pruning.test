@@ -2,12 +2,17 @@
 # description: Apply a filter pruning callback to statistics above an inner join
 # group: [optimizer]
 
+require parquet
+
 # Keep the predicate above the join even for the built-in extent predicate.
 statement ok
 SET disabled_optimizers = 'filter_pushdown,join_order';
 
+# Pre-1.5 database files lack geometry extents. Parquet provides the bounds needed for pruning.
 statement ok
-CREATE TABLE points AS SELECT i AS id, ('POINT(' || i || ' 1)')::GEOMETRY AS geom FROM range(1, 6) t(i);
+COPY (
+    SELECT i AS id, ('POINT(' || i || ' 1)')::GEOMETRY AS geom FROM range(1, 6) t(i)
+) TO '{TEST_DIR}/points.parquet' (FORMAT parquet, GEOPARQUET_VERSION 'NONE');
 
 statement ok
 CREATE TABLE ids AS SELECT range AS id FROM range(1, 6);
@@ -19,13 +24,19 @@ statement ok
 SET explain_output='physical_only';
 
 query II
-EXPLAIN SELECT count(*) FROM points p JOIN ids i USING (id)
+EXPLAIN SELECT count(*) FROM '{TEST_DIR}/points.parquet' p JOIN ids i USING (id)
 WHERE ST_Intersects_Extent(p.geom, 'POINT(100 100)'::GEOMETRY);
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
 query I
-SELECT count(*) FROM points p JOIN ids i USING (id)
+SELECT count(*) FROM '{TEST_DIR}/points.parquet' p JOIN ids i USING (id)
+WHERE ST_Intersects_Extent(p.geom, 'POINT(100 100)'::GEOMETRY);
+----
+0
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/points.parquet' p JOIN ids i USING (id)
 WHERE ST_Intersects_Extent(p.geom, 'POINT(3 1)'::GEOMETRY);
 ----
 1
