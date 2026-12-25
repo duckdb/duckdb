@@ -82,3 +82,54 @@ query I
 SELECT count(*) FROM duckdb_external_resources();
 ----
 0
+
+# Discovery sorts handle keys by bytes with a fixed order, so the listing settings cannot produce a second
+# handle form that misses the registered record.
+statement ok
+CREATE MACRO list_o(opts) AS TABLE
+    SELECT MAP {'name': 'o1', 'region': 'eu'} AS handle, 'o1' AS name, NULL AS reference, 'ready' AS state;
+
+statement ok
+CALL register_external_resource_type('o@hc', kind := 'catalog', create_function := 'noop_create', list_function := 'list_o');
+
+statement ok
+CALL register_external_resource('o@hc', 'mine', MAP {'name': 'o1', 'region': 'eu'});
+
+statement ok
+SET default_order = 'DESC';
+
+query TTT
+SELECT name, managed, handle FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'o@hc');
+----
+mine	true	{name=o1, region=eu}
+
+statement ok
+RESET default_order;
+
+# Keys are ordered by bytes, not by the collation in effect.
+statement ok
+CREATE MACRO list_m(opts) AS TABLE
+    SELECT MAP {'Beta': '1', 'alpha': '2'} AS handle, 'm1' AS name, NULL AS reference, 'ready' AS state;
+
+statement ok
+CALL register_external_resource_type('m@hc', kind := 'catalog', create_function := 'noop_create', list_function := 'list_m');
+
+statement ok
+CALL register_external_resource('m@hc', 'mixed', MAP {'Beta': '1', 'alpha': '2'});
+
+statement ok
+SET default_collation = 'NOCASE';
+
+query TTT
+SELECT name, managed, handle FROM (SHOW ALL EXTERNAL RESOURCES WITH TYPE 'm@hc');
+----
+mixed	true	{Beta=1, alpha=2}
+
+statement ok
+RESET default_collation;
+
+statement ok
+CALL deregister_external_resource('mine');
+
+statement ok
+CALL deregister_external_resource('mixed');

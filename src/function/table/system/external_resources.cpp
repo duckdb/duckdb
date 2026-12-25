@@ -108,10 +108,15 @@ static unique_ptr<TableRef> ExternalResourcesBindReplace(ClientContext &context,
 		// handle. The callback's rows are aliased with its name, so a binder error about a missing column names it.
 		auto type_literal = Value(type.name).ToSQLString();
 		auto alias = KeywordHelper::WriteQuotedAndEscaped(type.list_function, '"');
-		// The callback's handle in the registry's canonical form (NULL entries dropped, keys sorted, see
-		// NormalizeHandle), so it compares and displays as the record it may have been registered as.
-		auto handle = StringUtil::Format("map_from_entries(list_sort(list_filter(map_entries("
-		                                 "%s.handle::MAP(VARCHAR, VARCHAR)), lambda e: e.value IS NOT NULL)))",
+		// The callback's handle in the registry's canonical form (NULL entries dropped, keys sorted by bytes,
+		// see NormalizeHandle), so it compares and displays as the record it may have been registered as.
+		// Sorted by the encoded key with an explicit 'ASC', so default_order and default_collation cannot
+		// produce a second form that fails the anti-join below.
+		auto handle = StringUtil::Format("map_from_entries(list_transform(list_sort(list_transform(list_filter("
+		                                 "map_entries(%s.handle::MAP(VARCHAR, VARCHAR)), "
+		                                 "lambda e: e.value IS NOT NULL), "
+		                                 "lambda e: {'sort_key': encode(e.key), 'entry': e}), 'ASC'), "
+		                                 "lambda s: s.entry))",
 		                                 alias);
 		branches.push_back(StringUtil::Format(
 		    "SELECT %s.name::VARCHAR AS name, %s AS type, false AS managed, NULL::BOOLEAN AS teardown, "
