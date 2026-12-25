@@ -958,6 +958,13 @@ SemiAntiJoinCardinalityEstimate CardinalityEstimation::EstimateMembership(const 
 		if (!total->CanEstimateCoverage()) {
 			has_residual = true;
 		}
+		// ANTI joins need a conservative survivor estimate. Distinct counts from
+		// table statistics do not identify which values overlap, so only an exact
+		// domain can justify treating the RHS as membership coverage.
+		if ((join_type == JoinType::ANTI || join_type == JoinType::RIGHT_ANTI) &&
+		    total->source != DistinctCountSource::EXACT) {
+			has_residual = true;
+		}
 		domains.push_back({total->distinct_count, *supported, key.first, key.second});
 	}
 	auto &left_stats = cardinalities.at(left);
