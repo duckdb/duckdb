@@ -17,6 +17,8 @@ BindResult ExpressionBinder::BindExpression(const CastExpression &expr, idx_t de
 	auto target_type = binder.BindLogicalType(expr.TargetType());
 	// the children have been successfully resolved
 	auto child = std::move(result.expression);
+	// An explicit cast fixes the result type even when the cast itself is elided.
+	child->SetProvisionalType(false);
 	if (expr.IsTryCast()) {
 		if (ExpressionBinder::GetExpressionReturnType(*child) == target_type) {
 			// no cast required: type matches

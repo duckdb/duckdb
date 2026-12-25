@@ -392,6 +392,37 @@ BindResult ExpressionBinder::BindAggregateInEnclosingScope(const FunctionExpress
 	return BindResult(std::move(bind_error));
 }
 
+static LogicalType InferScalarTypeForNames(Binder &binder, const ScalarFunctionCatalogEntry &function,
+                                           const vector<unique_ptr<Expression>> &children, bool is_operator) {
+	const auto &overloads = function.functions.functions;
+	if (children.empty() || overloads.size() != 1 ||
+	    overloads[0]->GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return LogicalType::SQLNULL;
+	}
+	// An incomplete signature needs its type resolver. Only the concatenation operator is handled here.
+	if (!overloads[0]->GetReturnType().IsComplete() && !(is_operator && function.name == "||")) {
+		return LogicalType::SQLNULL;
+	}
+	vector<unique_ptr<Expression>> arguments;
+	arguments.reserve(children.size());
+	for (const auto &child : children) {
+		const auto &type = child->GetReturnType();
+		if (!type.IsComplete() || type.id() == LogicalTypeId::SQLNULL) {
+			return LogicalType::SQLNULL;
+		}
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value(type)));
+	}
+
+	// Default NULL handling determines the result type without invoking the bind callback or evaluating data.
+	ErrorData error;
+	try {
+		auto result = FunctionBinder(binder).BindScalarFunction(function, std::move(arguments), error, is_operator);
+		return result ? result->GetReturnType() : LogicalType::SQLNULL;
+	} catch (const BinderException &) {
+		return LogicalType::SQLNULL;
+	}
+}
+
 BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, ScalarFunctionCatalogEntry &func,
                                           idx_t depth) {
 	// a legacy call that does not bind positionally is bound again with its names
@@ -420,9 +451,18 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}
-	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
-	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
-		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
+	const auto mode = binder.GetBindingMode();
+	const bool extract_names = mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES;
+	// Preserve exact ROW arity even when extraction leaves its individual fields untyped.
+	const bool system_function = extract_names && func.internal && func.ParentCatalog().IsSystemCatalog();
+	if (extract_names && (function.HasUnknownArgumentCount() || !(system_function && func.name == "row"))) {
+		LogicalType type = LogicalType::SQLNULL;
+		if (system_function && !function.HasUnknownArgumentCount() &&
+		    std::none_of(function.GetArguments().begin(), function.GetArguments().end(),
+		                 [](const FunctionArgument &arg) { return arg.HasName(); })) {
+			type = InferScalarTypeForNames(binder, func, bound_children, function.IsOperator());
+		}
+		return BindResult(make_uniq<BoundConstantExpression>(Value(std::move(type))));
 	}
 
 	// all children bound successfully - collect them (with their explicit names, if any) into the full argument list.

@@ -263,6 +263,7 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 	}
 	// enforce a declared RETURNS type by casting the member's result to it
 	if (member.return_type.id() != LogicalTypeId::UNKNOWN) {
+		result.expression->SetProvisionalType(false);
 		result.expression =
 		    BoundCastExpression::AddCastToType(context, std::move(result.expression), member.return_type);
 	}

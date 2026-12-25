@@ -1,6 +1,7 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
@@ -118,6 +119,27 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 		}
 		bound_child = std::move(child_result.expression);
 	}
+	const auto mode = binder.GetBindingMode();
+	if (mode == BindingMode::EXTRACT_NAMES || mode == BindingMode::EXTRACT_QUALIFIED_NAMES) {
+		if (expr.GetSubqueryType() == SubqueryType::SCALAR && bound_node.has_unknown_column_count) {
+			return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));
+		}
+		if (expr.GetSubqueryType() == SubqueryType::ANY) {
+			auto &left_type = bound_child->GetReturnType();
+			const bool unknown_left_type = left_type.id() == LogicalTypeId::SQLNULL &&
+			                               expr.GetChild()->GetExpressionClass() != ExpressionClass::CONSTANT;
+			const bool unknown_right_type =
+			    bound_node.types.size() == 1 && bound_node.types[0].id() == LogicalTypeId::SQLNULL;
+			const bool provisional = bound_node.types.size() == 1 && !TypeIsTuple(left_type) &&
+			                         (bound_child->HasProvisionalType() ||
+			                          bound_node.fixed_column_ranges.GetColumn(bound_node.types, 0).provisional);
+			// A single untyped column could still produce a tuple.
+			if (provisional || bound_node.has_unknown_column_count ||
+			    (unknown_left_type && bound_node.types.size() > 1) || (unknown_right_type && TypeIsTuple(left_type))) {
+				return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN)));
+			}
+		}
+	}
 	vector<unique_ptr<Expression>> child_expressions;
 	if (expr.GetSubqueryType() != SubqueryType::EXISTS) {
 		idx_t expected_columns = 1;
@@ -218,6 +240,9 @@ BindResult ExpressionBinder::BindExpression(const SubqueryExpression &expr, idx_
 				result->GetChildrenMutable().push_back(std::move(child));
 			}
 		}
+	}
+	if (expr.GetSubqueryType() == SubqueryType::SCALAR && !bound_node.fixed_column_ranges.columns.empty()) {
+		result->SetProvisionalType(bound_node.fixed_column_ranges.columns[0].provisional);
 	}
 	result->GetBinderMutable() = std::move(subquery_binder);
 	result->SubqueryMutable() = std::move(bound_node);

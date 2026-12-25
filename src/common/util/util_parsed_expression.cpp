@@ -640,6 +640,9 @@ bool ConstantExpression::Equals(const ParsedExpression &other) const {
 	if (literal != other_p.literal) {
 		return false;
 	}
+	if (provisional_type != other_p.provisional_type) {
+		return false;
+	}
 	return true;
 }
 
@@ -652,6 +655,7 @@ hash_t ConstantExpression::Hash() const {
 unique_ptr<ParsedExpression> ConstantExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<ConstantExpression>(new ConstantExpression());
 	copy->literal = literal;
+	copy->provisional_type = provisional_type;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
@@ -698,6 +702,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (has_unknown_argument_count != other_p.has_unknown_argument_count) {
+		return false;
+	}
 	if (catalog_owned != other_p.catalog_owned) {
 		return false;
 	}
@@ -725,6 +732,7 @@ unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	for (auto &arg : arguments) {
 		copy->arguments.emplace_back(arg.Copy());
 	}
+	copy->has_unknown_argument_count = has_unknown_argument_count;
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

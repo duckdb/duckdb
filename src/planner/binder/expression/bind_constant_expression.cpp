@@ -19,7 +19,9 @@ BindResult ExpressionBinder::BindExpression(const ConstantExpression &expr, idx_
 			                    width, limit.width, limit.hint));
 		}
 	}
-	return BindResult(make_uniq<BoundConstantExpression>(std::move(value)));
+	auto result = make_uniq<BoundConstantExpression>(std::move(value));
+	result->SetProvisionalType(expr.HasProvisionalType());
+	return BindResult(std::move(result));
 }
 
 } // namespace duckdb
