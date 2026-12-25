@@ -1,6 +1,9 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
+#include "duckdb/common/enums/ordinality_request_type.hpp"
+#include "duckdb/common/identifier.hpp"
+#include "duckdb/common/types.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
@@ -17,6 +20,7 @@
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -272,6 +276,34 @@ static bool PlanSupportsStatementCache(const LogicalOperator &op) {
 	return true;
 }
 
+static string GetOrdinalityColumnName(const vector<Identifier> &names, const vector<Identifier> &aliases) {
+	auto constexpr ordinality_name = "ordinality";
+	string column_name = ordinality_name;
+	identifier_set_t used_names;
+	for (auto &name : names) {
+		used_names.insert(name);
+	}
+	for (auto &name : aliases) {
+		used_names.insert(name);
+	}
+	idx_t suffix = 0;
+	while (used_names.find(Identifier(column_name)) != used_names.end()) {
+		column_name = ordinality_name + to_string(suffix++);
+	}
+	return column_name;
+}
+
+static unique_ptr<LogicalWindow> CreateOrdinalityWindow(ClientContext &context, TableIndex window_index,
+                                                        unique_ptr<LogicalOperator> child) {
+	auto window = make_uniq<LogicalWindow>(window_index, optional_idx());
+	auto row_number = GetBuiltinWindowFunction(context, RowNumberFun::Name, {})->Bind(context);
+	row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+	row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
+	window->expressions.push_back(std::move(row_number));
+	window->children.push_back(std::move(child));
+	return window;
+}
+
 BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_function, const TableFunctionRef &ref,
                                                  vector<Value> parameters, named_argument_map_t named_parameters,
                                                  vector<LogicalType> input_table_types,
@@ -284,8 +316,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 	unique_ptr<FunctionData> bind_data;
 	vector<LogicalType> return_types;
 	vector<Identifier> return_names;
-	auto constexpr ordinality_name = "ordinality";
-	string ordinality_column_name = ordinality_name;
+	string ordinality_column_name;
 	optional_idx ordinality_column_id;
 	// the function binder has placed them already, but a direct bind may not have done so
 	table_function.GetSignature().FillNamedDefaults(context, named_parameters);
@@ -338,19 +369,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		}
 		bind_data = table_function.bind(context, bind_input, return_types, return_names);
 		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
-			// check if column name 'ordinality' already exists and if so, replace it iteratively until free name is
-			// found
-			identifier_set_t ci_return_names;
-			idx_t ordinality_name_suffix = 0;
-			for (auto &n : return_names) {
-				ci_return_names.insert(n);
-			}
-			for (auto &n : column_name_alias) {
-				ci_return_names.insert(n);
-			}
-			while (ci_return_names.find(Identifier(ordinality_column_name)) != ci_return_names.end()) {
-				ordinality_column_name = ordinality_name + to_string(ordinality_name_suffix++);
-			}
+			ordinality_column_name = GetOrdinalityColumnName(return_names, column_name_alias);
 			if (!correlated_columns.empty()) {
 				return_types.emplace_back(LogicalType::BIGINT);
 				return_names.emplace_back(ordinality_column_name);
@@ -410,10 +429,8 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		AddPostgresSetofColumnAlias(bind_context, bind_index, setof_column_name);
 
 		auto window_index = GenerateTableIndex();
-		auto window = make_uniq<duckdb::LogicalWindow>(window_index, optional_idx());
-		auto row_number = GetBuiltinWindowFunction(context, RowNumberFun::Name, {})->Bind(context);
-		row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
-		row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
+		auto window = CreateOrdinalityWindow(context, window_index, std::move(get));
+		auto &row_number = window->expressions[0];
 		Identifier ordinality_alias(ordinality_column_name);
 		if (return_names.size() < column_name_alias.size()) {
 			row_number->SetAlias(column_name_alias[return_names.size()]);
@@ -423,9 +440,7 @@ BoundStatement Binder::BindTableFunctionInternal(BoundTableFunction &table_funct
 		}
 		return_names.push_back(ordinality_alias);
 		return_types.push_back(LogicalType::BIGINT);
-		window->expressions.push_back(std::move(row_number));
 		window->types.push_back(LogicalType::BIGINT);
-		window->children.push_back(std::move(get));
 		bind_context.AddGenericBinding(window_index, Identifier(function_name), {ordinality_alias},
 		                               {LogicalType::BIGINT});
 
@@ -495,6 +510,17 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 			error.Throw();
 		}
 
+		if (ref.with_ordinality == OrdinalityType::WITH_ORDINALITY) {
+			if (!binder->correlated_columns.empty()) {
+				throw BinderException(ref, "WITH ORDINALITY is not supported for correlated table macros");
+			}
+			auto ordinality_column_name = GetOrdinalityColumnName(query.names, ref.column_name_alias);
+			auto window = CreateOrdinalityWindow(context, GenerateTableIndex(), std::move(query.plan));
+			query.names.emplace_back(ordinality_column_name);
+			query.types.push_back(LogicalType::BIGINT);
+			query.plan = LogicalProjection::CreateIdentity(GenerateTableIndex(), std::move(window));
+		}
+
 		auto bind_index = query.plan->GetRootIndex();
 		// string alias;
 		string alias =
@@ -503,6 +529,7 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		// remember ref here is TableFunctionRef and NOT base class
 		bind_context.AddSubquery(bind_index, Identifier(alias), ref, query);
 		MoveCorrelatedExpressions(*binder);
+
 		return query;
 	}
 	D_ASSERT(func_catalog.type == CatalogType::TABLE_FUNCTION_ENTRY);
