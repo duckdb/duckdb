@@ -908,6 +908,20 @@ TEST_CASE("Stable C++API: virtual catalog constraints name columns of their tabl
 	}
 }
 
+TEST_CASE("Stable C++API: virtual catalog foreign key positions use the primary key order",
+          "[cpp_api][cpp_api_vcatalog]") {
+	auto db = Instance(":memory:");
+	auto conn = db.Connect();
+	auto catalog = VirtualCatalog::Create<ConstrainedDatabase>(conn.GetFactory(), "vconstrained");
+	conn.Register(catalog);
+
+	conn.Execute("ATTACH 'x' AS v (TYPE vconstrained, constraint 'FOREIGN KEY (value) REFERENCES other', other "
+	             "'PRIMARY KEY (id)')")
+	    .Drain();
+	REQUIRE(QueryBigint(conn, "SELECT count(*) FROM information_schema.key_column_usage WHERE table_catalog = 'v' "
+	                          "AND table_name = 't' AND position_in_unique_constraint = 1") == 1);
+}
+
 TEST_CASE("Stable C++API: virtual catalog create callbacks keep the check mode of a constraint",
           "[cpp_api][cpp_api_vcatalog]") {
 	auto db = Instance(":memory:");
