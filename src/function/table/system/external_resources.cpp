@@ -1,12 +1,10 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
-#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
@@ -298,21 +296,16 @@ static unique_ptr<FunctionData> RegisterExternalResourceBind(ClientContext &cont
 			resource.attached_db_type = StringValue::Get(np.second);
 		} else if (key == "deleter_function") {
 			// Qualify against the registering connection's search path: teardown runs the deleter on a separate
-			// internal connection. Fall back to the name as given when it does not resolve (yet) - the defining
-			// extension may not be loaded at registration time.
+			// internal connection. Fall back to the name as given with no captured path when it does not resolve
+			// (yet) - the defining extension may not be loaded at registration time - so the type's search path
+			// applies at teardown.
 			auto deleter = StringValue::Get(np.second);
 			auto qualified = QualifyTableCallback(context, deleter);
 			resource.deleter_function = qualified.empty() ? deleter : qualified;
 			if (!qualified.empty()) {
-				// The deleter resolves here, so the names in its body must also keep resolving as they do on
-				// this connection: capture its search path for the teardown. The default path is captured as
-				// the default entry, so an empty capture always means a type-derived deleter.
-				auto &search_path = *ClientData::Get(context).catalog_search_path;
-				auto set_paths = search_path.GetSetPaths();
-				if (set_paths.empty()) {
-					set_paths.push_back(search_path.GetDefault());
-				}
-				resource.deleter_search_path = CatalogSearchEntry::ListToString(set_paths);
+				// The names in the deleter's body resolve at teardown: store the search path they run under,
+				// into the deleter's own database (see CaptureDeleterSearchPath).
+				resource.deleter_search_path = CaptureDeleterSearchPath(context, qualified, resource.type);
 			}
 		}
 	}

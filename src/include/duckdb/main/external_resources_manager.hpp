@@ -59,9 +59,10 @@ struct ExternalResource {
 	//! Stored fully qualified where possible, see QualifyTableCallback.
 	string deleter_function;
 	Value deleter_payload;
-	//! The search path of the connection that gave the deleter, captured when its name resolved there, so the
-	//! names in its body keep resolving as they did when it was given. Empty for a deleter derived from the
-	//! type, whose captured search path applies instead.
+	//! The search path the deleter's body runs under at teardown: the registering connection's entries into
+	//! the deleter's own database (each stored with its catalog name), or that database's default schema when
+	//! the connection had none - see CaptureDeleterSearchPath. Empty for a deleter derived from the type (or
+	//! equal to its destroy function), whose captured search path applies instead.
 	string deleter_search_path;
 	//! True for a record REGISTER made without resolving its type. DESTROY derives the deleter of such a
 	//! record from the type; a record registered with an empty deleter on purpose has no teardown.
@@ -73,6 +74,13 @@ struct ExternalResource {
 //! teardown runs the deleter on a separate internal connection, under a search path that need not match the
 //! one in effect at registration. Returns empty if the callback cannot be resolved.
 string QualifyTableCallback(ClientContext &context, const string &name);
+
+//! The search path to store with a caller-given deleter (already resolved to `qualified_deleter`): the
+//! registering connection's entries into the deleter's own database, each database-qualified, so the deleter's
+//! body runs against the database the deleter lives in wherever teardown runs; the database's default schema
+//! when the connection has no entry into it. Empty for the type's own destroy function, whose captured search
+//! path applies instead.
+string CaptureDeleterSearchPath(ClientContext &context, const string &qualified_deleter, const string &type_name);
 
 //! A deleter binding for an external resource: runs `<deleter_function>(<deleter_payload>)` to tear the
 //! resource down. Used to reap a resource on a failed CREATE and to run DESTROY.

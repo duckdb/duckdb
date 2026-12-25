@@ -2,6 +2,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/entry_lookup_info.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -10,8 +11,10 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
@@ -60,19 +63,21 @@ void ResourceDeleter::Delete() {
 	// On a separate internal connection, since the current connection's context lock is held.
 	auto con = CreateExternalResourceCallbackConnection(db, nullptr);
 	// The deleter's own name was qualified at registration, but the names inside its body were not: they
-	// resolve on this fresh connection, so re-apply the search path captured with the deleter when it was
-	// given, and the type's otherwise. A path that no longer applies (its catalog was detached) fails the
-	// teardown rather than resolving the body against the wrong catalog.
-	auto search_path = deleter_search_path;
+	// resolve on this fresh connection, so re-apply the search path stored with the deleter - the path into
+	// the database the deleter lives in - and the type's for a type-derived deleter. A path that no longer
+	// applies (its catalog was detached) fails the teardown rather than resolving the body against the wrong
+	// catalog.
+	string applied_path;
 	string error;
 	try {
-		if (!search_path.empty()) {
-			ApplySearchPath(*con, search_path, "the deleter's captured", "external resource teardown");
+		if (!deleter_search_path.empty()) {
+			ApplySearchPath(*con, deleter_search_path, "the deleter's captured", "external resource teardown");
+			applied_path = deleter_search_path;
 		} else {
 			auto type = ExternalResourceTypeRegistry::Get(db).Lookup(resource_type);
 			if (type) {
-				search_path = type->search_path;
 				ApplyTypeSearchPath(*con, *type, "external resource teardown");
+				applied_path = type->search_path;
 			}
 		}
 		auto result = con->Query(sql);
@@ -86,8 +91,9 @@ void ResourceDeleter::Delete() {
 	           Value::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR, vector<Value>(), vector<Value>()));
 	if (!error.empty()) {
 		// A failed teardown is a leak, so fail loudly and say how to retry it manually. The retry statement
-		// carries the search path the teardown would use, so it runs the deleter's body against the same names.
-		auto retry = search_path.empty() ? sql : "SET search_path = " + Value(search_path).ToSQLString() + "; " + sql;
+		// carries the search path only when this teardown applied it: a path that did not apply would only
+		// fail the retry's SET, while the query alone may still work.
+		auto retry = applied_path.empty() ? sql : "SET search_path = " + Value(applied_path).ToSQLString() + "; " + sql;
 		throw IOException("external resource teardown failed: %s. The resource was NOT torn down; run `%s;` "
 		                  "to retry the teardown",
 		                  error, retry);
@@ -119,7 +125,7 @@ void ApplyTypeSearchPath(Connection &con, const ExternalResourceType &type, cons
 
 string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> caller_context,
                               const ExternalResourceType &type, const string &caller) {
-	if (type.destroy_function.empty() || type.search_path.empty()) {
+	if (type.destroy_function.empty()) {
 		return type.destroy_function;
 	}
 	auto con = CreateExternalResourceCallbackConnection(db, caller_context);
@@ -128,6 +134,48 @@ string ResolveDestroyFunction(DatabaseInstance &db, optional_ptr<ClientContext> 
 	auto qualified = QualifyTableCallback(*con->context, type.destroy_function);
 	con->Commit();
 	return qualified.empty() ? type.destroy_function : qualified;
+}
+
+string CaptureDeleterSearchPath(ClientContext &context, const string &qualified_deleter, const string &type_name) {
+	auto &db = DatabaseInstance::GetDatabase(context);
+	auto type = ExternalResourceTypeRegistry::Get(db).Lookup(type_name);
+	if (type && !type->destroy_function.empty() &&
+	    ResolveDestroyFunction(db, &context, *type, "register_external_resource") == qualified_deleter) {
+		// The type's own destroy function: no capture, so the type's search path applies.
+		return string();
+	}
+	auto deleter_catalog = QualifiedName::Parse(qualified_deleter).Catalog();
+	// The deleter runs against the database it lives in: keep the registering connection's entries into that
+	// database, each stored with its catalog name so it keeps meaning that database wherever teardown runs.
+	auto &search_path = *ClientData::Get(context).catalog_search_path;
+	auto entries = search_path.GetSetPaths();
+	if (entries.empty()) {
+		entries.push_back(search_path.GetDefault());
+	}
+	auto default_catalog = DatabaseManager::TryGetDefaultDatabase(context);
+	vector<CatalogSearchEntry> captured;
+	for (auto &entry : entries) {
+		auto catalog = entry.GetCatalog().empty() ? default_catalog : entry.GetCatalog();
+		if (catalog != deleter_catalog) {
+			continue;
+		}
+		captured.push_back(CatalogSearchEntry::FromSchemaPath(std::move(catalog), entry.GetSchemaPath(),
+		                                                      entry.DefaultSchemaPrecedence()));
+	}
+	if (captured.empty()) {
+		// The connection was not looking at the deleter's database at all: its own default schema, rather
+		// than this connection's unrelated path.
+		Identifier schema(DEFAULT_SCHEMA);
+		auto catalog_entry = Catalog::GetCatalogEntry(context, deleter_catalog);
+		if (catalog_entry) {
+			auto default_schema = catalog_entry->GetDefaultSchema();
+			if (default_schema) {
+				schema = *default_schema;
+			}
+		}
+		captured.emplace_back(deleter_catalog, std::move(schema));
+	}
+	return CatalogSearchEntry::ListToString(captured);
 }
 
 string QualifyTableCallback(ClientContext &context, const string &name) {
@@ -231,17 +279,27 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 			    instance.name, DeregisterCall(existing));
 		}
 		if (!instance.lazy && (existing.uri != instance.uri || existing.attached_db_type != instance.attached_db_type ||
-		                       existing.deleter_function != instance.deleter_function)) {
+		                       existing.deleter_function != instance.deleter_function ||
+		                       existing.deleter_search_path != instance.deleter_search_path)) {
 			// An unset field was registered as NULL, so it is named as NULL, not as an empty string.
 			auto field = [](const string &value) {
 				return value.empty() ? string("NULL") : Value(value).ToSQLString();
 			};
+			// The search path is derived, not a parameter: name it only when it is what differs.
+			string path_difference;
+			if (existing.deleter_function == instance.deleter_function &&
+			    existing.deleter_search_path != instance.deleter_search_path) {
+				path_difference =
+				    StringUtil::Format(" (its teardown runs under search path %s, this registration's would run "
+				                       "under %s)",
+				                       field(existing.deleter_search_path), field(instance.deleter_search_path));
+			}
 			throw InvalidInputException(
 			    "external resource \"%s\" is already registered with uri := %s, attached_db_type := %s and "
-			    "deleter_function := %s. A record cannot be changed in place: run %s to free it, then register "
+			    "deleter_function := %s%s. A record cannot be changed in place: run %s to free it, then register "
 			    "again",
 			    instance.name, field(existing.uri), field(existing.attached_db_type), field(existing.deleter_function),
-			    DeregisterCall(existing));
+			    path_difference, DeregisterCall(existing));
 		}
 		return false;
 	}
