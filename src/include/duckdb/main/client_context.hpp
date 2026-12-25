@@ -86,7 +86,12 @@ struct StatementSignature {
 };
 
 //! Interrupt state for the client context
-enum class ClientInterruptState : uint8_t { NOT_INTERRUPTED, INTERRUPTED, INTERRUPTS_SUPPRESSED };
+enum class ClientInterruptState : uint8_t {
+	NOT_INTERRUPTED,
+	INTERRUPTED,
+	INTERRUPTS_SUPPRESSED,
+	INTERRUPTED_WHILE_SUPPRESSED
+};
 
 //! The ClientContext holds information relevant to the current client session
 //! during execution
@@ -124,7 +129,7 @@ public:
 	atomic<ClientInterruptState> interrupt_state {ClientInterruptState::NOT_INTERRUPTED};
 	//! The deadline for the current query (milliseconds since epoch)
 	optional_idx query_deadline;
-	//! For an internal connection created on behalf of another client: the outermost client, whose interrupts and
+	//! For an internal connection created on behalf of another client: the immediate caller, whose interrupts and
 	//! query deadline also apply. An internal connection runs within a query of its base client.
 	shared_ptr<ClientContext> base_context;
 	//! The number of internal connections between this client and its base client (0 for a base client)
@@ -162,8 +167,7 @@ public:
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
-	//! Suppress all further interrupts for the current query, including its max_execution_time deadline (called after
-	//! irreversible operations like COMMIT)
+	//! Defer cancellation for the current statement, retaining it for later statements in the same query.
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
@@ -333,6 +337,11 @@ public:
 	DUCKDB_API LogicalType ParseLogicalType(const string &type);
 
 private:
+	//! Discard stale cancellation unless an open query still owns it.
+	void BeginStandaloneOperation();
+	//! End statement-scoped suppression while preserving deferred cancellation.
+	void RestoreInterrupts();
+
 	//! Rolls back the active transaction (if any) without throwing, while the context is still fully alive
 	void RollbackActiveTransaction();
 

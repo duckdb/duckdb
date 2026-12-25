@@ -17,6 +17,23 @@ namespace duckdb {
 
 namespace {
 
+class TransactionInterruptGuard {
+public:
+	explicit TransactionInterruptGuard(ClientContext &context_p)
+	    : context(context_p), previous(context.interrupt_state.exchange(ClientInterruptState::INTERRUPTS_SUPPRESSED)) {
+	}
+	~TransactionInterruptGuard() {
+		auto state = context.interrupt_state.exchange(previous);
+		if (state == ClientInterruptState::INTERRUPTED_WHILE_SUPPRESSED) {
+			context.Interrupt();
+		}
+	}
+
+private:
+	ClientContext &context;
+	ClientInterruptState previous;
+};
+
 //! Marks the transaction context as ending a transaction for as long as it lives.
 struct EndingTransaction {
 	explicit EndingTransaction(bool &ending_p) : ending(ending_p), previous(ending_p) {
@@ -118,6 +135,7 @@ void TransactionContext::Commit() {
 		throw TransactionException("failed to commit: no transaction active");
 	}
 	EndingTransaction ending_transaction(ending);
+	TransactionInterruptGuard interrupt_guard(context);
 	autocheckpoint_error = ErrorData();
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
@@ -184,6 +202,7 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 		throw TransactionException("failed to rollback: no transaction active");
 	}
 	EndingTransaction ending_transaction(ending);
+	TransactionInterruptGuard interrupt_guard(context);
 	const bool was_inherited = inherited;
 	auto transaction = TakeCurrentTransaction();
 	ClearTransaction();
