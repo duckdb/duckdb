@@ -2260,10 +2260,9 @@ void PhysicalHashJoin::SourceFinished(ClientContext &context, GlobalSourceState 
 	if (context.IsInterrupted()) {
 		return;
 	}
-	// The source may be finished before GetData is called, e.g. when a LIMIT
-	// is satisfied by the probe side. Release the build side in that case,
-	// mirroring what GetData does for joins that do not propagate it.
+	// Release the build side here, since a LIMIT can finish the source before GetData is called.
 	auto &sink = sink_state->Cast<HashJoinGlobalSinkState>();
+	// Other tasks may still read the build side of an external join or of a join that emits build rows.
 	if (sink.external || PropagatesBuildSide(join_type)) {
 		return;
 	}
