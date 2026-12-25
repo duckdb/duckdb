@@ -12,6 +12,7 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/planner/binder.hpp"
 
@@ -82,6 +83,28 @@ unique_ptr<FunctionLocalState> NextValLocalFunction(ExpressionState &state, cons
 	auto &sequence = info.sequence;
 	auto &transaction = DuckTransaction::Get(context, sequence.catalog);
 	return make_uniq<NextValLocalState>(transaction, sequence);
+}
+
+//! Advancing the sequence writes to the transaction, which must be registered as a database modification even when
+//! the statement's own properties do not register it (e.g. a bind-time fold of a table function argument in a
+//! PREPARE). The registration acquires the transaction manager's lock, so it must happen here rather than during
+//! execution: execution can run under a table lock that the transaction manager's commit takes in the opposite
+//! order (e.g. the default of an added column is evaluated under the table's append lock).
+unique_ptr<FunctionLocalState> NextValModifyLocalFunction(ExpressionState &state, const BoundFunctionExpression &expr,
+                                                          optional_ptr<const FunctionData> bind_data) {
+	auto result = NextValLocalFunction(state, expr, bind_data);
+	if (!result) {
+		return result;
+	}
+	auto &context = state.GetClientContext();
+	auto &sequence = result->Cast<NextValLocalState>().sequence;
+	auto &db = sequence.ParentCatalog().GetAttached();
+	if (db.IsReadOnly()) {
+		throw InvalidInputException("Cannot update sequence %s in database %s which is attached in read-only mode!",
+		                            sequence.name, db.GetName());
+	}
+	MetaTransaction::Get(context).ModifyDatabase(context, db, DatabaseModificationType::SEQUENCE);
+	return result;
 }
 
 template <class OP>
@@ -180,7 +203,7 @@ ScalarFunction NextvalFun::GetFunction() {
 	next_val.SetSerializeCallback(Serialize);
 	next_val.SetDeserializeCallback(Deserialize);
 	next_val.SetModifiedDatabasesCallback(NextValModifiedDatabases);
-	next_val.SetInitStateCallback(NextValLocalFunction);
+	next_val.SetInitStateCallback(NextValModifyLocalFunction);
 	next_val.SetVolatile();
 	next_val.SetFallible();
 	next_val.SetRequiresOrderedExecution(true);
@@ -210,7 +233,7 @@ ScalarFunctionSet SetvalFun::GetFunctions() {
 	set_val.SetSerializeCallback(Serialize);
 	set_val.SetDeserializeCallback(Deserialize);
 	set_val.SetModifiedDatabasesCallback(NextValModifiedDatabases);
-	set_val.SetInitStateCallback(NextValLocalFunction);
+	set_val.SetInitStateCallback(NextValModifyLocalFunction);
 	set_val.SetVolatile();
 	set_val.SetFallible();
 	set_val.SetRequiresOrderedExecution(true);
