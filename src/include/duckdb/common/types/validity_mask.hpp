@@ -111,12 +111,25 @@ public:
 		return CountValid(count) == 0;
 	}
 
+	//! Whether all rows in [from, to) are valid
 	inline bool CheckAllValid(idx_t to, idx_t from) const {
-		if (CannotHaveNull()) {
+		if (CannotHaveNull() || from >= to) {
 			return true;
 		}
-		for (idx_t i = from; i < to; i++) {
-			if (!RowIsValid(i)) {
+		D_ASSERT(to <= capacity);
+		const auto first_entry = from / BITS_PER_VALUE;
+		const auto last_entry = (to - 1) / BITS_PER_VALUE;
+		for (idx_t entry_idx = first_entry; entry_idx <= last_entry; entry_idx++) {
+			auto entry = GetValidityEntryUnsafe(entry_idx);
+			if (entry_idx == first_entry) {
+				// ignore the rows before the range
+				entry |= EntryWithValidBits(from % BITS_PER_VALUE);
+			}
+			if (entry_idx == last_entry && to % BITS_PER_VALUE != 0) {
+				// ignore the rows after the range
+				entry |= static_cast<V>(~EntryWithValidBits(to % BITS_PER_VALUE));
+			}
+			if (!AllValid(entry)) {
 				return false;
 			}
 		}
