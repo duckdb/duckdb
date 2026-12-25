@@ -86,6 +86,7 @@ static yyjson_mut_val *ComputeDiff(yyjson_mut_doc *doc, yyjson_val *old_val, yyj
 //! Compute the minimal RFC 7396 merge patch that transforms old_val into new_val.
 //! Both objects: returns the structural diff (or empty object {} if equal).
 //! Otherwise: returns a copy of new_val.
+//! Note: RFC 7396 merge patch treats null values as deletions, so null-valued members cannot round-trip.
 static yyjson_mut_val *MergePatchDiff(yyjson_mut_doc *doc, yyjson_val *old_val, yyjson_val *new_val) {
 	if (yyjson_is_obj(old_val) && yyjson_is_obj(new_val)) {
 		auto diff = ComputeDiff(doc, old_val, new_val);
