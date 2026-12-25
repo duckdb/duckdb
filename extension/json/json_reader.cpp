@@ -1289,38 +1289,21 @@ idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 
 bool JSONReader::HasMoreInput(JSONReaderScanState &scan_state) {
 	D_ASSERT(scan_state.scan_count != 0 || scan_state.buffer_offset >= scan_state.buffer_size);
+	auto &buffer_offset = scan_state.buffer_offset;
 	while (true) {
-		auto &buffer_ptr = scan_state.buffer_ptr;
-		auto &buffer_offset = scan_state.buffer_offset;
-		auto &buffer_size = scan_state.buffer_size;
-		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-		if (buffer_offset < buffer_size) {
-			// The closing bracket of an array may still be pending after its last element
-			if (scan_state.pending_array_value_size.IsValid()) {
-				const auto delimiter = buffer_ptr[buffer_offset];
-				if (delimiter == ']') {
-					scan_state.pending_array_value_size = optional_idx();
-					if (skip_feature_collection_prefix) {
-						// Anything after the "features" array is not ours to read
-						buffer_offset = buffer_size;
-						scan_state.skip_remainder_of_file = true;
-						continue;
-					}
-					++buffer_offset;
-					continue;
-				}
+		SkipWhitespace(scan_state.buffer_ptr, buffer_offset, scan_state.buffer_size);
+		if (buffer_offset < scan_state.buffer_size) {
+			if (!scan_state.pending_array_value_size.IsValid() || scan_state.buffer_ptr[buffer_offset] != ']') {
+				return true;
 			}
-			return true;
-		}
-		// the buffer is exhausted - fetch the next one without parsing it
-		if (scan_state.skip_remainder_of_file) {
-			return false;
-		}
-		if (!scan_state.is_first_scan) {
-			scan_state.ResetForNextParse();
-		}
-		scan_state.is_first_scan = false;
-		if (!ReadNextBuffer(scan_state)) {
+			if (skip_feature_collection_prefix) {
+				// Anything after the "features" array is not ours to read
+				return false;
+			}
+			// Skip the closing bracket of the array
+			scan_state.pending_array_value_size = optional_idx();
+			++buffer_offset;
+		} else if (scan_state.skip_remainder_of_file || !ReadNextBuffer(scan_state)) {
 			return false;
 		}
 	}

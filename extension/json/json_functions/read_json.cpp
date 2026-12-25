@@ -308,8 +308,7 @@ void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &opt
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
 	                                           options.map_inference_threshold);
 	if (sample_truncated) {
-		// NULL-only nodes may still hold non-NULL values later, so widen them to VARCHAR. This has to happen
-		// after the type is chosen: VARCHAR combines with any other type and would turn a MAP into a STRUCT.
+		// after the type is chosen: VARCHAR does not match nested types and would turn a MAP into a STRUCT.
 		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
 	}
 
