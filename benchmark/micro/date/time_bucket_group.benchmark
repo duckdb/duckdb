@@ -1,0 +1,22 @@
+# name: benchmark/micro/date/time_bucket_group.benchmark
+# description: Group shuffled timestamps into hourly buckets over 90 days
+# group: [date]
+
+name Time Bucket Group By Hour
+group date
+
+load
+CREATE TABLE events AS
+SELECT TIMESTAMP '2025-01-01' + ((i * 104729) % (90 * 86400)) * INTERVAL '1 second' AS ts
+FROM range(60000000) t(i);
+
+run
+SELECT count(*), sum(c)
+FROM (
+    SELECT time_bucket(INTERVAL '1 hour', ts) AS bucket, count(*) AS c
+    FROM events
+    GROUP BY bucket
+)
+
+result II
+2160	60000000
