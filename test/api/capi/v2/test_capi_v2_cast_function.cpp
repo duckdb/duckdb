@@ -268,34 +268,6 @@ std::string CastQueryText(duckdb_v2_connection_handle conn, std::string_view sql
 	return out;
 }
 
-// Runs a query to exhaustion, returning the code the failure surfaced with (execution is lazy, so a runtime
-// failure only shows up while stepping).
-DUCKDB_V2_ERROR CastQueryError(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result);
-	if (rc != DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_result_destroy(&result);
-		return rc;
-	}
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, nullptr);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
-	return rc;
-}
-
 // out[i] = in[i]: an identity scalar function used to observe implicit argument conversion.
 void IdentityExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle,
                   duckdb_v2_error_info_handle *err) {
@@ -381,7 +353,7 @@ TEST_CASE("V2 cast: normal casts abort, try casts yield NULL", "[capi_v2][cast_f
 
 	// A normal cast: the callback's error aborts the query, and its code round-trips.
 	last_cast_mode = DUCKDB_V2_CAST_MODE_MAX_ENUM;
-	REQUIRE(CastQueryError(fx.conn, "SELECT CAST('not-a-temp' AS TEMPERATURE)") == DUCKDB_V2_ERROR_TYPE_CONVERSION);
+	REQUIRE(RunSql(fx.conn, "SELECT CAST('not-a-temp' AS TEMPERATURE)") == DUCKDB_V2_ERROR_TYPE_CONVERSION);
 	REQUIRE(last_cast_mode == DUCKDB_V2_CAST_MODE_NORMAL);
 
 	// A try cast: the error is discarded and the row the callback left NULL is kept.
@@ -409,7 +381,7 @@ TEST_CASE("V2 cast: implicit cast cost governs argument conversion", "[capi_v2][
 		duckdb_v2_logical_type_destroy(&integer);
 
 		REQUIRE(CastQueryText(fx.conn, "SELECT reading(CAST('30C' AS TEMPERATURE))::VARCHAR") == "30");
-		REQUIRE(CastQueryError(fx.conn, "SELECT reading(v) FROM (VALUES ('30C')) t(v)") != DUCKDB_V2_ERROR_NONE);
+		REQUIRE(RunSql(fx.conn, "SELECT reading(v) FROM (VALUES ('30C')) t(v)") != DUCKDB_V2_ERROR_NONE);
 	}
 
 	// A non-negative cost makes the same cast available to the binder.

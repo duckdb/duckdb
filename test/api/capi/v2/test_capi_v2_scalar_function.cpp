@@ -1507,29 +1507,6 @@ void DoubleExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_conte
 	}
 }
 
-// Runs a statement to completion, returning the code it failed with: execution is lazy
-DUCKDB_V2_ERROR RunToCompletion(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
-	auto rc = Query(conn, sql, &result);
-	auto status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		rc = duckdb_v2_result_step(result, &chunk, &status, nullptr);
-		if (chunk) {
-			duckdb_v2_data_chunk_destroy(&chunk);
-		}
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, nullptr);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
-	return rc;
-}
-
 duckdb_v2_scalar_function_handle MakeIntFunction(EnvFixture &fx, std::string_view name, idx_t parameters,
                                                  duckdb_v2_scalar_function_exec_callback_fn exec,
                                                  duckdb_v2_scalar_function_bind_callback_fn bind = nullptr) {
@@ -1582,8 +1559,8 @@ TEST_CASE("V2 scalar: argument monotonicity and bind-time properties", "[capi_v2
 	REQUIRE(bind_monotonicity_rc == DUCKDB_V2_ERROR_NONE);
 
 	// the call is consistent within a query only, which an index expression refuses
-	REQUIRE(RunToCompletion(fx.conn, "CREATE TABLE t (i INTEGER)") == DUCKDB_V2_ERROR_NONE);
-	REQUIRE(RunToCompletion(fx.conn, "CREATE INDEX idx ON t (c_double(i))") != DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "CREATE TABLE t (i INTEGER)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(fx.conn, "CREATE INDEX idx ON t (c_double(i))") != DUCKDB_V2_ERROR_NONE);
 }
 
 namespace {

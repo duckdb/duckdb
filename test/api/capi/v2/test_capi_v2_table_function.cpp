@@ -87,25 +87,8 @@ duckdb_v2_logical_type_handle MakeTypeInCallback(duckdb_v2_context_handle contex
 
 // The message of a failing query, or the empty string when it succeeded.
 std::string QueryError(duckdb_v2_connection_handle conn, std::string_view sql) {
-	duckdb_v2_result_handle result = nullptr;
 	duckdb_v2_error_info_handle err = nullptr;
-	auto rc = Query(conn, sql, &result, &err);
-	// Streaming execution is lazy: the failure only surfaces once stepping reaches it, which may
-	// take several rounds. Drain until something fails or the stream ends.
-	while (rc == DUCKDB_V2_ERROR_NONE) {
-		duckdb_v2_data_chunk_handle chunk = nullptr;
-		DUCKDB_V2_RESULT_STEP_STATUS status = DUCKDB_V2_RESULT_STEP_STATUS_WAITING;
-		rc = duckdb_v2_result_step(result, &chunk, &status, &err);
-		duckdb_v2_data_chunk_destroy(&chunk);
-		if (rc != DUCKDB_V2_ERROR_NONE || status == DUCKDB_V2_RESULT_STEP_STATUS_FINISHED ||
-		    status == DUCKDB_V2_RESULT_STEP_STATUS_CANCELLED) {
-			break;
-		}
-		if (status == DUCKDB_V2_RESULT_STEP_STATUS_WAITING) {
-			rc = duckdb_v2_result_wait(result, &err);
-		}
-	}
-	duckdb_v2_result_destroy(&result);
+	auto rc = RunSql(conn, sql, &err);
 	std::string message;
 	if (rc != DUCKDB_V2_ERROR_NONE && err) {
 		const char *text = nullptr;

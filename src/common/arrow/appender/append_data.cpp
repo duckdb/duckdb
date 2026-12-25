@@ -45,8 +45,12 @@ void ArrowAppendData::AppendChild(const Vector &input, idx_t from, idx_t to, idx
 }
 
 //! Whether appending a value of this type can throw, which must not happen for a value nobody can see. This is the case
-//! for a UHUGEINT exported as the decimal128 of format version 1.0, which cannot hold values of 2^127 and above
+//! for an INTERVAL whose microseconds overflow the Arrow interval's int64 nanosecond field, and for a UHUGEINT exported
+//! as the decimal128 of format version 1.0, which cannot hold values of 2^127 and above
 static bool AppendRejectsValues(const LogicalType &type, const ClientProperties &options) {
+	if (TypeVisitor::Contains(type, LogicalTypeId::INTERVAL)) {
+		return true;
+	}
 	if (options.arrow_lossless_conversion || options.arrow_output_version >= ArrowFormatVersion::V1_1) {
 		return false;
 	}
