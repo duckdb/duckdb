@@ -1108,23 +1108,20 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
-TEST_CASE("Cached database and file blocks leave the sink's states resident", "[radix_ht_sink]") {
+TEST_CASE("Cached database blocks leave the sink's states resident", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
 	fixture.SetPayload(Value(string(1024, 'p')));
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink();
-	// Scans leave database and file blocks cached until the pool is full, and the pool drops them without a write
+	// Scans leave database blocks cached until the pool is full, and the pool drops them without a write
 	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
 	const auto block_size = buffer_manager.GetBlockAllocSize();
 	vector<shared_ptr<BlockHandle>> cached;
 	while (buffer_manager.GetUsedMemory() + block_size <= buffer_manager.GetMaxMemory()) {
-		const auto tag = cached.size() % 2 ? MemoryTag::EXTERNAL_FILE_CACHE : MemoryTag::BASE_TABLE;
-		cached.push_back(buffer_manager.Allocate(tag, block_size).GetBlockHandle());
+		cached.push_back(buffer_manager.Allocate(MemoryTag::BASE_TABLE, block_size).GetBlockHandle());
 	}
-	// Each kind alone leaves less than half the pool to the arenas
-	REQUIRE(global.ArenaBudget(0, true) > buffer_manager.GetMaxMemory() / 2);
 	idx_t groups = STANDARD_VECTOR_SIZE;
 	// Sink the same bytes at every vector size
 	const idx_t rounds = 8 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 1024);
@@ -1167,6 +1164,20 @@ TEST_CASE("Cached blocks keep room to export the sink's states", "[radix_ht_sink
 	REQUIRE(2 * cached_size >= arena_size);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == groups);
+}
+
+TEST_CASE("File read buffers count as held in the arena budget", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	// An uncached file read pins its buffer until the read ends
+	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+	auto read_buffer = buffer_manager.Allocate(MemoryTag::EXTERNAL_FILE_CACHE, buffer_manager.GetMaxMemory() / 2);
+	REQUIRE(global.ArenaBudget(0, true) == global.ArenaBudget());
+	read_buffer.Destroy();
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {

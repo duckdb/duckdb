@@ -357,10 +357,8 @@ idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step, bool free_cached) cons
 	const auto own_exports = MinValue(exported, column_data - MinValue(column_data, foreign));
 	const auto arenas = total_arena_size.load();
 	const auto own_used = arenas + retained + row_size + own_exports;
-	// Cached blocks drop without a write, so those beyond the arenas count as free and the rest stays export room
-	const auto cached = free_cached ? buffer_manager.GetUsedMemory(MemoryTag::BASE_TABLE) +
-	                                      buffer_manager.GetUsedMemory(MemoryTag::EXTERNAL_FILE_CACHE)
-	                                : 0;
+	// Cached database blocks drop without a write, so those beyond the arenas count as free and the rest is export room
+	const auto cached = free_cached ? buffer_manager.GetUsedMemory(MemoryTag::BASE_TABLE) : 0;
 	const auto free_cache = cached - MinValue(cached, arenas);
 	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used + free_cache) + retained);
 	const auto base = MinValue(MinValue(own_limit, MaxValue(db_available, granted)), pool_available);
