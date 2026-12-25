@@ -1,0 +1,119 @@
+# name: test/sql/window/window_distinct_union_interval.test
+# description: Window DISTINCT must group equivalent UNION intervals in input order (#30581)
+# group: [window]
+
+statement ok
+CREATE TABLE t AS
+SELECT id, union_value(k := x) AS v
+FROM (VALUES (1, INTERVAL '2 days'), (2, INTERVAL '48 hours'), (3, INTERVAL '1 day')) t(id, x);
+
+# Sorting by raw interval fields puts one day between the equal values.
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM t ORDER BY id;
+----
+1	1
+2	1
+3	2
+
+# Without the intervening key, raw ordering makes row 2 the predecessor of row 1.
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM t WHERE id < 3 ORDER BY id;
+----
+1	1
+2	1
+
+# Preserve different tags, NULL unions and tagged NULLs when normalizing nested keys.
+statement ok
+CREATE TABLE nested (id INTEGER, v UNION(a INTERVAL[], b INTERVAL[]));
+
+statement ok
+INSERT INTO nested VALUES
+    (1, union_value(a := [INTERVAL '2 days'])),
+    (2, union_value(b := [INTERVAL '2 days'])),
+    (3, NULL),
+    (4, union_value(a := [INTERVAL '48 hours'])),
+    (5, union_value(a := NULL::INTERVAL[])),
+    (6, union_value(a := NULL::INTERVAL[]));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM nested ORDER BY id;
+----
+1	1
+2	2
+3	2
+4	2
+5	3
+6	3
+
+# ORDER BY and DENSE_RANK must use the same key without rewriting the output.
+query ITI
+SELECT id, union_extract(v, 'k')::VARCHAR, dense_rank() OVER (ORDER BY v)
+FROM t ORDER BY v, id;
+----
+3	1 day	1
+1	2 days	2
+2	48:00:00	2
+
+# An unchanged tag can pass through, including a tagged NULL.
+statement ok
+CREATE TABLE mixed (id INTEGER, v UNION(n INTEGER, k INTERVAL));
+
+statement ok
+INSERT INTO mixed VALUES
+    (1, union_value(n := 7)),
+    (2, union_value(k := INTERVAL '2 days')),
+    (3, union_value(n := NULL::INTEGER)),
+    (4, union_value(k := INTERVAL '48 hours')),
+    (5, NULL),
+    (6, union_value(n := 7));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM mixed ORDER BY id;
+----
+1	1
+2	2
+3	3
+4	3
+5	3
+6	3
+
+# Restore fixed-size ARRAY members after list_transform so other tags can pass through.
+statement ok
+CREATE TABLE fixed_size (id INTEGER, v UNION(n INTEGER, k INTERVAL[1]));
+
+statement ok
+INSERT INTO fixed_size VALUES
+    (1, union_value(k := [INTERVAL '2 days']::INTERVAL[1])),
+    (2, union_value(n := 7)),
+    (3, union_value(k := [INTERVAL '48 hours']::INTERVAL[1])),
+    (4, union_value(n := 7));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM fixed_size ORDER BY id;
+----
+1	1
+2	2
+3	2
+4	2
+
+# Normalizing intervals must not apply the default string collation to other UNION fields.
+statement ok
+SET default_collation = 'nocase';
+
+query II
+WITH vals AS (
+    SELECT union_value(s := label)::UNION(k INTERVAL, s VARCHAR) AS direct_value,
+           union_value(k := struct_pack(d := duration, s := label)) AS nested_value
+    FROM (VALUES ('A', INTERVAL '2 days'), ('a', INTERVAL '48 hours'), ('A', INTERVAL '48 hours')) t(label, duration)
+)
+SELECT count(DISTINCT direct_value), count(DISTINCT nested_value) FROM vals;
+----
+2	2
+
+statement ok
+RESET default_collation;
