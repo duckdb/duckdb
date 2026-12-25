@@ -34,8 +34,10 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/execution/index/art/art.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/function/copy_function.hpp"
+#include "duckdb/function/pragma_function.hpp"
 #include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
@@ -1456,6 +1458,10 @@ DUCKDB_CPP_EXTENSION_ENTRY(loadable_extension_demo, loader) {
 
 	RegisterNamedArgumentFunction(loader);
 	RegisterInOutKeywordFunctions(loader);
+	loader.RegisterFunction(PragmaFunction::PragmaStatement(
+	    "test_flush_block_allocator", [](ClientContext &context, const FunctionParameters &) {
+		    BlockAllocator::Get(DatabaseInstance::GetDatabase(context)).FlushAll();
+	    }));
 	AggregateFunction volatile_aggregate(
 	    "test_volatile_aggregate", {LogicalType::INTEGER}, LogicalType::BIGINT,
 	    AggregateFunction::StateSize<VolatileAggregateState>,

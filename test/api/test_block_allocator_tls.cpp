@@ -8,6 +8,7 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/arena_containers/arena_vector.hpp"
+#include "duckdb/common/file_buffer.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/function/table/native_scan_job.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -345,7 +346,69 @@ data_ptr_t CacheTestReallocate(PrivateAllocatorData *data, data_ptr_t pointer, i
 	}
 	return result;
 }
+
+// Return a pointer 64 bytes past a sector boundary, even on systems with naturally aligned allocations.
+struct MisalignedFileBufferAllocator : PrivateAllocatorData {
+	static constexpr idx_t OFFSET = 64;
+	static constexpr auto ALIGNMENT = std::align_val_t(Storage::SECTOR_SIZE);
+	bool fail_allocate = false;
+	idx_t live_bytes = 0;
+
+	static data_ptr_t Allocate(PrivateAllocatorData *data, idx_t size) {
+		auto &state = data->Cast<MisalignedFileBufferAllocator>();
+		if (state.fail_allocate) {
+			return nullptr;
+		}
+		auto base = data_ptr_cast(::operator new(NumericCast<size_t>(size + OFFSET), ALIGNMENT));
+		state.live_bytes += size;
+		return base + OFFSET;
+	}
+	static void Free(PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+		data->Cast<MisalignedFileBufferAllocator>().live_bytes -= size;
+		::operator delete(pointer - OFFSET, ALIGNMENT);
+	}
+	static data_ptr_t Reallocate(PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
+		auto result = Allocate(data, size);
+		if (result) {
+			memcpy(result, pointer, MinValue(old_size, size));
+			Free(data, pointer, old_size);
+		}
+		return result;
+	}
+};
 } // namespace
+
+TEST_CASE("File buffers retain sector alignment across fallback allocations and resizes", "[api][block_allocator]") {
+	constexpr idx_t BLOCK_SIZE = DEFAULT_BLOCK_ALLOC_SIZE;
+	constexpr idx_t HEADER_SIZE = Storage::DEFAULT_BLOCK_HEADER_SIZE;
+	const bool custom = GENERATE(false, true);
+	Allocator fallback(MisalignedFileBufferAllocator::Allocate, MisalignedFileBufferAllocator::Free,
+	                   MisalignedFileBufferAllocator::Reallocate, make_uniq<MisalignedFileBufferAllocator>());
+	auto &control = fallback.GetPrivateData()->Cast<MisalignedFileBufferAllocator>();
+	BlockAllocator allocator(custom ? fallback : Allocator::DefaultAllocator(), BLOCK_SIZE, 4 * BLOCK_SIZE);
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, BLOCK_SIZE / 2 - HEADER_SIZE, HEADER_SIZE);
+		CHECK(AlignPointer<Storage::SECTOR_SIZE>(buffer.InternalBuffer()) == buffer.InternalBuffer());
+		buffer.GetDataMutable()[0] = 42;
+		buffer.GetDataMutable()[buffer.Size() - 1] = 84;
+		if (custom) {
+			control.fail_allocate = true;
+			REQUIRE_THROWS_MATCHES(buffer.Resize(BLOCK_SIZE / 4 - HEADER_SIZE, HEADER_SIZE), std::exception,
+			                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("allocate")));
+			control.fail_allocate = false;
+			REQUIRE(buffer.AllocSize() == BLOCK_SIZE / 2);
+		}
+		for (auto size : {BLOCK_SIZE, 2 * BLOCK_SIZE, BLOCK_SIZE / 2}) {
+			buffer.Resize(size - HEADER_SIZE, HEADER_SIZE);
+			CHECK(buffer.AllocSize() == size);
+			CHECK(AlignPointer<Storage::SECTOR_SIZE>(buffer.InternalBuffer()) == buffer.InternalBuffer());
+			CHECK(buffer.GetData()[0] == 42);
+			CHECK(buffer.GetData()[BLOCK_SIZE / 2 - HEADER_SIZE - 1] == 84);
+		}
+	}
+	allocator.FlushAll();
+	CHECK(control.live_bytes == 0);
+}
 
 #if INTPTR_MAX == INT64_MAX
 TEST_CASE("Exact size classes preserve ownership through resize and reclamation", "[api][allocation_cache]") {
@@ -734,6 +797,67 @@ TEST_CASE("BlockAllocator toggles allocation permission without changing pool ow
 	CHECK((reused == pooled || reused == spare));
 	CHECK(BlockAllocatorTestHelper::IsInPool(allocator, reused));
 	free(reused);
+}
+
+TEST_CASE("Aligned file buffers reuse only compatible cached allocations", "[api][allocation_cache]") {
+	constexpr idx_t SIZE = 512 * 1024;
+	const bool custom = GENERATE(false, true);
+	Allocator fallback(MisalignedFileBufferAllocator::Allocate, MisalignedFileBufferAllocator::Free,
+	                   MisalignedFileBufferAllocator::Reallocate, make_uniq<MisalignedFileBufferAllocator>());
+	BlockAllocator allocator(custom ? fallback : Allocator::DefaultAllocator(), DEFAULT_BLOCK_ALLOC_SIZE, 0);
+	data_ptr_t first;
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		first = buffer.InternalBuffer();
+	}
+	REQUIRE(allocator.GetCachedMemory() == SIZE);
+
+	auto ordinary = allocator.AllocateData(SIZE);
+	CHECK(ordinary != first);
+	allocator.FreeData(ordinary, SIZE);
+	REQUIRE(allocator.GetCachedMemory() == 2 * SIZE);
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		CHECK(buffer.InternalBuffer() == first);
+		CHECK(allocator.GetCachedMemory() == SIZE);
+	}
+	allocator.FlushAll();
+	CHECK(allocator.GetCachedMemory() == 0);
+	CHECK(fallback.GetPrivateData()->Cast<MisalignedFileBufferAllocator>().live_bytes == 0);
+}
+
+TEST_CASE("A loadable extension can flush aligned buffers allocated by the host", "[api][allocation_cache]") {
+	auto &fs = TestLocalFileSystem();
+	auto demo = fs.JoinPath(TestBuildDirectory(), "test/extension/loadable_extension_demo.duckdb_extension");
+	if (!fs.FileExists(demo)) {
+		return;
+	}
+	DBConfig config;
+	config.SetOptionByName("allow_unsigned_extensions", true);
+	config.options.enable_block_allocator = false;
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format("LOAD '%s'", demo)));
+
+	auto &allocator = BlockAllocator::Get(*db.instance);
+	auto &backend = Allocator::Get(*db.instance);
+	allocator.FlushAll();
+	constexpr idx_t SIZE = 64 * 1024 * 1024;
+	{
+		FileBuffer buffer(allocator, FileBufferType::MANAGED_BUFFER, SIZE, 0);
+		CHECK(buffer.InternalBuffer() != nullptr);
+	}
+	REQUIRE(allocator.GetLargeCachedMemory() >= SIZE);
+	const auto mapped = backend.GetMappedMemory();
+	REQUIRE_NO_FAIL(con.Query("PRAGMA test_flush_block_allocator"));
+	CHECK(allocator.GetLargeCachedMemory() == 0);
+	if (mapped.IsValid()) {
+		// Purge the host's arenas to distinguish a released buffer from a leaked one removed from the cache.
+		allocator.FlushAll();
+		const auto after = backend.GetMappedMemory();
+		REQUIRE(after.IsValid());
+		CHECK(after.GetIndex() + SIZE / 2 < mapped.GetIndex());
+	}
 }
 
 TEST_CASE("Allocation cache reuses compatible allocations and releases retained backing", "[api][allocation_cache]") {

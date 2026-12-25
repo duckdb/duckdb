@@ -5,6 +5,9 @@
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/numeric_utils.hpp"
+
+#include <new>
 
 #ifdef DUCKDB_DEBUG_ALLOCATION
 #include "duckdb/common/mutex.hpp"
@@ -22,6 +25,14 @@ data_ptr_t Allocator::DefaultAllocate(PrivateAllocatorData *private_data, idx_t 
 		throw std::bad_alloc();
 	}
 	return data_ptr_cast(default_allocate_result);
+}
+
+data_ptr_t Allocator::DefaultAllocateAligned(idx_t size, idx_t alignment) {
+	return data_ptr_cast(::operator new(NumericCast<size_t>(size), std::align_val_t(alignment), std::nothrow));
+}
+
+void Allocator::DefaultFreeAligned(data_ptr_t pointer, idx_t alignment) {
+	::operator delete(pointer, std::align_val_t(alignment));
 }
 
 void Allocator::DefaultFree(PrivateAllocatorData *private_data, data_ptr_t pointer, idx_t size) {
