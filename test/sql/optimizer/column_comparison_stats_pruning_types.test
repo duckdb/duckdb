@@ -1,0 +1,83 @@
+# name: test/sql/optimizer/column_comparison_stats_pruning_types.test
+# description: Row-group pruning of direct column comparisons for numeric and decimal types
+# group: [optimizer]
+
+statement ok
+ATTACH '{TEST_DIR}/column_comparison_stats_pruning_types.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+USE db;
+
+foreach type <numeric> DECIMAL(4,1) DECIMAL(18,2) DECIMAL(38,2)
+
+statement ok
+CREATE OR REPLACE TABLE t(a {type}, b {type});
+
+statement ok
+INSERT INTO t SELECT 1, 2 FROM range(2048);
+
+statement ok
+INSERT INTO t SELECT 3, 2 FROM range(2048);
+
+statement ok
+INSERT INTO t SELECT 2, 2 FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+foreach op < = >
+
+query II
+EXPLAIN ANALYZE SELECT a FROM t WHERE a {op} b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
+
+endloop
+
+foreach op <= <> >=
+
+query II
+EXPLAIN ANALYZE SELECT a FROM t WHERE a {op} b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 3.*
+
+endloop
+
+query IIIIII
+SELECT (SELECT count(*) FROM t WHERE a < b), (SELECT count(*) FROM t WHERE a <= b), (SELECT count(*) FROM t WHERE a = b),
+       (SELECT count(*) FROM t WHERE a <> b), (SELECT count(*) FROM t WHERE a >= b), (SELECT count(*) FROM t WHERE a > b);
+----
+2048	4096	2048	4096	4096	2048
+
+endloop
+
+foreach type FLOAT DOUBLE
+
+statement ok
+CREATE OR REPLACE TABLE f(a {type}, b {type});
+
+statement ok
+INSERT INTO f SELECT 'nan', 'inf' FROM range(2048);
+
+statement ok
+INSERT INTO f SELECT '-0.0', '0.0' FROM range(2048);
+
+statement ok
+CHECKPOINT db;
+
+foreach op > <> =
+
+query II
+EXPLAIN ANALYZE SELECT a FROM f WHERE a {op} b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
+
+endloop
+
+query IIIIII
+SELECT (SELECT count(*) FROM f WHERE a < b), (SELECT count(*) FROM f WHERE a <= b), (SELECT count(*) FROM f WHERE a = b),
+       (SELECT count(*) FROM f WHERE a <> b), (SELECT count(*) FROM f WHERE a >= b), (SELECT count(*) FROM f WHERE a > b);
+----
+0	2048	2048	2048	4096	2048
+
+endloop
