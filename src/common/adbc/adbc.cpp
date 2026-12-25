@@ -2353,6 +2353,58 @@ struct IngestWriter {
 	idx_t pending_rows = 0;
 };
 
+// Wraps an ingestion in a transaction when the connection is in autocommit mode, and rolls back unless committed.
+// A cancel can interrupt BEGIN, COMMIT or ROLLBACK after the transaction changed, so the connection's state decides.
+class IngestTransaction {
+public:
+	explicit IngestTransaction(duckdb::DuckDBAdbcConnectionWrapper &conn_wrapper)
+	    : conn_wrapper(conn_wrapper), owned(false) {
+	}
+	~IngestTransaction() {
+		for (idx_t attempt = 0; owned && attempt < MAX_ROLLBACK_ATTEMPTS; attempt++) {
+			Execute("ROLLBACK", nullptr);
+			owned = HasActiveTransaction(conn_wrapper);
+		}
+	}
+
+	AdbcStatusCode Begin(struct AdbcError *error) {
+		if (!IsAutoCommit(conn_wrapper)) {
+			return ADBC_STATUS_OK;
+		}
+		auto status = Execute("BEGIN TRANSACTION", error);
+		owned = HasActiveTransaction(conn_wrapper);
+		return status;
+	}
+	AdbcStatusCode Commit(struct AdbcError *error) {
+		if (!owned) {
+			return ADBC_STATUS_OK;
+		}
+		auto status = Execute("COMMIT", error);
+		owned = HasActiveTransaction(conn_wrapper);
+		return status;
+	}
+
+private:
+	static constexpr idx_t MAX_ROLLBACK_ATTEMPTS = 10;
+
+	AdbcStatusCode Execute(const char *query, struct AdbcError *error) {
+		ApiError api_error;
+		auto code = RunQuery(conn_wrapper.connection, query, api_error);
+		if (code == DUCKDB_V2_ERROR_NONE) {
+			return ADBC_STATUS_OK;
+		}
+		if (error) {
+			SetError(error, api_error.Message());
+			AppendDuckDBErrorDetails(error, code);
+		}
+		return IsCancellation(&conn_wrapper, code) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
+	}
+
+private:
+	duckdb::DuckDBAdbcConnectionWrapper &conn_wrapper;
+	bool owned;
+};
+
 static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::DuckDBAdbcConnectionWrapper *conn_wrapper,
                              const char *catalog, const char *table_name, const char *schema,
                              struct ArrowArrayStream *input, struct AdbcError *error, IngestionMode ingestion_mode,
@@ -2434,7 +2486,17 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 	OwnedImporter importer;
 	OwnedSchema table_schema;
 
-	input->get_schema(input, &arrow_schema.schema);
+	auto set_stream_error = [&](const char *what, int stream_code) {
+		const char *stream_message = input->get_last_error ? input->get_last_error(input) : nullptr;
+		SetError(error, std::string("Failed to get ") + what + " from the input stream: (" +
+		                    std::to_string(stream_code) + ") " + strerror(stream_code) + ": " +
+		                    (stream_message ? stream_message : "(unknown error)"));
+	};
+	auto schema_code = input->get_schema(input, &arrow_schema.schema);
+	if (schema_code != 0) {
+		set_stream_error("schema", schema_code);
+		return ADBC_STATUS_INVALID_ARGUMENT;
+	}
 	// Every array becomes a single chunk
 	auto code = CreateImporter(*conn_wrapper, &arrow_schema.schema, 0, &importer.importer, api_error);
 	if (code == DUCKDB_V2_ERROR_NONE) {
@@ -2467,6 +2529,12 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 		SetError(error, api_error.Message());
 		AppendDuckDBErrorDetails(error, code);
 		return IsCancellation(conn_wrapper, code) ? ADBC_STATUS_CANCELLED : ADBC_STATUS_INTERNAL;
+	}
+
+	IngestTransaction transaction(*conn_wrapper);
+	auto begin_status = transaction.Begin(error);
+	if (begin_status != ADBC_STATUS_OK) {
+		return begin_status;
 	}
 
 	// Handle different ingestion modes
@@ -2528,8 +2596,8 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 	// Initialize rows_affected counter if requested
 	int64_t affected = 0;
 
-	input->get_next(input, &arrow_array.array);
-	while (arrow_array.array.release) {
+	auto next_code = input->get_next(input, &arrow_array.array);
+	while (next_code == 0 && arrow_array.array.release) {
 		code = duckdb_v2_arrow_importer_append(importer.importer, &arrow_array.array, true, true, api_error.Out());
 		if (code != DUCKDB_V2_ERROR_NONE) {
 			SetError(error, api_error.Message());
@@ -2557,12 +2625,20 @@ static AdbcStatusCode Ingest(duckdb_v2_connection_handle connection, duckdb::Duc
 			}
 		}
 		arrow_array.Reset();
-		input->get_next(input, &arrow_array.array);
+		next_code = input->get_next(input, &arrow_array.array);
+	}
+	if (next_code != 0) {
+		set_stream_error("next batch", next_code);
+		return ADBC_STATUS_IO;
 	}
 	// The rows that are still collected are written here, so a failure must fail the ingestion
 	code = writer.Flush(api_error);
 	if (code != DUCKDB_V2_ERROR_NONE) {
 		return write_error(code);
+	}
+	auto commit_status = transaction.Commit(error);
+	if (commit_status != ADBC_STATUS_OK) {
+		return commit_status;
 	}
 	if (rows_affected) {
 		*rows_affected = affected;
