@@ -242,3 +242,16 @@ query I
 SELECT length(list_where([1], (SELECT list(true) FROM range(4096))));
 ----
 4096
+
+# A mask entry past the end of the list yields a NULL element whose STRUCT fields are NULL too
+statement ok
+CREATE TABLE struct_lists (id INTEGER, l STRUCT(a INTEGER)[]);
+
+statement ok
+INSERT INTO struct_lists VALUES (1, [{'a': 10}]), (2, [{'a': 20}]);
+
+query III
+SELECT id, list_where(l, [false, true])[1], list_where(l, [false, true])[1].a FROM struct_lists ORDER BY id;
+----
+1	NULL	NULL
+2	NULL	NULL

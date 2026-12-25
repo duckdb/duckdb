@@ -167,7 +167,12 @@ void ListSelectFunction(const DataChunk &args, ExpressionState &state, Vector &r
 		result_entry.Slice(input_entry, result_selection_vec, offset);
 		result_entry.Flatten();
 
-		FlatVector::SetValidity(result_entry, entry_validity_mask);
+		// SetNull also nulls the children of STRUCT and ARRAY entries
+		for (idx_t i = 0; i < offset; i++) {
+			if (!entry_validity_mask.RowIsValid(i)) {
+				FlatVector::SetNull(result_entry, i, true);
+			}
+		}
 	}
 }
 
