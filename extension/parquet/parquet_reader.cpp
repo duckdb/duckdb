@@ -1697,13 +1697,19 @@ uint32_t ParquetReader::ReadDataEncrypted(duckdb_apache::thrift::protocol::TProt
 	                               *encryption_util, aad_crypto_metadata);
 }
 
-static idx_t GetRowGroupOffset(const ParquetReader &reader, idx_t group_idx) {
-	idx_t row_group_offset = 0;
-	auto &row_groups = reader.GetFileMetadata()->row_groups;
-	for (idx_t i = 0; i < group_idx; i++) {
-		row_group_offset += row_groups[i].num_rows;
-	}
-	return row_group_offset;
+idx_t ParquetReader::GetRowGroupOffset(idx_t group_idx) const {
+	CallOnce(row_group_offsets_computed, [&] {
+		auto &row_groups = GetFileMetadata()->row_groups;
+		row_group_offsets.resize(row_groups.size() + 1);
+		idx_t offset = 0;
+		for (idx_t i = 0; i < row_groups.size(); i++) {
+			row_group_offsets[i] = offset;
+			offset += row_groups[i].num_rows;
+		}
+		row_group_offsets[row_groups.size()] = offset;
+	});
+	D_ASSERT(group_idx < row_group_offsets.size());
+	return row_group_offsets[group_idx];
 }
 
 const ParquetRowGroup &ParquetReader::GetGroup(ParquetReaderScanState &state) {
@@ -2214,7 +2220,7 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 	ReadAheadBuffer read_ahead(transport.GetCachingFileHandle(), transport.GetAcceptedColumnGap());
 	for (auto &range : ranges) {
 		if (!read_ahead.read_heads.empty()) {
-			auto &last_head = *read_ahead.read_heads.front();
+			auto &last_head = *read_ahead.read_heads.back();
 			const auto merged_end = MaxValue(last_head.GetEnd(), range.offset + range.length);
 			if (merged_end - last_head.location > group_size) {
 				read_ahead.merge_set.clear();
@@ -2233,13 +2239,11 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 		// Include the block header and sector rounding in the retained-memory estimate.
 		const auto allocation_size = BufferManager::GetAllocSize(head->size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 		if (allocation_size > budget - retained_bytes) {
-			read_ahead.read_heads.clear();
+			read_ahead.Clear();
 			break;
 		}
 		retained_bytes += allocation_size;
 	}
-	// AddReadHead prepends heads; match them to the ranges in file order.
-	std::reverse(read_ahead.read_heads.begin(), read_ahead.read_heads.end());
 	BloomFilterReadPlan plan;
 	idx_t head_idx = 0;
 	for (auto &range : ranges) {
@@ -2959,7 +2963,7 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 
 	// TODO: only need this if we have a deletion vector?
-	state.group_offset = GetRowGroupOffset(*this, state.group_index);
+	state.group_offset = GetRowGroupOffset(state.group_index);
 
 	auto &group = GetGroup(state);
 	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
@@ -3084,8 +3088,8 @@ AsyncResult ParquetReader::ScheduleRowGroupReads(ParquetReaderScanState &state, 
 	switch (strategy) {
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS:
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS_PAGES:
-		// schedule only the filter columns' I/O, they are last in our list
-		return PrepareReadHeads(trans, state.file_handle, read_head_count - state.filter_head_count, read_head_count);
+		// schedule only the filter columns' I/O, they are first in our list
+		return PrepareReadHeads(trans, state.file_handle, 0, state.filter_head_count);
 	case ParquetPrefetchStrategy::WHOLE_GROUP:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER_PAGES:
@@ -3221,9 +3225,8 @@ vector<unique_ptr<AsyncTask>> ParquetReader::ScheduleRemainingColumns(ParquetRea
 		return {};
 	}
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
-	auto payload_head_count = trans.GetReadHeads().size() - state.filter_head_count;
-	// payload columns are the leading read heads
-	auto scheduled = PrepareReadHeads(trans, state.file_handle, 0, payload_head_count);
+	// payload columns follow the filter columns' read heads
+	auto scheduled = PrepareReadHeads(trans, state.file_handle, state.filter_head_count, trans.GetReadHeads().size());
 	if (!scheduled.HasTasks()) {
 		// no payload to do
 		return {};

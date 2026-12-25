@@ -16,6 +16,7 @@
 #include "duckdb/storage/external_file_cache/file_buffer_handle_group.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 
@@ -158,10 +159,19 @@ struct ReadAheadBuffer {
 	      file_size(file_handle.GetFileSize()) {
 	}
 
+	struct IndexedReadHead {
+		ReadHead *head;
+		idx_t order;
+	};
+
 	// The list of read heads.
 	vector<shared_ptr<ReadHead>> read_heads;
 	// Set for merging consecutive ranges
 	std::set<ReadHead *, ReadHeadComparator> merge_set;
+	// Non-overlapping read heads indexed by start location for O(log R) lookups
+	map<idx_t, IndexedReadHead> sorted_heads;
+	// Read heads that overlap an entry in sorted_heads
+	vector<IndexedReadHead> overlapping_heads;
 
 	CachingFileHandle &file_handle;
 	const idx_t file_size;
@@ -173,6 +183,30 @@ struct ReadAheadBuffer {
 		merge_set = std::set<ReadHead *, ReadHeadComparator>(ReadHeadComparator(accepted_column_gap));
 	}
 
+	void IndexReadHead(ReadHead *head, idx_t order) {
+		if (head->size == 0) {
+			return;
+		}
+		const auto start = head->location;
+		const auto end = head->GetEnd();
+		auto it = sorted_heads.lower_bound(start);
+		bool overlaps = false;
+		if (it != sorted_heads.end() && it->first < end) {
+			overlaps = true;
+		}
+		if (!overlaps && it != sorted_heads.begin()) {
+			auto prev_it = std::prev(it);
+			if (prev_it->second.head->GetEnd() > start) {
+				overlaps = true;
+			}
+		}
+		if (overlaps) {
+			overlapping_heads.push_back({head, order});
+		} else {
+			sorted_heads.emplace_hint(it, start, IndexedReadHead {head, order});
+		}
+	}
+
 	// Add a read head to the prefetching list
 	void AddReadHead(idx_t pos, uint64_t len, bool merge_buffers = true, bool absorb_cached_blocks = false) {
 		// Attempt to merge with existing
@@ -181,10 +215,40 @@ struct ReadAheadBuffer {
 			auto lookup_set = merge_set.find(&new_read_head);
 			if (lookup_set != merge_set.end()) {
 				auto existing_head = *lookup_set;
+				auto old_location = existing_head->location;
+				auto old_size = existing_head->size;
 				auto new_start = MinValue<idx_t>(existing_head->location, new_read_head.location);
-				auto new_length = MaxValue<idx_t>(existing_head->GetEnd(), new_read_head.GetEnd()) - new_start;
-				existing_head->location = new_start;
-				existing_head->size = new_length;
+				auto new_end = MaxValue<idx_t>(existing_head->GetEnd(), new_read_head.GetEnd());
+				auto new_length = new_end - new_start;
+				if (old_size > 0) {
+					auto it = sorted_heads.find(old_location);
+					if (it != sorted_heads.end() && it->second.head == existing_head) {
+						auto next_it = std::next(it);
+						if (new_start == old_location && (next_it == sorted_heads.end() || next_it->first >= new_end)) {
+							existing_head->size = new_length;
+						} else {
+							auto order = it->second.order;
+							sorted_heads.erase(it);
+							existing_head->location = new_start;
+							existing_head->size = new_length;
+							IndexReadHead(existing_head, order);
+						}
+					} else {
+						existing_head->location = new_start;
+						existing_head->size = new_length;
+					}
+				} else {
+					idx_t order = 0;
+					for (idx_t i = 0; i < read_heads.size(); i++) {
+						if (read_heads[i].get() == existing_head) {
+							order = i;
+							break;
+						}
+					}
+					existing_head->location = new_start;
+					existing_head->size = new_length;
+					IndexReadHead(existing_head, order);
+				}
 				if (absorb_cached_blocks) {
 					existing_head->absorb_ranges.emplace_back(pos, len);
 				}
@@ -192,9 +256,10 @@ struct ReadAheadBuffer {
 			}
 		}
 
-		read_heads.insert(read_heads.begin(), make_shared_ptr<ReadHead>(pos, len));
+		const idx_t order = read_heads.size();
+		read_heads.push_back(make_shared_ptr<ReadHead>(pos, len));
 		total_size += len;
-		auto &read_head = *read_heads.front();
+		auto &read_head = *read_heads.back();
 		if (absorb_cached_blocks) {
 			read_head.absorb_ranges.emplace_back(pos, len);
 		}
@@ -202,6 +267,7 @@ struct ReadAheadBuffer {
 		if (merge_buffers) {
 			merge_set.insert(&read_head);
 		}
+		IndexReadHead(&read_head, order);
 
 		if (read_head.GetEnd() > file_size) {
 			throw std::runtime_error("Prefetch registered for bytes outside file: " + file_handle.GetPath() +
@@ -212,24 +278,60 @@ struct ReadAheadBuffer {
 
 	// Add a read head whose bytes are already in memory; the caller keeps them alive while the head exists
 	void AddFilledReadHead(idx_t pos, uint64_t len, const_data_ptr_t data) {
-		read_heads.insert(read_heads.begin(), make_shared_ptr<ReadHead>(pos, len, data));
+		const idx_t order = read_heads.size();
+		read_heads.push_back(make_shared_ptr<ReadHead>(pos, len, data));
+		IndexReadHead(read_heads.back().get(), order);
+	}
+
+	// Attach an immutable, fetched head without registering it for merging.
+	void AddFetchedReadHead(shared_ptr<ReadHead> read_head) {
+		const idx_t order = read_heads.size();
+		read_heads.push_back(std::move(read_head));
+		IndexReadHead(read_heads.back().get(), order);
+	}
+
+	void Clear() {
+		read_heads.clear();
+		merge_set.clear();
+		sorted_heads.clear();
+		overlapping_heads.clear();
 	}
 
 	// Returns the relevant read head
 	ReadHead *GetReadHead(idx_t pos, idx_t len = 1) {
+		optional_ptr<ReadHead> fetched_head;
+		idx_t fetched_order = 0;
 		optional_ptr<ReadHead> unfetched_head;
-		for (auto &read_head : read_heads) {
+		idx_t unfetched_order = 0;
+
+		auto consider = [&](const IndexedReadHead &entry) {
+			auto *read_head = entry.head;
 			if (pos >= read_head->location && pos < read_head->GetEnd() && len <= read_head->GetEnd() - pos) {
-				// Filter and payload ranges can overlap: reuse fetched bytes before fetching another range.
+				// Filter and payload ranges can overlap: reuse fetched bytes before fetching another range,
+				// preferring the most recently added matching read head on ties.
 				if (read_head->HasBacking()) {
-					return read_head.get();
-				}
-				if (!unfetched_head) {
-					unfetched_head = read_head.get();
+					if (!fetched_head || entry.order > fetched_order) {
+						fetched_head = read_head;
+						fetched_order = entry.order;
+					}
+				} else if (!fetched_head && (!unfetched_head || entry.order > unfetched_order)) {
+					unfetched_head = read_head;
+					unfetched_order = entry.order;
 				}
 			}
+		};
+
+		auto it = sorted_heads.upper_bound(pos);
+		if (it != sorted_heads.begin()) {
+			consider(std::prev(it)->second);
 		}
-		return unfetched_head.get();
+		if (overlapping_heads.empty()) {
+			return fetched_head ? fetched_head.get() : unfetched_head.get();
+		}
+		for (const auto &entry : overlapping_heads) {
+			consider(entry);
+		}
+		return fetched_head ? fetched_head.get() : unfetched_head.get();
 	}
 
 	// Prefetch all read heads
@@ -304,7 +406,7 @@ public:
 	// Attach an immutable, fetched head without registering it for merging.
 	void AddFetchedReadHead(shared_ptr<ReadHead> read_head) {
 		D_ASSERT(read_head->IsMaterialized());
-		ra_buffer.read_heads.insert(ra_buffer.read_heads.begin(), std::move(read_head));
+		ra_buffer.AddFetchedReadHead(std::move(read_head));
 	}
 
 	// Prefetch a single buffer
@@ -331,8 +433,7 @@ public:
 	}
 
 	void ClearPrefetch() {
-		ra_buffer.read_heads.clear();
-		ra_buffer.merge_set.clear();
+		ra_buffer.Clear();
 	}
 
 	void Skip(idx_t skip_count) {

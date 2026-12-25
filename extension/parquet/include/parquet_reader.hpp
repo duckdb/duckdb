@@ -453,6 +453,7 @@ public:
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
+	idx_t GetRowGroupOffset(idx_t group_idx) const;
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
 
@@ -595,6 +596,9 @@ private:
 private:
 	//! The footer and all row groups use positional reads on this handle.
 	shared_ptr<CachingFileHandle> file_handle;
+	//! Prefix sums of row counts per row group, computed once on demand for O(1) GetRowGroupOffset
+	mutable OnceFlag row_group_offsets_computed;
+	mutable vector<idx_t> row_group_offsets;
 	//! The byte range of the file that holds the page indexes of every row group (0 if there is none), computed once
 	mutable OnceFlag page_index_span_computed;
 	mutable idx_t page_index_span_begin = 0;
