@@ -195,6 +195,11 @@ public:
 	const T *TryGetContiguousData() const {
 		return format.sel->IsSet() || format.validity.CanHaveNull() ? nullptr : data;
 	}
+	//! Returns all values without any checks - requires TryGetContiguousData() to succeed
+	const T *GetContiguousDataUnsafe() const {
+		D_ASSERT(TryGetContiguousData());
+		return data;
+	}
 
 private:
 	UnifiedVectorFormat format;
@@ -529,7 +534,6 @@ public:
 	    : child_iter(VectorIteratorGetArrayChild(vector)), array_size(ArrayType::GetSize(vector.GetType())),
 	      count(vector.size()) {
 		vector.ToUnifiedFormat(format);
-		all_data = format.validity.CanHaveNull() ? nullptr : child_iter.TryGetContiguousData();
 	}
 
 public:
@@ -564,7 +568,7 @@ public:
 		//! Returns the elements of this array without any checks - requires CanReadAllInPlace().
 		const T *GetDataUnsafe() const {
 			D_ASSERT(parent.CanReadAllInPlace());
-			return parent.all_data + GetOffset();
+			return parent.child_iter.GetContiguousDataUnsafe() + GetOffset();
 		}
 
 	private:
@@ -632,7 +636,7 @@ public:
 	}
 	//! Whether no array or element can be NULL and every array can be read with ValueEntry::GetDataUnsafe().
 	bool CanReadAllInPlace() const {
-		return all_data != nullptr;
+		return !format.validity.CanHaveNull() && child_iter.TryGetContiguousData() != nullptr;
 	}
 
 private:
@@ -640,8 +644,6 @@ private:
 	ChildIteratorType child_iter;
 	idx_t array_size;
 	idx_t count;
-	//! The child data if no array or element can be NULL and the child is contiguous, nullptr otherwise
-	const T *all_data;
 };
 
 template <class T>

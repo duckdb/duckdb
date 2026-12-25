@@ -102,4 +102,46 @@ TEST_CASE("Array vector iterator", "[vector_iterator]") {
 	}
 }
 
+TEST_CASE("Array vector iterator with nested elements", "[vector_iterator]") {
+	SECTION("Lists") {
+		const auto list_type = LogicalType::LIST(LogicalType::INTEGER);
+		Vector arrays(LogicalType::ARRAY(list_type, 2), 2);
+		for (int32_t row = 0; row < 2; row++) {
+			auto list = Value::LIST(LogicalType::INTEGER, {Value::INTEGER(row), Value::INTEGER(row + 10)});
+			arrays.SetValue(static_cast<idx_t>(row), Value::ARRAY(list_type, {std::move(list), Value(list_type)}));
+		}
+		FlatVector::SetSize(arrays, count_t(2));
+
+		auto values = arrays.Values<VectorArrayType<VectorListType<int32_t>>>();
+		REQUIRE(values.size() == 2);
+		for (auto entry : values) {
+			auto list = entry.GetChildValue(0);
+			REQUIRE(list.GetListLength() == 2);
+			REQUIRE(list.GetChildValue(1).GetValue() == static_cast<int32_t>(entry.GetIndex()) + 10);
+			REQUIRE(!entry.GetChildValue(1).IsValid());
+		}
+	}
+	SECTION("Arrays") {
+		const auto inner_type = LogicalType::ARRAY(LogicalType::INTEGER, 2);
+		Vector arrays(LogicalType::ARRAY(inner_type, 2), 2);
+		for (int32_t row = 0; row < 2; row++) {
+			auto first = IntArray({Value::INTEGER(row), Value::INTEGER(row + 1)});
+			auto second = IntArray({Value::INTEGER(row + 2), Value::INTEGER(row + 3)});
+			arrays.SetValue(static_cast<idx_t>(row), Value::ARRAY(inner_type, {std::move(first), std::move(second)}));
+		}
+		FlatVector::SetSize(arrays, count_t(2));
+
+		auto values = arrays.Values<VectorArrayType<VectorArrayType<int32_t>>>();
+		for (auto entry : values) {
+			auto expected = static_cast<int32_t>(entry.GetIndex());
+			for (auto inner : entry.GetChildValues()) {
+				for (auto element : inner.GetChildValues()) {
+					REQUIRE(element.GetValue() == expected++);
+				}
+			}
+			REQUIRE(expected == static_cast<int32_t>(entry.GetIndex()) + 4);
+		}
+	}
+}
+
 } // namespace duckdb
