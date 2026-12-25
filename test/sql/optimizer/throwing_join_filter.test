@@ -1,0 +1,114 @@
+# name: test/sql/optimizer/throwing_join_filter.test
+# description: Throwing WHERE predicates only see rows that survive a join
+# group: [optimizer]
+
+statement ok
+CREATE TABLE a AS SELECT * FROM (VALUES (1, 0, 'x'), (2, 5, '7')) t(k, x, s);
+
+statement ok
+CREATE TABLE b (k INTEGER);
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE 10 // a.x > 1;
+----
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE a.s::INTEGER > 1;
+----
+
+query I
+SELECT b.k FROM b LEFT JOIN a USING (k) WHERE 10 // a.x > 1;
+----
+
+query I
+SELECT a.k FROM a CROSS JOIN b WHERE a.s::INTEGER > 1;
+----
+
+# Duplicate matches and an unmatched bad key inside the range of b.
+statement ok
+INSERT INTO b VALUES (0), (2), (2);
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE a.s::INTEGER > 1;
+----
+2
+2
+
+query I
+SELECT b.k FROM b LEFT JOIN a USING (k) WHERE 10 // a.x > 1;
+----
+2
+2
+
+# A matching bad row must still raise.
+statement ok
+INSERT INTO b VALUES (1);
+
+statement error
+SELECT a.k FROM a JOIN b USING (k) WHERE 10 // a.x > 1;
+----
+Division by zero
+
+statement error
+SELECT a.k FROM a JOIN b USING (k) WHERE a.s::INTEGER > 1;
+----
+Conversion Error
+
+query I
+SELECT a.k FROM a JOIN b USING (k) WHERE TRY_CAST(a.s AS INTEGER) > 1;
+----
+2
+2
+
+# Preserve null extension when the nullable input has its own filter.
+query II rowsort
+SELECT b.k, sub.k
+FROM b LEFT JOIN (SELECT k FROM (VALUES (1, '0'), (2, '7')) t(k,s) WHERE s::INTEGER > 1) sub USING (k);
+----
+0	NULL
+1	NULL
+2	2
+2	2
+
+# A null join key never matches under ordinary equality.
+statement ok
+CREATE TABLE nullable_a AS SELECT * FROM (VALUES (NULL, 'bad'), (2, '7')) t(k, s);
+
+statement ok
+INSERT INTO b VALUES (NULL);
+
+query I
+SELECT k FROM nullable_a JOIN b USING (k) WHERE s::INTEGER > 1;
+----
+2
+2
+
+statement error
+SELECT b.k FROM nullable_a n JOIN b ON n.k IS NOT DISTINCT FROM b.k WHERE n.s::INTEGER > 1;
+----
+Conversion Error
+
+# Reconstruct an outer join around a filtered inner join. The surviving
+# NULL-extended row would be lost if the inner filter moved to the root.
+statement ok
+CREATE TABLE outer_keys AS SELECT * FROM (VALUES (0), (2)) t(k);
+
+query II rowsort
+SELECT o.k, sub.k FROM outer_keys o
+LEFT JOIN (SELECT a.k FROM a JOIN outer_keys i USING (k) WHERE a.s::INTEGER > 1) sub USING (k);
+----
+0	NULL
+2	2
+
+# Exercise join reconstruction independently of filter pushdown.
+statement ok
+SET disabled_optimizers='filter_pushdown,join_filter_pushdown';
+
+query I
+SELECT n.k FROM nullable_a n JOIN b ON n.k=b.k WHERE n.s::INTEGER > 1;
+----
+2
+2
+
+statement ok
+RESET disabled_optimizers;
