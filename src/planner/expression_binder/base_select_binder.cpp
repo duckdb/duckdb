@@ -127,7 +127,7 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 	auto &sets = node.groups.grouping_sets;
 	const bool has_grand_total =
 	    std::any_of(sets.begin(), sets.end(), [](const GroupingSet &set) { return set.empty(); });
-	column_binding_map_t<column_t> determined;
+	column_binding_set_t determined;
 	for (auto column : plan.order) {
 		// An empty grand total has no source row from which first() could carry an intermediate value.
 		if (column != id && has_grand_total) {
@@ -140,6 +140,7 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 		}
 		// Consume complete keys before their children. Unmatched inputs must be determined by earlier definitions.
 		bool covered = true;
+		bool needs_source = false;
 		auto &definition = *expr;
 		auto match_key = [&](const Expression &part) -> unique_ptr<Expression> {
 			const bool whole_definition = column == id && RefersToSameObject(part, definition);
@@ -152,6 +153,7 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 				covered = false;
 			} else if (part.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				covered &= determined.count(part.Cast<BoundColumnRefExpression>().Binding()) != 0;
+				needs_source = true;
 			}
 			return nullptr;
 		};
@@ -160,20 +162,12 @@ unique_ptr<Expression> BaseSelectBinder::TryBindGeneratedGroup(const ColumnRefEx
 			continue;
 		}
 		if (column != id) {
-			determined.emplace(bindings[column], column);
+			determined.insert(bindings[column]);
 			continue;
 		}
-		if (nullable && expr->CanThrow()) {
-			// A missing row must never evaluate a fallible expression.
-			return BindDependentColumn(source, id, depth);
-		}
-		// Carry intermediate values and compute the final expression once per group.
-		if (!determined.empty()) {
-			expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
-			    std::move(expr), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
-				    auto entry = determined.find(ref.Binding());
-				    return entry == determined.end() ? nullptr : BindDependentColumn(source, entry->second, depth);
-			    });
+		// Only infallible expressions of group keys can be evaluated in the caller's scope.
+		if (needs_source || expr->CanThrow()) {
+			expr = BindDependentColumn(source, id, depth, has_grand_total ? std::move(expr) : nullptr);
 		}
 		expr->SetAlias(colref.GetName());
 		return expr;

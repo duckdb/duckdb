@@ -328,6 +328,58 @@ SELECT g FROM (VALUES (1)) l(k) LEFT JOIN dates ON false GROUP BY dates.i;
 ----
 NULL
 
+# Grouping by an input must not move a generated cast inside the caller's TRY.
+statement ok
+SET VARIABLE offset_value = 1;
+
+statement ok
+CREATE TABLE narrow(x INT, y INT, g AS (CAST(x + getvariable('offset_value') AS TINYINT)),
+                    fixed AS (CAST(getvariable('offset_value') AS TINYINT)));
+
+statement ok
+INSERT INTO narrow VALUES (1, 2);
+
+statement ok
+SET VARIABLE offset_value = 500;
+
+statement error
+SELECT TRY(g) FROM narrow GROUP BY x;
+----
+out of range
+
+statement error
+SELECT TRY(g) FROM narrow GROUP BY x, ROLLUP(y);
+----
+out of range
+
+query I
+SELECT TRY(CAST(x + getvariable('offset_value') AS TINYINT)) FROM narrow GROUP BY x;
+----
+NULL
+
+# A scalar definition still has a source value on populated groups.
+statement error
+SELECT TRY(fixed) FROM narrow GROUP BY ROLLUP(x);
+----
+out of range
+
+statement ok
+SET VARIABLE offset_value = 7;
+
+# TRY still catches errors in operations on the grouped value.
+query II
+SELECT g, TRY(CAST(g + 120 AS TINYINT)) FROM narrow GROUP BY x;
+----
+8	NULL
+
+query II
+SELECT fixed, count(*) FROM narrow WHERE false GROUP BY ROLLUP(x);
+----
+7	0
+
+statement ok
+RESET VARIABLE offset_value;
+
 # Repeated references to an intermediate input must not duplicate its evaluation.
 statement ok
 CREATE TABLE chain(i INT, a AS (i + 1), b AS (a + a), c AS (b + b), d AS (c + c),
