@@ -186,16 +186,14 @@ public:
 
 class DuckIndexScanState : public TableScanGlobalState {
 public:
-	DuckIndexScanState(ClientContext &context, const FunctionData *bind_data_p, unsafe_vector<row_t> &&row_ids_p)
+	DuckIndexScanState(ClientContext &context, const FunctionData *bind_data_p, unsafe_vector<row_t> &&row_ids_p,
+	                   bool scan_local_storage_p)
 	    : TableScanGlobalState(context, bind_data_p), next_batch_index(0), row_ids(std::move(row_ids_p)),
-	      finished_first_phase(row_ids.empty()), started_last_phase(false), has_local_storage(false) {
+	      finished_first_phase(row_ids.empty()), started_last_phase(!scan_local_storage_p),
+	      scan_local_storage(scan_local_storage_p) {
 		// Tasks claim STANDARD_VECTOR_SIZE row IDs at a time, and one more task can scan the transaction-local rows.
-		auto &duck_table = bind_data_p->Cast<TableScanBindData>().table.Cast<DuckTableEntry>();
-		auto local_table = LocalStorage::Get(context, duck_table.catalog).GetStorage(duck_table.GetStorage());
-		has_local_storage = local_table && local_table->GetCollection().GetTotalRows() > 0;
-		started_last_phase = !has_local_storage;
 		idx_t useful_threads = (row_ids.size() + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
-		if (has_local_storage) {
+		if (scan_local_storage) {
 			useful_threads++;
 		}
 		max_threads = MinValue<idx_t>(max_threads, MaxValue<idx_t>(useful_threads, 1));
@@ -211,7 +209,7 @@ public:
 	//! True, if no more row IDs must be scanned.
 	bool finished_first_phase;
 	bool started_last_phase;
-	bool has_local_storage;
+	bool scan_local_storage;
 	//! Synchronize changes to the global index scan state.
 	mutex index_scan_lock;
 	//! Keep index rowids and row-group trees paired while rowid-shifting index vacuum can run.
@@ -221,17 +219,17 @@ public:
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
 	                                                   TableFunctionInitInput &input) override {
 		auto l_state = make_uniq<IndexScanLocalState>(context.client);
-		if (row_ids.empty() && !has_local_storage) {
+		if (row_ids.empty() && !scan_local_storage) {
 			return std::move(l_state);
 		}
 		if (input.CanRemoveFilterColumns()) {
 			const idx_t capacity =
-			    has_local_storage ? STANDARD_VECTOR_SIZE : MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_ids.size());
+			    scan_local_storage ? STANDARD_VECTOR_SIZE : MinValue<idx_t>(STANDARD_VECTOR_SIZE, row_ids.size());
 			l_state->all_columns.Initialize(context.client, scanned_types, capacity);
 		}
 		l_state->scan_state.Initialize(scan_input, context.client);
 
-		if (has_local_storage) {
+		if (scan_local_storage) {
 			l_state->scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context.client);
 			auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 			auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
@@ -904,9 +902,10 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 
 unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &context, TableFunctionInitInput &input,
                                                              const TableScanBindData &bind_data,
-                                                             unsafe_vector<row_t> &&row_ids,
-                                                             StorageLockKey vacuum_lock) {
-	auto g_state = make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids));
+                                                             unsafe_vector<row_t> &&row_ids, StorageLockKey vacuum_lock,
+                                                             bool scan_local_storage) {
+	auto g_state =
+	    make_uniq<DuckIndexScanState>(context, input.bind_data.get(), std::move(row_ids), scan_local_storage);
 	g_state->vacuum_lock = std::move(vacuum_lock);
 
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
@@ -1002,11 +1001,22 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
 	}
 
-	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
+	auto &transaction = DuckTransaction::Get(context, attached);
+	auto local_table = transaction.GetLocalStorage().GetStorage(storage);
+	const idx_t local_rows = local_table ? local_table->GetCollection().GetTotalRows() : 0;
+	// Connections sharing the transaction can concurrently mutate or initialize append_indexes.
+	const bool can_probe_local = local_rows > 0 && !context.transaction.IsInSharedTransaction();
+
 	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
-	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
+	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound,
+	                                      local_rows};
+	const bool requires_local_probe = scan_input.table_rows == 0 && local_rows > 0;
+	if (requires_local_probe && !can_probe_local) {
+		return DuckTableScanInitGlobal(context, input, storage, bind_data);
+	}
+
+	IndexScanOutput scan_output;
 	bool index_scan = false;
-	unsafe_vector<row_t> row_ids;
 	for (auto entry : indexes.BuiltIndexEntries()) {
 		if (entry->GetBindState() != IndexBindState::BOUND) {
 			continue;
@@ -1018,17 +1028,27 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 		if (!index_type || !IndexScan::HasScanCallbacks(*index_type)) {
 			continue;
 		}
-		index_scan = IndexScan::TryScan(scan_input, *index_type, *entry, row_ids);
-		if (index_scan) {
-			// found an index - break
-			break;
+		auto local_entry = can_probe_local ? local_table->GetAppendIndexes().FindEntry(entry->GetIndexOid()) : nullptr;
+		if (requires_local_probe && !local_entry) {
+			// Avoid single-threaded local storage scan when there are no committed rows to skip.
+			continue;
 		}
+		if (!IndexScan::TryScan(scan_input, *index_type, *entry, scan_output, local_entry)) {
+			continue;
+		}
+		if (requires_local_probe && !scan_output.scanned_local) {
+			continue;
+		}
+		index_scan = true;
+		break;
 	}
 
 	if (!index_scan) {
 		return DuckTableScanInitGlobal(context, input, storage, bind_data);
 	}
-	return DuckIndexScanInitGlobal(context, input, bind_data, std::move(row_ids), std::move(vacuum_lock));
+	const bool scan_local_storage = local_rows > 0 && !scan_output.scanned_local;
+	return DuckIndexScanInitGlobal(context, input, bind_data, std::move(scan_output.row_ids), std::move(vacuum_lock),
+	                               scan_local_storage);
 }
 
 static unique_ptr<BaseStatistics> TableScanStatistics(ClientContext &context, TableFunctionGetStatisticsInput &input) {
