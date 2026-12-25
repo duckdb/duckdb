@@ -1,4 +1,6 @@
 #include "duckdb/function/built_in_functions.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/peg/sql_formatter.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -7,6 +9,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/security.hpp"
 #include "duckdb/main/settings/sql.hpp"
@@ -27,6 +30,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct AutoCompleteSuggestion;

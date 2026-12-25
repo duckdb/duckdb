@@ -14,12 +14,14 @@
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
+#include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher/identifier_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -285,6 +287,26 @@ TEST_CASE("Literal IDs and opaque flags are independent", "[api][grammar_extensi
 		accumulated.AddCategories(keyword_categories_t());
 		REQUIRE(accumulated == before);
 	}
+}
+
+TEST_CASE("Keyword categories match the grammar literal table", "[api][grammar_extension]") {
+	auto &keyword_helper = DuckDBKeywordHelper::Instance();
+	auto keywords = keyword_helper.KeywordList();
+	REQUIRE(!keywords.empty());
+	for (auto &keyword : keywords) {
+		auto mixed_case = StringUtil::Lower(keyword.name);
+		mixed_case[0] = StringUtil::CharacterToUpper(mixed_case[0]);
+		for (auto &word : {StringUtil::Lower(keyword.name), StringUtil::Upper(keyword.name), mixed_case}) {
+			INFO(word);
+			auto expected = DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword(word));
+			REQUIRE(expected != KeywordCategory::KEYWORD_NONE);
+			REQUIRE(KeywordHelper::KeywordCategoryType(word) == expected);
+		}
+	}
+	// a grammar literal that is not a keyword
+	REQUIRE(keyword_helper.IsGrammarWord("REPOSITORY"));
+	REQUIRE(KeywordHelper::KeywordCategoryType("REPOSITORY") == KeywordCategory::KEYWORD_NONE);
+	REQUIRE(KeywordHelper::KeywordCategoryType("my_column") == KeywordCategory::KEYWORD_NONE);
 }
 
 TEST_CASE("Default keyword categories decode independently of literal IDs", "[api][grammar_extension]") {
@@ -5630,6 +5652,27 @@ TEST_CASE("Derived matchers can forward to built-in processes through deep heap 
 			REQUIRE(node->Name() == "nested result");
 		}
 	}
+}
+
+TEST_CASE("A root process whose constructor throws leaves the process arena where it was", "[api][grammar_extension]") {
+	vector<MatcherToken> tokens;
+	TokenIterator iterator(tokens);
+	vector<MatcherSuggestion> suggestions;
+	ParseResultAllocator allocator;
+	idx_t max_token_index = 0;
+	ArenaAllocator processes(Allocator::DefaultAllocator());
+	MatchContext context(suggestions, allocator, processes, max_token_index);
+	MatchState state(iterator, context);
+	MatchProcessLifetimeState lifetime;
+	lifetime.depth = 1;
+	lifetime.throw_in_constructor = true;
+	ArenaNestedTestMatcher matcher(lifetime);
+	processes.Make<uint64_t>(0);
+	auto parent_bytes = processes.SizeInBytes();
+	MatchStack stack;
+	REQUIRE_THROWS_WITH(stack.Execute({matcher, state}), Catch::Contains("Nested process constructor failure"));
+	REQUIRE(lifetime.active == 0);
+	REQUIRE(processes.SizeInBytes() == parent_bytes);
 }
 
 TEST_CASE("Packrat cache preserves entries across indexed and fallback growth", "[api][grammar_extension]") {

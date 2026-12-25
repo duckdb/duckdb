@@ -1,0 +1,13 @@
+diff --git a/src/quack_client.cpp b/src/quack_client.cpp
+index f69eb150b5a23934ddb1a4be5ed209f63b68c0bc..236493e99d84b12686721eaf6ba02303891397ff 100644
+--- a/src/quack_client.cpp
++++ b/src/quack_client.cpp
+@@ -139,7 +139,7 @@ string HttpsQuackClient::PostRawLocked(const_data_ptr_t data, idx_t size) {
+ 		string error = response ? response->GetError() : "no response";
+ 		throw IOException("Failed to send message: %s", error);
+ 	}
+-	return std::move(post_request.buffer_out);
++	return std::move(response->body);
+ }
+ 
+ void HttpsQuackClient::EnsureHttpParams(optional_ptr<ClientContext> context) {

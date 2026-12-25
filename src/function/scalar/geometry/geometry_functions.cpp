@@ -1,4 +1,7 @@
 #include "duckdb/function/scalar/geometry_functions.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"

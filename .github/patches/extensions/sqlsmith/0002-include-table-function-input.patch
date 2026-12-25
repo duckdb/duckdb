@@ -1,0 +1,12 @@
+diff --git a/src/sqlsmith_extension.cpp b/src/sqlsmith_extension.cpp
+index 664af08..8b653da 100644
+--- a/src/sqlsmith_extension.cpp
++++ b/src/sqlsmith_extension.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "duckdb.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/parser/parser.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+ 

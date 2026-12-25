@@ -3467,6 +3467,26 @@ template HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const c
 
 namespace {
 template <>
+struct EnumStringInfo<HTTPResponseAction> {
+	static constexpr const char *NAME = "HTTPResponseAction";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPResponseAction::CONTINUE), "CONTINUE" },
+		{ static_cast<uint32_t>(HTTPResponseAction::BUFFER), "BUFFER" },
+		{ static_cast<uint32_t>(HTTPResponseAction::STOP), "STOP" },
+		{ static_cast<uint32_t>(HTTPResponseAction::BUFFER_BOUNDED), "BUFFER_BOUNDED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPResponseAction>(HTTPResponseAction value);
+template HTTPResponseAction EnumUtil::FromString<HTTPResponseAction>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<HTTPRetryOutcomeOwner> {
 	static constexpr const char *NAME = "HTTPRetryOutcomeOwner";
 	static constexpr uint32_t COUNT = 2;
