@@ -30,6 +30,9 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundOpera
                                                                 ExpressionExecutorState &root) {
 	unique_ptr<ExpressionState> result;
 	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+		if (expr.GetChildren().empty()) {
+			throw InternalException("COALESCE without children");
+		}
 		result = make_uniq<CoalesceState>(expr, root);
 	} else {
 		result = make_uniq<ExpressionState>(expr, root);

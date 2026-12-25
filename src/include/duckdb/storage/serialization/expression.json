@@ -40,6 +40,12 @@
         "equals_skip": true,
         "hash_skip": true
       }
+    ],
+    "finalize_deserialization": [
+      "if (deserializer.HasPolicy()) {",
+      "\t// a plan document can state another result type than the operands give",
+      "\tresult->VerifyOperandTypes();",
+      "}"
     ]
   },
   {

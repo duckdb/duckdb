@@ -17,7 +17,9 @@ static SchemaCatalogEntry &ResolveCreateSchema(ClientContext &context, CreateInf
 
 LogicalCreateTable::LogicalCreateTable(ClientContext &context, unique_ptr<CreateInfo> unbound_info)
     : LogicalOperator(LogicalOperatorType::LOGICAL_CREATE_TABLE), schema(ResolveCreateSchema(context, *unbound_info)) {
-	D_ASSERT(unbound_info->type == CatalogType::TABLE_ENTRY);
+	if (unbound_info->type != CatalogType::TABLE_ENTRY) {
+		throw SerializationException("LogicalCreateTable::Deserialize - the info is not that of a table");
+	}
 	// the column types arrive bound, so binding them looks up no user types: keep the dependencies on those types
 	vector<LogicalDependency> type_dependencies;
 	for (auto &dependency : unbound_info->dependencies.Set()) {

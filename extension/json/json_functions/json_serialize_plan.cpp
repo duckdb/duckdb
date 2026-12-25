@@ -5,10 +5,17 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/enums/logical_operator_type.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/logical_plan_sql_exporter.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/planner/bound_parameter_map.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "json_common.hpp"
 #include "json_deserializer.hpp"
@@ -26,16 +33,18 @@ struct JsonSerializePlanBindData : public FunctionData {
 	bool skip_if_default = false;
 	bool format = false;
 	bool optimize = false;
+	bool resolve_bindings = true;
 
 	JsonSerializePlanBindData(bool skip_if_null_p, bool skip_if_empty_p, bool skip_if_default_p, bool format_p,
-	                          bool optimize_p)
+	                          bool optimize_p, bool resolve_bindings_p)
 	    : skip_if_null(skip_if_null_p), skip_if_empty(skip_if_empty_p), skip_if_default(skip_if_default_p),
-	      format(format_p), optimize(optimize_p) {
+	      format(format_p), optimize(optimize_p), resolve_bindings(resolve_bindings_p) {
 	}
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize);
+		return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize,
+		                                            resolve_bindings);
 	}
 	bool Equals(const FunctionData &other_p) const override {
 		return true;
@@ -58,6 +67,7 @@ static unique_ptr<FunctionData> JsonSerializePlanBind(BindScalarFunctionInput &i
 	bool skip_if_default = false;
 	bool format = false;
 	bool optimize = false;
+	bool resolve_bindings = true;
 
 	for (idx_t i = 1; i < arguments.size(); i++) {
 		auto &arg = arguments[i];
@@ -87,11 +97,17 @@ static unique_ptr<FunctionData> JsonSerializePlanBind(BindScalarFunctionInput &i
 				throw BinderException("json_serialize_plan: 'optimize' argument must be a boolean");
 			}
 			optimize = BooleanValue::Get(input.GetConstant(i));
+		} else if (alias == "resolve_bindings") {
+			if (arg->GetReturnType().id() != LogicalTypeId::BOOLEAN) {
+				throw BinderException("json_serialize_plan: 'resolve_bindings' argument must be a boolean");
+			}
+			resolve_bindings = BooleanValue::Get(input.GetConstant(i));
 		} else {
 			throw BinderException(StringUtil::Format("json_serialize_plan: Unknown argument %s", alias));
 		}
 	}
-	return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize);
+	return make_uniq<JsonSerializePlanBindData>(skip_if_null, skip_if_empty, skip_if_default, format, optimize,
+	                                            resolve_bindings);
 }
 
 static bool OperatorSupportsSerialization(LogicalOperator &op, string &operator_name) {
@@ -147,10 +163,13 @@ static void JsonSerializePlanFunction(DataChunk &args, ExpressionState &state, V
 					plan = optimizer.Optimize(std::move(plan));
 				}
 
-				ColumnBindingResolver resolver;
 				LogicalPlanVerifier::Verify(context, *plan);
 				plan->ResolveOperatorTypes();
-				resolver.VisitOperator(*plan);
+				if (info.resolve_bindings) {
+					// resolve column references to positions in the child's output, as physical planning does
+					ColumnBindingResolver resolver;
+					resolver.VisitOperator(*plan);
+				}
 
 				string operator_name;
 				if (!OperatorSupportsSerialization(*plan, operator_name)) {
@@ -221,10 +240,214 @@ ScalarFunctionSet JSONFunctions::GetSerializePlanFunction() {
 	    .AddParameter("skip_empty", LogicalType::BOOLEAN, Value::BOOLEAN(false))
 	    .AddParameter("skip_default", LogicalType::BOOLEAN, Value::BOOLEAN(false))
 	    .AddParameter("format", LogicalType::BOOLEAN, Value::BOOLEAN(false))
-	    .AddParameter("optimize", LogicalType::BOOLEAN, Value::BOOLEAN(false));
+	    .AddParameter("optimize", LogicalType::BOOLEAN, Value::BOOLEAN(false))
+	    .AddParameter("resolve_bindings", LogicalType::BOOLEAN, Value::BOOLEAN(true));
 
 	set.AddFunction(std::move(func));
 
+	return set;
+}
+
+//-----------------------------------------------------------------------------
+// json_deserialize_plan
+//-----------------------------------------------------------------------------
+static LogicalType DeserializePlanFieldType() {
+	return LogicalType::STRUCT({{"table_index", LogicalType::UBIGINT},
+	                            {"column_index", LogicalType::UBIGINT},
+	                            {"type", LogicalType::VARCHAR},
+	                            {"optimizer_type", LogicalType::VARCHAR}});
+}
+
+static LogicalType DeserializePlanReturnType() {
+	return LogicalType::STRUCT(
+	    {{"sql", LogicalType::VARCHAR}, {"fields", LogicalType::LIST(DeserializePlanFieldType())}});
+}
+
+//! Whether the ColumnBindingResolver ran on the plan
+static bool HasResolvedBindings(const LogicalOperator &op) {
+	bool resolved = false;
+	// an edited document can hold null expressions and children
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expr) {
+		if (!*expr) {
+			return;
+		}
+		ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+		    **expr, [&](const BoundReferenceExpression &) { resolved = true; });
+	});
+	for (auto &child : op.children) {
+		resolved = resolved || (child && HasResolvedBindings(*child));
+	}
+	return resolved;
+}
+
+//! Utility statements whose deserializer uses the parse or create info it reads without a check
+static bool OperatorTypeIsRefused(const char *type_name) {
+	static constexpr LogicalOperatorType REFUSED_TYPES[] = {
+	    LogicalOperatorType::LOGICAL_ALTER,          LogicalOperatorType::LOGICAL_ATTACH,
+	    LogicalOperatorType::LOGICAL_CONNECT,        LogicalOperatorType::LOGICAL_COPY_DATABASE,
+	    LogicalOperatorType::LOGICAL_CREATE_INDEX,   LogicalOperatorType::LOGICAL_CREATE_MACRO,
+	    LogicalOperatorType::LOGICAL_CREATE_SCHEMA,  LogicalOperatorType::LOGICAL_CREATE_SEQUENCE,
+	    LogicalOperatorType::LOGICAL_CREATE_TRIGGER, LogicalOperatorType::LOGICAL_CREATE_TYPE,
+	    LogicalOperatorType::LOGICAL_CREATE_VIEW,    LogicalOperatorType::LOGICAL_DETACH,
+	    LogicalOperatorType::LOGICAL_DISCONNECT,     LogicalOperatorType::LOGICAL_DROP,
+	    LogicalOperatorType::LOGICAL_EXPORT,         LogicalOperatorType::LOGICAL_LOAD,
+	    LogicalOperatorType::LOGICAL_TRANSACTION,    LogicalOperatorType::LOGICAL_VACUUM,
+	};
+	for (auto type : REFUSED_TYPES) {
+		if (StringUtil::CIEquals(EnumUtil::ToChars(type), type_name)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Refuses those statements before any operator is deserialized
+static void CheckOperatorTypes(yyjson_val *op, idx_t depth = 0) {
+	// the deserializer refuses deeper documents, each operator level nests at least once
+	if (depth >= JsonDeserializer::MAX_NESTING_DEPTH) {
+		throw SerializationException("Serialized JSON exceeds the maximum nesting depth of %d",
+		                             JsonDeserializer::MAX_NESTING_DEPTH);
+	}
+	auto type = yyjson_obj_get(op, "type");
+	if (yyjson_is_str(type) && OperatorTypeIsRefused(yyjson_get_str(type))) {
+		throw InvalidInputException("json_deserialize_plan: operator type %s has no SQL form", yyjson_get_str(type));
+	}
+	auto children = yyjson_obj_get(op, "children");
+	if (!yyjson_is_arr(children)) {
+		return;
+	}
+	size_t idx, max;
+	yyjson_val *child;
+	yyjson_arr_foreach(children, idx, max, child) {
+		if (yyjson_is_obj(child)) {
+			CheckOperatorTypes(child, depth + 1);
+		}
+	}
+}
+
+static Value DeserializePlanDocument(ClientContext &context, string_t input, yyjson_alc *alc) {
+	auto doc = yyjson_doc_ptr(JSONCommon::ReadDocument(input, JSONCommon::READ_FLAG, alc));
+	if (!doc) {
+		throw ParserException("Could not parse json");
+	}
+	auto plans = JSONFunctions::GetSerializedArray(*doc, "plans");
+	// the fields describe the columns of one query
+	if (yyjson_arr_size(plans) != 1) {
+		throw ParserException("Error parsing json: expected one plan, found %llu", idx_t(yyjson_arr_size(plans)));
+	}
+	auto plan_json = yyjson_arr_get_first(plans);
+	if (!yyjson_is_obj(plan_json)) {
+		throw ParserException("Error parsing json: the plan is not an object");
+	}
+
+	CheckOperatorTypes(plan_json);
+
+	auto policy = JSONFunctions::GetSerializedDocumentPolicy();
+
+	bound_parameter_map_t parameters;
+	JsonDeserializer deserializer(plan_json, doc);
+	deserializer.SetPolicy(policy);
+	deserializer.Set<ClientContext &>(context);
+	deserializer.Set<bound_parameter_map_t &>(parameters);
+	auto plan = LogicalOperator::Deserialize(deserializer);
+	if (!plan) {
+		throw ParserException("Error parsing json: no plan found in json");
+	}
+	auto exported = LogicalPlanSQLExporter::Export(context, *plan);
+	if (exported.HasError()) {
+		if (HasResolvedBindings(*plan)) {
+			throw InvalidInputException("json_deserialize_plan: the plan holds resolved column references, which "
+			                            "have no SQL form. Serialize it with resolve_bindings := false");
+		}
+		throw InvalidInputException("json_deserialize_plan: %s", exported.GetIssues()[0].message);
+	}
+	auto &relation = exported.GetValue();
+	vector<Value> fields;
+	fields.reserve(relation.fields.size());
+	for (auto &field : relation.fields) {
+		child_list_t<Value> entry;
+		entry.emplace_back("table_index", Value::UBIGINT(field.source_binding.table_index.index));
+		entry.emplace_back("column_index", Value::UBIGINT(field.source_binding.column_index.GetIndex()));
+		entry.emplace_back("type", Value(field.type.ToString()));
+		entry.emplace_back("optimizer_type", field.optimizer_type ? Value(field.optimizer_type->ToString())
+		                                                          : Value(LogicalType::VARCHAR));
+		fields.push_back(Value::STRUCT(std::move(entry)));
+	}
+	child_list_t<Value> result;
+	result.emplace_back("sql", Value(relation.query->ToString()));
+	result.emplace_back("fields", Value::LIST(DeserializePlanFieldType(), std::move(fields)));
+	return Value::STRUCT(std::move(result));
+}
+
+//! Whether an error comes from the environment the document is read in and not from the document
+static bool IsEnvironmentError(ExceptionType type) {
+	switch (type) {
+	case ExceptionType::OUT_OF_MEMORY:
+	case ExceptionType::INTERRUPT:
+	case ExceptionType::CATALOG:
+	case ExceptionType::IO:
+	case ExceptionType::FILE_NOT_FOUND:
+	case ExceptionType::PERMISSION:
+	case ExceptionType::HTTP:
+	case ExceptionType::NETWORK:
+	case ExceptionType::CONNECTION:
+	case ExceptionType::TRANSACTION:
+	case ExceptionType::DEPENDENCY:
+	case ExceptionType::MISSING_EXTENSION:
+	case ExceptionType::AUTOLOAD:
+	case ExceptionType::SETTINGS:
+	case ExceptionType::INVALID_CONFIGURATION:
+	case ExceptionType::RESOURCE_IN_USE:
+	case ExceptionType::DATA_CORRUPTION:
+		return true;
+	default:
+		return Exception::InvalidatesDatabase(type);
+	}
+}
+
+static Value DeserializePlanToSQL(ClientContext &context, string_t input, yyjson_alc *alc) {
+	try {
+		return DeserializePlanDocument(context, input, alc);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		// internal errors are not rethrown here: the operator readers report a malformed document as one
+		if (IsEnvironmentError(error.Type()) || Exception::IsExecutionError(error.Type())) {
+			throw;
+		}
+		throw InvalidInputException("json_deserialize_plan: invalid plan document: %s", error.RawMessage());
+	}
+}
+
+static void JsonDeserializePlanFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &local_state = JSONFunctionLocalState::ResetAndGet(state);
+	auto alc = local_state.json_allocator->GetYYAlc();
+	if (!state.HasClientContext()) {
+		throw InvalidInputException("json_deserialize_plan: No client context available");
+	}
+	auto &context = state.GetClientContext();
+	auto inputs = args.data[0].Values<string_t>();
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	for (auto entry : inputs) {
+		if (!entry.IsValid()) {
+			result.SetValue(entry.GetIndex(), Value(result.GetType()));
+			continue;
+		}
+		result.SetValue(entry.GetIndex(), DeserializePlanToSQL(context, entry.GetValue(), alc));
+	}
+	if (args.AllConstant()) {
+		result.SetVectorType(VectorType::CONSTANT_VECTOR);
+	}
+}
+
+ScalarFunctionSet JSONFunctions::GetDeserializePlanFunction() {
+	ScalarFunctionSet set("json_deserialize_plan");
+	auto function = ScalarFunction({}, DeserializePlanReturnType(), JsonDeserializePlanFunction, nullptr, nullptr,
+	                               JSONFunctionLocalState::Init);
+	function.GetSignature().AddParameter("json", LogicalType::JSON());
+	// table functions and catalog entries named by the plan are looked up again
+	function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	function.SetFallible();
+	set.AddFunction(std::move(function));
 	return set;
 }
 
