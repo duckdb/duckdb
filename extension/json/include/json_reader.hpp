@@ -268,6 +268,8 @@ public:
 	               const idx_t remaining);
 	bool ParseNextChunk(JSONReaderScanState &scan_state);
 	idx_t Scan(JSONReaderScanState &scan_state);
+	//! Whether unread input remains after the last scanned batch, without parsing any further rows
+	bool HasMoreInput(JSONReaderScanState &scan_state);
 	bool ReadNextBuffer(JSONReaderScanState &scan_state);
 	bool PrepareBufferForRead(JSONReaderScanState &scan_state);
 

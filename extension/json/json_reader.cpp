@@ -1287,6 +1287,28 @@ idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 	return scan_state.scan_count;
 }
 
+bool JSONReader::HasMoreInput(JSONReaderScanState &scan_state) {
+	D_ASSERT(scan_state.scan_count != 0 || scan_state.buffer_offset >= scan_state.buffer_size);
+	auto &buffer_offset = scan_state.buffer_offset;
+	while (true) {
+		SkipWhitespace(scan_state.buffer_ptr, buffer_offset, scan_state.buffer_size);
+		if (buffer_offset < scan_state.buffer_size) {
+			if (!scan_state.pending_array_value_size.IsValid() || scan_state.buffer_ptr[buffer_offset] != ']') {
+				return true;
+			}
+			if (skip_feature_collection_prefix) {
+				// Anything after the "features" array is not ours to read
+				return false;
+			}
+			// Skip the closing bracket of the array
+			scan_state.pending_array_value_size = optional_idx();
+			++buffer_offset;
+		} else if (scan_state.skip_remainder_of_file || !ReadNextBuffer(scan_state)) {
+			return false;
+		}
+	}
+}
+
 void JSONReader::PrepareForScan(JSONReaderScanState &scan_state) {
 	if (!scan_state.is_first_scan) {
 		// we have already scanned from this buffer before - just reset and scan the next batch

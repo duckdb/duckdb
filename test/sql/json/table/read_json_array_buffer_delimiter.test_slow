@@ -32,3 +32,38 @@ SELECT count(*), sum(n)
 FROM read_json('{TEST_DIR}/scalar_array_buffer_delimiter.json', format = 'array', records = false, columns = {n: 'INTEGER'});
 ----
 2	3
+
+# the sample ends with the read buffer: only the closing bracket is left
+statement ok
+COPY (SELECT '[{"k":null}' || repeat(' ', 32 * 1024 * 1024) || ']')
+TO '{TEST_DIR}/array_sample_closed.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query I
+SELECT DISTINCT typeof(k)
+FROM read_json('{TEST_DIR}/array_sample_closed.json', format = 'array', sample_size = 1);
+----
+"NULL"
+
+# another value is left
+statement ok
+COPY (SELECT '[{"k":null}' || repeat(' ', 32 * 1024 * 1024) || ',{"k":"x"}]')
+TO '{TEST_DIR}/array_sample_more.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query II
+SELECT typeof(k), k
+FROM read_json('{TEST_DIR}/array_sample_more.json', format = 'array', sample_size = 1)
+WHERE k IS NOT NULL;
+----
+VARCHAR	x
+
+# only the end of a FeatureCollection is left
+statement ok
+COPY (SELECT '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":null,"properties":{"k":null}}' ||
+             repeat(' ', 32 * 1024 * 1024) || '],"name":"x"}')
+TO '{TEST_DIR}/features_sample_closed.geojson' (FORMAT csv, HEADER false, QUOTE '');
+
+query I
+SELECT DISTINCT typeof(k)
+FROM read_json('{TEST_DIR}/features_sample_closed.geojson', sample_size = 1);
+----
+"NULL"
