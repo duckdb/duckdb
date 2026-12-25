@@ -1423,7 +1423,11 @@ void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header
 		}
 		// blocks were freed concurrently after the reservation: reserve more without holding the lock
 		lock.unlock();
+		auto reserved_count = free_list_blocks.size();
 		ReserveFreeListBlocks(free_list_blocks, required_size);
+		for (idx_t i = reserved_count; i < free_list_blocks.size(); i++) {
+			metadata_manager.MarkHandleAsModified(free_list_blocks[i]);
+		}
 	}
 	// set the iteration count
 	header.iteration = ++iteration_count;

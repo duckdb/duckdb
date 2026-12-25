@@ -444,6 +444,12 @@ unordered_map<block_id_t, idx_t> MetadataManager::MarkBlocksAsModified(bool has_
 	return freed_blocks;
 }
 
+void MetadataManager::MarkHandleAsModified(const MetadataHandle &handle) {
+	lock_guard<mutex> guard(block_lock);
+	auto block_id = UnsafeNumericCast<block_id_t>(handle.pointer.block_index);
+	modified_blocks[block_id] |= idx_t(1) << handle.pointer.index;
+}
+
 void MetadataManager::ReuseFreedBlocks(const unordered_map<block_id_t, idx_t> &freed_blocks) {
 	lock_guard<mutex> guard(block_lock);
 	for (auto &freed : freed_blocks) {
