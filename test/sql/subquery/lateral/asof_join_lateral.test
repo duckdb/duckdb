@@ -1,0 +1,348 @@
+# name: test/sql/subquery/lateral/asof_join_lateral.test
+# description: ASOF and POSITIONAL joins with a LATERAL (correlated) right side
+# group: [lateral]
+
+statement ok
+CREATE TABLE t(id INT, v INT);
+
+statement ok
+INSERT INTO t VALUES (1, 11), (2, 22), (3, 33);
+
+statement ok
+CREATE TABLE u(id INT, v INT);
+
+statement ok
+INSERT INTO u VALUES (1, 10), (1, 11), (1, 12), (2, 20), (2, 21);
+
+# the reproducer from the issue: only the closest match per left row
+query IIII
+SELECT * FROM (VALUES (1, 11)) t(id, v)
+ASOF JOIN LATERAL (SELECT * FROM (VALUES (1, 10), (1, 11)) u(id, v) WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v;
+----
+1	11	1	11
+
+# an ASOF lateral over the UNNEST of a left-row list keeps the closest match
+query II
+SELECT t.v, s.x
+FROM (VALUES (11, [10, 11, 12])) AS t(v, xs)
+ASOF JOIN LATERAL (SELECT unnest(t.xs) AS x) AS s ON t.v >= s.x
+ORDER BY s.x;
+----
+11	11
+
+query II
+SELECT t.v, s.x
+FROM (VALUES (11, [10, 11, 12])) AS t(v, xs)
+ASOF LEFT JOIN LATERAL (SELECT unnest(t.xs) AS x) AS s ON t.v >= s.x
+ORDER BY s.x;
+----
+11	11
+
+statement error
+SELECT t.v, s.x
+FROM (VALUES (11, [10, 11, 12])) AS t(v, xs)
+ASOF JOIN LATERAL (SELECT unnest(t.xs) AS x) AS s ON t.v = s.x;
+----
+Binder Error: Missing ASOF JOIN inequality
+
+# an ASOF JOIN with a correlated right side keeps the ASOF match
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
+
+query IIII
+SELECT * FROM t ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+# the same query without a correlation yields the same result
+query IIII
+SELECT * FROM t ASOF JOIN (SELECT * FROM u) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+# with a LIMIT in the correlated input
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id ORDER BY v ASC LIMIT 1) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	10
+2	22	2	20
+
+# a strict ASOF inequality matches the closest larger value
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id) s
+ON t.id = s.id AND t.v < s.v ORDER BY ALL;
+----
+1	11	1	12
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
+
+# tables for the ASOF LEFT and NULL key cases
+statement ok
+CREATE TABLE tn(id INT, v INT);
+
+statement ok
+INSERT INTO tn VALUES (NULL, 5), (2, 22);
+
+statement ok
+CREATE TABLE tnull(id INT, v INT);
+
+statement ok
+INSERT INTO tnull VALUES (NULL, 15), (2, 22);
+
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
+
+# ASOF LEFT keeps unmatched left rows
+query IIII
+SELECT * FROM t ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+3	33	NULL	NULL
+
+# ASOF LEFT with an empty correlated candidate set
+query IIII
+SELECT * FROM t ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id < t.id AND u.v < 0) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	NULL	NULL
+3	33	NULL	NULL
+
+# a <= ASOF inequality keeps the closest match in the other direction
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id) s
+ON t.id = s.id AND t.v <= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	NULL	NULL
+3	33	NULL	NULL
+
+# NULL correlation keys do not match
+query IIII
+SELECT * FROM tn ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id <= tn.id) s
+ON tn.id = s.id AND tn.v >= s.v ORDER BY ALL;
+----
+2	22	2	21
+NULL	5	NULL	NULL
+
+# a NULL key still matches its domain row when the correlation allows it
+query IIII
+SELECT * FROM tnull ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE tnull.id IS NULL OR u.id = tnull.id) s
+ON tnull.v >= s.v ORDER BY ALL;
+----
+2	22	2	21
+NULL	15	1	12
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
+
+# a correlation on an equality filter keeps the ASOF match
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+# a correlation on an inequality filter is not the ASOF inequality
+query IIII
+SELECT t.id, t.v, s.id, s.v FROM t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id >= t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+# duplicate left rows keep their multiplicity
+query IIII
+SELECT * FROM (SELECT * FROM t UNION ALL SELECT * FROM t) t
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+1	11	1	11
+2	22	2	21
+2	22	2	21
+
+# STRUCT and ARRAY correlation keys use the row_number() path, as the ASOF nested loop join
+# cannot evaluate a predicate together with nested equality keys
+statement ok
+CREATE TABLE ts(k STRUCT(a INT), v INT);
+
+statement ok
+INSERT INTO ts VALUES ({'a': 1}, 11), ({'a': 2}, 22);
+
+statement ok
+CREATE TABLE ta(a INT[2], v INT);
+
+statement ok
+INSERT INTO ta VALUES ([1, 2], 11), ([2, 3], 22);
+
+foreach threshold 0 32
+
+statement ok
+SET asof_loop_join_threshold = {threshold};
+
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	2	21
+
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+2	22	2	21
+
+query IIII
+SELECT ta.a[1], ta.v, s.id, s.v FROM ta
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ta.a[1]) s
+ON ta.a[1] = s.id AND ta.v >= s.v AND ta.v > 15 ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	2	21
+
+endloop
+
+statement ok
+RESET asof_loop_join_threshold;
+
+# without an ON predicate the nested correlation keys stay on the delim path, where the sorted ASOF join
+# compares them
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+
+# nested correlation keys with a predicate that the join must evaluate keep ASOF semantics when the optimizer
+# is disabled as well
+statement ok
+CREATE TABLE tk(ka INT[2], v INT);
+
+statement ok
+INSERT INTO tk VALUES ([1, 2], 11), ([1, 3], 22);
+
+statement ok
+CREATE TABLE uk(ka INT[2], v INT);
+
+statement ok
+INSERT INTO uk VALUES ([1, 2], 10), ([1, 2], 12), ([1, 3], 21);
+
+statement ok
+CREATE TABLE tkl(kl INT[], v INT);
+
+statement ok
+INSERT INTO tkl VALUES ([1, 2], 11), ([1, 3], 22);
+
+statement ok
+CREATE TABLE ukl(kl INT[], v INT);
+
+statement ok
+INSERT INTO ukl VALUES ([1, 2], 10), ([1, 2], 12), ([1, 3], 21);
+
+statement ok
+PRAGMA disable_optimizer;
+
+query IIII
+SELECT ts.k.a, ts.v, s.id, s.v FROM ts
+ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id = ts.k.a) s
+ON ts.k.a = s.id AND ts.v >= s.v AND ts.v > 15 ORDER BY ALL;
+----
+1	11	NULL	NULL
+2	22	2	21
+
+query III
+SELECT tk.ka, tk.v, s.v FROM tk
+ASOF LEFT JOIN LATERAL (SELECT * FROM uk WHERE uk.ka = tk.ka) s
+ON tk.v >= s.v AND tk.v > 15 ORDER BY ALL;
+----
+[1, 2]	11	NULL
+[1, 3]	22	21
+
+query III
+SELECT tkl.kl, tkl.v, s.v FROM tkl
+ASOF LEFT JOIN LATERAL (SELECT * FROM ukl WHERE ukl.kl = tkl.kl) s
+ON tkl.v >= s.v AND tkl.v > 15 ORDER BY ALL;
+----
+[1, 2]	11	NULL
+[1, 3]	22	21
+
+statement ok
+PRAGMA enable_optimizer;
+
+# the Deliminator cannot preserve ASOF matching, so ASOF laterals always use the CTE path
+# delim_join_as_cte is deprecated: opt out of warnings_as_errors
+statement ok
+SET warnings_as_errors=false;
+
+statement ok
+SET delim_join_as_cte=false;
+
+query IIII
+SELECT * FROM t ASOF LEFT JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v ORDER BY ALL;
+----
+1	11	1	11
+2	22	2	21
+3	33	NULL	NULL
+
+statement ok
+RESET delim_join_as_cte;
+
+# nested inside a correlated subquery
+query II
+SELECT o.k, q.n FROM (VALUES (1), (3)) o(k), LATERAL (
+    SELECT count(*) AS n
+    FROM u
+    ASOF JOIN LATERAL (SELECT * FROM u u2 WHERE u2.id <= u.id) s ON u.id = s.id AND u.v >= s.v
+    WHERE u.id <= o.k
+) q ORDER BY ALL;
+----
+1	3
+3	5
+
+# invalid ASOF conditions are still reported at bind time
+statement error
+SELECT * FROM t ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s ON t.id = s.id;
+----
+Binder Error: Missing ASOF JOIN inequality
+
+statement error
+SELECT * FROM t ASOF JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s
+ON t.id = s.id AND t.v >= s.v AND t.id >= s.id;
+----
+Binder Error: Multiple ASOF JOIN inequalities
+
+# a POSITIONAL join cannot be correlated, as its row pairing would be undefined
+statement error
+SELECT * FROM t POSITIONAL JOIN LATERAL (SELECT * FROM u WHERE u.id <= t.id) s;
+----
+Binder Error: POSITIONAL JOIN with a LATERAL reference is not supported

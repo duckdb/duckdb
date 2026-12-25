@@ -149,30 +149,68 @@ static bool IsComparisonExpression(const Expression &expr) {
 	}
 }
 
-//! Create a JoinCondition from a comparison
-static bool CreateJoinCondition(Expression &expr, const unordered_set<TableIndex> &left_bindings,
-                                const unordered_set<TableIndex> &right_bindings, vector<JoinCondition> &conditions) {
-	// comparison
+//! Whether a comparison expression can be divided into a left and a right side of the join
+static int32_t JoinConditionDirection(Expression &expr, const unordered_set<TableIndex> &left_bindings,
+                                      const unordered_set<TableIndex> &right_bindings) {
 	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto &left_expr = BoundComparisonExpression::Left(comparison);
-	auto &right_expr = BoundComparisonExpression::Right(comparison);
-	auto left_side = JoinSide::GetJoinSide(left_expr, left_bindings, right_bindings);
-	auto right_side = JoinSide::GetJoinSide(right_expr, left_bindings, right_bindings);
+	auto left_side = JoinSide::GetJoinSide(BoundComparisonExpression::Left(comparison), left_bindings, right_bindings);
+	auto right_side =
+	    JoinSide::GetJoinSide(BoundComparisonExpression::Right(comparison), left_bindings, right_bindings);
 	const bool normal = (left_side == JoinSide::LEFT || left_side == JoinSide::NONE) &&
 	                    (right_side == JoinSide::RIGHT || right_side == JoinSide::NONE);
 	const bool reversed = (left_side == JoinSide::RIGHT || left_side == JoinSide::NONE) &&
 	                      (right_side == JoinSide::LEFT || right_side == JoinSide::NONE);
-	if (normal || reversed) {
-		// join condition can be divided in a left/right side
-		auto comp_type = expr.GetExpressionType();
-		auto left = std::move(BoundComparisonExpression::LeftMutable(comparison));
-		auto right = std::move(BoundComparisonExpression::RightMutable(comparison));
-		if (!normal) {
-			// left = right, right = left, flip the comparison symbol and reverse sides
-			swap(left, right);
-			comp_type = FlipComparisonExpression(comp_type);
+	return normal ? 1 : reversed ? -1 : 0;
+}
+
+//! Create a JoinCondition from a comparison
+static bool CreateJoinCondition(Expression &expr, const unordered_set<TableIndex> &left_bindings,
+                                const unordered_set<TableIndex> &right_bindings, vector<JoinCondition> &conditions) {
+	auto direction = JoinConditionDirection(expr, left_bindings, right_bindings);
+	if (direction == 0) {
+		return false;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	auto comp_type = expr.GetExpressionType();
+	auto left = std::move(BoundComparisonExpression::LeftMutable(comparison));
+	auto right = std::move(BoundComparisonExpression::RightMutable(comparison));
+	if (direction < 0) {
+		// left = right, right = left, flip the comparison symbol and reverse sides
+		swap(left, right);
+		comp_type = FlipComparisonExpression(comp_type);
+	}
+	conditions.push_back(JoinCondition(std::move(left), std::move(right), comp_type));
+	return true;
+}
+
+//! Whether an ON condition leaves a predicate that the join itself has to evaluate, i.e. that becomes an arbitrary
+//! condition instead of being pushed into a child or used as a join condition
+bool LogicalComparisonJoin::HasArbitraryJoinPredicate(ClientContext &context, JoinType type, JoinRefType ref_type,
+                                                      LogicalOperator &left_child, LogicalOperator &right_child,
+                                                      const Expression &condition) {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(condition.Copy());
+	LogicalFilter::SplitPredicates(expressions);
+	unordered_set<TableIndex> left_bindings, right_bindings;
+	LogicalJoin::GetTableReferences(left_child, left_bindings);
+	LogicalJoin::GetTableReferences(right_child, right_bindings);
+	for (auto &expr : expressions) {
+		auto side = JoinSide::GetJoinSide(*expr, left_bindings, right_bindings);
+		if (side == JoinSide::NONE && CanEliminate(context, type, expr)) {
+			continue;
 		}
-		conditions.push_back(JoinCondition(std::move(left), std::move(right), comp_type));
+		if (side == JoinSide::LEFT && CanPushToLeftChild(type, ref_type)) {
+			continue;
+		}
+		if (side == JoinSide::RIGHT && CanPushToRightChild(type, ref_type)) {
+			continue;
+		}
+		if ((side == JoinSide::BOTH || type == JoinType::MARK || type == JoinType::RIGHT_SEMI ||
+		     type == JoinType::RIGHT_ANTI) &&
+		    IsComparisonExpression(*expr) && IsJoinTypeCondition(ref_type, expr->GetExpressionType()) &&
+		    JoinConditionDirection(*expr, left_bindings, right_bindings) != 0) {
+			continue;
+		}
 		return true;
 	}
 	return false;
@@ -239,6 +277,37 @@ void LogicalComparisonJoin::ExtractJoinConditions(ClientContext &context, JoinTy
 	return ExtractJoinConditions(context, type, ref_type, left_child, right_child, expressions, conditions);
 }
 
+void LogicalComparisonJoin::ValidateAsOfConditions(const vector<JoinCondition> &conditions) {
+	// ASOF joins need exactly one inequality that determines the direction of the match,
+	// while all other comparison conditions have to be (null-safe) equalities
+	idx_t asof_idx = conditions.size();
+	for (idx_t c = 0; c < conditions.size(); c++) {
+		auto &cond = conditions[c];
+		if (!cond.IsComparison()) {
+			continue;
+		}
+		switch (cond.GetComparisonType()) {
+		case ExpressionType::COMPARE_EQUAL:
+		case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		case ExpressionType::COMPARE_GREATERTHAN:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ExpressionType::COMPARE_LESSTHAN:
+			if (asof_idx < conditions.size()) {
+				throw BinderException("Multiple ASOF JOIN inequalities");
+			}
+			asof_idx = c;
+			break;
+		default:
+			throw BinderException("Invalid ASOF JOIN comparison");
+		}
+	}
+	if (asof_idx >= conditions.size()) {
+		throw BinderException("Missing ASOF JOIN inequality");
+	}
+}
+
 //! Create the join operator based on conditions and join type
 unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, JoinRefType ref_type,
                                                               unique_ptr<LogicalOperator> left_child,
@@ -277,29 +346,7 @@ unique_ptr<LogicalOperator> LogicalComparisonJoin::CreateJoin(JoinType type, Joi
 		default:
 			break;
 		}
-		idx_t asof_idx = comparison_conditions.size();
-		for (size_t c = 0; c < comparison_conditions.size(); ++c) {
-			auto &cond = comparison_conditions[c];
-			switch (cond.GetComparisonType()) {
-			case ExpressionType::COMPARE_EQUAL:
-			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-				break;
-			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			case ExpressionType::COMPARE_GREATERTHAN:
-			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			case ExpressionType::COMPARE_LESSTHAN:
-				if (asof_idx < comparison_conditions.size()) {
-					throw BinderException("Multiple ASOF JOIN inequalities");
-				}
-				asof_idx = c;
-				break;
-			default:
-				throw BinderException("Invalid ASOF JOIN comparison");
-			}
-		}
-		if (asof_idx >= comparison_conditions.size()) {
-			throw BinderException("Missing ASOF JOIN inequality");
-		}
+		ValidateAsOfConditions(comparison_conditions);
 	}
 
 	// Reconstruct full conditions vector
@@ -444,7 +491,7 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundJoinRef &ref) {
 			throw NotImplementedException("Unsupported explicit MARK join conditions");
 		}
 		auto new_plan = PlanLateralJoin(std::move(left), std::move(right), ref.correlated_columns, ref.type,
-		                                std::move(ref.condition));
+		                                std::move(ref.condition), ref.ref_type);
 		return new_plan;
 	}
 	switch (ref.ref_type) {
