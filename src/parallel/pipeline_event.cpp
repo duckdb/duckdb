@@ -49,7 +49,7 @@ public:
 		idx_t remaining;
 	};
 
-	void Register(shared_ptr<Event> event, idx_t count) {
+	void Register(const shared_ptr<Event> &event, idx_t count) {
 		lock_guard<mutex> guard(lock);
 		first.push_back({event, 1});
 		if (count > 1) {
