@@ -68,7 +68,8 @@ public:
 	//! Returns whether or not a single row in the ChunkVectorInfo should be used or not for the given transaction
 	bool Fetch(TransactionData transaction, row_t row);
 	void CommitAppend(transaction_t commit_id, idx_t start, idx_t end);
-	bool Cleanup(VisibilityBound lowest_visibility_bound) const;
+	//! Compresses per-row insert ids if visible to all snapshots; returns true if the vector info can be dropped
+	bool Cleanup(VisibilityBound lowest_visibility_bound);
 	string ToString(idx_t max_count) const;
 
 	void Append(idx_t start, idx_t end, transaction_t commit_id);
@@ -133,6 +134,9 @@ private:
 	//! Sets the ids of the rows to new_id(id, i), compressing them into a constant if all rows end up with the same one
 	template <class F>
 	void SetIds(const uint16_t rows[], idx_t count, F &&new_id);
+	//! Collapses per-row insert ids to a constant if all rows in [0, row_count) precede lowest_visibility_bound;
+	//! returns HasConstantInsertionId()
+	bool CompressInsertIds(VisibilityBound lowest_visibility_bound, idx_t row_count);
 
 private:
 	FixedSizeAllocator &allocator;

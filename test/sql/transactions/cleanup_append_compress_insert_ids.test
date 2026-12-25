@@ -1,0 +1,588 @@
+# name: test/sql/transactions/cleanup_append_compress_insert_ids.test
+# description: CleanupAppend compresses per-row insert ids even when update markers or deletes are present and reclaims empty buffers on full row groups
+# group: [transactions]
+
+require exact_vector_size 2048
+
+require block_size 262144
+
+require skip_reload
+
+load {TEST_DIR}/cleanup_append_compress_insert_ids.db
+
+statement ok
+SET debug_skip_checkpoint_on_commit=true;
+
+statement ok
+SET VARIABLE base_mem = (SELECT COALESCE(SUM(memory_usage_bytes), 0) FROM duckdb_memory() WHERE tag = 'BASE_TABLE');
+
+# 1. Pure piecemeal inserts: mid-row-group reuses one 256 KiB buffer without churn, full row group reclaims it
+statement ok
+CREATE TABLE t_ins (id INTEGER);
+
+loop i 0 2
+
+statement ok
+INSERT INTO t_ins SELECT ${i} * 2048 + j FROM range(1024) r(j);
+
+statement ok
+INSERT INTO t_ins SELECT ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+
+endloop
+
+# Active row group keeps one reusable 256 KiB buffer while incomplete
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('base_mem') + 262144
+   AND COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 524288
+FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# Completing the row group (even with constant-id vectors) reclaims the empty 256 KiB buffer
+statement ok
+INSERT INTO t_ins SELECT 4096 + j FROM range(118784) r(j);
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(id) FROM t_ins;
+----
+122880	0	122879	7549685760
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# 2. Piecemeal inserts with single-transaction UPDATE (MASKED update marker): inserted_data and empty buffer are reclaimed without CHECKPOINT
+statement ok
+CREATE TABLE t_upd (id INTEGER, v INTEGER);
+
+loop i 0 16
+
+statement ok
+INSERT INTO t_upd SELECT ${i} * 2048 + j, 1 FROM range(1024) r(j);
+
+statement ok
+UPDATE t_upd SET v = 10 WHERE id = ${i} * 2048;
+
+statement ok
+INSERT INTO t_upd SELECT ${i} * 2048 + 1024 + j, 1 FROM range(1024) r(j);
+
+endloop
+
+# 16 vectors stay within one 256 KiB buffer (leaking inserted_data would allocate 2 buffers)
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('base_mem') + 262144
+   AND COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 524288
+FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# Fill the remaining 43 full vectors plus a piecemeal final vector to complete the row group
+statement ok
+INSERT INTO t_upd SELECT 32768 + j, 1 FROM range(88064) r(j);
+
+statement ok
+INSERT INTO t_upd SELECT 120832 + j, 1 FROM range(1024) r(j);
+
+statement ok
+UPDATE t_upd SET v = 10 WHERE id = 120832;
+
+statement ok
+INSERT INTO t_upd SELECT 121856 + j, 1 FROM range(1024) r(j);
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(v) FROM t_upd;
+----
+122880	0	122879	123033
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# 3. Piecemeal inserts with single-transaction DELETE (MASKED delete id): inserted_data and empty buffer are reclaimed without CHECKPOINT
+statement ok
+CREATE TABLE t_del (id INTEGER);
+
+loop i 0 16
+
+statement ok
+INSERT INTO t_del SELECT ${i} * 2048 + j FROM range(1024) r(j);
+
+statement ok
+DELETE FROM t_del WHERE id = ${i} * 2048;
+
+statement ok
+INSERT INTO t_del SELECT ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+
+endloop
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('base_mem') + 262144
+   AND COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 524288
+FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+statement ok
+INSERT INTO t_del SELECT 32768 + j FROM range(88064) r(j);
+
+statement ok
+INSERT INTO t_del SELECT 120832 + j FROM range(1024) r(j);
+
+statement ok
+DELETE FROM t_del WHERE id = 120832;
+
+statement ok
+INSERT INTO t_del SELECT 121856 + j FROM range(1024) r(j);
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(id) FROM t_del;
+----
+122863	1	122879	7549319168
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# 4. Deferred CleanupAppend after an older snapshot closes: keeps inserted_data and write-write conflict detection while active, then reclaims once closed
+statement ok
+CREATE TABLE t_snap (id INTEGER PRIMARY KEY, v INTEGER);
+
+# 59 constant-id vectors + first half of vector 59 (no inserted_data allocated yet)
+statement ok
+INSERT INTO t_snap SELECT i, i FROM range(120832) t(i);
+
+statement ok
+INSERT INTO t_snap SELECT 120832 + i, 120832 + i FROM range(1024) t(i);
+
+statement ok con1
+BEGIN;
+
+query II con1
+SELECT COUNT(*), SUM(v) FROM t_snap;
+----
+121856	7424381440
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t_snap SET v = v + 1000 WHERE id = 120832;
+
+statement ok
+INSERT INTO t_snap SELECT 121856 + i, 121856 + i FROM range(1024) t(i);
+
+statement ok
+COMMIT;
+
+# While con1 is open, inserted_data stays allocated (1 x 256 KiB buffer) and con1 still sees its snapshot
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+query II con1
+SELECT COUNT(*), SUM(v) FROM t_snap;
+----
+121856	7424381440
+
+query II con1
+SELECT id, v FROM t_snap WHERE id = 120832;
+----
+120832	120832
+
+query II con1
+SELECT id, v FROM t_snap WHERE id = 121856;
+----
+
+statement error con1
+UPDATE t_snap SET v = 999 WHERE id = 120832;
+----
+Conflict on update
+
+statement ok con1
+ROLLBACK;
+
+# Once con1 closes, deferred CleanupAppend on the full row group compresses inserted_data and frees the empty 256 KiB buffer
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_snap;
+----
+122880	7549686760
+
+query II
+SELECT id, v FROM t_snap WHERE id = 120832;
+----
+120832	121832
+
+query II
+SELECT id, v FROM t_snap WHERE id = 122879;
+----
+122879	122879
+
+# 4b. Deferred CleanupAppend compressing inserted_data under an intermediate snapshot preserves newer update markers
+statement ok
+CREATE TABLE t_snap_mid (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok
+INSERT INTO t_snap_mid SELECT i, i FROM range(1024) t(i);
+
+statement ok con1
+BEGIN;
+
+query II con1
+SELECT COUNT(*), SUM(v) FROM t_snap_mid;
+----
+1024	523776
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t_snap_mid SET v = v + 100 WHERE id = 0;
+
+statement ok
+INSERT INTO t_snap_mid SELECT 1024 + i, 1024 + i FROM range(1024) t(i);
+
+statement ok
+COMMIT;
+
+# con_mid sees the completed vector's inserts, but not the subsequent update below
+statement ok con_mid
+BEGIN;
+
+query II con_mid
+SELECT COUNT(*), SUM(v) FROM t_snap_mid;
+----
+2048	2096228
+
+statement ok
+UPDATE t_snap_mid SET v = v + 200 WHERE id = 1;
+
+# Closing con1 advances lowest_visibility_bound to con_mid, triggering deferred CleanupAppend to compress inserted_data
+statement ok con1
+ROLLBACK;
+
+query II con_mid
+SELECT COUNT(*), SUM(v) FROM t_snap_mid;
+----
+2048	2096228
+
+query II con_mid
+SELECT id, v FROM t_snap_mid WHERE id = 1;
+----
+1	1
+
+statement error con_mid
+UPDATE t_snap_mid SET v = 999 WHERE id = 1;
+----
+Conflict on update
+
+statement ok con_mid
+ROLLBACK;
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_snap_mid;
+----
+2048	2096428
+
+# 5. Immediate CleanupAppend blocked by an active snapshot on a vector with an existing update marker must not compress per-row insert ids prematurely
+statement ok
+CREATE TABLE t_blocked (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t_blocked SELECT i, i FROM range(1024) t(i);
+
+statement ok
+UPDATE t_blocked SET v = v + 10 WHERE id = 0;
+
+statement ok con2
+BEGIN;
+
+query II con2
+SELECT COUNT(*), SUM(v) FROM t_blocked;
+----
+1024	523786
+
+statement ok
+INSERT INTO t_blocked SELECT 1024 + i, 1024 + i FROM range(1024) t(i);
+
+query II con2
+SELECT COUNT(*), SUM(v) FROM t_blocked;
+----
+1024	523786
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_blocked;
+----
+2048	2096138
+
+statement ok con2
+COMMIT;
+
+# 6. ARRAY delete state (update-only and with deletes): inserted_data is compressed per vector + PK point lookups (Fetch)
+statement ok
+SET VARIABLE arr_base_mem = (SELECT COALESCE(SUM(memory_usage_bytes), 0) FROM duckdb_memory() WHERE tag = 'BASE_TABLE');
+
+statement ok
+CREATE TABLE t_arr (id INTEGER PRIMARY KEY, v INTEGER);
+
+# Vectors 0..11: update-only ARRAY (array_delete_count == 0)
+loop i 0 12
+
+statement ok
+INSERT INTO t_arr SELECT ${i} * 2048 + j, ${i} * 2048 + j FROM range(1024) r(j);
+
+statement ok
+UPDATE t_arr SET v = v + 100 WHERE id = ${i} * 2048;
+
+statement ok
+UPDATE t_arr SET v = v + 200 WHERE id = ${i} * 2048 + 1;
+
+statement ok
+INSERT INTO t_arr SELECT ${i} * 2048 + 1024 + j, ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+
+endloop
+
+# Vectors 12..13: delete ARRAY (array_delete_count == 2)
+loop i 12 14
+
+statement ok
+INSERT INTO t_arr SELECT ${i} * 2048 + j, ${i} * 2048 + j FROM range(1024) r(j);
+
+statement ok
+DELETE FROM t_arr WHERE id = ${i} * 2048;
+
+statement ok
+DELETE FROM t_arr WHERE id = ${i} * 2048 + 1;
+
+statement ok
+INSERT INTO t_arr SELECT ${i} * 2048 + 1024 + j, ${i} * 2048 + 1024 + j FROM range(1024) r(j);
+
+endloop
+
+# 14 ARRAY vectors hold 14 deleted_data segments + at most 1 transient inserted_data segment = 15 segments (1 buffer);
+# leaking inserted_data would allocate 28 segments (2 x 256 KiB buffers)
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('arr_base_mem') + 524288 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(v) FROM t_arr;
+----
+28668	0	28671	410928654
+
+query II
+SELECT id, v FROM t_arr WHERE id = 0;
+----
+0	100
+
+query II
+SELECT id, v FROM t_arr WHERE id = 1;
+----
+1	201
+
+query II
+SELECT id, v FROM t_arr WHERE id = 2047;
+----
+2047	2047
+
+query II
+SELECT id, v FROM t_arr WHERE id = 24576;
+----
+
+query II
+SELECT id, v FROM t_arr WHERE id = 24577;
+----
+
+query II
+SELECT id, v FROM t_arr WHERE id = 28671;
+----
+28671	28671
+
+# 15th ARRAY vector fills buffer 0 (15/15 segments), spilling transient inserted_data into buffer 1;
+# completing the row group must reclaim the empty buffer 1 even while buffer 0 stays non-empty
+statement ok
+INSERT INTO t_arr SELECT 28672 + j, 28672 + j FROM range(1024) r(j);
+
+statement ok
+UPDATE t_arr SET v = v + 100 WHERE id = 28672;
+
+statement ok
+UPDATE t_arr SET v = v + 200 WHERE id = 28673;
+
+statement ok
+INSERT INTO t_arr SELECT 29696 + j, 29696 + j FROM range(1024) r(j);
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('arr_base_mem') + 524288 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+statement ok
+INSERT INTO t_arr SELECT 30720 + j, 30720 + j FROM range(92160) r(j);
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('arr_base_mem') + 262144
+   AND COALESCE(SUM(memory_usage_bytes), 0) < getvariable('arr_base_mem') + 524288
+FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(v) FROM t_arr;
+----
+122876	0	122879	7549587258
+
+# 7. CONSTANT delete state (full-vector delete and full-vector update marker): CleanupAppend compresses inserted_data without dropping vector_info
+statement ok
+SET VARIABLE const_base_mem = (SELECT COALESCE(SUM(memory_usage_bytes), 0) FROM duckdb_memory() WHERE tag = 'BASE_TABLE');
+
+statement ok
+CREATE TABLE t_const (id INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO t_const SELECT i, i FROM range(118784) t(i);
+
+statement ok
+INSERT INTO t_const SELECT 118784 + i, 118784 + i FROM range(1024) t(i);
+
+statement ok con_c
+BEGIN;
+
+query I con_c
+SELECT COUNT(*) FROM t_const;
+----
+119808
+
+# Complete vector 58 and start vector 59, deferred while con_c is open
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t_const SET v = v + 1 WHERE id = 0;
+
+statement ok
+INSERT INTO t_const SELECT 119808 + i, 119808 + i FROM range(2048) t(i);
+
+statement ok
+COMMIT;
+
+# Complete vector 59 (full row group), deferred while con_c is open
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t_const SET v = v + 1 WHERE id = 2048;
+
+statement ok
+INSERT INTO t_const SELECT 121856 + i, 121856 + i FROM range(1024) t(i);
+
+statement ok
+COMMIT;
+
+# con_c_mid sees all 122880 rows, before the full-vector delete and update below
+statement ok con_c_mid
+BEGIN;
+
+query I con_c_mid
+SELECT COUNT(*) FROM t_const;
+----
+122880
+
+# Full-vector delete on vector 58 (CONSTANT delete id) and full-vector update on vector 59 (CONSTANT update marker)
+statement ok
+DELETE FROM t_const WHERE id >= 118784 AND id < 120832;
+
+statement ok
+UPDATE t_const SET v = v + 10 WHERE id >= 120832;
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) >= getvariable('const_base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+# Closing con_c triggers deferred CleanupAppend on vectors 58 and 59 (full row group)
+statement ok con_c
+ROLLBACK;
+
+query I
+SELECT COALESCE(SUM(memory_usage_bytes), 0) < getvariable('const_base_mem') + 262144 FROM duckdb_memory() WHERE tag = 'BASE_TABLE';
+----
+true
+
+query I con_c_mid
+SELECT COUNT(*) FROM t_const;
+----
+122880
+
+statement error con_c_mid
+UPDATE t_const SET v = 0 WHERE id = 120832;
+----
+Conflict on update
+
+statement ok con_c_mid
+ROLLBACK;
+
+query I
+SELECT COUNT(*) FROM t_const WHERE id >= 118784 AND id < 120832;
+----
+0
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_const;
+----
+120832	7304340482
+
+# 8. Checkpoint and restart preserve all rows, updates, and deletes after CleanupAppend compressed inserted_data
+statement ok
+CHECKPOINT;
+
+restart
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(id) FROM t_ins;
+----
+122880	0	122879	7549685760
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(v) FROM t_upd;
+----
+122880	0	122879	123033
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(id) FROM t_del;
+----
+122863	1	122879	7549319168
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_snap;
+----
+122880	7549686760
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_snap_mid;
+----
+2048	2096428
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_blocked;
+----
+2048	2096138
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(v) FROM t_arr;
+----
+122876	0	122879	7549587258
+
+query II
+SELECT COUNT(*), SUM(v) FROM t_const;
+----
+120832	7304340482
