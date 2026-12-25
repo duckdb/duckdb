@@ -155,10 +155,10 @@ WHERE constraint_name = 'duplicate_child_x_y_b_a_fkey';
 1
 
 statement ok
-CREATE TABLE deferred_parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b) DEFERRED, UNIQUE (b, a));
+CREATE TEMP TABLE deferred_parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b) DEFERRED, UNIQUE (b, a));
 
 statement ok
-CREATE TABLE deferred_child (x INTEGER, y INTEGER, FOREIGN KEY (x, y) REFERENCES deferred_parent (b, a));
+CREATE TEMP TABLE deferred_child (x INTEGER, y INTEGER, FOREIGN KEY (x, y) REFERENCES deferred_parent (b, a));
 
 statement ok
 SET default_order = 'DESC';
