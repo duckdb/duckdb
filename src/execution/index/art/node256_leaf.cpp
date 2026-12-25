@@ -29,6 +29,14 @@ void Node256Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	mask.SetValid(byte);
 }
 
+void Node256Leaf::InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes) {
+	if (bytes.empty()) {
+		return;
+	}
+	NodeHandle handle(art, node_ptr);
+	handle.Get<Node256Leaf>().InsertBytes(bytes);
+}
+
 void Node256Leaf::DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	{
 		NodeHandle handle(art, node_ptr);
@@ -75,6 +83,27 @@ idx_t Node256Leaf::GetBytes(array_ptr<uint8_t> bytes) const {
 	}
 	D_ASSERT(ptr_idx == count);
 	return ptr_idx;
+}
+
+void Node256Leaf::InsertBytes(const array_ptr<const uint8_t> bytes) {
+	D_ASSERT(count + bytes.size() <= CAPACITY);
+	ValidityMask validity_mask(&mask[0], CAPACITY);
+	for (idx_t i = 0; i < bytes.size(); i++) {
+		const auto byte = bytes[i];
+		D_ASSERT(!validity_mask.RowIsValidUnsafe(byte));
+		validity_mask.SetValidUnsafe(byte);
+	}
+	count = UnsafeNumericCast<uint16_t>(count + bytes.size());
+}
+
+void Node256Leaf::Merge(const Node256Leaf &other) {
+	D_ASSERT(count + other.count <= CAPACITY);
+	constexpr idx_t ENTRY_COUNT = CAPACITY / ValidityMask::BITS_PER_VALUE;
+	for (idx_t i = 0; i < ENTRY_COUNT; i++) {
+		D_ASSERT((mask[i] & other.mask[i]) == 0);
+		mask[i] |= other.mask[i];
+	}
+	count = UnsafeNumericCast<uint16_t>(count + other.count);
 }
 
 void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr) {

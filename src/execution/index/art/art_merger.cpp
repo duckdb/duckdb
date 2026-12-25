@@ -145,17 +145,37 @@ void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 		swap(left_ptr, entry.right_ptr);
 	}
 
-	// Get the bytes of the right node.
-	// Then, copy them into left.
-	array<uint8_t, Node256Leaf::CAPACITY> bytes;
-	auto byte_count = entry.right_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
-
-	// FIXME: Obtain a reference to left once and
-	// FIXME: handle the different node type combinations.
-	for (idx_t i = 0; i < byte_count; i++) {
-		NodePtr::InsertChild(art, left_ptr, bytes[i]);
+	if (entry.right_ptr.GetType() == NType::NODE_256_LEAF) {
+		D_ASSERT(left_ptr.GetType() == NType::NODE_256_LEAF);
+		{
+			NodeHandle left_handle(art, left_ptr);
+			ConstNodeHandle right_handle(art, entry.right_ptr);
+			left_handle.Get<Node256Leaf>().Merge(right_handle.Get<Node256Leaf>());
+		}
+		NodePtr::FreeNode(art, entry.right_ptr);
+		return;
 	}
+
+	// right is a Node7Leaf or Node15Leaf (<= 15 bytes); GetBytes requires a Node256Leaf::CAPACITY buffer.
+	array<uint8_t, Node256Leaf::CAPACITY> bytes;
+	const auto byte_count = entry.right_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
 	NodePtr::FreeNode(art, entry.right_ptr);
+
+	const array_ptr<const uint8_t> right_bytes(bytes.data(), byte_count);
+	switch (left_ptr.GetType()) {
+	case NType::NODE_7_LEAF:
+		Node7Leaf::InsertBytes(art, left_ptr, right_bytes);
+		break;
+	case NType::NODE_15_LEAF:
+		Node15Leaf::InsertBytes(art, left_ptr, right_bytes);
+		break;
+	case NType::NODE_256_LEAF:
+		Node256Leaf::InsertBytes(art, left_ptr, right_bytes);
+		break;
+	default:
+		throw InternalException("Invalid node type for ARTMerger::MergeLeaves: %s.",
+		                        EnumUtil::ToString(left_ptr.GetType()));
+	}
 }
 
 NodeChildren ARTMerger::ExtractChildren(NodePtr &node_ptr) {

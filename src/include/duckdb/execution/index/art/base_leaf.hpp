@@ -64,6 +64,7 @@ public:
 
 private:
 	static void InsertByteInternal(BaseLeaf &n, const uint8_t byte);
+	static void InsertBytesInternal(BaseLeaf &n, const array_ptr<const uint8_t> bytes);
 	static NodeHandle DeleteByteInternal(ART &art, NodePtr &node_ptr, const uint8_t byte);
 };
 
@@ -79,6 +80,8 @@ public:
 public:
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
+	//! Insert disjoint bytes, growing the leaf if needed.
+	static void InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes);
 	//! Delete a byte.
 	static void DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
 	                       const ARTKey &row_id);
@@ -99,6 +102,8 @@ public:
 public:
 	//! Insert a byte.
 	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
+	//! Insert disjoint bytes, growing the leaf if needed.
+	static void InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes);
 	//! Delete a byte.
 	static void DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
