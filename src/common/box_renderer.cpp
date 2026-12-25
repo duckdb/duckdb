@@ -978,19 +978,18 @@ string BoxRendererImplementation::FormatNumber(const string &input) {
 		// no thousand separator
 		return input;
 	}
-	// first check how many digits there are (preceding any decimal point)
-	idx_t character_count = 0;
-	for (auto c : input) {
-		if (!StringUtil::CharacterIsDigit(c)) {
-			break;
-		}
-		character_count++;
+	// Find the integer digits, skipping a leading minus sign.
+	const idx_t first_digit = !input.empty() && input[0] == '-' ? 1 : 0;
+	idx_t integer_end = first_digit;
+	while (integer_end < input.size() && StringUtil::CharacterIsDigit(input[integer_end])) {
+		integer_end++;
 	}
 	// find the position of the first thousand separator
-	idx_t separator_position = character_count % 3 == 0 ? 3 : character_count % 3;
+	const idx_t leading_digits = (integer_end - first_digit) % 3;
+	idx_t separator_position = first_digit + (leading_digits == 0 ? 3 : leading_digits);
 	// now add the thousand separators
 	string result;
-	for (idx_t c = 0; c < character_count; c++) {
+	for (idx_t c = 0; c < integer_end; c++) {
 		if (c == separator_position && config.thousand_separator != '\0') {
 			result += config.thousand_separator;
 			separator_position += 3;
@@ -998,7 +997,7 @@ string BoxRendererImplementation::FormatNumber(const string &input) {
 		result += input[c];
 	}
 	// add any remaining characters
-	for (idx_t c = character_count; c < input.size(); c++) {
+	for (idx_t c = integer_end; c < input.size(); c++) {
 		if (input[c] == '.' && config.decimal_separator != '\0') {
 			result += config.decimal_separator;
 		} else {
