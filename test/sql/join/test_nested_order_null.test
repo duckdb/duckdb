@@ -18,13 +18,13 @@ INSERT INTO b VALUES (1, NULL), (2, [NULL]);
 foreach op < <=
 
 query II rowsort
-SELECT b.k, a.k FROM b LEFT JOIN a ON a.k = b.k AND a.l ${op} b.l;
+SELECT b.k, a.k FROM b LEFT JOIN a ON a.k = b.k AND a.l {op} b.l;
 ----
 1	NULL
 2	2
 
 query II rowsort
-SELECT b.k, a.k FROM a FULL JOIN b ON a.k = b.k AND a.l ${op} b.l;
+SELECT b.k, a.k FROM a FULL JOIN b ON a.k = b.k AND a.l {op} b.l;
 ----
 1	NULL
 2	2
