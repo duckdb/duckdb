@@ -2,6 +2,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/planner/expression_binder.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
@@ -125,13 +126,8 @@ public:
 			                          auto_detect_state.date_format_map, user_specified_timestamp_format);
 		}
 		if (remaining == 0) {
-			// We stopped at sample_size; check whether more rows exist (buffered or unread), in which case
-			// NULL-only nodes may still have non-NULL values later in the file.
-			bool truncated = has_buffered_values;
-			if (!truncated) {
-				allocator.Reset();
-				truncated = reader.Scan(scan_state) != 0;
-			}
+			// We stopped at sample_size. If input remains, NULL-only nodes may still have non-NULL values later.
+			const bool truncated = has_buffered_values || reader.HasMoreInput(scan_state);
 			if (truncated) {
 				auto_detect_state.sample_truncated = true;
 			}
@@ -308,11 +304,14 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, bool sample_truncated) {
-	// Convert structure to logical type. If sampling stopped before EOF, NULL-only nodes may still hold
-	// non-NULL values later, so use a permissive VARCHAR fallback instead of SQLNULL.
-	const auto null_type = sample_truncated ? LogicalType::VARCHAR : LogicalType::SQLNULL;
+	// Convert structure to logical type
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
-	                                           options.map_inference_threshold, 0, null_type);
+	                                           options.map_inference_threshold);
+	if (sample_truncated) {
+		// NULL-only nodes may still hold non-NULL values later, so widen them to VARCHAR. This has to happen
+		// after the type is chosen: VARCHAR combines with any other type and would turn a MAP into a STRUCT.
+		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
+	}
 
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {

@@ -911,7 +911,7 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 		}
 		return LogicalTypeId::BIGINT;
 	case LogicalTypeId::SQLNULL:
-		return null_type;
+		return LogicalType::SQLNULL;
 	case LogicalTypeId::GEOMETRY:
 		return LogicalType::GEOMETRY();
 	default:
