@@ -10,8 +10,10 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 
@@ -105,9 +107,20 @@ static unique_ptr<FunctionData> BindCastFun(BindScalarFunctionInput &input) {
 	throw InvalidInputException("Cast function cannot be called directly");
 }
 
+static bool CastProvenSafeByStatistics(const CastFunctionData &cast_data, const BoundFunctionExpression &cast_expr,
+                                       const BaseStatistics &child_stats, optional_ptr<ClientContext> context);
+
 static unique_ptr<BaseStatistics> CastPropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
 	D_ASSERT(input.child_stats.size() == 1);
-	return BoundCastExpression::PropagateStatistics(input.expr, input.child_stats[0], context);
+	auto &child_stats = input.child_stats[0];
+	auto result = BoundCastExpression::PropagateStatistics(input.expr, child_stats, context);
+	if (result) {
+		auto &cast_data = input.expr.BindInfo()->Cast<CastFunctionData>();
+		if (CastProvenSafeByStatistics(cast_data, input.expr, child_stats, context)) {
+			input.proven_non_throwing = true;
+		}
+	}
+	return result;
 }
 
 static string CastToString(FunctionToStringInput &input) {
@@ -230,6 +243,75 @@ const BoundCastInfo &BoundCastExpression::GetBoundCast(const BoundFunctionExpres
 
 BoundCastInfo &BoundCastExpression::GetBoundCastMutable(BoundFunctionExpression &cast_expr) {
 	return cast_expr.BindInfoMutable().write().Cast<CastFunctionData>().bound_cast;
+}
+
+static bool CastStatsValueIsFinite(const Value &value) {
+	switch (value.type().id()) {
+	case LogicalTypeId::FLOAT:
+		return Value::IsFinite(value.GetValue<float>());
+	case LogicalTypeId::DOUBLE:
+		return Value::IsFinite(value.GetValue<double>());
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return value != Value::Infinity(value.type()) && value != Value::NegativeInfinity(value.type());
+	default:
+		return true;
+	}
+}
+
+static bool CastStatsHoldsNegativeInfinity(const Value &min_val, const Value &max_val) {
+	switch (min_val.type().id()) {
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		auto ninfinity = Value::NegativeInfinity(min_val.type());
+		return min_val <= ninfinity && ninfinity <= max_val;
+	}
+	default:
+		return false;
+	}
+}
+
+static bool CastProvenSafeByStatistics(const CastFunctionData &cast_data, const BoundFunctionExpression &cast_expr,
+                                       const BaseStatistics &child_stats, optional_ptr<ClientContext> context) {
+	if (cast_data.try_cast || cast_data.bound_cast.IsFallible() || cast_data.bound_cast.IsNullCast()) {
+		return false;
+	}
+	if (cast_data.source_type.HasAlias() || cast_data.target_type.HasAlias()) {
+		return false;
+	}
+	if (cast_expr.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return false;
+	}
+	if (!CastStatistics::CanPropagate(cast_data.source_type, cast_data.target_type)) {
+		return false;
+	}
+	if (context &&
+	    CastFunctionSet::Get(*context).CanOverrideDefaultCast(cast_data.source_type, cast_data.target_type)) {
+		return false;
+	}
+	if (!child_stats.CanHaveNoNull()) {
+		return true;
+	}
+	if (child_stats.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+		return BignumStats::HasMinMax(child_stats);
+	}
+	if (child_stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(child_stats)) {
+		return false;
+	}
+	auto min_val = NumericStats::Min(child_stats);
+	auto max_val = NumericStats::Max(child_stats);
+	return CastStatsValueIsFinite(min_val) && CastStatsValueIsFinite(max_val) &&
+	       !CastStatsHoldsNegativeInfinity(min_val, max_val);
 }
 
 unique_ptr<BaseStatistics> BoundCastExpression::PropagateStatistics(BoundFunctionExpression &cast_expr,

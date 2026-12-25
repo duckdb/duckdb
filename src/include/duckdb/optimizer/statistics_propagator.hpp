@@ -227,6 +227,8 @@ private:
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
+	//! Whether an expression can be removed given whether its propagated form can throw on the current stats domain
+	static bool IsRemovableInCurrentDomain(const Expression &expr, bool can_throw);
 	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 
@@ -261,6 +263,8 @@ private:
 	bool filter_bindings_changed = false;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
+	//! Whether the most recently propagated expression can throw on the current statistics domain
+	bool expr_can_throw = false;
 	//! The chain of operators from the root down to the operator currently being propagated
 	vector<reference<unique_ptr<LogicalOperator>>> propagation_path;
 };

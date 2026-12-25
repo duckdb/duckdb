@@ -100,6 +100,10 @@ bool StatisticsPropagator::IsRemovable(const Expression &expr) {
 	return !expr.CanThrow() && !expr.IsVolatile() && !ExpressionBarrier::Contains(expr);
 }
 
+bool StatisticsPropagator::IsRemovableInCurrentDomain(const Expression &expr, bool can_throw) {
+	return !can_throw && !expr.IsVolatile() && !ExpressionBarrier::Contains(expr);
+}
+
 FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatistics &lstats,
                                                                 const BaseStatistics &rstats,
                                                                 ExpressionType comparison) {
@@ -205,7 +209,11 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
 	auto &left = BoundComparisonExpression::LeftMutable(expr);
 	auto &right = BoundComparisonExpression::RightMutable(expr);
 	auto left_stats = PropagateExpression(left);
+	const bool left_can_throw = expr_can_throw;
 	auto right_stats = PropagateExpression(right);
+	const bool right_can_throw = expr_can_throw;
+	const bool comp_can_throw =
+	    left_can_throw || right_can_throw || expr.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR;
 	auto comparison = SimplifyDistinctComparison(expr.GetExpressionType(), left_stats.get(), right_stats.get(),
 	                                             ComparisonContext::SCALAR);
 	if (comparison != expr.GetExpressionType()) {
@@ -221,10 +229,12 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
 		return PropagateExpression(expr_ptr);
 	}
 	if (!left_stats || !right_stats) {
+		expr_can_throw = comp_can_throw;
 		return nullptr;
 	}
-	if (left->IsVolatile() || right->IsVolatile()) {
-		// a constant result would remove the side effects of the operands
+	if (!IsRemovableInCurrentDomain(*left, left_can_throw) || !IsRemovableInCurrentDomain(*right, right_can_throw)) {
+		// a constant result would remove the side effects or runtime errors of the operands
+		expr_can_throw = comp_can_throw;
 		return nullptr;
 	}
 	// propagate the statistics of the comparison operator
@@ -241,6 +251,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
 		children.push_back(std::move(left));
 		children.push_back(std::move(right));
 		expr_ptr = ExpressionRewriter::ConstantOrNull(context, std::move(children), Value::BOOLEAN(true));
+		expr_can_throw = left_can_throw || right_can_throw;
 		return nullptr;
 	}
 	case FilterPropagateResult::FILTER_FALSE_OR_NULL: {
@@ -248,10 +259,12 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateComparison(BoundFuncti
 		children.push_back(std::move(left));
 		children.push_back(std::move(right));
 		expr_ptr = ExpressionRewriter::ConstantOrNull(context, std::move(children), Value::BOOLEAN(false));
+		expr_can_throw = left_can_throw || right_can_throw;
 		return nullptr;
 	}
 	default:
 		// FIXME: we can propagate nulls here, i.e. this expression will have nulls only if left and right has nulls
+		expr_can_throw = comp_can_throw;
 		return nullptr;
 	}
 }

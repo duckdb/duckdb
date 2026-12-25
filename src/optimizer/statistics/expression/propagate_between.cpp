@@ -13,8 +13,13 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 	auto &lower_bound = BoundBetweenExpression::LowerBoundMutable(between);
 	auto &upper_bound = BoundBetweenExpression::UpperBoundMutable(between);
 	auto input_stats = PropagateExpression(input);
+	const bool input_can_throw = expr_can_throw;
 	auto lower_stats = PropagateExpression(lower_bound);
+	const bool lower_can_throw = expr_can_throw;
 	auto upper_stats = PropagateExpression(upper_bound);
+	const bool upper_can_throw = expr_can_throw;
+	const bool between_can_throw = input_can_throw || lower_can_throw || upper_can_throw ||
+	                               between.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR;
 	if (HasNoValidValue(input_stats.get()) && IsRemovable(*input) && IsRemovable(*lower_bound) &&
 	    IsRemovable(*upper_bound)) {
 		// an input that holds only NULLs: the BETWEEN is NULL for every row
@@ -24,10 +29,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 		return PropagateExpression(expr_ptr);
 	}
 	if (!input_stats) {
+		expr_can_throw = between_can_throw;
 		return nullptr;
 	}
-	if (input->IsVolatile() || lower_bound->IsVolatile() || upper_bound->IsVolatile()) {
-		// the rewrites below would remove the side effects of an operand
+	if (!IsRemovableInCurrentDomain(*input, input_can_throw) ||
+	    !IsRemovableInCurrentDomain(*lower_bound, lower_can_throw) ||
+	    !IsRemovableInCurrentDomain(*upper_bound, upper_can_throw)) {
+		// the rewrites below would remove the side effects or runtime errors of an operand
+		expr_can_throw = between_can_throw;
 		return nullptr;
 	}
 	auto lower_comparison = BoundBetweenExpression::LowerComparisonType(between);
@@ -45,10 +54,12 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 	    upper_prune == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 		// both filters are always true: replace the between expression with a constant true
 		expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+		expr_can_throw = false;
 	} else if (lower_prune == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 	           upper_prune == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
 		// either one of the filters is always false: replace the between expression with a constant false
 		expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		expr_can_throw = false;
 	} else if (lower_prune == FilterPropagateResult::FILTER_FALSE_OR_NULL ||
 	           upper_prune == FilterPropagateResult::FILTER_FALSE_OR_NULL) {
 		// one comparison is false or null: the result is false or null only if the other comparison cannot be false
@@ -61,6 +72,9 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 			children.push_back(std::move(input));
 			children.push_back(std::move(false_bound));
 			expr_ptr = ExpressionRewriter::ConstantOrNull(context, std::move(children), Value::BOOLEAN(false));
+			expr_can_throw = false;
+		} else {
+			expr_can_throw = between_can_throw;
 		}
 	} else if (lower_prune == FilterPropagateResult::FILTER_TRUE_OR_NULL &&
 	           upper_prune == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
@@ -70,12 +84,17 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 		children.push_back(std::move(lower_bound));
 		children.push_back(std::move(upper_bound));
 		expr_ptr = ExpressionRewriter::ConstantOrNull(context, std::move(children), Value::BOOLEAN(true));
+		expr_can_throw = false;
 	} else if (lower_prune == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 		// lower filter is always true: replace with upper comparison
 		expr_ptr = BoundComparisonExpression::Create(upper_comparison, std::move(input), std::move(upper_bound));
+		expr_can_throw = false;
 	} else if (upper_prune == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
 		// upper filter is always true: replace with lower comparison
 		expr_ptr = BoundComparisonExpression::Create(lower_comparison, std::move(input), std::move(lower_bound));
+		expr_can_throw = false;
+	} else {
+		expr_can_throw = between_can_throw;
 	}
 	return nullptr;
 }

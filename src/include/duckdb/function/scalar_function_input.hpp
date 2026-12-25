@@ -69,6 +69,8 @@ struct FunctionStatisticsInput {
 	//! The StatisticsPropagator optimizer pass that invokes this callback. Null when another caller invokes it,
 	//! e.g. during filter pruning or cardinality estimation.
 	optional_ptr<StatisticsPropagator> propagator;
+	//! Set by a statistics callback when the current child statistics prove this function call cannot throw.
+	bool proven_non_throwing = false;
 
 	//! Returns the statistics of the body of the lambda that is the argument at the given index, or nullptr if
 	//! they cannot be derived or the argument is not a lambda.

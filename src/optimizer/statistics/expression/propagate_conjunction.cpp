@@ -67,14 +67,20 @@ void StatisticsPropagator::SimplifyConstantOrNull(vector<unique_ptr<Expression>>
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundConjunctionExpression &expr,
                                                                      unique_ptr<Expression> &expr_ptr) {
 	auto is_and = expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
+	bool conj_can_throw = false;
+	idx_t propagated_count = 0;
 	for (idx_t expr_idx = 0; expr_idx < expr.GetChildren().size(); expr_idx++) {
 		auto &child = expr.GetChildrenMutable()[expr_idx];
 		auto stats = PropagateExpression(child);
+		const bool child_can_throw = expr_can_throw;
+		propagated_count = expr_idx + 1;
 		if (!IsRemovable(*child)) {
 			// Later constants must not erase this effect.
+			conj_can_throw |= child_can_throw;
 			break;
 		}
 		if (!child->IsFoldable()) {
+			conj_can_throw |= child_can_throw;
 			continue;
 		}
 		// we have a constant in a conjunction
@@ -82,6 +88,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundConjun
 		// or (2) replace the entire conjunction with a constant
 		Value constant;
 		if (!ExpressionExecutor::TryEvaluateScalar(context, *child, constant) || constant.IsNull()) {
+			conj_can_throw |= child_can_throw;
 			continue;
 		}
 		auto b = BooleanValue::Get(constant);
@@ -109,11 +116,15 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundConjun
 		if (prune_child) {
 			expr.GetChildrenMutable().erase_at(expr_idx);
 			expr_idx--;
+			propagated_count--;
 			removed_expressions = true;
 			continue;
 		}
 		expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(constant_value));
 		return PropagateExpression(expr_ptr);
+	}
+	for (idx_t expr_idx = propagated_count; expr_idx < expr.GetChildren().size(); expr_idx++) {
+		conj_can_throw |= expr.GetChildren()[expr_idx]->CanThrow();
 	}
 	if (is_and) {
 		SimplifyConstantOrNull(expr.GetChildrenMutable());
@@ -126,6 +137,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundConjun
 		// if there is one child left, replace the conjunction with that one child
 		expr_ptr = std::move(expr.GetChildrenMutable()[0]);
 	}
+	expr_can_throw = conj_can_throw;
 	return nullptr;
 }
 
