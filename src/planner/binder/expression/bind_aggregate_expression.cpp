@@ -12,8 +12,10 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -359,13 +361,23 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	return BindResult(BindAggregateReference(std::move(aggregate), aggr.GetAlias(), depth));
 }
 
-unique_ptr<Expression> BaseSelectBinder::BindDependentColumn(TableBinding &source, column_t input, idx_t depth) {
+unique_ptr<Expression> BaseSelectBinder::BindDependentColumn(TableBinding &source, column_t input, idx_t depth,
+                                                             unique_ptr<Expression> empty_group_value) {
 	auto &name = source.GetColumnNames()[input];
 	auto first = GetBuiltinAggregateFunction(context, FirstFun::Name, {source.GetColumnTypes()[input]});
 	vector<unique_ptr<Expression>> children;
 	children.push_back(source.BindColumn(input, name, 0));
 	FunctionBinder functions(binder);
-	return BindAggregateReference(functions.BindAggregateFunction(first, std::move(children)), name, depth);
+	auto value = BindAggregateReference(functions.BindAggregateFunction(first, std::move(children)), name, depth);
+	if (!empty_group_value) {
+		return value;
+	}
+	// A grand total with no input rows has no source value to carry.
+	auto count = GetBuiltinAggregateFunction(context, CountStarFun::Name, {});
+	auto rows = BindAggregateReference(functions.BindAggregateFunction(count, {}), Identifier(), depth);
+	auto empty = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(rows),
+	                                               make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
+	return make_uniq<BoundCaseExpression>(std::move(empty), std::move(empty_group_value), std::move(value));
 }
 
 unique_ptr<Expression> BaseSelectBinder::BindAggregateReference(unique_ptr<Expression> aggregate,

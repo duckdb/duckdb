@@ -48,7 +48,8 @@ protected:
 	                         idx_t depth) override;
 
 	//! Select a source column after the group keys have been shown to determine it.
-	unique_ptr<Expression> BindDependentColumn(TableBinding &source, column_t input, idx_t depth);
+	unique_ptr<Expression> BindDependentColumn(TableBinding &source, column_t input, idx_t depth,
+	                                           unique_ptr<Expression> empty_group_value);
 	unique_ptr<Expression> BindAggregateReference(unique_ptr<Expression> aggregate, const Identifier &alias,
 	                                              idx_t depth);
 
