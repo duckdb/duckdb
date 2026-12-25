@@ -15,6 +15,9 @@ CREATE TABLE b AS SELECT i * 2 AS id FROM range(6000) t(i);
 statement ok
 CREATE TABLE c AS SELECT i * 2 AS id FROM range(6000) t(i);
 
+statement ok
+PRAGMA verify_parallelism;
+
 foreach threads 1 4
 
 statement ok
@@ -71,6 +74,24 @@ WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
 LIMIT 1;
 ----
 1
+
+# A LIMIT inside a recursive CTE must not suppress genuine unmatched rows either.
+query I
+WITH RECURSIVE t(i) AS (
+	SELECT 0
+	UNION ALL
+	SELECT i + 1
+	FROM (
+		SELECT t.i
+		FROM (axis k RIGHT JOIN axis r ON r.label = k.label), t
+		WHERE k.label IS NOT NULL OR error('no match for ' || r.label)::BOOLEAN
+		LIMIT 1
+	)
+	WHERE i < 5
+)
+SELECT max(i) FROM t;
+----
+5
 
 # All rows of the FULL join have a match on both sides.
 query I
@@ -148,3 +169,6 @@ endloop
 
 statement ok
 RESET threads;
+
+statement ok
+PRAGMA disable_verify_parallelism;
