@@ -97,3 +97,50 @@ SELECT count(*), sum(map_extract_value(m, 'KEY' || (i % 7)::VARCHAR COLLATE NOCA
 FROM (SELECT i, map_from_entries([{'key': 'key' || j::VARCHAR, 'value': j} for j in range(10)]) AS m FROM range(5000) t(i));
 ----
 5000	14995
+
+# a plan that is copied or serialized after the lookup key lost its COLLATE keeps the collation of the lookup
+statement ok
+CREATE TABLE words(k INTEGER, c VARCHAR);
+
+statement ok
+INSERT INTO words VALUES (1, 'apple'), (2, 'APPLE'), (3, 'pear'), (4, 'Apple'), (5, 'aPPle');
+
+statement ok
+CREATE VIEW words_view AS SELECT k, c FROM words;
+
+query II
+SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
+FROM words_view WHERE map_extract_value(MAP {'Apple': 1}, c COLLATE NOCASE) = 1 ORDER BY k;
+----
+1	2
+2	2
+4	2
+5	2
+
+query II
+SELECT k, count(*) OVER (PARTITION BY k // 4) AS n
+FROM words_view WHERE map_extract(MAP {'Apple': 1}, c COLLATE NOCASE) = [1] ORDER BY k;
+----
+1	2
+2	2
+4	2
+5	2
+
+statement ok
+SET debug_verify_serializer=true;
+
+query II
+SELECT count(*), sum(map_extract_value(MAP {'Apple': 1}, c COLLATE NOCASE)) FROM words_view;
+----
+5	4
+
+query I
+SELECT count(*) FROM words_view WHERE map_extract(MAP {'Apple': 1}, c COLLATE NOCASE) = [1];
+----
+4
+
+# lookups without a collation are serialized as well
+query II
+SELECT map_extract_value(MAP {'Apple': 1}, c), map_extract(MAP {'Apple': 1}, c) FROM words_view WHERE k = 4;
+----
+1	[1]

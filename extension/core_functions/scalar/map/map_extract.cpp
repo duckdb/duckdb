@@ -9,6 +9,8 @@
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/list/contains_or_position.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
+#include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/statistics/list_stats.hpp"
@@ -17,20 +19,23 @@
 namespace duckdb {
 
 struct MapExtractBindData : public FunctionData {
-	explicit MapExtractBindData(unique_ptr<Expression> position_p) : position(std::move(position_p)) {
+	MapExtractBindData(unique_ptr<Expression> position_p, LogicalType key_type_p)
+	    : position(std::move(position_p)), key_type(std::move(key_type_p)) {
 	}
 
 	//! list_position(map_keys(#0), #1), which applies the collation of the keys
 	unique_ptr<Expression> position;
+	//! The type of the lookup key the position was bound with
+	LogicalType key_type;
 
 public:
 	unique_ptr<FunctionData> Copy() const override {
-		return make_uniq<MapExtractBindData>(position->Copy());
+		return make_uniq<MapExtractBindData>(position->Copy(), key_type);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<MapExtractBindData>();
-		return position->Equals(*other.position);
+		return position->Equals(*other.position) && key_type == other.key_type;
 	}
 };
 
@@ -67,7 +72,53 @@ static unique_ptr<FunctionData> MapExtractBind(BindScalarFunctionInput &input) {
 	if (!position) {
 		error.Throw();
 	}
-	return make_uniq<MapExtractBindData>(std::move(position));
+	return make_uniq<MapExtractBindData>(std::move(position), key_type);
+}
+
+// A rewrite can replace the lookup key by an expression whose type no longer states the collation, so a bind from
+// the arguments would not find it again
+static void MapExtractSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data_p,
+                                const BoundScalarFunction &function) {
+	unique_ptr<Expression> position;
+	LogicalType key_type;
+	if (bind_data_p) {
+		auto &bind_data = bind_data_p->Cast<MapExtractBindData>();
+		position = bind_data.position->Copy();
+		key_type = bind_data.key_type;
+	}
+	serializer.WritePropertyWithDefault(100, "position", position);
+	serializer.WritePropertyWithDefault(101, "key_type", key_type, LogicalType());
+}
+
+static unique_ptr<FunctionData> MapExtractDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
+	// the definition returns a template
+	function.SetReturnType(deserializer.Get<const LogicalType &>());
+	auto position = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(100, "position");
+	auto key_type = deserializer.ReadPropertyWithExplicitDefault<LogicalType>(101, "key_type", LogicalType());
+	if (!position) {
+		return nullptr;
+	}
+	return make_uniq<MapExtractBindData>(std::move(position), std::move(key_type));
+}
+
+static unique_ptr<ParsedExpression> MapExtractUnbind(FunctionUnbindInput &input) {
+	auto &expression = input.expression;
+	if (input.children.size() != 2) {
+		return nullptr;
+	}
+	auto &bind_info = expression.BindInfo();
+	if (bind_info) {
+		// state the collation of the lookup key if its expression lost it
+		auto &key_type = bind_info->Cast<MapExtractBindData>().key_type;
+		auto &current_type = expression.GetChildren()[1]->GetReturnType();
+		if (key_type.id() == LogicalTypeId::VARCHAR && current_type.id() == LogicalTypeId::VARCHAR &&
+		    StringType::GetCollation(key_type) != StringType::GetCollation(current_type)) {
+			input.children[1] =
+			    make_uniq<CollateExpression>(StringType::GetCollation(key_type), std::move(input.children[1]));
+		}
+	}
+	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
+	                                     std::move(input.children));
 }
 
 static unique_ptr<FunctionLocalState> MapExtractInitLocalState(ExpressionState &state,
@@ -194,6 +245,9 @@ ScalarFunction MapExtractValueFun::GetFunction() {
 	fun.SetStatisticsCallback(MapExtractValueStats);
 	fun.SetBindCallback(MapExtractBind);
 	fun.SetInitStateCallback(MapExtractInitLocalState);
+	fun.SetSerializeCallback(MapExtractSerialize);
+	fun.SetDeserializeCallback(MapExtractDeserialize);
+	fun.SetUnbindCallback(MapExtractUnbind);
 	// the key's collation is only used to match keys, the result keeps the type of the map's values
 	fun.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
@@ -208,6 +262,9 @@ ScalarFunction MapExtractFun::GetFunction() {
 	fun.GetSignature().AddParameter("map", LogicalType::MAP(key_type, val_type)).AddParameter("key", key_type);
 	fun.SetBindCallback(MapExtractBind);
 	fun.SetInitStateCallback(MapExtractInitLocalState);
+	fun.SetSerializeCallback(MapExtractSerialize);
+	fun.SetDeserializeCallback(MapExtractDeserialize);
+	fun.SetUnbindCallback(MapExtractUnbind);
 	// the key's collation is only used to match keys, the result keeps the type of the map's values
 	fun.SetCollationHandling(FunctionCollationHandling::IGNORE_COLLATIONS);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
