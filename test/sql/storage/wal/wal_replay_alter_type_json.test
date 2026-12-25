@@ -4,7 +4,7 @@
 
 require json
 
-load {TEST_DIR}/wal_replay_alter_type_json.db
+load {TEST_DIR}/wal_replay_alter_type_json.db readwrite v2.0.0
 
 statement ok
 PRAGMA disable_checkpoint_on_shutdown;

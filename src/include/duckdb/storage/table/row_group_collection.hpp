@@ -224,7 +224,7 @@ public:
 	                                         TransactionData transaction);
 	void VerifyNewConstraint(Context &context, DuckTransaction &transaction, DataTable &parent,
 	                         const BoundConstraint &constraint);
-	//! Scans the stored values of a column and the row ids of the first row_count rows, without updates
+	//! Scans a column and the row ids below row_count, without updates that are not cleaned up yet
 	void ScanColumnWithRowIds(idx_t column_index, idx_t row_count,
 	                          const std::function<void(DataChunk &chunk)> &function);
 

@@ -96,7 +96,14 @@ idx_t WALWriteState::EstimatedAlterSize(CatalogEntry &entry, data_ptr_t dataptr)
 	// the converted values and their row ids, without compression
 	auto &type = new_table.GetColumn(info->column_path[0]).Type();
 	auto row_count = entry.Cast<DuckTableEntry>().GetStorage().GetNextRowId();
-	return row_count * (GetTypeIdSize(type.InternalType()) + sizeof(row_t));
+	auto value_size = GetTypeIdSize(type.InternalType()) + sizeof(row_t);
+	auto &column = new_table.GetColumn(info->column_path[0]);
+	auto stats = new_table.GetStorage().GetRowGroupCollection()->CopyStats(StorageIndex(column.StorageOid()));
+	if (stats->GetStatsType() == StatisticsType::STRING_STATS && StringStats::HasMaxStringLength(*stats)) {
+		// the longest string bounds the size of every string
+		value_size += StringStats::MaxStringLength(*stats);
+	}
+	return row_count * value_size;
 }
 
 void WALWriteState::WriteAlterColumnType(DuckTableEntry &old_table, DuckTableEntry &new_table,
