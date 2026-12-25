@@ -11,6 +11,7 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -80,6 +81,9 @@ public:
 	}
 	bool ParallelSink() const override {
 		return true;
+	}
+	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+		return state_rows < DEFAULT_ROW_GROUP_SIZE;
 	}
 	bool SinkOrderDependent() const override {
 		return false;

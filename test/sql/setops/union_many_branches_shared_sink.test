@@ -1,0 +1,156 @@
+# name: test/sql/setops/union_many_branches_shared_sink.test
+# description: Sinks fed by many UNION ALL branches return the same results as the same data in one table
+# group: [setops]
+
+# more branches than threads, some of them empty
+loop i 0 40
+
+statement ok
+CREATE TABLE t{i} AS SELECT {i} * 1000 + j AS id, (j % 97)::DOUBLE AS num, 'value_' || (j % 13) AS s FROM range(CASE WHEN {i} % 9 = 4 THEN 0 ELSE 500 + {i} END) r(j);
+
+endloop
+
+statement ok
+CREATE VIEW vu AS SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UNION ALL SELECT id, num, s FROM t2 UNION ALL SELECT id, num, s FROM t3 UNION ALL SELECT id, num, s FROM t4 UNION ALL SELECT id, num, s FROM t5 UNION ALL SELECT id, num, s FROM t6 UNION ALL SELECT id, num, s FROM t7 UNION ALL SELECT id, num, s FROM t8 UNION ALL SELECT id, num, s FROM t9 UNION ALL SELECT id, num, s FROM t10 UNION ALL SELECT id, num, s FROM t11 UNION ALL SELECT id, num, s FROM t12 UNION ALL SELECT id, num, s FROM t13 UNION ALL SELECT id, num, s FROM t14 UNION ALL SELECT id, num, s FROM t15 UNION ALL SELECT id, num, s FROM t16 UNION ALL SELECT id, num, s FROM t17 UNION ALL SELECT id, num, s FROM t18 UNION ALL SELECT id, num, s FROM t19 UNION ALL SELECT id, num, s FROM t20 UNION ALL SELECT id, num, s FROM t21 UNION ALL SELECT id, num, s FROM t22 UNION ALL SELECT id, num, s FROM t23 UNION ALL SELECT id, num, s FROM t24 UNION ALL SELECT id, num, s FROM t25 UNION ALL SELECT id, num, s FROM t26 UNION ALL SELECT id, num, s FROM t27 UNION ALL SELECT id, num, s FROM t28 UNION ALL SELECT id, num, s FROM t29 UNION ALL SELECT id, num, s FROM t30 UNION ALL SELECT id, num, s FROM t31 UNION ALL SELECT id, num, s FROM t32 UNION ALL SELECT id, num, s FROM t33 UNION ALL SELECT id, num, s FROM t34 UNION ALL SELECT id, num, s FROM t35 UNION ALL SELECT id, num, s FROM t36 UNION ALL SELECT id, num, s FROM t37 UNION ALL SELECT id, num, s FROM t38 UNION ALL SELECT id, num, s FROM t39;
+
+statement ok
+CREATE TABLE flat AS SELECT * FROM vu;
+
+statement ok
+CREATE TABLE probe AS SELECT id * 3 AS id, id % 5 AS p FROM range(20000) r(id);
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads};
+
+foreach src flat vu
+
+# hash aggregate
+
+query IIRI nosort group_by_{threads}
+SELECT id % 211, s, sum(num), count(*) FROM {src} GROUP BY ALL ORDER BY ALL;
+
+# keep the distinct aggregate in the hash aggregate that the union feeds
+statement ok
+SET disabled_optimizers='distinct_aggregate_rewrite,grouping_sets';
+
+query TIIR nosort distinct_aggregate_{threads}
+SELECT s, grouping(s), count(DISTINCT id % 1777) FILTER (WHERE num > 20), sum(num) FROM {src} GROUP BY GROUPING SETS ((s), ()) ORDER BY ALL;
+
+statement ok
+RESET disabled_optimizers;
+
+query I nosort distinct_{threads}
+SELECT count(*) FROM (SELECT DISTINCT num, s FROM {src});
+
+# order
+
+query IRI nosort order_by_{threads}
+SELECT id, num, s FROM {src} ORDER BY num DESC, s, id;
+
+# window
+
+query III nosort window_order_{threads}
+SELECT id, row_number() OVER (ORDER BY num, id), sum(id) OVER (ORDER BY num, id ROWS 3 PRECEDING) FROM {src} ORDER BY id;
+
+query III nosort window_{threads}
+SELECT id, row_number() OVER (PARTITION BY id % 53 ORDER BY num, id), sum(id) OVER (PARTITION BY s ORDER BY id) FROM {src} ORDER BY id;
+
+# hash join with the union on either side: keep the written sides, only a build side shares states
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+query IIR nosort join_build_{threads}
+SELECT count(*), count(n.id), sum(n.num) FROM probe p JOIN {src} n ON n.id = p.id;
+
+query IIR nosort join_probe_{threads}
+SELECT count(*), count(p.id), sum(n.num) FROM {src} n JOIN probe p ON n.id = p.id;
+
+query IIR nosort left_join_build_{threads}
+SELECT count(*), count(n.id), sum(n.num) FROM probe p LEFT JOIN {src} n ON n.id = p.id;
+
+query IIR nosort left_join_probe_{threads}
+SELECT count(*), count(p.id), sum(n.num) FROM {src} n LEFT JOIN probe p ON n.id = p.id;
+
+query IIR nosort right_join_build_{threads}
+SELECT count(*), count(n.id), sum(n.num) FROM probe p RIGHT JOIN {src} n ON n.id = p.id;
+
+query IIR nosort right_join_probe_{threads}
+SELECT count(*), count(p.id), sum(n.num) FROM {src} n RIGHT JOIN probe p ON n.id = p.id;
+
+query IIR nosort full_join_build_{threads}
+SELECT count(*), count(n.id), sum(n.num) FROM probe p FULL JOIN {src} n ON n.id = p.id;
+
+query IIR nosort full_join_probe_{threads}
+SELECT count(*), count(p.id), sum(n.num) FROM {src} n FULL JOIN probe p ON n.id = p.id;
+
+statement ok
+RESET disabled_optimizers;
+
+query I nosort semi_join_{threads}
+SELECT count(*) FROM probe p WHERE p.id IN (SELECT id FROM {src});
+
+query I nosort anti_join_{threads}
+SELECT count(*) FROM probe p WHERE p.id NOT IN (SELECT id FROM {src});
+
+# sinks on top of each other, without the perfect hash aggregate
+
+statement ok
+SET perfect_ht_threshold=0;
+
+query IRI nosort nested_{threads}
+SELECT k, sum(total), max(rn) FROM (SELECT id % 17 AS k, sum(num) AS total, row_number() OVER (ORDER BY id % 17) AS rn FROM {src} GROUP BY 1 UNION ALL SELECT id % 19, sum(num), 0 FROM {src} GROUP BY 1) GROUP BY k ORDER BY k;
+
+statement ok
+RESET perfect_ht_threshold;
+
+# the branches inside a recursive CTE are executed once per iteration
+
+query II nosort recursive_{threads}
+WITH RECURSIVE r(step, total) AS (SELECT 0, 0::DOUBLE UNION ALL SELECT step + 1, (SELECT sum(num) FROM {src} WHERE id % 4 = step) FROM r WHERE step < 3) SELECT * FROM r ORDER BY step;
+
+endloop
+
+# a LIMIT stops every branch early
+statement ok
+SET preserve_insertion_order=false;
+
+query II
+SELECT count(*), sum(c) FROM (SELECT id, count(*) AS c FROM ((SELECT id, num, s FROM t0 LIMIT 5) UNION ALL (SELECT id, num, s FROM t1 LIMIT 5) UNION ALL (SELECT id, num, s FROM t2 LIMIT 5) UNION ALL (SELECT id, num, s FROM t3 LIMIT 5) UNION ALL (SELECT id, num, s FROM t4 LIMIT 5) UNION ALL (SELECT id, num, s FROM t5 LIMIT 5) UNION ALL (SELECT id, num, s FROM t6 LIMIT 5) UNION ALL (SELECT id, num, s FROM t7 LIMIT 5) UNION ALL (SELECT id, num, s FROM t8 LIMIT 5) UNION ALL (SELECT id, num, s FROM t9 LIMIT 5) UNION ALL (SELECT id, num, s FROM t10 LIMIT 5) UNION ALL (SELECT id, num, s FROM t11 LIMIT 5) UNION ALL (SELECT id, num, s FROM t12 LIMIT 5) UNION ALL (SELECT id, num, s FROM t13 LIMIT 5) UNION ALL (SELECT id, num, s FROM t14 LIMIT 5) UNION ALL (SELECT id, num, s FROM t15 LIMIT 5) UNION ALL (SELECT id, num, s FROM t16 LIMIT 5) UNION ALL (SELECT id, num, s FROM t17 LIMIT 5) UNION ALL (SELECT id, num, s FROM t18 LIMIT 5) UNION ALL (SELECT id, num, s FROM t19 LIMIT 5) UNION ALL (SELECT id, num, s FROM t20 LIMIT 5) UNION ALL (SELECT id, num, s FROM t21 LIMIT 5) UNION ALL (SELECT id, num, s FROM t22 LIMIT 5) UNION ALL (SELECT id, num, s FROM t23 LIMIT 5) UNION ALL (SELECT id, num, s FROM t24 LIMIT 5) UNION ALL (SELECT id, num, s FROM t25 LIMIT 5) UNION ALL (SELECT id, num, s FROM t26 LIMIT 5) UNION ALL (SELECT id, num, s FROM t27 LIMIT 5) UNION ALL (SELECT id, num, s FROM t28 LIMIT 5) UNION ALL (SELECT id, num, s FROM t29 LIMIT 5) UNION ALL (SELECT id, num, s FROM t30 LIMIT 5) UNION ALL (SELECT id, num, s FROM t31 LIMIT 5) UNION ALL (SELECT id, num, s FROM t32 LIMIT 5) UNION ALL (SELECT id, num, s FROM t33 LIMIT 5) UNION ALL (SELECT id, num, s FROM t34 LIMIT 5) UNION ALL (SELECT id, num, s FROM t35 LIMIT 5) UNION ALL (SELECT id, num, s FROM t36 LIMIT 5) UNION ALL (SELECT id, num, s FROM t37 LIMIT 5) UNION ALL (SELECT id, num, s FROM t38 LIMIT 5) UNION ALL (SELECT id, num, s FROM t39 LIMIT 5)) GROUP BY id);
+----
+180	180
+
+statement ok
+RESET preserve_insertion_order;
+
+# an error in one branch fails the query, and the next query starts clean
+
+statement error
+SELECT s, sum(num) FROM (SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UNION ALL SELECT id, num, s FROM t2 UNION ALL SELECT id, num, s FROM t3 UNION ALL SELECT id, num, s FROM t4 UNION ALL SELECT id, num, s FROM t5 UNION ALL SELECT id, num, s FROM t6 UNION ALL SELECT id, num, s FROM t7 UNION ALL SELECT id, num, s FROM t8 UNION ALL SELECT id, num, s FROM t9 UNION ALL SELECT id, num, s FROM t10 UNION ALL SELECT id, num, s FROM t11 UNION ALL SELECT id, num, s FROM t12 UNION ALL SELECT id, num, s FROM t13 UNION ALL SELECT id, num, s FROM t14 UNION ALL SELECT id, num, s FROM t15 UNION ALL SELECT id, num, s FROM t16 UNION ALL SELECT id, CASE WHEN id = 17100 THEN error('branch failed') ELSE num END, s FROM t17 UNION ALL SELECT id, num, s FROM t18 UNION ALL SELECT id, num, s FROM t19 UNION ALL SELECT id, num, s FROM t20 UNION ALL SELECT id, num, s FROM t21 UNION ALL SELECT id, num, s FROM t22 UNION ALL SELECT id, num, s FROM t23 UNION ALL SELECT id, num, s FROM t24 UNION ALL SELECT id, num, s FROM t25 UNION ALL SELECT id, num, s FROM t26 UNION ALL SELECT id, num, s FROM t27 UNION ALL SELECT id, num, s FROM t28 UNION ALL SELECT id, num, s FROM t29 UNION ALL SELECT id, num, s FROM t30 UNION ALL SELECT id, num, s FROM t31 UNION ALL SELECT id, num, s FROM t32 UNION ALL SELECT id, num, s FROM t33 UNION ALL SELECT id, num, s FROM t34 UNION ALL SELECT id, num, s FROM t35 UNION ALL SELECT id, num, s FROM t36 UNION ALL SELECT id, num, s FROM t37 UNION ALL SELECT id, num, s FROM t38 UNION ALL SELECT id, num, s FROM t39) GROUP BY s;
+----
+branch failed
+
+statement error
+SELECT id FROM (SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UNION ALL SELECT id, num, s FROM t2 UNION ALL SELECT id, num, s FROM t3 UNION ALL SELECT id, num, s FROM t4 UNION ALL SELECT id, num, s FROM t5 UNION ALL SELECT id, num, s FROM t6 UNION ALL SELECT id, num, s FROM t7 UNION ALL SELECT id, num, s FROM t8 UNION ALL SELECT id, num, s FROM t9 UNION ALL SELECT id, num, s FROM t10 UNION ALL SELECT id, num, s FROM t11 UNION ALL SELECT id, num, s FROM t12 UNION ALL SELECT id, num, s FROM t13 UNION ALL SELECT id, num, s FROM t14 UNION ALL SELECT id, num, s FROM t15 UNION ALL SELECT id, num, s FROM t16 UNION ALL SELECT id, CASE WHEN id = 17100 THEN error('branch failed') ELSE num END, s FROM t17 UNION ALL SELECT id, num, s FROM t18 UNION ALL SELECT id, num, s FROM t19 UNION ALL SELECT id, num, s FROM t20 UNION ALL SELECT id, num, s FROM t21 UNION ALL SELECT id, num, s FROM t22 UNION ALL SELECT id, num, s FROM t23 UNION ALL SELECT id, num, s FROM t24 UNION ALL SELECT id, num, s FROM t25 UNION ALL SELECT id, num, s FROM t26 UNION ALL SELECT id, num, s FROM t27 UNION ALL SELECT id, num, s FROM t28 UNION ALL SELECT id, num, s FROM t29 UNION ALL SELECT id, num, s FROM t30 UNION ALL SELECT id, num, s FROM t31 UNION ALL SELECT id, num, s FROM t32 UNION ALL SELECT id, num, s FROM t33 UNION ALL SELECT id, num, s FROM t34 UNION ALL SELECT id, num, s FROM t35 UNION ALL SELECT id, num, s FROM t36 UNION ALL SELECT id, num, s FROM t37 UNION ALL SELECT id, num, s FROM t38 UNION ALL SELECT id, num, s FROM t39) ORDER BY num, id;
+----
+branch failed
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side';
+
+statement error
+SELECT sum(n.num) FROM probe p JOIN (SELECT id, num, s FROM t0 UNION ALL SELECT id, num, s FROM t1 UNION ALL SELECT id, num, s FROM t2 UNION ALL SELECT id, num, s FROM t3 UNION ALL SELECT id, num, s FROM t4 UNION ALL SELECT id, num, s FROM t5 UNION ALL SELECT id, num, s FROM t6 UNION ALL SELECT id, num, s FROM t7 UNION ALL SELECT id, num, s FROM t8 UNION ALL SELECT id, num, s FROM t9 UNION ALL SELECT id, num, s FROM t10 UNION ALL SELECT id, num, s FROM t11 UNION ALL SELECT id, num, s FROM t12 UNION ALL SELECT id, num, s FROM t13 UNION ALL SELECT id, num, s FROM t14 UNION ALL SELECT id, num, s FROM t15 UNION ALL SELECT id, num, s FROM t16 UNION ALL SELECT id, CASE WHEN id = 17100 THEN error('branch failed') ELSE num END, s FROM t17 UNION ALL SELECT id, num, s FROM t18 UNION ALL SELECT id, num, s FROM t19 UNION ALL SELECT id, num, s FROM t20 UNION ALL SELECT id, num, s FROM t21 UNION ALL SELECT id, num, s FROM t22 UNION ALL SELECT id, num, s FROM t23 UNION ALL SELECT id, num, s FROM t24 UNION ALL SELECT id, num, s FROM t25 UNION ALL SELECT id, num, s FROM t26 UNION ALL SELECT id, num, s FROM t27 UNION ALL SELECT id, num, s FROM t28 UNION ALL SELECT id, num, s FROM t29 UNION ALL SELECT id, num, s FROM t30 UNION ALL SELECT id, num, s FROM t31 UNION ALL SELECT id, num, s FROM t32 UNION ALL SELECT id, num, s FROM t33 UNION ALL SELECT id, num, s FROM t34 UNION ALL SELECT id, num, s FROM t35 UNION ALL SELECT id, num, s FROM t36 UNION ALL SELECT id, num, s FROM t37 UNION ALL SELECT id, num, s FROM t38 UNION ALL SELECT id, num, s FROM t39) n ON n.id = p.id;
+----
+branch failed
+
+statement ok
+RESET disabled_optimizers;
+
+query IR
+SELECT count(*), sum(num) FROM vu;
+----
+18710	861610.0
+
+endloop

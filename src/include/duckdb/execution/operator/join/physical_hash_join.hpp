@@ -131,6 +131,9 @@ public:
 	bool ParallelSink() const override {
 		return true;
 	}
+	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+		return true;
+	}
 
 private:
 	static void ExtractResidualPredicateColumns(unique_ptr<Expression> &predicate, idx_t probe_column_count,

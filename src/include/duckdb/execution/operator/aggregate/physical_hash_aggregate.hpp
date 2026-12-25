@@ -14,6 +14,7 @@
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
 #include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 namespace duckdb {
 
@@ -130,6 +131,10 @@ public:
 
 	bool ParallelSink() const override {
 		return true;
+	}
+	bool SupportsSharedLocalSinkStates(idx_t state_rows) const override {
+		// Many groups in one state make its hash table slower than several small ones
+		return state_rows < DEFAULT_ROW_GROUP_SIZE / 2;
 	}
 	PipelineExternalInputSupport GetExternalInputSupport() const override {
 		return PipelineExternalInputSupport::SUPPORTED;

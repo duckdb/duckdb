@@ -176,7 +176,7 @@ static bool RequiresInitializeOnSchedule(Pipeline &pipeline) {
 }
 
 static void AddMetaPipeline(PipelineSchedule &result, MetaPipeline &meta_pipeline,
-                            pipeline_schedule_stage_map_t &stage_map) {
+                            pipeline_schedule_stage_map_t &stage_map, PipelineScheduleMode mode) {
 	vector<shared_ptr<Pipeline>> pipelines;
 	meta_pipeline.GetPipelines(pipelines, false);
 	D_ASSERT(!pipelines.empty());
@@ -213,6 +213,11 @@ static void AddMetaPipeline(PipelineSchedule &result, MetaPipeline &meta_pipelin
 			                                                        finish, base_stack.complete));
 		} else {
 			// No additional finish event: execute after base initialization and join the base finish chain.
+			// These pipelines all finish executing before the sink finalizes, so they can share LocalSinkStates.
+			// Recursive CTEs execute their pipelines repeatedly, with their own scheduling.
+			const auto shares_sink = mode == PipelineScheduleMode::COMPLETE && !meta_pipeline.HasRecursiveCTE();
+			pipelines[0]->SetSharesSink(shares_sink);
+			pipeline->SetSharesSink(shares_sink);
 			AddDependency(result, execute, base_stack.initialize);
 			AddDependency(result, base_stack.prepare_finish, execute);
 			stage_map.emplace(*pipeline,
@@ -237,7 +242,7 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 	const bool allow_missing_meta_pipelines = mode == PipelineScheduleMode::ACTIVE_SUBSET;
 
 	for (auto &meta_pipeline : meta_pipelines) {
-		AddMetaPipeline(*result, *meta_pipeline, stage_map);
+		AddMetaPipeline(*result, *meta_pipeline, stage_map, mode);
 	}
 
 	for (auto &entry : stage_map) {
@@ -280,8 +285,8 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 	}
 
 	// These dependencies make sibling join builds run in this order:
-	// 1. all child pipelines execute through Combine
-	// 2. all child pipelines run PrepareFinalize
+	// 1. all child pipelines execute
+	// 2. all child pipelines combine their shared LocalSinkStates (if any) and run PrepareFinalize
 	// 3. all child pipelines run Finalize
 	// Operators communicate their memory usage through the TemporaryMemoryManager in PrepareFinalize. When the
 	// child pipelines Finalize, all required memory is known and the manager can make an informed decision.
@@ -318,7 +323,7 @@ unique_ptr<PipelineSchedule> BuildPipelineSchedule(const vector<shared_ptr<MetaP
 					}
 					continue;
 				}
-				// All children must finish Combine before any child enters PrepareFinalize.
+				// All children must finish executing before any child enters its prepare-finish stage.
 				AddDependency(*result, child1_entry->second.prepare_finish, child2_entry->second.execute);
 				// All children must finish PrepareFinalize before any child enters Finalize.
 				AddDependency(*result, child1_entry->second.finish, child2_entry->second.prepare_finish);

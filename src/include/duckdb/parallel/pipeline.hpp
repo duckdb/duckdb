@@ -189,6 +189,15 @@ public:
 	void Schedule(shared_ptr<Event> &event);
 	void PrepareFinalize();
 
+	//! Marks that this pipeline finishes together with other pipelines that write to the same sink
+	void SetSharesSink(bool shares_sink);
+	//! Whether the executors of this pipeline park their LocalSinkState for other pipelines instead of combining it
+	bool SharesLocalSinkStates() const;
+	//! The number of parked LocalSinkStates of the sink
+	idx_t ParkedLocalSinkStateCount();
+	//! Combines one parked LocalSinkState of the sink; returns false if there was none left
+	bool CombineParkedLocalSinkState();
+
 	//! Compute the maximum number of threads for parallel execution of this pipeline
 	//! Returns 1 if the pipeline cannot be parallelized
 	idx_t GetMaxThreads();
@@ -255,6 +264,8 @@ private:
 private:
 	//! Whether or not the pipeline has been readied
 	bool ready;
+	//! Whether this pipeline finishes together with other pipelines that write to the same sink
+	bool shares_sink = false;
 	//! Whether or not the pipeline has been initialized
 	atomic<bool> initialized;
 	//! The source of this pipeline
