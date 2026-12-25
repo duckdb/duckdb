@@ -1,0 +1,37 @@
+# name: test/sql/optimizer/join_filter_pruning.test
+# description: Apply a filter pruning callback to statistics above an inner join
+# group: [optimizer]
+
+# Keep the predicate above the join even for the built-in extent predicate.
+statement ok
+SET disabled_optimizers = 'filter_pushdown,join_order';
+
+statement ok
+CREATE TABLE points AS SELECT i AS id, ('POINT(' || i || ' 1)')::GEOMETRY AS geom FROM range(1, 6) t(i);
+
+statement ok
+CREATE TABLE ids AS SELECT range AS id FROM range(1, 6);
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output='physical_only';
+
+statement ok
+SET SESSION debug_verification_projection = false;
+
+query II
+EXPLAIN SELECT count(*) FROM points p JOIN ids i USING (id)
+WHERE ST_Intersects_Extent(p.geom, 'POINT(100 100)'::GEOMETRY);
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+query I
+SELECT count(*) FROM points p JOIN ids i USING (id)
+WHERE ST_Intersects_Extent(p.geom, 'POINT(3 1)'::GEOMETRY);
+----
+1

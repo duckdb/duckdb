@@ -89,7 +89,7 @@ EXPLAIN (FORMAT compact) SELECT count(*)
 FROM docs, unnest(CAST(docs.doc AS JSON[])) AS t(thread), unnest(CAST(json_extract(thread, '$.items') AS JSON[])) WITH ORDINALITY AS i(item, ord)
 WHERE json_extract_string(item, '$.type') = 'a';
 ----
-physical_plan	<REGEX>:.*CTE Name.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n *HASH_JOIN[^\n]*Join Type: INNER[^\n]*\n( *CTE_SCAN[^\n]*\n)? *INOUT_FUNCTION[^\n]*Name: unnest.*
+physical_plan	<REGEX>:.*CTE Name.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *HASH_JOIN[^\n]*Join Type: INNER[^\n]*\n( *(PROJECTION|CTE_SCAN)[^\n]*\n)* *INOUT_FUNCTION[^\n]*Name: unnest.*
 
 query I
 SELECT count(*)
@@ -107,7 +107,7 @@ EXPLAIN (FORMAT compact) SELECT count(*)
 FROM docs, unnest(CAST(docs.doc AS JSON[])) AS t(thread), unnest(CAST(json_extract(thread, '$.items') AS JSON[])) AS i(item)
 WHERE json_extract_string(item, '$.type') = 'a';
 ----
-physical_plan	<REGEX>:.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n *HASH_JOIN[^\n]*Join Type: INNER[^\n]*\n( *CTE_SCAN[^\n]*\n)? *INOUT_FUNCTION[^\n]*Name: unnest.*
+physical_plan	<REGEX>:.*FILTER[^\n]*json_extract_string\(item, '\$\.type'\) = 'a'[^\n]*\n( *PROJECTION[^\n]*\n)* *HASH_JOIN[^\n]*Join Type: INNER[^\n]*\n( *(PROJECTION|CTE_SCAN)[^\n]*\n)* *INOUT_FUNCTION[^\n]*Name: unnest.*
 
 query I
 SELECT count(*)

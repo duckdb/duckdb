@@ -20,11 +20,18 @@ SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 statement ok
 SET explain_output='physical_only';
 
+# This plan check needs the filter directly above the product.
+statement ok
+SET SESSION debug_verification_projection = false;
+
 query II
 EXPLAIN SELECT count(*) FROM a CROSS JOIN b
 WHERE a.x::BIGINT > 0 AND CAST(1000000 / a.x::BIGINT AS BIGINT) = b.k;
 ----
 physical_plan	<REGEX>:.*HASH_JOIN.*
+
+statement ok
+RESET SESSION debug_verification_projection;
 
 query TI
 SELECT a.x, b.k FROM a CROSS JOIN b
