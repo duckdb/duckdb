@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <thread>
 
@@ -61,6 +62,32 @@ void RegisterProbe(Connection &con, const string &name, std::function<void(Expre
 }
 
 } // namespace
+
+TEST_CASE("Independent union scans can overlap under a hash aggregate", "[api][task_executor]") {
+	std::mutex lock;
+	std::condition_variable ready;
+	idx_t arrivals = 0;
+	bool timed_out = false;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+
+	// Each branch produces one row. Neither can finish until both have started.
+	RegisterProbe(con, "meet_sibling", [&](ExpressionState &) {
+		std::unique_lock<std::mutex> guard(lock);
+		arrivals++;
+		ready.notify_all();
+		if (!ready.wait_for(guard, std::chrono::seconds(5), [&] { return arrivals >= 2; })) {
+			timed_out = true;
+		}
+	});
+	auto result = con.Query("SELECT count(*) FROM ("
+	                        "SELECT meet_sibling(i) AS k FROM range(1) t(i) UNION ALL "
+	                        "SELECT meet_sibling(i) AS k FROM range(1) t(i)) GROUP BY k::VARCHAR");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE_FALSE(timed_out);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2)}));
+}
 
 TEST_CASE("A task executor joins only the query whose task schedules on it", "[api][task_executor]") {
 	DuckDB db(nullptr);
