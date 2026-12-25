@@ -1380,6 +1380,7 @@ unique_ptr<BaseStatistics> PropagatePowStats(ClientContext &context, FunctionSta
 	NumericStats::SetMin(result, Value::DOUBLE(result_min));
 	NumericStats::SetMax(result, Value::DOUBLE(result_max));
 	result.CombineValidity(base_stats, exponent_stats);
+	input.proven_non_throwing = true;
 	return result.ToUnique();
 }
 
