@@ -2,6 +2,7 @@
 # description: least / greatest over the NOCASE text, VARIANT, BIT types pick by the order of the <, > operators
 # group: [generic]
 
+# compares the least / greatest over the VARCHAR type, ignoring capitals
 statement ok
 SET default_collation='nocase'
 
