@@ -115,6 +115,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	get_row_id_columns = function.get_row_id_columns;
 	set_scan_order = function.set_scan_order;
 	set_partitions_to_scan = function.set_partitions_to_scan;
+	copy_pushdown = function.copy_pushdown;
 	serialize = function.serialize;
 	deserialize = function.deserialize;
 	verify_serialization = function.verify_serialization;
