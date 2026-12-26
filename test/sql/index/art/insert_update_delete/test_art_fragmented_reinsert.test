@@ -70,6 +70,9 @@ DELETE FROM db.pk_str WHERE v = 2;
 
 # 2. Checkpoint, reload from disk, delete high/low ranges, vacuum, and refill.
 statement ok
+DELETE FROM db.pk_str WHERE v < 6000;
+
+statement ok
 CHECKPOINT db;
 
 statement ok
@@ -77,6 +80,11 @@ DETACH db;
 
 statement ok
 ATTACH '{TEST_DIR}/art_fragmented_reinsert.db' AS db;
+
+statement ok
+INSERT INTO db.pk_str
+SELECT 'k' || (1000000 + (i // 2))::VARCHAR || '_shared_prefix_padding_' || (10000000 + (i // 2) * 7919)::VARCHAR || '_' || (i % 2)::VARCHAR, i
+FROM range(30000, 31000) r(i);
 
 statement ok
 DELETE FROM db.pk_str WHERE v >= 16000;

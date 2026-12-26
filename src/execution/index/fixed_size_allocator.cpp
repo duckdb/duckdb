@@ -103,7 +103,6 @@ void FixedSizeAllocator::Free(const IndexPointer ptr) {
 	}
 	auto &buffer = buffer_it->second;
 
-	const auto was_full = buffer->segment_count == available_segments_per_buffer;
 	buffer->FreeSegment(offset, available_segments_per_buffer);
 
 	// Adjust the allocator fields.
@@ -112,12 +111,7 @@ void FixedSizeAllocator::Free(const IndexPointer ptr) {
 
 	// Early-out, if the buffer is not empty.
 	if (buffer->segment_count != 0) {
-		if (was_full) {
-			D_ASSERT(buffers_with_free_space.find(buffer_id) == buffers_with_free_space.end());
-			buffers_with_free_space.insert(buffer_id);
-		} else {
-			D_ASSERT(buffers_with_free_space.find(buffer_id) != buffers_with_free_space.end());
-		}
+		buffers_with_free_space.insert(buffer_id);
 		if (!buffer_with_free_space.IsValid()) {
 			buffer_with_free_space = buffer_id;
 		}
