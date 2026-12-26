@@ -2,7 +2,7 @@
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "core_functions/aggregate/holistic_functions.hpp"
-#include "core_functions/normalize_intervals.hpp"
+#include "duckdb/common/normalize_intervals.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/arena_containers/arena_sql_value_map.hpp"
@@ -521,7 +521,7 @@ struct ModeFunction : TypedModeFunction<TYPE_OP> {
 			if (state.nonzero <= (state.frequency_map->size() / tau_inverse) ||
 			    prevs.back().end <= frames.front().start || frames.back().end <= prevs.front().start) {
 				state.Reset();
-				// for f âˆˆ F do
+				// for f ∈ F do
 				for (const auto &frame : frames) {
 					for (auto i = frame.start; i < frame.end; ++i) {
 						if (included(i)) {

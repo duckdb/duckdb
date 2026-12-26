@@ -1,3 +1,4 @@
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -732,7 +733,8 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 
 			// As in GROUP BY ALL, avoid evaluating a volatile group again in first(x).
 			const bool requires_collation =
-			    !bound_expr->IsVolatile() && ExpressionBinder::PushCollation(context, bound_expr, group_type);
+			    !(bound_expr->IsVolatile() && TypeVisitor::Contains(group_type, LogicalTypeId::INTERVAL)) &&
+			    ExpressionBinder::PushCollation(context, bound_expr, group_type);
 			if (requires_collation && contains_subquery) {
 				// bound subqueries cannot be copied, so bind the group a second time
 				uncollated_expr = group_binder.Bind(*group_expressions[i]);

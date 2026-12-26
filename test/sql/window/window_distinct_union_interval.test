@@ -81,7 +81,7 @@ FROM mixed ORDER BY id;
 5	3
 6	3
 
-# Restore fixed-size ARRAY members after list_transform so other tags can pass through.
+# Fixed-size ARRAY members keep their type, and values of the other members pass through.
 statement ok
 CREATE TABLE fixed_size (id INTEGER, v UNION(n INTEGER, k INTERVAL[1]));
 
@@ -176,3 +176,78 @@ FROM vals WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING)
 ORDER BY i DESC LIMIT 1;
 ----
 1	1	1
+
+# Volatile collated groups still use their collation.
+statement ok
+CREATE SEQUENCE volatile_collation_seq;
+
+query I
+SELECT count(*) FROM (
+    SELECT 1 FROM range(4)
+    GROUP BY (CASE WHEN nextval('volatile_collation_seq') % 2 = 0 THEN 'a' ELSE 'A' END) COLLATE NOCASE
+) grouped;
+----
+1
+
+query I
+SELECT currval('volatile_collation_seq');
+----
+4
+
+# A volatile UNION argument must be evaluated once per row for min/max.
+statement ok
+CREATE SEQUENCE volatile_extrema_seq;
+
+query T
+SELECT max(union_value(k := to_days(((nextval('volatile_extrema_seq') * 7) % 11)::INTEGER))) FROM range(10);
+----
+10 days
+
+query I
+SELECT currval('volatile_extrema_seq');
+----
+10
+
+statement ok
+CREATE SEQUENCE volatile_extrema_n_seq;
+
+query T
+SELECT max(union_value(k := to_days(((nextval('volatile_extrema_n_seq') * 7) % 11)::INTEGER)), 2) FROM range(10);
+----
+[10 days, 9 days]
+
+query I
+SELECT currval('volatile_extrema_n_seq');
+----
+10
+
+# Compare volatile interval UNIONs by normalized intervals and return the original value.
+statement ok
+CREATE SEQUENCE volatile_month_seq;
+
+query T
+SELECT max(union_value(k := CASE WHEN nextval('volatile_month_seq') = 1
+                                THEN INTERVAL '1 month' ELSE INTERVAL '45 days' END))
+FROM range(2);
+----
+45 days
+
+query I
+SELECT currval('volatile_month_seq');
+----
+2
+
+statement ok
+CREATE SEQUENCE volatile_month_n_seq;
+
+query T
+SELECT min(union_value(k := CASE WHEN nextval('volatile_month_n_seq') = 1
+                                THEN INTERVAL '1 month' ELSE INTERVAL '45 days' END), 2)
+FROM range(2);
+----
+[1 month, 45 days]
+
+query I
+SELECT currval('volatile_month_n_seq');
+----
+2
