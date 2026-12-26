@@ -111,6 +111,10 @@ public:
 	DataChunk &BoundaryValues() {
 		return boundary_values;
 	}
+	//! The local copy of the shared boundary in sort-key format (empty if there is no boundary)
+	const string &BoundaryKey() const {
+		return boundary_val;
+	}
 	//! Decodes a boundary in sort-key format into constant vectors
 	void Decode(const string &sort_key, DataChunk &target) const;
 

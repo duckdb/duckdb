@@ -20,7 +20,7 @@
 #include <chrono>
 #include <fstream>
 #include <thread>
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 using namespace duckdb;
 
