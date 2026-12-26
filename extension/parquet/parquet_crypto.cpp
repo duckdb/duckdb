@@ -364,6 +364,7 @@ private:
 		// Decrypt directly into the destination only after checking that the whole block fits.
 		auto size = aes->Process(read_buffer + ParquetCrypto::BLOCK_SIZE, read_buffer_size, buf, buffer_size);
 		D_ASSERT(size == read_buffer_size);
+		(void)size;
 		read_buffer_offset = 0;
 	}
 

@@ -212,6 +212,9 @@ public:
 	bool SupportsPerColumnWrites() const;
 	bool SupportsPerColumnWrites();
 	const vector<LogicalType> &GetTypes() const;
+	bool RequiresScannedValueVerification() const {
+		return requires_scanned_value_verification;
+	}
 
 	shared_ptr<RowGroupCollection> AddColumn(ClientContext &context, ColumnDefinition &new_column,
 	                                         ExpressionExecutor &default_executor);
@@ -300,6 +303,8 @@ private:
 	RowGroupAppendMode row_group_append_mode;
 	//! Whether or not we can append to a checkpointed row group
 	bool can_append_to_checkpointed_row_group = true;
+	//! Whether any column type (including nested types) requires post-scan value verification
+	bool requires_scanned_value_verification = false;
 };
 
 class RowGroupIterationHelper {

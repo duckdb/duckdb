@@ -216,8 +216,7 @@ struct AlpRDDecompression {
 	static void Decompress(const_data_ptr_t left_encoded, const_data_ptr_t right_encoded,
 	                       const AlpRDConstants::DICTIONARY_ELEMENT_TYPE *left_parts_dict, EXACT_TYPE *output,
 	                       idx_t values_count, AlpRDConstants::EXCEPTIONS_COUNT_TYPE exceptions_count,
-	                       const AlpRDConstants::EXCEPTION_TYPE *exceptions,
-	                       const AlpRDConstants::EXCEPTION_POSITION_TYPE *exceptions_positions,
+	                       const_data_ptr_t exceptions, const_data_ptr_t exceptions_positions,
 	                       AlpRDConstants::BIT_WIDTH_TYPE left_bit_width,
 	                       AlpRDConstants::BIT_WIDTH_TYPE right_bit_width) {
 		AlpRDConstants::DICTIONARY_ELEMENT_TYPE left_decoded[AlpRDConstants::ALP_VECTOR_SIZE];
@@ -238,9 +237,11 @@ struct AlpRDDecompression {
 
 		// Exceptions Patching (exceptions only occur in left parts)
 		for (idx_t i = 0; i < exceptions_count; i++) {
-			EXACT_TYPE right = output[exceptions_positions[i]] & ((EXACT_TYPE(1) << right_bit_width) - 1);
-			AlpRDConstants::EXCEPTION_TYPE left = exceptions[i];
-			output[exceptions_positions[i]] = (static_cast<EXACT_TYPE>(left) << right_bit_width) | right;
+			auto pos = Load<AlpRDConstants::EXCEPTION_POSITION_TYPE>(
+			    exceptions_positions + i * sizeof(AlpRDConstants::EXCEPTION_POSITION_TYPE));
+			EXACT_TYPE right = output[pos] & ((EXACT_TYPE(1) << right_bit_width) - 1);
+			auto left = Load<AlpRDConstants::EXCEPTION_TYPE>(exceptions + i * sizeof(AlpRDConstants::EXCEPTION_TYPE));
+			output[pos] = (static_cast<EXACT_TYPE>(left) << right_bit_width) | right;
 		}
 	}
 };
