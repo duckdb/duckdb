@@ -306,7 +306,7 @@ bool TableCatalogEntry::ScanColumnSegmentInfo(Context &context, ColumnSegmentInf
 }
 
 static bool UpdatesAnyColumn(const LogicalUpdate &update, const physical_index_set_t &columns) {
-	for (auto &column : update.columns) {
+	for (auto &column : update.referenced_columns) {
 		if (columns.find(column) != columns.end()) {
 			return true;
 		}
@@ -325,7 +325,7 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// a CHECK needs none or all of its columns materialized; adding the columns of one can pull in another one
 	idx_t column_count = 0;
 	do {
-		column_count = update.columns.size();
+		column_count = update.referenced_columns.size();
 		for (auto &constraint : update.bound_constraints) {
 			if (constraint->type != ConstraintType::CHECK) {
 				continue;
@@ -338,7 +338,7 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 				LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
 			}
 		}
-	} while (update.columns.size() != column_count);
+	} while (update.referenced_columns.size() != column_count);
 	if (update.return_chunk) {
 		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}
