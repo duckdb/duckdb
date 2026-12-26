@@ -98,7 +98,12 @@ idx_t WALWriteState::EstimatedAlterSize(CatalogEntry &entry, data_ptr_t dataptr)
 	auto row_count = entry.Cast<DuckTableEntry>().GetStorage().GetNextRowId();
 	auto value_size = GetTypeIdSize(type.InternalType()) + sizeof(row_t);
 	auto &column = new_table.GetColumn(info->column_path[0]);
-	auto stats = new_table.GetStorage().GetRowGroupCollection()->CopyStats(StorageIndex(column.StorageOid()));
+	// another ALTER can hold the lock of the table statistics until it has converted all rows, so use the row groups
+	auto stats = BaseStatistics::CreateEmpty(type).ToUnique();
+	auto collection = new_table.GetStorage().GetRowGroupCollection();
+	for (idx_t i = 0; i < collection->GetRowGroupCount(); i++) {
+		collection->GetRowGroup(UnsafeNumericCast<int64_t>(i))->MergeIntoStatistics(column.StorageOid(), *stats);
+	}
 	if (stats->GetStatsType() == StatisticsType::STRING_STATS && StringStats::HasMaxStringLength(*stats)) {
 		// the longest string bounds the size of every string
 		value_size += StringStats::MaxStringLength(*stats);
