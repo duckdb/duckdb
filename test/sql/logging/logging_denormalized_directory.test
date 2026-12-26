@@ -4,9 +4,6 @@
 
 require noforcestorage
 
-# Match the existing CSV logging tests' file-locking restriction.
-require notwindows
-
 statement ok
 CALL enable_logging('QueryLog', storage='file', storage_path='{TEMP_DIR}/denormalized_directory/', storage_normalize=false);
 

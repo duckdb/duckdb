@@ -240,11 +240,15 @@ static bool KeyIsAddedByRunningTransaction(TableCatalogEntry &table, const Uniqu
 }
 
 vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGet &get) {
-	// the PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table, if all of their columns are scanned
 	vector<column_binding_set_t> result;
 	// Table-in/out functions need not preserve the multiplicity of their input keys.
+	if (!get.children.empty() || get.GetColumnIds().empty()) {
+		return result;
+	}
 	auto table = get.GetTable();
-	if (!table || !table->IsDuckTable() || !get.children.empty() || get.GetColumnIds().empty()) {
+	const bool duck_table = table && table->IsDuckTable();
+	auto unique_column = get.function.unique_column;
+	if (!unique_column.IsValid() && !duck_table) {
 		return result;
 	}
 	unordered_map<idx_t, ColumnBinding> column_bindings;
@@ -255,6 +259,16 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 		}
 		column_bindings.emplace(column_index.GetPrimaryIndex(), binding);
 	}
+	if (unique_column.IsValid()) {
+		auto entry = column_bindings.find(unique_column.GetIndex());
+		if (entry != column_bindings.end()) {
+			result.push_back({entry->second});
+		}
+	}
+	if (!duck_table) {
+		return result;
+	}
+	// PRIMARY KEY / UNIQUE NOT NULL constraints, if all of their columns are scanned.
 	auto &columns = table->GetColumns();
 	auto &constraints = table->GetConstraints();
 	unordered_set<idx_t> not_null_columns;
