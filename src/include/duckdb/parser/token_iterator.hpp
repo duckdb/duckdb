@@ -110,17 +110,10 @@ public:
 		D_ASSERT(tokens.size() == other.tokens.size());
 		position = other.position;
 	}
-	void SetPreviousTokenType(TokenType type) {
-		if (position == 0) {
-			ThrowNoPreviousError();
-		}
-		tokens[position - 1].type = type;
-	}
 	DUCKDB_API void ThrowIndexError(idx_t index) const;
 	DUCKDB_API void ThrowAdvanceError(idx_t count) const;
 	DUCKDB_API void ThrowPositionError(idx_t position_p) const;
 	DUCKDB_API void ThrowCollectionError() const;
-	DUCKDB_API void ThrowNoPreviousError() const;
 
 	DUCKDB_API vector<SimpleToken> RemainingTokens() const;
 	DUCKDB_API string ToString() const;

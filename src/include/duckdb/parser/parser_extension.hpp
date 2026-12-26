@@ -27,7 +27,7 @@ struct SimpleToken {
 
 	//! The raw token text as it appears in the query
 	string text;
-	//! The classified type of the token
+	//! The lexical TokenType assigned by the tokenizer (not mutated by speculative PEG matchers)
 	TokenType type;
 };
 
@@ -156,7 +156,8 @@ typedef ParserOverrideResult (*parser_override_function_t)(ParserExtensionInfo *
 class ParserExtension {
 public:
 	//! The parse function of the parser extension.
-	//! Takes a query string as input and returns ParserExtensionParseData (on success) or an error
+	//! Takes the tokenized view of the remaining query tail as input and returns ParserExtensionParseData (on success)
+	//! or an error
 	parse_function_t parse_function = nullptr;
 
 	//! The plan function of the parser extension

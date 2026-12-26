@@ -178,6 +178,8 @@ struct MatchContext {
 	bool memoizable_suggestions = false;
 	//! With memoizable_suggestions: walk labelled rules instead of summarising them by their label alone
 	bool expand_labels = false;
+	//! Optional per-token semantic annotations written by matchers (used by sql_tokenize)
+	optional_ptr<vector<TokenType>> token_annotations;
 	//! With memoizable_suggestions: suggestion walks already done, keyed by matcher and active label
 	std::map<std::pair<const Matcher *, const string *>, SuggestionType> walked_suggestions;
 };
@@ -197,6 +199,17 @@ struct MatchState {
 
 	bool BuildParseResult() const {
 		return context.mode == MatchMode::BUILD_PARSE_RESULT;
+	}
+
+	void AnnotatePreviousToken(TokenType type) {
+		if (!context.token_annotations) {
+			return;
+		}
+		auto position = token_iterator.Position();
+		D_ASSERT(position > 0 && position <= context.token_annotations->size());
+		if (position > 0 && position <= context.token_annotations->size()) {
+			(*context.token_annotations)[position - 1] = type;
+		}
 	}
 
 	template <class RESULT, class... ARGS>
