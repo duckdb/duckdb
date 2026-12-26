@@ -5,6 +5,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
@@ -104,11 +105,10 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 
-	auto types = table.GetTypes();
 	if (l_state.delete_chunk.ColumnCount() == 0) {
 		// For RETURNING: use operator's return types (may include virtual columns)
 		// For non-RETURNING with indexes: use table types for index updates
-		l_state.delete_chunk.InitializeEmpty(return_chunk ? GetTypes() : types);
+		l_state.delete_chunk.InitializeEmpty(return_chunk ? GetTypes() : table.GetTypes());
 	}
 
 	SelectionVector delete_sel(chunk.size());
@@ -159,6 +159,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	DataChunk fetch_chunk;
 	if (fetch_by_row_id) {
+		auto types = table.GetTypes();
 		vector<StorageIndex> column_ids;
 		vector<LogicalType> column_types;
 		for (idx_t i = 0; i < table.ColumnCount(); i++) {
@@ -193,7 +194,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 				l_state.delete_chunk.data[i].Reference(chunk.data[return_columns[i]]);
 			} else {
 				// Column not in scan (sparse mapping for index-only case) - use NULL placeholder
-				l_state.delete_chunk.data[i].Reference(Value(types[i]), count_t(chunk.size()));
+				ConstantVector::SetNull(l_state.delete_chunk.data[i], count_t(chunk.size()));
 			}
 		}
 	}

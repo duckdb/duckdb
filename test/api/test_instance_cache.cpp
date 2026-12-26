@@ -1,4 +1,6 @@
 #include "catch.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/db_instance_cache.hpp"
 #include "duckdb/storage/storage_extension.hpp"

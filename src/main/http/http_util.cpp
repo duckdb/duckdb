@@ -11,9 +11,11 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/http.hpp"
 
 namespace duckdb {
+
+static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 65536;
 
 HTTPParams::~HTTPParams() {
 }
@@ -131,8 +133,11 @@ const HTTPRequestError &HTTPResponse::GetRequestError() const {
 	return request_error;
 }
 
-string HTTPResponse::GetError() const {
-	return HasRequestError() ? request_error.ToString() : reason;
+string HTTPResponse::GetDiagnostic() const {
+	if (HasRequestError()) {
+		return request_error.ToString() + retry_note;
+	}
+	return (reason.empty() ? HTTPUtil::GetStatusMessage(status) : reason) + retry_note;
 }
 
 HTTPUtil::HTTPUtil() {
@@ -254,9 +259,115 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_p
 	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
 }
 
-BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
-    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params) {
+BaseRequest::BaseRequest(
+    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler,
+    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler)
+    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params),
+      response_headers_handler(std::move(response_headers_handler)),
+      response_content_handler(std::move(response_content_handler)) {
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
+}
+
+bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
+	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
+}
+
+bool BaseRequest::OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept {
+	return response_delivery.OnContent(data, data_length, response_content_handler);
+}
+
+unique_ptr<HTTPResponse> BaseRequest::FinalizeResponse(HTTPRequestError error) {
+	return response_delivery.Finalize(std::move(error), url);
+}
+
+void BaseRequest::ResponseDelivery::ApplyAction(HTTPResponseAction action) {
+	switch (action) {
+	case HTTPResponseAction::CONTINUE:
+		break;
+	case HTTPResponseAction::BUFFER:
+	case HTTPResponseAction::BUFFER_BOUNDED:
+		buffer_action = action;
+		break;
+	case HTTPResponseAction::STOP:
+		callback_stopped = true;
+		break;
+	}
+}
+
+bool BaseRequest::ResponseDelivery::OnHeaders(
+    unique_ptr<HTTPResponse> response, const string &url,
+    const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(response);
+		D_ASSERT(!delivery_response);
+		delivery_response = std::move(response);
+		delivery_response->url = url;
+		if (response_headers_handler) {
+			ApplyAction(response_headers_handler(*delivery_response));
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+bool BaseRequest::ResponseDelivery::OnContent(
+    const_data_ptr_t data, idx_t data_length,
+    const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(delivery_response);
+		if (buffer_action == HTTPResponseAction::CONTINUE && response_content_handler) {
+			auto action = response_content_handler(data, data_length);
+			ApplyAction(action);
+			if (callback_stopped) {
+				return false;
+			}
+			if (action == HTTPResponseAction::CONTINUE) {
+				return true;
+			}
+		}
+		auto &body = delivery_response->body;
+		if (buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
+			const auto remaining = MAX_BOUNDED_BODY_SIZE > body.size() ? MAX_BOUNDED_BODY_SIZE - body.size() : 0;
+			if (data_length > remaining) {
+				delivery_response->body_truncated = true;
+			}
+			data_length = MinValue<idx_t>(data_length, remaining);
+		}
+		if (data_length > 0) {
+			body.append(const_char_ptr_cast(data), data_length);
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+void BaseRequest::ResponseDelivery::Reset() {
+	delivery_response.reset();
+	buffer_action = HTTPResponseAction::CONTINUE;
+	callback_stopped = false;
+	callback_exception = nullptr;
+}
+
+unique_ptr<HTTPResponse> BaseRequest::ResponseDelivery::Finalize(HTTPRequestError error, const string &url) {
+	if (callback_exception) {
+		std::rethrow_exception(callback_exception);
+	}
+	if (!delivery_response) {
+		delivery_response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		delivery_response->url = url;
+	}
+	delivery_response->request_error = std::move(error);
+	delivery_response->stopped_by_callback = callback_stopped;
+	return std::move(delivery_response);
 }
 
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
@@ -439,9 +550,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 }
 
 static void ResetAttemptState(BaseRequest &request) {
-	if (request.type == RequestType::POST_REQUEST) {
-		request.Cast<PostRequestInfo>().buffer_out.clear();
-	}
 	request.have_time_to_fst_byte = false;
 	request.time_to_fst_byte_sec = 0;
 	request.bytes_received = 0;
@@ -462,6 +570,22 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
+static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason, bool retried) {
+	switch (stop_reason) {
+	case HTTPRetryStopReason::NONE:
+		return string();
+	case HTTPRetryStopReason::RETRY_LIMIT:
+		return retried ? " (retry limit reached)" : string();
+	case HTTPRetryStopReason::HOST_QUOTA:
+		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
+		                          request.proto_host_port);
+	case HTTPRetryStopReason::CORRECTION_LIMIT:
+		return " (request correction limit reached)";
+	default:
+		throw InternalException("Invalid HTTP retry stop reason");
+	}
+}
+
 // Core retries eligible methods and responses within the shared budget.
 // A coordinator-owned budget waits for the consumer's final outcome report.
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
@@ -477,10 +601,12 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
+	const auto retries_before = retry_budget->RetriesUsed();
 	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
 		    ResetAttemptState(request);
+		    request.response_delivery.Reset();
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
@@ -491,7 +617,8 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
 		    response->url = request.url;
-		    return GetRetryDecision(request, *response);
+		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
+		                                                       : GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
@@ -499,40 +626,11 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
 	response->retry_stop_reason = stop_reason;
 	retry_budget->RecordStatusOutcome(stop_reason == HTTPRetryStopReason::NONE && response->Success());
+	response->retry_note = GetRetryNote(request, stop_reason, retry_budget->RetriesUsed() > retries_before);
 	return response;
 }
 
-static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason) {
-	switch (stop_reason) {
-	case HTTPRetryStopReason::NONE:
-		return string();
-	case HTTPRetryStopReason::RETRY_LIMIT:
-		return " (retry limit reached)";
-	case HTTPRetryStopReason::HOST_QUOTA:
-		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                          request.proto_host_port);
-	case HTTPRetryStopReason::CORRECTION_LIMIT:
-		return " (request correction limit reached)";
-	default:
-		throw InternalException("Invalid HTTP retry stop reason");
-	}
-}
-
-static void AppendRetryQuotaNote(const BaseRequest &request, HTTPResponse &response) {
-	if (response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA) {
-		return;
-	}
-	const auto note = GetRetryNote(request, response.retry_stop_reason);
-	// A received error keeps its status, the note goes to the field GetError() reports.
-	if (response.HasRequestError()) {
-		auto &error = response.request_error;
-		error = {error.GetType(), error.GetMessage() + note};
-	} else {
-		response.reason += note;
-	}
-}
-
-void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response) {
+void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response) {
 	if (response.Success() && response.retry_stop_reason == HTTPRetryStopReason::NONE) {
 		return;
 	}
@@ -552,16 +650,14 @@ void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &respon
 		throw InternalException("Invalid HTTP error policy");
 	}
 	if (return_error) {
-		AppendRetryQuotaNote(request, response);
 		return;
 	}
-	const auto retry_note = GetRetryNote(request, response.retry_stop_reason);
 	auto method = EnumUtil::ToString(request.type);
 	if (!response.HasRequestError()) {
 		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                    static_cast<int>(response.status), method, request.url, retry_note);
+		                    static_cast<int>(response.status), method, request.url, response.retry_note);
 	}
-	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, retry_note);
+	throw IOException("%s error for HTTP %s to '%s'", response.GetDiagnostic(), method, request.url);
 }
 
 void HTTPParams::Initialize(Context &context) {
@@ -602,6 +698,8 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
+	// Direct sends can reuse a request without entering the retry loop.
+	request.response_delivery.Reset();
 	switch (request.type) {
 	case RequestType::GET_REQUEST:
 		return Get(request.Cast<GetRequestInfo>());
