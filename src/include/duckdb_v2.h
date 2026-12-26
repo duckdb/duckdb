@@ -772,7 +772,9 @@ typedef enum DUCKDB_V2_FUNCTION_PROPERTY_VALUE {
  * by their statistics, or to keep an order through the function. Declared per argument with
  * `duckdb_v2_scalar_function_set_argument_monotonicity()`, and changed for one call with
  * `duckdb_v2_scalar_function_bind_set_argument_monotonicity()`. Declaring a monotonicity the function does not have
- * produces wrong query results. A NULL argument or result is outside the claim.
+ * produces wrong query results. A NULL argument or result is outside the claim. A fallible function declaring
+ * monotonicity must not fail on any finite input between two finite inputs on which it succeeds; if it has interior
+ * domain holes, it must register a stats callback that declines range propagation over those inputs.
  */
 typedef enum DUCKDB_V2_FUNCTION_MONOTONICITY {
 	//! Nothing is known about how the result changes with the argument (default).
@@ -16300,9 +16302,11 @@ DUCKDB_C_API DUCKDB_V2_ERROR duckdb_v2_scalar_function_stats_get_result_stats(
  * the arguments, through the monotonicity declared with `duckdb_v2_scalar_function_set_argument_monotonicity()`.
  *
  * The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that is
- * wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the arguments
- * first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not when an
- * argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
+ * wrong, e.g. for a function whose result is NULL or fails for an argument that can lie between the bounds, checks the
+ * arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not
+ * when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL. When the arguments have
+ * finite bounds and `*propagated` is true, the engine also treats the call as non-throwing on that domain, matching a
+ * function without a stats callback.
  *
  * history:
  * - unstable: v2.1.0

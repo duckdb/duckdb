@@ -674,10 +674,28 @@ bool ExpressionFilter::CanPropagateExpressionStatistics(const Expression &expr) 
 	return expr.IsConsistent() && !expr.CanThrow() && CanPropagateExpressionStatisticsInternal(expr);
 }
 
+//! The range of a CASE covers its branches only; it says nothing about an error in a condition.
+static bool HasFallibleCaseCondition(const Expression &expr) {
+	bool result = false;
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+		auto &case_expr = expr.Cast<BoundCaseExpression>();
+		result = case_expr.Operand() && case_expr.Operand()->CanThrow();
+		for (auto &check : case_expr.CaseChecks()) {
+			result |= check.when_expr->CanThrow();
+		}
+	}
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result |= HasFallibleCaseCondition(child); });
+	return result;
+}
+
 static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientContext> context_p,
                                                             const Expression &expr,
                                                             const FilterStatisticsView &input_stats,
                                                             vector<unique_ptr<BaseStatistics>> &owned_stats) {
+	if (HasFallibleCaseCondition(expr)) {
+		return nullptr;
+	}
 	return TryGetExpressionStats(context_p, expr, input_stats, owned_stats);
 }
 

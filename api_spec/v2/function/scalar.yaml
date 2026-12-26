@@ -1089,9 +1089,11 @@ functions:
       of the arguments, through the monotonicity declared with `[[scalar_function_set_argument_monotonicity]]`.
 
       The engine evaluates the function at the corners of the arguments' bounds. A stats callback that knows when that
-      is wrong, e.g. for a function whose result is NULL for an argument that can lie between the bounds, checks the
-      arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were narrowed: not
-      when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL.
+      is wrong, e.g. for a function whose result is NULL or fails for an argument that can lie between the bounds,
+      checks the arguments first and calls this otherwise. `*propagated` is set to whether the result statistics were
+      narrowed: not when an argument has no bounds, its monotonicity is unknown, or a corner evaluates to NULL. When
+      the arguments have finite bounds and `*propagated` is true, the engine also treats the call as non-throwing on
+      that domain, matching a function without a stats callback.
     parameters:
       info:
         type: scalar_function_stats_info

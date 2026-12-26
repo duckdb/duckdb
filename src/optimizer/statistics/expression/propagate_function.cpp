@@ -27,70 +27,6 @@ bool TryEvaluateAtConstants(ClientContext &context, const BoundFunctionExpressio
 	return ExpressionExecutor::TryEvaluateScalar(context, *clone, result);
 }
 
-// Whether [lo, hi] holds -infinity and another value. The smallest finite DATE or TIMESTAMP sorts below -infinity.
-bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
-	switch (lo.type().id()) {
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		auto ninfinity = Value::NegativeInfinity(lo.type());
-		return lo < hi && lo <= ninfinity && ninfinity <= hi;
-	}
-	default:
-		return false;
-	}
-}
-
-bool IsFiniteMonotoneBound(const Value &v) {
-	switch (v.type().id()) {
-	case LogicalTypeId::FLOAT:
-		return Value::IsFinite(v.GetValue<float>());
-	case LogicalTypeId::DOUBLE:
-		return Value::IsFinite(v.GetValue<double>());
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return v != Value::Infinity(v.type()) && v != Value::NegativeInfinity(v.type());
-	default:
-		return true;
-	}
-}
-
-bool MonotoneInputsAreFiniteAndConvex(const BoundFunctionExpression &func, const vector<BaseStatistics> &child_stats) {
-	if (func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
-		return false;
-	}
-	for (idx_t i = 0; i < func.GetChildren().size(); i++) {
-		if (func.GetChildren()[i]->IsFoldable()) {
-			continue;
-		}
-		auto &cs = child_stats[i];
-		if (cs.GetStatsType() == StatisticsType::BIGNUM_STATS) {
-			if (!BignumStats::HasMinMax(cs)) {
-				return false;
-			}
-			continue;
-		}
-		if (cs.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(cs)) {
-			return false;
-		}
-		auto lo = NumericStats::Min(cs);
-		auto hi = NumericStats::Max(cs);
-		if (!IsFiniteMonotoneBound(lo) || !IsFiniteMonotoneBound(hi) || HoldsNegativeInfinity(lo, hi)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
 // Floating-point bounds lose information for the sign of zero and for the sign of NaN.
 bool CanInferConstantFromNumericBounds(const Value &value) {
@@ -278,12 +214,76 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateMonotoneBounds(ClientC
 	return result.ToUnique();
 }
 
+bool StatisticsPropagator::IsFiniteValue(const Value &value) {
+	switch (value.type().id()) {
+	case LogicalTypeId::FLOAT:
+		return Value::IsFinite(value.GetValue<float>());
+	case LogicalTypeId::DOUBLE:
+		return Value::IsFinite(value.GetValue<double>());
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return value != Value::Infinity(value.type()) && value != Value::NegativeInfinity(value.type());
+	default:
+		return true;
+	}
+}
+
+bool StatisticsPropagator::RangeContainsNegativeInfinity(const Value &lo, const Value &hi) {
+	switch (lo.type().id()) {
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		auto ninfinity = Value::NegativeInfinity(lo.type());
+		return lo < hi && lo <= ninfinity && ninfinity <= hi;
+	}
+	default:
+		return false;
+	}
+}
+
+bool StatisticsPropagator::MonotoneInputsAreFiniteAndConvex(const BoundFunctionExpression &func,
+                                                            const vector<BaseStatistics> &child_stats) {
+	if (func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return false;
+	}
+	for (idx_t i = 0; i < func.GetChildren().size(); i++) {
+		if (func.GetChildren()[i]->IsFoldable()) {
+			continue;
+		}
+		auto &cs = child_stats[i];
+		if (cs.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+			if (!BignumStats::HasMinMax(cs)) {
+				return false;
+			}
+			continue;
+		}
+		if (cs.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(cs)) {
+			return false;
+		}
+		auto lo = NumericStats::Min(cs);
+		auto hi = NumericStats::Max(cs);
+		if (!IsFiniteValue(lo) || !IsFiniteValue(hi) || RangeContainsNegativeInfinity(lo, hi)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(ClientContext &context,
                                                                                FunctionStatisticsInput &input) {
 	// -infinity gives NULL, and it can lie between the bounds of an argument
 	for (auto &stats : input.child_stats) {
 		if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(stats) &&
-		    HoldsNegativeInfinity(NumericStats::Min(stats), NumericStats::Max(stats))) {
+		    RangeContainsNegativeInfinity(NumericStats::Min(stats), NumericStats::Max(stats))) {
 			return nullptr;
 		}
 	}

@@ -86,6 +86,13 @@ public:
 	//! Statistics callback for monotone functions that return NULL for infinite arguments
 	DUCKDB_API static unique_ptr<BaseStatistics> PropagateFiniteMonotoneBounds(ClientContext &context,
 	                                                                           FunctionStatisticsInput &input);
+	//! Whether a numeric or temporal bound value is finite (not NaN or ±infinity)
+	DUCKDB_API static bool IsFiniteValue(const Value &value);
+	//! Whether [lo, hi] spans -infinity (the smallest finite DATE or TIMESTAMP sorts below -infinity)
+	DUCKDB_API static bool RangeContainsNegativeInfinity(const Value &lo, const Value &hi);
+	//! Whether every non-foldable argument has finite, convex bounds suitable for monotone safety proofs
+	DUCKDB_API static bool MonotoneInputsAreFiniteAndConvex(const BoundFunctionExpression &func,
+	                                                        const vector<BaseStatistics> &child_stats);
 	//! The statistics of a column emitted by a scan, or nullptr if the scan has none for it
 	static unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, LogicalGet &get,
 	                                                      const ColumnIndex &column_index);

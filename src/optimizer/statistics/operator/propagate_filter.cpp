@@ -261,6 +261,9 @@ void StatisticsPropagator::UpdateFilterStatistics(const Expression &condition) {
 }
 
 FilterPropagateResult StatisticsPropagator::ClassifyFilter(Expression &condition) {
+	if (expr_can_throw) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
 	if (ExpressionIsConstant(condition, Value::BOOLEAN(true))) {
 		return FilterPropagateResult::FILTER_ALWAYS_TRUE;
 	}
@@ -303,6 +306,10 @@ bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 	for (idx_t child_idx = 0; child_idx < children.size(); child_idx++) {
 		auto &child = children[child_idx];
 		changed |= SimplifyFilter(child);
+		if (!IsRemovable(*child)) {
+			// Later constants must not erase an expression whose evaluation can throw or has side effects.
+			break;
+		}
 
 		const auto is_true = ExpressionIsConstant(*child, Value::BOOLEAN(true));
 		const auto is_false = ExpressionIsConstant(*child, Value::BOOLEAN(false));
@@ -335,7 +342,9 @@ FilterPropagateResult StatisticsPropagator::HandleFilter(unique_ptr<Expression> 
 	}
 	PropagateExpression(condition);
 	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
-		SimplifyFilter(condition);
+		if (SimplifyFilter(condition)) {
+			PropagateExpression(condition);
+		}
 		filter_bindings_changed |= original_bindings != GetFilterBindings(*condition);
 	}
 	auto prune_result = ClassifyFilter(*condition);

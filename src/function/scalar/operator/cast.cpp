@@ -12,6 +12,7 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/cast_statistics.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
@@ -245,42 +246,6 @@ BoundCastInfo &BoundCastExpression::GetBoundCastMutable(BoundFunctionExpression 
 	return cast_expr.BindInfoMutable().write().Cast<CastFunctionData>().bound_cast;
 }
 
-static bool CastStatsValueIsFinite(const Value &value) {
-	switch (value.type().id()) {
-	case LogicalTypeId::FLOAT:
-		return Value::IsFinite(value.GetValue<float>());
-	case LogicalTypeId::DOUBLE:
-		return Value::IsFinite(value.GetValue<double>());
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return value != Value::Infinity(value.type()) && value != Value::NegativeInfinity(value.type());
-	default:
-		return true;
-	}
-}
-
-static bool CastStatsHoldsNegativeInfinity(const Value &min_val, const Value &max_val) {
-	switch (min_val.type().id()) {
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		auto ninfinity = Value::NegativeInfinity(min_val.type());
-		return min_val <= ninfinity && ninfinity <= max_val;
-	}
-	default:
-		return false;
-	}
-}
-
 static bool CastProvenSafeByStatistics(const CastFunctionData &cast_data, const BoundFunctionExpression &cast_expr,
                                        const BaseStatistics &child_stats, optional_ptr<ClientContext> context) {
 	if (cast_data.try_cast || cast_data.bound_cast.IsFallible() || cast_data.bound_cast.IsNullCast()) {
@@ -310,8 +275,8 @@ static bool CastProvenSafeByStatistics(const CastFunctionData &cast_data, const 
 	}
 	auto min_val = NumericStats::Min(child_stats);
 	auto max_val = NumericStats::Max(child_stats);
-	return CastStatsValueIsFinite(min_val) && CastStatsValueIsFinite(max_val) &&
-	       !CastStatsHoldsNegativeInfinity(min_val, max_val);
+	return StatisticsPropagator::IsFiniteValue(min_val) && StatisticsPropagator::IsFiniteValue(max_val) &&
+	       !StatisticsPropagator::RangeContainsNegativeInfinity(min_val, max_val);
 }
 
 unique_ptr<BaseStatistics> BoundCastExpression::PropagateStatistics(BoundFunctionExpression &cast_expr,
