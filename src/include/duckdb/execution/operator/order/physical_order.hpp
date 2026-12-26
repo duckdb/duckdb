@@ -24,9 +24,13 @@ public:
 	PhysicalOrder(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,
 	              PhysicalOperator &child, vector<BoundOrderByNode> orders, vector<idx_t> projections,
 	              idx_t estimated_cardinality, bool is_index_sort = false);
+	PhysicalOrder(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders,
+	              vector<idx_t> projections, idx_t estimated_cardinality, bool is_index_sort = false);
 
 	vector<BoundOrderByNode> orders;
-	Sort sort;
+	vector<idx_t> projections;
+	bool is_index_sort;
+	mutable unique_ptr<Sort> sort;
 
 public:
 	//===--------------------------------------------------------------------===//

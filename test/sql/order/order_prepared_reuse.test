@@ -97,7 +97,7 @@ SELECT k, label, note
 FROM (VALUES (1, 30, 'cherry', 'third'), (1, 10, 'apple', NULL), (1, 20, 'banana', 'second'),
              (2, 5, 'Delta', 'd'), (2, 5, 'alpha', 'a'), (2, NULL, 'beta', 'b')) t(grp, k, label, note)
 WHERE grp = $1
-ORDER BY k * $2 ASC NULLS FIRST, label COLLATE NOCASE;
+ORDER BY k * $2::INTEGER ASC NULLS FIRST, label COLLATE NOCASE;
 
 query ITT
 EXECUTE q_reused_plan(1, 1);
