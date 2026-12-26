@@ -40,8 +40,11 @@ CREATE TABLE child2 (fk INTEGER REFERENCES parent2(id))
 statement ok
 ALTER SEQUENCE seq3 OWNED BY child2
 
-# dropping the child directly errors when the cascade drops the referenced parent first
-statement error
+# dropping the child directly removes the FK from the referenced parent first, then cascades to drop both tables
+statement ok
 DROP TABLE child2 CASCADE
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('parent2', 'child2')
 ----
-Table with name parent2 does not exist!
+0
