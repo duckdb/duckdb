@@ -589,7 +589,7 @@ TEST_CASE("COPY to remote storage does not check whether each output file exists
 	REQUIRE(counting.exclusive_opens == 0);
 }
 
-TEST_CASE("Parquet finalization preserves the write error of an incomplete row group", "[api][copy]") {
+TEST_CASE("Parquet finalization after an incomplete row group", "[api][copy]") {
 	class FailingFileSystem : public ExistenceCountingFileSystem {
 	public:
 		int64_t Write(FileHandle &, void *, int64_t) override {
@@ -600,26 +600,105 @@ TEST_CASE("Parquet finalization preserves the write error of an incomplete row g
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto &context = *con.context;
-	VirtualFileSystem::Get(context).RegisterSubSystem(make_uniq<FailingFileSystem>());
-	// Fail synchronously while writing b, after a has registered its bloom filter.
-	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
-	auto result = con.Query("SELECT i % 10 AS a, i AS b FROM range(2048) t(i)");
+	auto &fs = VirtualFileSystem::Get(context);
+	CopyInfo info;
+	string sql;
+	bool fail_write = false;
+	SECTION("Write failure") {
+		fail_write = true;
+		fs.RegisterSubSystem(make_uniq<FailingFileSystem>());
+		// Fail synchronously while writing b, after a has registered its bloom filter.
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		sql = "SELECT i % 10 AS a, i AS b FROM range(2048) t(i)";
+	}
+	SECTION("Invalid GeoParquet metadata") {
+		fs.RegisterSubSystem(make_uniq<ExistenceCountingFileSystem>());
+		const auto page_index = GENERATE(false, true);
+		info.options["write_bloom_filter"] = {Value::BOOLEAN(!page_index)};
+		info.options["write_page_index"] = {Value::BOOLEAN(page_index)};
+		info.options["data_page_size_limit"] = {Value::UBIGINT(4096)};
+		// GeoParquet V1 rejects the WKT CRS after earlier columns have buffered their metadata.
+		sql = "SELECT i % 10 AS a, i AS b, 'POINT(0 1)'::GEOMETRY('GEOGCRS[\"local\",ID[\"DUCKDB\",\"1337\"]]') AS g "
+		      "FROM range(2048) t(i)";
+	}
+	auto result = con.Query(sql);
 	REQUIRE_NO_FAIL(*result);
 	auto rows = make_uniq<ColumnDataCollection>(context, result->Collection().Types());
 	rows->Append(result->Collection());
 
 	context.RunFunctionInTransaction([&]() {
 		auto &function = Catalog::GetEntry<CopyFunctionCatalogEntry>(context, Identifier("parquet")).function;
-		CopyInfo info;
 		CopyFunctionBindInput input(info, function.function_info);
 		auto bind_data = function.copy_to_bind(context, input, result->GetNames(), rows->Types());
 		auto state = function.copy_to_initialize_global(context, *bind_data, "s3://existence-check-test/out.parquet");
 		auto batch = function.prepare_batch(context, *bind_data, *state, std::move(rows));
-		auto failure = ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected Parquet write failure"));
-		REQUIRE_THROWS_MATCHES(function.flush_batch(context, *bind_data, *state, *batch), std::exception, failure);
-		REQUIRE_THROWS_MATCHES(function.copy_to_finalize(context, *bind_data, *state), std::exception, failure);
+		if (fail_write) {
+			auto failure = ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected Parquet write failure"));
+			REQUIRE_THROWS_MATCHES(function.flush_batch(context, *bind_data, *state, *batch), std::exception, failure);
+			REQUIRE_THROWS_MATCHES(function.copy_to_finalize(context, *bind_data, *state), std::exception, failure);
+		} else {
+			REQUIRE_THROWS_MATCHES(function.flush_batch(context, *bind_data, *state, *batch), std::exception,
+			                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("GeoParquet V1")));
+			REQUIRE_NOTHROW(function.copy_to_finalize(context, *bind_data, *state));
+		}
 	});
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+}
+
+TEST_CASE("Parquet finalization preserves a failed bloom filter write", "[api][copy]") {
+	class FailingFileSystem : public ExistenceCountingFileSystem {
+	public:
+		int64_t Write(FileHandle &handle, void *buffer, int64_t nr_bytes) override {
+			if (++writes == fail_at) {
+				throw IOException("Injected bloom filter write failure");
+			}
+			return ExistenceCountingFileSystem::Write(handle, buffer, nr_bytes);
+		}
+
+		idx_t writes = 0;
+		idx_t fail_at = 0;
+	};
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto fs = make_uniq<FailingFileSystem>();
+	auto &target = *fs;
+	VirtualFileSystem::Get(context).RegisterSubSystem(std::move(fs));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+	auto result = con.Query("SELECT md5(i::VARCHAR) || md5((i + 1)::VARCHAR) AS s FROM range(2048) t(i)");
+	REQUIRE_NO_FAIL(*result);
+
+	context.RunFunctionInTransaction([&]() {
+		auto &function = Catalog::GetEntry<CopyFunctionCatalogEntry>(context, Identifier("parquet")).function;
+		CopyInfo info;
+		// The two fallback filters exceed the threshold together, so the second flush writes both.
+		info.options["bloom_filter_fallback_size_threshold"] = {Value("7KB")};
+		CopyFunctionBindInput input(info, function.function_info);
+		auto &types = result->Collection().Types();
+		auto bind_data = function.copy_to_bind(context, input, result->GetNames(), types);
+		auto flush = [&](GlobalFunctionData &state) {
+			auto rows = make_uniq<ColumnDataCollection>(context, types);
+			rows->Append(result->Collection());
+			auto batch = function.prepare_batch(context, *bind_data, state, std::move(rows));
+			function.flush_batch(context, *bind_data, state, *batch);
+		};
+
+		// Locate the last filter write without assuming a fixed number of page writes.
+		auto control = function.copy_to_initialize_global(context, *bind_data, "s3://existence-check-test/control");
+		flush(*control);
+		flush(*control);
+		auto last_write = target.writes;
+		function.copy_to_finalize(context, *bind_data, *control);
+
+		auto state = function.copy_to_initialize_global(context, *bind_data, "s3://existence-check-test/out");
+		target.writes = 0;
+		target.fail_at = last_write;
+		flush(*state);
+		auto failure = ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected bloom filter write failure"));
+		REQUIRE_THROWS_MATCHES(flush(*state), std::exception, failure);
+		REQUIRE_THROWS_MATCHES(function.copy_to_finalize(context, *bind_data, *state), std::exception, failure);
+	});
 }
 
 TEST_CASE("A failed COPY to remote storage keeps its outputs", "[api][copy]") {
