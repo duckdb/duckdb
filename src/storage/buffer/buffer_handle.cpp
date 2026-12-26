@@ -37,6 +37,7 @@ void BufferHandle::Destroy() {
 		return;
 	}
 	auto &memory = handle->GetMemory();
+	// TINY_BUFFER blocks are permanently resident with uncounted readers, so skip the virtual Unpin call.
 	if (memory.GetBufferType() != FileBufferType::TINY_BUFFER) {
 		memory.GetBufferManager().Unpin(handle);
 	}

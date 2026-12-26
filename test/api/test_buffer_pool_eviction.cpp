@@ -12,7 +12,9 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/thread.hpp"
 
+#include <chrono>
 #include <cstring>
+#include <future>
 #include "duckdb/storage/storage_info.hpp"
 #include "test_helpers.hpp"
 
@@ -742,17 +744,19 @@ TEST_CASE("Tiny buffer pin and unpin are lock-free no-ops", "[storage][buffer_po
 	{
 		// Pin, TryPinResident, Unpin, and Destroy must not acquire the block lock.
 		auto lock = memory.GetLock();
-		bool worker_ok = false;
-		thread worker([&]() {
+		auto worker = std::async(std::launch::async, [&]() {
 			auto pin = bm.Pin(block);
 			auto resident = block->TryPinResident();
-			worker_ok = pin.IsValid() && resident.IsValid() && pin.Ptr() == resident.Ptr() && pin.Ptr()[0] == 0x5a &&
-			            memory.GetReaders() == 0;
+			const bool valid = pin.IsValid() && resident.IsValid() && pin.Ptr() == resident.Ptr() &&
+			                   pin.Ptr()[0] == 0x5a && memory.GetReaders() == 0;
 			pin.Destroy();
 			bm.Unpin(block);
+			return valid;
 		});
-		worker.join();
-		REQUIRE(worker_ok);
+		const bool finished = worker.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+		lock.unlock();
+		REQUIRE(worker.get());
+		REQUIRE(finished);
 		REQUIRE(memory.GetReaders() == 0);
 	}
 #endif

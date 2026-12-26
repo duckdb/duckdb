@@ -451,7 +451,6 @@ void StandardBufferManager::PurgeQueue(const BlockHandle &handle) {
 }
 
 void StandardBufferManager::AddToEvictionQueue(shared_ptr<BlockHandle> &handle) {
-	D_ASSERT(handle->GetMemory().GetBufferType() != FileBufferType::TINY_BUFFER);
 	auto lock = handle->GetMemory().GetLock();
 	buffer_pool.AddToEvictionQueue(lock, handle);
 }

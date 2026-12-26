@@ -72,7 +72,7 @@ public:
 	bool IsUnloaded() const {
 		return state == BlockState::BLOCK_UNLOADED;
 	}
-	//! Returns the number of readers.
+	//! Returns the number of readers (always 0 for TINY_BUFFER, whose readers are not counted).
 	int32_t GetReaders() const {
 		return readers.load(std::memory_order_relaxed);
 	}
@@ -313,7 +313,8 @@ public:
 
 public:
 	//! Pin resident memory without loading an unloaded block.
-	//! Returns an invalid handle if the block is unloaded or its lock is contended.
+	//! Returns an invalid handle if the block is unloaded or its lock is contended
+	//! (TINY_BUFFER always succeeds without locking).
 	BufferHandle TryPinResident();
 	BufferHandle LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_ptr<FileBuffer> reusable_buffer,
 	                            BufferPoolReservation reservation);
