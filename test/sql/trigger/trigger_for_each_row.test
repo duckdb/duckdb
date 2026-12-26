@@ -941,3 +941,51 @@ SELECT id FROM copy_row_log ORDER BY id;
 1
 2
 3
+
+# MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+statement ok
+CREATE TABLE merge_row_src (a INTEGER, b INTEGER);
+
+statement ok
+CREATE TABLE merge_row_dst (a INTEGER, b INTEGER);
+
+statement error
+CREATE TRIGGER trg_merge_ins AFTER INSERT ON merge_row_src FOR EACH ROW
+    MERGE INTO merge_row_dst USING (SELECT 1 AS x) s ON merge_row_dst.a = NEW.a
+    WHEN MATCHED THEN UPDATE SET b = NEW.b;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+statement error
+CREATE TRIGGER trg_merge_del AFTER DELETE ON merge_row_src FOR EACH ROW
+    MERGE INTO merge_row_dst USING (SELECT 1 AS x) s ON merge_row_dst.a = OLD.a
+    WHEN MATCHED THEN UPDATE SET b = OLD.b;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+statement error
+CREATE TRIGGER trg_merge_cte AFTER INSERT ON merge_row_src FOR EACH ROW
+    WITH cte AS (SELECT 1 AS x)
+    MERGE INTO merge_row_dst USING cte ON merge_row_dst.a = NEW.a
+    WHEN MATCHED THEN UPDATE SET b = NEW.b + cte.x;
+----
+Not implemented Error: MERGE INTO trigger bodies in FOR EACH ROW triggers are not yet supported
+
+# FOR EACH STATEMENT triggers with MERGE INTO bodies continue to work
+statement ok
+INSERT INTO merge_row_dst VALUES (1, 10);
+
+statement ok
+CREATE TRIGGER trg_merge_stmt AFTER INSERT ON merge_row_src REFERENCING NEW TABLE AS nt FOR EACH STATEMENT
+    MERGE INTO merge_row_dst USING nt ON merge_row_dst.a = nt.a
+    WHEN MATCHED THEN UPDATE SET b = nt.b
+    WHEN NOT MATCHED THEN INSERT VALUES (nt.a, nt.b);
+
+statement ok
+INSERT INTO merge_row_src VALUES (1, 20), (2, 30);
+
+query II
+SELECT a, b FROM merge_row_dst ORDER BY a;
+----
+1	20
+2	30
