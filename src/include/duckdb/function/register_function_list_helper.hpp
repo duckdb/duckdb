@@ -30,7 +30,7 @@ static void FillFunctionParameters(FunctionDescription &function_description, co
 }
 
 static bool IsIdentifierCharacter(char c) {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+	return StringUtil::CharacterIsAlphaNumeric(c) || c == '_';
 }
 
 //! Whether `name` occurs in `text` at `pos` as a whole name, i.e. not as part of a longer name
