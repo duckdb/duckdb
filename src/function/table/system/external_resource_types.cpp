@@ -167,6 +167,8 @@ void RegisterExternalResourceTypeFun::RegisterFunction(BuiltinFunctions &set) {
 		        .Add("resolve_function", LogicalType::VARCHAR)
 		        .Add("list_function", LogicalType::VARCHAR);
 	    });
+	// writes the external resource type registry per execution
+	fn.stability = FunctionStability::VOLATILE;
 
 	set.AddFunction(fn);
 }
