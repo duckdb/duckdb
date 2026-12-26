@@ -26,6 +26,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 	if (!input_stats) {
 		return nullptr;
 	}
+	if (input->IsVolatile() || lower_bound->IsVolatile() || upper_bound->IsVolatile()) {
+		// the rewrites below would remove the side effects of an operand
+		return nullptr;
+	}
 	auto lower_comparison = BoundBetweenExpression::LowerComparisonType(between);
 	auto upper_comparison = BoundBetweenExpression::UpperComparisonType(between);
 	// propagate the comparisons

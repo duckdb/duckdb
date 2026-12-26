@@ -1,6 +1,8 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
