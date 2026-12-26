@@ -684,8 +684,8 @@ static bool HasFallibleCaseCondition(const Expression &expr) {
 			result |= check.when_expr->CanThrow();
 		}
 	}
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { result |= HasFallibleCaseCondition(child); });
+	ExpressionIterator::EnumerateChildren(expr,
+	                                      [&](const Expression &child) { result |= HasFallibleCaseCondition(child); });
 	return result;
 }
 
