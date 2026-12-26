@@ -1326,8 +1326,7 @@ CreateCompositeFilter(ClientContext &context, const FilterTarget &target, const 
 		return nullopt;
 	}
 	const auto &indexes = filter->GetColumnIndexes();
-	if (!expression.Equals(
-	        *filter->ToExpression(get, array_ptr<const ProjectionIndex>(indexes.data(), indexes.size())))) {
+	if (!filter->MatchesExpression(expression, get, array_ptr<const ProjectionIndex>(indexes.data(), indexes.size()))) {
 		return nullopt;
 	}
 	if (selected_keys.size() == equality_count) {

@@ -50,21 +50,6 @@ void StatisticsPropagator::SetNumericMax(BaseStatistics &stats, const Value &val
 	}
 }
 
-bool StatisticsPropagator::ExpressionIsConstant(Expression &expr, const Value &val) {
-	Value expr_value;
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
-		expr_value = expr.Cast<BoundConstantExpression>().GetValue();
-	} else if (expr.IsFoldable()) {
-		if (!ExpressionExecutor::TryEvaluateScalar(context, expr, expr_value)) {
-			return false;
-		}
-	} else {
-		return false;
-	}
-	D_ASSERT(expr_value.type() == val.type());
-	return Value::NotDistinctFrom(expr_value, val);
-}
-
 bool StatisticsPropagator::ExpressionIsConstantOrNull(Expression &expr, const Value &val) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 		return false;
@@ -319,17 +304,23 @@ bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 		auto &child = children[child_idx];
 		changed |= SimplifyFilter(child);
 
-		const auto is_true = ExpressionIsConstant(*child, Value::BOOLEAN(true));
-		const auto is_false = ExpressionIsConstant(*child, Value::BOOLEAN(false));
-		const auto is_false_or_null = ExpressionIsConstantOrNull(*child, Value::BOOLEAN(false));
-		if ((is_and && (is_false || is_false_or_null)) || (!is_and && is_true)) {
+		const auto result = ClassifyFilter(*child);
+		const auto is_true = result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		const auto never_true = result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+		                        result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		if ((is_and && never_true) || (!is_and && is_true)) {
 			condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(!is_and));
 			return true;
 		}
-		if ((is_and && is_true) || (!is_and && (is_false || is_false_or_null))) {
+		if ((is_and && is_true) || (!is_and && never_true)) {
 			children.erase_at(child_idx);
 			child_idx--;
 			changed = true;
+			continue;
+		}
+		if (!IsRemovable(*child)) {
+			// Later constants must not erase this effect.
+			break;
 		}
 	}
 	if (children.empty()) {

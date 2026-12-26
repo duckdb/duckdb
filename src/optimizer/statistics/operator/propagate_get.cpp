@@ -209,55 +209,6 @@ void StatisticsPropagator::UpdateScanFilterStatistics(const Expression &conditio
 	UpdateFilterStatistics(condition);
 }
 
-//! Check whether a logical expression matches a scan expression without copying or rebinding
-static bool MatchesScanExpression(const Expression &logical, const Expression &scan, const LogicalGet &get,
-                                  array_ptr<const ProjectionIndex> columns) {
-	if (scan.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		if (logical.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    logical.GetReturnType() != scan.GetReturnType()) {
-			return false;
-		}
-		auto &ref = scan.Cast<BoundReferenceExpression>();
-		auto &colref = logical.Cast<BoundColumnRefExpression>();
-		return ref.Index() < columns.size() && colref.Depth() == 0 &&
-		       colref.Binding() == ColumnBinding(get.table_index, columns[ref.Index()]);
-	}
-	if (logical.GetExpressionClass() != scan.GetExpressionClass() ||
-	    logical.GetExpressionType() != scan.GetExpressionType() || logical.GetReturnType() != scan.GetReturnType()) {
-		return false;
-	}
-	auto match_children = [&](const vector<unique_ptr<Expression>> &lc, const vector<unique_ptr<Expression>> &sc) {
-		if (lc.size() != sc.size()) {
-			return false;
-		}
-		for (idx_t i = 0; i < sc.size(); i++) {
-			if (!MatchesScanExpression(*lc[i], *sc[i], get, columns)) {
-				return false;
-			}
-		}
-		return true;
-	};
-	switch (scan.GetExpressionClass()) {
-	case ExpressionClass::BOUND_CONSTANT:
-	case ExpressionClass::BOUND_PARAMETER:
-		return logical.Equals(scan);
-	case ExpressionClass::BOUND_FUNCTION: {
-		auto &lf = logical.Cast<BoundFunctionExpression>();
-		auto &sf = scan.Cast<BoundFunctionExpression>();
-		return lf.Function() == sf.Function() && FunctionData::Equals(lf.BindInfo().get(), sf.BindInfo().get()) &&
-		       match_children(lf.GetChildren(), sf.GetChildren());
-	}
-	case ExpressionClass::BOUND_OPERATOR:
-		return match_children(logical.Cast<BoundOperatorExpression>().GetChildren(),
-		                      scan.Cast<BoundOperatorExpression>().GetChildren());
-	case ExpressionClass::BOUND_CONJUNCTION:
-		return match_children(logical.Cast<BoundConjunctionExpression>().GetChildren(),
-		                      scan.Cast<BoundConjunctionExpression>().GetChildren());
-	default:
-		return false;
-	}
-}
-
 FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get, const ExpressionFilter &filter,
                                                                  array_ptr<const ProjectionIndex> columns,
                                                                  unique_ptr<ExpressionFilter> &replacement) {
@@ -329,8 +280,7 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(LogicalGet &get
 			    vector<ProjectionIndex> {columns[0]});
 		}
 	}
-	if (!replacement && !MatchesScanExpression(*logical, *filter.expr, get, columns) &&
-	    !logical->Equals(*filter.ToExpression(get, columns))) {
+	if (!replacement && !filter.MatchesExpression(*logical, get, columns)) {
 		replacement = TryRewriteScanFilter(context, get, filter, columns, std::move(logical));
 	}
 	return prune_result;
@@ -436,14 +386,14 @@ StatisticsPropagator::PropagateWholeScanPredicate(LogicalGet &get, const Express
 		return propagated;
 	}
 	// Rebind only when inverse binding can recover the original dense slots.
-	auto original = filter.ToExpression(get, columns);
 	unordered_set<ProjectionIndex> unique_columns;
 	for (auto column : columns) {
 		unique_columns.insert(column);
 	}
-	if (unique_columns.size() != columns.size() || logical->Equals(*original)) {
+	if (unique_columns.size() != columns.size() || filter.MatchesExpression(*logical, get, columns)) {
 		return propagated;
 	}
+	auto original = filter.ToExpression(get, columns);
 	// Preserve the execution callbacks of surviving nodes. Derive each literal fold against the
 	// original statistics, independently of any surrounding callback's mutations.
 	bool changed = false;
