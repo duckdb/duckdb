@@ -457,6 +457,7 @@ public:
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
 
+	const ParquetMetadata &GetParquetMetadata() const;
 	const duckdb_parquet::FileMetaData *GetFileMetadata() const;
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
@@ -500,7 +501,7 @@ public:
 	//! statistics of the file, but not read it
 	static shared_ptr<ParquetReader> CreateMetadataReader(ClientContext &context, ParquetOptions parquet_options,
 	                                                      shared_ptr<ParquetFileMetadataCache> metadata);
-	static void GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
+	static void GetPartitionStats(const ParquetMetadata &metadata, vector<PartitionStatistics> &result,
 	                              optional_ptr<ParquetColumnSchema> root_schema = nullptr,
 	                              optional_ptr<ParquetOptions> parquet_options = nullptr);
 	static bool MetadataCacheEnabled(ClientContext &context);
@@ -596,9 +597,6 @@ private:
 private:
 	//! The footer and all row groups use positional reads on this handle.
 	shared_ptr<CachingFileHandle> file_handle;
-	//! Prefix sums of row counts per row group, computed once on demand for O(1) GetRowGroupOffset
-	mutable OnceFlag row_group_offsets_computed;
-	mutable vector<idx_t> row_group_offsets;
 	//! The byte range of the file that holds the page indexes of every row group (0 if there is none), computed once
 	mutable OnceFlag page_index_span_computed;
 	mutable idx_t page_index_span_begin = 0;

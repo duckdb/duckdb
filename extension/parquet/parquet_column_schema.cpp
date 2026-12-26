@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "parquet_reader.hpp"
+#include "parquet_file_metadata_cache.hpp"
 #include "column_reader.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/exception.hpp"
@@ -181,12 +182,13 @@ ParquetColumnSchema ParquetColumnSchema::FileRowGroupNumber() {
 	return res;
 }
 
-unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const FileMetaData &file_meta_data,
+unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const ParquetMetadata &parquet_metadata,
                                                       const ParquetOptions &parquet_options, idx_t row_group_idx_p,
                                                       const duckdb_parquet::ColumnChunkList &columns) const {
 	if (schema_type == ParquetColumnSchemaType::EXPRESSION) {
 		return nullptr;
 	}
+	auto &file_meta_data = parquet_metadata.file_metadata;
 	D_ASSERT(row_group_idx_p < file_meta_data.row_groups.size());
 	auto &row_group = file_meta_data.row_groups[row_group_idx_p];
 	if (row_group.num_rows < 0) {
@@ -210,10 +212,7 @@ unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const FileMetaData &file_m
 			return NumericStats::CreateEmpty(type).ToUnique();
 		}
 
-		idx_t row_group_offset_min = 0;
-		for (idx_t i = 0; i < row_group_idx_p; i++) {
-			row_group_offset_min += row_groups[i].num_rows;
-		}
+		idx_t row_group_offset_min = parquet_metadata.GetRowGroupOffset(row_group_idx_p);
 
 		auto stats = NumericStats::CreateUnknown(type);
 		NumericStats::SetMin(stats, Value::BIGINT(UnsafeNumericCast<int64_t>(row_group_offset_min)));
