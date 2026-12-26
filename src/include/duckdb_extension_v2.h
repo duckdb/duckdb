@@ -848,34 +848,6 @@ typedef struct {
 	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_register_copy_function)
 	(duckdb_v2_connection_handle conn, duckdb_v2_copy_function_handle function, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_count)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_name)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_column_type)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_file_path)
-	(duckdb_v2_copy_from_bind_info_handle info, const char **path, idx_t *path_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_count)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_name)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_option_value)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t index, duckdb_v2_value_handle *value,
-	 duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_get_user_data)
-	(duckdb_v2_copy_from_bind_info_handle info, void **data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_set_bind_data)
-	(duckdb_v2_copy_from_bind_info_handle info, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_bind_set_cardinality)
-	(duckdb_v2_copy_from_bind_info_handle info, idx_t cardinality, bool is_exact, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_bind_callback)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_copy_from_bind_callback_fn callback,
-	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_copy_function_create)
 	(duckdb_v2_factory_handle factory, duckdb_v2_copy_function_handle *function, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR (*duckdb_v2_copy_function_destroy)(duckdb_v2_copy_function_handle *function);
@@ -2153,9 +2125,6 @@ typedef struct {
 	(duckdb_v2_value_handle value, duckdb_v2_value_handle *out_value, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_connection_create_in_transaction)
 	(duckdb_v2_context_handle ctx, duckdb_v2_connection_handle *out_conn, duckdb_v2_error_info_handle *err);
-	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_data_source)
-	(duckdb_v2_copy_function_handle function, duckdb_v2_data_source_handle data_source,
-	 duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_attach_set_default_schema)
 	(duckdb_v2_vcatalog_attach_info_handle info, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_entry_get_column_count)
@@ -2252,6 +2221,115 @@ typedef struct {
 	(duckdb_v2_vcatalog_transaction_handle transaction, void **data, duckdb_v2_error_info_handle *err);
 	DUCKDB_V2_ERROR(*duckdb_v2_vcatalog_view_builder_set_comment)
 	(duckdb_v2_vcatalog_view_builder_handle builder, const char *comment, idx_t comment_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_extension_register_index_type)
+	(duckdb_v2_extension_handle extension, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_index_name)
+	(duckdb_v2_index_info_handle info, const char **name, idx_t *name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_key_count)
+	(duckdb_v2_index_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_key_type)
+	(duckdb_v2_index_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_count)
+	(duckdb_v2_index_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_name)
+	(duckdb_v2_index_info_handle info, idx_t index, const char **name, idx_t *name_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_option_value)
+	(duckdb_v2_index_info_handle info, idx_t index, duckdb_v2_value_handle *value, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_state)
+	(duckdb_v2_index_info_handle info, void **state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_get_user_data)
+	(duckdb_v2_index_info_handle info, void **data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_info_set_state)
+	(duckdb_v2_index_info_handle info, void *state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_info_get_capacity)
+	(duckdb_v2_index_scan_info_handle scan, idx_t *capacity, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_info_get_row_ids)
+	(duckdb_v2_index_scan_info_handle scan, duckdb_v2_vector_handle *row_ids, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_info_get_scan_state)
+	(duckdb_v2_index_scan_info_handle scan, void **state, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_info_set_count)
+	(duckdb_v2_index_scan_info_handle scan, idx_t count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_decline)
+	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_scan_keys)
+	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_index_scan_keys_handle *keys,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_get_table_row_count)
+	(duckdb_v2_index_scan_init_info_handle init, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_row_limit)
+	(duckdb_v2_index_scan_init_info_handle init, idx_t limit, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_init_info_set_scan_state)
+	(duckdb_v2_index_scan_init_info_handle init, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_argument)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t argument_index, duckdb_v2_value_handle *value,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_argument_count)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_count)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_key_index)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t *key_index, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_get_strategy)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t index, idx_t *strategy_id, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_scan_keys_is_optional)
+	(duckdb_v2_index_scan_keys_handle keys, idx_t index, bool *optional, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_create)
+	(duckdb_v2_factory_handle factory, duckdb_v2_index_type_handle *type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR (*duckdb_v2_index_type_destroy)(duckdb_v2_index_type_handle *type);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_append_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_append_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_clear_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_clear_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_create_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_create_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_delete_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_delete_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_destroy_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_destroy_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_name)
+	(duckdb_v2_index_type_handle type, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_scan_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_scan_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_scan_init_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_scan_init_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_size_callback)
+	(duckdb_v2_index_type_handle type, duckdb_v2_index_type_size_callback_fn callback,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_set_user_data)
+	(duckdb_v2_index_type_handle type, duckdb_v2_opaque *data, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_instance_register_index_type)
+	(duckdb_v2_instance_handle instance, duckdb_v2_index_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_add_argument_type)
+	(duckdb_v2_index_strategy_handle strategy, duckdb_v2_logical_type_handle type, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_name)
+	(duckdb_v2_index_strategy_handle strategy, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_function_schema)
+	(duckdb_v2_index_strategy_handle strategy, const char *schema, idx_t schema_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_strategy_set_key_argument)
+	(duckdb_v2_index_strategy_handle strategy, idx_t position, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_index_type_add_strategy)
+	(duckdb_v2_index_type_handle type, DUCKDB_V2_INDEX_STRATEGY_KIND kind, idx_t strategy_id,
+	 duckdb_v2_index_strategy_handle *out_strategy, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_copy_from_set_table_function)
+	(duckdb_v2_copy_function_handle function, const char *name, idx_t name_length, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_expected_column_count)
+	(duckdb_v2_table_function_bind_info_handle info, idx_t *count, duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_expected_column_name)
+	(duckdb_v2_table_function_bind_info_handle info, idx_t index, const char **name, idx_t *name_length,
+	 duckdb_v2_error_info_handle *err);
+	DUCKDB_V2_ERROR(*duckdb_v2_table_function_bind_get_expected_column_type)
+	(duckdb_v2_table_function_bind_info_handle info, idx_t index, duckdb_v2_logical_type_handle *type,
 	 duckdb_v2_error_info_handle *err);
 #endif
 	// capigen:end appended
@@ -3287,39 +3365,6 @@ typedef struct {
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_connection_register_copy_function duckdb_ext_api.duckdb_v2_connection_register_copy_function
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_column_count duckdb_ext_api.duckdb_v2_copy_from_bind_get_column_count
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_column_name duckdb_ext_api.duckdb_v2_copy_from_bind_get_column_name
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_column_type duckdb_ext_api.duckdb_v2_copy_from_bind_get_column_type
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_file_path duckdb_ext_api.duckdb_v2_copy_from_bind_get_file_path
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_option_count duckdb_ext_api.duckdb_v2_copy_from_bind_get_option_count
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_option_name duckdb_ext_api.duckdb_v2_copy_from_bind_get_option_name
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_option_value duckdb_ext_api.duckdb_v2_copy_from_bind_get_option_value
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_get_user_data duckdb_ext_api.duckdb_v2_copy_from_bind_get_user_data
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_set_bind_data duckdb_ext_api.duckdb_v2_copy_from_bind_set_bind_data
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_bind_set_cardinality duckdb_ext_api.duckdb_v2_copy_from_bind_set_cardinality
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_set_bind_callback duckdb_ext_api.duckdb_v2_copy_from_set_bind_callback
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_copy_function_create duckdb_ext_api.duckdb_v2_copy_function_create
@@ -4992,9 +5037,6 @@ typedef struct {
 #define duckdb_v2_connection_create_in_transaction duckdb_ext_api.duckdb_v2_connection_create_in_transaction
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
-#define duckdb_v2_copy_from_set_data_source duckdb_ext_api.duckdb_v2_copy_from_set_data_source
-#endif
-#if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_vcatalog_attach_set_default_schema duckdb_ext_api.duckdb_v2_vcatalog_attach_set_default_schema
 #endif
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
@@ -5112,6 +5154,151 @@ typedef struct {
 #if DUCKDB_V2_API_ALLOW_UNSTABLE
 #define duckdb_v2_vcatalog_view_builder_set_comment duckdb_ext_api.duckdb_v2_vcatalog_view_builder_set_comment
 #endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_extension_register_index_type duckdb_ext_api.duckdb_v2_extension_register_index_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_index_name duckdb_ext_api.duckdb_v2_index_info_get_index_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_key_count duckdb_ext_api.duckdb_v2_index_info_get_key_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_key_type duckdb_ext_api.duckdb_v2_index_info_get_key_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_count duckdb_ext_api.duckdb_v2_index_info_get_option_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_name duckdb_ext_api.duckdb_v2_index_info_get_option_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_option_value duckdb_ext_api.duckdb_v2_index_info_get_option_value
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_state duckdb_ext_api.duckdb_v2_index_info_get_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_get_user_data duckdb_ext_api.duckdb_v2_index_info_get_user_data
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_info_set_state duckdb_ext_api.duckdb_v2_index_info_set_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_info_get_capacity duckdb_ext_api.duckdb_v2_index_scan_info_get_capacity
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_info_get_row_ids duckdb_ext_api.duckdb_v2_index_scan_info_get_row_ids
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_info_get_scan_state duckdb_ext_api.duckdb_v2_index_scan_info_get_scan_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_info_set_count duckdb_ext_api.duckdb_v2_index_scan_info_set_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_decline duckdb_ext_api.duckdb_v2_index_scan_init_info_decline
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_get_scan_keys duckdb_ext_api.duckdb_v2_index_scan_init_info_get_scan_keys
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_get_table_row_count                                                             \
+	duckdb_ext_api.duckdb_v2_index_scan_init_info_get_table_row_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_set_row_limit duckdb_ext_api.duckdb_v2_index_scan_init_info_set_row_limit
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_init_info_set_scan_state duckdb_ext_api.duckdb_v2_index_scan_init_info_set_scan_state
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_get_argument duckdb_ext_api.duckdb_v2_index_scan_keys_get_argument
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_get_argument_count duckdb_ext_api.duckdb_v2_index_scan_keys_get_argument_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_get_count duckdb_ext_api.duckdb_v2_index_scan_keys_get_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_get_key_index duckdb_ext_api.duckdb_v2_index_scan_keys_get_key_index
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_get_strategy duckdb_ext_api.duckdb_v2_index_scan_keys_get_strategy
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_scan_keys_is_optional duckdb_ext_api.duckdb_v2_index_scan_keys_is_optional
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_create duckdb_ext_api.duckdb_v2_index_type_create
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_destroy duckdb_ext_api.duckdb_v2_index_type_destroy
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_append_callback duckdb_ext_api.duckdb_v2_index_type_set_append_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_clear_callback duckdb_ext_api.duckdb_v2_index_type_set_clear_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_create_callback duckdb_ext_api.duckdb_v2_index_type_set_create_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_delete_callback duckdb_ext_api.duckdb_v2_index_type_set_delete_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_destroy_callback duckdb_ext_api.duckdb_v2_index_type_set_destroy_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_name duckdb_ext_api.duckdb_v2_index_type_set_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_scan_callback duckdb_ext_api.duckdb_v2_index_type_set_scan_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_scan_init_callback duckdb_ext_api.duckdb_v2_index_type_set_scan_init_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_size_callback duckdb_ext_api.duckdb_v2_index_type_set_size_callback
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_set_user_data duckdb_ext_api.duckdb_v2_index_type_set_user_data
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_instance_register_index_type duckdb_ext_api.duckdb_v2_instance_register_index_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_add_argument_type duckdb_ext_api.duckdb_v2_index_strategy_add_argument_type
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_function_name duckdb_ext_api.duckdb_v2_index_strategy_set_function_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_function_schema duckdb_ext_api.duckdb_v2_index_strategy_set_function_schema
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_strategy_set_key_argument duckdb_ext_api.duckdb_v2_index_strategy_set_key_argument
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_index_type_add_strategy duckdb_ext_api.duckdb_v2_index_type_add_strategy
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_copy_from_set_table_function duckdb_ext_api.duckdb_v2_copy_from_set_table_function
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_table_function_bind_get_expected_column_count                                                        \
+	duckdb_ext_api.duckdb_v2_table_function_bind_get_expected_column_count
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_table_function_bind_get_expected_column_name                                                         \
+	duckdb_ext_api.duckdb_v2_table_function_bind_get_expected_column_name
+#endif
+#if DUCKDB_V2_API_ALLOW_UNSTABLE
+#define duckdb_v2_table_function_bind_get_expected_column_type                                                         \
+	duckdb_ext_api.duckdb_v2_table_function_bind_get_expected_column_type
+#endif
 // capigen:end appended
 #endif // DUCKDB_BUILD_STATIC_EXTENSION
 
@@ -5140,11 +5327,7 @@ typedef struct {
 // Place in global scope of any C/C++ file that needs to access the extension API
 #define DUCKDB_EXTENSION_EXTERN extern duckdb_ext_api_v2 duckdb_ext_api;
 
-#ifdef _WIN32
-#define DUCKDB_CAPI_ENTRY_VISIBILITY __declspec(dllexport)
-#else
-#define DUCKDB_CAPI_ENTRY_VISIBILITY __attribute__((visibility("default")))
-#endif
+#define DUCKDB_CAPI_ENTRY_VISIBILITY DUCKDB_EXTENSION_API
 
 //===--------------------------------------------------------------------===//
 // Entrypoint Macros

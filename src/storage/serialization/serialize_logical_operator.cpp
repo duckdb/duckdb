@@ -242,6 +242,9 @@ unique_ptr<BoundMergeIntoAction> BoundMergeIntoAction::Deserialize(Deserializer 
 	deserializer.ReadPropertyWithExplicitDefault<IndexVector<idx_t, PhysicalIndex>>(204, "column_index_map", result->column_index_map, IndexVector<idx_t, PhysicalIndex>());
 	deserializer.ReadPropertyWithDefault<bool>(205, "update_is_del_and_insert", result->update_is_del_and_insert);
 	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(206, "columns_to_update", result->columns_to_update);
+	if (result->columns_to_update.empty() && !result->referenced_columns.empty()) {
+		result->columns_to_update = result->referenced_columns;
+	}
 	return result;
 }
 
@@ -998,6 +1001,9 @@ unique_ptr<LogicalOperator> LogicalUpdate::Deserialize(Deserializer &deserialize
 	deserializer.ReadPropertyWithExplicitDefault<bool>(207, "capture_old_rows", result->capture_old_rows, false);
 	deserializer.ReadPropertyWithDefault<vector<idx_t>>(208, "old_row_columns", result->old_row_columns);
 	deserializer.ReadPropertyWithDefault<vector<PhysicalIndex>>(209, "columns_to_update", result->columns_to_update);
+	if (result->columns_to_update.empty() && !result->referenced_columns.empty()) {
+		result->columns_to_update = result->referenced_columns;
+	}
 	return std::move(result);
 }
 

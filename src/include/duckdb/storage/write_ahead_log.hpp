@@ -63,11 +63,13 @@ public:
 	}
 	//! Gets the total bytes written to the WAL since startup
 	idx_t GetTotalWritten() const;
+	//! Gets the logical WAL size in bytes, including buffered bytes and a pending truncation
+	idx_t GetFileSize() const;
 
 	//! A WAL is initialized, if a writer to a file exists.
 	bool Initialized() const;
 	//! Initializes the file of the WAL by creating the file writer.
-	BufferedFileWriter &Initialize();
+	WriteStream &Initialize();
 
 	//! Write the WAL header.
 	void WriteHeader();
@@ -128,6 +130,9 @@ public:
 	idx_t FlushMarker();
 	//! Block until the WAL is durable up to the given offset
 	void SyncUpTo(idx_t offset);
+	//! Flush and sync pending bytes directly without writing a WAL_FLUSH marker.
+	//! Bypasses SyncUpTo's batching and failure handling; for simulated-crash testing only.
+	void Sync();
 	//! Increment the WAL entry count, which is used for the auto-checkpoint threshold.
 	void IncrementWALEntriesCount();
 	void WriteCheckpoint(MetaBlockPointer meta_block);
@@ -135,7 +140,6 @@ public:
 protected:
 	StorageManager &storage_manager;
 	mutex wal_lock;
-	unique_ptr<BufferedFileWriter> writer;
 	string wal_path;
 	atomic<WALInitState> init_state;
 	optional_idx checkpoint_iteration;
@@ -153,6 +157,15 @@ protected:
 	bool sync_in_flight = false;
 	//! Set when a sync has failed; every further sync of this WAL fails
 	bool sync_failed = false;
+
+private:
+	idx_t GetCurrentFileSize() const;
+
+private:
+	unique_ptr<BufferedFileWriter> writer;
+	//! Tracked WAL file size baseline, updated on initialization and truncation
+	idx_t base_file_size = 0;
+	idx_t base_written = 0;
 };
 
 } // namespace duckdb

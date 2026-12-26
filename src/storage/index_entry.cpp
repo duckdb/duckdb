@@ -16,7 +16,7 @@ namespace duckdb {
 
 IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const ConstraintCheckMode check_mode_p)
     : index_oid(index_oid_p), last_commit(0), owned_index(std::move(index_p)), check_mode(check_mode_p),
-      building(false), build_transaction(0) {
+      building(false), build_transaction(0), build_query(0) {
 	if (owned_index->IsBound()) {
 		bind_state = IndexBindState::BOUND;
 	} else {
@@ -24,17 +24,43 @@ IndexEntry::IndexEntry(unique_ptr<Index> index_p, idx_t index_oid_p, const Const
 	}
 }
 
-IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction_p)
+IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_commit, transaction_t build_transaction_p,
+                       idx_t build_query_p)
     : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(index_template.CreateEmptyCopy(IndexConstraintType::NONE)), check_mode(ConstraintCheckMode::DEFAULT),
-      building(true), build_transaction(build_transaction_p) {
+      building(true), build_transaction(build_transaction_p), build_query(build_query_p) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 	D_ASSERT(owned_index->Cast<BoundIndex>().SupportsDeltaIndexes());
+}
+
+IndexEntry::IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build_commit,
+                       transaction_t build_transaction_p, idx_t build_query_p)
+    : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
+      owned_index(std::move(placeholder)), check_mode(ConstraintCheckMode::DEFAULT), building(true),
+      build_transaction(build_transaction_p), build_query(build_query_p) {
+	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
+}
+
+void IndexEntry::BufferBuildChange(DataChunk &chunk, Vector &row_ids, const BufferedIndexReplay replay_type) {
+	// a building index never fails a commit: an error fails the build instead
+	if (build_error.HasError()) {
+		return;
+	}
+	build_changed_rows += chunk.size();
+	try {
+		owned_index->Cast<UnboundIndex>().BufferBuildChunk(chunk, row_ids, replay_type);
+	} catch (std::exception &ex) {
+		RecordBuildError(ex);
+	}
 }
 
 void IndexEntry::Append(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
+		if (building) {
+			BufferBuildChange(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
+			return;
+		}
 		auto &unbound_index = owned_index->Cast<UnboundIndex>();
 		unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
 		return;
@@ -50,13 +76,17 @@ ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr
                              IndexAppendMode append_mode, optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
+		if (building) {
+			BufferBuildChange(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
+			return ErrorData();
+		}
 		auto &unbound_index = owned_index->Cast<UnboundIndex>();
 		unbound_index.BufferChunk(chunk, row_ids, BufferedIndexReplay::INSERT_ENTRY);
 		return ErrorData();
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	optional_ptr<const BoundIndex> delete_index;
 	if (bound_index.IsUnique() && delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
@@ -132,6 +162,11 @@ void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 	if (building && build_error.HasError()) {
 		return;
 	}
+	if (building && !owned_index->IsBound()) {
+		// the replay removes the rows the reverted append buffered
+		BufferBuildChange(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
+		return;
+	}
 	if (auto delta = deltas.Find(IndexDeltaType::ADDED_DATA)) {
 		delta->Delete(chunk, row_ids);
 		return;
@@ -142,15 +177,6 @@ void IndexEntry::RevertAppend(DataChunk &chunk, Vector &row_ids) {
 }
 
 void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableIndexList &append_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, &append_indexes);
-}
-
-void IndexEntry::InitializeLocalDeleteIndex(TableIndexList &delete_indexes) const {
-	InitializeLocalIndexesInternal(delete_indexes, nullptr);
-}
-
-void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
-                                                optional_ptr<TableIndexList> append_indexes) const {
 	auto entry_lock = lock.GetSharedLock();
 	if (owned_index->GetConstraintType() == IndexConstraintType::NONE || !owned_index->IsBound()) {
 		return;
@@ -163,8 +189,8 @@ void IndexEntry::InitializeLocalIndexesInternal(TableIndexList &delete_indexes,
 	auto constraint_type = bound_index.GetConstraintType();
 	delete_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	// Deferred constraints have no append index: transaction-local rows are verified when committing.
-	if (append_indexes && !IsDeferred()) {
-		append_indexes->AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
+	if (!IsDeferred()) {
+		append_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid, ConstraintCheckMode::DEFAULT);
 	}
 }
 
@@ -314,9 +340,24 @@ static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, Da
 }
 
 void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                 const optional_idx active_checkpoint) {
+                                 const optional_idx active_checkpoint, const transaction_t commit_id) {
 	auto entry_lock = lock.GetExclusiveLock();
+	const auto removes_rows =
+	    removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY;
+	if (removes_rows && commit_id > last_removal_commit) {
+		last_removal_commit = commit_id;
+	}
 	if (!owned_index->IsBound()) {
+		if (building) {
+			if (removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
+				// the cleanup of a removal the entry already buffered
+				return;
+			}
+			// a reverted removal is replayed as an append
+			const auto replay_type = removes_rows ? BufferedIndexReplay::DEL_ENTRY : BufferedIndexReplay::INSERT_ENTRY;
+			BufferBuildChange(chunk, row_ids, replay_type);
+			return;
+		}
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
 		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
 		return;
@@ -406,7 +447,7 @@ string IndexEntry::GetIndexType() const {
 
 bool IndexEntry::HasBufferedReplays() const {
 	auto entry_lock = lock.GetSharedLock();
-	if (!owned_index || owned_index->IsBound()) {
+	if (!owned_index || owned_index->IsBound() || building) {
 		return false;
 	}
 	return owned_index->Cast<UnboundIndex>().HasBufferedReplays();
@@ -439,7 +480,7 @@ void IndexEntry::VerifyAppend(const shared_ptr<IndexEntry> &delete_entry, DataCh
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
@@ -464,7 +505,7 @@ void IndexEntry::VerifyForeignKey(const shared_ptr<IndexEntry> &delete_entry, Da
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 
 	IndexAppendInfo index_append_info;
-	unique_ptr<StorageLockKey> delete_lock;
+	StorageLockKey delete_lock;
 	if (delete_entry) {
 		delete_lock = delete_entry->lock.GetSharedLock();
 		D_ASSERT(delete_entry->owned_index->IsBound());
@@ -489,13 +530,15 @@ string IndexEntry::GetConstraintViolationMessage(const VerifyExistenceType verif
 	return owned_index->Cast<BoundIndex>().GetConstraintViolationMessage(verify_type, failed_index, input);
 }
 
-void IndexEntry::VerifyUpdate(const vector<PhysicalIndex> &column_ids) const {
-#ifdef DEBUG
+bool IndexEntry::IndexIsUpdated(const vector<PhysicalIndex> &column_ids) const {
 	auto entry_lock = lock.GetSharedLock();
-	D_ASSERT(owned_index->IsBound());
-	const auto &bound_index = owned_index->Cast<BoundIndex>();
-	D_ASSERT(!bound_index.IndexIsUpdated(column_ids));
-#endif
+	auto &index_columns = owned_index->GetColumnIdSet();
+	for (auto &column : column_ids) {
+		if (index_columns.find(column.index) != index_columns.end()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void IndexEntry::Vacuum() {
@@ -629,7 +672,7 @@ void IndexEntry::MergeCheckpointDeltas(const optional_idx checkpoint_id) {
 	deltas.MarkWritten(checkpoint_id);
 }
 
-void IndexEntry::MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &deltas) {
+void IndexEntry::MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types) {
 	// remove first, so that a key moved to another row is not a duplicate
 	for (const auto type : {IndexDeltaType::REMOVED_DATA, IndexDeltaType::ADDED_DATA}) {
 		auto &delta = type == IndexDeltaType::REMOVED_DATA ? deltas.removed : deltas.added;
@@ -644,6 +687,8 @@ void IndexEntry::MergeBuildDeltas(BoundIndex &index, const IndexBuildDeltas &del
 			error.Throw();
 		}
 	}
+	// an index type without deltas replays its changes in commit order instead
+	index.ApplyBufferedReplays(table_types, deltas.replays, deltas.replay_column_ids);
 }
 
 IndexBuildDeltas IndexEntry::TakeBuildDeltas() {
@@ -655,6 +700,11 @@ IndexBuildDeltas IndexEntry::TakeBuildDeltas() {
 	IndexBuildDeltas result;
 	result.added = deltas.Take(IndexDeltaType::ADDED_DATA);
 	result.removed = deltas.Take(IndexDeltaType::REMOVED_DATA);
+	if (!owned_index->IsBound()) {
+		auto &placeholder = owned_index->Cast<UnboundIndex>();
+		result.replays = placeholder.TakeBufferedReplays();
+		result.replay_column_ids = placeholder.GetMappedColumnIds();
+	}
 	result.changed_rows = build_changed_rows;
 	build_changed_rows = 0;
 	return result;
@@ -666,6 +716,7 @@ void IndexEntry::FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid_p, Co
 	D_ASSERT(!build_error.HasError());
 	D_ASSERT(!deltas.Find(IndexDeltaType::ADDED_DATA));
 	D_ASSERT(!deltas.Find(IndexDeltaType::REMOVED_DATA));
+	D_ASSERT(owned_index->IsBound() || !owned_index->Cast<UnboundIndex>().HasBufferedReplays());
 	owned_index = std::move(index);
 	index_oid = index_oid_p;
 	check_mode = check_mode_p;

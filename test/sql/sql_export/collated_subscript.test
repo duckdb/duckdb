@@ -1,0 +1,194 @@
+# name: test/sql/sql_export/collated_subscript.test
+# description: SQL export of a slice or subscript over a COLLATE operand
+# group: [sql_export]
+
+statement ok
+CREATE TABLE words(s VARCHAR COLLATE nocase, a VARCHAR COLLATE noaccent, b VARCHAR COLLATE "C", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('a', 'e', 'a', 'a', 1), ('A', 'é', 'A', 'A', 2), ('b', 'E', 'b', 'b', 3), ('B', 'e', 'B', 'B', 4), (NULL, NULL, NULL, NULL, 5), ('bcd', 'éfg', 'bcd', 'bcd', 6);
+
+# A slice composed into the projection that states the collation: its operand is written in parentheses. Without them
+# the parser reads the subscript into the collation name and rejects the text
+query II
+EXPLAIN (SQL) SELECT k[1:2] FROM (SELECT p COLLATE nocase AS k FROM words);
+----
+sql	<REGEX>:SELECT CAST\(\(r0\.column3 COLLATE nocase\) ?\[CAST\(1 AS BIGINT\): ?CAST\(2 AS BIGINT\)\] AS VARCHAR\) COLLATE nocase AS "k\[1:2\]"\s+FROM \S+\.main\.words AS r0\([^)]*\)
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+# the generated statement also goes through plan serialization
+statement ok
+SET debug_verify_serializer=true;
+
+# one use
+query TT
+SELECT k[1:2], typeof(k[1:2]) FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a	VARCHAR('nocase')
+A	VARCHAR('nocase')
+b	VARCHAR('nocase')
+B	VARCHAR('nocase')
+NULL	VARCHAR('nocase')
+bc	VARCHAR('nocase')
+
+query T
+SELECT k[2:] FROM (SELECT s COLLATE noaccent AS k, v FROM words) ORDER BY v;
+----
+(empty)
+(empty)
+(empty)
+(empty)
+NULL
+cd
+
+query T
+SELECT k[1:1] FROM (SELECT s COLLATE C AS k, v FROM words) ORDER BY v;
+----
+a
+A
+b
+B
+NULL
+b
+
+query TT
+SELECT (p COLLATE nocase)[1:2], (a COLLATE C)[:1] FROM words ORDER BY v;
+----
+a	e
+A	é
+b	E
+B	e
+NULL	NULL
+bc	é
+
+# several uses
+query TTTT
+SELECT k[1:2], k[1:2], k[1], k[1] FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a	a	a	a
+A	A	A	A
+b	b	b	b
+B	B	B	B
+NULL	NULL	NULL	NULL
+bc	bc	b	b
+
+query TTTT
+SELECT k[:2], k[-2:], k[2:3], k[:2] FROM (SELECT a COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+e	e	(empty)	e
+é	é	(empty)	é
+E	E	(empty)	E
+e	e	(empty)	e
+NULL	NULL	NULL	NULL
+éf	fg	fg	éf
+
+query TT
+SELECT k[1:2], k[1:2] FROM (SELECT s COLLATE C AS k, v FROM words) ORDER BY v;
+----
+a	a
+A	A
+b	b
+B	B
+NULL	NULL
+bc	bc
+
+# the comparisons around the slices bind under the collation of the operand
+query II
+SELECT count(*) FILTER (WHERE k[1:1] = 'B'), count(*) FILTER (WHERE k[1:1] = 'B' AND k[1:1] <> 'c') FROM (SELECT p COLLATE nocase AS k FROM words);
+----
+3	3
+
+query TI
+SELECT lower(k[1:1]), count(*) FROM (SELECT p COLLATE nocase AS k FROM words) GROUP BY k[1:1] ORDER BY 1;
+----
+a	2
+b	3
+NULL	1
+
+query TTT
+SELECT DISTINCT ON (k) k, k[1:1], k[1:1] FROM (SELECT s COLLATE noaccent AS k FROM words) ORDER BY k;
+----
+A	A	A
+B	B	B
+a	a	a
+b	b	b
+bcd	b	b
+NULL	NULL	NULL
+
+query TTI
+SELECT k[1:1], k[1:1], row_number() OVER (PARTITION BY k[1:1] ORDER BY v) FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a	a	1
+A	A	2
+b	b	1
+B	B	2
+NULL	NULL	1
+b	b	3
+
+# subscripts and slices of a list that holds a collated element
+query TTTT
+SELECT l[1], l[1], l[1:1], l[1:1] FROM (SELECT [p COLLATE nocase, p] AS l, v FROM words) ORDER BY v;
+----
+a	a	[a]	[a]
+A	A	[A]	[A]
+b	b	[b]	[b]
+B	B	[B]	[B]
+NULL	NULL	[NULL]	[NULL]
+bcd	bcd	[bcd]	[bcd]
+
+query TT
+SELECT ([p COLLATE nocase])[1][1:2], ([p COLLATE nocase])[1][1:2] FROM words ORDER BY v;
+----
+a	a
+A	A
+b	b
+B	B
+NULL	NULL
+bc	bc
+
+# a slice of a slice, and a subscript of a slice
+query TTT
+SELECT k[1:3][2:3], k[1:3][2:3], k[1:2][1] FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+(empty)	(empty)	a
+(empty)	(empty)	A
+(empty)	(empty)	b
+(empty)	(empty)	B
+NULL	NULL	NULL
+cd	cd	b
+
+# Without the rewrites of the optimizer every projection of the statement reaches the generated statement
+statement ok
+PRAGMA disable_optimizer;
+
+query T
+SELECT k[1:2] FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a
+A
+b
+B
+NULL
+bc
+
+query TT
+SELECT k[1:2], k[1:2] FROM (SELECT s COLLATE C AS k, v FROM words) ORDER BY v;
+----
+a	a
+A	A
+b	b
+B	B
+NULL	NULL
+bc	bc
+
+query TTTT
+SELECT k[1:2], k[1:2], k[1], k[1] FROM (SELECT p COLLATE nocase AS k, v FROM words) ORDER BY v;
+----
+a	a	a	a
+A	A	A	A
+b	b	b	b
+B	B	B	B
+NULL	NULL	NULL	NULL
+bc	bc	b	b

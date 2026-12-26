@@ -59,8 +59,7 @@ public:
 	//! without one; a host closing a database it opened passes `allow_default_database` to detach it regardless.
 	void DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
 	                    bool allow_default_database = false);
-	//! Queue the teardown of an external resource from a context that cannot run SQL (e.g. transaction
-	//! rollback, under the transaction lock).
+	//! Queue the teardown of an external resource from a context that cannot run SQL (e.g. transaction rollback).
 	void AddPendingTeardown(unique_ptr<ResourceDeleter> deleter);
 	//! Run queued teardowns, best-effort. Called once no transaction locks are held.
 	void DrainPendingTeardowns();

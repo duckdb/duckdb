@@ -1968,7 +1968,7 @@ void ColumnDataCollection::InitializeScanChunk(Allocator &allocator, DataChunk &
 	chunk.Initialize(allocator, types);
 }
 
-void ColumnDataCollection::InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk) const {
+void ColumnDataCollection::InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk, idx_t capacity) const {
 	vector<LogicalType> chunk_types;
 	chunk_types.reserve(state.column_ids.size());
 	for (idx_t i = 0; i < state.column_ids.size(); i++) {
@@ -1976,7 +1976,7 @@ void ColumnDataCollection::InitializeScanChunk(ColumnDataScanState &state, DataC
 		D_ASSERT(column_idx < types.size());
 		chunk_types.push_back(types[column_idx]);
 	}
-	chunk.Initialize(allocator->GetAllocator(), chunk_types);
+	chunk.Initialize(allocator->GetAllocator(), chunk_types, capacity);
 }
 
 bool ColumnDataCollection::NextScanIndex(ColumnDataScanState &state, idx_t &chunk_index, idx_t &segment_index,
@@ -2060,6 +2060,23 @@ bool ColumnDataCollection::Scan(ColumnDataScanState &state, DataChunk &result) c
 	segment.ReadChunk(chunk_index, state.current_chunk_state, result, state.column_ids);
 	result.Verify(state.db);
 	return true;
+}
+
+unique_ptr<DataChunk> ColumnDataCollection::Scan(ColumnDataScanState &state) const {
+	idx_t chunk_index;
+	idx_t segment_index;
+	idx_t row_index;
+	if (!NextScanIndex(state, chunk_index, segment_index, row_index)) {
+		return nullptr;
+	}
+
+	auto &segment = *segments[segment_index];
+	auto result = make_uniq<DataChunk>();
+	InitializeScanChunk(state, *result, segment.chunk_data[chunk_index].count);
+	state.current_chunk_state.properties = state.properties;
+	segment.ReadChunk(chunk_index, state.current_chunk_state, *result, state.column_ids);
+	result->Verify(state.db);
+	return result;
 }
 
 bool ColumnDataCollection::Seek(idx_t seek_idx, ColumnDataScanState &state, DataChunk &result) const {

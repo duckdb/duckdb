@@ -1,0 +1,273 @@
+# name: test/sql/collate/collate_subscript_rendering.test
+# description: A subscript or slice over a COLLATE operand is rendered with the operand in parentheses
+# group: [collate]
+
+statement ok
+CREATE TABLE words(p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO words VALUES ('aBc', 1), ('Abd', 2), (NULL, 3), ('b', 4);
+
+# Without the parentheses the parser reads the subscript into the collation name and rejects the text
+statement error
+SELECT p COLLATE nocase[1:2] FROM words;
+----
+Unexpected expression encountered for collate
+
+statement error
+SELECT p COLLATE nocase[1] FROM words;
+----
+Unexpected expression encountered for collate
+
+# The name of a column is its rendered expression. The bounds are columns: a literal is rendered as a parameter when
+# the statement is verified as a prepared statement
+query I
+SELECT column_name FROM (DESCRIBE SELECT (p COLLATE nocase)[v:v], (p COLLATE nocase)[v:], (p COLLATE nocase)[:v], (p COLLATE nocase)[v], ([p COLLATE nocase])[v:v:v], (p COLLATE nocase COLLATE noaccent)[v:v], (p COLLATE nocase)[v:v][v] FROM words);
+----
+(p COLLATE nocase)[v:v]
+(p COLLATE nocase)[v:]
+(p COLLATE nocase)[:v]
+(p COLLATE nocase)[v]
+list_value(p COLLATE nocase)[v:v:v]
+(p COLLATE nocase COLLATE noaccent)[v:v]
+(p COLLATE nocase)[v:v][v]
+
+# An operand that is not a COLLATE expression is rendered as before, also with COLLATE over the subscript
+query I
+SELECT column_name FROM (DESCRIBE SELECT p[v:v], p[v], p[v:v] COLLATE nocase, (p[v:v] COLLATE nocase)[v], [p][v], upper(p)[v:v], (p || p)[v], (p::VARCHAR)[v], (SELECT p COLLATE nocase)[v] FROM words);
+----
+p[v:v]
+p[v]
+p[v:v] COLLATE nocase
+(p[v:v] COLLATE nocase)[v]
+list_value(p)[v]
+upper(p)[v:v]
+(p || p)[v]
+CAST(p AS VARCHAR)[v]
+(SELECT p COLLATE nocase)[v]
+
+# The definition of a view is rendered text
+statement ok
+CREATE VIEW heads AS SELECT (p COLLATE nocase)[1:2] AS x, (p COLLATE nocase)[1] AS y, ([p COLLATE nocase, p])[2:] AS z, v FROM words;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'heads';
+----
+CREATE VIEW heads AS SELECT (p COLLATE nocase)[1:2] AS x, (p COLLATE nocase)[1] AS y, list_value(p COLLATE nocase, p)[2:] AS z, v FROM words;
+
+query TTTTT
+SELECT x, typeof(x), y, typeof(y), z FROM heads ORDER BY v;
+----
+aB	VARCHAR('nocase')	a	VARCHAR('nocase')	[aBc]
+Ab	VARCHAR('nocase')	A	VARCHAR('nocase')	[Abd]
+NULL	VARCHAR('nocase')	NULL	VARCHAR('nocase')	[NULL]
+b	VARCHAR('nocase')	b	VARCHAR('nocase')	[b]
+
+query I
+SELECT count(*) FROM heads WHERE x = 'AB';
+----
+2
+
+# and so is the definition of a macro
+statement ok
+CREATE MACRO head(x) AS (x::VARCHAR COLLATE nocase)[1:2];
+
+statement ok
+CREATE MACRO heads_of(n) AS TABLE SELECT (p COLLATE nocase)[1:n] AS x, v FROM words;
+
+query TT
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE function_name IN ('head', 'heads_of') ORDER BY 1;
+----
+head	(CAST(x AS VARCHAR) COLLATE nocase)[1:2]
+heads_of	SELECT (p COLLATE nocase)[1:n] AS x, v FROM words
+
+query TT
+SELECT head(p), head(p) = 'AB' FROM words ORDER BY v;
+----
+aB	true
+Ab	true
+NULL	NULL
+b	false
+
+query T
+SELECT x FROM heads_of(1) ORDER BY v;
+----
+a
+A
+NULL
+b
+
+# a CHECK constraint, a generated column and a default
+statement ok
+CREATE TABLE checked(p VARCHAR, q VARCHAR GENERATED ALWAYS AS ((p COLLATE nocase)[1:2]), d VARCHAR DEFAULT (('aBc' COLLATE nocase)[2:3]), CHECK ((p COLLATE nocase)[1:1] = 'A'), CHECK ((p COLLATE nocase)[1] <> 'z'));
+
+query I
+SELECT sql FROM duckdb_tables() WHERE table_name = 'checked';
+----
+CREATE TABLE checked(p VARCHAR, q VARCHAR GENERATED ALWAYS AS((p COLLATE nocase)[1:2]), d VARCHAR DEFAULT(('aBc' COLLATE nocase)[2:3]), CHECK(((p COLLATE nocase)[1:1] = 'A')), CHECK(((p COLLATE nocase)[1] != 'z')));
+
+query I
+SELECT constraint_text FROM duckdb_constraints() WHERE table_name = 'checked' ORDER BY 1;
+----
+CHECK(((p COLLATE nocase)[1:1] = 'A'))
+CHECK(((p COLLATE nocase)[1] != 'z'))
+
+query TT
+SELECT column_name, column_default FROM duckdb_columns() WHERE table_name = 'checked' ORDER BY column_index;
+----
+p	NULL
+q	CAST((p COLLATE nocase)[1:2] AS VARCHAR)
+d	('aBc' COLLATE nocase)[2:3]
+
+statement ok
+INSERT INTO checked(p) VALUES ('abc');
+
+statement error
+INSERT INTO checked(p) VALUES ('xbc');
+----
+CHECK(((p COLLATE nocase)[1:1] = 'A'))
+
+query TTT
+SELECT p, q, d FROM checked;
+----
+abc	ab	Bc
+
+# an index expression
+statement ok
+CREATE INDEX head_idx ON words(((p COLLATE nocase)[1:2]));
+
+query TT
+SELECT expressions, sql FROM duckdb_indexes() WHERE index_name = 'head_idx';
+----
+['((p COLLATE nocase)[1:2])']	CREATE INDEX head_idx ON words(((p COLLATE nocase)[1:2]));
+
+# The exported schema holds these texts: it is read back
+statement ok
+EXPORT DATABASE '{TEST_DIR}/collate_subscript_rendering';
+
+statement ok
+DROP VIEW heads;
+
+statement ok
+DROP MACRO head;
+
+statement ok
+DROP MACRO TABLE heads_of;
+
+statement ok
+DROP TABLE checked;
+
+statement ok
+DROP TABLE words;
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/collate_subscript_rendering';
+
+query TTTTT
+SELECT x, typeof(x), y, typeof(y), z FROM heads ORDER BY v;
+----
+aB	VARCHAR('nocase')	a	VARCHAR('nocase')	[aBc]
+Ab	VARCHAR('nocase')	A	VARCHAR('nocase')	[Abd]
+NULL	VARCHAR('nocase')	NULL	VARCHAR('nocase')	[NULL]
+b	VARCHAR('nocase')	b	VARCHAR('nocase')	[b]
+
+query I
+SELECT count(*) FROM heads WHERE x = 'AB';
+----
+2
+
+query TT
+SELECT head(p), head(p) = 'AB' FROM words ORDER BY v;
+----
+aB	true
+Ab	true
+NULL	NULL
+b	false
+
+query T
+SELECT x FROM heads_of(1) ORDER BY v;
+----
+a
+A
+NULL
+b
+
+query TTT
+SELECT p, q, d FROM checked;
+----
+abc	ab	Bc
+
+statement error
+INSERT INTO checked(p) VALUES ('xbc');
+----
+CHECK(((p COLLATE nocase)[1:1] = 'A'))
+
+statement ok
+INSERT INTO checked(p) VALUES ('Abd');
+
+query TTT
+SELECT p, q, d FROM checked ORDER BY p;
+----
+Abd	Ab	Bc
+abc	ab	Bc
+
+query I
+SELECT sql FROM duckdb_indexes() WHERE index_name = 'head_idx';
+----
+CREATE INDEX head_idx ON words(((p COLLATE nocase)[1:2]));
+
+# A statement that is run from its rendered text
+statement ok
+SET debug_verify_statement='reparse_statement';
+
+query TTT
+SELECT (p COLLATE nocase)[1:2], (p COLLATE nocase)[1], (p COLLATE nocase COLLATE noaccent)[2:] FROM words ORDER BY v;
+----
+aB	a	Bc
+Ab	A	bd
+NULL	NULL	NULL
+b	b	(empty)
+
+query TI
+SELECT lower((p COLLATE nocase)[1:1]) AS h, count(*) FROM words WHERE (p COLLATE nocase)[1] = 'A' GROUP BY (p COLLATE nocase)[1:1] ORDER BY ALL;
+----
+a	2
+
+statement ok
+CREATE VIEW tails AS SELECT (p COLLATE nocase)[2:] AS x, v FROM words;
+
+query T
+SELECT x FROM tails ORDER BY v;
+----
+Bc
+bd
+NULL
+(empty)
+
+statement ok
+PREPARE slice AS SELECT (p COLLATE nocase)[$1:$2] FROM words ORDER BY v;
+
+query T
+EXECUTE slice(1, 2);
+----
+aB
+Ab
+NULL
+b
+
+statement ok
+INSERT INTO words SELECT (p COLLATE nocase)[1:2], v + 10 FROM words WHERE v = 1;
+
+statement ok
+UPDATE words SET p = (p COLLATE nocase)[1:1] WHERE (p COLLATE nocase)[1] = 'A' AND v > 10;
+
+statement ok
+DELETE FROM words WHERE (p COLLATE nocase)[1:1] = 'B';
+
+query TI
+SELECT p, v FROM words ORDER BY v;
+----
+aBc	1
+Abd	2
+NULL	3
+a	11

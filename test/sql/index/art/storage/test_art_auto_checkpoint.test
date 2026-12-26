@@ -15,8 +15,7 @@ PRAGMA disable_checkpoint_on_shutdown;
 statement ok
 SET wal_autocheckpoint='400KB';
 
-# inserts approximately 786.0 KiB (256KB block size) or 338.0 KiB (16KB block size) of in-memory data,
-# i.e., the WAL has to exceed that (barely)
+# inserts > 400KB of allocated ART segment bytes (independent of block size), triggering auto-checkpoint
 
 statement ok
 CREATE TABLE tbl AS SELECT range AS i FROM range(40000);

@@ -1,0 +1,13 @@
+# name: test/sql/json/table/read_json_array_buffer_delimiter.test
+# description: Report the missing comma between JSON array values
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT '[1 2]') TO '{TEST_DIR}/scalar_array_missing_comma.json' (FORMAT csv, HEADER false, QUOTE '');
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/scalar_array_missing_comma.json', format = 'array', records = false, columns = {n: 'INTEGER'});
+----
+record/value 2: unexpected character

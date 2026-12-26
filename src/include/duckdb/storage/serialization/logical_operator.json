@@ -1001,6 +1001,11 @@
     "constructor": [
       "$ClientContext",
       "table_info&"
+    ],
+    "finalize_deserialization": [
+      "if (result->columns_to_update.empty() && !result->referenced_columns.empty()) {",
+      "\tresult->columns_to_update = result->referenced_columns;",
+      "}"
     ]
   },
   {
@@ -1095,6 +1100,11 @@
         "name": "columns_to_update",
         "type": "vector<PhysicalIndex>"
       }
+    ],
+    "finalize_deserialization": [
+      "if (result->columns_to_update.empty() && !result->referenced_columns.empty()) {",
+      "\tresult->columns_to_update = result->referenced_columns;",
+      "}"
     ]
   },
   {

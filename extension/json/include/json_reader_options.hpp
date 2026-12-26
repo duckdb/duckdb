@@ -117,8 +117,6 @@ struct JSONReaderOptions {
 	//! If the average over the fields of an object is less than this threshold,
 	//! we default to the MAP type with value type of merged field types
 	double field_appearance_threshold = 0.1;
-	//! The maximum number of files we sample to sample sample_size rows
-	idx_t maximum_sample_files = 32;
 	//! Whether we auto-detect and convert JSON strings to integers
 	bool convert_strings_to_integers = false;
 	//! Whether object keys that differ only in ASCII case are the same key, when detecting the schema and when

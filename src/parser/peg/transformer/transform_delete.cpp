@@ -11,7 +11,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformDeleteStatement(
     optional<vector<unique_ptr<ParsedExpression>>> returning_clause) {
 	auto result = make_uniq<DeleteStatement>();
 	auto &node = *result->node;
-	if (with_clause && !with_clause->map.empty()) {
+	if (with_clause) {
 		node.cte_map = std::move(*with_clause);
 	}
 	node.table = std::move(target_opt_alias);

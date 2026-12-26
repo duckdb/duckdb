@@ -4,6 +4,7 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "fsst.h"
 
@@ -68,6 +69,7 @@ CompressedStringScanState::~CompressedStringScanState() {
 }
 
 string_t CompressedStringScanState::FetchStringFromDict(Vector &result, uint32_t dict_offset, idx_t dict_idx,
+                                                        optional_ptr<ArenaAllocator> &str_allocator,
                                                         StringScanType string_scan_type) {
 	D_ASSERT(dict_idx < layout.dict_count);
 	if (dict_idx == 0) {
@@ -90,8 +92,10 @@ string_t CompressedStringScanState::FetchStringFromDict(Vector &result, uint32_t
 		if (all_values_inlined) {
 			return FSSTPrimitives::DecompressInlinedValue(decoder, str_ptr, string_len);
 		} else {
-			return FSSTPrimitives::DecompressValue(decoder, StringVector::GetStringAllocator(result), str_ptr,
-			                                       string_len);
+			if (DUCKDB_UNLIKELY(!str_allocator)) {
+				str_allocator = StringVector::GetStringAllocator(result);
+			}
+			return FSSTPrimitives::DecompressValue(decoder, *str_allocator, str_ptr, string_len);
 		}
 	}
 	default:
@@ -245,16 +249,22 @@ bool CompressedStringScanState::EnsureDictionary() {
 	LoadStringLengths();
 	dictionary = DictionaryVector::CreateReusableDictionary(segment.GetType(), layout.dict_count);
 	auto &dict_data = dictionary->data;
+	if (layout.mode == DictFSSTMode::DICTIONARY && !all_values_inlined) {
+		// Out-of-line plain strings borrow bytes from the block, and the dictionary can outlive this scan.
+		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+		StringVector::AddHandle(dict_data, buffer_manager.Pin(segment.GetBlockHandle()));
+	}
 	auto dict_child_data = FlatVector::GetDataMutable<string_t>(dict_data);
 	auto &validity = FlatVector::ValidityMutable(dict_data);
 	D_ASSERT(layout.dict_count >= 1);
 	validity.SetInvalid(0);
 
+	optional_ptr<ArenaAllocator> str_allocator;
 	uint32_t offset = 0;
 	for (uint32_t i = 0; i < layout.dict_count; i++) {
 		//! We can uncompress during fetching, we need the length of the string inside the dictionary
 		auto string_len = string_lengths[i];
-		dict_child_data[i] = FetchStringFromDict(dict_data, offset, i);
+		dict_child_data[i] = FetchStringFromDict(dict_data, offset, i, str_allocator);
 		offset += string_len;
 	}
 	return true;
@@ -364,6 +374,7 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 		if (!few_rows) {
 			LoadStringLengths();
 		}
+		optional_ptr<ArenaAllocator> str_allocator;
 		for (idx_t i = 0; i < sel_count; i++) {
 			auto string_number = selvec.get_index(start_offset + sel.get_index(i));
 			if (string_number == 0) {
@@ -371,7 +382,7 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 				continue;
 			}
 			result_data.WriteStringRef(FetchStringFromDict(result, GetStringOffset(string_number, few_rows),
-			                                               string_number, StringScanType::COPY_STRINGS));
+			                                               string_number, str_allocator, StringScanType::COPY_STRINGS));
 		}
 	} else if (EnsureDictionary()) {
 		// We have prepared the full dictionary, we can reference these strings directly
@@ -387,6 +398,7 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 		}
 	} else {
 		LoadStringLengths();
+		optional_ptr<ArenaAllocator> str_allocator;
 		for (idx_t i = 0; i < sel_count; i++) {
 			// Lookup dict offset in index buffer
 			auto string_number = selvec.get_index(start_offset + sel.get_index(i));
@@ -400,7 +412,7 @@ void CompressedStringScanState::Select(Vector &result, idx_t result_offset, idx_
 			for (; decompress_position < string_number; decompress_position++) {
 				decompress_offset += string_lengths[decompress_position];
 			}
-			result_data.WriteStringRef(FetchStringFromDict(result, decompress_offset, string_number));
+			result_data.WriteStringRef(FetchStringFromDict(result, decompress_offset, string_number, str_allocator));
 		}
 	}
 }

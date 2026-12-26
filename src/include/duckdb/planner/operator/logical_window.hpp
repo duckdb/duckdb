@@ -9,8 +9,10 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/planner/bound_result_modifier.hpp"
 
 namespace duckdb {
+class Binder;
 
 //! LogicalAggregate represents an aggregate operation with (optional) GROUP BY
 //! operator.
@@ -40,6 +42,12 @@ public:
 	vector<TableIndex> GetTableIndex() const override;
 	string GetName() const override;
 	InsertionOrderPreservingMap<string> ParamsToString() const override;
+
+	//! Creates a window that numbers the rows of the child
+	static unique_ptr<LogicalWindow> CreateRowNumberWindow(Binder &binder, unique_ptr<LogicalOperator> child,
+	                                                       TableIndex table_index,
+	                                                       vector<unique_ptr<Expression>> partitions = {},
+	                                                       vector<BoundOrderByNode> orders = {});
 
 protected:
 	void ResolveTypes() override;

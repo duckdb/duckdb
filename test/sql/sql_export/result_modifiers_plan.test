@@ -1,0 +1,11 @@
+# name: test/sql/sql_export/result_modifiers_plan.test
+# description: SQL export keeps NULLS LAST and the trailing key of a multi-key ORDER BY
+# group: [sql_export]
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+query TT
+EXPLAIN (SQL) SELECT x FROM (VALUES (3,30), (1,10), (NULL,40), (3,20), (NULL,50)) t(x,y) ORDER BY x DESC NULLS LAST, y;
+----
+sql	<REGEX>:.*ORDER BY .* DESC NULLS LAST, .*

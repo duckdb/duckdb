@@ -87,7 +87,7 @@ public:
 	//! The blocks stay owned by the storage information the allocator was initialized from.
 	void DisownBuffers();
 
-	//! Returns the in-memory size in bytes
+	//! Returns the in-memory size of allocated segments in bytes
 	idx_t GetInMemorySize() const;
 	//! Returns the segment size.
 	inline idx_t GetSegmentSize() const {

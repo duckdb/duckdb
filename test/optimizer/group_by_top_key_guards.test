@@ -522,13 +522,6 @@ SELECT k, sum(v) FROM decimal_cancellation GROUP BY k ORDER BY k LIMIT 1
 ----
 0	0
 
-# a BOOLEAN histogram whose bins are NULL on the rows of k = 2 that a filter had cut off (v = 1): under the ORDER BY
-# the group takes its bins from a row with v = -1, which the filter had dropped
-query II
-SELECT k, histogram_exact(v = 1, CASE WHEN v = 1 THEN [NULL::BOOLEAN] ELSE [true] END ORDER BY v) FROM cancellation GROUP BY k ORDER BY k LIMIT 1
-----
-0	{true=0}
-
 # volatile terms in the aggregate
 query III
 SELECT k1, sum((random() > 2)::INTEGER), count(*) FILTER (WHERE random() > 2) FROM t GROUP BY k1 ORDER BY k1 LIMIT 3

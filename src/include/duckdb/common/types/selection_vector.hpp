@@ -128,6 +128,9 @@ public:
 		set_index(count, loc);
 		count += keep;
 	}
+	//! Append offset + i for each set bit in the low count bits of mask (count <= 64).
+	//! Requires space for all selected rows and may use unused output slots as scratch.
+	DUCKDB_API void AppendFromMask(idx_t &result_count, idx_t offset, uint64_t mask, idx_t count);
 	//! Shift entries left by `offset`, i.e. sel[i] = sel[i + offset] for i in [0, count). No-op if offset == 0.
 	void ShiftLeft(const idx_t offset, const idx_t count);
 	inline void swap(idx_t i, idx_t j) { // NOLINT: allow casing for legacy reasons

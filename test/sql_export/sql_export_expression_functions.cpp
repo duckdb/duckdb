@@ -1,3 +1,7 @@
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "catch.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"

@@ -221,7 +221,6 @@ static bool ListToArrayCast(Vector &source, Vector &result, idx_t count, CastPar
 		source.Flatten();
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 
-		auto child_type = ArrayType::GetChildType(result.GetType());
 		auto &source_cc = ListVector::GetChildMutable(source);
 		auto &result_cc = ArrayVector::GetChildMutable(result);
 		auto ldata = FlatVector::GetData<list_entry_t>(source);

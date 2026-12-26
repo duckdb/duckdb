@@ -138,6 +138,47 @@ class TestPlanCostComparison(unittest.TestCase):
                     self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
                     self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
 
+    def test_bimodal_samples_with_medians_in_different_modes(self):
+        def costs(low, high, high_count):
+            result = []
+            for index in range(plan_cost_runner.PROFILE_RUNS):
+                cost = PlanCost()
+                cost.total, cost.build_side = 52994, 26398
+                cost.probe_side = high if index < high_count else low
+                result.append(cost)
+            return result
+
+        for old_high, new_high, expected in ((4, 6, True), (3, 6, True), (4, 7, True), (2, 6, False), (2, 9, False)):
+            with self.subTest(old_high=old_high, new_high=new_high):
+                old, new = costs(80813, 89262, old_high), costs(80813, 89262, new_high)
+                self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
+    def test_shift_of_every_sample_is_still_compared(self):
+        def costs(values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                cost.probe_side = value
+                result.append(cost)
+            return result
+
+        spread = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
+        for old_values, new_values in (
+            (spread, [value + 150 for value in spread]),
+            ([200000] * 7 + [100000] * 3, [220000] * 3 + [110000] * 7),
+            # only the upper end moves
+            ([80813] * 5 + [89262] * 5, [80813] * 4 + [89262] * 4 + [95000] * 2),
+            # only the lower end moves
+            ([80813] * 4 + [89262] * 6, [75000] * 2 + [80813] * 4 + [89262] * 4),
+            # a middle mode moves while both ends stay
+            ([80000] + [82000] * 5 + [90000] * 4, [80000] + [87000] * 5 + [90000] * 4),
+        ):
+            with self.subTest(old_values=old_values, new_values=new_values):
+                old, new = costs(old_values), costs(new_values)
+                self.assertFalse(plan_cost_runner.within_run_variation(old, new))
+                self.assertFalse(plan_cost_runner.within_run_variation(new, old))
+
     def test_runner_confirms_hot_regression_for_small_work_increase(self):
         old, new = PlanCost(), PlanCost()
         old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
@@ -379,6 +420,12 @@ class TestBenchmarkComparison(unittest.TestCase):
                 self.assertEqual(sampling_batch_sizes(requested_runs), expected_batches)
         with self.assertRaises(ValueError):
             sampling_batch_sizes(0)
+
+    def test_sampling_batches_use_requested_batch_size(self):
+        self.assertEqual(sampling_batch_sizes(3, 1), [1, 1, 1])
+        self.assertEqual(sampling_batch_sizes(7, 3), [3, 3, 3])
+        with self.assertRaises(ValueError):
+            sampling_batch_sizes(5, 0)
 
 
 class TestRegressionRunnerIntegration(unittest.TestCase):
@@ -652,6 +699,9 @@ for run in range(1, runs + 1):
             order_log = temp_path / "order.log"
             summary_path = temp_path / "summary.md"
             env = os.environ.copy()
+            # The job's own CI flag and step summary must not reach the runner under test.
+            env.pop("CI", None)
+            env.pop("GITHUB_STEP_SUMMARY", None)
             env["BENCHMARK_ORDER_LOG"] = str(order_log)
             env["BENCHMARK_COUNTER_DIR"] = str(temp_path)
             env["BENCHMARK_NEW_TIMING"] = new_timing
@@ -736,9 +786,9 @@ for run in range(1, runs + 1):
         self.assertIn("Failed to find base TPC-DS answers directory", process.stdout)
 
     @staticmethod
-    def expected_order(total_runs):
+    def expected_order(total_runs, batch_size=5):
         order = []
-        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs)):
+        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs, batch_size)):
             if batch_index % 2 == 0:
                 order.extend([f"old:{batch_size}", f"new:{batch_size}"])
             else:
@@ -776,6 +826,23 @@ for run in range(1, runs + 1):
         self.assertRegex(plain_output, r"(?m)^fake .*\s40$")
         self.assertNotIn("10+30", plain_output)
         self.assertIn("result: failed; geomean regression; no query regressions", plain_output)
+
+    def test_batch_size_one_alternates_every_run(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, new_timing="1.08", extra_args=["--batch-size", "1"]
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertEqual(order[:4], ["old:1", "new:1", "new:1", "old:1"])
+        self.assertEqual(order, self.expected_order(40, batch_size=1))
+        self.assertIn("confirm: fake.benchmark: 30 pairs", process.stdout)
+
+    def test_batch_size_one_early_stops_after_ten_pairs(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, extra_args=["--batch-size", "1", "--samples", "30", "--early-stop"]
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(10, batch_size=1))
+        self.assertIn("samples: fake.benchmark: 10 pairs", process.stdout)
 
     def test_confirmed_noise_does_not_fail_geomean(self):
         runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
