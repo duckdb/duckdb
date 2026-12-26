@@ -3,7 +3,7 @@
         "name": "avg",
         "parameters": "x",
         "description": "Calculates the average value for all tuples in x.",
-        "example": "SUM(x) / COUNT(*)",
+        "example": "avg(x) FROM (VALUES (1), (2), (6)) t(x)",
         "type": "aggregate_function_set",
         "aliases": ["mean"]
     },
@@ -56,7 +56,7 @@
         "name": "stddev_samp",
         "parameters": "x",
         "description": "Returns the sample standard deviation",
-        "example": "sqrt(var_samp(x))",
+        "example": "stddev_samp(x) FROM (VALUES (1), (2), (3), (4)) t(x)",
         "type": "aggregate_function",
         "aliases": ["stddev"],
         "struct": "StdDevSampFun"
@@ -72,7 +72,7 @@
         "name": "var_samp",
         "parameters": "x",
         "description": "Returns the sample variance of all input values.",
-        "example": "(SUM(x^2) - SUM(x)^2 / COUNT(x)) / (COUNT(x) - 1)",
+        "example": "var_samp(x) FROM (VALUES (1), (2), (3), (4)) t(x)",
         "type": "aggregate_function",
         "aliases": ["variance"]
     }

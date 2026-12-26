@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
 
@@ -28,6 +29,39 @@ static void FillFunctionParameters(FunctionDescription &function_description, co
 	}
 }
 
+static bool IsIdentifierCharacter(char c) {
+	return StringUtil::CharacterIsAlphaNumeric(c) || c == '_';
+}
+
+//! Whether `name` occurs in `text` at `pos` as a whole name, i.e. not as part of a longer name
+static bool IsWholeNameAt(const string &text, const string &name, idx_t pos) {
+	auto end = pos + name.size();
+	return (pos == 0 || !IsIdentifierCharacter(text[pos - 1])) &&
+	       (end == text.size() || !IsIdentifierCharacter(text[end]));
+}
+
+//! Replaces every whole-name occurrence of `name` in `text` by `replacement`, comparing case-insensitively
+//! Returns whether anything was replaced
+static bool ReplaceWholeName(string &text, const string &name, const string &replacement) {
+	auto lower_name = StringUtil::Lower(name);
+	auto lower_text = StringUtil::Lower(text);
+	string result;
+	idx_t copied = 0;
+	bool replaced = false;
+	for (auto pos = lower_text.find(lower_name); pos != string::npos; pos = lower_text.find(lower_name, pos + 1)) {
+		if (pos < copied || !IsWholeNameAt(lower_text, lower_name, pos)) {
+			continue;
+		}
+		result += text.substr(copied, pos - copied) + replacement;
+		copied = pos + name.size();
+		replaced = true;
+	}
+	if (replaced) {
+		text = result + text.substr(copied);
+	}
+	return replaced;
+}
+
 static vector<string> GetExamplesForFunctionAlias(const Identifier &function_name, const Identifier &alias_of,
                                                   vector<string> &all_examples) {
 	vector<string> filtered_examples;
@@ -37,19 +71,20 @@ static vector<string> GetExamplesForFunctionAlias(const Identifier &function_nam
 	                    !(function_name_str[0] >= 'A' && function_name_str[0] <= 'Z'));
 	bool alias_of_is_operator = (!alias_of_str.empty() && !(alias_of_str[0] >= 'a' && alias_of_str[0] <= 'z') &&
 	                             !(alias_of_str[0] >= 'A' && alias_of_str[0] <= 'Z'));
-	// select examples with matching function name
+	// select examples that start with the function name (as a whole name, in any case), or contain the operator
 	for (string &example : all_examples) {
-		if (example.compare(0, function_name_str.size(), function_name_str) == 0 ||
+		if ((!is_operator && StringUtil::CIStartsWith(example, function_name_str) &&
+		     IsWholeNameAt(example, function_name_str, 0)) ||
 		    (is_operator && example.find(function_name_str) != string::npos)) {
 			filtered_examples.emplace_back(std::move(example));
 		}
 	}
-	// fallback 1: create fitting examples by replacing canonical name by function_name
+	// fallback 1: create fitting examples by replacing the canonical name by function_name
 	if (filtered_examples.empty() && !alias_of.empty() && !alias_of_is_operator && !is_operator) {
 		for (string &example : all_examples) {
-			if (example.compare(0, alias_of_str.size(), alias_of_str) == 0) {
-				filtered_examples.emplace_back(
-				    function_name + example.substr(alias_of_str.size(), example.size() - alias_of_str.size()));
+			string alias_example = example;
+			if (ReplaceWholeName(alias_example, alias_of_str, function_name_str)) {
+				filtered_examples.emplace_back(std::move(alias_example));
 			}
 		}
 	}

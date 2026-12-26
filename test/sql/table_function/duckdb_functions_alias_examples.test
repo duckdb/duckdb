@@ -1,0 +1,23 @@
+# name: test/sql/table_function/duckdb_functions_alias_examples.test
+# description: Each example of an alias row in duckdb_functions() calls the alias
+# group: [table_function]
+
+require json
+
+# json_serialize_sql reports every function call with a lowercase function_name.
+# Examples that do not parse are left out.
+query III
+WITH serialize_func_alias_examples AS (
+	SELECT DISTINCT function_name
+	,      alias_of
+	,      unnest(examples) AS example
+	,      json_serialize_sql('SELECT ' || example) AS parse_tree
+	FROM duckdb_functions()
+	WHERE alias_of IS NOT NULL
+)
+SELECT function_name, alias_of, example
+FROM serialize_func_alias_examples
+WHERE NOT json_extract(parse_tree, '$.error')::BOOLEAN
+  AND NOT list_contains(regexp_extract_all(parse_tree, '"function_name":"([^"]*)"', 1), lower(function_name))
+ORDER BY ALL;
+----
