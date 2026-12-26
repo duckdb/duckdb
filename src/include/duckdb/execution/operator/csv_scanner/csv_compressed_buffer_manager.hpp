@@ -32,16 +32,24 @@ public:
 	bool HasPredictableBufferRanges() const override;
 	CSVBufferExtent GetBufferExtent(const idx_t buffer_idx) override;
 	vector<unique_ptr<AsyncTask>> ScheduleBufferLoad(const idx_t buffer_idx) override;
+	//! The last byte of a decoded buffer, the context the start search of the rules without exact ends needs
+	bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false) override;
+	void SetSingleScanner(bool single_scanner) override;
 
 private:
 	//! Decode a buffer and pin it, parking the calling task if the decode waits for other threads and it has an
-	//! interrupt state. Returns false if it was parked
+	//! interrupt state. Returns false if it was parked. The buffer before it is decoded as well, for its last byte
 	bool TryGetBuffer(const idx_t buffer_idx, optional_ptr<const InterruptState> interrupt_state,
 	                  shared_ptr<CSVBufferHandle> &result);
+	//! The same for the buffer alone, with only_end without pinning a buffer whose last byte is known
+	bool TryDecodeBuffer(const idx_t buffer_idx, optional_ptr<const InterruptState> interrupt_state,
+	                     shared_ptr<CSVBufferHandle> &result, bool only_end);
 	//! Pin a buffer that was decoded, or find it past the end of the file, with the lock held. Returns false if it
 	//! still has to be decoded
 	bool TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result);
-	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size);
+	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size, char last_byte);
+	//! Release the buffers a single scanner moved past, with the lock held
+	void ReleaseBufferInternal(const idx_t buffer_idx);
 	//! Whether the file ends before the buffer, as the end of the file was decoded, with the lock held
 	bool PastLastBuffer(const idx_t buffer_idx) const;
 	//! Whether a buffer that was released is needed again, by another scan of the file, with the lock held
@@ -57,6 +65,10 @@ private:
 	//! The buffers that were decoded, a decoded buffer is not decoded again (until the manager is reset)
 	vector<bool> decoded;
 	unordered_set<idx_t> reset_when_possible;
+	//! The last byte of every decoded buffer, kept past the buffer release
+	vector<char> last_bytes;
+	//! Whether one scanner reads the file in the scan that runs, unset while the file is sniffed
+	bool single_scanner = false;
 	//! Whether the last buffer was decoded
 	bool done = false;
 	//! The first buffer past the end of the file, once a buffer that holds the end or lies past it was decoded

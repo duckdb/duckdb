@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/schema/physical_attach.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"

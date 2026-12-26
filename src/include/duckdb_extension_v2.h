@@ -5327,11 +5327,7 @@ typedef struct {
 // Place in global scope of any C/C++ file that needs to access the extension API
 #define DUCKDB_EXTENSION_EXTERN extern duckdb_ext_api_v2 duckdb_ext_api;
 
-#ifdef _WIN32
-#define DUCKDB_CAPI_ENTRY_VISIBILITY __declspec(dllexport)
-#else
-#define DUCKDB_CAPI_ENTRY_VISIBILITY __attribute__((visibility("default")))
-#endif
+#define DUCKDB_CAPI_ENTRY_VISIBILITY DUCKDB_EXTENSION_API
 
 //===--------------------------------------------------------------------===//
 // Entrypoint Macros

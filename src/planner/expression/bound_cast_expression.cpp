@@ -301,7 +301,12 @@ bool BoundCastExpression::CastIsOrderPreserving(const LogicalType &source_type, 
 	if (IsLosslessExactNumericToFloatingCast(source_type, target_type)) {
 		return true;
 	}
-	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
+	if (source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE) {
+		return true;
+	}
+	// UUID flips the sign bit on INT128 and formats as fixed-width lowercase hex, matching binary VARCHAR order
+	return source_type.id() == LogicalTypeId::UUID && target_type.id() == LogicalTypeId::VARCHAR &&
+	       StringType::GetCollation(target_type).empty();
 }
 
 //! Whether every value of the type has a unique VARCHAR representation that casts back to the same value

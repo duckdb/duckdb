@@ -566,6 +566,12 @@ void TableFilterSet::PushFilter(unique_ptr<TableFilter> filter) {
 	auto index = FindColumnFilter(column);
 	if (index < column_filter_count && filters[index]->column_indexes[0] == column) {
 		auto &current = filters[index]->Cast<ExpressionFilter>();
+		if (current.expr->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			// Keep one flat AND per column
+			auto &conjunction = current.expr->Cast<BoundConjunctionExpression>();
+			conjunction.GetChildrenMutable().push_back(std::move(filter->Cast<ExpressionFilter>().expr));
+			return;
+		}
 		auto conjunction = make_uniq<BoundConjunctionExpression>(
 		    ExpressionType::CONJUNCTION_AND, std::move(current.expr), std::move(filter->Cast<ExpressionFilter>().expr));
 		filter = make_uniq<ExpressionFilter>(std::move(conjunction), std::move(filter->column_indexes));

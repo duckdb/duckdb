@@ -73,7 +73,6 @@ add_library_unity(
   random_engine.cpp
   stacktrace.cpp
   string_util.cpp
-  enum_util.cpp
   storage_compatibility.cpp
   symbols.cpp
   render_tree.cpp
@@ -85,6 +84,8 @@ add_library_unity(
   clustered_aggregate.cpp
   virtual_file_system.cpp
   windows_util.cpp)
+target_sources(duckdb_common PRIVATE enum_util.cpp)
+
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_common>
     PARENT_SCOPE)

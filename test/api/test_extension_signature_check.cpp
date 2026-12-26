@@ -4,6 +4,7 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/main/extension_helper.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "test_helpers.hpp"
 
 // the last part of the test limits the threads that can start through the default thread attributes, a glibc extension
@@ -20,7 +21,6 @@
 #include <sys/resource.h>
 #include <thread>
 #include <unistd.h>
-#include "duckdb/main/settings.hpp"
 #endif
 
 using namespace duckdb;

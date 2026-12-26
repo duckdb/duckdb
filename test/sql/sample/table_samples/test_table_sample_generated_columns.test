@@ -1,0 +1,12 @@
+# name: test/sql/sample/table_samples/test_table_sample_generated_columns.test
+# description: duckdb_table_sample returns physical column names and types when a generated column is present
+# group: [table_samples]
+
+statement ok
+CREATE TABLE t(a INTEGER, g INTEGER GENERATED ALWAYS AS (a + 1), b VARCHAR);
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM duckdb_table_sample('t'));
+----
+a	INTEGER
+b	VARCHAR

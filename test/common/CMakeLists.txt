@@ -96,6 +96,7 @@ set_source_files_properties(${TEST_COMMON_VECTORS} PROPERTIES UNITY_GROUP
 
 set(TEST_COMMON_STRINGS
     test_encode_truncated_utf8.cpp
+    test_glob_invalid_utf8.cpp
     test_string_comparison.cpp
     test_utf.cpp
     test_strftime.cpp

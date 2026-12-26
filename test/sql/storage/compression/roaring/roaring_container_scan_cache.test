@@ -1,0 +1,96 @@
+# name: test/sql/storage/compression/roaring/roaring_container_scan_cache.test
+# description: Reuse a Roaring container scan state across increasing offsets
+# group: [roaring]
+
+require block_size 262144
+
+load {TEST_DIR}/roaring_container_scan_cache.db readwrite v1.5.0
+
+statement ok
+SET force_compression = 'roaring'
+
+# Cover all 7 Roaring container types plus a partial trailing container:
+# 0: uncompressed run, 1: compressed run, 2: compressed array (non-null),
+# 3: compressed array (null), 4: uncompressed array (non-null),
+# 5: uncompressed array (null), 6: bitset, 7: partial uncompressed run.
+statement ok
+CREATE MACRO expected_valid(i) AS (
+	CASE (i // 2048) % 7
+		WHEN 0 THEN (i % 2048) BETWEEN 100 AND 500 OR (i % 2048) BETWEEN 1000 AND 1500
+		WHEN 1 THEN i % 512 BETWEEN 100 AND 350
+		WHEN 2 THEN (i % 2048) % 97 = 0
+		WHEN 3 THEN (i % 2048) % 97 <> 0
+		WHEN 4 THEN (i % 2048) IN (3, 29, 1401)
+		WHEN 5 THEN (i % 2048) NOT IN (3, 29, 1401)
+		ELSE (i % 2048) % 3 = 0
+	END
+)
+
+statement ok
+CREATE TABLE roaring_cache (i INTEGER PRIMARY KEY, a INTEGER, b BOOLEAN)
+
+statement ok
+INSERT INTO roaring_cache
+SELECT i, CASE WHEN expected_valid(i) THEN i ELSE NULL END, expected_valid(i)
+FROM range(15000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT count(DISTINCT column_name) FROM pragma_storage_info('roaring_cache')
+WHERE ((column_name = 'a' AND segment_type = 'VALIDITY')
+    OR (column_name = 'b' AND segment_type != 'VALIDITY'))
+  AND compression = 'Roaring'
+----
+2
+
+statement ok
+SET index_scan_percentage = 1.0
+
+# Increasing sparse index fetches hit run/array/word boundaries and finished states in every container.
+query II
+SELECT count(*),
+	count(*) FILTER (
+		WHERE a IS DISTINCT FROM CASE WHEN expected_valid(i) THEN i ELSE NULL END
+		   OR b IS DISTINCT FROM expected_valid(i)
+	)
+FROM roaring_cache
+WHERE i IN (
+	0, 99, 100, 500, 501, 1501, 2047,
+	2048, 2148, 2399, 3935, 4095,
+	4096, 4192, 4193, 6133, 6143,
+	6144, 6241, 8181, 8191,
+	8192, 8195, 8221, 9593, 10239,
+	10240, 10243, 11641, 12287,
+	12288, 12351, 12352, 14335,
+	14336, 14436, 14837, 14999
+)
+----
+38	0
+
+# Sparse updates fetch increasing non-contiguous base rows inside every container (even without optimizer).
+statement ok
+BEGIN
+
+statement ok
+UPDATE roaring_cache
+SET a = CASE WHEN expected_valid(i) THEN NULL ELSE i + 1 END,
+	b = NOT expected_valid(i)
+WHERE i % 2048 IN (0, 3, 29, 97, 100, 350, 351, 501, 1401, 1402, 2037, 2047)
+
+query II
+SELECT count(*),
+	count(*) FILTER (
+		WHERE a IS DISTINCT FROM CASE WHEN expected_valid(i) THEN NULL ELSE i + 1 END
+		   OR b IS DISTINCT FROM (NOT expected_valid(i))
+	)
+FROM roaring_cache
+WHERE i % 2048 IN (0, 3, 29, 97, 100, 350, 351, 501, 1401, 1402, 2037, 2047)
+----
+92	0
+
+statement ok
+ROLLBACK

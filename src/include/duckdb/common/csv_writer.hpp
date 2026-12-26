@@ -49,11 +49,14 @@ struct CSVWriterState {
 	void Reset() {
 		stream->Rewind();
 		written_anything = false;
+		rows_buffered = 0;
 	}
 
 	idx_t flush_size;
 	unique_ptr<MemoryStream> stream;
 	bool written_anything = false;
+	//! Rows in the stream that have not been flushed yet
+	idx_t rows_buffered = 0;
 
 	bool require_manual_flush = false;
 };
@@ -101,6 +104,8 @@ public:
 	vector<unique_ptr<Expression>> string_casts;
 
 	idx_t BytesWritten();
+	//! The number of data rows flushed to the output (excludes the header)
+	idx_t RowsWritten();
 
 	//! BytesWritten + OriginalSize;
 	idx_t FileSize();
@@ -136,6 +141,7 @@ protected:
 	WriteStream &write_stream;
 
 	idx_t bytes_written = 0;
+	idx_t rows_written = 0;
 
 	bool should_initialize;
 

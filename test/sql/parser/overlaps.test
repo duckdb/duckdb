@@ -1,0 +1,136 @@
+# name: test/sql/parser/overlaps.test
+# description: (start, end) OVERLAPS (start, end) is the function call overlaps(start, end, start, end)
+# group: [parser]
+
+# there is no built-in overlaps function
+statement error
+SELECT (DATE '2023-01-01', DATE '2023-12-31') OVERLAPS (DATE '2023-06-01', DATE '2024-01-01');
+----
+Catalog Error: Scalar Function with name overlaps does not exist
+
+statement error
+SELECT ROW(1, 2) OVERLAPS ROW(3, 4);
+----
+Catalog Error: Scalar Function with name overlaps does not exist
+
+statement ok
+CREATE MACRO "overlaps"(s1, e1, s2, e2) AS s1 < e2 AND s2 < e1;
+
+query II
+SELECT (1, 5) OVERLAPS (3, 8), (1, 2) OVERLAPS (3, 8);
+----
+true	false
+
+query I
+SELECT (DATE '2023-01-01', DATE '2023-12-31') OVERLAPS (DATE '2023-06-01', DATE '2024-01-01');
+----
+true
+
+# both sides can be written with ROW
+query III
+SELECT ROW(1, 5) OVERLAPS ROW(3, 8), ROW(1, 5) OVERLAPS (3, 8), (1, 2) OVERLAPS ROW(3, 8);
+----
+true	true	false
+
+# the rows are the operands: everything else applies to the result
+query IIIII
+SELECT NOT (1, 5) OVERLAPS (3, 8),
+       (1, 5) OVERLAPS (3, 8) AND false,
+       (1, 5) OVERLAPS (3, 8) = true,
+       (1, 5) OVERLAPS (3, 8)::INTEGER,
+       (1, 5) OVERLAPS (3, 8) IS NULL;
+----
+false	false	true	1	false
+
+query I
+SELECT count(*) FROM range(10) t(i) WHERE (i, i + 2) OVERLAPS (4, 6);
+----
+3
+
+# the call is what is stored
+statement ok
+CREATE VIEW v AS SELECT (1, 5) OVERLAPS (3, 8) AS o;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v';
+----
+CREATE VIEW v AS SELECT "overlaps"(1, 5, 3, 8) AS o;
+
+query I
+SELECT o FROM v;
+----
+true
+
+# each side has two elements
+statement error
+SELECT (1, 2, 3) OVERLAPS (1, 2);
+----
+Parser Error: wrong number of parameters on left side of OVERLAPS expression
+
+statement error
+SELECT (1, 2) OVERLAPS (1, 2, 3);
+----
+Parser Error: wrong number of parameters on right side of OVERLAPS expression
+
+statement error
+SELECT ROW() OVERLAPS ROW();
+----
+Parser Error: wrong number of parameters on left side of OVERLAPS expression
+
+statement error
+SELECT (1, 2) OVERLAPS (3);
+----
+Parser Error: wrong number of parameters on right side of OVERLAPS expression
+
+# OVERLAPS follows a row, and is followed by one
+statement error
+SELECT 1 OVERLAPS (3, 4);
+----
+Parser Error: syntax error at or near "OVERLAPS"
+
+statement error
+SELECT (1) OVERLAPS (3, 4);
+----
+Parser Error: syntax error at or near "OVERLAPS"
+
+statement error
+SELECT (1, 2)::VARCHAR OVERLAPS (3, 4);
+----
+Parser Error: syntax error at or near "OVERLAPS"
+
+statement error
+SELECT (1, 2) OVERLAPS 3;
+----
+Parser Error: syntax error at or near "3"
+
+statement error
+SELECT (1, 2) OVERLAPS (SELECT 3, 4);
+----
+Parser Error: syntax error at or near "SELECT"
+
+statement error
+SELECT (1, 2) NOT OVERLAPS (3, 4);
+----
+Parser Error: syntax error at or near "OVERLAPS"
+
+statement error
+SELECT (1, 2) OVERLAPS (3, 4) OVERLAPS (5, 6);
+----
+Parser Error: syntax error at or near "OVERLAPS"
+
+# rows keep working
+query II
+SELECT (1, 2), ROW(1, 2);
+----
+(1, 2)	(1, 2)
+
+# overlaps stays a function name
+query I
+SELECT "overlaps"(1, 5, 3, 8);
+----
+true
+
+query I
+SELECT overlaps(1, 5, 3, 8);
+----
+true
