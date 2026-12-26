@@ -47,6 +47,7 @@ class Context;
 class LogicalOperator;
 class PreparedStatement;
 class PreparedStatementData;
+struct PreparedStatementReplacement;
 class StatementIterator;
 struct PreprocessedStatement;
 class BufferedFileWriter;
@@ -161,7 +162,8 @@ public:
 	DUCKDB_API void Interrupt();
 	DUCKDB_API bool IsInterrupted() const;
 	DUCKDB_API void ClearInterrupt();
-	//! Suppress all further interrupts for the current query (called after irreversible operations like COMMIT)
+	//! Suppress all further interrupts for the current query, including its max_execution_time deadline (called after
+	//! irreversible operations like COMMIT)
 	DUCKDB_API void SuppressInterrupts();
 	DUCKDB_API void CancelTransaction();
 
@@ -462,9 +464,15 @@ private:
 	template <class T>
 	unique_ptr<T> ErrorResult(ErrorData error, const string &query = string());
 
-	shared_ptr<PreparedStatementData> CreatePreparedStatementInternal(ClientContextLock &lock,
-	                                                                  unique_ptr<SQLStatement> statement,
-	                                                                  const QueryParameters &parameters);
+	//! One planning attempt, with the prepared statement it replaces for an EXECUTE once the attempt is accepted
+	struct PlannedStatement {
+		shared_ptr<PreparedStatementData> prepared;
+		unique_ptr<PreparedStatementReplacement> replacement;
+	};
+	PlannedStatement CreatePreparedStatementInternal(ClientContextLock &lock, unique_ptr<SQLStatement> statement,
+	                                                 const QueryParameters &parameters);
+	//! Register the replacement of an accepted planning attempt and return its prepared statement
+	shared_ptr<PreparedStatementData> AcceptPlannedStatement(PlannedStatement &planned);
 
 	bool ErrorInvalidatesTransaction(ExceptionType type);
 	//! Whether an error ends the active query by invalidating the transaction it runs in

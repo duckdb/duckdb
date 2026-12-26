@@ -7,7 +7,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
@@ -305,6 +305,15 @@ bool TableCatalogEntry::ScanColumnSegmentInfo(Context &context, ColumnSegmentInf
 	return false;
 }
 
+static bool UpdatesAnyColumn(const LogicalUpdate &update, const physical_index_set_t &columns) {
+	for (auto &column : update.columns) {
+		if (columns.find(column) != columns.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, LogicalProjection &proj,
                                               LogicalUpdate &update, ClientContext &context) {
 	// check the constraints and indexes of the table to see if we need to project any additional columns
@@ -312,14 +321,25 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// suppose we have a constraint CHECK(i + j < 10); now we need both i and j to check the constraint
 	// if we are only updating one of the two columns we add the other one to the UPDATE set
 	// with a "useless" update (i.e. i=i) so we can verify that the CHECK constraint is not violated
-	auto bound_constraints = binder.BindConstraints(GetConstraints(), name, GetColumns());
-	for (auto &constraint : bound_constraints) {
-		if (constraint->type == ConstraintType::CHECK) {
+	D_ASSERT(update.bound_constraints.size() == GetConstraints().size());
+	const bool has_generated_columns = HasGeneratedColumns();
+	// a CHECK needs none or all of its columns updated; adding the columns of one can pull in another one
+	idx_t column_count = 0;
+	do {
+		column_count = update.columns.size();
+		for (auto &constraint : update.bound_constraints) {
+			if (constraint->type != ConstraintType::CHECK) {
+				continue;
+			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
-			// check constraint! check if we need to add any extra columns to the UPDATE clause
-			LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			if (!has_generated_columns && check.bound_columns.size() <= 1) {
+				continue;
+			}
+			if (has_generated_columns || UpdatesAnyColumn(update, check.bound_columns)) {
+				LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			}
 		}
-	}
+	} while (update.columns.size() != column_count);
 	if (update.return_chunk) {
 		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}

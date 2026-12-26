@@ -12,6 +12,7 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/once_flag.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -387,6 +388,9 @@ public:
 	                                                  vector<LogicalType> &return_types, vector<Identifier> &names,
 	                                                  TableFunction single_file_function,
 	                                                  TableFunctionMultiFileSettings settings);
+
+	//! Whether the function is a multi-file wrapper that carries the wrapped function as its info
+	static bool IsMultiFileFunction(const TableFunction &function);
 
 	//! Binds a COPY ... FROM over the wrapped function - assign this to CopyFunction::copy_from_bind, together with
 	//! the wrapped multi-file function as CopyFunction::copy_from_function

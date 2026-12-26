@@ -279,6 +279,7 @@ MacroFunction:
   by_value: true
   rules:
     - MacroDefinition
+    - WithMacroOverload
     - MacroDefinitionBody
     - TableMacroDefinition
     - ScalarMacroDefinition
@@ -521,6 +522,8 @@ Expression:
     - ZoneIntervalWithPrecision
     - ZoneLocal
     - ZoneDefault
+    - VariableValue
+    - VariableOn
     - ZoneStringLiteral
     - ZoneIdentifier
     - DefArg
@@ -685,6 +688,8 @@ ExpressionList:
     - SubstringFor
     - SubstringArguments
     - SubstringExpressionList
+    - OverlapsTail
+    - OverlapsRow
     - OverlayArguments
     - OverlayParameters
     - OverlayExpressionList
@@ -853,7 +858,9 @@ QualifiedName:
     - SchemaNameAsUseTarget
     - CatalogNameAsUseTarget
     - CatalogReservedSchemaIdentifier
-    - SchemaReservedIdentifierOrStringLiteral
+    - SchemaReservedIdentifier
+    - QualifiedOwnerName
+    - UnqualifiedOwnerName
 
 OrderByNode:
   type: "OrderByNode"
@@ -1007,6 +1014,7 @@ GenericCopyOptionValue:
     - GenericCopyOptionValue
     - GenericCopyOptionOrderList
     - GenericCopyOptionExpression
+    - GenericCopyOptionKeyword
 
 MacroParameter:
   type: "MacroParameter"
@@ -1514,6 +1522,9 @@ SecretPersistType:
     - Persistent
     - TempPersistent
     - TemporaryPersistent
+    - CreatePersistence
+    - LocalTemporary
+    - TempOrTemporary
 
 InsertColumnOrder:
   type: "InsertColumnOrder"
@@ -1805,7 +1816,13 @@ overrides:
     by_value: true
   # select.gram
   WithStatement:
-    type: "pair<Identifier, unique_ptr<CommonTableExpressionInfo>>"
+    type: "WithEntry"
+    by_value: true
+  WithMacroStatement:
+    type: "WithEntry"
+    by_value: true
+  WithCTEStatement:
+    type: "WithEntry"
     by_value: true
   JoinType:
     type: "JoinType"
@@ -1842,7 +1859,6 @@ IdentifierType:
     - TypeFuncName
     - IdentifierColId
     - CopyFileNameSuffix
-    - ReservedIdentifierOrStringLiteral
     - AttachAlias
     - TargetAlias
     - CollationName
@@ -1964,7 +1980,8 @@ expression_depth_nesting_rules:
   - Type
   - NestedType
   - SubqueryReference
-  - WithStatement
+  - WithMacroStatement
+  - WithCTEStatement
   - CustomPrefixExpression
 
 expression_depth_chain_rules:
@@ -2055,6 +2072,8 @@ rule_labels:
     - PrefixedCustomExpression
     - BaseExpression
     - SingleExpression
+    # the value of a setting: an expression, or ON
+    - VariableValue
   a type:
     - Type
 

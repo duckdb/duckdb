@@ -8,6 +8,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/collation_binding.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -15,7 +16,7 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 namespace duckdb {
 
@@ -139,18 +140,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 	}
 	// an aggregate is computed over the rows of the query, not over the elements an enclosing lambda is applied to -
 	// so the parameters of the enclosing lambdas can not be referenced in the aggregate
-	struct InaccessibleLambdaBindings {
-		InaccessibleLambdaBindings(ExpressionBinder &binder_p, idx_t count)
-		    : binder(binder_p), previous_count(binder.inaccessible_lambda_binding_count) {
-			binder.inaccessible_lambda_binding_count = count;
-		}
-		~InaccessibleLambdaBindings() {
-			binder.inaccessible_lambda_binding_count = previous_count;
-		}
-		ExpressionBinder &binder;
-		idx_t previous_count;
-	};
-	InaccessibleLambdaBindings inaccessible_lambdas(*this, lambda_bindings ? lambda_bindings->size() : 0);
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, false);
 
 	// first bind the child of the aggregate expression (if any)
 	this->bound_aggregate = true;
@@ -200,10 +190,6 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			auto &child = aggr.GetArguments()[i];
 			// arguments are aliased by their name, if any (see BindFunction for the rationale)
 			bound_arguments.push_back(BindChild(child.GetExpression(), 0, error, child.GetName()));
-			// We have to negate the fractions for PERCENTILE_XXXX DESC
-			if (!error.HasError() && ordered_set_agg && i == aggr.GetArguments().size() - 1) {
-				NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
-			}
 		}
 	}
 
@@ -227,6 +213,17 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 			}
 			bound_orders.push_back(BindChild(*order.expression, 0, error));
 		}
+	}
+
+	// We have to negate the fractions for PERCENTILE_XXXX DESC, but only an ORDER BY of the input reverses it
+	if (!error.HasError() && ordered_set_agg && !bound_arguments.empty()) {
+		if (negate_fractions && aggr.GetArguments().size() >= ordered_set_agg) {
+			// a bound subquery never equals another one, so equal parsed expressions count as well
+			const auto &order_expr = *aggr.OrderBy()->orders[0].expression;
+			negate_fractions = aggr.GetArguments()[0].GetExpression().Equals(order_expr) ||
+			                   bound_arguments[0]->Equals(*bound_orders[0]);
+		}
+		NegatePercentileFractions(context, bound_arguments.back(), negate_fractions);
 	}
 
 	inside_aggregate = false;
@@ -280,6 +277,7 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 
 	// Bind any sort columns, unless the aggregate is order-insensitive
 	unique_ptr<BoundOrderModifier> order_bys;
+	vector<LogicalType> order_collations;
 	if (sort_arguments) {
 		order_bys = make_uniq<BoundOrderModifier>();
 		order_bys->orders.reserve(aggr.OrderBy()->orders.size());
@@ -287,7 +285,13 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 		for (idx_t order_idx = 0; order_idx < aggr.OrderBy()->orders.size(); order_idx++) {
 			auto &order = aggr.OrderBy()->orders[order_idx];
 			auto order_expr = std::move(bound_orders[order_idx]);
+			auto collated_type =
+			    CollationBinding::GetCollatedType(context, order_expr->GetReturnType(), CollationType::ALL_COLLATIONS);
 			PushCollation(context, order_expr, order_expr->GetReturnType());
+			// only states record their ORDER BY keys, the optimizer may remove the keys of other aggregates
+			if (aggr.ExportState()) {
+				order_collations.push_back(CollationBinding::AddCollations(order_expr->GetReturnType(), collated_type));
+			}
 			const auto sense = config.ResolveOrder(context, order.type);
 			const auto null_order = config.ResolveNullOrder(context, sense, order.null_order);
 			order_bys->orders.emplace_back(sense, null_order, std::move(order_expr));
@@ -342,6 +346,10 @@ BindResult BaseSelectBinder::BindAggregate(const FunctionExpression &aggr, Aggre
 
 	// attach the ORDER BY before the state export: an ordered aggregate's exported type depends on the ORDER BY keys
 	aggregate->GetOrderBysMutable() = std::move(order_bys);
+	for (idx_t order_idx = 0; order_idx < order_collations.size(); order_idx++) {
+		aggregate->FunctionMutable().SetKeyCollation(aggregate->GetChildren().size() + order_idx,
+		                                             std::move(order_collations[order_idx]));
+	}
 	if (aggr.ExportState()) {
 		aggregate = ExportAggregateFunction::Bind(std::move(aggregate));
 	}

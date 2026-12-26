@@ -3,7 +3,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -1020,7 +1020,6 @@ bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
 }
 
 ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
-	row_ids.SetMayHaveDuplicates(scan_state.scan_type == ARTScanType::BATCH_EQUALITY);
 	switch (scan_state.scan_type) {
 	case ARTScanType::EQUALITY: {
 		D_ASSERT(!scan_state.batch_equality_keys);
@@ -1028,6 +1027,7 @@ ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &ro
 		D_ASSERT(scan_state.values[1].IsNull());
 		D_ASSERT(scan_state.expressions[0] == ExpressionType::COMPARE_EQUAL);
 		D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
 		OwnedARTKey key(Allocator::Get(db), scan_state.values[0], storage_version);
 		IndexLock l(*this);
 		return SearchEqual(key.GetKey(), row_ids);
@@ -1035,9 +1035,11 @@ ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &ro
 	case ARTScanType::RANGE:
 		D_ASSERT(!scan_state.batch_equality_keys);
 		D_ASSERT(!scan_state.values[0].IsNull());
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
 		return ScanRange(scan_state, row_ids);
 	case ARTScanType::BATCH_EQUALITY:
 		D_ASSERT(scan_state.batch_equality_keys);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/false);
 		return ScanBatch(*scan_state.batch_equality_keys, row_ids);
 	default:
 		throw InternalException("Invalid ART scan type");
@@ -1463,19 +1465,21 @@ void ART::FinalizeVacuum(const unordered_set<uint8_t> &indexes) {
 	}
 }
 
-static void VacuumPointerIfNeeded(ART &art, const unordered_set<uint8_t> &indexes, NodePtr &node_ptr) {
+static bool PointerNeedsVacuum(const ART &art, const unordered_set<uint8_t> &indexes, const NodePtr &node_ptr) {
 	const auto type = node_ptr.GetType();
 	if (type == NType::LEAF_INLINED) {
-		return;
+		return false;
 	}
 	const auto idx = NodePtr::GetAllocatorIdx(type);
 	if (indexes.find(idx) == indexes.end()) {
-		return;
+		return false;
 	}
+	return NodePtr::GetAllocator(art, type).NeedsVacuum(node_ptr);
+}
+
+static void VacuumPointer(ART &art, NodePtr &node_ptr) {
+	const auto type = node_ptr.GetType();
 	auto &allocator = NodePtr::GetAllocator(art, type);
-	if (!allocator.NeedsVacuum(node_ptr)) {
-		return;
-	}
 	const auto status = node_ptr.GetGateStatus();
 	node_ptr = allocator.VacuumPointer(node_ptr);
 	node_ptr.SetMetadata(static_cast<uint8_t>(type));
@@ -1504,13 +1508,16 @@ void ART::Vacuum(IndexLock &state) {
 	auto &art = *this;
 	const auto vacuum_deprecated_leaves = indexes.find(NodePtr::GetAllocatorIdx(NType::LEAF)) != indexes.end();
 
-	auto child_handler = [&](NodePtr &child_ptr) -> OptionalNodePtr {
-		// Vacuums the pointer if needed and updates in place within the parent.
-		VacuumPointerIfNeeded(art, indexes, child_ptr);
-		if (child_ptr.GetType() == NType::LEAF_INLINED) {
+	auto needs_update = [&](const NodePtr &child_ptr) -> bool {
+		return PointerNeedsVacuum(art, indexes, child_ptr);
+	};
+	auto update_child = [&](NodePtr &child_ptr) {
+		VacuumPointer(art, child_ptr);
+	};
+	auto on_child = [](const NodePtr &child_ptr) -> OptionalNodePtr {
+		if (child_ptr.GetType() == NType::LEAF_INLINED || child_ptr.IsNestedLeaf()) {
 			return OptionalNodePtr();
 		}
-		// Push the updated pointer onto the stack to continue vacuum traversal on the subtree.
 		return child_ptr;
 	};
 	auto on_pop = [&](NodePtr current_ptr) -> ARTScanNodeResult {
@@ -1524,7 +1531,7 @@ void ART::Vacuum(IndexLock &state) {
 		}
 		return ARTScanNodeResult::SCAN_CHILDREN;
 	};
-	ARTScanPreorder(art, root_ptr, child_handler, on_pop);
+	ARTScanPreorderLazy(art, root_ptr, needs_update, update_child, on_child, on_pop);
 
 	// Finalize the vacuum operation.
 	FinalizeVacuum(indexes);

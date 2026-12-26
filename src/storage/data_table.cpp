@@ -40,6 +40,7 @@
 #include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group.hpp"
+#include "duckdb/storage/table/row_version_manager.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
@@ -122,6 +123,24 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 
 	// this table replaces the previous table, hence the parent is no longer the root DataTable
 	parent.version = DataTableVersion::ALTERED;
+}
+
+void DataTable::VerifyDefaultMaterialization(ClientContext &context) const {
+	const auto end = GetNextRowId();
+	if (!end) {
+		return;
+	}
+	// Appends are serialized in commit order, so checking the last vector is sufficient.
+	auto group = row_groups->GetRowGroups()->GetSegment(end - 1)->ReferenceNode();
+	auto versions = group->GetVersionInfoIfLoaded();
+	const auto last_row = group->count - 1;
+	const auto vector_count = last_row % STANDARD_VECTOR_SIZE + 1;
+	ScanOptions options(DuckTransaction::Get(context, db));
+	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	if (versions && versions->GetRowCount(options, last_row / STANDARD_VECTOR_SIZE, vector_count) != vector_count) {
+		throw TransactionException("Transaction conflict: concurrent insert into table %s during ADD COLUMN",
+		                           GetTableName());
+	}
 }
 
 DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_column)
@@ -299,12 +318,6 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
 	state.Initialize(column_ids, context, table_filters);
 	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters);
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
-}
-
-void DataTable::InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-                                         const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row) {
-	state.Initialize(column_ids);
-	row_groups->InitializeScanWithOffset(db.GetContext(), state.table_state, column_ids, start_row, end_row);
 }
 
 idx_t DataTable::GetRowGroupSize() const {
@@ -709,7 +722,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	if (!has_local) {
 		// All committed rows — fast path (common case).
 		row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-		RowGroup::VerifyScannedValues(result);
+		if (row_groups->RequiresScannedValueVerification()) {
+			RowGroup::VerifyScannedValues(result);
+		}
 		return;
 	}
 
@@ -734,10 +749,9 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	}
 
 	// Mixed: some rows are committed, some are local.
-	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..fetched_committed-1.
+	// row_groups->Fetch skips local and invisible rows, packing surviving committed rows at 0..result.size()-1.
 	row_groups->Fetch(transaction, result, column_ids, row_identifiers, fetch_count, state);
-	const idx_t fetched_committed = result.size();
-	D_ASSERT(fetched_committed <= committed_count);
+	D_ASSERT(result.size() <= committed_count);
 
 	// Fetch local rows into a separate chunk.
 	auto &allocator = Allocator::Get(db);
@@ -747,20 +761,13 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 	local_row_ids.Flatten();
 	ColumnFetchState local_fetch_state(state.context);
 	local_storage.FetchChunk(*this, local_row_ids, local_count, column_ids, local_chunk, local_fetch_state);
-	const idx_t fetched_local = local_chunk.size();
-	D_ASSERT(fetched_local <= local_count);
+	D_ASSERT(local_chunk.size() <= local_count);
 
 	// Append surviving local rows after surviving committed rows in the result.
-	if (fetched_local > 0) {
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			VectorOperations::Copy(local_chunk.data[col], result.data[col], fetched_local, 0, fetched_committed);
-		}
-	}
-	const idx_t fetched_total = fetched_committed + fetched_local;
-	result.SetChildCardinality(fetched_total);
+	result.Append(local_chunk);
 
 	// Restore the input order only when every row was fetched
-	if (fetched_total == fetch_count) {
+	if (result.size() == fetch_count) {
 		// Current layout: [committed rows in relative order | local rows in relative order].
 		SelectionVector inv_perm(fetch_count);
 		for (idx_t i = 0; i < committed_count; i++) {
@@ -769,11 +776,11 @@ void DataTable::Fetch(DuckTransaction &transaction, DataChunk &result, const vec
 		for (idx_t j = 0; j < local_count; j++) {
 			inv_perm.set_index(local_sel.get_index(j), committed_count + j);
 		}
-		for (idx_t col = 0; col < result.ColumnCount(); col++) {
-			result.data[col].Slice(inv_perm, fetch_count);
-		}
+		result.Slice(inv_perm, fetch_count);
 	}
-	RowGroup::VerifyScannedValues(result);
+	if (row_groups->RequiresScannedValueVerification()) {
+		RowGroup::VerifyScannedValues(result);
+	}
 }
 
 void DataTable::FetchCommitted(DataChunk &result, const vector<StorageIndex> &column_ids, const Vector &row_identifiers,
@@ -819,7 +826,7 @@ static void VerifyGeneratedExpressionSuccess(ClientContext &context, TableCatalo
 static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &table, Expression &expr, DataChunk &chunk,
                                   CheckConstraint &check) {
 	ExpressionExecutor executor(context, expr);
-	Vector result(LogicalType::INTEGER);
+	Vector result(LogicalType::BOOLEAN);
 	try {
 		executor.ExecuteExpression(chunk, result);
 	} catch (std::exception &ex) {
@@ -831,8 +838,8 @@ static void VerifyCheckConstraint(ClientContext &context, TableCatalogEntry &tab
 		throw ConstraintException("CHECK constraint failed on table %s with expression %s (Unknown Error)", table.name,
 		                          check.ToString());
 	} // LCOV_EXCL_STOP
-	for (auto entry : result.Values<int32_t>()) {
-		if (entry.IsValid() && entry.GetValue() == 0) {
+	for (auto entry : result.Values<bool>()) {
+		if (entry.IsValid() && !entry.GetValue()) {
 			throw ConstraintException("CHECK constraint failed on table %s with expression %s", table.name,
 			                          check.ToString());
 		}
@@ -934,8 +941,6 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 
 	ConflictManager global_conflict_manager(verify_type, count, &empty_conflict_info);
 	global_conflict_manager.SetMode(ConflictManagerMode::SCAN);
-	ConflictManager local_conflict_manager(verify_type, count, &empty_conflict_info);
-	local_conflict_manager.SetMode(ConflictManagerMode::SCAN);
 
 	// Global constraint verification.
 	auto &data_table = table_entry.GetStorage();
@@ -954,47 +959,47 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 	}
 
 	data_table.info->indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, global_conflict_manager);
-
-	// Check if we can insert the chunk into the local storage.
-	bool local_error = false;
-	auto local_verification = sibling_storage != nullptr;
-	if (local_verification) {
-		// a deferred key has no transaction-local index, as its rows are verified when committing
-		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_verification = local_indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type) != nullptr;
-	}
-
-	// Local constraint verification.
-	if (local_verification) {
-		auto &local_indexes = local_storage.GetIndexes(context.GetContext(), data_table);
-		local_indexes.VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk, local_conflict_manager);
-		local_error = IsForeignKeyConstraintError(local_conflict_manager, is_append, count);
-	}
-	// Global constraint verification.
 	auto global_error = IsForeignKeyConstraintError(global_conflict_manager, is_append, count);
 
-	// No constraint violation.
-	if (!global_error && !local_error) {
+	// For appends, every row already matched a committed (non-deleted) parent key.
+	if (is_append && !global_error) {
 		return;
 	}
-
-	// Either a global or local error occurred.
-	// We construct the error message and throw.
-	shared_ptr<IndexEntry> index_entry;
-	shared_ptr<IndexEntry> transaction_index_entry;
-
-	// Check whether we can insert into the foreign key table, or delete from the reference table.
-	index_entry = data_table.info->indexes.FindForeignKeyIndex(dst_keys_ptr, fk_type);
-	if (!local_verification) {
-		auto conflict = LocateErrorIndex(global_conflict_manager, is_append, count);
-		auto message = ConstructForeignKeyError(conflict, is_append, index_entry, dst_chunk);
+	// For deletes, a committed (non-deleted) child row already references a deleted parent key.
+	if (!is_append && global_error) {
+		auto conflict = LocateErrorIndex(global_conflict_manager, false, count);
+		auto message = ConstructForeignKeyError(conflict, false, fk_index, dst_chunk);
 		throw ConstraintException(message);
 	}
 
-	auto &transact_index = local_storage.GetIndexes(context.GetContext(), data_table);
-	transaction_index_entry = transact_index.FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	// Check if there is a transaction-local index to verify against.
+	shared_ptr<IndexEntry> transaction_index_entry;
+	if (sibling_storage) {
+		// a deferred key has no transaction-local index, as its rows are verified when committing
+		transaction_index_entry = sibling_storage->GetAppendIndexes().FindForeignKeyIndex(dst_keys_ptr, fk_type);
+	}
 
-	if (local_error && global_error && is_append) {
+	if (!transaction_index_entry) {
+		if (!global_error) {
+			return;
+		}
+		auto conflict = LocateErrorIndex(global_conflict_manager, is_append, count);
+		auto message = ConstructForeignKeyError(conflict, is_append, fk_index, dst_chunk);
+		throw ConstraintException(message);
+	}
+
+	// Local constraint verification.
+	ConflictManager local_conflict_manager(verify_type, count, &empty_conflict_info);
+	local_conflict_manager.SetMode(ConflictManagerMode::SCAN);
+	sibling_storage->GetAppendIndexes().VerifyForeignKey(sibling_delete_indexes, dst_keys_ptr, dst_chunk,
+	                                                     local_conflict_manager);
+	auto local_error = IsForeignKeyConstraintError(local_conflict_manager, is_append, count);
+
+	if (!local_error) {
+		return;
+	}
+
+	if (is_append) {
 		// For appends, we throw if the foreign key neither exists in the transaction nor the local storage.
 		optional_idx conflict;
 		auto global_conflicts = global_conflict_manager.HasConflicts();
@@ -1022,22 +1027,14 @@ void DataTable::VerifyForeignKeyConstraint(optional_ptr<LocalTableStorage> stora
 			// We don't throw, every value was present in either regular or transaction storage
 			return;
 		}
-		auto message = ConstructForeignKeyError(conflict, true, index_entry, dst_chunk);
+		auto message = ConstructForeignKeyError(conflict, true, fk_index, dst_chunk);
 		throw ConstraintException(message);
 	}
 
-	if (!is_append) {
-		if (global_error) {
-			auto conflict = LocateErrorIndex(global_conflict_manager, false, count);
-			auto message = ConstructForeignKeyError(conflict, false, index_entry, dst_chunk);
-			throw ConstraintException(message);
-		}
-
-		D_ASSERT(local_conflict_manager.HasConflicts());
-		auto conflict = LocateErrorIndex(local_conflict_manager, false, count);
-		auto message = ConstructForeignKeyError(conflict, false, transaction_index_entry, dst_chunk);
-		throw ConstraintException(message);
-	}
+	D_ASSERT(local_conflict_manager.HasConflicts());
+	auto conflict = LocateErrorIndex(local_conflict_manager, false, count);
+	auto message = ConstructForeignKeyError(conflict, false, transaction_index_entry, dst_chunk);
+	throw ConstraintException(message);
 }
 
 void DataTable::VerifyAppendForeignKeyConstraint(optional_ptr<LocalTableStorage> storage,
@@ -1373,60 +1370,8 @@ void DataTable::FinalizeAppend(DuckTransaction &transaction, TableAppendState &s
 	row_groups->FinalizeAppend(transaction, state);
 }
 
-void DataTable::ScanTableSegment(DuckTransaction &transaction, idx_t row_start, idx_t count,
-                                 const std::function<void(DataChunk &chunk)> &function) {
-	if (count == 0) {
-		return;
-	}
-	idx_t end = row_start + count;
-
-	vector<StorageIndex> column_ids;
-	vector<LogicalType> types;
-	for (idx_t i = 0; i < this->column_definitions.size(); i++) {
-		auto &col = this->column_definitions[i];
-		column_ids.emplace_back(i);
-		types.push_back(col.Type());
-	}
-	DataChunk chunk;
-	chunk.Initialize(Allocator::Get(db), types);
-
-	CreateIndexScanState state;
-
-	InitializeScanWithOffset(transaction, state, column_ids, row_start, row_start + count);
-	auto row_start_aligned =
-	    state.table_state.GetRowGroup()->GetRowStart() + state.table_state.vector_index * STANDARD_VECTOR_SIZE;
-
-	idx_t current_row = row_start_aligned;
-	while (current_row < end) {
-		state.table_state.Scan(chunk, TableScanType::TABLE_SCAN_ALL_ROWS);
-		if (chunk.size() == 0) {
-			break;
-		}
-		idx_t end_row = current_row + chunk.size();
-		// start of chunk is current_row
-		// end of chunk is end_row
-		// figure out if we need to write the entire chunk or just part of it
-		idx_t chunk_start = MaxValue<idx_t>(current_row, row_start);
-		idx_t chunk_end = MinValue<idx_t>(end_row, end);
-		D_ASSERT(chunk_start < chunk_end);
-		idx_t chunk_count = chunk_end - chunk_start;
-		if (chunk_count != chunk.size()) {
-			D_ASSERT(chunk_count <= chunk.size());
-			// need to slice the chunk before insert
-			idx_t start_in_chunk;
-			if (current_row >= row_start) {
-				start_in_chunk = 0;
-			} else {
-				start_in_chunk = row_start - current_row;
-			}
-			SelectionVector sel(start_in_chunk, chunk_count);
-			chunk.Slice(sel, chunk_count);
-			chunk.Verify(GetAttached().GetDatabase());
-		}
-		function(chunk);
-		chunk.Reset();
-		current_row = end_row;
-	}
+void DataTable::ScanTableSegment(idx_t row_start, idx_t count, const std::function<void(DataChunk &chunk)> &function) {
+	row_groups->ScanRange(row_start, count, function);
 }
 
 void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state) {
@@ -1434,18 +1379,18 @@ void DataTable::MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommi
 	row_groups->Verify();
 }
 
-void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx_t row_start, idx_t count,
+void DataTable::WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count,
                            optional_ptr<StorageCommitState> commit_state) {
 	log.WriteSetTable(QualifiedName(info->GetSchemaPath(), info->GetTableName()));
 	if (!commit_state) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
 	idx_t optimistic_count = 0;
 	auto entry = commit_state->GetRowGroupData(*this, row_start, optimistic_count);
 	if (!entry) {
-		ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+		ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 		return;
 	}
 
@@ -1465,7 +1410,7 @@ void DataTable::WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx
 		return;
 	}
 
-	ScanTableSegment(transaction, row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
+	ScanTableSegment(row_start, count, [&](DataChunk &chunk) { log.WriteInsert(chunk); });
 }
 
 void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
@@ -1484,7 +1429,7 @@ void DataTable::RevertFailedAppend(TableAppendState &state) {
 	row_groups->RevertFailedAppend(state);
 }
 
-void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_t count) {
+void DataTable::RevertAppend(idx_t start_row, idx_t count) {
 	lock_guard<mutex> lock(append_lock);
 
 	// revert any appends to indexes
@@ -1495,7 +1440,7 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 		auto next_row_id = row_groups->GetNextRowId();
 		D_ASSERT(start_row <= next_row_id);
 		idx_t scan_count = MinValue<idx_t>(count, next_row_id - start_row);
-		ScanTableSegment(transaction, start_row, scan_count, [&](DataChunk &chunk) {
+		ScanTableSegment(start_row, scan_count, [&](DataChunk &chunk) {
 			auto row_id_writer = FlatVector::Writer<row_t>(row_identifiers, chunk.size());
 			for (idx_t i = 0; i < chunk.size(); i++) {
 				row_id_writer.WriteValue(NumericCast<row_t>(current_row_base + i));
@@ -1850,14 +1795,9 @@ unique_ptr<TableUpdateState> DataTable::InitializeUpdate(TableCatalogEntry &tabl
 
 static void SliceUpdates(DataChunk &updates, Vector &row_ids, const SelectionVector &sel, idx_t count,
                          DataChunk &updates_slice, Vector &row_ids_slice) {
-	if (count == updates.size()) {
-		// every row is selected - the selection is the identity, so reference instead of copying
-		updates_slice.Reference(updates);
-		row_ids_slice.Reference(row_ids);
-	} else {
-		updates_slice.Slice(updates, sel, count);
-		row_ids_slice.Slice(row_ids, sel, count);
-	}
+	D_ASSERT(count > 0 && count < updates.size());
+	updates_slice.Slice(updates, sel, count);
+	row_ids_slice.Slice(row_ids, sel, count);
 	updates_slice.Flatten();
 	row_ids_slice.Flatten();
 }
@@ -1888,40 +1828,73 @@ void DataTable::Update(TableUpdateState &state, ClientContext &context, DuckTabl
 	info->indexes.VerifyUpdate(column_ids, GetTableName());
 
 	// now perform the actual update
-	Vector row_ids_slice(LogicalType::BIGINT);
-	DataChunk updates_slice;
-	updates_slice.InitializeEmpty(updates.GetTypes());
-
-	SelectionVector sel_local_update(count), sel_global_update(count);
-	idx_t n_local_update = 0;
-	idx_t n_global_update = 0;
+	// fast path: all rows target the same storage with no adjacent duplicates
 	auto ids = row_ids.Values<row_t>();
-	for (idx_t i = 0; i < count; i++) {
+	auto prev_id = ids[0].GetValue();
+	const bool first_is_local = prev_id >= MAX_ROW_ID;
+	bool needs_slice = false;
+	for (idx_t i = 1; i < count; i++) {
 		auto row_id = ids[i].GetValue();
-		if (i + 1 < count && ids[i + 1].GetValue() == row_id) {
-			// of adjacent entries for the same row only the last one is written, all of them were checked above
-			continue;
+		if (row_id == prev_id || (row_id >= MAX_ROW_ID) != first_is_local) {
+			needs_slice = true;
+			break;
 		}
-		if (row_id >= MAX_ROW_ID) {
-			sel_local_update.set_index(n_local_update++, i);
+		prev_id = row_id;
+	}
+
+	if (!needs_slice) {
+		updates.Flatten();
+		row_ids.Flatten();
+		if (first_is_local) {
+			local_storage.Update(context.GetContext(), *this, table_entry, row_ids, column_ids, updates);
 		} else {
-			sel_global_update.set_index(n_global_update++, i);
+			auto &transaction = DuckTransaction::Get(context, db);
+			row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids), column_ids,
+			                   updates);
+			context.CountWrite();
 		}
-	}
+	} else {
+		SelectionVector sel_local_update;
+		SelectionVector sel_global_update;
+		idx_t n_local_update = 0;
+		idx_t n_global_update = 0;
+		for (idx_t i = 0; i < count; i++) {
+			auto row_id = ids[i].GetValue();
+			if (i + 1 < count && ids[i + 1].GetValue() == row_id) {
+				// of adjacent entries for the same row only the last one is written, all of them were checked above
+				continue;
+			}
+			if (row_id >= MAX_ROW_ID) {
+				if (n_local_update == 0) {
+					sel_local_update.Initialize(count);
+				}
+				sel_local_update.set_index(n_local_update++, i);
+			} else {
+				if (n_global_update == 0) {
+					sel_global_update.Initialize(count);
+				}
+				sel_global_update.set_index(n_global_update++, i);
+			}
+		}
 
-	// row id > MAX_ROW_ID? transaction-local storage
-	if (n_local_update > 0) {
-		SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
-		local_storage.Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
-	}
+		Vector row_ids_slice(LogicalType::BIGINT, nullptr);
+		DataChunk updates_slice;
+		updates_slice.InitializeEmpty(updates.GetTypes());
 
-	// otherwise global storage
-	if (n_global_update > 0) {
-		auto &transaction = DuckTransaction::Get(context, db);
-		SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
-		row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
-		                   updates_slice);
-		context.CountWrite();
+		// row id >= MAX_ROW_ID? transaction-local storage
+		if (n_local_update > 0) {
+			SliceUpdates(updates, row_ids, sel_local_update, n_local_update, updates_slice, row_ids_slice);
+			local_storage.Update(context.GetContext(), *this, table_entry, row_ids_slice, column_ids, updates_slice);
+		}
+
+		// otherwise global storage
+		if (n_global_update > 0) {
+			auto &transaction = DuckTransaction::Get(context, db);
+			SliceUpdates(updates, row_ids, sel_global_update, n_global_update, updates_slice, row_ids_slice);
+			row_groups->Update(transaction, table_entry, FlatVector::GetDataMutable<row_t>(row_ids_slice), column_ids,
+			                   updates_slice);
+			context.CountWrite();
+		}
 	}
 	info->indexes.VerifyUpdate(column_ids, GetTableName());
 }
