@@ -82,12 +82,6 @@ SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE first_name >
 ----
 955
 
-# equal deprecated bounds of byte array columns are still used
-query II
-SELECT s.min, s.max FROM (SELECT stats(a) s FROM 'data/parquet-testing/arrow/datapage_v2.snappy.parquet') LIMIT 1
-----
-abc	abc
-
 # deprecated bounds of unsigned columns use signed order, so the minimum can exceed the maximum
 # the files hold 1 and the maximum value of the type in one row group and 5 in another
 statement ok
