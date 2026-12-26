@@ -25,6 +25,16 @@ struct UnionExtractFun {
 	static ScalarFunction GetFunction();
 };
 
+struct UnionNormalizeIntervalsFun {
+	static constexpr const char *Name = "union_normalize_intervals";
+	static constexpr const char *Parameters = "union";
+	static constexpr const char *Description = "Normalizes nested intervals in a UNION for comparison while preserving its tag and type";
+	static constexpr const char *Example = "union_normalize_intervals(union_value(k := INTERVAL '48 hours'))";
+	static constexpr const char *Categories = "";
+
+	static ScalarFunction GetFunction();
+};
+
 struct UnionTagFun {
 	static constexpr const char *Name = "union_tag";
 	static constexpr const char *Parameters = "union";

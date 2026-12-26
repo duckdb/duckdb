@@ -142,6 +142,10 @@ static vector<CollationFunctionName> GetBitStringCollationFunctions(ClientContex
 
 static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type,
                                                                    CollationType) {
+	if (sql_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(sql_type, LogicalTypeId::INTERVAL)) {
+		// Keep comparison keys valid in expression indexes, which cannot contain lambdas.
+		return {CollationFunctionName(Identifier("union_normalize_intervals"))};
+	}
 	if (sql_type.id() != LogicalTypeId::INTERVAL) {
 		return vector<CollationFunctionName>();
 	}

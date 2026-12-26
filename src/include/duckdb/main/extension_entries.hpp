@@ -962,6 +962,7 @@ static constexpr ExtensionFunctionEntry EXTENSION_FUNCTIONS[] = {
     {"unhex", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"unicode", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"union_extract", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
+    {"union_normalize_intervals", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"union_tag", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"union_value", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},
     {"unpivot_list", "core_functions", CatalogType::SCALAR_FUNCTION_ENTRY},

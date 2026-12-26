@@ -2,6 +2,7 @@
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "core_functions/aggregate/holistic_functions.hpp"
+#include "core_functions/normalize_intervals.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/arena_containers/arena_sql_value_map.hpp"
@@ -12,9 +13,6 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/sql_value_map.hpp"
-#include "duckdb/common/vector/array_vector.hpp"
-#include "duckdb/common/vector/list_vector.hpp"
-#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/uhugeint.hpp"
@@ -523,7 +521,7 @@ struct ModeFunction : TypedModeFunction<TYPE_OP> {
 			if (state.nonzero <= (state.frequency_map->size() / tau_inverse) ||
 			    prevs.back().end <= frames.front().start || frames.back().end <= prevs.front().start) {
 				state.Reset();
-				// for f ∈ F do
+				// for f âˆˆ F do
 				for (const auto &frame : frames) {
 					for (auto i = frame.start; i < frame.end; ++i) {
 						if (included(i)) {
@@ -733,46 +731,6 @@ AggregateFunction GetTypedEntropyFunction(const LogicalType &type) {
 	func.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	func.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	return func;
-}
-
-//! Normalizes the intervals in a vector the aggregate owns, so that equal intervals have one sort key
-static void NormalizeIntervals(Vector &vec, idx_t count) {
-	auto &type = vec.GetType();
-	switch (type.id()) {
-	case LogicalTypeId::INTERVAL: {
-		vec.Flatten();
-		auto data = FlatVector::GetDataMutable<interval_t>(vec);
-		auto &validity = FlatVector::Validity(vec);
-		for (idx_t i = 0; i < count; i++) {
-			if (validity.RowIsValid(i)) {
-				data[i] = data[i].Normalize();
-			}
-		}
-		break;
-	}
-	case LogicalTypeId::LIST:
-	case LogicalTypeId::MAP:
-		NormalizeIntervals(ListVector::GetChildMutable(vec), ListVector::GetListSize(vec));
-		break;
-	case LogicalTypeId::ARRAY:
-		NormalizeIntervals(ArrayVector::GetChildMutable(vec), count * ArrayType::GetSize(type));
-		break;
-	case LogicalTypeId::STRUCT:
-	case LogicalTypeId::TUPLE:
-	case LogicalTypeId::UNION: {
-		vec.Flatten();
-		auto &validity = FlatVector::Validity(vec);
-		for (auto &child : StructVector::GetEntries(vec)) {
-			// the children of a NULL row hold no value
-			child.Flatten();
-			FlatVector::ValidityMutable(child).Combine(validity, count);
-			NormalizeIntervals(child, count);
-		}
-		break;
-	}
-	default:
-		break;
-	}
 }
 
 //! Buckets nested values with their intervals normalized, so that equal intervals share a bucket as in comparisons

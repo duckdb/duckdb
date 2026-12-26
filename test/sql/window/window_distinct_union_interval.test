@@ -1,0 +1,178 @@
+# name: test/sql/window/window_distinct_union_interval.test
+# description: Window DISTINCT must group equivalent UNION intervals in input order (#30581)
+# group: [window]
+
+statement ok
+CREATE TABLE t AS
+SELECT id, union_value(k := x) AS v
+FROM (VALUES (1, INTERVAL '2 days'), (2, INTERVAL '48 hours'), (3, INTERVAL '1 day')) t(id, x);
+
+# Sorting by raw interval fields puts one day between the equal values.
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM t ORDER BY id;
+----
+1	1
+2	1
+3	2
+
+# Without the intervening key, raw ordering makes row 2 the predecessor of row 1.
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM t WHERE id < 3 ORDER BY id;
+----
+1	1
+2	1
+
+# Preserve different tags, NULL unions and tagged NULLs when normalizing nested keys.
+statement ok
+CREATE TABLE nested (id INTEGER, v UNION(a INTERVAL[], b INTERVAL[]));
+
+statement ok
+INSERT INTO nested VALUES
+    (1, union_value(a := [INTERVAL '2 days'])),
+    (2, union_value(b := [INTERVAL '2 days'])),
+    (3, NULL),
+    (4, union_value(a := [INTERVAL '48 hours'])),
+    (5, union_value(a := NULL::INTERVAL[])),
+    (6, union_value(a := NULL::INTERVAL[]));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM nested ORDER BY id;
+----
+1	1
+2	2
+3	2
+4	2
+5	3
+6	3
+
+# ORDER BY and DENSE_RANK must use the same key without rewriting the output.
+query ITI
+SELECT id, union_extract(v, 'k')::VARCHAR, dense_rank() OVER (ORDER BY v)
+FROM t ORDER BY v, id;
+----
+3	1 day	1
+1	2 days	2
+2	48:00:00	2
+
+# An unchanged tag can pass through, including a tagged NULL.
+statement ok
+CREATE TABLE mixed (id INTEGER, v UNION(n INTEGER, k INTERVAL));
+
+statement ok
+INSERT INTO mixed VALUES
+    (1, union_value(n := 7)),
+    (2, union_value(k := INTERVAL '2 days')),
+    (3, union_value(n := NULL::INTEGER)),
+    (4, union_value(k := INTERVAL '48 hours')),
+    (5, NULL),
+    (6, union_value(n := 7));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM mixed ORDER BY id;
+----
+1	1
+2	2
+3	3
+4	3
+5	3
+6	3
+
+# Restore fixed-size ARRAY members after list_transform so other tags can pass through.
+statement ok
+CREATE TABLE fixed_size (id INTEGER, v UNION(n INTEGER, k INTERVAL[1]));
+
+statement ok
+INSERT INTO fixed_size VALUES
+    (1, union_value(k := [INTERVAL '2 days']::INTERVAL[1])),
+    (2, union_value(n := 7)),
+    (3, union_value(k := [INTERVAL '48 hours']::INTERVAL[1])),
+    (4, union_value(n := 7));
+
+query II
+SELECT id, count(DISTINCT v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING)
+FROM fixed_size ORDER BY id;
+----
+1	1
+2	2
+3	2
+4	2
+
+# Normalizing intervals must not apply the default string collation to other UNION fields.
+statement ok
+SET default_collation = 'nocase';
+
+query II
+WITH vals AS (
+    SELECT union_value(s := label)::UNION(k INTERVAL, s VARCHAR) AS direct_value,
+           union_value(k := struct_pack(d := duration, s := label)) AS nested_value
+    FROM (VALUES ('A', INTERVAL '2 days'), ('a', INTERVAL '48 hours'), ('A', INTERVAL '48 hours')) t(label, duration)
+)
+SELECT count(DISTINCT direct_value), count(DISTINCT nested_value) FROM vals;
+----
+2	2
+
+statement ok
+RESET default_collation;
+
+# Grouping preserves the original interval representation.
+query T
+SELECT union_extract(v, 'k')::VARCHAR FROM t WHERE id = 2 GROUP BY v;
+----
+48:00:00
+
+# Evaluate volatile groups once per input row, including the projected key.
+statement ok
+CREATE SEQUENCE group_seq;
+
+query II
+SELECT count(*), count(DISTINCT v)
+FROM (SELECT union_value(k := to_days((nextval('group_seq') % 2)::INTEGER)) AS v
+      FROM range(10) GROUP BY v) groups_seen;
+----
+2	2
+
+query I
+SELECT currval('group_seq');
+----
+10
+
+query II
+SELECT id, count(*) OVER (PARTITION BY v) FROM t ORDER BY id;
+----
+1	2
+2	2
+3	1
+
+query II
+SELECT a.id, b.id FROM t a JOIN t b ON a.v < b.v ORDER BY a.id, b.id;
+----
+3	1
+3	2
+
+# A month compares as 30 days, even though its stored month field is larger.
+statement ok
+CREATE TABLE extrema AS SELECT union_value(k := x) AS v
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '45 days')) t(x);
+
+query TTTT
+SELECT min(v), (SELECT v FROM extrema ORDER BY v LIMIT 1),
+       max(v), (SELECT v FROM extrema ORDER BY v DESC LIMIT 1) FROM extrema;
+----
+1 month	1 month	45 days	45 days
+
+# Wrap the UNION in other containers, crossing multiple vector boundaries.
+query III
+WITH vals AS (
+    SELECT i, union_value(k := CASE WHEN i % 2 = 0 THEN INTERVAL '2 days' ELSE INTERVAL '48 hours' END) AS v
+    FROM range(8192) r(i)
+)
+SELECT count(DISTINCT struct_pack(x := v)) OVER w, count(DISTINCT [v]) OVER w,
+       count(DISTINCT union_value(x := v)) OVER w
+FROM vals WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING)
+ORDER BY i DESC LIMIT 1;
+----
+1	1	1
