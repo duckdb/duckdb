@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/common/radix.hpp"
 #include "duckdb/common/types/datetime.hpp"

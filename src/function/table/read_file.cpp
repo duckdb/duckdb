@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_file.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/direct_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/string_util.hpp"

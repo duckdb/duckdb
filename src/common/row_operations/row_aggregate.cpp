@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"

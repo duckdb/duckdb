@@ -10,7 +10,7 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/function/type_constructor.hpp"
 
