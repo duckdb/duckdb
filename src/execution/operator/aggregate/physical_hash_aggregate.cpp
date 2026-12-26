@@ -250,18 +250,22 @@ public:
 		for (auto &grouping : op.groupings) {
 			grouping_states.emplace_back(op, grouping, context);
 		}
-		// The filter set is only needed here for the distinct aggregates
-		// the filtering of data for the regular aggregates is done within the hashtable
-		vector<AggregateObject> aggregate_objects;
-		for (auto &aggregate : op.grouped_aggregate_data.aggregates) {
-			auto &aggr = aggregate->Cast<BoundAggregateExpression>();
-			aggregate_objects.emplace_back(&aggr);
-		}
-
-		filter_set.Initialize(context.client, aggregate_objects, payload_types);
-		if (op.distinct_collection_info) {
-			distinct_filter_chunk.InitializeEmpty(payload_types);
-			distinct_filtered_input.InitializeEmpty(op.children[0].get().GetTypes());
+		if (op.distinct_collection_info && !op.filter_columns.empty()) {
+			bool has_filtered_distinct = false;
+			for (const auto &idx : op.distinct_collection_info->indices) {
+				if (op.grouped_aggregate_data.aggregates[idx]->Cast<BoundAggregateExpression>().GetFilter()) {
+					has_filtered_distinct = true;
+					break;
+				}
+			}
+			if (has_filtered_distinct) {
+				// Only needed for filtered distinct aggregates; regular aggregates are filtered inside the hash table
+				D_ASSERT(!op.groupings.empty());
+				filter_set.Initialize(context.client, op.groupings[0].table_data.GetLayout().GetAggregates(),
+				                      payload_types);
+				distinct_filter_chunk.InitializeEmpty(payload_types);
+				distinct_filtered_input.InitializeEmpty(op.children[0].get().GetTypes());
+			}
 		}
 	}
 
