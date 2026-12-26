@@ -125,7 +125,6 @@ void AsyncWriteQueue::Submit(AsyncWriteRequest request) {
 	auto request_size = request.Size();
 	if (executor && executor->HasError()) {
 		auto error = executor->GetError();
-		request.payload.reset();
 		CompleteRequest(request, request_size, error);
 		error.Throw();
 	}
@@ -143,7 +142,6 @@ void AsyncWriteQueue::Submit(AsyncWriteRequest request) {
 	} catch (...) {
 		auto error_ptr = std::current_exception();
 		auto error = ErrorDataFromExceptionPtr(error_ptr);
-		request.payload.reset();
 		CompleteRequest(request, request_size, error);
 		std::rethrow_exception(error_ptr);
 	}
@@ -310,46 +308,55 @@ void AsyncWriteQueue::DrainRequests() {
 			WriteRequest(std::move(requests[request_idx].request));
 		}
 	} catch (...) {
-		auto error_ptr = std::current_exception();
-		auto error = ErrorDataFromExceptionPtr(error_ptr);
-		request_idx++;
-		for (; request_idx < requests.size(); request_idx++) {
-			auto &request = requests[request_idx].request;
-			auto request_size = requests[request_idx].Size();
-			request.payload.reset();
-			CompleteRequest(request, request_size, error);
+		// A successful write's completion can also fail.
+		if (!HasError()) {
+			executor->PushError(ErrorDataFromExceptionPtr(std::current_exception()));
 		}
-		std::rethrow_exception(error_ptr);
+		auto error = executor->GetError();
+		for (++request_idx; request_idx < requests.size(); request_idx++) {
+			auto &pending = requests[request_idx];
+			CompleteRequest(pending.request, pending.Size(), error);
+		}
+		return;
 	}
 	guard.Finish();
 	ScheduleTasksInternal();
 }
 
 void AsyncWriteQueue::CompleteRequest(AsyncWriteRequest &request, idx_t size, optional_ptr<const ErrorData> error) {
-	if (request.completion) {
+	request.payload.reset();
+	if (!request.completion) {
+		return;
+	}
+	try {
 		request.completion(request.offset, size, error);
+	} catch (...) {
+		// An async failure notification must not mask the original error or skip later callbacks.
+		if (!error || !executor) {
+			throw;
+		}
 	}
 }
 
 void AsyncWriteQueue::WriteRequest(AsyncWriteRequest request) {
 	auto request_size = request.Size();
-	ErrorData write_error;
-	bool has_error = false;
+	auto fail = [&](const auto &ex) {
+		// Publish the error before a completion callback can submit another write.
+		if (executor) {
+			executor->PushTaskError(ex);
+		}
+		ErrorData error(ex);
+		CompleteRequest(request, request_size, error);
+		error.Throw();
+	};
 	try {
 		WriteBuffer(request.payload->Ptr(), request_size, request.offset);
 	} catch (const std::exception &ex) {
-		write_error = ErrorData(ex);
-		has_error = true;
+		return fail(ex);
 	} catch (...) { // LCOV_EXCL_START
-		write_error = ErrorData("Unknown exception during async write");
-		has_error = true;
+		return fail("Unknown exception during async write");
 	} // LCOV_EXCL_STOP
 
-	request.payload.reset();
-	if (has_error) {
-		CompleteRequest(request, request_size, write_error);
-		write_error.Throw();
-	}
 	CompleteRequest(request, request_size, nullptr);
 }
 
@@ -447,13 +454,7 @@ void AsyncWriteQueue::CancelPendingRequestsAfterFailure(const ErrorData &error) 
 	}
 
 	for (auto &pending : requests) {
-		auto request_size = pending.Size();
-		auto &request = pending.request;
-		request.payload.reset();
-		try {
-			CompleteRequest(request, request_size, error);
-		} catch (...) {
-		}
+		CompleteRequest(pending.request, pending.Size(), error);
 	}
 }
 

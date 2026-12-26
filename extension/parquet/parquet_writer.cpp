@@ -1614,6 +1614,8 @@ void ParquetWriter::FlushBloomFilters() {
 }
 
 void ParquetWriter::Finalize() {
+	// A failed write can leave bloom filters and page indexes for a row group missing from the metadata.
+	writer->RethrowError();
 	InitializeSchemaElements();
 
 	// dump the remaining bloom filters right before the footer

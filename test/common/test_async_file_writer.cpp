@@ -929,6 +929,88 @@ TEST_CASE("AsyncWriteQueue classifies serialized write errors without exception 
 	      (error_type == ExceptionType::IO || error_type == ExceptionType::HTTP));
 }
 
+TEST_CASE("AsyncWriteQueue rejects writes from a failed completion", "[async_write_queue]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db);
+	FailingAsyncWriteTarget target;
+	AsyncWriteQueue queue(con->context->GetContext(), target);
+
+	bool rejected = false;
+	auto on_reject = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		rejected = error && StringUtil::Contains(error->RawMessage(), "Injected managed queue failure");
+		throw IOException("Injected rejection callback failure");
+	};
+	string submit_error;
+	auto completion = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		if (error) {
+			submit_error = CaptureException(
+			    [&]() { queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("b"), 1, on_reject)); });
+		}
+	};
+	queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("a"), 0, completion));
+	auto close_error = CaptureException([&]() { queue.Close(); });
+	REQUIRE(StringUtil::Contains(close_error, "Injected managed queue failure"));
+	REQUIRE(rejected);
+	REQUIRE(submit_error == close_error);
+}
+
+TEST_CASE("ManagedAsyncWriteQueue rejects writes while a failed completion runs", "[async_write_queue]") {
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db);
+	FailingAsyncWriteTarget target;
+	ManagedAsyncWriteQueue queue(con->context->GetContext(), target);
+
+	BlockingAsyncTaskState completion;
+	auto on_complete = [&](idx_t, idx_t, optional_ptr<const ErrorData>) {
+		completion.Enter();
+	};
+	queue.RegisterWrite(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("a"), 0, on_complete));
+	auto started = completion.WaitForStarted(1);
+	auto register_error = CaptureException([&]() { queue.RegisterWrite(make_uniq<StringAsyncWriteBuffer>("b"), 1); });
+	completion.Release();
+	auto close_error = CaptureException([&]() { queue.Close(); });
+
+	REQUIRE(started);
+	REQUIRE(StringUtil::Contains(close_error, "Injected managed queue failure"));
+	REQUIRE(register_error == close_error);
+}
+
+TEST_CASE("AsyncWriteQueue preserves the first error across completion callbacks", "[async_write_queue]") {
+	const auto fail_payload = GENERATE(false, true);
+	const string expected = fail_payload ? "Injected payload materialization failure" : "Injected completion failure";
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db);
+	BlockingAsyncWriteTarget target;
+	AsyncWriteQueue queue(con->context->GetContext(), target);
+
+	auto materialization = make_shared_ptr<BlockingMaterializationState>();
+	materialization->Release(fail_payload);
+	bool saw_error = false;
+	string last_error;
+	auto fail = [](idx_t, idx_t, optional_ptr<const ErrorData>) {
+		throw IOException("Injected completion failure");
+	};
+	auto resubmit = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		saw_error = error && queue.HasError();
+		queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("e"), 4));
+	};
+	auto last = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		if (error) {
+			last_error = error->RawMessage();
+		}
+	};
+	// Keep the only worker busy so the remaining requests are drained together.
+	queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("a"), 0));
+	queue.Submit(AsyncWriteRequest(make_uniq<BlockingMaterializationAsyncWriteBuffer>("b", materialization), 1, fail));
+	queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("c"), 2, resubmit));
+	queue.Submit(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("d"), 3, last));
+	target.ReleaseWrites();
+
+	REQUIRE_THROWS_WITH(queue.Close(), Catch::Contains(expected));
+	REQUIRE(saw_error);
+	REQUIRE(last_error == expected);
+}
+
 TEST_CASE("AsyncWriteQueue drains positional requests on multiple async threads", "[async_write_queue]") {
 	DuckDB db(nullptr);
 	auto con = CreateConnectionWithAsyncThreads(db, 2);
