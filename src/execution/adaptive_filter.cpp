@@ -4,7 +4,9 @@
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -12,15 +14,6 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 
 namespace duckdb {
-
-//! SplitMix64 PRNG for lightweight swap sampling.
-static uint64_t NextRandom(uint64_t &state) {
-	state += 0x9e3779b97f4a7c15ULL;
-	uint64_t z = state;
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-	return z ^ (z >> 31);
-}
 
 AdaptiveFilter::AdaptiveFilter(const Expression &expr) : observe_interval(10), execute_interval(20), warmup(true) {
 	auto &conj_expr = expr.Cast<BoundConjunctionExpression>();
@@ -106,14 +99,20 @@ vector<pair<string, string>> AdaptiveFilter::BuildInitInfo(AdaptiveFilterSource 
 
 void AdaptiveFilter::PlanNextSwap() {
 	D_ASSERT(right_random_border > 0);
-	auto random_number = NextRandom(rng_state) % right_random_border;
+	if (!generator) {
+		// An explicit seed skips the entropy source and varies by instance and time.
+		const auto seed = CombineHash(Hash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this))),
+		                              Hash(TimePoint::GetTickMs()));
+		generator = make_uniq<RandomEngine>(UnsafeNumericCast<int64_t>(seed >> 1));
+	}
+	auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
 	swap_idx = random_number / 100;                    // index to be swapped
 	idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)
 	measure_execute = swap_likeliness[swap_idx] > likeliness;
 }
 
 AdaptiveFilterState AdaptiveFilter::BeginFilter() const {
-	if (!observe && !measure_execute) {
+	if (!ShouldMeasure()) {
 		return AdaptiveFilterState();
 	}
 	D_ASSERT(permutation.size() > 1 && !disable_permutations);
@@ -125,7 +124,7 @@ void AdaptiveFilter::EndFilter(AdaptiveFilterState state) {
 		// nothing to permute
 		return;
 	}
-	AdaptRuntimeStatistics(observe || measure_execute ? state.monotonic_start.ElapsedSeconds() : 0.0);
+	AdaptRuntimeStatistics(ShouldMeasure() ? state.monotonic_start.ElapsedSeconds() : 0.0);
 }
 
 void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
