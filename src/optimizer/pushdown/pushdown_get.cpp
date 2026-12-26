@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
@@ -90,7 +92,19 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 	}
 }
 
-static bool CannotMatchIntegerDomain(ClientContext &context, const Expression &expr) {
+static bool CannotMatchFilter(ClientContext &context, Expression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			if (CannotMatchFilter(context, *child)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    ConstantOrNull::IsConstantOrNull(expr.Cast<BoundFunctionExpression>(), Value::BOOLEAN(false))) {
+		return true;
+	}
 	if (!BoundComparisonExpression::IsComparison(expr)) {
 		return false;
 	}
@@ -126,12 +140,20 @@ static bool CannotMatchIntegerDomain(ClientContext &context, const Expression &e
 }
 
 static void SimplifyFileDisjunction(ClientContext &context, unique_ptr<Expression> &expr) {
-	if (expr->GetExpressionType() != ExpressionType::CONJUNCTION_OR || expr->CanThrow() || !expr->IsConsistent()) {
+	if (expr->GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
 		return;
 	}
 	auto &children = expr->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+	// Splitting a surviving AND can skip evaluations in pruned files.
+	for (auto &child : children) {
+		if (child->GetExpressionType() == ExpressionType::CONJUNCTION_AND &&
+		    (child->CanThrow() || !child->IsConsistent())) {
+			return;
+		}
+	}
 	for (idx_t i = children.size(); i > 0 && children.size() > 1; i--) {
-		if (CannotMatchIntegerDomain(context, *children[i - 1])) {
+		auto &child = *children[i - 1];
+		if (!child.CanThrow() && child.IsConsistent() && CannotMatchFilter(context, child)) {
 			children.erase_at(i - 1);
 		}
 	}
@@ -196,6 +218,8 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			expressions.push_back(std::move(filter->filter));
 		}
 		filters.clear();
+		// Removing an OR arm can expose an AND with a partition predicate.
+		LogicalFilter::SplitPredicates(expressions);
 
 		get.function.pushdown_complex_filter(optimizer.context, get, get.bind_data.get(), expressions);
 
