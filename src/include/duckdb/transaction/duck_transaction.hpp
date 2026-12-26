@@ -28,7 +28,7 @@ struct UndoBufferProperties;
 struct WrittenRows;
 
 struct CommitInfo {
-	transaction_t commit_id;
+	transaction_t commit_id = 0;
 	ActiveTransactionState active_transactions = ActiveTransactionState::UNSET;
 	optional_ptr<CommitDropState> drop_state;
 	//! WAL offset covering the commit's flush marker (0 if no WAL was written)
