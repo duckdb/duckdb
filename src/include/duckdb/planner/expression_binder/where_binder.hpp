@@ -26,6 +26,9 @@ protected:
 
 	bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
 	                              BindResult &result) override;
+	bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                optional_ptr<const ParsedExpression> &alias_expr,
+	                                LogicalType &bound_type) const override;
 
 private:
 	optional_ptr<ColumnAliasBinder> column_alias_binder;

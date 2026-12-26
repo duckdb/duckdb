@@ -68,6 +68,7 @@ protected:
 	unique_ptr<Expression> TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) override;
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
 	BindResult BindGroup(const ParsedExpression &expr, idx_t depth, ProjectionIndex group_index);
+	LogicalType TryGetBoundAliasType(idx_t alias_index) const;
 
 protected:
 	bool inside_window = false;

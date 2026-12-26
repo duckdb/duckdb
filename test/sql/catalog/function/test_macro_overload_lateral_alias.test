@@ -1,0 +1,257 @@
+# name: test/sql/catalog/function/test_macro_overload_lateral_alias.test
+# description: Test overloaded typed macros with lateral SELECT column aliases (Issue #30795)
+# group: [function]
+
+statement ok
+CREATE MACRO m_int_first(x INT) AS 'int:' || x::VARCHAR, (x) AS 'any:' || typeof(x);
+
+statement ok
+CREATE MACRO m_any_first(x) AS 'any:' || typeof(x), (x DATE) AS 'date:' || x::VARCHAR;
+
+statement ok
+CREATE MACRO m_two_typed(x INT) AS 'int:' || x::VARCHAR, (x VARCHAR) AS 'str:' || x;
+
+statement ok
+CREATE MACRO m_time_add(input TIME_NS, iv) AS CAST(make_timestamp_ns(epoch_ns(input)) + iv AS TIME_NS), (input, iv) AS input + iv;
+
+# Lateral SELECT aliases: typed + untyped in both orders, and multiple typed overloads
+query II
+SELECT 3.14 AS f, m_int_first(f) AS a;
+----
+3.14	any:DECIMAL(3,2)
+
+query II
+SELECT TIMESTAMP '2024-05-09 01:02:03' AS ts, m_any_first(ts) AS b;
+----
+2024-05-09 01:02:03	any:TIMESTAMP
+
+query II
+SELECT DATE '2024-05-09' AS d, m_any_first(d) AS b;
+----
+2024-05-09	date:2024-05-09
+
+query II
+SELECT 'hello' AS s, m_int_first(s) AS a;
+----
+hello	any:VARCHAR
+
+query II
+SELECT 'hello' AS s, m_two_typed(s) AS c;
+----
+hello	str:hello
+
+query II
+SELECT 42 AS n, m_two_typed(n) AS c;
+----
+42	int:42
+
+# Uncastable alias against typed-only overloads fails cleanly with overload error
+statement error
+SELECT 3.14 AS f, m_two_typed(f);
+----
+does not support the supplied arguments
+
+# Temporal TIME_NS vs DATE overload
+query II
+SELECT DATE '2023-04-02' AS d, m_time_add(d, INTERVAL 1 DAY);
+----
+2023-04-02	2023-04-03 00:00:00
+
+query II
+SELECT TIME_NS '10:00:00' AS t, m_time_add(t, INTERVAL 1 HOUR);
+----
+10:00:00	11:00:00
+
+# WHERE clause with lateral SELECT aliases
+query I
+SELECT DATE '2023-04-02' AS d WHERE m_int_first(d) = 'any:DATE';
+----
+2023-04-02
+
+query I
+SELECT 'hello' AS s WHERE m_two_typed(s) = 'str:hello';
+----
+hello
+
+# ORDER BY clause with lateral SELECT aliases
+query I
+SELECT 'hello' AS s ORDER BY m_int_first(s);
+----
+hello
+
+query I
+SELECT s_raw AS s FROM (VALUES ('b'), ('a')) t(s_raw) ORDER BY m_two_typed(s);
+----
+a
+b
+
+# Chained lateral aliases and expressions over aliases (in SELECT and WHERE)
+query III
+SELECT 3.14 AS f, f + 1 AS g, m_int_first(g) AS a;
+----
+3.14	4.14	any:DECIMAL(13,2)
+
+query II
+SELECT 3.14 AS f, f + 1 AS g WHERE m_int_first(g) = 'any:DECIMAL(13,2)';
+----
+3.14	4.14
+
+query II
+SELECT 'hi' AS s, m_int_first(s || '!') AS a;
+----
+hi	any:VARCHAR
+
+query II
+SELECT {'a': 3.14} AS st, m_int_first((st).a) AS a;
+----
+{'a': 3.14}	any:DECIMAL(3,2)
+
+# Typed TINYINT macro rejects INTEGER alias (matching direct literal 42) and accepts TINYINT / NULL aliases
+statement ok
+CREATE MACRO m_only_tiny(x TINYINT) AS x;
+
+statement error
+SELECT 42 AS n, m_only_tiny(n);
+----
+does not support the supplied arguments
+
+query II
+SELECT 42::TINYINT AS n, m_only_tiny(n);
+----
+42	42
+
+query III
+SELECT 42::TINYINT AS n, n AS n2, m_only_tiny(n2);
+----
+42	42	42
+
+query II
+SELECT NULL AS n, m_only_tiny(n);
+----
+NULL	NULL
+
+# Named arguments with lateral aliases
+statement ok
+CREATE MACRO m_named(x INT, y VARCHAR) AS 'int_str', (x DOUBLE, y VARCHAR) AS 'dbl_str';
+
+query III
+SELECT 3.14::DOUBLE AS f, 'hi' AS s, m_named(y := s, x := f);
+----
+3.14	hi	dbl_str
+
+# Nested macro calls and alias defined via a macro (in SELECT and WHERE)
+statement ok
+CREATE MACRO m_id(x INT) AS x, (x) AS x;
+
+statement ok
+CREATE MACRO m_outer(x INT) AS 'outer_int:' || m_int_first(x), (x) AS 'outer_any:' || m_int_first(x);
+
+query III
+SELECT 3.14 AS f, m_id(f) AS g, m_outer(g);
+----
+3.14	3.14	outer_any:any:DECIMAL(3,2)
+
+query II
+SELECT 3.14 AS f, m_id(f) AS g WHERE m_int_first(g) = 'any:DECIMAL(3,2)';
+----
+3.14	3.14
+
+query II
+SELECT 'hello' AS s, m_int_first(s) AS res WHERE res = 'any:VARCHAR';
+----
+hello	any:VARCHAR
+
+# FROM-clause column shadows SELECT alias unless qualified with alias.
+query III
+SELECT a::VARCHAR AS a, m_int_first(a), m_int_first(alias.a) FROM (SELECT 1 AS a);
+----
+1	int:1	any:VARCHAR
+
+query I
+SELECT a::VARCHAR AS a FROM (SELECT 1 AS a) WHERE m_int_first(a) = 'int:1' AND m_int_first(alias.a) = 'any:VARCHAR';
+----
+1
+
+# Aggregate and window aliases in SELECT, HAVING, and QUALIFY
+statement ok
+CREATE TABLE agg_t(k INT, v DOUBLE);
+
+statement ok
+INSERT INTO agg_t VALUES (1, 3.14), (1, 2.5), (2, 1.5);
+
+query III
+SELECT k, sum(v) AS s, m_int_first(s) FROM agg_t GROUP BY k ORDER BY k;
+----
+1	5.64	any:DOUBLE
+2	1.5	any:DOUBLE
+
+query II
+SELECT k, sum(v) AS s FROM agg_t GROUP BY k HAVING m_int_first(s) = 'any:DOUBLE' ORDER BY k;
+----
+1	5.64
+2	1.5
+
+# In HAVING, SELECT alias shadows ungrouped FROM column, while grouped FROM column takes precedence
+query I
+SELECT 3.14 AS k FROM (SELECT 1 AS k) t HAVING m_int_first(k) = 'any:DECIMAL(3,2)';
+----
+3.14
+
+query I
+SELECT k::VARCHAR AS k FROM (SELECT 1 AS k) t GROUP BY t.k HAVING m_int_first(k) = 'int:1';
+----
+1
+
+# Lambda parameter shadows SELECT alias in HAVING
+query I
+SELECT 3.14 AS s FROM (VALUES (1)) t(a) HAVING list_transform([1], lambda s: m_int_first(s))[1] = 'int:1';
+----
+3.14
+
+# Window alias in SELECT and lateral alias in QUALIFY
+query III
+SELECT k, row_number() OVER (ORDER BY k, v) AS rn, m_int_first(rn) FROM agg_t ORDER BY rn;
+----
+1	1	any:BIGINT
+1	2	any:BIGINT
+2	3	any:BIGINT
+
+query II
+SELECT 3.14 AS f, row_number() OVER (ORDER BY k, v) AS rn FROM agg_t QUALIFY m_int_first(f) = 'any:DECIMAL(3,2)' AND rn = 1;
+----
+3.14	1
+
+# Forward, subquery, volatile, and cyclic alias errors are preserved
+statement error
+SELECT m_int_first(later) AS a, 3.14 AS later;
+----
+cannot be referenced before it is defined
+
+statement error
+SELECT (SELECT 3.14) AS sq, m_int_first(sq);
+----
+has a subquery
+
+statement error
+SELECT random() AS r, m_int_first(r);
+----
+has side effects
+
+statement error
+SELECT alias.y AS x, alias.x AS y WHERE m_int_first(x) = 'a';
+----
+Binder Error
+
+# Speculative binding does not mark volatile aliases as referenced when the macro ignores the argument
+statement ok
+CREATE MACRO m_ignore(x INT) AS 'int', (x) AS 'any';
+
+query I
+SELECT res FROM (SELECT random() AS r, m_ignore(r) AS res);
+----
+any
+
+query I
+SELECT r IS NOT NULL FROM (SELECT random() AS r WHERE m_ignore(r) = 'any');
+----
+true

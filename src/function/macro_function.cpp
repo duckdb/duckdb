@@ -14,10 +14,108 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 
 namespace duckdb {
+
+namespace {
+
+//! Speculative ExpressionBinder used during macro overload selection to determine argument types.
+//! Resolves SELECT-list aliases through the calling binder without mutating binder or SelectBindState state.
+class MacroArgBinder : public ExpressionBinder {
+public:
+	MacroArgBinder(Binder &binder, ClientContext &context, optional_ptr<const ExpressionBinder> calling_binder_p)
+	    : ExpressionBinder(binder, context), calling_binder(calling_binder_p) {
+	}
+
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression = false) override {
+		if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF && calling_binder) {
+			auto &col_ref = expr.Cast<ColumnRefExpression>();
+			if (calling_binder->PreferSpeculativeAliasOverColumn(col_ref, depth)) {
+				if (!col_ref.IsQualified()) {
+					auto lambda_ref =
+					    LambdaRefExpression::FindMatchingBinding(lambda_bindings, col_ref.GetColumnName());
+					if (lambda_ref) {
+						return ExpressionBinder::BindExpression(lambda_ref->Cast<LambdaRefExpression>(), depth);
+					}
+					auto value_function = GetSQLValueFunction(col_ref.GetColumnName());
+					if (value_function) {
+						return BindExpression(*value_function, depth);
+					}
+				}
+				BindResult alias_result;
+				if (TryResolveAliasReference(col_ref, depth, root_expression, alias_result)) {
+					return alias_result;
+				}
+			}
+		}
+		return ExpressionBinder::BindExpression(expr, depth, root_expression);
+	}
+
+	bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
+	                              BindResult &result) override {
+		if (!calling_binder) {
+			return false;
+		}
+		optional_idx alias_index;
+		optional_ptr<const ParsedExpression> alias_expr;
+		LogicalType bound_type = LogicalType::INVALID;
+		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_type)) {
+			return false;
+		}
+		// Already-bound non-literal expressions (including aggregates, windows, and complex chains) already have
+		// their exact return type; only re-bind constants/column refs to preserve literal narrowing semantics.
+		if (bound_type.id() != LogicalTypeId::INVALID &&
+		    (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
+		                     alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
+			result = BindResult(make_uniq<BoundReferenceExpression>(std::move(bound_type), 0ULL));
+			return true;
+		}
+		if (alias_index.IsValid()) {
+			if (!visited_select_indexes.insert(alias_index.GetIndex()).second) {
+				return false;
+			}
+		}
+		if (alias_expr) {
+			result = BindExpression(*alias_expr, depth, false);
+		}
+		if (alias_index.IsValid()) {
+			visited_select_indexes.erase(alias_index.GetIndex());
+		}
+		if ((!alias_expr || result.HasError()) && bound_type.id() != LogicalTypeId::INVALID) {
+			result = BindResult(make_uniq<BoundReferenceExpression>(std::move(bound_type), 0ULL));
+		}
+		return true;
+	}
+
+	bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                optional_ptr<const ParsedExpression> &alias_expr,
+	                                LogicalType &bound_type) const override {
+		if (!calling_binder) {
+			return false;
+		}
+		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_type)) {
+			return false;
+		}
+		if (alias_index.IsValid() &&
+		    visited_select_indexes.find(alias_index.GetIndex()) != visited_select_indexes.end()) {
+			return false;
+		}
+		return true;
+	}
+
+	bool PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const override {
+		return calling_binder && calling_binder->PreferSpeculativeAliasOverColumn(colref, depth);
+	}
+
+private:
+	optional_ptr<const ExpressionBinder> calling_binder;
+	unordered_set<idx_t> visited_select_indexes;
+};
+
+} // namespace
 
 MacroFunction::MacroFunction(MacroType type) : type(type) {
 }
@@ -51,7 +149,7 @@ MacroBindResult MacroFunction::BindMacroFunction(
     const FunctionExpression &function_expr, vector<unique_ptr<ParsedExpression>> &positional_arguments,
     InsertionOrderPreservingMap<unique_ptr<ParsedExpression>, Identifier, identifier_map_t<idx_t>> &named_arguments,
     idx_t depth, optional_ptr<const ExpressionBinder> calling_binder) {
-	ExpressionBinder expr_binder(binder, binder.context);
+	MacroArgBinder expr_binder(binder, binder.context, calling_binder);
 	if (calling_binder) {
 		// binding an argument can expand the macro again: continue the expression depth of the call
 		expr_binder.ContinueStackDepth(*calling_binder);

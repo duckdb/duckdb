@@ -40,4 +40,27 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 	return true;
 }
 
+bool SelectBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+                                              optional_ptr<const ParsedExpression> &alias_expr,
+                                              LogicalType &bound_type) const {
+	if (!ExpressionBinder::IsPotentialAlias(colref)) {
+		return false;
+	}
+	const auto &alias_name = colref.ColumnNames().back();
+	auto entry = node.bind_state.alias_map.find(alias_name);
+	if (entry == node.bind_state.alias_map.end()) {
+		return false;
+	}
+	auto idx = entry->second;
+	if (idx >= node.bound_column_count || node.bind_state.AliasHasSubquery(idx)) {
+		return false;
+	}
+	alias_index = idx;
+	if (idx < node.bind_state.original_expressions.size()) {
+		alias_expr = node.bind_state.original_expressions[idx].get();
+	}
+	bound_type = TryGetBoundAliasType(idx);
+	return true;
+}
+
 } // namespace duckdb
