@@ -190,3 +190,55 @@ SELECT (stats(a)).approx_unique BETWEEN 200 AND 1000,
 FROM t_alter LIMIT 1;
 ----
 true	1
+
+# In-transaction UPDATE that changes distinct values must not reuse stale local DistinctStatistics.
+statement ok
+CREATE TABLE t_upd_ndv (v BIGINT, k BIGINT);
+
+statement ok
+INSERT INTO t_upd_ndv VALUES (-1, -1);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_upd_ndv SELECT 42, i FROM range(2000) r(i);
+
+statement ok
+UPDATE t_upd_ndv SET v = k WHERE k >= 0;
+
+statement ok
+COMMIT;
+
+query I
+SELECT (stats(v)).approx_unique::BIGINT > 1000 FROM t_upd_ndv LIMIT 1;
+----
+true
+
+# In-transaction UPDATE followed by ALTER TABLE must also propagate has_updates and recompute distinct stats.
+statement ok
+CREATE TABLE t_upd_alter (v BIGINT, k BIGINT);
+
+statement ok
+INSERT INTO t_upd_alter VALUES (-1, -1);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO t_upd_alter SELECT 42, i FROM range(2000) r(i);
+
+statement ok
+UPDATE t_upd_alter SET v = k WHERE k >= 0;
+
+statement ok
+ALTER TABLE t_upd_alter ADD COLUMN extra INTEGER DEFAULT 7;
+
+statement ok
+COMMIT;
+
+query II
+SELECT (stats(v)).approx_unique::BIGINT > 1000, (stats(extra)).approx_unique
+FROM t_upd_alter LIMIT 1;
+----
+true	1
