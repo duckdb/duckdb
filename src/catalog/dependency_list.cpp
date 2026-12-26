@@ -10,33 +10,21 @@
 namespace duckdb {
 
 uint64_t LogicalDependencyHashFunction::operator()(const LogicalDependency &a) const {
-	auto &name = a.entry.name;
-	auto &type = a.entry.type;
-	auto &catalog = a.catalog;
-
-	hash_t hash = duckdb::Hash(name.c_str());
-	for (auto &schema : a.entry.schema_path) {
-		hash = CombineHash(hash, duckdb::Hash(schema.c_str()));
+	auto &entry = a.entry;
+	hash_t hash = entry.name.Hash();
+	for (auto &schema : entry.schema_path) {
+		hash = CombineHashScalar(hash, schema.Hash());
 	}
-	hash = CombineHash(hash, duckdb::Hash(catalog.c_str()));
-	hash = CombineHash(hash, duckdb::Hash<uint8_t>(static_cast<uint8_t>(type)));
+	if (!entry.table.empty()) {
+		hash = CombineHashScalar(hash, entry.table.Hash());
+	}
+	hash = CombineHashScalar(hash, a.catalog.Hash());
+	hash = CombineHashScalar(hash, duckdb::Hash<uint8_t>(static_cast<uint8_t>(entry.type)));
 	return hash;
 }
 
 bool LogicalDependencyEquality::operator()(const LogicalDependency &a, const LogicalDependency &b) const {
-	if (a.entry.type != b.entry.type) {
-		return false;
-	}
-	if (a.entry.name != b.entry.name) {
-		return false;
-	}
-	if (a.entry.schema_path != b.entry.schema_path) {
-		return false;
-	}
-	if (a.catalog != b.catalog) {
-		return false;
-	}
-	return true;
+	return a.entry == b.entry && a.catalog == b.catalog;
 }
 
 LogicalDependency::LogicalDependency() : entry(), catalog() {
