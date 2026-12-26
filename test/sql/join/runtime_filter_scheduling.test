@@ -119,9 +119,9 @@ SELECT count(*) FROM (
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
     SELECT k,count(*) n FROM probe GROUP BY k
-) p JOIN (SELECT i AS lo,i+5 AS hi FROM range(100) t(i)) b ON p.k>b.lo AND p.k<b.hi;
+) p JOIN (SELECT k AS lo,k+10 AS hi FROM second_build) b ON p.k>b.lo AND p.k<b.hi;
 ----
-analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 105,.*
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 9,.*
 
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
@@ -134,17 +134,17 @@ EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM (
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 26,.*
 
-query I
-WITH shared_cte AS MATERIALIZED (
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) WITH shared_cte AS MATERIALIZED (
     SELECT i AS k,i+3 AS hi FROM range(50000) t(i)
 )
 SELECT count(*) FROM (
-    SELECT k,count(*) n FROM shared_cte GROUP BY k
+    SELECT k,count(*) n FROM (SELECT k FROM probe UNION ALL SELECT k FROM shared_cte) GROUP BY k
 ) p JOIN (
-    SELECT k AS lo,hi FROM shared_cte WHERE k<10
+    SELECT k AS lo,hi FROM shared_cte WHERE k%50000=42
 ) b ON p.k>b.lo AND p.k<b.hi;
 ----
-20
+analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*[.]probe"[^}]*},\s*"intermediate_rows": 2,.*
 
 statement ok
 RESET nested_loop_join_threshold;
