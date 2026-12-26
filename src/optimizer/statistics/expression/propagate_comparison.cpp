@@ -42,19 +42,8 @@ FilterPropagateResult StatisticsPropagator::PropagateComparison(const BaseStatis
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	switch (lstats_type) {
-	case StatisticsType::NUMERIC_STATS: {
-		if (lstats.GetType() == rstats.GetType()) {
-			return NumericStats::PropagateComparison(lstats, rstats, comparison);
-		}
-		if (!NumericStats::HasMinMax(lstats) || !NumericStats::HasMinMax(rstats)) {
-			// no stats available: nothing to prune
-			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		}
-		const bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
-		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats),
-		                                                 NumericStats::Min(rstats), NumericStats::Max(rstats),
-		                                                 comparison, has_null);
-	}
+	case StatisticsType::NUMERIC_STATS:
+		return NumericStats::PropagateComparison(lstats, rstats, comparison);
 	case StatisticsType::STRING_STATS: {
 		if (lstats.GetType() != rstats.GetType()) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;

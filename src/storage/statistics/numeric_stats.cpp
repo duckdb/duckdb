@@ -398,13 +398,17 @@ static FilterPropagateResult PropagateComparisonTemplated(const BaseStatistics &
 
 FilterPropagateResult NumericStats::PropagateComparison(const BaseStatistics &lstats, const BaseStatistics &rstats,
                                                         ExpressionType comparison) {
-	D_ASSERT(lstats.GetType() == rstats.GetType());
 	auto &ldata = NumericStats::GetDataUnsafe(lstats);
 	auto &rdata = NumericStats::GetDataUnsafe(rstats);
 	if (!ldata.has_min || !ldata.has_max || !rdata.has_min || !rdata.has_max) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	const bool has_null = lstats.CanHaveNull() || rstats.CanHaveNull();
+	if (lstats.GetType() != rstats.GetType()) {
+		return BaseStatistics::PropagateComparisonBounds(NumericStats::Min(lstats), NumericStats::Max(lstats),
+		                                                 NumericStats::Min(rstats), NumericStats::Max(rstats),
+		                                                 comparison, has_null);
+	}
 	return DispatchNumericType(lstats.GetType().InternalType(), [&]([[maybe_unused]] auto tag) {
 		using T = typename decltype(tag)::type;
 		return PropagateComparisonTemplated<T>(lstats, rstats, comparison, has_null);

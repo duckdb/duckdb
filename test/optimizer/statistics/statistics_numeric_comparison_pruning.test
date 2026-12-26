@@ -135,6 +135,26 @@ SELECT count(*) FROM db.string_same_prefix WHERE a = b;
 ----
 2048
 
+# An all-0xFF blob longer than the stored prefix has no usable max; min(a) >= max(b) still disproves a < b
+statement ok
+CREATE TABLE db.blob_missing_max AS
+SELECT CASE range // 2048 WHEN 0 THEN from_hex(repeat('FF', 20)) ELSE 'a'::BLOB END AS a,
+       CASE range // 2048 WHEN 0 THEN '\x01'::BLOB ELSE 'b'::BLOB END AS b
+FROM range(4096);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN ANALYZE SELECT a FROM db.blob_missing_max WHERE a < b;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 2.*
+
+query I
+SELECT count(*) FROM db.blob_missing_max WHERE a < b;
+----
+2048
+
 # UUID / ENUM compare as their integer physical types
 statement ok
 CREATE TABLE db.uuid_values AS
