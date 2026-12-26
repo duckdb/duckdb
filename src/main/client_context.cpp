@@ -37,6 +37,7 @@
 #include "duckdb/parser/statement/prepare_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/parallel/task_notifier.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/planner_extension.hpp"
@@ -815,6 +816,7 @@ unique_ptr<QueryResult> ClientContext::ExecuteTransactionStatementInternal(Clien
 	auto result = EmptyResultInternal(StatementType::TRANSACTION_STATEMENT, std::move(properties),
 	                                  {LogicalType::BOOLEAN}, {Identifier("Success")}, parameters.format);
 	try {
+		TaskNotifier task_notifier {&GetContext()};
 		InterruptCheck();
 		RunTransactionStatementInternal(info);
 	} catch (std::exception &ex) {

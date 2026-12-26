@@ -9,7 +9,9 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
+#include "duckdb/main/profiler/profiler_print_format.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/main/result_format.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/parallel/task_notifier.hpp"
 #include "duckdb/planner/planner_extension.hpp"
@@ -819,16 +821,18 @@ TEST_CASE("Transaction statement direct execution preserves result metadata and 
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 
 	// Submit() with Close() does not execute the transaction statement eagerly
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	auto submitted = con.Submit("BEGIN TRANSACTION");
 	REQUIRE_NO_FAIL(*submitted);
 	submitted->Close();
 	REQUIRE(con.context->transaction.IsAutoCommit());
 	REQUIRE_FALSE(con.context->transaction.HasActiveTransaction());
+	REQUIRE_NO_FAIL(con.Query("RESET threads"));
 
 	// Unexpected bound arguments fall back to the planner/parameter validation path
 	auto excess_args = con.Query("BEGIN TRANSACTION", 42);
 	REQUIRE_FAIL(excess_args);
-	REQUIRE_THAT(excess_args->GetError(), Contains("excess parameters"));
+	REQUIRE_THAT(excess_args->GetError(), Contains("Expected 0, got 1"));
 	REQUIRE(con.context->transaction.IsAutoCommit());
 	REQUIRE_FALSE(con.context->transaction.HasActiveTransaction());
 
@@ -957,4 +961,64 @@ TEST_CASE("Transaction statement falls back for planner, optimizer, and rebind h
 		REQUIRE_NO_FAIL(con.Query("COMMIT"));
 		REQUIRE(collector_calls == 2);
 	}
+}
+
+namespace {
+
+struct InterruptAtStatementBegin : ClientContextState {
+	bool enabled = false;
+
+	void StatementBegin(ClientContext &context) override {
+		if (enabled) {
+			context.Interrupt();
+		}
+	}
+};
+
+class FailingCollectionFormat : public ChunkFormat {
+public:
+	unique_ptr<RetainedResultCollection> CreateCollection(ClientContext &, ResultFormatGlobalState &,
+	                                                      const ResultFormatContext &) override {
+		throw InvalidInputException("no collection");
+	}
+};
+
+} // namespace
+
+TEST_CASE("Transaction statement direct execution keeps the profile of the operator", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET enable_profiling='no_output'"));
+	REQUIRE_NO_FAIL(con.Query("SET profiling_coverage='all'"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_THAT(con.GetProfilingInformation(ProfilerPrintFormat::JSON()), Contains("\"type\": \"TRANSACTION\""));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+}
+
+TEST_CASE("Transaction statement direct execution does not commit after an interrupt or a failing format", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db), reader(db);
+	auto state = make_shared_ptr<InterruptAtStatementBegin>();
+	con.context->GetContext().GetRegisteredState().Insert("interrupt", state);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(i INTEGER)"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (1)"));
+	state->enabled = true;
+	auto interrupted = con.Query("COMMIT");
+	state->enabled = false;
+	REQUIRE_FAIL(interrupted);
+	REQUIRE_THAT(interrupted->GetError(), Contains("Interrupted"));
+	auto visible = reader.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(visible, 0, {0}));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (2)"));
+	auto failed = con.Query("COMMIT", make_shared_ptr<FailingCollectionFormat>());
+	REQUIRE_FAIL(failed);
+	REQUIRE_THAT(failed->GetError(), Contains("no collection"));
+	visible = reader.Query("SELECT count(*) FROM t");
+	REQUIRE(CHECK_COLUMN(visible, 0, {0}));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
