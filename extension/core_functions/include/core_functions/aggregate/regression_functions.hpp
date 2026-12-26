@@ -79,7 +79,7 @@ struct RegrSXXFun {
 	static constexpr const char *Name = "regr_sxx";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the sum of squares of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.";
-	static constexpr const char *Example = "REGR_COUNT(y, x) * VAR_POP(x)";
+	static constexpr const char *Example = "regr_sxx(y, x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -99,7 +99,7 @@ struct RegrSYYFun {
 	static constexpr const char *Name = "regr_syy";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the sum of squares of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.";
-	static constexpr const char *Example = "REGR_COUNT(y, x) * VAR_POP(y)";
+	static constexpr const char *Example = "regr_syy(y, x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();

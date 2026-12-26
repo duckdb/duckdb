@@ -51,7 +51,7 @@
         "name": "regr_sxx",
         "parameters": "y,x",
         "description": "Returns the sum of squares of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "REGR_COUNT(y, x) * VAR_POP(x)",
+        "example": "regr_sxx(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
     },
@@ -67,7 +67,7 @@
         "name": "regr_syy",
         "parameters": "y,x",
         "description": "Returns the sum of squares of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "REGR_COUNT(y, x) * VAR_POP(y)",
+        "example": "regr_syy(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"
     }
