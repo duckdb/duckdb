@@ -146,6 +146,7 @@
 #include "duckdb/function/aggregate_function_types.hpp"
 #include "duckdb/function/aggregate_state_serialization.hpp"
 #include "duckdb/function/arg_properties.hpp"
+#include "duckdb/function/cast_rules.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/function/function.hpp"
@@ -7939,6 +7940,24 @@ struct EnumStringInfo<UnionInvalidReason> {
 
 template const char *EnumUtil::ToChars<UnionInvalidReason>(UnionInvalidReason value);
 template UnionInvalidReason EnumUtil::FromString<UnionInvalidReason>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<UnionMemberRule> {
+	static constexpr const char *NAME = "UnionMemberRule";
+	static constexpr uint32_t COUNT = 2;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(UnionMemberRule::REQUIRE_IMPLICIT), "REQUIRE_IMPLICIT" },
+		{ static_cast<uint32_t>(UnionMemberRule::IGNORE_EXPLICIT), "IGNORE_EXPLICIT" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<UnionMemberRule>(UnionMemberRule value);
+template UnionMemberRule EnumUtil::FromString<UnionMemberRule>(const char *value);
 
 namespace {
 template <>
