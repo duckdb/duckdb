@@ -1630,8 +1630,13 @@ void RowGroup::FinalizeAppend(RowGroupAppendState &state) {
 }
 
 void RowGroup::CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count) {
-	auto &vinfo = GetOrCreateVersionInfo();
-	vinfo.CleanupAppend(lowest_visibility_bound, start, count);
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (!vinfo) {
+		return;
+	}
+	// once the row group is full it accepts no further appends, so empty allocator buffers can be released
+	bool remove_empty_buffers = this->count.load() >= GetRowGroupSize();
+	vinfo->CleanupAppend(lowest_visibility_bound, start, count, remove_empty_buffers);
 }
 
 void RowGroup::Update(TransactionData transaction, DuckTableEntry &table_entry, DataChunk &update_chunk, row_t *ids,
