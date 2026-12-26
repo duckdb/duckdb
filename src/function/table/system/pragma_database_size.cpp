@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 
@@ -10,6 +11,7 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/storage/storage_info.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

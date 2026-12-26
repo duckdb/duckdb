@@ -4,9 +4,6 @@
 
 load {TEST_DIR}/test_reclaim_space.db
 
-statement ok
-PRAGMA force_checkpoint;
-
 # Force overflow blocks instead of compressing the repeated string into a single segment.
 statement ok
 SET force_compression = 'uncompressed';
@@ -69,6 +66,14 @@ query I
 SELECT a = repeat('a', 1000010) FROM test
 ----
 true
+
+# the shutdown checkpoint can move the catalog to a fresh block when its chain block cannot be
+# refilled; one more update-checkpoint cycle reclaims it before the final comparison
+statement ok
+UPDATE test SET a=concat(a, 'a')
+
+statement ok
+CHECKPOINT
 
 query I nosort expected_blocks
 SELECT used_blocks FROM pragma_database_size() WHERE database_name = current_database();

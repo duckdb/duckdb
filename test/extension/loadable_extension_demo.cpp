@@ -1,3 +1,9 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/function/window_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -47,6 +53,7 @@
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb; // NOLINT
 

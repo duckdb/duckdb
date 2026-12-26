@@ -1,0 +1,36 @@
+diff --git a/src/lance_delete.cpp b/src/lance_delete.cpp
+index de738b2..5c33870 100644
+--- a/src/lance_delete.cpp
++++ b/src/lance_delete.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/execution/physical_plan_generator.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/planner/operator/logical_delete.hpp"
+ #include "duckdb/planner/operator/logical_filter.hpp"
+diff --git a/src/lance_filter_ir.cpp b/src/lance_filter_ir.cpp
+index 1b3d041..7dfe5ec 100644
+--- a/src/lance_filter_ir.cpp
++++ b/src/lance_filter_ir.cpp
+@@ -4,6 +4,7 @@
+ #include "lance_expr_ir.hpp"
+ #include "duckdb/common/exception.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/planner/expression/bound_between_expression.hpp"
+ #include "duckdb/planner/expression/bound_cast_expression.hpp"
+ #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+diff --git a/src/lance_maintenance.cpp b/src/lance_maintenance.cpp
+index 5cac42d..12a055c 100644
+--- a/src/lance_maintenance.cpp
++++ b/src/lance_maintenance.cpp
+@@ -5,6 +5,7 @@
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/config.hpp"
+ #include "duckdb/main/database_manager.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
