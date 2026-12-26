@@ -212,7 +212,7 @@ struct LeastGreatestNestedState : public FunctionLocalState {
 		auto &children = expr.GetChildren();
 		vector<LogicalType> key_types;
 		for (idx_t i = 0; i < children.size(); i++) {
-			auto &type = children[i]->GetReturnType();
+			auto &type = expr.GetReturnType();
 			unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(type, i);
 			collated = ExpressionBinder::PushCollation(context, key, type) || collated;
 			key_types.push_back(key->GetReturnType());
