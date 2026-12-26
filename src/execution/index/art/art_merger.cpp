@@ -156,7 +156,7 @@ void ARTMerger::MergeLeaves(NodePtr &left_ptr, NodeEntry &entry) {
 		return;
 	}
 
-	// right is a Node7Leaf or Node15Leaf (<= 15 bytes); GetBytes requires a Node256Leaf::CAPACITY buffer.
+	// right is a Node7Leaf or Node15Leaf with at most 15 bytes. GetBytes requires a Node256Leaf::CAPACITY buffer.
 	array<uint8_t, Node256Leaf::CAPACITY> bytes;
 	const auto byte_count = entry.right_ptr.GetBytes(art, array_ptr<uint8_t>(bytes.data(), bytes.size()));
 	NodePtr::FreeNode(art, entry.right_ptr);

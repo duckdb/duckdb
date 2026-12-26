@@ -55,7 +55,8 @@ public:
 	void Merge(const Node256Leaf &other);
 
 private:
-	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr);
+	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr,
+	                           const array_ptr<const uint8_t> bytes);
 };
 
 } // namespace duckdb

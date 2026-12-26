@@ -14,7 +14,7 @@ statement ok
 INSERT INTO leaf_merge SELECT CASE WHEN i < 7 THEN 1 ELSE 100 END, i FROM range(256) t(i);
 
 statement ok
-INSERT INTO leaf_merge SELECT CASE WHEN i < 11 THEN 3 ELSE 100 END, i FROM range(256) t(i);
+INSERT INTO leaf_merge SELECT CASE WHEN i BETWEEN 100 AND 110 THEN 3 ELSE 100 END, i FROM range(256) t(i);
 
 statement ok
 INSERT INTO leaf_merge SELECT CASE WHEN i < 15 THEN 5 ELSE 100 END, i FROM range(256) t(i);
@@ -26,7 +26,7 @@ statement ok
 INSERT INTO leaf_merge SELECT CASE WHEN i < 18 THEN 9 ELSE 100 END, i FROM range(256) t(i);
 
 statement ok
-INSERT INTO leaf_merge SELECT CASE WHEN i < 20 THEN 11 ELSE 100 END, i FROM range(256) t(i);
+INSERT INTO leaf_merge SELECT CASE WHEN i < 16 THEN 11 ELSE 100 END, i FROM range(256) t(i);
 
 statement ok
 INSERT INTO leaf_merge SELECT CASE WHEN i < 35 THEN 13 ELSE 100 END, i FROM range(256) t(i);
@@ -39,7 +39,7 @@ INSERT INTO leaf_merge SELECT 17, i FROM range(256) t(i);
 
 # Padding keys align each test key across a 2048-row chunk boundary:
 # k=1: 3+4 (7->7), k=3: 5+6 (7->15), k=5: 10+5 (15+7->15), k=7: 5+10 (7+15->15, swapped),
-# k=9: 12+6 (15+7->256), k=11: 10+10 (15+15->256), k=13: 30+5 (256+7->256),
+# k=9: 12+6 (15+7->256), k=11: 8+8 (15+15->256), k=13: 30+5 (256+7->256),
 # k=15: 10+30 (15+256->256, swapped), k=17: 128+128 (256+256->256).
 statement ok
 INSERT INTO leaf_merge SELECT 0, 0 FROM range(2045);
@@ -57,10 +57,10 @@ statement ok
 INSERT INTO leaf_merge SELECT 8, 0 FROM range(2026);
 
 statement ok
-INSERT INTO leaf_merge SELECT 10, 0 FROM range(2032);
+INSERT INTO leaf_merge SELECT 10, 0 FROM range(2034);
 
 statement ok
-INSERT INTO leaf_merge SELECT 12, 0 FROM range(2008);
+INSERT INTO leaf_merge SELECT 12, 0 FROM range(2010);
 
 statement ok
 INSERT INTO leaf_merge SELECT 14, 0 FROM range(2033);
@@ -84,7 +84,7 @@ SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 1;
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 3;
 ----
-11	55	0	10
+11	1155	100	110
 
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 5;
@@ -104,7 +104,7 @@ SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 9;
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 11;
 ----
-20	190	0	19
+16	120	0	15
 
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 13;
@@ -139,7 +139,7 @@ SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 1;
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 3;
 ----
-5	25	1	9
+5	525	101	109
 
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 5;
@@ -159,7 +159,7 @@ SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 9;
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 11;
 ----
-10	100	1	19
+8	64	1	15
 
 query IIII
 SELECT count(*), sum(v), min(v), max(v) FROM leaf_merge WHERE k = 13;

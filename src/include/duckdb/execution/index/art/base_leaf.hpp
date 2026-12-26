@@ -108,7 +108,8 @@ public:
 	static void DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
 private:
-	static void GrowNode7Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node7_leaf_ptr);
+	static void GrowNode7Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node7_leaf_ptr,
+	                          const array_ptr<const uint8_t> bytes);
 	//! We shrink at <= Node48::SHRINK_THRESHOLD.
 	static void ShrinkNode256Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node256_leaf_ptr);
 };

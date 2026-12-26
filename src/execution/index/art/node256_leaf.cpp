@@ -106,7 +106,8 @@ void Node256Leaf::Merge(const Node256Leaf &other) {
 	count = UnsafeNumericCast<uint16_t>(count + other.count);
 }
 
-void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr) {
+void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr,
+                                 const array_ptr<const uint8_t> bytes) {
 	{
 		NodeHandle n15_handle(art, node15_leaf_ptr);
 		auto &n15 = n15_handle.Get<Node15Leaf>();
@@ -115,11 +116,8 @@ void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &n
 		auto &n256 = n256_handle.Get<Node256Leaf>();
 		node256_leaf_ptr.SetGateStatus(node15_leaf_ptr.GetGateStatus());
 
-		n256.count = n15.count;
-		ValidityMask mask(&n256.mask[0], Node256::CAPACITY);
-		for (uint8_t i = 0; i < n15.count; i++) {
-			mask.SetValid(n15.key[i]);
-		}
+		n256.InsertBytes(array_ptr<const uint8_t>(n15.key, n15.count));
+		n256.InsertBytes(bytes);
 	}
 	NodePtr::FreeNode(art, node15_leaf_ptr);
 }
