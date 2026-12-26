@@ -186,4 +186,4 @@ CSV Reader function option null and nullstr are aliases, only one can be supplie
 statement error
 COPY data TO '{TEMP_DIR}/multiple_nulls.csv' (NULL 'none', NULLSTR 'null');
 ----
-CSV Reader function option null and nullstr are aliases, only one can be supplied
+CSV Writer function option null and nullstr are aliases, only one can be supplied

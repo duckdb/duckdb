@@ -483,7 +483,8 @@ bool CSVReaderOptions::SetBaseOption(Context &context, const Identifier &loption
 		SetHeader(ParseBoolean(context, value, loption));
 	} else if (loption == "nullstr" || loption == "null") {
 		if (null_str_set) {
-			throw BinderException("CSV Reader function option null and nullstr are aliases, only one can be supplied");
+			throw BinderException("CSV %s function option null and nullstr are aliases, only one can be supplied",
+			                      write_option ? "Writer" : "Reader");
 		}
 		null_str_set = true;
 		auto &child_type = value.type();
