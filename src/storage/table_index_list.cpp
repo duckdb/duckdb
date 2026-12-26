@@ -108,15 +108,8 @@ void TableIndexList::Clear() {
 		entries.swap(index_entries);
 		unbound_count = 0;
 	}
-	bool had_binding = false;
 	for (auto &entry : entries) {
-		if (entry->GetBindState() == IndexBindState::BINDING) {
-			had_binding = true;
-		}
 		entry->Retire();
-	}
-	if (had_binding) {
-		NotifyBindWaiters();
 	}
 }
 
@@ -287,7 +280,6 @@ void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const 
 
 void TableIndexList::RemoveIndex(idx_t index_oid) {
 	shared_ptr<IndexEntry> removed_entry;
-	bool was_binding = false;
 	{
 		annotated_lock_guard lock(index_entries_lock);
 		for (idx_t i = 0; i < index_entries.size(); i++) {
@@ -295,21 +287,17 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 			if (entry->GetIndexOid() != index_oid) {
 				continue;
 			}
-			auto bind_state = entry->GetBindState();
-			if (bind_state != IndexBindState::BOUND) {
+			if (entry->GetBindState() != IndexBindState::BOUND) {
 				unbound_count--;
 			}
-			was_binding = bind_state == IndexBindState::BINDING;
 			removed_entry = std::move(entry);
 			index_entries.erase_at(i);
 			break;
 		}
 	}
 	if (removed_entry) {
+		bind_cv.notify_all();
 		removed_entry->Retire();
-		if (was_binding) {
-			NotifyBindWaiters();
-		}
 	}
 }
 
@@ -467,11 +455,6 @@ shared_ptr<IndexEntry> TableIndexList::FindEntry(idx_t index_oid) const {
 	return nullptr;
 }
 
-void TableIndexList::NotifyBindWaiters() {
-	annotated_lock_guard<annotated_mutex> bind_guard(bind_lock);
-	bind_cv.notify_all();
-}
-
 void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, const optional<string> &index_type,
                           bool skip_mismatched_keys) {
 	{
@@ -515,14 +498,8 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		}
 		if (index_entry->GetBindState() == IndexBindState::BINDING) {
 			// Another thread is binding this index; wait until it finishes.
-			lock.unlock();
-			{
-				annotated_unique_lock<annotated_mutex> bind_guard(bind_lock);
-				bind_cv.wait(bind_guard, [&]() { return index_entry->GetBindState() != IndexBindState::BINDING; });
-			}
-			lock.lock();
+			bind_cv.wait(lock);
 			continue;
-
 		} else if (index_entry->GetBindState() == IndexBindState::UNBOUND) {
 			// We are the thread that'll bind the index.
 			index_entry->SetBindState(IndexBindState::BINDING);
@@ -555,7 +532,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 			// Leave the index unbound, so that a later attempt binds it instead of waiting for this one forever.
 			lock.lock();
 			index_entry->SetBindState(IndexBindState::UNBOUND);
-			NotifyBindWaiters();
+			bind_cv.notify_all();
 			throw;
 		}
 
@@ -563,7 +540,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		if (!bound_idx) {
 			// The index stays unbound, a write that has to maintain it refuses it.
 			index_entry->SetBindState(IndexBindState::UNBOUND);
-			NotifyBindWaiters();
+			bind_cv.notify_all();
 			skipped.push_back(index_entry);
 			continue;
 		}
@@ -575,7 +552,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		}
 		index_entry->CommitBind(std::move(bound_idx));
 		unbound_count--;
-		NotifyBindWaiters();
+		bind_cv.notify_all();
 	}
 }
 

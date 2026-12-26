@@ -171,14 +171,11 @@ private:
 	template <class>
 	friend class TableIndexIterationHelper;
 
-	void NotifyBindWaiters();
-
 	//! A shared lock to prevent concurrent changes to the index entries.
 	//! Fair, so that a steady stream of index scans cannot starve writers.
 	mutable StorageLock index_entries_lock;
 	//! Synchronizes threads waiting for an in-progress index bind to finish.
-	annotated_mutex bind_lock;
-	std::condition_variable bind_cv;
+	std::condition_variable_any bind_cv;
 	//! The index entries of the table.
 	vector<shared_ptr<IndexEntry>> index_entries DUCKDB_GUARDED_BY(index_entries_lock);
 	//! Contains the number of unbound indexes.
