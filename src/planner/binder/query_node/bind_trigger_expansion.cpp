@@ -85,29 +85,12 @@ unique_ptr<BoundStatement> Binder::TryExpandTriggers(QueryNode &node, TableCatal
 	}
 	if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
 		auto &insert_node = node.Cast<InsertQueryNode>();
-		if (insert_node.on_conflict_info) {
-			// INSERT ... ON CONFLICT / OR REPLACE / OR IGNORE rewrites into MERGE INTO during inner binding while
-			// `table` is in `trigger_expanded_tables`, which skips BindNode(MergeQueryNode)'s trigger guard.
-			// Reject before expanding INSERT triggers if the table also has UPDATE or DELETE triggers that would
-			// otherwise be silently bypassed.
-			bool has_update_or_delete_triggers = false;
-			table.ScanTriggers(txn, [&](CatalogEntry &entry) {
-				auto &trigger = entry.Cast<TriggerCatalogEntry>();
-				if (trigger.event_type == TriggerEventType::UPDATE_EVENT ||
-				    trigger.event_type == TriggerEventType::DELETE_EVENT) {
-					has_update_or_delete_triggers = true;
-				}
-			});
-			if (has_update_or_delete_triggers) {
-				throw NotImplementedException("MERGE INTO is not supported on tables with triggers");
-			}
-			if (insert_node.on_conflict_info->action_type != OnConflictAction::NOTHING) {
-				// Only AFTER triggers can carry REFERENCING NEW TABLE — BEFORE rejects it at CREATE time.
-				for (auto &trigger : after_triggers) {
-					if (!trigger.get().referencing_new_table.empty()) {
-						throw NotImplementedException(
-						    "ON CONFLICT DO UPDATE is not yet supported with REFERENCING NEW TABLE AS triggers");
-					}
+		if (insert_node.on_conflict_info && insert_node.on_conflict_info->action_type != OnConflictAction::NOTHING) {
+			// Only AFTER triggers can carry REFERENCING NEW TABLE — BEFORE rejects it at CREATE time.
+			for (auto &trigger : after_triggers) {
+				if (!trigger.get().referencing_new_table.empty()) {
+					throw NotImplementedException(
+					    "ON CONFLICT DO UPDATE is not yet supported with REFERENCING NEW TABLE AS triggers");
 				}
 			}
 		}
