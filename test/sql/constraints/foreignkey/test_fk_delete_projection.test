@@ -330,3 +330,33 @@ SELECT a, b, c, length(pad) FROM overlap_parent ORDER BY a;
 ----
 1	same	10	1
 2	same	20	1
+
+# 9. NULL keys fetched by earlier batches of the same statement must not hide a referenced key
+statement ok
+CREATE TABLE stale_parent (pad VARCHAR, u VARCHAR UNIQUE);
+
+statement ok
+CREATE TABLE stale_child (fk VARCHAR REFERENCES stale_parent (u));
+
+statement ok
+INSERT INTO stale_parent
+SELECT 'p_' || i, CASE WHEN i < 2048 THEN NULL ELSE 'unique_key_' || lpad(i::VARCHAR, 8, '0') END
+FROM range(5000) t(i);
+
+statement ok
+INSERT INTO stale_child VALUES ('unique_key_00004096');
+
+statement error
+DELETE FROM stale_parent;
+----
+key "fk: unique_key_00004096" is still referenced
+
+statement error
+UPDATE stale_parent SET u = u || '_moved';
+----
+key "fk: unique_key_00004096" is still referenced
+
+query II
+SELECT count(*), count(*) FILTER (WHERE u = 'unique_key_00004096') FROM stale_parent;
+----
+5000	1
