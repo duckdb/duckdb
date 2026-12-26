@@ -37,3 +37,37 @@ SELECT count(*), sum(amount*id), sum(id) FROM items WHERE flag='keep' AND amount
 
 statement ok
 ROLLBACK;
+
+# Unprojected filter-only columns proven always true by row-group zonemaps are skipped on both scan paths.
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO items VALUES (8197, -1, 'drop');
+
+query II
+SELECT count(*), sum(id) FROM items WHERE amount >= 0;
+----
+8197	33591306
+
+query II
+SELECT count(*), sum(id) FROM items WHERE amount >= 0 AND flag = 'keep';
+----
+1172	7203110
+
+statement ok
+DELETE FROM items WHERE id = 10;
+
+query II
+SELECT count(*), sum(id) FROM items WHERE amount >= 0;
+----
+8196	33591296
+
+statement ok
+ROLLBACK;
+
+# Late materialization keeps an optional filter on the unprojected amount column on the LHS scan.
+query II
+SELECT id, flag FROM items WHERE amount = 5 ORDER BY id DESC LIMIT 1;
+----
+8195	drop
