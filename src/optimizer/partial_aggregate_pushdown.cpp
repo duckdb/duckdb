@@ -788,11 +788,12 @@ static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalCompari
 
 static bool DECanRepeatAggregateState(const BoundAggregateExpression &aggr) {
 	auto &name = aggr.Function().GetName();
-	if (name == "decimal_average") {
+	if (name == "decimal_average" || name == "product") {
 		return false;
 	}
 	for (auto &child : aggr.GetChildren()) {
-		if (IsAggregateStateFromFunction(child->GetReturnType(), "decimal_average")) {
+		if (IsAggregateStateFromFunction(child->GetReturnType(), "decimal_average") ||
+		    IsAggregateStateFromFunction(child->GetReturnType(), "product")) {
 			return false;
 		}
 	}
