@@ -19,7 +19,8 @@ add_library_unity(
   perfect_hash_join_table.cpp
   physical_operator.cpp
   physical_plan_generator.cpp
-  row_id_deduplicator.cpp)
+  row_id_deduplicator.cpp
+  scan_filter_executor.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_execution>
     PARENT_SCOPE)

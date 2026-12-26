@@ -2,7 +2,7 @@
 #include "bound_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb.hpp"
-#include "duckdb/common/compressed_file_system.hpp"
+#include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/csv_writer.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -89,45 +89,6 @@ public:
 } // namespace duckdb
 
 namespace {
-
-class FailingInitializeStreamWrapper : public StreamWrapper {
-public:
-	void Initialize(Context &, CompressedFile &, bool) override {
-		throw IOException("Injected compressed stream initialization failure");
-	}
-
-	bool Read(StreamData &) override {
-		return true;
-	}
-
-	void Write(CompressedFile &, StreamData &, data_ptr_t, int64_t) override {
-	}
-
-	void Close() override {
-	}
-};
-
-class FailingInitializeCompressedFileSystem : public CompressedFileSystem {
-public:
-	string GetName() const override {
-		return "FailingInitializeCompressedFileSystem";
-	}
-	FileCompressionType GetCompressionType() override {
-		return FileCompressionType("failing_initialize");
-	}
-
-	unique_ptr<StreamWrapper> CreateStream() override {
-		return make_uniq<FailingInitializeStreamWrapper>();
-	}
-
-	idx_t InBufferSize() override {
-		return 64;
-	}
-
-	idx_t OutBufferSize() override {
-		return 64;
-	}
-};
 
 class TrackingWriteFileSystem : public LocalFileSystem {
 public:
@@ -2380,8 +2341,10 @@ TEST_CASE("AsyncFileWriter rejects negative sequential writes without accounting
 }
 
 TEST_CASE("Compressed initialization failure aborts the acquired child", "[async_file_writer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
 	TrackingWriteFileSystem child_fs;
-	FailingInitializeCompressedFileSystem compressed_fs;
+	CompressedStreamFileSystem compressed_fs;
 	auto path = TestCreatePath("compressed_file_initialize_abort.tmp");
 	child_fs.TryRemoveFile(TestContext(), path);
 
@@ -2389,8 +2352,9 @@ TEST_CASE("Compressed initialization failure aborts the acquired child", "[async
 		auto child = child_fs.OpenFile(TestContext(), path,
 		                               FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 		                                   FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE);
-		auto file = make_uniq<CompressedFile>(compressed_fs, std::move(child), path);
-		REQUIRE_THROWS(file->Initialize(TestContext(), true));
+		// a codec without a compress function fails to open for writing
+		REQUIRE_THROWS(compressed_fs.OpenCompressedFile(*con.context, *con.context, nullptr, std::move(child),
+		                                                "no_such_codec", true));
 	}
 
 	REQUIRE(child_fs.AbortCount() == 1);

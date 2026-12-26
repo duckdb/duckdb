@@ -507,6 +507,9 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	}
 	hh = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
 	curpos += 2;
+	if (hh >= Interval::HOURS_PER_DAY) {
+		return false;
+	}
 	if (sign_char == '-') {
 		hh = -hh;
 	}
@@ -519,14 +522,21 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 		curpos++;
 	}
 	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
+		if (colons_used) {
+			// a trailing colon is not an offset, so the position stays where it was for the caller
+			return false;
+		}
 		pos = curpos;
-		return !colons_used;
+		return true;
 	}
 	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {
 		return false;
 	}
 	mm = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
 	curpos += 2;
+	if (mm >= Interval::MINS_PER_HOUR) {
+		return false;
+	}
 	if (sign_char == '-') {
 		mm = -mm;
 	}
@@ -536,7 +546,6 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	}
 	curpos++;
 	if (curpos + 2 > len || !StringUtil::CharacterIsDigit(str[curpos])) {
-		pos = curpos;
 		return false;
 	}
 	if (!StringUtil::CharacterIsDigit(str[curpos + 1])) {
@@ -544,6 +553,9 @@ static bool TryParseUTCOffset(const char *str, idx_t &pos, idx_t len, int32_t &h
 	}
 	ss = (str[curpos] - '0') * 10 + (str[curpos + 1] - '0');
 	curpos += 2;
+	if (ss >= Interval::SECS_PER_MINUTE) {
+		return false;
+	}
 	if (sign_char == '-') {
 		ss = -ss;
 	}

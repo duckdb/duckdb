@@ -1,0 +1,42 @@
+# name: test/sql/copy/parquet/parquet_maximum_sample_files.test
+# description: The number of Parquet files sampled to determine the schema
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/sample_files_1.parquet'
+
+statement ok
+COPY (SELECT 2 AS a, 'x' AS b) TO '{TEST_DIR}/sample_files_2.parquet'
+
+# by default the first file determines the schema
+query I
+SELECT * FROM read_parquet('{TEST_DIR}/sample_files_*.parquet') ORDER BY a
+----
+1
+2
+
+query I
+SELECT * FROM read_parquet('{TEST_DIR}/sample_files_*.parquet', maximum_sample_files=1) ORDER BY a
+----
+1
+2
+
+# sampling both files combines their columns
+query II
+SELECT * FROM read_parquet('{TEST_DIR}/sample_files_*.parquet', maximum_sample_files=2) ORDER BY a
+----
+1	NULL
+2	x
+
+statement error
+SELECT * FROM read_parquet('{TEST_DIR}/sample_files_*.parquet', maximum_sample_files=0)
+----
+<REGEX>:Binder Error:.*maximum_sample_files.*parameter must be positive.*
+
+# files_to_sniff is an alias of the CSV reader only
+statement error
+SELECT * FROM read_parquet('{TEST_DIR}/sample_files_*.parquet', files_to_sniff=2)
+----
+<REGEX>:Binder Error:.*files_to_sniff.*

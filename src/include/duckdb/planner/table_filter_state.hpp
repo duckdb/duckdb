@@ -12,6 +12,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 
 namespace duckdb {
 
@@ -29,6 +30,10 @@ public:
 
 	bool IsValidFor(const TableFilterState &state) const;
 	void Filter(const SelectionVector &value_indices, SelectionVector &sel, idx_t &count);
+	//! Apply a cache built on dictionary->data. On a nonempty result, sel indexes the original input rows.
+	//! Only those positions may be read. With zero surviving rows, result is untouched.
+	void FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary, const SelectionVector &value_indices,
+	                      idx_t input_row_count, Vector &result, SelectionVector &sel, idx_t &selected_count);
 	void FilterConstant(idx_t value_index, idx_t &count);
 	//! Selection indexes runs; row_counts supplies the logical row weight of each run.
 	void FilterRuns(const SelectionVector &value_indices, array_ptr<const idx_t> row_counts, SelectionVector &sel,
@@ -56,6 +61,8 @@ protected:
 
 private:
 	friend struct TableFilterState;
+	//! Set only when an immutable predicate selects exactly one dictionary entry and that entry is non-NULL.
+	optional_idx single_matching_value_index;
 	shared_ptr<TableFilterCacheIdentity> identity;
 };
 

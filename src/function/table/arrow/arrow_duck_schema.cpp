@@ -264,10 +264,6 @@ unique_ptr<ArrowType> ArrowType::GetTypeFromFormat(ClientContext &context, Arrow
 		}
 		D_ASSERT(format[3] == ':');
 
-		std::string prefix = "+us:";
-		// TODO: what are these type ids actually for?
-		auto type_ids = StringUtil::Split(format.substr(prefix.size()), ',');
-
 		child_list_t<LogicalType> members;
 		vector<shared_ptr<ArrowType>> children;
 		if (schema.n_children == 0) {

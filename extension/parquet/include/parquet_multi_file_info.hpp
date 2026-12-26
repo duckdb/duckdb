@@ -30,6 +30,7 @@
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct TableFunctionMultiFileSettings;
@@ -56,6 +57,8 @@ struct ParquetReadGlobalState : public GlobalTableFunctionState {
 	}
 	//! Index of row group within file currently up for scanning
 	idx_t row_group_index;
+	//! Shared by workers that claim a row group of the current file.
+	shared_ptr<const ParquetFilterPlan> filter_plan;
 	//! (Optional) pointer to physical operator performing the scan
 	optional_ptr<const PhysicalOperator> op;
 	//! Row groups read but not yet reported to the profiler

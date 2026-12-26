@@ -28,6 +28,12 @@ SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT a 
 ----
 <REGEX>:Serialization Error.*ORDER BY without expressions.*
 
+# a LIMIT BY modifier without expressions
+statement error
+SELECT * FROM json_execute_serialized_sql(json_set(json_serialize_sql('SELECT a FROM t ORDER BY a LIMIT 1 BY a'), '$.statements[0].node.modifiers[1].targets', '[]'));
+----
+<REGEX>:Serialization Error.*LIMIT BY without expressions.*
+
 # a PIVOT with an empty group name
 statement error
 SELECT * FROM json_execute_serialized_sql(replace(json_serialize_sql('SELECT * FROM t PIVOT (sum(a) FOR b IN (''x'') GROUP BY c)')::VARCHAR, '"groups":["c"]', '"groups":[""]'));

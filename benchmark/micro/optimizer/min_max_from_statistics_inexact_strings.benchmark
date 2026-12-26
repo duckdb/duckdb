@@ -1,0 +1,20 @@
+# name: benchmark/micro/optimizer/min_max_from_statistics_inexact_strings.benchmark
+# description: Plan a min/max that inexact string statistics cannot answer, with 1000 row groups and 30 loaded columns
+# group: [optimizer]
+
+name Min Max From Statistics Inexact Strings
+group micro
+subgroup optimizer
+
+load
+ATTACH '${BENCHMARK_DIR}/min_max_from_statistics_inexact_strings.duckdb' AS stats_db (ROW_GROUP_SIZE 2048);
+SET VARIABLE create_sql = (
+	SELECT 'SELECT range AS id, ' || string_agg(format('range % {} AS c{}', i + 7, i), ', ' ORDER BY i) || ', ''a string longer than the statistics prefix '' || range AS v FROM range(2048000)'
+	FROM range(1, 30) t(i)
+);
+CREATE OR REPLACE TABLE stats_db.t AS FROM query(getvariable('create_sql'));
+CHECKPOINT stats_db;
+SELECT sum(COLUMNS(* EXCLUDE (v))), count(v) FROM stats_db.t;
+
+run
+EXPLAIN SELECT min(v), max(v) FROM stats_db.t;

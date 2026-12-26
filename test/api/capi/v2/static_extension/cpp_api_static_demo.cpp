@@ -56,6 +56,37 @@ void ClaimDemoTarget(duckdb::cxx::ReplacementScan::Input &input) {
 	input.SetSubquery("SELECT 42 AS answer");
 }
 
+// cpp_demo_rows(path): the BIGINT column i holding 0, 1 and 2, whatever the path.
+struct RowsState {
+	bool done = false;
+};
+
+void RowsBind(duckdb::cxx::TableFunction::BindInput &input) {
+	input.AddResultColumn("i", input.GetContext().GetFactory().CreateType(duckdb::cxx::LogicalTypeId::BIGINT));
+}
+
+void RowsInitGlobal(duckdb::cxx::TableFunction::InitGlobalInput &input) {
+	input.SetGlobalState<RowsState>();
+}
+
+void RowsExec(duckdb::cxx::TableFunction::ExecInput &input) {
+	auto &state = input.GetGlobalState<RowsState>();
+	auto vector = input.GetOutputChunk().GetVector(0);
+	const duckdb::cxx::idx_t count = state.done ? 0 : 3;
+	vector.SetSize(count);
+	auto *data = vector.GetDataMutable<int64_t>();
+	for (duckdb::cxx::idx_t row = 0; row < count; row++) {
+		data[row] = static_cast<int64_t>(row);
+	}
+	state.done = true;
+}
+
+void DiscardBatch(duckdb::cxx::CopyFunction::CopyToBatchInput &) {
+}
+
+void DiscardFlush(duckdb::cxx::CopyFunction::CopyToFlushInput &) {
+}
+
 } // namespace
 
 DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::Context &context) {
@@ -83,4 +114,22 @@ DUCKDB_CPP_EXTENSION_ENTRYPOINT(duckdb::cxx::Extension &extension, duckdb::cxx::
 	auto scan = duckdb::cxx::ReplacementScan::Create(context.GetFactory());
 	scan.SetCallback(ClaimDemoTarget);
 	extension.Register(scan);
+
+	// Register an index type through the extension, so the listing attributes it to this extension.
+	auto index_type = duckdb::cxx::IndexType::Create(context.GetFactory());
+	index_type.SetName("cpp_demo_index");
+	extension.Register(index_type);
+
+	// Register a COPY TO only copy function, and one that reads COPY FROM through a table function of the extension.
+	auto rows = duckdb::cxx::TableFunction::Create(context.GetFactory());
+	rows.SetName("cpp_demo_rows");
+	rows.GetSignature().AddParameter("path", context.GetFactory().CreateType(duckdb::cxx::LogicalTypeId::VARCHAR));
+	rows.SetBindCallback(RowsBind).SetInitGlobalCallback(RowsInitGlobal).SetExecCallback(RowsExec);
+	extension.Register(rows);
+	auto copy_to = duckdb::cxx::CopyFunction::Create(context.GetFactory());
+	copy_to.SetName("cpp_demo_copy_to").SetCopyToBatchCallback(DiscardBatch).SetCopyToFlushCallback(DiscardFlush);
+	extension.Register(copy_to);
+	auto copy_from = duckdb::cxx::CopyFunction::Create(context.GetFactory());
+	copy_from.SetName("cpp_demo_copy_from").SetCopyFromTableFunction("cpp_demo_rows");
+	extension.Register(copy_from);
 }

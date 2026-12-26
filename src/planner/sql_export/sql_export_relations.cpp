@@ -3,6 +3,7 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_top_key_filter.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/sql_export/logical_plan_sql_exporter_internal.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
@@ -388,7 +389,8 @@ static LogicalPlanSQLExportResult ExportInputOrderedDistinct(LogicalAggregate &a
 			return LogicalPlanSQLExportResult::Failure(expression);
 		}
 		if (i < aggregate.groups.size()) {
-			modifier->distinct_on_targets.push_back(expression.GetValue()->Copy());
+			modifier->distinct_on_targets.push_back(
+			    SQLExportHelpers::KeyExpression(expressions[i].get(), expression.GetValue()->Copy()));
 		}
 		expression.GetValue()->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(i));
 		select->select_list.push_back(std::move(expression.GetValue()));
@@ -477,7 +479,14 @@ LogicalPlanSQLExportResult LogicalAggregate::ToSQL(LogicalPlanSQLExportContext &
 				result = std::move(expression.GetValue());
 			}
 			if (expression_index < aggregate.groups.size()) {
+				auto &group = *aggregate.groups[expression_index];
+				result = SQLExportHelpers::KeyExpression(group, std::move(result));
 				select->groups.group_expressions.push_back(result->Copy());
+				if (SQLExportHelpers::IsPushedCollationKey(group)) {
+					// The group column keeps the type the plan holds for it
+					result = make_uniq<CollateExpression>(StringType::GetCollation(group.GetReturnType()),
+					                                      std::move(result));
+				}
 			}
 			result->SetAlias(LogicalPlanSQLExportHelpers::FieldIdentifier(expression_index));
 			select->select_list.push_back(std::move(result));
@@ -567,6 +576,13 @@ LogicalPlanSQLExportResult LogicalTopN::ToSQL(LogicalPlanSQLExportContext &conte
 	modifier->offset = ConstantExpression::FromValue(Value::BIGINT(NumericCast<int64_t>(original_offset)));
 	result.GetValue().query->modifiers.push_back(std::move(modifier));
 	return result;
+}
+
+LogicalPlanSQLExportResult LogicalTopKeyFilter::ToSQL(LogicalPlanSQLExportContext &context,
+                                                      const LogicalPlanVerificationPath &path) {
+	// The filter only removes rows of groups the Top-N discards, so exporting its child gives the same result
+	D_ASSERT(children.size() == 1);
+	return context.Export(*children[0], LogicalPlanSQLExportHelpers::PlanChildPath(path, 0));
 }
 
 LogicalPlanSQLExportResult LogicalWindow::ToSQL(LogicalPlanSQLExportContext &context,

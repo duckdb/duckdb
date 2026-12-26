@@ -32,6 +32,11 @@ if [ "$GITHUB_REF" != "refs/heads/main" ]; then
   echo "git ref is $GITHUB_REF (not refs/heads/main)"
   DRY_RUN_PARAM="--dry-run"
 fi
+# dryrun for pull requests, whose ref is the base branch when the event arrives after the merge
+if [ "$GITHUB_EVENT_NAME" == "pull_request" ]; then
+  echo "event is pull_request"
+  DRY_RUN_PARAM="--dry-run"
+fi
 
 if [ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]; then
   echo "overriding DRY_RUN_PARAM, forcing upload"

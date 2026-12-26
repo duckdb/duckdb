@@ -1,0 +1,274 @@
+# name: test/sql/aggregate/aggregates/arg_min_max_nulls_last_combine.test
+# description: arg_min_nulls_last / arg_max_nulls_last: a partial state that only saw NULL keys loses to a non-NULL key when states are combined
+# group: [aggregates]
+
+statement ok
+CREATE TABLE n (k INTEGER, p INTEGER);
+
+statement ok
+INSERT INTO n VALUES (NULL, 1);
+
+statement ok
+CREATE TABLE n2 (k INTEGER, p INTEGER);
+
+statement ok
+INSERT INTO n2 VALUES (NULL, 7);
+
+statement ok
+CREATE TABLE v (k INTEGER, p INTEGER);
+
+statement ok
+INSERT INTO v VALUES (5, 2);
+
+statement ok
+CREATE TABLE vneg (k INTEGER, p INTEGER);
+
+statement ok
+INSERT INTO vneg VALUES (-5, 3);
+
+statement ok
+CREATE VIEW nv AS SELECT * FROM n UNION ALL SELECT * FROM v;
+
+statement ok
+CREATE VIEW nvneg AS SELECT * FROM n UNION ALL SELECT * FROM vneg;
+
+# each branch alone, and the union as rows
+query III
+SELECT (SELECT arg_min_nulls_last(p, k) FROM n), (SELECT arg_min_nulls_last(p, k) FROM v), (SELECT p FROM nv ORDER BY k NULLS LAST LIMIT 1)
+----
+1	2	2
+
+# the branch with the NULL key first
+query I
+SELECT arg_min_nulls_last(p, k) FROM nv
+----
+2
+
+# the branch with the key first
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT * FROM v UNION ALL SELECT * FROM n)
+----
+2
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT * FROM n UNION ALL SELECT * FROM n2 UNION ALL SELECT * FROM v)
+----
+2
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT * FROM n UNION ALL SELECT * FROM v UNION ALL SELECT * FROM n2)
+----
+2
+
+query I
+SELECT arg_max_nulls_last(p, k) FROM nvneg
+----
+3
+
+query III
+SELECT arg_min_nulls_last(p, k), arg_max_nulls_last(p, -k), count(*) FROM nv
+----
+2	2	2
+
+query I
+SELECT arg_min_nulls_last(p, k) FILTER (WHERE p > 0) FROM nv
+----
+2
+
+# the key types of the typed kernels
+foreach type INTEGER BIGINT HUGEINT DOUBLE VARCHAR BLOB
+
+query I
+SELECT arg_min_nulls_last(p, k::VARCHAR::{type}) FROM nv
+----
+2
+
+endloop
+
+query II
+SELECT arg_min_nulls_last(p, DATE '1970-01-01' + k), arg_min_nulls_last(p, TIMESTAMP '1970-01-01 00:00:00' + to_seconds(k)) FROM nv
+----
+2	2
+
+query III
+SELECT arg_max_nulls_last(p, k::BIGINT), arg_max_nulls_last(p, k::DOUBLE), arg_max_nulls_last(p, DATE '1970-01-01' + k) FROM nvneg
+----
+3	3	3
+
+# the argument types
+query TRRRT
+SELECT arg_min_nulls_last(p::VARCHAR, k), arg_min_nulls_last(p::DOUBLE, k), arg_min_nulls_last(p::DECIMAL(9,2), k), arg_min_nulls_last(p::DECIMAL(30,2), k), arg_min_nulls_last(DATE '2000-01-01' + p, k) FROM nv
+----
+2	2.0	2.00	2.00	2000-01-03
+
+# a key equal to the zero value of its type, and NaN (which sorts before NULL)
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT NULL::INTEGER k, 1 p UNION ALL SELECT 0, 2)
+----
+2
+
+query I
+SELECT arg_max_nulls_last(p, k) FROM (SELECT NULL::INTEGER k, 1 p UNION ALL SELECT 0, 2)
+----
+2
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT NULL::VARCHAR k, 1 p UNION ALL SELECT '', 2)
+----
+2
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT NULL::DOUBLE k, 1 p UNION ALL SELECT 'nan'::DOUBLE, 2)
+----
+2
+
+# the argument stored as a sort key, with a typed and with a sort-key key
+query TTT
+SELECT arg_min_nulls_last([p], k), arg_min_nulls_last({'a': p}, k), arg_min_nulls_last(p, CASE WHEN k IS NULL THEN NULL ELSE {'a': k} END) FROM nv
+----
+[2]	{'a': 2}	2
+
+# only NULL keys: the first row stays
+query II
+SELECT arg_min_nulls_last(p, k), arg_min_nulls_last([p], k) FROM (VALUES (NULL, 1), (NULL, 7)) t(k, p)
+----
+1	[1]
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM (SELECT * FROM n UNION ALL SELECT * FROM n2)
+----
+1
+
+query T
+SELECT arg_min_nulls_last([p], k) FROM (SELECT * FROM n UNION ALL SELECT * FROM n2)
+----
+[1]
+
+query I
+SELECT arg_min_nulls_last(p, CASE WHEN k IS NULL THEN NULL ELSE {'a': k} END) FROM (SELECT * FROM n UNION ALL SELECT * FROM n2)
+----
+1
+
+# the variants whose states never hold a NULL key
+query IIIIII
+SELECT arg_min(p, k), min_by(p, k), arg_min_null(p, k), (SELECT arg_max(p, k) FROM nvneg), (SELECT max_by(p, k) FROM nvneg), (SELECT arg_max_null(p, k) FROM nvneg) FROM nv
+----
+2	2	2	3	3	3
+
+# the n-ary forms keep the NULL in the key
+query TTT
+SELECT arg_min_nulls_last(p, k, 1), arg_min_nulls_last(p, k, 2), (SELECT arg_max_nulls_last(p, k, 2) FROM nvneg) FROM nv
+----
+[2]	[2, 1]	[3, 1]
+
+# grouped: every group has NULL keys in the first branch and keys in the second
+statement ok
+CREATE TABLE gn AS SELECT i % 100 AS g, NULL::INTEGER AS k, i AS p FROM range(10000) t(i);
+
+statement ok
+CREATE TABLE gv AS SELECT i % 100 AS g, (i + 7)::INTEGER AS k, 100000 + i AS p FROM range(10000) t(i);
+
+statement ok
+CREATE VIEW gnv AS SELECT * FROM gn UNION ALL SELECT * FROM gv;
+
+# the answer of every group is the row of gv with the least key: p = 100000 + g
+query III
+SELECT count(*) FILTER (WHERE a < 100000), count(*), sum(a - 100000) FROM (SELECT g, arg_min_nulls_last(p, k) a FROM gnv GROUP BY g)
+----
+0	100	4950
+
+query II
+SELECT count(*) FILTER (WHERE a < 100000), count(*) FROM (SELECT g, arg_max_nulls_last(p, -k) a FROM gnv GROUP BY g)
+----
+0	100
+
+query I
+SELECT arg_min_nulls_last(p, k) FROM gnv
+----
+100000
+
+# the Top-N window elimination plans arg_min_nulls_last / arg_max_nulls_last
+query II
+SELECT g, p FROM (SELECT 1 g, * FROM n UNION ALL SELECT 1, * FROM v) QUALIFY row_number() OVER (PARTITION BY g ORDER BY k) = 1
+----
+1	2
+
+query II
+SELECT g, p FROM (SELECT 1 g, * FROM n UNION ALL SELECT 1, * FROM vneg) QUALIFY row_number() OVER (PARTITION BY g ORDER BY k DESC NULLS LAST) = 1
+----
+1	3
+
+query II
+SELECT count(*) FILTER (WHERE p < 100000), count(*) FROM (SELECT g, p FROM gnv QUALIFY row_number() OVER (PARTITION BY g ORDER BY k) = 1)
+----
+0	100
+
+query II
+SELECT count(*) FILTER (WHERE p < 100000), count(*) FROM (SELECT g, p FROM (SELECT g, p, row_number() OVER (PARTITION BY g ORDER BY k NULLS LAST) rn FROM gnv) WHERE rn = 1)
+----
+0	100
+
+query II
+SELECT count(*) FILTER (WHERE p < 100000), count(*) FROM (SELECT DISTINCT ON (g) g, p FROM gnv ORDER BY g, k NULLS LAST)
+----
+0	100
+
+# one table: the NULL keys stand in the first row groups, the keys are unique
+statement ok
+CREATE TABLE big AS SELECT CASE WHEN i < 600000 THEN NULL ELSE (i - 599999)::INTEGER END AS k, i AS p, i % 1000 AS g FROM range(1200000) t(i);
+
+query II
+SELECT arg_min_nulls_last(p, k), arg_max_nulls_last(p, -k) FROM big
+----
+600000	600000
+
+query II
+SELECT count(*) FILTER (WHERE a < 600000), count(*) FROM (SELECT g, arg_min_nulls_last(p, k) a FROM big GROUP BY g)
+----
+0	1000
+
+query II
+SELECT count(*) FILTER (WHERE p < 600000), count(*) FROM (SELECT g, p FROM big QUALIFY row_number() OVER (PARTITION BY g ORDER BY k) = 1)
+----
+0	1000
+
+# window frames combine the states of their rows: ids 0 to 39 have a NULL key, the keys of ids 40 to 99 fall
+statement ok
+CREATE TABLE w AS SELECT i AS id, CASE WHEN i < 40 THEN NULL ELSE (100 - i)::INTEGER END AS k, i AS p FROM range(100) t(i);
+
+# a running frame answers 0 (the first NULL-key row) up to id 39 and the current row from id 40 on
+query II
+SELECT sum(a), count(*) FILTER (WHERE id >= 40 AND a <> id) FROM (SELECT id, arg_min_nulls_last(p, k) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) a FROM w)
+----
+4170	0
+
+query I
+SELECT sum(a) FROM (SELECT id, arg_max_nulls_last(p, -k) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) a FROM w)
+----
+4170
+
+query I
+SELECT sum(a[1]) FROM (SELECT id, arg_min_nulls_last([p], k) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) a FROM w)
+----
+4170
+
+query I
+SELECT sum(a) FROM (SELECT id, arg_min_nulls_last(p, k) OVER (ORDER BY id ROWS BETWEEN 50 PRECEDING AND CURRENT ROW) a FROM w)
+----
+4170
+
+# every row answers id 99 (the least key), id 99 itself answers 98
+query I
+SELECT sum(a) FROM (SELECT id, arg_min_nulls_last(p, k) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW) a FROM w)
+----
+9899
+
+query III
+SELECT sum(a), min(a), max(a) FROM (SELECT id, arg_min_nulls_last(p, k) OVER () a FROM w)
+----
+9900	99	99
+
+query I
+SELECT sum(a) FROM (SELECT id, arg_min_nulls_last(p, k) OVER (ORDER BY id ROWS BETWEEN 5 PRECEDING AND 5 FOLLOWING) a FROM w)
+----
+5100

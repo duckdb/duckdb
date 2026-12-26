@@ -215,6 +215,9 @@ const Expression &BoundLimitNode::GetPercentageExpression() const {
 BoundLimitModifier::BoundLimitModifier() : BoundResultModifier(ResultModifierType::LIMIT_MODIFIER) {
 }
 
+BoundLimitByModifier::BoundLimitByModifier() : BoundResultModifier(ResultModifierType::LIMIT_BY_MODIFIER) {
+}
+
 BoundOrderModifier::BoundOrderModifier() : BoundResultModifier(ResultModifierType::ORDER_MODIFIER) {
 }
 

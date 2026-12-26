@@ -6,7 +6,7 @@
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/catalog.hpp"
 #include "duckdb/parser/parsed_data/extra_drop_info.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 
@@ -20,11 +20,7 @@ SourceResultType PhysicalDrop::GetDataInternal(ExecutionContext &context, DataCh
 	switch (info->type) {
 	case CatalogType::PREPARED_STATEMENT: {
 		// DEALLOCATE silently ignores errors
-		auto &statements = ClientData::Get(context.client).prepared_statements;
-		auto stmt_iter = statements.find(info->GetQualifiedName().Name());
-		if (stmt_iter != statements.end()) {
-			statements.erase(stmt_iter);
-		}
+		ClientData::Get(context.client).prepared_statements.Erase(info->GetQualifiedName().Name());
 		break;
 	}
 	case CatalogType::SCHEMA_ENTRY: {

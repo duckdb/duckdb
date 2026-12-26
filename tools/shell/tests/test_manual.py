@@ -202,3 +202,24 @@ def test_manual_cli_flag_miss(shell):
     result = test.run()
     result.check_stderr("No function matches 'reverze'")
     result.check_stderr('reverse')
+
+
+def test_manual_copy_function_hidden(shell):
+    # a copy format (COPY ... (FORMAT csv)) has no signature to document and is not a near-match suggestion
+    test = (
+        ShellTest(shell)
+        .statement('.manual csv')
+    )
+    result = test.run()
+    result.check_stderr("No function matches 'csv'")
+
+
+def test_manual_copy_function_not_beside_macro(shell, json_extension):
+    # a name shared by a macro and a copy format documents only the macro
+    test = (
+        ShellTest(shell)
+        .statement('.manual json')
+    )
+    result = test.run()
+    result.check_stdout('macro function')
+    result.check_not_exist('copy function')
