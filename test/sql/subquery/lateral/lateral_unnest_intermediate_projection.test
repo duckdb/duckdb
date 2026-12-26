@@ -223,7 +223,7 @@ statement ok
 SET disabled_optimizers='cte_inlining,projection_pullup';
 
 query II
-SELECT t_30848.a, s.x FROM t_30848, (SELECT UNNEST(t_30848.arr)) s(x) ORDER BY t_30848.a, s.x;
+SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr)) s(x) ORDER BY t_30848.a, s.x;
 ----
 1	10
 1	20
