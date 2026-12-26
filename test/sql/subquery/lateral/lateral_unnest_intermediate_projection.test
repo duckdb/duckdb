@@ -258,5 +258,17 @@ SELECT t_30848.a, s.x, s.b FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr) AS 
 1	20	1
 2	30	2
 
+query II
+EXPLAIN SELECT t_30848.a, s.x FROM t_30848, UNNEST(t_30848.arr) s(x);
+----
+physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
+
+query II
+SELECT t_30848.a, s.x FROM t_30848, UNNEST(t_30848.arr) s(x) ORDER BY ALL;
+----
+1	10
+1	20
+2	30
+
 statement ok
 SET disabled_optimizers='';

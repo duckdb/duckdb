@@ -606,27 +606,17 @@ bool UnnestRewriter::RewriteCTECandidate(unique_ptr<LogicalOperator> &root, uniq
 		return false;
 	}
 	auto &dedup_ref = unnest.children[0]->Cast<LogicalCTERef>();
-	if (dedup_ref.chunk_types.size() != candidate_delim_columns.size()) {
+	if (domain_ref_bindings.size() != source_bindings.size() ||
+	    dedup_ref.chunk_types.size() != candidate_delim_columns.size()) {
 		return false;
 	}
 
 	delim_columns = std::move(candidate_delim_columns);
 	GetLHSExpressions(*domain_cte.children[0]);
-	if (domain_ref_bindings.size() != source_bindings.size()) {
-		delim_columns.clear();
-		lhs_bindings.clear();
-		return false;
-	}
-	auto dedup_bindings = dedup_ref.GetColumnBindings();
-	if (dedup_bindings.size() != delim_columns.size()) {
-		delim_columns.clear();
-		lhs_bindings.clear();
-		return false;
-	}
 
 	ColumnBindingReplacer domain_ref_replacer;
 	domain_ref_replacer.AddReplacements(domain_ref_bindings, source_bindings);
-	domain_ref_replacer.AddReplacements(dedup_bindings, delim_columns);
+	domain_ref_replacer.AddReplacements(dedup_ref.GetColumnBindings(), delim_columns);
 	domain_ref_replacer.VisitOperator(*domain_cte.children[1]);
 	overwritten_tbl_idx = dedup_ref.table_index;
 	distinct_unnest_count = dedup_ref.chunk_types.size();
