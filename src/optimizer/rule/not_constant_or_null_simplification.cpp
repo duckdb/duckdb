@@ -31,6 +31,7 @@ unique_ptr<Expression> NotConstantOrNullSimplificationRule::Apply(LogicalOperato
 	auto &func = bindings[1].get().Cast<BoundFunctionExpression>();
 	auto &value_expr = bindings[2].get().Cast<BoundConstantExpression>();
 	D_ASSERT(not_expr.GetExpressionType() == ExpressionType::OPERATOR_NOT);
+	(void)not_expr;
 
 	auto value = value_expr.GetValue();
 	if (value.IsNull()) {
