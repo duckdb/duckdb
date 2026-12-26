@@ -1303,38 +1303,35 @@ void SingleFileBlockManager::Truncate() {
 	}
 }
 
-vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
-	vector<MetadataHandle> free_list_blocks;
+idx_t SingleFileBlockManager::MaxFreeListSize(idx_t metadata_size) {
+	auto free_list_count = free_list.size() + modified_blocks.size() + free_blocks_in_use.size() +
+	                       newly_used_blocks.size() + free_blocks_pending_reuse.size();
+	auto free_list_size = sizeof(uint64_t) + sizeof(block_id_t) * free_list_count;
+	auto multi_use_blocks_size = sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(uint32_t)) * multi_use_blocks.size();
+	return free_list_size + multi_use_blocks_size + metadata_size;
+}
+
+void SingleFileBlockManager::ReserveFreeListBlocks(vector<MetadataHandle> &free_list_blocks) {
 	auto &metadata_manager = GetMetadataManager();
 
 	// reserve all blocks that we are going to write the free list to
 	// since these blocks are no longer free we cannot just include them in the free list!
 	auto block_size = metadata_manager.GetMetadataBlockSize() - sizeof(idx_t);
-	idx_t allocated_size = 0;
+	idx_t allocated_size = free_list_blocks.size() * block_size;
 	while (true) {
-		idx_t free_list_count;
-		idx_t multi_use_blocks_count;
+		auto metadata_size = sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(idx_t)) * metadata_manager.BlockCount();
+		idx_t total_size;
 		{
 			lock_guard<mutex> guard(single_file_block_lock);
-			free_list_count = free_list.size() + modified_blocks.size() + free_blocks_in_use.size() +
-			                  newly_used_blocks.size() + free_blocks_pending_reuse.size();
-			multi_use_blocks_count = multi_use_blocks.size();
+			total_size = MaxFreeListSize(metadata_size);
 		}
-		auto free_list_size = sizeof(uint64_t) + sizeof(block_id_t) * free_list_count;
-		auto multi_use_blocks_size =
-		    sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(uint32_t)) * multi_use_blocks_count;
-		auto metadata_blocks =
-		    sizeof(uint64_t) + (sizeof(block_id_t) + sizeof(idx_t)) * GetMetadataManager().BlockCount();
-		auto total_size = free_list_size + multi_use_blocks_size + metadata_blocks;
 		if (total_size < allocated_size) {
 			break;
 		}
-		auto free_list_handle = GetMetadataManager().AllocateHandle();
+		auto free_list_handle = metadata_manager.AllocateHandle();
 		free_list_blocks.push_back(std::move(free_list_handle));
 		allocated_size += block_size;
 	}
-
-	return free_list_blocks;
 }
 
 class FreeListBlockWriter : public MetadataWriter {
@@ -1379,18 +1376,37 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 }
 void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header, VisibilityBound bound,
                                          transaction_t read_stamp, transaction_t lowest_active_start) {
-	auto free_list_blocks = GetFreeListBlocks();
+	vector<MetadataHandle> free_list_blocks;
+	ReserveFreeListBlocks(free_list_blocks);
 
 	// now handle the free list
 	auto &metadata_manager = GetMetadataManager();
 	// a transaction that started before the header can still read what the header frees
 	bool has_readers = lowest_active_start < read_stamp;
 	auto freed_metadata_blocks = metadata_manager.MarkBlocksAsModified(has_readers);
+	auto free_list_block_size = metadata_manager.GetMetadataBlockSize() - sizeof(idx_t);
 	// serialized here: the metadata manager's lock is taken before the lock below, never under it
 	MemoryStream metadata_stream;
 	metadata_manager.Write(metadata_stream);
 
 	unique_lock<mutex> lock(single_file_block_lock);
+	while (MaxFreeListSize(metadata_stream.GetPosition()) >= free_list_blocks.size() * free_list_block_size) {
+		// new blocks were taken after the reservation, so reserve more without holding the lock
+		lock.unlock();
+		auto reserved_count = free_list_blocks.size();
+		ReserveFreeListBlocks(free_list_blocks);
+		// add twice as many again, so that an insert that keeps taking blocks cannot keep this loop going
+		auto missing_count = free_list_blocks.size() - reserved_count;
+		for (idx_t i = 0; i < 2 * missing_count; i++) {
+			free_list_blocks.push_back(metadata_manager.AllocateHandle());
+		}
+		for (idx_t i = reserved_count; i < free_list_blocks.size(); i++) {
+			metadata_manager.MarkHandleAsModified(free_list_blocks[i]);
+		}
+		metadata_stream.Rewind();
+		metadata_manager.Write(metadata_stream);
+		lock.lock();
+	}
 	// set the iteration count
 	header.iteration = ++iteration_count;
 
