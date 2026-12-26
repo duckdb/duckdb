@@ -1245,7 +1245,10 @@ FilterPushdownResult FilterCombiner::TryPushdownTemporalCastFilter(TableFilterSe
 	if (margin < 0) {
 		return FilterPushdownResult::NO_PUSHDOWN;
 	}
-	if (source_type.id() != LogicalTypeId::TIMESTAMP_TZ && target_type.id() != LogicalTypeId::TIMESTAMP_TZ) {
+	auto is_tz = [](LogicalTypeId id) {
+		return id == LogicalTypeId::TIMESTAMP_TZ || id == LogicalTypeId::TIMESTAMP_TZ_NS;
+	};
+	if (!is_tz(source_type.id()) && !is_tz(target_type.id())) {
 		auto &casts = CastFunctionSet::Get(context);
 		if (casts.CanOverrideDefaultCast(source_type, target_type) ||
 		    casts.CanOverrideDefaultCast(target_type, source_type)) {

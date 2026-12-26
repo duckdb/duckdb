@@ -204,7 +204,7 @@ private:
 				return false;
 			}
 			reference<const Expression> unwrapped = expr;
-			while (BoundCastExpression::IsCast(unwrapped.get())) {
+			if (BoundCastExpression::IsCast(unwrapped.get())) {
 				auto &cast_expr = unwrapped.get().Cast<BoundFunctionExpression>();
 				if (!BoundCastExpression::HasValidBindData(cast_expr) || BoundCastExpression::IsTryCast(cast_expr)) {
 					return false;

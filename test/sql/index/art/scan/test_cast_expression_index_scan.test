@@ -346,3 +346,15 @@ SELECT count(*), sum(s.v) FROM struct_tbl
 WHERE s.u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
 ----
 10	45
+
+# Chained-cast index on a struct field must not match an uncast filter on the field.
+statement ok
+CREATE TABLE struct_chain AS SELECT {'x': i + 0.25::DOUBLE} AS s FROM range(20000) t(i);
+
+statement ok
+CREATE INDEX idx_struct_chain ON struct_chain ((s.x::BIGINT::DOUBLE));
+
+query I
+SELECT count(*) FROM struct_chain WHERE s.x = 42.25;
+----
+1
