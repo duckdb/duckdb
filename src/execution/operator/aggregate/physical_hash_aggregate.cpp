@@ -251,12 +251,21 @@ public:
 			grouping_states.emplace_back(op, grouping, context);
 		}
 		if (op.distinct_collection_info && !op.filter_columns.empty()) {
-			// Only needed for filtered distinct aggregates; regular aggregates are filtered inside the hash table
-			D_ASSERT(!op.groupings.empty());
-			filter_set.Initialize(context.client, op.groupings[0].table_data.GetLayout().GetAggregates(),
-			                      payload_types);
-			distinct_filter_chunk.InitializeEmpty(payload_types);
-			distinct_filtered_input.InitializeEmpty(op.children[0].get().GetTypes());
+			bool has_filtered_distinct = false;
+			for (const auto &idx : op.distinct_collection_info->indices) {
+				if (op.grouped_aggregate_data.aggregates[idx]->Cast<BoundAggregateExpression>().GetFilter()) {
+					has_filtered_distinct = true;
+					break;
+				}
+			}
+			if (has_filtered_distinct) {
+				// Only needed for filtered distinct aggregates; regular aggregates are filtered inside the hash table
+				D_ASSERT(!op.groupings.empty());
+				filter_set.Initialize(context.client, op.groupings[0].table_data.GetLayout().GetAggregates(),
+				                      payload_types);
+				distinct_filter_chunk.InitializeEmpty(payload_types);
+				distinct_filtered_input.InitializeEmpty(op.children[0].get().GetTypes());
+			}
 		}
 	}
 
