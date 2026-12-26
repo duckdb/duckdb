@@ -9,6 +9,14 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 }
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
+	if (result.state_machine.state_machine_options.whitespace_delimiter.GetValue()) {
+		const auto prev_state = result.states.states[0];
+		if (prev_state == CSVState::DELIMITER || prev_state == CSVState::NOT_SET ||
+		    prev_state == CSVState::RECORD_SEPARATOR || prev_state == CSVState::CARRIAGE_RETURN) {
+			// leading whitespace or another byte in a run of spaces and tabs: no empty field
+			return;
+		}
+	}
 	result.current_column_count++;
 }
 
@@ -59,7 +67,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	if (result.state_machine.state_machine_options.whitespace_delimiter.GetValue() || !result.states.EmptyLastValue()) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {

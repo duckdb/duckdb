@@ -1,0 +1,75 @@
+# name: test/sql/copy/csv/whitespace_delimiter.test
+# description: Test whitespace_delimiter CSV reader option and sniffer fallback
+# group: [csv]
+
+# A space separated file with runs of spaces: consecutive spaces never make empty columns
+query TIT
+SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = true) ORDER BY name;
+----
+alice	2021	3.5
+bob	2022	4.25
+
+# The sniffer falls back to whitespace when no normal delimiter splits the header
+query TIT
+SELECT * FROM read_csv('data/csv/whitespace_space.txt') ORDER BY name;
+----
+alice	2021	3.5
+bob	2022	4.25
+
+# The fallback does not run when the user set the flag to false
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = false));
+----
+1
+
+# A tab separated file works with the whitespace flag
+query TIT
+SELECT * FROM read_csv('data/csv/whitespace_tab.txt', whitespace_delimiter = true) ORDER BY name;
+----
+alice	2021	3.5
+bob	2022	4.25
+
+# Mixed spaces and tabs count as one separator per run
+query TIT
+SELECT * FROM read_csv('data/csv/whitespace_mixed.txt', whitespace_delimiter = true) ORDER BY name;
+----
+alice	2021	3.5
+bob	2022	4.25
+
+# A quoted field keeps the spaces inside it, including a run of spaces
+query TIT
+SELECT * FROM read_csv('data/csv/whitespace_quoted.txt', whitespace_delimiter = true) ORDER BY id;
+----
+1	hello world	10
+2	two  spaces	20
+
+# A NOAA-like file with comment lines and a whitespace delimiter
+query IIT
+SELECT column0, column1, column2 FROM read_csv('data/csv/whitespace_noaa.txt', whitespace_delimiter = true) ORDER BY column0, column1;
+----
+1958	1	313.43
+1958	2	314.71
+1959	1	315.62
+
+# The sniffer picks whitespace for the NOAA-like file without the flag
+query IIT
+SELECT column0, column1, column2 FROM read_csv('data/csv/whitespace_noaa.txt') ORDER BY column0, column1;
+----
+1958	1	313.43
+1958	2	314.71
+1959	1	315.62
+
+# The sniffer prompt carries the whitespace flag
+query I
+SELECT IF(Prompt LIKE '%whitespace_delimiter=true%', 1, 0) FROM sniff_csv('data/csv/whitespace_space.txt');
+----
+1
+
+# Existing comma separated reading is unchanged
+statement ok
+COPY (SELECT 1 AS a, 2 AS b, 3 AS c) TO '{TEST_DIR}/whitespace_comma_tmp.csv' (FORMAT csv, HEADER true);
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/whitespace_comma_tmp.csv', header = true);
+----
+1	2	3

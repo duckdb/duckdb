@@ -20,10 +20,12 @@ struct CSVStateMachineOptions {
 	                       CSVOption<CSVEmbeddedQuotes> embedded_quotes_p = CSVEmbeddedQuotes::NONE,
 	                       CSVOption<CSVUnterminatedQuote> unterminated_quote_p = CSVUnterminatedQuote::THROW,
 	                       CSVOption<idx_t> new_line_terminators_p = 0,
-	                       CSVOption<bool> allow_unescaped_quotes_p = false)
+	                       CSVOption<bool> allow_unescaped_quotes_p = false,
+	                       CSVOption<bool> whitespace_delimiter_p = false)
 	    : delimiter(std::move(delimiter_p)), quote(quote_p), escape(escape_p), comment(comment_p), new_line(new_line_p),
 	      escape_mode(escape_mode_p), embedded_quotes(embedded_quotes_p), unterminated_quote(unterminated_quote_p),
-	      new_line_terminators(new_line_terminators_p), allow_unescaped_quotes(allow_unescaped_quotes_p) {};
+	      new_line_terminators(new_line_terminators_p), allow_unescaped_quotes(allow_unescaped_quotes_p),
+	      whitespace_delimiter(whitespace_delimiter_p) {};
 
 	//! Delimiter to separate columns within each line
 	CSVOption<string> delimiter {","};
@@ -45,6 +47,8 @@ struct CSVStateMachineOptions {
 	CSVOption<idx_t> new_line_terminators = 0;
 	//! Content after a closing quote is tolerated rather than an error
 	CSVOption<bool> allow_unescaped_quotes = false;
+	//! Any run of spaces and tabs is one separator
+	CSVOption<bool> whitespace_delimiter = false;
 
 	//! Whether the escape works outside quoted values
 	bool UnquotedEscapes() const {
@@ -119,7 +123,8 @@ struct CSVStateMachineOptions {
 		       new_line == other.new_line && comment == other.comment && escape_mode == other.escape_mode &&
 		       embedded_quotes == other.embedded_quotes && unterminated_quote == other.unterminated_quote &&
 		       new_line_terminators == other.new_line_terminators &&
-		       allow_unescaped_quotes == other.allow_unescaped_quotes;
+		       allow_unescaped_quotes == other.allow_unescaped_quotes &&
+		       whitespace_delimiter == other.whitespace_delimiter;
 	}
 };
 } // namespace duckdb

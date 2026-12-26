@@ -783,6 +783,15 @@ void StringValueResult::AddValue(StringValueResult &result, const idx_t buffer_p
 	if (result.last_position.buffer_pos > buffer_pos) {
 		return;
 	}
+	if (result.state_machine.state_machine_options.whitespace_delimiter.GetValue()) {
+		const auto prev_state = result.states.states[0];
+		if (prev_state == CSVState::DELIMITER || prev_state == CSVState::NOT_SET ||
+		    prev_state == CSVState::RECORD_SEPARATOR || prev_state == CSVState::CARRIAGE_RETURN) {
+			// leading whitespace or another byte in a run of spaces and tabs: no empty field
+			result.last_position.buffer_pos = buffer_pos + 1;
+			return;
+		}
+	}
 	if (result.embedded_quote_fields) {
 		result.DemoteUnenclosedQuotedValue(result.buffer_ptr + result.last_position.buffer_pos,
 		                                   result.HandleMultiDelimiter(buffer_pos));
@@ -1107,8 +1116,15 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 		// the line feed completed the pair of a pending return, which ends the value before the return
 		value_end--;
 	}
+	const bool trailing_whitespace = result.state_machine.state_machine_options.whitespace_delimiter.GetValue() &&
+	                                result.states.states[0] == CSVState::DELIMITER;
 	if (result.last_position.buffer_pos <= buffer_pos) {
 		// We add the value
+		if (trailing_whitespace) {
+			// trailing whitespace does not start an empty last field
+			result.SetLastPositionAfterNewline(buffer_pos);
+			return result.AddRowInternal();
+		}
 		if (result.line_record_rows && result.RecordEndsInsideQuotes()) {
 			// the line break ended the record inside an open quote
 			result.AddUnterminatedQuoteNull();
