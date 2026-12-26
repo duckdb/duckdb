@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/catalog/dependency_list.hpp"
+#include "duckdb/common/to_string.hpp"
 
 using namespace duckdb;
 
@@ -29,6 +30,15 @@ TEST_CASE("LogicalDependency hash and equality are case-insensitive", "[catalog]
 	REQUIRE(eq_fn(dep_lower, dep_mixed));
 	REQUIRE(hash_fn(dep_lower) == hash_fn(dep_mixed));
 	REQUIRE(hash_fn(dep_lower) == hash_fn(dep_upper));
+
+	// Equal schema and entry names must not cancel each other out in the hash
+	unordered_set<uint64_t> hashes;
+	for (idx_t i = 0; i < 16; i++) {
+		Identifier name("s_" + to_string(i));
+		hashes.insert(hash_fn(LogicalDependency(
+		    nullptr, CatalogEntryInfo {CatalogType::TYPE_ENTRY, {name}, name, Identifier()}, Identifier("memory"))));
+	}
+	REQUIRE(hashes.size() == 16);
 
 	// Deduplication and flag merging across mixed-case entries
 	dep_lower.flags = DependencyDependentFlags().SetBlocking();

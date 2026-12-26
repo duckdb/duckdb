@@ -24,22 +24,15 @@ uint64_t LogicalDependencyHashFunction::operator()(const LogicalDependency &a) c
 }
 
 bool LogicalDependencyEquality::operator()(const LogicalDependency &a, const LogicalDependency &b) const {
-	return a.entry == b.entry && a.catalog == b.catalog;
+	return a == b;
 }
 
 LogicalDependency::LogicalDependency() : entry(), catalog() {
 }
 
-LogicalDependency::LogicalDependency(CatalogEntry &entry) {
-	catalog = Identifier::InvalidCatalog();
-	if (entry.type == CatalogType::DEPENDENCY_ENTRY) {
-		auto &dependency_entry = entry.Cast<DependencyEntry>();
-
-		this->entry = dependency_entry.EntryInfo();
-	} else {
-		this->entry.schema_path = DependencyManager::GetSchemaPath(entry);
-		this->entry.name = entry.name;
-		this->entry.type = entry.type;
+LogicalDependency::LogicalDependency(CatalogEntry &entry)
+    : entry(DependencyManager::GetLookupProperties(entry)), catalog(Identifier::InvalidCatalog()) {
+	if (entry.type != CatalogType::DEPENDENCY_ENTRY) {
 		catalog = entry.ParentCatalog().GetName();
 	}
 }
@@ -52,8 +45,7 @@ LogicalDependency::LogicalDependency(optional_ptr<Catalog> catalog_p, CatalogEnt
 }
 
 bool LogicalDependency::operator==(const LogicalDependency &other) const {
-	return other.entry.name == entry.name && other.entry.schema_path == entry.schema_path &&
-	       other.entry.type == entry.type;
+	return entry == other.entry && catalog == other.catalog;
 }
 
 void LogicalDependencyList::AddDependency(CatalogEntry &entry) {
