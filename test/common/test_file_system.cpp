@@ -1177,6 +1177,7 @@ TEST_CASE("Path parses and correctly structures fields", "[file_system]") {
 		CHECK(output.GetAuthority() == R"(foo\bar)");
 		CHECK(output.GetAnchor() == R"(\)");
 		CHECK(output.GetPath().empty());
+
 		// forward-slash form is the same UNC path
 		output = Path::FromString("//foo/bar/baz");
 		CHECK(output.GetScheme() == R"(\\)");
@@ -1184,6 +1185,16 @@ TEST_CASE("Path parses and correctly structures fields", "[file_system]") {
 		CHECK(output.GetAnchor() == R"(\)");
 		CHECK(output.GetPath() == R"(baz)");
 		CHECK(output.ToString() == R"(\\foo\bar\baz)");
+
+		// mixed separators parse the same way
+		for (auto input : {R"(\\foo/bar/baz)", R"(//foo\bar\baz)"}) {
+			CHECK(Path::FromString(input).ToString() == R"(\\foo\bar\baz)");
+		}
+		// no share, so not a UNC path
+		CHECK(Path::FromString("//foo").ToString() == "/foo");
+		// extended prefix is not read as server "?"
+		CHECK(!Path::FromString("//?/C:/foo").HasAuthority());
+
 		CHECK_THROWS(Path::FromString(R"(\\\\ab)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\\)"));
