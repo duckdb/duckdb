@@ -1936,3 +1936,101 @@ TEST_CASE("file_search_path skips inaccessible directories for exact and glob lo
 	REQUIRE(CHECK_COLUMN(globbed, 0, {42}));
 }
 #endif
+
+namespace {
+
+//! Serves local files under a remote prefix and counts the existence checks it gets
+class ListedFileSystem : public LocalFileSystem {
+public:
+	static constexpr const char *PREFIX = "s3://listed-file-test/";
+
+public:
+	string GetName() const override {
+		return "ListedFileSystem";
+	}
+
+	bool CanHandleFile(const string &path) override {
+		return StringUtil::StartsWith(path, PREFIX);
+	}
+
+	unique_ptr<MultiFileList> GlobFilesExtended(Context &, const string &path, const FileGlobInput &) override {
+		OpenFileInfo file(path);
+		if (lists_files) {
+			file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+			file.extended_info->options["etag"] = Value("etag");
+			if (lists_size) {
+				file.extended_info->options["file_size"] = Value::UBIGINT(0);
+			}
+		}
+		duckdb::vector<OpenFileInfo> files;
+		files.push_back(std::move(file));
+		return make_uniq<SimpleMultiFileList>(std::move(files));
+	}
+
+	bool FileExists(Context &context, const string &filename) override {
+		existence_checks++;
+		return LocalFileSystem::FileExists(context, filename.substr(string(PREFIX).size()));
+	}
+
+public:
+	//! Whether the glob gives the file with its details, as a remote listing does
+	bool lists_files = true;
+	//! Whether those details include the size
+	bool lists_size = true;
+	atomic<idx_t> existence_checks {0};
+};
+
+} // namespace
+
+TEST_CASE("read_blob does not check that a remote file exists when the glob listed it", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	const auto fname = TestCreatePath("read_blob_listed_file");
+	fs.TryRemoveFile(fname);
+	CreateDummyFile(fname);
+
+	DuckDB db(nullptr);
+	auto listed_fs_p = make_uniq<ListedFileSystem>();
+	auto &listed_fs = *listed_fs_p;
+	VirtualFileSystem::Get(*db.instance).RegisterSubSystem(std::move(listed_fs_p));
+	Connection con(db);
+
+	const auto remote_name = ListedFileSystem::PREFIX + fname;
+	const auto query = "SELECT filename FROM read_blob('" + remote_name + "')";
+	auto result = con.Query(query);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(remote_name)}));
+	REQUIRE(listed_fs.existence_checks == 0);
+	result = con.Query("SELECT count(*) FROM read_blob('" + remote_name + "')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(1)}));
+	REQUIRE(listed_fs.existence_checks == 0);
+
+	// a file listed without a size is still checked
+	listed_fs.lists_size = false;
+	result = con.Query(query);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(remote_name)}));
+	REQUIRE(listed_fs.existence_checks == 1);
+
+	// and so is a path the glob passed on without looking
+	listed_fs.lists_files = false;
+	result = con.Query(query);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(remote_name)}));
+	REQUIRE(listed_fs.existence_checks == 2);
+
+	// which gives no row when the file does not exist
+	fs.RemoveFile(fname);
+	result = con.Query(query);
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 0);
+	REQUIRE(listed_fs.existence_checks == 3);
+
+	// a file listed with a size still gives a row when it is gone
+	listed_fs.lists_files = true;
+	listed_fs.lists_size = true;
+	result = con.Query(query);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(remote_name)}));
+	REQUIRE(listed_fs.existence_checks == 3);
+
+	// and so does a file the caller gives with a size
+	result = con.Query("SELECT filename FROM read_blob([{'filename': '" + remote_name + "', 'file_size': 1}])");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value(remote_name)}));
+	REQUIRE(listed_fs.existence_checks == 3);
+}

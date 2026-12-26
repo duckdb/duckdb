@@ -59,6 +59,12 @@ static inline void VERIFY(const string &filename, const string_t &content) {
 	}
 }
 
+//! A file that has a size came from a listing or from the caller, so it is taken to exist
+static bool HasFileSize(const OpenFileInfo &file) {
+	idx_t file_size;
+	return file.extended_info && file.extended_info->TryGetOption("file_size", file_size);
+}
+
 AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionState &global_state,
                                    LocalTableFunctionState &local_state, DataChunk &output) {
 	auto &state = global_state.Cast<ReadFileGlobalState>();
@@ -92,8 +98,8 @@ AsyncResult DirectFileReader::Scan(ClientContext &context, GlobalTableFunctionSt
 		}
 	} else {
 		// At least verify that the file exist
-		// The globbing behavior in remote filesystems can lead to files being listed that do not actually exist
-		if (is_remote && !fs.FileExists(file.path)) {
+		// A remote glob can return a path without looking at it, so a file that came without a size is checked
+		if (is_remote && !HasFileSize(file) && !fs.FileExists(file.path)) {
 			done.store(true, std::memory_order_relaxed);
 			return SourceResultType::FINISHED;
 		}
