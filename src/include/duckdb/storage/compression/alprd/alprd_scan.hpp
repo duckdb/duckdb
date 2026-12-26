@@ -115,7 +115,7 @@ public:
 		}
 
 		reader.ReadIntoArray(vector_state.left_parts_dict, dictionary_count);
-		// Exception values use a dictionary index beyond the stored entries, so the remaining entries must be zero.
+		// Newly written files store dictionary index 0 for exceptions; keep zeroing unused slots for older files.
 		memset(vector_state.left_parts_dict + dictionary_count, 0,
 		       (AlpRDConstants::MAX_DICTIONARY_SIZE - dictionary_count) * AlpRDConstants::DICTIONARY_ELEMENT_SIZE);
 
