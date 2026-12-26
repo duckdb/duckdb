@@ -1,0 +1,31 @@
+# name: benchmark/micro/storage/metadata_reuse_checkpoint.benchmark
+# description: Checkpoint one-row updates to different row groups of a wide table, with the periodic metadata rewrite
+# group: [storage]
+
+name Metadata-reuse checkpoint (one-row updates)
+group micro
+subgroup storage
+
+storage persistent
+
+load
+SET checkpoint_threshold = '1TB';
+CREATE TABLE t AS SELECT range i, range c1, range c2, range c3, range c4, range c5, range c6, range c7, range c8, range c9 FROM range(2500000);
+CHECKPOINT;
+
+run
+UPDATE t SET c1 = c1 + 1 WHERE i = 7;
+CHECKPOINT;
+UPDATE t SET c2 = c2 + 1 WHERE i = 614407;
+CHECKPOINT;
+UPDATE t SET c3 = c3 + 1 WHERE i = 1228807;
+CHECKPOINT;
+UPDATE t SET c4 = c4 + 1 WHERE i = 1843207;
+CHECKPOINT;
+UPDATE t SET c5 = c5 + 1 WHERE i = 2457607;
+CHECKPOINT;
+
+result_query I
+SELECT count(*) <= sum(64 - length(free_list)) // 16 + 5 FROM pragma_metadata_info();
+----
+true
