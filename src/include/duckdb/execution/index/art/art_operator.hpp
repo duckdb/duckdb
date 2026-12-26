@@ -199,9 +199,7 @@ public:
 			case NType::NODE_48:
 			case NType::NODE_256: {
 				D_ASSERT(depth < active_key.len);
-				auto child_ptr_handle = NodePtrHandle::Child(NodeHandle(art, active_node_ptr), active_key[depth]);
-				if (child_ptr_handle) {
-					current = std::move(*child_ptr_handle);
+				if (current.Descend(NodeHandle(art, active_node_ptr), active_key[depth])) {
 					depth++;
 					D_ASSERT(current.GetConst().HasMetadata());
 					continue;
@@ -227,7 +225,7 @@ public:
 					}
 
 					if (pos == count) {
-						current = NodePtrHandle::PrefixChild(art, std::move(prefix_handle));
+						current.DescendPrefix(art, std::move(prefix_handle));
 					}
 				}
 				if (pos != count) {

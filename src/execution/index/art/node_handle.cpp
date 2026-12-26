@@ -70,6 +70,22 @@ optional<NodePtrHandle> NodePtrHandle::Child(NodeHandle &&node_handle, const uin
 	return NodePtrHandle(*child_ptr, std::move(node_handle));
 }
 
+bool NodePtrHandle::Descend(NodeHandle &&node_handle, const uint8_t byte) {
+	auto child_ptr = NodePtr::GetChildSlot(node_handle, byte);
+	if (!child_ptr) {
+		return false;
+	}
+	node_ptr = *child_ptr;
+	handle = std::move(node_handle);
+	return true;
+}
+
+void NodePtrHandle::DescendPrefix(const ART &art, NodeHandle &&prefix_handle) {
+	D_ASSERT(prefix_handle.GetType() == NType::PREFIX);
+	node_ptr = PrefixHandle::ChildRefWithCount(prefix_handle.handle.GetPtr(), art.PrefixCount());
+	handle = std::move(prefix_handle);
+}
+
 const NodePtr &NodePtrHandle::GetConst() const {
 	return *node_ptr;
 }

@@ -127,6 +127,11 @@ public:
 	//! Refers to the NodePtr of the child at byte in the pinned inner node, if it exists.
 	static optional<NodePtrHandle> Child(NodeHandle &&node_handle, const uint8_t byte);
 
+	//! Replaces this handle in place with the child at byte in the pinned inner node, if it exists.
+	bool Descend(NodeHandle &&node_handle, const uint8_t byte);
+	//! Replaces this handle in place with the child of the pinned prefix.
+	void DescendPrefix(const ART &art, NodeHandle &&prefix_handle);
+
 	//! Read-only access to the NodePtr; does not mark the containing buffer as modified.
 	const NodePtr &GetConst() const;
 	//! Mutable access to the NodePtr; marks the containing buffer as modified if pinned.

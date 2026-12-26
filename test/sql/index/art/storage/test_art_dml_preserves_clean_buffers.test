@@ -249,5 +249,39 @@ INSERT INTO dml_db.t_struct VALUES ('baaaaaaaaaaaaaaabbbbbbbbbbbbbbbb', 0, 777);
 ----
 Constraint Error
 
+# An inlined leaf becomes a gate, so only its pointer in the Node16 root changes in that buffer.
+statement ok
+CREATE TABLE dml_db.t_leaf AS SELECT i AS id, i::UTINYINT AS g FROM range(10) r(i);
+
+statement ok
+CREATE INDEX idx_leaf ON dml_db.t_leaf(g);
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+statement ok
+INSERT INTO dml_db.t_leaf VALUES (10, 1);
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT id FROM dml_db.t_leaf WHERE g = 1 ORDER BY id;
+----
+1
+10
+
 statement ok
 DETACH dml_db;
