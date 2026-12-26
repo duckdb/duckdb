@@ -1,0 +1,138 @@
+# name: test/sql/copy/partitioned/hive_integer_disjunction.test
+# description: Prune partition files when an integer disjunct cannot match
+# group: [partitioned]
+
+statement ok
+COPY (SELECT * FROM (VALUES (NULL::INTEGER, 1), (2, 2), (2147483647, 3)) v(top_val, score))
+TO '{TEST_DIR}/integer_disjunction' (FORMAT CSV, PARTITION_BY score);
+
+statement ok
+CREATE VIEW files AS FROM read_csv('{TEST_DIR}/integer_disjunction/*/*.csv',
+    columns = {'top_val': 'INTEGER'}, hive_partitioning = true);
+
+query II
+EXPLAIN SELECT count(*) FROM files WHERE score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+query II
+EXPLAIN SELECT count(*) FROM files WHERE top_val > 2147483648 OR score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+query II
+EXPLAIN SELECT count(*) FROM files WHERE NOT (top_val <= 2147483648) OR score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+query I
+SELECT score FROM files WHERE top_val > 2147483648 OR score = 1;
+----
+1
+
+# A legal value in a different partition still contributes rows.
+query I
+SELECT score FROM files WHERE top_val > 999 OR score = 1 ORDER BY score;
+----
+1
+3
+
+# Outside filter context a NULL comparison stays NULL.
+query II
+SELECT score, top_val > 2147483648 OR score = 2 FROM files ORDER BY score;
+----
+1	NULL
+2	true
+3	false
+
+# Reverse the operands and keep the equality between two impossible arms.
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM files
+WHERE 2147483648 < top_val OR score = 1 OR top_val < -2147483649;
+----
+analyzed_plan	<REGEX>:.*Total Files Read: 1\s*.*
+
+# Boundary values and a second live arm must survive.
+query I
+SELECT score FROM files WHERE top_val >= 2147483647 OR score = 1 OR top_val > 2147483648 ORDER BY score;
+----
+1
+3
+
+# A cast that can throw must still be evaluated.
+statement error
+SELECT count(*) FROM files WHERE top_val::TINYINT > 128 OR score = 1;
+----
+out of range
+
+# Equality and singleton IN can already be folded to constant_or_null.
+query II
+EXPLAIN SELECT count(*) FROM files WHERE top_val = 2147483648 OR score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+query II
+EXPLAIN SELECT count(*) FROM files WHERE top_val IN (2147483648) OR score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+# One impossible conjunct rejects the entire arm.
+query II
+EXPLAIN SELECT count(*) FROM files WHERE (top_val > 2147483648 AND top_val < 3000000000) OR score = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+# The surviving AND must still apply its row filter.
+query II
+EXPLAIN SELECT count(*) FROM files WHERE top_val > 2147483648 OR (score = 2 AND top_val = 2);
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+query I
+SELECT count(*) FROM files WHERE top_val > 2147483648 OR (score = 2 AND top_val = 3);
+----
+0
+
+query I
+SELECT count(*) FROM files WHERE top_val > 2147483648 OR top_val < -2147483649;
+----
+0
+
+# A throwing cast in the surviving arm does not prevent file pruning.
+query II
+EXPLAIN SELECT count(*) FROM read_csv('{TEST_DIR}/integer_disjunction/*/*.csv',
+    columns = {'top_val': 'INTEGER'}, hive_partitioning = true)
+WHERE top_val > 2147483648 OR CAST(score AS TINYINT) = 1;
+----
+physical_plan	<REGEX>:.*Scanning Files: 1/3.*
+
+# A never-true arm can still throw while evaluating its input.
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/integer_disjunction/*/*.csv',
+    columns = {'top_val': 'INTEGER'}, hive_partitioning = true)
+WHERE constant_or_null(false, top_val::TINYINT) OR score = 1;
+----
+out of range
+
+# Splitting an unsafe AND would skip the cast or sequence call in other partitions.
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/integer_disjunction/*/*.csv',
+    columns = {'top_val': 'INTEGER'}, hive_partitioning = true)
+WHERE top_val > 2147483648 OR (top_val::TINYINT = 2 AND score = 2);
+----
+out of range
+
+statement ok
+CREATE SEQUENCE file_calls;
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/integer_disjunction/*/*.csv',
+    columns = {'top_val': 'INTEGER'}, hive_partitioning = true)
+WHERE top_val > 2147483648 OR (nextval('file_calls') > 0 AND score = 2);
+----
+1
+
+query I
+SELECT currval('file_calls');
+----
+3

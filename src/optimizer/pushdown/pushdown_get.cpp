@@ -1,15 +1,22 @@
+#include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 namespace duckdb {
 
@@ -85,6 +92,76 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 	}
 }
 
+static bool CannotMatchFilter(ClientContext &context, Expression &expr) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+			if (CannotMatchFilter(context, *child)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    ConstantOrNull::IsConstantOrNull(expr.Cast<BoundFunctionExpression>(), Value::BOOLEAN(false))) {
+		return true;
+	}
+	if (!BoundComparisonExpression::IsComparison(expr)) {
+		return false;
+	}
+	auto &comparison = expr.Cast<BoundFunctionExpression>();
+	auto &left = BoundComparisonExpression::Left(comparison);
+	auto &right = BoundComparisonExpression::Right(comparison);
+	const bool flip = left.GetExpressionType() == ExpressionType::VALUE_CONSTANT;
+	auto &input = flip ? right : left;
+	auto &constant = flip ? left : right;
+	if (!BoundCastExpression::IsCast(input) || !input.GetReturnType().IsIntegral() ||
+	    constant.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+		return false;
+	}
+	auto &child = BoundCastExpression::Child(input.Cast<BoundFunctionExpression>());
+	auto &type = child.GetReturnType();
+	auto &value = constant.Cast<BoundConstantExpression>().GetValue();
+	if (child.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || !type.IsIntegral() || value.IsNull()) {
+		return false;
+	}
+	// Use the full nullable domain even when the reader has no column statistics.
+	auto bounds = NumericStats::CreateUnknown(type);
+	NumericStats::SetMin(bounds, Value::MinimumValue(type));
+	NumericStats::SetMax(bounds, Value::MaximumValue(type));
+	auto copy = input.Copy();
+	auto cast_stats = BoundCastExpression::PropagateStatistics(copy->Cast<BoundFunctionExpression>(), bounds, context);
+	if (!cast_stats) {
+		return false;
+	}
+	auto op = flip ? FlipComparisonExpression(expr.GetExpressionType()) : expr.GetExpressionType();
+	auto result = StatisticsPropagator::PropagateComparison(*cast_stats, BaseStatistics::FromConstant(value), op);
+	return result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
+	       result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+}
+
+static void SimplifyFileDisjunction(ClientContext &context, unique_ptr<Expression> &expr) {
+	if (expr->GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		return;
+	}
+	auto &children = expr->Cast<BoundConjunctionExpression>().GetChildrenMutable();
+	// Splitting a surviving AND can skip evaluations in pruned files.
+	for (auto &child : children) {
+		if (child->GetExpressionType() == ExpressionType::CONJUNCTION_AND &&
+		    (child->CanThrow() || !child->IsConsistent())) {
+			return;
+		}
+	}
+	for (idx_t i = children.size(); i > 0 && children.size() > 1; i--) {
+		auto &child = *children[i - 1];
+		if (!child.CanThrow() && child.IsConsistent() && CannotMatchFilter(context, child)) {
+			children.erase_at(i - 1);
+		}
+	}
+	if (children.size() == 1) {
+		expr = std::move(children[0]);
+	}
+}
+
 unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_GET);
 	auto &get = op->Cast<LogicalGet>();
@@ -136,9 +213,13 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		vector<unique_ptr<Expression>> expressions;
 		expressions.reserve(filters.size());
 		for (auto &filter : filters) {
+			// File selection may happen before row filters reach statistics propagation.
+			SimplifyFileDisjunction(optimizer.context, filter->filter);
 			expressions.push_back(std::move(filter->filter));
 		}
 		filters.clear();
+		// Removing an OR arm can expose an AND with a partition predicate.
+		LogicalFilter::SplitPredicates(expressions);
 
 		get.function.pushdown_complex_filter(optimizer.context, get, get.bind_data.get(), expressions);
 
