@@ -71,6 +71,11 @@ SELECT 42
 ----
 42
 
+statement error
+SELECT m FROM t0 WHERE a = 6
+----
+Data Corruption Error: ENUM value 86 is out of range for an ENUM type with 2 values
+
 require parquet
 
 statement error

@@ -1267,7 +1267,7 @@ private:
 					}
 				}
 			} else if (count == 0 || CanSkipUnprojectedColumn(projection, state.column_scans[i], i)) {
-				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
+				group.GetColumn(column_ids[i]).Skip(state.column_scans[i], max_count);
 			} else {
 				ReadColumn(i);
 			}
@@ -1332,7 +1332,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			const auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
 			if (CanSkipUnprojectedColumn(projection.get(), state.column_scans[i], i)) {
-				col_data.Skip(state.column_scans[i]);
+				col_data.Skip(state.column_scans[i], max_count);
 				continue;
 			}
 			SetUpdateScanType(state.column_scans[i], options.update_type);
