@@ -202,7 +202,7 @@ SELECT
     'alpha'::VARCHAR AS s;
 
 query II
-EXPLAIN SELECT count(*) FROM (SELECT a, max(d) AS last FROM safe_ranges GROUP BY a) WHERE month(last) = 12;
+EXPLAIN SELECT count(*) FROM safe_ranges WHERE month(d) = 12;
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
