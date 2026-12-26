@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -14,7 +15,11 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
+#include "duckdb/storage/table/index_entry.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -978,4 +983,146 @@ TEST_CASE("Index build of an index without deltas replays the commits made durin
 	REQUIRE(CHECK_COLUMN(result, 0, {86}));
 	result = con.Query("SELECT v FROM tbl WHERE k = 42 OR k = 43");
 	REQUIRE(CHECK_COLUMN(result, 0, {}));
+}
+
+TEST_CASE("Empty DELETED_ROWS_IN_USE delta index is reclaimed after cleanup", "[index_scan]") {
+	DuckDB db(nullptr);
+	Connection reader1(db);
+	Connection reader2(db);
+	Connection writer(db);
+
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE tbl (k INTEGER PRIMARY KEY, v INTEGER)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(100) t(i)"));
+
+	auto get_index_entry = [&](const string &table_name) {
+		shared_ptr<IndexEntry> entry_result;
+		writer.context->RunFunctionInTransaction([&]() {
+			auto &table = Catalog::GetEntry<TableCatalogEntry>(
+			                  *writer.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(table_name)))
+			                  .GetStorage();
+			for (auto entry : table.GetDataTableInfo()->GetIndexes().IndexEntries()) {
+				entry_result = entry;
+			}
+		});
+		REQUIRE(entry_result);
+		return entry_result;
+	};
+	auto index_entry = get_index_entry("tbl");
+
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
+	}
+
+	// Open reader1 forces the committed delete of k = 42 to populate DELETED_ROWS_IN_USE.
+	REQUIRE_NO_FAIL(reader1.Query("BEGIN TRANSACTION"));
+	REQUIRE(IsIndexScan(reader1, "SELECT v FROM tbl WHERE k = 42"));
+	auto result = reader1.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+
+	REQUIRE_NO_FAIL(writer.Query("DELETE FROM tbl WHERE k = 42"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		auto delta = handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE);
+		REQUIRE(delta);
+		REQUIRE(!delta->IsEmpty());
+	}
+	result = reader1.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	result = writer.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+
+	// Open reader2 before deleting k = 43 so reader1's commit only partially drains DELETED_ROWS_IN_USE.
+	REQUIRE_NO_FAIL(reader2.Query("BEGIN TRANSACTION"));
+	result = reader2.Query("SELECT v FROM tbl WHERE k = 43");
+	REQUIRE(CHECK_COLUMN(result, 0, {86}));
+	REQUIRE_NO_FAIL(writer.Query("DELETE FROM tbl WHERE k = 43"));
+
+	// Committing reader1 cleans up k = 42, but k = 43 must remain in DELETED_ROWS_IN_USE for reader2.
+	REQUIRE_NO_FAIL(reader1.Query("COMMIT"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		auto delta = handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE);
+		REQUIRE(delta);
+		REQUIRE(!delta->IsEmpty());
+	}
+	result = reader2.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+	result = reader2.Query("SELECT v FROM tbl WHERE k = 43");
+	REQUIRE(CHECK_COLUMN(result, 0, {86}));
+
+	// Once reader2 finishes, cleanup drains and destroys the empty delta index.
+	REQUIRE_NO_FAIL(reader2.Query("COMMIT"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
+	}
+	REQUIRE(IsIndexScan(writer, "SELECT v FROM tbl WHERE k = 42"));
+	result = writer.Query("SELECT v FROM tbl WHERE k = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+	result = writer.Query("SELECT v FROM tbl WHERE k = 43");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+	result = writer.Query("SELECT v FROM tbl WHERE k = 44");
+	REQUIRE(CHECK_COLUMN(result, 0, {88}));
+
+	// A subsequent concurrent delete recreates DELETED_ROWS_IN_USE and reclaims it again on cleanup.
+	REQUIRE_NO_FAIL(reader1.Query("BEGIN TRANSACTION"));
+	result = reader1.Query("SELECT v FROM tbl WHERE k = 44");
+	REQUIRE(CHECK_COLUMN(result, 0, {88}));
+	REQUIRE_NO_FAIL(writer.Query("DELETE FROM tbl WHERE k = 44"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		auto delta = handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE);
+		REQUIRE(delta);
+		REQUIRE(!delta->IsEmpty());
+	}
+	result = reader1.Query("SELECT v FROM tbl WHERE k = 44");
+	REQUIRE(CHECK_COLUMN(result, 0, {88}));
+	REQUIRE_NO_FAIL(reader1.Query("COMMIT"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
+	}
+	result = writer.Query("SELECT v FROM tbl WHERE k = 44");
+	REQUIRE(CHECK_COLUMN(result, 0, {}));
+
+	// A failed concurrent delete reverts DELETED_ROWS_IN_USE and reclaims it immediately.
+	REQUIRE_NO_FAIL(reader1.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(reader1.Query("SELECT v FROM tbl WHERE k = 45"));
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = true"));
+	REQUIRE_FAIL(writer.Query("DELETE FROM tbl WHERE k = 45"));
+	REQUIRE_NO_FAIL(writer.Query("SET debug_force_commit_failure = false"));
+	{
+		auto handle = index_entry->GetReadHandle<BoundIndex>();
+		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
+	}
+	REQUIRE_NO_FAIL(reader1.Query("COMMIT"));
+	result = writer.Query("SELECT v FROM tbl WHERE k = 45");
+	REQUIRE(CHECK_COLUMN(result, 0, {90}));
+
+	// Deleting a NULL key while a reader is open leaves an empty delta; scans still return the expected rows and
+	// cleanup reclaims it.
+	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE nullable_tbl (id INTEGER, k INTEGER)"));
+	REQUIRE_NO_FAIL(writer.Query("CREATE INDEX nullable_idx ON nullable_tbl (k)"));
+	REQUIRE_NO_FAIL(writer.Query("INSERT INTO nullable_tbl VALUES (1, NULL), (2, 10)"));
+	auto nullable_entry = get_index_entry("nullable_tbl");
+
+	REQUIRE_NO_FAIL(reader1.Query("BEGIN TRANSACTION"));
+	result = reader1.Query("SELECT id FROM nullable_tbl WHERE k = 10");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(writer.Query("DELETE FROM nullable_tbl WHERE id = 1"));
+	{
+		auto handle = nullable_entry->GetReadHandle<BoundIndex>();
+		auto delta = handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE);
+		REQUIRE(delta);
+		REQUIRE(delta->IsEmpty());
+	}
+	REQUIRE(IsIndexScan(writer, "SELECT id FROM nullable_tbl WHERE k = 10"));
+	result = writer.Query("SELECT id FROM nullable_tbl WHERE k = 10");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(reader1.Query("COMMIT"));
+	{
+		auto handle = nullable_entry->GetReadHandle<BoundIndex>();
+		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
+	}
 }

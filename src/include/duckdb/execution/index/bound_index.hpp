@@ -168,6 +168,8 @@ public:
 
 	//! Whether or not the index supports delta indexes, used by checkpoints and online index builds
 	virtual bool SupportsDeltaIndexes() const;
+	//! Returns true if the index is known to contain no entries. The caller must prevent concurrent modifications.
+	virtual bool IsEmpty() const;
 
 	//! Returns an estimate of the allocated in-memory bytes of the index. The index lock must be held
 	virtual idx_t GetInMemorySize(IndexLock &state) const DUCKDB_REQUIRES(state) = 0;
