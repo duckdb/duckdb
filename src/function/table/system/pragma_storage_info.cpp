@@ -15,6 +15,8 @@
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/execution/execution_context.hpp"
 
 namespace duckdb {
 

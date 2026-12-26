@@ -23,6 +23,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -787,11 +788,12 @@ static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalCompari
 
 static bool DECanRepeatAggregateState(const BoundAggregateExpression &aggr) {
 	auto &name = aggr.Function().GetName();
-	if (name == "decimal_average") {
+	if (name == "decimal_average" || name == "product") {
 		return false;
 	}
 	for (auto &child : aggr.GetChildren()) {
-		if (IsAggregateStateFromFunction(child->GetReturnType(), "decimal_average")) {
+		if (IsAggregateStateFromFunction(child->GetReturnType(), "decimal_average") ||
+		    IsAggregateStateFromFunction(child->GetReturnType(), "product")) {
 			return false;
 		}
 	}

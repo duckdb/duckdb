@@ -12,6 +12,7 @@
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

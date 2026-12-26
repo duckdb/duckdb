@@ -19,14 +19,13 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	// bind the prepared statement
 	auto &client_data = ClientData::Get(context);
 
-	auto entry = client_data.prepared_statements.find(stmt.name);
-	if (entry == client_data.prepared_statements.end()) {
+	auto prepared = client_data.prepared_statements.Find(stmt.name);
+	if (!prepared) {
 		throw BinderException("Prepared statement %s does not exist", stmt.name);
 	}
 
 	// check if we need to rebind the prepared statement
 	// this happens if the catalog changes, since in this case e.g. tables we relied on may have been deleted
-	auto prepared = entry->second;
 	auto &named_param_map = prepared->unbound_statement->named_param_map;
 
 	// values that were supplied pre-typed do not go through the literal binding below

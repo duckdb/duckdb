@@ -4,6 +4,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
