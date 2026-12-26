@@ -1,5 +1,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "catch.hpp"
+#include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/base_file_system.hpp"
@@ -15,6 +17,7 @@
 #include "duckdb/parallel/event.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 
 #include <chrono>
@@ -584,6 +587,39 @@ TEST_CASE("COPY to remote storage does not check whether each output file exists
 	REQUIRE(counting.opened_files == 4);
 	REQUIRE(counting.existence_checks == 0);
 	REQUIRE(counting.exclusive_opens == 0);
+}
+
+TEST_CASE("Parquet finalization preserves the write error of an incomplete row group", "[api][copy]") {
+	class FailingFileSystem : public ExistenceCountingFileSystem {
+	public:
+		int64_t Write(FileHandle &, void *, int64_t) override {
+			throw IOException("Injected Parquet write failure");
+		}
+	};
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	VirtualFileSystem::Get(context).RegisterSubSystem(make_uniq<FailingFileSystem>());
+	// Fail synchronously while writing b, after a has registered its bloom filter.
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+	auto result = con.Query("SELECT i % 10 AS a, i AS b FROM range(2048) t(i)");
+	REQUIRE_NO_FAIL(*result);
+	auto rows = make_uniq<ColumnDataCollection>(context, result->Collection().Types());
+	rows->Append(result->Collection());
+
+	context.RunFunctionInTransaction([&]() {
+		auto &function = Catalog::GetEntry<CopyFunctionCatalogEntry>(context, Identifier("parquet")).function;
+		CopyInfo info;
+		CopyFunctionBindInput input(info, function.function_info);
+		auto bind_data = function.copy_to_bind(context, input, result->GetNames(), rows->Types());
+		auto state = function.copy_to_initialize_global(context, *bind_data, "s3://existence-check-test/out.parquet");
+		auto batch = function.prepare_batch(context, *bind_data, *state, std::move(rows));
+		auto failure = ExceptionMatches(ExceptionType::IO, Catch::Contains("Injected Parquet write failure"));
+		REQUIRE_THROWS_MATCHES(function.flush_batch(context, *bind_data, *state, *batch), std::exception, failure);
+		REQUIRE_THROWS_MATCHES(function.copy_to_finalize(context, *bind_data, *state), std::exception, failure);
+	});
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
 }
 
 TEST_CASE("A failed COPY to remote storage keeps its outputs", "[api][copy]") {
