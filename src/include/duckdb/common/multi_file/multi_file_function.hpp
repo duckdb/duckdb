@@ -122,6 +122,7 @@ public:
 		get_bind_info = MultiFileGetBindInfo;
 		projection_pushdown = true;
 		pushdown_complex_filter = MultiFileComplexFilterPushdown;
+		copy_pushdown = MultiFileCopyPushdown;
 		get_partition_info = MultiFileGetPartitionInfo;
 		get_virtual_columns = MultiFileGetVirtualColumns;
 		get_metrics = MultiFileGetMetrics;
@@ -1472,6 +1473,16 @@ public:
 			data.file_list = std::move(new_list);
 			MultiFileReader::PruneReaders(data, *data.file_list);
 		}
+	}
+
+	static void MultiFileCopyPushdown(const LogicalGet &source, LogicalGet &copy) {
+		if (!source.extra_info.total_files.IsValid()) {
+			return;
+		}
+		// the files the consumed file filters left: binding again lists every file, and the filters are gone
+		auto &data = copy.bind_data.write().Cast<MultiFileBindData>();
+		data.file_list = source.bind_data->Cast<MultiFileBindData>().file_list->Copy();
+		MultiFileReader::PruneReaders(data, *data.file_list);
 	}
 
 	static BindInfo MultiFileGetBindInfo(TableFunctionGetBindInfoInput &input) {
