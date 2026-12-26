@@ -31,7 +31,13 @@ public:
 	BlockPointer Store(shared_ptr<BlockPackable> packable, BufferHandle &&source, uint32_t byte_size);
 	//! Borrow the source pin and copy its bytes into the packing buffer.
 	BlockPointer Store(shared_ptr<BlockPackable> packable, const BufferHandle &source, uint32_t byte_size);
-	//! Flush the block to disk and zero-initialize any tail free space.
+	//! Persist the block to disk and zero-initialize any tail free space without touching packables.
+	void Persist(Context &context, PartialBlockType type);
+	//! Finalize all packables with the persisted or in-memory block handle.
+	void Finalize();
+	//! Discard the block without finalizing packables, freeing any block ID allocated during Persist().
+	void Discard();
+	//! Flush the block to disk, zero-initialize any tail free space, and finalize packables.
 	void Flush(Context &context, PartialBlockType type);
 	//! Merge packables before either block has a persistent block ID.
 	void Merge(PartialBlock &other);
@@ -54,6 +60,8 @@ private:
 	block_id_t block_id;
 	//! Next allocation offset, and also the current allocation size.
 	uint32_t offset = 0;
+	//! Whether Persist() allocated block_id on demand (refcounts deferred until Finalize()).
+	bool allocated_block_on_persist = false;
 };
 
 PartialBlock::PartialBlock(BlockManager &block_manager, block_id_t block_id)
@@ -175,37 +183,68 @@ BlockPointer PartialBlock::FinishStore(shared_ptr<BlockPackable> packable, Buffe
 	return block_ptr;
 }
 
-void PartialBlock::Flush(Context &context, PartialBlockType type) {
+void PartialBlock::Persist(Context &context, PartialBlockType type) {
+	if (!block_handle) {
+		throw InternalException("Flush called on partial block that was already flushed");
+	}
+	if (type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+		return;
+	}
+
+	auto buffer_handle = block_manager.buffer_manager.Pin(block_handle);
+	auto free_space = AvailableSpace();
+	if (free_space > 0) {
+		// zero any tail bytes to prevent leaking buffer data to disk
+		memset(buffer_handle.GetDataMutable() + block_manager.GetBlockSize() - free_space, 0, free_space);
+	}
+
+	bool fetch_new_block = block_id == INVALID_BLOCK;
+	if (fetch_new_block) {
+		block_id = block_manager.GetFreeBlockId();
+		allocated_block_on_persist = true;
+	}
+	try {
+		block_handle =
+		    block_manager.ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
+	} catch (...) {
+		if (fetch_new_block) {
+			auto freed_block_id = block_id;
+			block_id = INVALID_BLOCK;
+			allocated_block_on_persist = false;
+			block_manager.MarkBlockAsModified(freed_block_id);
+		}
+		throw;
+	}
+}
+
+void PartialBlock::Finalize() {
 	if (!block_handle) {
 		throw InternalException("Flush called on partial block that was already flushed");
 	}
 
-	if (type != PartialBlockType::IN_MEMORY_CHECKPOINT) {
-		auto buffer_handle = block_manager.buffer_manager.Pin(block_handle);
-		auto free_space = AvailableSpace();
-		if (free_space > 0) {
-			// zero any tail bytes to prevent leaking buffer data to disk
-			memset(buffer_handle.GetDataMutable() + block_manager.GetBlockSize() - free_space, 0, free_space);
+	if (allocated_block_on_persist) {
+		for (idx_t i = 1; i < UseCount(); i++) {
+			block_manager.IncreaseBlockReferenceCount(block_id);
 		}
-
-		bool fetch_new_block = block_id == INVALID_BLOCK;
-		if (fetch_new_block) {
-			block_id = block_manager.GetFreeBlockId();
-		}
-		block_handle =
-		    block_manager.ConvertToPersistent(context, block_id, std::move(block_handle), std::move(buffer_handle));
-
-		if (fetch_new_block) {
-			for (idx_t i = 1; i < UseCount(); i++) {
-				block_manager.IncreaseBlockReferenceCount(block_id);
-			}
-		}
+		allocated_block_on_persist = false;
 	}
 
-	for (auto &[packable, offset] : packables) {
-		packable->Finalize(block_handle, offset);
+	for (auto &[packable, packable_offset] : packables) {
+		packable->Finalize(block_handle, packable_offset);
 	}
+}
 
+void PartialBlock::Discard() {
+	auto freed_block_id = allocated_block_on_persist ? block_id : INVALID_BLOCK;
+	Clear();
+	if (freed_block_id != INVALID_BLOCK) {
+		block_manager.MarkBlockAsModified(freed_block_id);
+	}
+}
+
+void PartialBlock::Flush(Context &context, PartialBlockType type) {
+	Persist(context, type);
+	Finalize();
 	Clear();
 }
 
@@ -239,6 +278,7 @@ void PartialBlock::Merge(PartialBlock &other) {
 void PartialBlock::Clear() {
 	block_handle.reset();
 	packables.clear();
+	allocated_block_on_persist = false;
 }
 
 //===--------------------------------------------------------------------===//
@@ -280,18 +320,18 @@ void PartialBlockManager::Merge(Context &context, PartialBlockManager &other) {
 			throw InternalException("Empty partially filled block found");
 		}
 
+		auto block = std::move(other_block);
 		auto used_space = NumericCast<uint32_t>(block_manager.GetBlockSize() - other_offset);
-		if (used_space > max_partial_block_size) {
-			RetainOrFlush(context, std::move(other_block));
-			continue;
-		}
-		if (auto partial_block = TakePartialBlock(used_space)) {
-			partial_block->Merge(*other_block);
-			RetainOrFlush(context, std::move(partial_block));
-			continue;
+		if (used_space <= max_partial_block_size) {
+			if (auto partial_block = TakePartialBlock(used_space)) {
+				partial_block->Merge(*block);
+				block = std::move(partial_block);
+			}
 		}
 
-		RetainOrFlush(context, std::move(other_block));
+		if (auto block_to_flush = RetainPartialBlock(std::move(block))) {
+			block_to_flush->Flush(context, partial_block_type);
+		}
 	}
 
 	other.partially_filled_blocks.clear();
@@ -299,6 +339,7 @@ void PartialBlockManager::Merge(Context &context, PartialBlockManager &other) {
 
 void PartialBlockManager::ClearBlocks() {
 	unique_lock<mutex> lock(partial_block_lock);
+	clear_generation++;
 	partially_filled_blocks.clear();
 }
 
@@ -336,20 +377,6 @@ unique_ptr<PartialBlock> PartialBlockManager::CreatePartialBlock() {
 	return make_uniq<PartialBlock>(block_manager, block_id);
 }
 
-unique_ptr<PartialBlock> PartialBlockManager::AcquirePartialBlock(uint32_t byte_size) {
-	D_ASSERT(byte_size <= block_manager.GetBlockSize());
-	unique_ptr<PartialBlock> partial_block;
-
-	if (byte_size <= max_partial_block_size) {
-		partial_block = TakePartialBlock(byte_size);
-	}
-	if (!partial_block) {
-		partial_block = CreatePartialBlock();
-	}
-
-	return partial_block;
-}
-
 unique_ptr<PartialBlock> PartialBlockManager::PruneFreeList() {
 	if (partially_filled_blocks.size() <= MAX_BLOCK_MAP_SIZE) {
 		return nullptr;
@@ -362,62 +389,88 @@ unique_ptr<PartialBlock> PartialBlockManager::PruneFreeList() {
 	return block;
 }
 
-void PartialBlockManager::RetainOrFlush(Context &context, unique_ptr<PartialBlock> partial_block) {
+unique_ptr<PartialBlock> PartialBlockManager::RetainPartialBlock(unique_ptr<PartialBlock> partial_block) {
 	auto min_reusable_space = block_manager.GetBlockSize() - max_partial_block_size;
 	auto available_space = partial_block->AvailableSpace();
 
-	if (partial_block->UseCount() >= max_use_count) {
-		partial_block->Flush(context, partial_block_type);
-		return;
-	}
-	if (available_space < min_reusable_space) {
-		partial_block->Flush(context, partial_block_type);
-		return;
+	if (partial_block->UseCount() >= max_use_count || available_space < min_reusable_space) {
+		return partial_block;
 	}
 
-	partially_filled_blocks.insert(make_pair(partial_block->AvailableSpace(), std::move(partial_block)));
+	partially_filled_blocks.insert(make_pair(available_space, std::move(partial_block)));
+	return PruneFreeList();
+}
 
-	if (auto pruned_block = PruneFreeList()) {
-		pruned_block->Flush(context, partial_block_type);
+template <class SOURCE>
+optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, shared_ptr<BlockPackable> packable,
+                                                          SOURCE &&source, uint32_t byte_size) {
+	D_ASSERT(byte_size <= block_manager.GetBlockSize());
+
+	BlockPointer block_ptr;
+	if (byte_size > max_partial_block_size || max_use_count <= 1) {
+		// Non-reusable allocations never touch partially_filled_blocks, so skip partial_block_lock.
+		auto block_to_flush = CreatePartialBlock();
+		block_ptr = block_to_flush->Store(std::move(packable), std::forward<SOURCE>(source), byte_size);
+		block_to_flush->Flush(context, partial_block_type);
+	} else {
+		unique_ptr<PartialBlock> block_to_flush;
+		uint64_t flush_generation = 0;
+		{
+			lock_guard<mutex> lock(partial_block_lock);
+			auto block = TakePartialBlock(byte_size);
+			if (!block) {
+				block = CreatePartialBlock();
+			}
+			block_ptr = block->Store(std::move(packable), std::forward<SOURCE>(source), byte_size);
+			block_to_flush = RetainPartialBlock(std::move(block));
+			if (block_to_flush) {
+				if (partial_block_type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+					block_to_flush->Finalize();
+				} else {
+					flush_generation = clear_generation;
+				}
+			}
+		}
+
+		if (block_to_flush) {
+			if (partial_block_type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
+				block_to_flush->Clear();
+			} else {
+				block_to_flush->Persist(context, partial_block_type);
+				bool finalized = false;
+				{
+					lock_guard<mutex> lock(partial_block_lock);
+					if (clear_generation == flush_generation) {
+						block_to_flush->Finalize();
+						finalized = true;
+					}
+				}
+				if (finalized) {
+					block_to_flush->Clear();
+				} else {
+					block_to_flush->Discard();
+				}
+			}
+		}
 	}
+
+	if (partial_block_type == PartialBlockType::FULL_CHECKPOINT) {
+		D_ASSERT(block_ptr.IsValid());
+		return block_ptr;
+	}
+
+	return nullopt;
 }
 
 optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<BlockPackable> packable,
                                                   BufferHandle &&source, uint32_t byte_size) {
 	BufferHandle owned_source(std::move(source));
-	unique_lock<mutex> lock(partial_block_lock);
-
-	auto block = AcquirePartialBlock(byte_size);
-	BlockPointer block_ptr = block->Store(std::move(packable), std::move(owned_source), byte_size);
-	RetainOrFlush(context, std::move(block));
-
-	if (partial_block_type == PartialBlockType::FULL_CHECKPOINT) {
-		D_ASSERT(block_ptr.IsValid());
-		return block_ptr;
-	}
-
-	return nullopt;
+	return WriteInternal(context, std::move(packable), std::move(owned_source), byte_size);
 }
 
 optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<BlockPackable> packable,
                                                   const BufferHandle &source, uint32_t byte_size) {
-	return WriteCopy(context, std::move(packable), source, byte_size);
-}
-
-optional<BlockPointer> PartialBlockManager::WriteCopy(Context &context, shared_ptr<BlockPackable> packable,
-                                                      const BufferHandle &source, uint32_t byte_size) {
-	unique_lock<mutex> lock(partial_block_lock);
-
-	auto block = AcquirePartialBlock(byte_size);
-	BlockPointer block_ptr = block->Store(std::move(packable), source, byte_size);
-	RetainOrFlush(context, std::move(block));
-
-	if (partial_block_type == PartialBlockType::FULL_CHECKPOINT) {
-		D_ASSERT(block_ptr.IsValid());
-		return block_ptr;
-	}
-
-	return nullopt;
+	return WriteInternal(context, std::move(packable), source, byte_size);
 }
 
 BlockManager &PartialBlockManager::GetBlockManager() const {
