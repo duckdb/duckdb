@@ -88,16 +88,16 @@ ALTER TABLE s.t_cross ALTER i TYPE BIGINT USING s2.bump(i);
 
 # Table-schema remap_struct / struct_pack macros must not shadow built-ins during struct-field ALTER
 statement ok
-CREATE MACRO s.remap_struct(a, b, c, d) AS {'b': 999};
-
-statement ok
-CREATE MACRO s.struct_pack(c) AS system.main.struct_pack(c := 999);
-
-statement ok
 CREATE TABLE s.t_struct(v STRUCT(a INTEGER));
 
 statement ok
 INSERT INTO s.t_struct VALUES ({'a': 1});
+
+statement ok
+CREATE MACRO s.remap_struct(a, b, c, d) AS {'b': 999};
+
+statement ok
+CREATE MACRO s.struct_pack(c) AS system.main.struct_pack(c := 999);
 
 statement ok
 ALTER TABLE s.t_struct RENAME v.a TO b;
