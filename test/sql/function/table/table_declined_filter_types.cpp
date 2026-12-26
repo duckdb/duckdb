@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
@@ -14,6 +15,7 @@
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

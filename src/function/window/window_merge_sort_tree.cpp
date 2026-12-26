@@ -1,7 +1,7 @@
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/function/window/window_merge_sort_tree.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 

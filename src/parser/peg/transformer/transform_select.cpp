@@ -131,7 +131,8 @@ PEGTransformerFactory::FinalizeSelectStatementInternalTrampoline(PEGTransformer 
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 			if (!select_statement->node->modifiers.empty()) {
-				throw ParserException("%s with ORDER BY not allowed - wrap the statement in a subquery instead",
+				throw ParserException("%s does not support ORDER BY, LIMIT, OFFSET, or FETCH directly - "
+				                      "wrap the statement in a subquery instead",
 				                      EnumUtil::ToString(show_ref.show_type));
 			}
 		}
@@ -390,19 +391,19 @@ Identifier PEGTransformerFactory::TransformCatalogQualification(PEGTransformer &
 
 QualifiedName PEGTransformerFactory::TransformCatalogReservedSchemaIdentifier(
     PEGTransformer &transformer, const Identifier &catalog_qualification,
-    const vector<Identifier> &reserved_schema_qualification, const Identifier &reserved_identifier_or_string_literal) {
+    const vector<Identifier> &reserved_schema_qualification, const Identifier &reserved_identifier) {
 	vector<Identifier> qualification;
 	qualification.push_back(catalog_qualification);
 	for (auto &schema : reserved_schema_qualification) {
 		qualification.push_back(schema);
 	}
-	return QualifiedName(std::move(qualification), reserved_identifier_or_string_literal);
+	return QualifiedName(std::move(qualification), reserved_identifier);
 }
 
-QualifiedName PEGTransformerFactory::TransformSchemaReservedIdentifierOrStringLiteral(
-    PEGTransformer &transformer, const Identifier &schema_qualification,
-    const Identifier &reserved_identifier_or_string_literal) {
-	QualifiedName result({schema_qualification}, reserved_identifier_or_string_literal);
+QualifiedName PEGTransformerFactory::TransformSchemaReservedIdentifier(PEGTransformer &transformer,
+                                                                       const Identifier &schema_qualification,
+                                                                       const Identifier &reserved_identifier) {
+	QualifiedName result({schema_qualification}, reserved_identifier);
 	return result;
 }
 

@@ -1376,6 +1376,10 @@ functions:
     return_type: string
     description: |
       **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+
+      The returned string is truncated at the first embedded null byte. To preserve embedded null bytes,
+      fetch data with `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data`
+      on the values in the VARCHAR vector returned by `duckdb_vector_get_data`.
     return_description: The string value at the specified location. Attempts to cast the result value to string.
   value_varchar_internal:
     offset: 383
@@ -1415,6 +1419,10 @@ functions:
     return_type: string
     description: |
       **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+
+      The returned string is truncated at the first embedded null byte. To preserve embedded null bytes,
+      fetch data with `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data`
+      on the values in the VARCHAR vector returned by `duckdb_vector_get_data`.
     return_description: |-
       The char* value at the specified location. ONLY works on VARCHAR columns and does not auto-cast.
       If the column is NOT a VARCHAR column this function will return NULL.
