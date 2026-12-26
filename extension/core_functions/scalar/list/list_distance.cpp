@@ -34,19 +34,22 @@ static void ListGenericFold(DataChunk &args, ExpressionState &state, Vector &res
 	D_ASSERT(lhs_child.GetVectorType() == VectorType::FLAT_VECTOR);
 	D_ASSERT(rhs_child.GetVectorType() == VectorType::FLAT_VECTOR);
 
-	if (!FlatVector::ValidityMutable(lhs_child).CheckAllValid(lhs_count)) {
-		throw InvalidInputException("%s: left argument can not contain NULL values", SQLIdentifier(func_name));
-	}
-
-	if (!FlatVector::ValidityMutable(rhs_child).CheckAllValid(rhs_count)) {
-		throw InvalidInputException("%s: right argument can not contain NULL values", SQLIdentifier(func_name));
-	}
+	const auto &lhs_validity = FlatVector::Validity(lhs_child);
+	const auto &rhs_validity = FlatVector::Validity(rhs_child);
+	const bool lhs_has_null = !lhs_validity.CheckAllValid(lhs_count);
+	const bool rhs_has_null = !rhs_validity.CheckAllValid(rhs_count);
 
 	auto lhs_data = FlatVector::GetData<TYPE>(lhs_child);
 	auto rhs_data = FlatVector::GetData<TYPE>(rhs_child);
 
 	BinaryExecutor::Execute<list_entry_t, list_entry_t, TYPE>(
 	    lhs_vec, rhs_vec, result, [&](const list_entry_t &left, const list_entry_t &right) -> optional<TYPE> {
+		    if (lhs_has_null && !lhs_validity.CheckAllValid(left.offset + left.length, left.offset)) {
+			    throw InvalidInputException("%s: left argument can not contain NULL values", SQLIdentifier(func_name));
+		    }
+		    if (rhs_has_null && !rhs_validity.CheckAllValid(right.offset + right.length, right.offset)) {
+			    throw InvalidInputException("%s: right argument can not contain NULL values", SQLIdentifier(func_name));
+		    }
 		    if (left.length != right.length) {
 			    throw InvalidInputException(
 			        "%s: list dimensions must be equal, got left length '%d' and right length '%d'",
