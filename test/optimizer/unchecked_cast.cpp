@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -186,6 +187,19 @@ static bool IntegerToAbsBigintCast(Vector &source, Vector &result, idx_t count, 
 			continue;
 		}
 		writer.WriteValue(std::abs(static_cast<int64_t>(entry.GetValue())));
+	}
+	return true;
+}
+
+static bool DoubleToIntegerPlusTenCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<double>();
+	auto writer = FlatVector::Writer<int32_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(static_cast<int32_t>(entry.GetValue()) + 10);
 	}
 	return true;
 }
@@ -704,6 +718,52 @@ TEST_CASE("Comparisons keep registered widening integer casts", "[optimizer][cas
 	check_count("SELECT count(*) FROM ints WHERE i::BIGINT IN (7, 3)", 3);
 }
 
+TEST_CASE("Comparisons keep casts when the reverse cast is registered", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::BIGINT, LogicalType::TINYINT, BoundCastInfo(BigintToTinyintOffsetCast));
+	casts.RegisterCastFunction(LogicalType::DOUBLE, LogicalType::INTEGER, BoundCastInfo(DoubleToIntegerPlusTenCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE tiny AS SELECT * FROM (VALUES (1::TINYINT), (5::TINYINT), "
+	                                 "(10::TINYINT), (NULL::TINYINT)) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT * FROM (VALUES (1), (5), (10), (NULL)) t(i)"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// without skipping on reverse registered casts, 5::BIGINT casts to 6::TINYINT and 5.4::DOUBLE casts to 15::INTEGER
+	check_count("SELECT count(*) FROM tiny WHERE i::BIGINT < 5", 1);
+	check_count("SELECT count(*) FROM tiny WHERE i::BIGINT <= 5", 2);
+	check_count("SELECT count(*) FROM tiny WHERE i::BIGINT > 5", 1);
+	check_count("SELECT count(*) FROM tiny WHERE i::BIGINT >= 5", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::DOUBLE < 5.4", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::DOUBLE <= 5.4", 2);
+	check_count("SELECT count(*) FROM ints WHERE i::DOUBLE > 5.4", 1);
+	check_count("SELECT count(*) FROM ints WHERE i::DOUBLE >= 5.4", 1);
+}
+
+TEST_CASE("Cast expression index scan respects registered casts", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::INTEGER, LogicalType::BIGINT, BoundCastInfo(IntegerToAbsBigintCast));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE ints AS SELECT (i - 5000)::INTEGER AS i FROM range(0, 10000) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE INDEX idx ON ints ((i::BIGINT))"));
+
+	auto check_count = [&](const string &query, int64_t expected) {
+		auto result = connection.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {expected}));
+	};
+	// the index stores abs(i), so raw predicates on negative values must not rewrite into key space
+	check_count("SELECT count(*) FROM ints WHERE i = -7", 1);
+	check_count("SELECT count(*) FROM ints WHERE i >= -7 AND i <= -5", 3);
+	// exact key predicates still match the cast expression directly
+	check_count("SELECT count(*) FROM ints WHERE i::BIGINT = 7", 2);
+}
+
 TEST_CASE("MATCH_RECOGNIZE reads each row through a registered cast that replaces its source", "[optimizer][cast]") {
 	DuckDB db;
 	Connection connection(db);
@@ -760,4 +820,36 @@ TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer]
 	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
 	                "'], union_by_name = true) WHERE i > 0",
 	            4096);
+}
+
+static bool TimestampToDatePlusTenCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<timestamp_t>();
+	auto writer = FlatVector::Writer<date_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(date_t(Timestamp::GetDate(entry.GetValue()).days + 10));
+	}
+	return true;
+}
+
+TEST_CASE("Comparisons over a cast DATE column keep all rows when the reverse cast is registered",
+          "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::TIMESTAMP, LogicalType::DATE, BoundCastInfo(TimestampToDatePlusTenCast));
+
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE dates AS SELECT unnest([DATE '1999-01-01', DATE '2000-01-01']) AS d"));
+
+	auto result = connection.Query("SELECT count(*) FROM dates WHERE d::TIMESTAMP >= TIMESTAMP '2000-01-01'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
+
+	result = connection.Query("SELECT count(*) FROM dates WHERE d::TIMESTAMP = TIMESTAMP '2000-01-01'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
 }

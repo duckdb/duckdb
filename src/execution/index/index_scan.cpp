@@ -5,11 +5,13 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/comparison_functions.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/struct_utils.hpp"
 #include "duckdb/parser/column_list.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -53,6 +55,18 @@ bool TryGetKeyPath(const Expression &expr, idx_t &column, vector<idx_t> &path) {
 	return true;
 }
 
+bool IsEqualityComparison(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOTEQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+	case ExpressionType::COMPARE_DISTINCT_FROM:
+		return true;
+	default:
+		return false;
+	}
+}
+
 //! Rewrites filters over the columns of a table scan into predicates over the keys of an index
 class IndexKeyMapper {
 public:
@@ -67,6 +81,9 @@ public:
 					    indexed_columns[ordinal] = column.Copy();
 				    }
 			    });
+		}
+		for (idx_t i = 0; i < index.unbound_expressions.size(); i++) {
+			CollectCastKeys(i, *index.unbound_expressions[i]);
 		}
 		for (auto &scan_column : input.scan_columns) {
 			scan_column_expressions.push_back(MapScanColumn(scan_column));
@@ -108,7 +125,7 @@ public:
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 		    *predicate, [&](const BoundColumnRefExpression &) { has_column = true; });
 		if (has_column) {
-			return nullptr;
+			return RewriteCastKeyPredicate(*predicate);
 		}
 		return ExpressionIterator::PreorderReplace(
 		    std::move(predicate),
@@ -116,6 +133,41 @@ public:
 	}
 
 private:
+	//! An index key formed by built-in equality-invertible (and possibly order-preserving) casts
+	struct CastKey {
+		idx_t key_index;
+		reference<const Expression> source;
+		idx_t cast_depth;
+		bool order_preserving;
+	};
+
+	void CollectCastKeys(idx_t key_index, const Expression &key) {
+		if (!BoundCastExpression::IsCast(key)) {
+			return;
+		}
+		auto &casts = CastFunctionSet::Get(input.context);
+		bool order_preserving = true;
+		idx_t depth = 0;
+		reference<const Expression> current = key;
+		while (BoundCastExpression::IsCast(current.get())) {
+			auto &cast_expr = current.get().Cast<BoundFunctionExpression>();
+			if (!BoundCastExpression::HasValidBindData(cast_expr)) {
+				break;
+			}
+			auto &target_type = cast_expr.GetReturnType();
+			auto &child = BoundCastExpression::Child(cast_expr);
+			auto &source_type = child.GetReturnType();
+			if ((BoundCastExpression::IsTryCast(cast_expr) &&
+			     BoundCastExpression::CastCanThrow(source_type, target_type, false)) ||
+			    !BoundCastExpression::CastIsInvertibleForEquality(casts, source_type, target_type)) {
+				break;
+			}
+			order_preserving = order_preserving && BoundCastExpression::CastIsOrderPreserving(source_type, target_type);
+			cast_keys.push_back(CastKey {key_index, child, ++depth, order_preserving});
+			current = child;
+		}
+	}
+
 	//! The scan column in terms of the index: a key, an indexed column, or nullptr if it is neither
 	unique_ptr<Expression> MapScanColumn(const ColumnIndex &scan_column) const {
 		if (scan_column.IsVirtualColumn()) {
@@ -146,16 +198,37 @@ private:
 			}
 			scan_path.push_back(current.get().GetPrimaryIndex());
 		}
-		for (idx_t i = 0; i < index.unbound_expressions.size(); i++) {
-			auto &key = *index.unbound_expressions[i];
+		auto &casts = CastFunctionSet::Get(input.context);
+		auto matches = [&](const Expression &expr) {
+			if (expr.GetReturnType() != scan_column.GetScanType()) {
+				return false;
+			}
+			reference<const Expression> unwrapped = expr;
+			while (BoundCastExpression::IsCast(unwrapped.get())) {
+				auto &cast_expr = unwrapped.get().Cast<BoundFunctionExpression>();
+				if (!BoundCastExpression::HasValidBindData(cast_expr) || BoundCastExpression::IsTryCast(cast_expr)) {
+					return false;
+				}
+				auto &child = BoundCastExpression::Child(cast_expr);
+				if (casts.CanOverrideDefaultCast(child.GetReturnType(), cast_expr.GetReturnType())) {
+					return false;
+				}
+				unwrapped = child;
+			}
 			idx_t key_column;
 			vector<idx_t> key_path;
-			if (!TryGetKeyPath(key, key_column, key_path)) {
-				continue;
-			}
-			if (key_column == ordinal.GetIndex() && key_path == scan_path &&
-			    key.GetReturnType() == scan_column.GetScanType()) {
+			return TryGetKeyPath(unwrapped.get(), key_column, key_path) && key_column == ordinal.GetIndex() &&
+			       key_path == scan_path;
+		};
+		for (idx_t i = 0; i < index.unbound_expressions.size(); i++) {
+			auto &key = *index.unbound_expressions[i];
+			if (matches(key)) {
 				return make_uniq<BoundReferenceExpression>(key.GetReturnType(), i);
+			}
+		}
+		for (auto &cast_key : cast_keys) {
+			if (matches(cast_key.source.get())) {
+				return cast_key.source.get().Copy();
 			}
 		}
 		return nullptr;
@@ -198,6 +271,121 @@ private:
 		return nullptr;
 	}
 
+	optional_ptr<const CastKey> FindCastKey(const Expression &expr, bool need_order_preserving) const {
+		for (auto &cast_key : cast_keys) {
+			if ((!need_order_preserving || cast_key.order_preserving) && expr.Equals(cast_key.source.get())) {
+				return &cast_key;
+			}
+		}
+		return nullptr;
+	}
+
+	unique_ptr<Expression> MakeKeyReference(const CastKey &cast_key) const {
+		return make_uniq<BoundReferenceExpression>(index.unbound_expressions[cast_key.key_index]->GetReturnType(),
+		                                           cast_key.key_index);
+	}
+
+	bool TryCastToKey(const Expression &expr, idx_t depth, Value &value) const {
+		if (depth == 0) {
+			return true;
+		}
+		auto &cast_expr = expr.Cast<BoundFunctionExpression>();
+		if (!TryCastToKey(BoundCastExpression::Child(cast_expr), depth - 1, value)) {
+			return false;
+		}
+		auto cast_value = value.TryCastAs(input.context, cast_expr.GetReturnType());
+		if (!cast_value) {
+			return false;
+		}
+		value = std::move(*cast_value);
+		return true;
+	}
+
+	unique_ptr<Expression> CastConstant(const Expression &expr, const CastKey &cast_key) const {
+		Value value;
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			value = expr.Cast<BoundConstantExpression>().GetValue();
+		} else if (!expr.IsFoldable() || !ExpressionExecutor::TryEvaluateScalar(input.context, expr, value)) {
+			return nullptr;
+		}
+		auto &source_type = cast_key.source.get().GetReturnType();
+		auto &key_expr = *index.unbound_expressions[cast_key.key_index];
+		if (value.IsNull()) {
+			if (value.type() != source_type && value.type().id() != LogicalTypeId::SQLNULL) {
+				return nullptr;
+			}
+			return make_uniq<BoundConstantExpression>(Value(key_expr.GetReturnType()));
+		}
+		if (value.type() != source_type || !TryCastToKey(key_expr, cast_key.cast_depth, value)) {
+			return nullptr;
+		}
+		return make_uniq<BoundConstantExpression>(std::move(value));
+	}
+
+	//! Rewrites a comparison, BETWEEN, or IN predicate over a cast key's source expression into key space
+	unique_ptr<Expression> RewriteCastKeyPredicate(const Expression &predicate) const {
+		if (cast_keys.empty()) {
+			return nullptr;
+		}
+		const auto type = predicate.GetExpressionType();
+		if (type == ExpressionType::COMPARE_IN) {
+			auto &children = predicate.Cast<BoundOperatorExpression>().GetChildren();
+			auto cast_key = children.size() >= 2 ? FindCastKey(*children[0], false) : nullptr;
+			if (!cast_key) {
+				return nullptr;
+			}
+			vector<unique_ptr<Expression>> new_children;
+			new_children.reserve(children.size());
+			new_children.push_back(MakeKeyReference(*cast_key));
+			for (idx_t i = 1; i < children.size(); i++) {
+				auto constant = CastConstant(*children[i], *cast_key);
+				if (!constant) {
+					return nullptr;
+				}
+				new_children.push_back(std::move(constant));
+			}
+			return make_uniq<BoundOperatorExpression>(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN,
+			                                          std::move(new_children));
+		}
+		if (predicate.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return nullptr;
+		}
+		auto &call = predicate.Cast<BoundFunctionExpression>();
+		auto &children = call.GetChildren();
+		if (type == ExpressionType::COMPARE_BETWEEN) {
+			auto cast_key = children.size() == 3 && BoundBetweenExpression::HasValidBindData(call)
+			                    ? FindCastKey(*children[0], true)
+			                    : nullptr;
+			if (!cast_key) {
+				return nullptr;
+			}
+			auto lower = CastConstant(*children[1], *cast_key);
+			auto upper = lower ? CastConstant(*children[2], *cast_key) : nullptr;
+			if (!upper) {
+				return nullptr;
+			}
+			return BoundBetweenExpression::Create(input.context, MakeKeyReference(*cast_key), std::move(lower),
+			                                      std::move(upper), BoundBetweenExpression::LowerInclusive(call),
+			                                      BoundBetweenExpression::UpperInclusive(call));
+		}
+		if (!BoundComparisonExpression::IsComparison(type) || children.size() != 2) {
+			return nullptr;
+		}
+		const bool need_order = !IsEqualityComparison(type);
+		auto left_key = FindCastKey(*children[0], need_order);
+		auto cast_key = left_key ? left_key : FindCastKey(*children[1], need_order);
+		if (!cast_key) {
+			return nullptr;
+		}
+		auto constant = CastConstant(*children[left_key ? 1 : 0], *cast_key);
+		if (!constant) {
+			return nullptr;
+		}
+		auto key_ref = MakeKeyReference(*cast_key);
+		return left_key ? BoundComparisonExpression::Create(type, std::move(key_ref), std::move(constant))
+		                : BoundComparisonExpression::Create(type, std::move(constant), std::move(key_ref));
+	}
+
 	unique_ptr<Expression> FoldConstant(const Expression &expr) const {
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT || !expr.IsFoldable()) {
 			return nullptr;
@@ -216,6 +404,8 @@ private:
 	vector<unique_ptr<Expression>> indexed_columns;
 	//! For each scan column, what it is in terms of the index (nullptr if not part of the index)
 	vector<unique_ptr<Expression>> scan_column_expressions;
+	//! Keys formed by invertible/order-preserving casts over a source expression
+	vector<CastKey> cast_keys;
 };
 
 //! A conjunct of the filters of the table scan

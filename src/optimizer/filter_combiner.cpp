@@ -4,6 +4,7 @@
 
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -1243,6 +1244,13 @@ FilterPushdownResult FilterCombiner::TryPushdownTemporalCastFilter(TableFilterSe
 	int64_t margin = GetTemporalCastMargin(source_type.id(), target_type.id());
 	if (margin < 0) {
 		return FilterPushdownResult::NO_PUSHDOWN;
+	}
+	if (source_type.id() != LogicalTypeId::TIMESTAMP_TZ && target_type.id() != LogicalTypeId::TIMESTAMP_TZ) {
+		auto &casts = CastFunctionSet::Get(context);
+		if (casts.CanOverrideDefaultCast(source_type, target_type) ||
+		    casts.CanOverrideDefaultCast(target_type, source_type)) {
+			return FilterPushdownResult::NO_PUSHDOWN;
+		}
 	}
 
 	// the child of the cast must resolve to a column ref
