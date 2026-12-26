@@ -99,7 +99,7 @@ true
 
 # A real write while con1 is open must advance last_commit and keep con1's snapshot intact across CHECKPOINT.
 statement ok con2
-DELETE FROM t WHERE i >= 50
+DELETE FROM t
 
 statement ok
 CHECKPOINT
@@ -115,4 +115,4 @@ COMMIT
 query I
 SELECT COUNT(*) FROM t
 ----
-50
+0
