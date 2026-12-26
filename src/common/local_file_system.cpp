@@ -633,22 +633,22 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	return StatsInternal(fd, handle.GetPath()).file_size;
+	return StatsInternal(fd, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	return StatsInternal(fd, handle.GetPath()).last_modification_time;
+	return StatsInternal(fd, handle.path).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	return StatsInternal(fd, handle.GetPath()).file_type;
+	return StatsInternal(fd, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	int fd = handle.Cast<UnixFileHandle>().fd;
-	auto file_metadata = StatsInternal(fd, handle.GetPath());
+	auto file_metadata = StatsInternal(fd, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
@@ -1511,12 +1511,12 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	return StatsInternal(hFile, handle.GetPath()).file_size;
+	return StatsInternal(hFile, handle.path).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	return StatsInternal(hFile, handle.GetPath()).last_modification_time;
+	return StatsInternal(hFile, handle.path).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -1766,12 +1766,12 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	return StatsInternal(hFile, handle.GetPath()).file_type;
+	return StatsInternal(hFile, handle.path).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
 	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
-	auto file_metadata = StatsInternal(hFile, handle.GetPath());
+	auto file_metadata = StatsInternal(hFile, handle.path);
 	file_metadata.version_tag = VersionTagFromMetadata(file_metadata);
 	return file_metadata;
 }
