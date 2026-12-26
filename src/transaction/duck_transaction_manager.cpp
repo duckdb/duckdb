@@ -684,7 +684,7 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		lock_guard<mutex> t_lock(transaction_lock);
-		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade(), removed_transaction));
+		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade(), removed_transaction, false));
 	}
 	removed_transaction.reset();
 
