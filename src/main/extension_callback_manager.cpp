@@ -100,8 +100,8 @@ void ExtensionCallbackManager::Register(shared_ptr<GrammarExtension> extension) 
 	auto res = new_registry->grammar_extensions.emplace(name, std::move(extension));
 	if (!res.second) {
 		//! FIXME: we'll want to namespace the GrammarExtension with the extension that added it
-		throw InvalidInputException(
-		    "Can't add GrammarExtension \"%s\", a GrammarExtension by that name already exists");
+		throw InvalidInputException("Can't add GrammarExtension \"%s\", a GrammarExtension by that name already exists",
+		                            name);
 	}
 	PublishRegistry(std::move(new_registry));
 	// sessions compare this against their cached grammar's version and recompose when it moved
