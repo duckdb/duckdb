@@ -475,6 +475,32 @@ TEST_CASE("Vector::Serialize round-trip for constant-size, VARCHAR, and LIST vec
 		Vector str_dict(LogicalType::VARCHAR);
 		str_dict.Slice(str_dict_base, str_sel, dict_count);
 		CheckVectorRoundTrip(str_dict, false);
+
+		// A string left behind a NULL row must not reach the serialized bytes, and the no-NULL fast loop must write
+		// the same bytes as the per-row loop of a selection
+		{
+			const idx_t count = 70;
+			const auto capacity = MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE);
+			Vector fresh(LogicalType::VARCHAR, capacity);
+			Vector stale(LogicalType::VARCHAR, capacity);
+			Vector no_nulls(LogicalType::VARCHAR, capacity);
+			FlatVector::SetSize(fresh, count);
+			FlatVector::SetSize(stale, count);
+			FlatVector::SetSize(no_nulls, count);
+			SelectionVector identity(count);
+			for (idx_t i = 0; i < count; i++) {
+				auto val = i % 5 == 1 ? Value(LogicalType::VARCHAR) : Value("row_" + to_string(i));
+				fresh.SetValue(i, val);
+				stale.SetValue(i, Value("a stale string"));
+				stale.SetValue(i, val);
+				no_nulls.SetValue(i, Value("row_" + to_string(i)));
+				identity.set_index(i, i);
+			}
+			CheckSerializedBytesEqual(stale, fresh);
+			Vector selected(LogicalType::VARCHAR);
+			selected.Slice(no_nulls, identity, count);
+			CheckSerializedBytesEqual(selected, no_nulls, false);
+		}
 	}
 
 	SECTION("LIST vectors with and without nulls") {
