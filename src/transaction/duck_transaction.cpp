@@ -367,7 +367,8 @@ StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
 }
 
 StorageLockKey DuckTransaction::GetVacuumLockForStatement() {
-	if (excludes_vacuum.load(std::memory_order_acquire)) {
+	lock_guard<mutex> guard(lock_keys_lock);
+	if (checkpoint_lock || vacuum_lock) {
 		return StorageLockKey();
 	}
 	return GetTransactionManager().SharedVacuumLock();
@@ -387,7 +388,6 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		if (require_write_lock) {
 			// obtain a shared checkpoint lock to prevent concurrent checkpoints (and thus vacuum) while running
 			checkpoint_lock = GetTransactionManager().SharedCheckpointLock();
-			excludes_vacuum.store(true, std::memory_order_release);
 		}
 	}
 	if (!vacuum_lock) {
@@ -397,7 +397,6 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 
 		if (require_vacuum_lock) {
 			vacuum_lock = GetTransactionManager().SharedVacuumLock();
-			excludes_vacuum.store(true, std::memory_order_release);
 		}
 	}
 }
