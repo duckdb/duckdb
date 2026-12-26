@@ -1,9 +1,11 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/storage/temporary_memory_manager.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 using namespace std;

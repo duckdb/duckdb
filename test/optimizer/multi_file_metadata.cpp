@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
@@ -9,6 +10,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

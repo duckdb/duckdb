@@ -1,3 +1,5 @@
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/function/scalar/system_functions.hpp"
 
 #include "duckdb/common/vector_operations/unary_executor.hpp"

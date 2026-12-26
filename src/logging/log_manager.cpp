@@ -1,4 +1,5 @@
 #include "duckdb/logging/log_type.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/logging/log_sink.hpp"
@@ -6,7 +7,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/logging.hpp"
 #include "duckdb/common/local_file_system.hpp"
 
 namespace duckdb {
