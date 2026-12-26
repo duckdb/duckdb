@@ -36,10 +36,11 @@ static const char *RecordExternalResource(ClientContext &client, const string &n
 	resource.lazy = !no_teardown;
 	if (no_teardown) {
 		// A record that already has no teardown covers this row whichever way it got there: a listing shows
-		// teardown = false both for a record registered without a deleter and for a lazy record whose type
-		// derives none, so the listing re-registers as the no-op it is everywhere else.
+		// teardown = false both for a record registered without a deleter (with or without a uri) and for a
+		// lazy record whose type derives none, so the listing re-registers as the no-op it is everywhere
+		// else, and the record keeps the metadata the listing does not carry.
 		auto existing = manager.Find(name, type, handle);
-		if (existing && existing->lazy) {
+		if (existing) {
 			auto effective = TeardownValue(client, *existing);
 			if (!effective.IsNull() && !BooleanValue::Get(effective)) {
 				return STATUS_PRE_EXISTING;

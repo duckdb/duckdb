@@ -116,3 +116,53 @@ query TTTT
 DESTROY EXTERNAL RESOURCE plain;
 ----
 destroyed	plain	td@tc	{id=h}
+
+# A saved listing replays as a no-op also for records registered with a uri, an attached_db_type or a
+# deleter: the listing carries none of those, so an identical (name, type, handle) whose teardown already
+# matches is pre-existing and the record keeps its metadata.
+statement ok
+CALL register_external_resource('td@tc', 'with_uri', MAP {'id': 'i'}, uri := 'foo');
+
+statement ok
+CALL register_external_resource('td@tc', 'with_db_type', MAP {'id': 'j'}, attached_db_type := 'duckdb');
+
+statement ok
+CALL register_external_resource('td@tc', 'with_deleter', MAP {'id': 'k'}, deleter_function := 't_destroy');
+
+statement ok
+CREATE TABLE saved_meta AS FROM (SHOW EXTERNAL RESOURCES);
+
+query TTTT rowsort
+REGISTER EXTERNAL RESOURCES FROM saved_meta;
+----
+pre-existing	with_db_type	td@tc	{id=j}
+pre-existing	with_deleter	td@tc	{id=k}
+pre-existing	with_uri	td@tc	{id=i}
+
+query TTTT rowsort
+SELECT name, uri, attached_db_type, teardown FROM (SHOW EXTERNAL RESOURCES);
+----
+with_db_type	NULL	duckdb	false
+with_deleter	NULL	NULL	true
+with_uri	foo	NULL	false
+
+# But a teardown = false row contradicts a record whose teardown is true, listing or not: still refused.
+statement error
+REGISTER EXTERNAL RESOURCES FROM (SELECT 'td@tc' AS type, MAP {'id': 'k'} AS handle, 'with_deleter' AS name, false AS teardown);
+----
+<REGEX>:.*"with_deleter" is already registered with uri := NULL, attached_db_type := NULL and deleter_function := 'memory.main.t_destroy'.*
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_deleter;
+----
+destroyed	with_deleter	td@tc	{id=k}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_uri;
+----
+deregistered	with_uri	td@tc	{id=i}
+
+query TTTT
+DESTROY EXTERNAL RESOURCE with_db_type;
+----
+deregistered	with_db_type	td@tc	{id=j}
