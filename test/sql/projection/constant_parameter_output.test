@@ -1,0 +1,126 @@
+# name: test/sql/projection/constant_parameter_output.test
+# description: Constant, parameter, and CASE operand outputs work across scalar, nested, NULL, empty, and mixed batches
+# group: [projection]
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE proj_src AS SELECT i FROM range(5003) t(i)
+
+# All-ref/const projection across scalar, heap string, NULL, and nested types.
+query IIIIIIIII
+WITH p AS MATERIALIZED (
+    SELECT i, 42 AS c_int, 'constant string value long enough for heap storage' AS c_str,
+           NULL::INTEGER AS c_null, [1, NULL, 3] AS c_list, {'a': 10, 'b': 'nested_const'} AS c_struct,
+           [10, 20]::INTEGER[2] AS c_arr, MAP {'k1': 1, 'k2': NULL} AS c_map,
+           NULL::STRUCT(a INTEGER, b VARCHAR) AS c_null_struct
+    FROM proj_src WHERE i % 2 = 1
+)
+SELECT count(*), bool_and(c_int = 42), bool_and(c_str = 'constant string value long enough for heap storage'),
+       bool_and(c_null IS NULL), bool_and(c_list IS NOT DISTINCT FROM [1, NULL, 3]),
+       bool_and(c_struct IS NOT DISTINCT FROM {'a': 10, 'b': 'nested_const'}),
+       bool_and(c_arr = [10, 20]::INTEGER[2]), bool_and(c_map['k1'] = 1 AND c_map['k2'] IS NULL),
+       bool_and(c_null_struct IS NULL)
+FROM p
+----
+2501	true	true	true	true	true	true	true	true
+
+# Mixed computed + constant projection, empty input, and trailing all-filtered chunks.
+query IIII
+WITH p AS MATERIALIZED (
+    SELECT i, i + 1 AS computed_i, 7 AS c_int, [100, 200] AS c_list, {'x': 'abc'} AS c_struct, NULL::VARCHAR AS c_null
+    FROM proj_src WHERE i < 2 OR i >= 5001
+)
+SELECT count(*), sum(computed_i), bool_and(c_int = 7 AND c_list = [100, 200] AND c_struct.x = 'abc'), bool_and(c_null IS NULL)
+FROM p
+----
+4	10008	true	true
+
+query III
+WITH p AS MATERIALIZED (
+    SELECT i, 42 AS c_int, [1, NULL, 3] AS c_list, {'a': 10, 'b': 'nested_const'} AS c_struct
+    FROM proj_src WHERE i < 2 OR md5(i::VARCHAR) = ''
+)
+SELECT count(*), sum(i), bool_and(c_int = 42 AND c_list IS NOT DISTINCT FROM [1, NULL, 3] AND c_struct.b = 'nested_const')
+FROM p
+----
+2	1	true
+
+query I
+WITH p AS MATERIALIZED (SELECT i, 1 AS c_int, [1, 2] AS c_list, {'a': 1} AS c_struct FROM proj_src WHERE i < 0)
+SELECT count(*) FROM p
+----
+0
+
+# Prepared parameters (values, NULLs, and empty result) + prepared INSERT via SELECT and DEFAULT constants.
+statement ok
+PREPARE param_proj AS
+SELECT count(*), count(p_int), min(p_int), max(p_int), max(p_str), max(p_list), max(p_struct)
+FROM (
+    SELECT $1::INTEGER AS p_int, $2::VARCHAR AS p_str, $3::INTEGER[] AS p_list, $4::STRUCT(a INTEGER, b VARCHAR) AS p_struct
+    FROM range(5003) t(i) WHERE i < $5::BIGINT
+)
+
+query IIIIIII
+EXECUTE param_proj(99, 'a long parameter string stored on the heap', [1, NULL, 3], {'a': 5, 'b': 'ok'}, 3000::BIGINT)
+----
+3000	3000	99	99	a long parameter string stored on the heap	[1, NULL, 3]	{'a': 5, 'b': ok}
+
+query IIIIIII
+EXECUTE param_proj(NULL::INTEGER, NULL::VARCHAR, NULL::INTEGER[], NULL::STRUCT(a INTEGER, b VARCHAR), 2500::BIGINT)
+----
+2500	0	NULL	NULL	NULL	NULL	NULL
+
+query IIIIIII
+EXECUTE param_proj(0, '', []::INTEGER[], {'a': NULL, 'b': NULL}::STRUCT(a INTEGER, b VARCHAR), 0::BIGINT)
+----
+0	0	NULL	NULL	NULL	NULL	NULL
+
+statement ok
+CREATE TABLE target_tbl (a INTEGER, b VARCHAR DEFAULT 'def_str', c INTEGER[] DEFAULT [7, 8], d STRUCT(x INTEGER, y VARCHAR) DEFAULT {'x': 9, 'y': 'd'})
+
+statement ok
+PREPARE ins_select AS INSERT INTO target_tbl SELECT $1, $2, $3, $4
+
+statement ok
+EXECUTE ins_select(1, 'hello world from prepared select', [10, NULL, 20], {'x': 1, 'y': 'a'})
+
+statement ok
+EXECUTE ins_select(NULL, NULL, NULL, NULL)
+
+statement ok
+PREPARE ins_default AS INSERT INTO target_tbl (a) VALUES ($1)
+
+statement ok
+EXECUTE ins_default(2)
+
+query IIII
+SELECT a, b, c, d FROM target_tbl ORDER BY a NULLS LAST
+----
+1	hello world from prepared select	[10, NULL, 20]	{'x': 1, 'y': a}
+2	def_str	[7, 8]	{'x': 9, 'y': d}
+NULL	NULL	NULL	NULL
+
+# Positional join over ref/const scalar and nested projection (tests exhaustion NULL padding).
+query IIIIIII
+SELECT l.i, l.c_int, l.c_list, l.c_struct, l.c_arr, r.i, r.s
+FROM (SELECT i, 123 AS c_int, [1, NULL, 3] AS c_list, {'a': 10, 'b': 'nested_const'} AS c_struct, [10, 20]::INTEGER[2] AS c_arr FROM range(3) t(i)) l
+POSITIONAL JOIN (SELECT i, 'tag' AS s FROM range(5) t(i)) r
+ORDER BY r.i
+----
+0	123	[1, NULL, 3]	{'a': 10, 'b': nested_const}	[10, 20]	0	tag
+1	123	[1, NULL, 3]	{'a': 10, 'b': nested_const}	[10, 20]	1	tag
+2	123	[1, NULL, 3]	{'a': 10, 'b': nested_const}	[10, 20]	2	tag
+NULL	NULL	NULL	NULL	NULL	3	tag
+NULL	NULL	NULL	NULL	NULL	4	tag
+
+# Volatile CASE operands bind as BOUND_CASE_OPERAND without intermediate output buffers.
+query III
+SELECT count(*),
+       sum(CASE (CASE WHEN random() >= 0 THEN i % 3 ELSE -1 END) WHEN 0 THEN 10 WHEN 1 THEN 20 ELSE 30 END),
+       count(*) FILTER (WHERE CASE (CASE WHEN random() >= 0 THEN {'k': i % 2, 'v': 'x'} ELSE {'k': -1, 'v': 'y'} END)
+                              WHEN {'k': 0, 'v': 'x'} THEN true WHEN {'k': 1, 'v': 'x'} THEN false ELSE NULL END)
+FROM proj_src
+----
+5003	100050	2502

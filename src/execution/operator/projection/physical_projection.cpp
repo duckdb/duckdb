@@ -3,7 +3,6 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 
@@ -32,17 +31,10 @@ PhysicalProjection::PhysicalProjection(PhysicalPlan &physical_plan, vector<Logic
 }
 
 void PhysicalProjection::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
-	// column references only reference their input vector. Only computed columns need a buffer
 	vector<bool> initialize;
-	bool any_computed = false;
+	initialize.reserve(select_list.size());
 	for (auto &expression : select_list) {
-		const bool computed = expression->GetExpressionClass() != ExpressionClass::BOUND_REF;
-		initialize.push_back(computed);
-		any_computed = any_computed || computed;
-	}
-	if (!any_computed) {
-		chunk.InitializeEmpty(types);
-		return;
+		initialize.push_back(ExpressionExecutor::RequiresOutputBuffer(*expression));
 	}
 	chunk.Initialize(allocator, types, initialize);
 }
