@@ -12,6 +12,7 @@
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/create_sort_key.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
@@ -618,7 +619,12 @@ unique_ptr<FunctionData> LeastGreatestBind(BindScalarFunctionInput &input) {
 		return nullptr;
 	}
 	unique_ptr<Expression> collation = make_uniq<BoundReferenceExpression>(child_type, 0ULL);
-	if (!ExpressionBinder::PushCollation(input.GetClientContext(), collation, child_type)) {
+	auto collation_type = CollationType::ALL_COLLATIONS;
+	if (input.HasBinder() && input.GetBinder().IsBindingIndexKey()) {
+		// index keys only use explicit collations, the default collation would change them
+		collation_type = CollationType::EXPLICIT_COLLATIONS;
+	}
+	if (!ExpressionBinder::PushCollation(input.GetClientContext(), collation, child_type, collation_type)) {
 		return nullptr;
 	}
 	bound_function.SetFunctionCallback(LeastGreatestCollationFunction<typename LEAST_GREATER_OP::OP>);

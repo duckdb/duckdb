@@ -94,3 +94,20 @@ SELECT
 	(SELECT count(*) FROM stats_tbl WHERE greatest(i1, i2) = INTERVAL 31 DAY)
 ----
 1	1	1	1
+
+# Collated nested types (LIST/STRUCT) and BIT ordering
+statement ok
+SET default_collation = 'nocase';
+
+query III
+SELECT least(['B', 'x'], ['a', 'y']), least({'s': 'B', 'n': 1}, {'s': 'a', 'n': 2}), least([NULL, 'b'], ['A', 'b']);
+----
+[a, y]	{'s': a, 'n': 2}	[A, b]
+
+statement ok
+RESET default_collation;
+
+query II
+SELECT least('10'::BIT, '1'::BIT), least(['10'::BIT], ['1'::BIT]);
+----
+1	[1]

@@ -65,3 +65,41 @@ query I
 SELECT count(*) FROM vl
 ----
 1
+
+# least/greatest index keys must ignore default_collation so keys remain stable across restarts
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TABLE lg(a VARCHAR, b VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX u_least ON lg(least(a, b));
+
+statement ok
+CREATE UNIQUE INDEX u_greatest ON lg(greatest(a, b));
+
+statement ok
+INSERT INTO lg VALUES ('B', 'a');
+
+restart
+
+statement ok
+RESET default_collation;
+
+# Under binary order: least('B', 'a') = 'B', least('a', 'b') = 'a' (distinct);
+# greatest('B', 'a') = 'a', greatest('a', 'b') = 'b' (distinct) -> insert succeeds
+statement ok
+INSERT INTO lg VALUES ('a', 'b');
+
+# Duplicate key on least('B', 'c') = 'B' must be rejected
+statement error
+INSERT INTO lg VALUES ('B', 'c');
+----
+<REGEX>:Constraint Error:.*violates unique constraint.*
+
+query II
+SELECT least(a, b) AS k, count(*) AS n FROM lg GROUP BY k ORDER BY k;
+----
+B	1
+a	1
