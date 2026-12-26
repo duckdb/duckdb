@@ -126,6 +126,64 @@ SELECT -i AS i, i + 1 AS y FROM (VALUES (1), (2)) t(i) UNION ALL SELECT 0 AS i, 
 -1	2
 -2	3
 
+# only a later child selects the expression: it is evaluated over the columns of the result
+statement ok
+CREATE TABLE t3(a INTEGER, b INTEGER);
+
+statement ok
+INSERT INTO t3 VALUES (100, 1);
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1
+----
+100	1
+2	20
+
+query II
+SELECT a, b FROM t3 UNION SELECT b + 1, 20 FROM t3 ORDER BY b + 1 DESC
+----
+2	20
+100	1
+
+query II
+SELECT a, b FROM t3 UNION ALL SELECT a, b FROM t3 UNION ALL SELECT b + 1, 20 FROM t3 ORDER BY b + 1, a
+----
+100	1
+100	1
+2	20
+
+query TT
+SELECT s, upper(s) AS u FROM t1 UNION ALL SELECT u || 'x', 'A' FROM (SELECT 'z' AS u) ORDER BY u || 'x', s
+----
+a	A
+zx	A
+b	B
+c	C
+
+query II
+SELECT [i] AS l, i FROM t1 WHERE i IS NOT NULL UNION ALL SELECT [i + 10], 2 FROM t1 WHERE i = 1 ORDER BY [i + 10]
+----
+[1]	1
+[11]	2
+[3]	3
+
+query III
+SELECT a, b FROM t3 UNION ALL BY NAME SELECT b + 1 AS c, 20 AS b FROM t3 ORDER BY b + 1
+----
+100	1	NULL
+NULL	20	2
+
+# an expression over a name that is not a column of the result still resolves to the column of the child
+query I
+SELECT i AS k FROM t1 UNION ALL SELECT i * 2 FROM t1 ORDER BY i * 2
+----
+1
+2
+3
+6
+NULL
+NULL
+
 # a child that unnests a struct has more columns than select list entries
 query III
 SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': i}), -i AS x FROM (VALUES (3)) t(i) ORDER BY -i
