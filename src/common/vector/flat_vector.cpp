@@ -473,7 +473,7 @@ Value StandardVectorBuffer::GetValue(const LogicalType &type, idx_t index) const
 		return Value::INTERVAL(reinterpret_cast<const interval_t *>(data_ptr)[index]);
 	case LogicalTypeId::VARCHAR: {
 		auto str = reinterpret_cast<const string_t *>(data_ptr)[index];
-		return Value::CreateValidString(str.GetData(), str.GetSize());
+		return Value(str);
 	}
 	case LogicalTypeId::BLOB: {
 		auto str = reinterpret_cast<const string_t *>(data_ptr)[index];

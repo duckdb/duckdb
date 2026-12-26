@@ -201,7 +201,11 @@ static void VerifyStringValue(const Value &value) {
 Value::Value(std::nullptr_t val) : Value(LogicalType::VARCHAR) {
 }
 
-Value::Value(string_t val) : Value(val.GetString()) {
+Value::Value(string_t val) : type_(LogicalType::VARCHAR), is_null(false) {
+	if (!StringIsValid(val.GetData(), val.GetSize())) {
+		throw ErrorManager::InvalidUnicodeError(val.GetString(), "value construction");
+	}
+	value_info_ = make_shared_ptr<StringValueInfo>(val.GetData(), val.GetSize());
 }
 
 Value::Value(string val) : type_(LogicalType::VARCHAR), is_null(false) {
@@ -1034,14 +1038,6 @@ Value Value::ARRAY(const LogicalType &child_type, vector<Value> values) {
 	}
 	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
 	result.is_null = false;
-	return result;
-}
-
-Value Value::CreateValidString(const char *data, idx_t len) {
-	D_ASSERT(Value::StringIsValid(data, len));
-	Value result(LogicalType::VARCHAR);
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(data, len);
 	return result;
 }
 
