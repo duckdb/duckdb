@@ -706,6 +706,10 @@ jobs:
       DUCKDB_VERSION: ${{ needs.prepare.outputs.duckdb_version }}
       DUCKDB_COMMIT: ${{ needs.prepare.outputs.duckdb_commit }}
       GEN: make
+      EMSCRIPTEN_VERSION: '6.0.9'
+      EM_CACHE: ${{ github.workspace }}/.cache/emscripten
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
 
     steps:
     - name: "Checkout"
@@ -716,15 +720,45 @@ jobs:
 
     - uses: emscripten-core/setup-emsdk@v16
       with:
-        version: '6.0.9'
+        version: ${{ env.EMSCRIPTEN_VERSION }}
+
+    - name: Activate cached Emscripten
+      shell: bash
+      run: |
+        sdk="$RUNNER_TOOL_CACHE/emsdk/$EMSCRIPTEN_VERSION/$(node -p process.arch)/emsdk-main"
+        "$sdk/emsdk" activate "$EMSCRIPTEN_VERSION"
+        source "$sdk/emsdk_env.sh"
+        for name in EMSDK EMSDK_NODE EMSDK_PYTHON SSL_CERT_FILE; do
+          if [[ -n "${!name:-}" ]]; then
+            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+          fi
+        done
+        printf '%s\n' "$sdk" "$sdk/upstream/emscripten" "$(dirname "$EMSDK_NODE")" >> "$GITHUB_PATH"
+
+    - name: Restore Emscripten cache
+      id: emscripten-cache
+      continue-on-error: true
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.EM_CACHE }}
+        key: emscripten-v1-main-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-wasm-eh-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: emscripten-v1-main-${{ runner.os }}-${{ runner.arch }}-${{ env.EMSCRIPTEN_VERSION }}-wasm-eh-
 
     - uses: ./.github/actions/ccache-action
       with:
-        key: wasm-eh-emscripten-6.0.9
+        key: wasm-eh-emscripten-${{ env.EMSCRIPTEN_VERSION }}-v2
         save: ${{ fromJson(needs.prepare.outputs.save_cache) }}
 
     - name: Build
       run: make wasm_ci
+
+    - name: Save Emscripten cache
+      if: ${{ success() && fromJson(needs.prepare.outputs.save_cache) && steps.emscripten-cache.outputs.cache-hit != 'true' }}
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.EM_CACHE }}
+        key: ${{ steps.emscripten-cache.outputs.cache-primary-key }}
 
  linux-release:
     name: Linux Release (${{ matrix.config.name }})

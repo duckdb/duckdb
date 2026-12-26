@@ -71,6 +71,7 @@ void CTEFilterInfo::Collect(LogicalOperator &op, optional_ptr<LogicalOperator> p
 		auto &cte = op.Cast<LogicalMaterializedCTE>();
 		auto inserted = ctes.emplace(cte.table_index, make_uniq<CTEFilterInfo>(cte));
 		D_ASSERT(inserted.second);
+		(void)inserted;
 	} else if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &ref = op.Cast<LogicalCTERef>();
 		auto entry = ctes.find(ref.cte_index);

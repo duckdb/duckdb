@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "test_helpers.hpp"
@@ -5,6 +6,7 @@
 #include "duckdb/main/extension_manager.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 
