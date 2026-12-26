@@ -26,9 +26,10 @@ struct IndexCheckpointResult;
 
 //! Describes how an index participates in a checkpoint when persisting data to the filesystem.
 //!
-//! IMMEDIATE (default): flush buffers under the index lock.
-//! DEFERRED: share blocks across indexes and finish flushing after releasing the lock. Return a logically equivalent
-//! shadow with independent backing for modified buffers; keep the live index usable until installation after flushing.
+//! IMMEDIATE (default): flush buffers under an exclusive index lock.
+//! DEFERRED: run under a shared index lock so concurrent readers are not blocked, share blocks across indexes, and
+//! finish flushing after releasing the lock. Return a logically equivalent shadow with independent backing for modified
+//! buffers (or nullptr if no buffers changed), keeping the live index usable until installation after flushing.
 //! Concurrent changes use deltas, requiring SupportsDeltaIndexes(), CreateEmptyCopy(), and MergeDelta().
 enum class IndexCheckpointMode : uint8_t { IMMEDIATE, DEFERRED };
 

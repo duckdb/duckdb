@@ -1252,6 +1252,8 @@ string ART::GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t
 //===--------------------------------------------------------------------===//
 
 void ART::TransformToDeprecated() {
+	// Deferred checkpointing holds only a shared IndexEntry lock; serialize with concurrent scans.
+	IndexLock l(*this);
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
 	auto &block_manager = (*allocators)[idx]->block_manager;
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
@@ -1341,8 +1343,24 @@ IndexCheckpointResult ART::Checkpoint(PartialBlockManager &partial_block_manager
 	// This may mutate the live ART into a deprecated representation, but we accept this to prevent double copying.
 	auto storage_info = PrepareSerialize(target_format);
 
-	const auto new_allocators = make_shared_ptr<AllocatorArray>();
 	const auto allocator_count = GetAllocatorCount(target_format);
+	storage_info.allocator_infos.reserve(allocator_count);
+
+	bool requires_persist = false;
+	for (const auto &allocator : *allocators) {
+		if (allocator->RequiresPersist()) {
+			requires_persist = true;
+			break;
+		}
+	}
+	if (!requires_persist) {
+		for (idx_t i = 0; i < allocator_count; i++) {
+			storage_info.allocator_infos.push_back((*allocators)[i]->GetInfo());
+		}
+		return {make_shared_ptr<IndexStorageInfo>(std::move(storage_info)), nullptr};
+	}
+
+	const auto new_allocators = make_shared_ptr<AllocatorArray>();
 
 	// We allocate all allocators, but serialize in accordance with the target format.
 	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
