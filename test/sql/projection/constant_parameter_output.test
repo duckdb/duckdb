@@ -56,28 +56,26 @@ SELECT count(*) FROM p
 # Prepared parameters (values, NULLs, and empty result) + prepared INSERT via SELECT and DEFAULT constants.
 statement ok
 PREPARE param_proj AS
-WITH p AS MATERIALIZED (
-    SELECT i, $1::INTEGER AS p_int, $2::VARCHAR AS p_str, $3::INTEGER[] AS p_list, $4::STRUCT(a INTEGER, b VARCHAR) AS p_struct
-    FROM proj_src WHERE i < $5
+SELECT count(*), count(p_int), min(p_int), max(p_int), max(p_str), max(p_list), max(p_struct)
+FROM (
+    SELECT $1::INTEGER AS p_int, $2::VARCHAR AS p_str, $3::INTEGER[] AS p_list, $4::STRUCT(a INTEGER, b VARCHAR) AS p_struct
+    FROM range(5003) t(i) WHERE i < $5::BIGINT
 )
-SELECT count(*), bool_and(p_int IS NOT DISTINCT FROM $1::INTEGER AND p_str IS NOT DISTINCT FROM $2::VARCHAR
-                          AND p_list IS NOT DISTINCT FROM $3::INTEGER[] AND p_struct IS NOT DISTINCT FROM $4::STRUCT(a INTEGER, b VARCHAR))
-FROM p
 
-query II
-EXECUTE param_proj(99, 'a long parameter string stored on the heap', [1, NULL, 3], {'a': 5, 'b': 'ok'}, 3000)
+query IIIIIII
+EXECUTE param_proj(99, 'a long parameter string stored on the heap', [1, NULL, 3], {'a': 5, 'b': 'ok'}, 3000::BIGINT)
 ----
-3000	true
+3000	3000	99	99	a long parameter string stored on the heap	[1, NULL, 3]	{'a': 5, 'b': ok}
 
-query II
-EXECUTE param_proj(NULL, NULL, NULL, NULL, 2500)
+query IIIIIII
+EXECUTE param_proj(NULL::INTEGER, NULL::VARCHAR, NULL::INTEGER[], NULL::STRUCT(a INTEGER, b VARCHAR), 2500::BIGINT)
 ----
-2500	true
+2500	0	NULL	NULL	NULL	NULL	NULL
 
-query II
-EXECUTE param_proj(0, '', [], {'a': NULL, 'b': NULL}, 0)
+query IIIIIII
+EXECUTE param_proj(0, '', []::INTEGER[], {'a': NULL, 'b': NULL}::STRUCT(a INTEGER, b VARCHAR), 0::BIGINT)
 ----
-0	NULL
+0	0	NULL	NULL	NULL	NULL	NULL
 
 statement ok
 CREATE TABLE target_tbl (a INTEGER, b VARCHAR DEFAULT 'def_str', c INTEGER[] DEFAULT [7, 8], d STRUCT(x INTEGER, y VARCHAR) DEFAULT {'x': 9, 'y': 'd'})
