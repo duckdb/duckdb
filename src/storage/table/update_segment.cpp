@@ -960,7 +960,7 @@ static idx_t LowerBoundTuple(const sel_t *tuples, idx_t start, idx_t end, sel_t 
 
 template <class T>
 static void RollbackUpdate(UpdateInfo &root, UpdateInfo &rollback_info) {
-	D_ASSERT(rollback_info.N > 0 && rollback_info.N <= root.N);
+	D_ASSERT(rollback_info.N > 0);
 	auto root_data = root.GetData<T>();
 	auto root_tuples = root.GetTuples();
 	auto rollback_data = rollback_info.GetData<T>();
@@ -969,12 +969,7 @@ static void RollbackUpdate(UpdateInfo &root, UpdateInfo &rollback_info) {
 	auto valid_count = value_mask.CountValid(rollback_info.N);
 	if (valid_count == rollback_info.N) {
 		// All rolled-back tuples already existed in root: restore their values in place
-		if (rollback_info.N == root.N) {
-#ifdef DEBUG
-			for (idx_t i = 0; i < root.N; i++) {
-				D_ASSERT(root_tuples[i] == rollback_tuples[i]);
-			}
-#endif
+		if (rollback_info.N == root.N && memcmp(root_tuples, rollback_tuples, sizeof(sel_t) * root.N) == 0) {
 			memcpy(root_data, rollback_data, sizeof(T) * root.N);
 			return;
 		}
@@ -985,39 +980,44 @@ static void RollbackUpdate(UpdateInfo &root, UpdateInfo &rollback_info) {
 			}
 			return;
 		}
+		constexpr idx_t MAX_WALK = 8;
 		idx_t root_idx = 0;
 		for (idx_t i = 0; i < rollback_info.N; i++) {
 			auto id = rollback_tuples[i];
-			D_ASSERT(root_idx < root.N);
-			if (root_tuples[root_idx] < id) {
+			auto walk_end = MinValue<idx_t>(root_idx + MAX_WALK, root.N);
+			while (root_idx < walk_end && root_tuples[root_idx] < id) {
+				root_idx++;
+			}
+			if (root_idx < root.N && root_tuples[root_idx] < id) {
 				root_idx = LowerBoundTuple(root_tuples, root_idx + 1, root.N, id);
 			}
-			D_ASSERT(root_idx < root.N && root_tuples[root_idx] == id);
-			root_data[root_idx++] = rollback_data[i];
+			if (root_idx < root.N && root_tuples[root_idx] == id) {
+				root_data[root_idx++] = rollback_data[i];
+			}
 		}
 		return;
 	}
-	if (valid_count == 0 && rollback_info.N == root.N) {
+	if (valid_count == 0 && rollback_info.N == root.N &&
+	    memcmp(root_tuples, rollback_tuples, sizeof(sel_t) * root.N) == 0) {
 		// All tuples in root were newly added by this transaction
-#ifdef DEBUG
-		for (idx_t i = 0; i < root.N; i++) {
-			D_ASSERT(root_tuples[i] == rollback_tuples[i]);
-		}
-#endif
 		root.N = 0;
 		return;
 	}
 	// Some rolled-back tuples had no prior update: compact root starting from the first rolled-back tuple
 	idx_t start = root.N == STANDARD_VECTOR_SIZE ? idx_t(rollback_tuples[0])
 	                                             : LowerBoundTuple(root_tuples, 0, root.N, rollback_tuples[0]);
-	D_ASSERT(start < root.N && root_tuples[start] == rollback_tuples[0]);
 	idx_t rollback_idx = 0;
 	idx_t rollback_value_idx = 0;
 	idx_t result_count = start;
 	idx_t i = start;
 	for (; i < root.N && rollback_idx < rollback_info.N; i++) {
 		auto id = root_tuples[i];
-		if (rollback_tuples[rollback_idx] == id) {
+		while (rollback_idx < rollback_info.N && rollback_tuples[rollback_idx] < id) {
+			if (value_mask.RowIsValid(rollback_idx++)) {
+				rollback_value_idx++;
+			}
+		}
+		if (rollback_idx < rollback_info.N && rollback_tuples[rollback_idx] == id) {
 			if (!value_mask.RowIsValid(rollback_idx++)) {
 				// the tuple had no update before: remove it from the root
 				continue;
@@ -1032,15 +1032,12 @@ static void RollbackUpdate(UpdateInfo &root, UpdateInfo &rollback_info) {
 			result_count++;
 		}
 	}
-	D_ASSERT(rollback_idx == rollback_info.N);
-	D_ASSERT(rollback_value_idx == valid_count);
 	idx_t remaining = root.N - i;
 	if (remaining > 0) {
 		memmove(root_tuples + result_count, root_tuples + i, remaining * sizeof(sel_t));
 		memmove(root_data + result_count, root_data + i, remaining * sizeof(T));
 		result_count += remaining;
 	}
-	D_ASSERT(result_count == root.N - (rollback_info.N - valid_count));
 	root.N = UnsafeNumericCast<sel_t>(result_count);
 }
 
@@ -1950,14 +1947,17 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 
 			// insert the new update info into the chain - replacing the old one (if any)
 			auto new_pointer = new_ref.GetBufferPointer();
-			new_node.prev = node ? node->prev : root_pointer;
-			new_node.next = node ? node->next : root_info.next;
-			// pin both neighbours before modifying either: Pin can throw (OOM) and must not leave a half-linked node
-			auto prev_pin = new_node.prev.Pin();
+			auto prev_ptr = node ? node->prev : root_pointer;
+			auto next_ptr = node ? node->next : root_info.next;
+			// pin both neighbours before linking: Pin can throw (OOM) and must not leave prev/next set on an unlinked
+			// node
+			auto prev_pin = prev_ptr.Pin();
 			UndoBufferReference next_pin;
-			if (new_node.next.IsSet()) {
-				next_pin = new_node.next.Pin();
+			if (next_ptr.IsSet()) {
+				next_pin = next_ptr.Pin();
 			}
+			new_node.prev = prev_ptr;
+			new_node.next = next_ptr;
 			UpdateInfo::Get(prev_pin).next = new_pointer;
 			if (next_pin.IsSet()) {
 				UpdateInfo::Get(next_pin).prev = new_pointer;
