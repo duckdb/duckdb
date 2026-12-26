@@ -328,20 +328,12 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 	storage_manager.CreateCheckpoint(context, options, &context);
 }
 
-StorageLockKey DuckTransactionManager::SharedCheckpointLock() {
-	return checkpoint_lock.GetSharedLock();
-}
-
 StorageLockKey DuckTransactionManager::TryUpgradeCheckpointLock(StorageLockKey &lock) {
 	return checkpoint_lock.TryUpgradeCheckpointLock(lock);
 }
 
 StorageLockKey DuckTransactionManager::TryGetCheckpointLock() {
 	return checkpoint_lock.TryGetExclusiveLock();
-}
-
-StorageLockKey DuckTransactionManager::SharedVacuumLock() {
-	return vacuum_lock.GetSharedLock();
 }
 
 StorageLockKey DuckTransactionManager::TryGetVacuumLock() {
