@@ -251,3 +251,21 @@ query I
 SELECT currval('volatile_month_n_seq');
 ----
 2
+
+# Preserve the original group value and other aggregate inputs while staging.
+statement ok
+CREATE SEQUENCE volatile_group_projection_seq;
+
+query III
+SELECT g IN ('A', 'a'), total, n FROM (
+    SELECT (CASE WHEN nextval('volatile_group_projection_seq') % 2 = 0 THEN 'a' ELSE 'A' END) COLLATE NOCASE AS g,
+           sum(i) AS total, count(*) AS n
+    FROM range(4) t(i) GROUP BY g
+) grouped;
+----
+true	6	4
+
+query I
+SELECT currval('volatile_group_projection_seq');
+----
+4

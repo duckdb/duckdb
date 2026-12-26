@@ -215,6 +215,36 @@ unique_ptr<LogicalOperator> Binder::CreatePlan(BoundSelectNode &statement) {
 
 	if (!statement.aggregates.empty() || !statement.groups.group_expressions.empty() ||
 	    statement.groups.grouping_sets.size() > 1 || statement.having) {
+		if (!statement.staged_group_inputs.empty()) {
+			// Evaluate volatile group expressions once. The group key and the
+			// uncollated first() both reference the staged columns.
+			for (auto &expr : statement.staged_group_inputs) {
+				PlanSubqueries(expr, root);
+			}
+			root->ResolveOperatorTypes();
+			auto bindings = root->GetColumnBindings();
+			auto types = root->types;
+			auto projection = make_uniq<LogicalProjection>(statement.group_projection_index,
+			                                               std::move(statement.staged_group_inputs));
+			auto first_input = projection->expressions.size();
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				projection->expressions.push_back(make_uniq<BoundColumnRefExpression>(types[i], bindings[i]));
+			}
+			CorrelatedColumnBindingReplacer replacer;
+			for (idx_t i = 0; i < bindings.size(); i++) {
+				replacer.replacement_bindings.emplace_back(
+				    bindings[i], ColumnBinding(statement.group_projection_index, ProjectionIndex(first_input + i)));
+			}
+			replacer.BuildIndex();
+			for (auto &group : statement.groups.group_expressions) {
+				replacer.VisitExpression(&group);
+			}
+			for (auto &aggregate : statement.aggregates) {
+				replacer.VisitExpression(&aggregate);
+			}
+			projection->AddChild(std::move(root));
+			root = std::move(projection);
+		}
 		if (!statement.groups.group_expressions.empty()) {
 			// visit the groups
 			for (auto &group : statement.groups.group_expressions) {

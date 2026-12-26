@@ -67,6 +67,8 @@ public:
 	BoundStatement from_table;
 	//! Presence columns requested by qualified COUNT, shared by bindings on the same nullable input
 	reference_map_t<LogicalOperator, ColumnBinding> row_presence;
+	//! Volatile group inputs evaluated once before the aggregate.
+	vector<unique_ptr<Expression>> staged_group_inputs;
 	//! list of groups
 	BoundGroupByNode groups;
 	//! HAVING clause
