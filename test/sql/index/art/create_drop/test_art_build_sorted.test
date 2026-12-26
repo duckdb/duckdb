@@ -307,3 +307,25 @@ statement error
 INSERT INTO n48 VALUES (17);
 ----
 <REGEX>:Constraint Error.*violates unique constraint.*
+
+# Legacy GEOMETRY keys (pre-v1.5.0) use a key encoding that does not match WKB sort order.
+
+statement ok
+ATTACH '{TEST_DIR}/legacy_geometry.db' AS g (STORAGE_VERSION 'v1.4.0');
+
+statement ok
+CREATE TABLE g.t(id INTEGER, geom GEOMETRY);
+
+statement ok
+INSERT INTO g.t VALUES (1, 'LINESTRING(0 0, 100 100)'::GEOMETRY), (2, 'LINESTRING(0 0, 1 1, 2 2)'::GEOMETRY);
+
+statement ok
+CREATE INDEX t_geom_idx ON g.t(geom);
+
+query I
+SELECT list(id ORDER BY id) FROM g.t WHERE geom >= 'LINESTRING(0 0, 1 1, 2 2)'::GEOMETRY;
+----
+[2]
+
+statement ok
+DETACH g;
