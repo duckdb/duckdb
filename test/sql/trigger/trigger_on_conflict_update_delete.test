@@ -1,0 +1,164 @@
+# name: test/sql/trigger/trigger_on_conflict_update_delete.test
+# description: Reject INSERT ... ON CONFLICT / OR REPLACE / OR IGNORE when a table has INSERT plus UPDATE/DELETE triggers
+# group: [trigger]
+
+require noforcestorage
+
+# Table with both AFTER INSERT and AFTER UPDATE triggers
+statement ok
+CREATE TABLE t_upd (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_upd (msg VARCHAR);
+
+statement ok
+INSERT INTO t_upd VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_ins AFTER INSERT ON t_upd FOR EACH STATEMENT
+    INSERT INTO audit_upd VALUES ('ins');
+
+statement ok
+CREATE TRIGGER trg_upd AFTER UPDATE ON t_upd FOR EACH STATEMENT
+    INSERT INTO audit_upd VALUES ('upd');
+
+# ON CONFLICT DO UPDATE must fail instead of silently skipping trg_upd
+statement error
+INSERT INTO t_upd VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+# INSERT OR REPLACE must also fail
+statement error
+INSERT OR REPLACE INTO t_upd VALUES (1, 'v3');
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+# ON CONFLICT DO NOTHING and INSERT OR IGNORE must also fail (executed as MERGE INTO)
+statement error
+INSERT INTO t_upd VALUES (1, 'v4') ON CONFLICT DO NOTHING;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+statement error
+INSERT OR IGNORE INTO t_upd VALUES (1, 'v5');
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+# Neither the table nor the audit log was modified by any rejected statement
+query IT
+SELECT id, val FROM t_upd;
+----
+1	init
+
+query I
+SELECT COUNT(*) FROM audit_upd;
+----
+0
+
+# Plain INSERT and plain UPDATE still fire their respective triggers normally
+statement ok
+INSERT INTO t_upd VALUES (2, 'two');
+
+statement ok
+UPDATE t_upd SET val = 'updated' WHERE id = 1;
+
+query T
+SELECT msg FROM audit_upd;
+----
+ins
+upd
+
+# Table with BEFORE INSERT and BEFORE DELETE triggers
+statement ok
+CREATE TABLE t_del (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_del (msg VARCHAR);
+
+statement ok
+INSERT INTO t_del VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_before_ins BEFORE INSERT ON t_del FOR EACH STATEMENT
+    INSERT INTO audit_del VALUES ('before_ins');
+
+statement ok
+CREATE TRIGGER trg_before_del BEFORE DELETE ON t_del FOR EACH STATEMENT
+    INSERT INTO audit_del VALUES ('before_del');
+
+statement error
+INSERT INTO t_del VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+statement error
+INSERT OR REPLACE INTO t_del VALUES (1, 'v3');
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+statement error
+INSERT INTO t_del VALUES (1, 'v4') ON CONFLICT DO NOTHING;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+query I
+SELECT COUNT(*) FROM audit_del;
+----
+0
+
+# Table with AFTER INSERT statement trigger and AFTER DELETE FOR EACH ROW trigger
+statement ok
+CREATE TABLE t_mixed (id INTEGER PRIMARY KEY, val VARCHAR);
+
+statement ok
+CREATE TABLE audit_mixed (msg VARCHAR);
+
+statement ok
+INSERT INTO t_mixed VALUES (1, 'init');
+
+statement ok
+CREATE TRIGGER trg_mixed_ins AFTER INSERT ON t_mixed FOR EACH STATEMENT
+    INSERT INTO audit_mixed VALUES ('ins');
+
+statement ok
+CREATE TRIGGER trg_mixed_del AFTER DELETE ON t_mixed FOR EACH ROW
+    INSERT INTO audit_mixed VALUES ('del_' || OLD.id);
+
+statement error
+INSERT INTO t_mixed VALUES (1, 'v2') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+statement error
+INSERT OR IGNORE INTO t_mixed VALUES (1, 'v3');
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+query I
+SELECT COUNT(*) FROM audit_mixed;
+----
+0
+
+# Trigger on another table whose body does INSERT ... ON CONFLICT into t_upd is also rejected
+statement ok
+CREATE TABLE t_caller (id INTEGER);
+
+statement error
+CREATE TRIGGER trg_caller AFTER INSERT ON t_caller FOR EACH STATEMENT
+    INSERT INTO t_upd VALUES (1, 'from_trigger') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+----
+Not implemented Error: MERGE INTO is not supported on tables with triggers
+
+# Dropping the UPDATE trigger restores ON CONFLICT support when only an INSERT statement trigger remains
+statement ok
+DROP TRIGGER trg_upd ON t_upd;
+
+statement ok
+INSERT INTO t_upd VALUES (1, 'after_drop') ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+
+query IT
+SELECT id, val FROM t_upd ORDER BY id;
+----
+1	after_drop
+2	two
