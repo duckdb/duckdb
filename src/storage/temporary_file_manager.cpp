@@ -835,8 +835,11 @@ optional_ptr<TemporaryFileHandle> TemporaryFileManager::GetFileHandle(TemporaryF
 }
 
 TemporaryFileIndex TemporaryFileManager::GetTempBlockIndex(TemporaryFileManagerLock &, block_id_t id) {
-	D_ASSERT(used_blocks.find(id) != used_blocks.end());
-	return used_blocks[id];
+	auto entry = used_blocks.find(id);
+	if (entry == used_blocks.end()) {
+		throw IOException("Temporary block %lld not found in temporary file manager", id);
+	}
+	return entry->second;
 }
 
 void TemporaryFileManager::EraseFileHandle(TemporaryFileManagerLock &, const TemporaryFileIdentifier &identifier) {

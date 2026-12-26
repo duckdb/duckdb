@@ -816,3 +816,47 @@ TEST_CASE("BlockMemory tracks temporary file location and avoids redundant stats
 	}
 	REQUIRE(counting_fs.block_stat_calls.load() == 2);
 }
+
+TEST_CASE("Failed pooled temp file cleanup raises IO error without invalidating database", "[storage][buffer_pool]") {
+	class FailOnceTmpRemoveFileSystem : public LocalFileSystem {
+	public:
+		void RemoveFile(Context &context, const string &filename) override {
+			if (fail_next_tmp_remove && StringUtil::EndsWith(filename, ".tmp")) {
+				fail_next_tmp_remove = false;
+				throw IOException("Simulated .tmp removal failure");
+			}
+			LocalFileSystem::RemoveFile(context, filename);
+		}
+
+		atomic<bool> fail_next_tmp_remove {false};
+	};
+
+	auto fs = make_uniq<FailOnceTmpRemoveFileSystem>();
+	auto &failing_fs = *fs;
+	DBConfig config;
+	config.file_system = make_uniq<VirtualFileSystem>(std::move(fs));
+	DuckDB db(nullptr, &config);
+	auto &bm = BufferManager::GetBufferManager(*db.instance);
+	bm.SetTemporaryDirectory(TestCreatePath("temp_file_cleanup_failure"));
+
+	const auto block_size = bm.GetBlockSize();
+	auto pin = bm.Allocate(MemoryTag::EXTENSION, block_size, false);
+	auto block = pin.GetBlockHandle();
+	memset(pin.GetDataMutable(), 0x3c, block_size);
+	pin.Destroy();
+	{
+		auto lock = block->GetMemory().GetLock();
+		block->GetMemory().Unload(lock);
+	}
+	REQUIRE(block->GetMemory().GetTemporaryFileLocation() == TemporaryFileLocation::SHARED_POOL);
+
+	// First pin fails during .tmp cleanup after EraseUsedBlock removes the block id.
+	failing_fs.fail_next_tmp_remove = true;
+	REQUIRE_THROWS_WITH(bm.Pin(block), Catch::Contains("Simulated .tmp removal failure"));
+
+	// Second pin must report an IO error (not an INTERNAL error) and leave the database usable.
+	REQUIRE_THROWS_WITH(bm.Pin(block), Catch::Contains("not found in temporary file manager"));
+	Connection con(db);
+	auto result = con.Query("SELECT 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}
