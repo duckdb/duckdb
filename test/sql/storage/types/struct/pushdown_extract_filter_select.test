@@ -156,6 +156,11 @@ SELECT k, s.rle_col, s.tag, s.nested.v FROM tbl WHERE k = 8500;
 
 # Zero-NULL table exercising Constant, RLE, and DictFSST Filter and Select
 query I
+SELECT COUNT(*) FROM tbl WHERE s.const_col = 42;
+----
+9230
+
+query I
 SELECT COUNT(*) FROM tbl_no_null WHERE s.const_col = 42;
 ----
 10000

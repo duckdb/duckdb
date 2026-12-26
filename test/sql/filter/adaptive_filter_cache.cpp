@@ -518,6 +518,13 @@ TEST_CASE("Singleton dictionary output preserves physical row positions and stri
 		cache->FilterDictionary(dictionary, codes, 4, result, selected, selected_count);
 		REQUIRE(selected_count == 1);
 		REQUIRE(selected.get_index(0) == 3);
+
+		// The cached constant follows the row count of each call.
+		Vector shorter(LogicalType::VARCHAR);
+		SelectionVector all_rows;
+		idx_t shorter_count = 1;
+		cache->FilterDictionary(dictionary, codes, 1, shorter, all_rows, shorter_count);
+		REQUIRE(shorter.size() == 1);
 	}
 	REQUIRE(result.size() == 4);
 	REQUIRE(result.GetVectorType() == VectorType::CONSTANT_VECTOR);

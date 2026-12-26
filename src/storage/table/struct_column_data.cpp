@@ -69,20 +69,11 @@ FilterPropagateResult StructColumnData::CheckZonemapAt(ColumnScanState &state, c
 }
 
 vector<StructColumnData::StructColumnDataChild> StructColumnData::GetStructChildren(ColumnScanState &state) const {
+	D_ASSERT(!state.storage_index.IsPushdownExtract());
 	vector<StructColumnData::StructColumnDataChild> res;
-	if (state.storage_index.IsPushdownExtract()) {
-		auto &index_children = state.storage_index.GetChildIndexes();
-		D_ASSERT(index_children.size() == 1);
-		auto &child_storage_index = index_children[0];
-		auto child_index = child_storage_index.GetPrimaryIndex();
-		auto &field_state = state.child_states[1];
-		D_ASSERT(state.scan_child_column[0]);
-		res.emplace_back(*sub_columns[child_index], optional_idx(), field_state, true);
-	} else {
-		for (idx_t i = 0; i < sub_columns.size(); i++) {
-			auto &field_state = state.child_states[1 + i];
-			res.emplace_back(*sub_columns[i], i, field_state, state.scan_child_column[i]);
-		}
+	for (idx_t i = 0; i < sub_columns.size(); i++) {
+		auto &field_state = state.child_states[1 + i];
+		res.emplace_back(*sub_columns[i], i, field_state, state.scan_child_column[i]);
 	}
 	return res;
 }
@@ -203,7 +194,7 @@ idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, Co
 	auto &child_entries = StructVector::GetEntries(result);
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
-		auto &target_vector = child_entries[child.vector_index.GetIndex()];
+		auto &target_vector = child_entries[child.vector_index];
 		if (!child.should_scan) {
 			// if we are not scanning this vector - set it to NULL
 			ConstantVector::SetNull(target_vector, count_t(target_count));
@@ -228,7 +219,7 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 	auto &child_entries = StructVector::GetEntries(result);
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
-		auto &target_vector = child_entries[child.vector_index.GetIndex()];
+		auto &target_vector = child_entries[child.vector_index];
 		if (!child.should_scan) {
 			// if we are not scanning this vector - set it to NULL
 			target_vector.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -245,7 +236,9 @@ void StructColumnData::Filter(TransactionData transaction, idx_t vector_index, C
                               SelectionVector &sel, idx_t &sel_count, const TableFilter &filter,
                               TableFilterState &filter_state) {
 	// With a pushed-down cast, apply the cast before filtering.
-	if (state.storage_index.IsPushdownExtract() && !state.expression_state) {
+	// Avoid per-row filtering on dense partial selections (e.g. RLE runs).
+	if (state.storage_index.IsPushdownExtract() && !state.expression_state &&
+	    (!sel.IsSet() || sel_count <= GetVectorCount(vector_index) / 2)) {
 		GetPushdownExtractChild(state.storage_index)
 		    .Filter(transaction, vector_index, state.child_states[1], result, sel, sel_count, filter, filter_state);
 		return;
@@ -257,11 +250,16 @@ void StructColumnData::Select(TransactionData transaction, idx_t vector_index, C
                               SelectionVector &sel, idx_t sel_count) {
 	if (state.storage_index.IsPushdownExtract()) {
 		auto &sub_column = GetPushdownExtractChild(state.storage_index);
-		ScanChild(state, result, [&](Vector &child_result) {
-			sub_column.Select(transaction, vector_index, state.child_states[1], child_result, sel, sel_count);
-			return sel_count;
-		});
-		return;
+		// Slicing a scan is cheaper unless few rows are selected, but scanning compressed strings is expensive.
+		static constexpr idx_t SELECT_DENSITY = 5;
+		if (sub_column.type.InternalType() == PhysicalType::VARCHAR ||
+		    sel_count * SELECT_DENSITY <= GetVectorCount(vector_index)) {
+			ScanChild(state, result, [&](Vector &child_result) {
+				sub_column.Select(transaction, vector_index, state.child_states[1], child_result, sel, sel_count);
+				return sel_count;
+			});
+			return;
+		}
 	}
 	ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 }

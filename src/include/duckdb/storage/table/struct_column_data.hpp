@@ -18,13 +18,13 @@ class StructColumnData : public ColumnData {
 public:
 	struct StructColumnDataChild {
 	public:
-		StructColumnDataChild(ColumnData &col, optional_idx vector_index, ColumnScanState &child, bool should_scan)
+		StructColumnDataChild(ColumnData &col, idx_t vector_index, ColumnScanState &child, bool should_scan)
 		    : col(col), vector_index(vector_index), state(child), should_scan(should_scan) {
 		}
 
 	public:
 		ColumnData &col;
-		optional_idx vector_index;
+		idx_t vector_index;
 		ColumnScanState &state;
 		bool should_scan;
 	};
