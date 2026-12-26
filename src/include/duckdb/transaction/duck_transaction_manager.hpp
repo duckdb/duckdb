@@ -80,11 +80,15 @@ public:
 	}
 
 	//! Obtains a shared lock to the checkpoint lock
-	StorageLockKey SharedCheckpointLock();
+	StorageLockKey SharedCheckpointLock() {
+		return checkpoint_lock.GetSharedLock();
+	}
 	//! Try to obtain an exclusive checkpoint lock
 	StorageLockKey TryGetCheckpointLock();
 	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
-	StorageLockKey SharedVacuumLock();
+	StorageLockKey SharedVacuumLock() {
+		return vacuum_lock.GetSharedLock();
+	}
 	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
@@ -162,10 +166,11 @@ private:
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
 	//! Declared before transaction containers so locks outlive any DuckTransaction holding a StorageLockKey
+	//! Cache-line aligned to avoid false sharing with neighboring atomics and each other
 	//! The checkpoint lock
-	StorageLock checkpoint_lock;
+	alignas(128) StorageLock checkpoint_lock;
 	//! The vacuum lock - necessary to start vacuum operations
-	StorageLock vacuum_lock;
+	alignas(128) StorageLock vacuum_lock;
 	//! Set of currently running transactions
 	vector<unique_ptr<DuckTransaction>> active_transactions;
 	//! Set of recently committed transactions
