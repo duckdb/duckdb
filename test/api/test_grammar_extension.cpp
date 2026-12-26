@@ -6198,3 +6198,71 @@ TEST_CASE("Top-level transform arenas honor the database memory limit", "[api][g
 	    parser.ParseQuery("ARENA_MEMORY"), std::exception,
 	    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("While parsing SQL: failed to allocate data")));
 }
+
+TEST_CASE("ParserExtension fallback receives unmutated lexical token types after speculative PEG backtracking",
+          "[api][grammar_extension]") {
+	struct TokenProbeInfo final : public ParserExtensionInfo {
+		vector<SimpleToken> seen;
+	};
+
+	DuckDB db(nullptr);
+	auto probe = make_shared_ptr<TokenProbeInfo>();
+	ParserExtension ext;
+	ext.parser_info = probe;
+	ext.parse_function = [](ParserExtensionInfo *info, const vector<SimpleToken> &tokens) {
+		info->Cast<TokenProbeInfo>().seen = tokens;
+		return ParserExtensionParseResult();
+	};
+	ParserExtension::Register(DBConfig::GetConfig(*db.instance), std::move(ext));
+	Connection con(db);
+
+	const vector<string> queries = {
+	    "CREATE INDEX i ON 'p' (x) USING BTREE;",
+	    "SHOW INDEXES ON 'p';",
+	    "ALTER TABLE t DROP TAG 'v';",
+	};
+
+	auto verify_tokens = [&](const string &sql, const vector<SimpleToken> &expected) {
+		REQUIRE(probe->seen.size() == expected.size());
+		for (idx_t i = 0; i < expected.size(); i++) {
+			INFO("sql=" << sql << " idx=" << i << " text=" << expected[i].text);
+			REQUIRE(probe->seen[i].text == expected[i].text);
+			REQUIRE(probe->seen[i].type == expected[i].type);
+		}
+	};
+
+	for (const auto &sql : queries) {
+		ParserTokenizerBehavior lexer(sql);
+		CompiledGrammar::DefaultGrammar()->GetTokenizer().TokenizeInput(lexer);
+		auto expected = TokenIterator(lexer).RemainingTokens();
+
+		// 1. Parser::ParseQuery (via Connection::ExtractStatements)
+		probe->seen.clear();
+		REQUIRE_THROWS_MATCHES(con.ExtractStatements(sql), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("syntax error")));
+		verify_tokens(sql, expected);
+
+		// 2. ParseIterator::Peek
+		probe->seen.clear();
+		ParseIterator it(*con.context, sql);
+		REQUIRE_THROWS_MATCHES(it.Peek(), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("syntax error")));
+		verify_tokens(sql, expected);
+
+		// 3. Parser::IsQueryComplete
+		probe->seen.clear();
+		Parser parser(*con.context);
+		REQUIRE(parser.IsQueryComplete(sql));
+		verify_tokens(sql, expected);
+	}
+
+	// sql_tokenize still annotates semantic token types (including partial/incomplete queries)
+	auto tok_res = con.Query("SELECT token_type, word FROM sql_tokenize('SELECT a FROM t')");
+	REQUIRE_NO_FAIL(*tok_res);
+	REQUIRE(CHECK_COLUMN(tok_res, 0, {"KEYWORD", "COLUMN_NAME", "KEYWORD", "TABLE_NAME"}));
+	REQUIRE(CHECK_COLUMN(tok_res, 1, {"SELECT", "a", "FROM", "t"}));
+
+	auto partial_res = con.Query("SELECT token_type, word FROM sql_tokenize('SELECT json::json FROM')");
+	REQUIRE_NO_FAIL(*partial_res);
+	REQUIRE(CHECK_COLUMN(partial_res, 0, {"KEYWORD", "COLUMN_NAME", "OPERATOR", "TYPE_NAME", "KEYWORD"}));
+}

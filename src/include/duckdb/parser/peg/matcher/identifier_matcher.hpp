@@ -78,7 +78,7 @@ public:
 		if (!MatchIdentifier(state)) {
 			return MatcherResult::Failure();
 		}
-		state.token_iterator.SetPreviousTokenType(GetTokenType());
+		state.SetPreviousTokenType(GetTokenType());
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}
@@ -226,7 +226,7 @@ public:
 		if (!MatchReservedIdentifier(state)) {
 			return MatcherResult::Failure();
 		}
-		state.token_iterator.SetPreviousTokenType(GetTokenType());
+		state.SetPreviousTokenType(GetTokenType());
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}

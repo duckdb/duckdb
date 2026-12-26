@@ -45,7 +45,7 @@ public:
 				Advance(state);
 			}
 		}
-		state.token_iterator.SetPreviousTokenType(TokenType::STRING_LITERAL);
+		state.SetPreviousTokenType(TokenType::STRING_LITERAL);
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}
