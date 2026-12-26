@@ -2594,7 +2594,7 @@ ScalarFunctionSet EpochNsFun::GetFunctions() {
 	operator_set.ApplyToFunctions([](ScalarFunction &function) {
 		auto &arg_type = function.GetSignature().GetParameter(0).GetType();
 		auto props = ArgProperties().NonDecreasing();
-		if (arg_type == LogicalType::TIMESTAMP_NS || arg_type == LogicalType::TIMESTAMPTZ_NS) {
+		if (arg_type == LogicalType::TIMESTAMP_NS || arg_type == LogicalType::TIMESTAMP_TZ_NS) {
 			props.TotalOnFiniteDomain();
 		}
 		function.SetUnaryArgProperties(props);
