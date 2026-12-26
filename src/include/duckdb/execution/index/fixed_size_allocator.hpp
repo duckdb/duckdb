@@ -71,13 +71,12 @@ public:
 
 	//! Has been loaded into a buffer-managed buffer from a persistent, file-backed block.
 	inline bool LoadedFromStorage(const IndexPointer ptr) const {
-		D_ASSERT(ptr.GetOffset() < available_segments_per_buffer);
-
 		auto buffer_it = buffers.find(ptr.GetBufferId());
 		if (buffer_it == buffers.end()) {
 			return false;
 		}
 
+		D_ASSERT(ptr.GetOffset() < buffer_it->second->available_segments);
 		return buffer_it->second->InMemory();
 	}
 
@@ -143,7 +142,7 @@ private:
 	//! that they point to a segment of an existing buffer
 	inline FixedSizeBuffer &GetBuffer(const IndexPointer ptr) const {
 		auto buffer_it = buffers.find(ptr.GetBufferId());
-		if (ptr.GetOffset() >= available_segments_per_buffer || buffer_it == buffers.end()) {
+		if (buffer_it == buffers.end() || ptr.GetOffset() >= buffer_it->second->available_segments) {
 			ThrowInvalidPointer(ptr);
 		}
 		return *buffer_it->second;
@@ -153,16 +152,17 @@ private:
 	//! Memory tag of memory that is allocated through the allocator
 	MemoryTag memory_tag;
 	//! Allocation size of one segment in a buffer
-	//! We only need this value to calculate bitmask_count, bitmask_offset, and
-	//! available_segments_per_buffer
+	//! We only need this value to calculate bitmask_offset and available_segments_per_buffer
 	idx_t segment_size;
 
-	//! Number of validity_t values in the bitmask
-	idx_t bitmask_count;
 	//! First starting byte of the payload (segments)
 	idx_t bitmask_offset;
-	//! Number of possible segment allocations per buffer
+	//! Number of possible segment allocations per full buffer
 	idx_t available_segments_per_buffer;
+	//! Size of the initial buffer allocated for an empty allocator
+	idx_t initial_buffer_size;
+	//! Number of possible segment allocations in the initial buffer
+	idx_t initial_available_segments;
 
 	//! Total number of allocated segments in all buffers
 	//! We can recalculate this by iterating over all buffers

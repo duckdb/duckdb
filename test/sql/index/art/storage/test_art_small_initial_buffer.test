@@ -1,0 +1,215 @@
+# name: test/sql/index/art/storage/test_art_small_initial_buffer.test
+# description: Test small initial FixedSizeBuffer allocation, growth, checkpoint, WAL replay, and mixed-buffer vacuum
+# group: [storage]
+
+require noforcestorage
+
+require skip_reload
+
+# 1. Small persistent and transaction-local ARTs allocate far less than a 256 KiB block per node type.
+statement ok
+CREATE TEMP TABLE baseline_mem AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+CREATE TABLE small_pk (k BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO small_pk SELECT i FROM range(10) r(i);
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+INSERT INTO small_pk SELECT i FROM range(10, 20) r(i);
+
+query I
+SELECT m.memory_usage_bytes - b.bytes < 65536
+FROM duckdb_memory() m, baseline_mem b
+WHERE m.tag = 'ART_INDEX';
+----
+true
+
+statement ok
+COMMIT;
+
+# 2. Spill past the initial small buffer (including Node256) and delete back to empty.
+statement ok
+INSERT INTO small_pk SELECT i FROM range(20, 1200) r(i);
+
+statement ok
+DELETE FROM small_pk;
+
+statement ok
+INSERT INTO small_pk VALUES (42);
+
+statement error
+INSERT INTO small_pk VALUES (42);
+----
+Constraint Error
+
+# 3. Checkpoint and reload (partially-full and full initial buffers), then insert, delete, and vacuum.
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
+
+statement ok
+CREATE TABLE persist_db.t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500) r(i);
+
+statement ok
+CHECKPOINT persist_db;
+
+statement ok
+DETACH persist_db;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
+
+statement ok
+INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600) r(i);
+
+statement ok
+DELETE FROM persist_db.t WHERE k < 'prefix-000550';
+
+statement ok
+VACUUM persist_db.t;
+
+query I
+SELECT count(*) FROM persist_db.t;
+----
+50
+
+statement error
+INSERT INTO persist_db.t VALUES ('prefix-000599');
+----
+Constraint Error
+
+statement ok
+DETACH persist_db;
+
+# 4. WAL serialization (GetInfo) and replay of small initial buffers.
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db;
+
+statement ok
+CREATE TABLE wal_db.t (k VARCHAR);
+
+statement ok
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500) r(i);
+
+statement ok
+CREATE UNIQUE INDEX wal_idx ON wal_db.t(k);
+
+statement ok
+DETACH wal_db;
+
+statement ok
+SET checkpoint_on_detach = 'DEFAULT';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db;
+
+statement ok
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600) r(i);
+
+query I
+SELECT count(*) FROM wal_db.t;
+----
+600
+
+statement error
+INSERT INTO wal_db.t VALUES ('prefix-000599');
+----
+Constraint Error
+
+statement ok
+DETACH wal_db;
+
+# 5. In-memory VACUUM across mixed small initial and full buffers (16 KiB block size).
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_16k.db' AS small_blk_db (BLOCK_SIZE 16384);
+
+statement ok
+CREATE TABLE small_blk_db.v (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO small_blk_db.v SELECT 'p-' || lpad(i::VARCHAR, 6, '0') FROM range(2500) r(i);
+
+statement ok
+DELETE FROM small_blk_db.v WHERE k NOT LIKE '%2';
+
+statement ok
+CREATE TEMP TABLE before_vacuum AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+VACUUM small_blk_db.v;
+
+query I
+SELECT m.memory_usage_bytes < b.bytes
+FROM duckdb_memory() m, before_vacuum b
+WHERE m.tag = 'ART_INDEX';
+----
+true
+
+query I
+SELECT count(*) FROM small_blk_db.v;
+----
+250
+
+statement error
+INSERT INTO small_blk_db.v VALUES ('p-000042');
+----
+Constraint Error
+
+statement ok
+DETACH small_blk_db;
+
+# 6. Reloading a checkpointed index keeps small initial buffers small in memory.
+statement ok
+CREATE TEMP TABLE before_reload_mem AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_reload_mem.db' AS reload_mem_db;
+
+statement ok
+CREATE TABLE reload_mem_db.t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO reload_mem_db.t SELECT md5(i::VARCHAR) FROM range(1000) r(i);
+
+statement ok
+CHECKPOINT reload_mem_db;
+
+statement ok
+DETACH reload_mem_db;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_reload_mem.db' AS reload_mem_db;
+
+statement ok
+INSERT INTO reload_mem_db.t VALUES (md5('1000'));
+
+query I
+SELECT count(*) FROM reload_mem_db.t WHERE k = md5('7');
+----
+1
+
+query I
+SELECT m.memory_usage_bytes - b.bytes < 1048576
+FROM duckdb_memory() m, before_reload_mem b
+WHERE m.tag = 'ART_INDEX';
+----
+true
+
+statement ok
+DETACH reload_mem_db;

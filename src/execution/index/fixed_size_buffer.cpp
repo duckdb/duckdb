@@ -17,35 +17,47 @@ namespace duckdb {
 constexpr idx_t FixedSizeBuffer::BASE[];
 constexpr uint8_t FixedSizeBuffer::SHIFT[];
 
-FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size)
+FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size,
+                                 idx_t buffer_size, idx_t available_segments)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(nullptr) {
+      buffer_size(buffer_size), available_segments(available_segments), dirty(false), vacuum(false), loaded(false),
+      block_pointer(), block_handle(nullptr) {
 }
 
-FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag)
-    : FixedSizeBuffer(block_manager, 0, 0) {
+FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag, idx_t buffer_size,
+                                 idx_t available_segments)
+    : FixedSizeBuffer(block_manager, 0, 0, buffer_size, available_segments) {
 	auto &buffer_manager = block_manager.buffer_manager;
-	buffer_handle = buffer_manager.Allocate(memory_tag, &block_manager, false);
-	block_handle = buffer_handle.GetBlockHandle();
+	if (buffer_size < block_manager.GetBlockSize()) {
+		block_handle = buffer_manager.RegisterSmallMemory(memory_tag, buffer_size);
+		buffer_handle = buffer_manager.Pin(block_handle);
+	} else {
+		D_ASSERT(buffer_size == block_manager.GetBlockSize());
+		buffer_handle = buffer_manager.Allocate(memory_tag, &block_manager, false);
+		block_handle = buffer_handle.GetBlockHandle();
+	}
 
 	// Zero-initialize the buffer as it might get serialized to storage.
-	auto block_size = block_manager.GetBlockSize();
-	memset(buffer_handle.GetDataMutable(), 0, block_size);
+	memset(buffer_handle.GetDataMutable(), 0, buffer_size);
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
+                                 const idx_t buffer_size, const idx_t available_segments,
                                  shared_ptr<BlockHandle> block_handle_p)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(), block_handle(std::move(block_handle_p)) {
+      buffer_size(buffer_size), available_segments(available_segments), dirty(false), vacuum(false), loaded(false),
+      block_pointer(), block_handle(std::move(block_handle_p)) {
 	D_ASSERT(block_handle);
 	buffer_handle = block_manager.buffer_manager.Pin(block_handle);
 	D_ASSERT(buffer_handle.IsValid());
 }
 
 FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
+                                 const idx_t buffer_size, const idx_t available_segments,
                                  const BlockPointer &block_pointer)
     : block_manager(block_manager), readers(0), segment_count(segment_count), allocation_size(allocation_size),
-      dirty(false), vacuum(false), loaded(false), block_pointer(block_pointer) {
+      buffer_size(buffer_size), available_segments(available_segments), dirty(false), vacuum(false), loaded(false),
+      block_pointer(block_pointer) {
 	D_ASSERT(block_pointer.IsValid());
 	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::BASE_TABLE);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
@@ -89,7 +101,9 @@ void FixedSizeBuffer::Finalize(shared_ptr<BlockHandle> block_handle_p, uint32_t 
 }
 
 shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partial_block_manager,
-                                                     const idx_t available_segments, const idx_t segment_size,
+                                                     const idx_t initial_buffer_size,
+                                                     const idx_t initial_available_segments,
+                                                     const idx_t full_available_segments, const idx_t segment_size,
                                                      const idx_t bitmask_offset) {
 	D_ASSERT(readers == 0);
 	D_ASSERT(RequiresPersist());
@@ -101,8 +115,12 @@ shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partia
 		throw InternalException("invalid or missing buffer in FixedSizeAllocator");
 	}
 
-	const auto new_allocation_size = GetNewAllocationSize(available_segments, segment_size, bitmask_offset);
-	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size);
+	const auto new_allocation_size = GetNewAllocationSize(segment_size, bitmask_offset);
+	const auto fits_initial = new_allocation_size <= initial_buffer_size && segment_count <= initial_available_segments;
+	const auto result_buffer_size = fits_initial ? initial_buffer_size : block_manager.GetBlockSize();
+	const auto result_available_segments = fits_initial ? initial_available_segments : full_available_segments;
+	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size,
+	                                               result_buffer_size, result_available_segments);
 	// Index::Checkpoint has no context, so the blocks are written with the database-wide one
 	auto &context = block_manager.buffer_manager.GetDatabase().GetContext();
 	auto new_block_pointer =
@@ -128,7 +146,8 @@ void FixedSizeBuffer::LoadFromDisk() {
 	// block_pointer.offset and allocation_size come straight from the index's on-disk metadata - verify the read
 	// stays within the (fixed-size) source and destination blocks before copying out of either of them.
 	auto block_size = block_manager.GetBlockSize();
-	if (allocation_size > block_size || block_pointer.offset > block_size - allocation_size) {
+	if (allocation_size > block_size || allocation_size > buffer_size ||
+	    block_pointer.offset > block_size - allocation_size) {
 		throw DataCorruptionException("Corrupted index buffer: offset %llu with allocation size %llu exceeds the "
 		                              "block size %llu",
 		                              block_pointer.offset, allocation_size, block_size);
@@ -136,16 +155,23 @@ void FixedSizeBuffer::LoadFromDisk() {
 
 	// Copy the (partial) data into a new (not yet disk-backed) buffer handle.
 	shared_ptr<BlockHandle> new_block_handle;
-	auto new_buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, &block_manager, false);
-	new_block_handle = new_buffer_handle.GetBlockHandle();
+	BufferHandle new_buffer_handle;
+	if (buffer_size < block_size) {
+		new_block_handle = buffer_manager.RegisterSmallMemory(MemoryTag::ART_INDEX, buffer_size);
+		new_buffer_handle = buffer_manager.Pin(new_block_handle);
+	} else {
+		D_ASSERT(buffer_size == block_size);
+		new_buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, &block_manager, false);
+		new_block_handle = new_buffer_handle.GetBlockHandle();
+	}
 	memcpy(new_buffer_handle.GetDataMutable(), pinned_buffer_handle.Ptr() + block_pointer.offset, allocation_size);
-	memset(new_buffer_handle.GetDataMutable() + allocation_size, 0, block_size - allocation_size);
+	memset(new_buffer_handle.GetDataMutable() + allocation_size, 0, buffer_size - allocation_size);
 
 	buffer_handle = std::move(new_buffer_handle);
 	block_handle = std::move(new_block_handle);
 }
 
-uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t available_segments) {
+uint32_t FixedSizeBuffer::AllocateSegment() {
 	D_ASSERT(segment_count < available_segments);
 
 	// Get a handle to the buffer's validity mask (offset 0).
@@ -164,7 +190,8 @@ uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t
 		return UnsafeNumericCast<uint32_t>(offset);
 	}
 
-	for (idx_t entry_idx = 0; entry_idx < bitmask_count; entry_idx++) {
+	const auto entry_count = ValidityMask::EntryCount(available_segments);
+	for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
 		// get an entry with free bits
 		if (data[entry_idx] == 0) {
 			continue;
@@ -192,6 +219,9 @@ uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t
 		D_ASSERT(entry);
 
 		const auto offset = entry_idx * sizeof(validity_t) * 8 + first_valid_bit;
+		if (offset >= available_segments) {
+			break;
+		}
 		D_ASSERT(mask.RowIsValid(offset));
 		mask.SetInvalid(offset);
 		segment_count++;
@@ -201,7 +231,7 @@ uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t
 	throw InternalException("Invalid bitmask for FixedSizeAllocator");
 }
 
-void FixedSizeBuffer::FreeSegment(const idx_t offset, const idx_t available_segments) {
+void FixedSizeBuffer::FreeSegment(const idx_t offset) {
 	D_ASSERT(segment_count > 0);
 	D_ASSERT(offset < available_segments);
 
@@ -216,17 +246,15 @@ void FixedSizeBuffer::FreeSegment(const idx_t offset, const idx_t available_segm
 	segment_count--;
 }
 
-void FixedSizeBuffer::SetAllocationSize(const idx_t available_segments, const idx_t segment_size,
-                                        const idx_t bitmask_offset) {
+void FixedSizeBuffer::SetAllocationSize(const idx_t segment_size, const idx_t bitmask_offset) {
 	if (!dirty) {
 		return;
 	}
 
-	allocation_size = GetNewAllocationSize(available_segments, segment_size, bitmask_offset);
+	allocation_size = GetNewAllocationSize(segment_size, bitmask_offset);
 }
 
-idx_t FixedSizeBuffer::GetNewAllocationSize(const idx_t available_segments, const idx_t segment_size,
-                                            const idx_t bitmask_offset) {
+idx_t FixedSizeBuffer::GetNewAllocationSize(const idx_t segment_size, const idx_t bitmask_offset) {
 	// We traverse from the back. A binary search would be faster.
 	// However, buffers are often (almost) full, so the overhead is acceptable.
 
