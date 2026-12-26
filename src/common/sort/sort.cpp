@@ -18,12 +18,12 @@
 
 namespace duckdb {
 
-Sort::Sort(ClientContext &client_context_p, const vector<BoundOrderByNode> &orders,
-           const vector<LogicalType> &input_types, vector<idx_t> projection_map, bool is_index_sort_p)
-    : client_context(client_context_p), key_layout(make_shared_ptr<TupleDataLayout>()),
-      payload_layout(make_shared_ptr<TupleDataLayout>()), is_index_sort(is_index_sort_p) {
+Sort::Sort(ClientContext &context, const vector<BoundOrderByNode> &orders, const vector<LogicalType> &input_types,
+           vector<idx_t> projection_map, bool is_index_sort_p)
+    : key_layout(make_shared_ptr<TupleDataLayout>()), payload_layout(make_shared_ptr<TupleDataLayout>()),
+      is_index_sort(is_index_sort_p) {
 	// Convert orders to a single "create_sort_key" expression (and corresponding "decode_sort_key")
-	FunctionBinder binder(client_context);
+	FunctionBinder binder(context);
 	vector<unique_ptr<Expression>> create_children;
 	child_list_t<LogicalType> decode_columns;
 	vector<OrderModifiers> decode_modifiers;
@@ -113,15 +113,17 @@ Sort::Sort(ClientContext &client_context_p, const vector<BoundOrderByNode> &orde
 //===--------------------------------------------------------------------===//
 class SortLocalSinkState : public LocalSinkState {
 public:
-	SortLocalSinkState(const Sort &sort, ClientContext &context)
-	    : maximum_run_size(0), external(false), key_executor(context, *sort.create_sort_key) {
-		key.Initialize(context, {sort.create_sort_key->GetReturnType()});
-		payload.Initialize(context, sort.payload_layout->GetTypes());
+	explicit SortLocalSinkState(ClientContext &context) : maximum_run_size(0), external(false), key_executor(context) {
 	}
 
 public:
 	void InitializeSortedRun(const Sort &sort, ClientContext &context) {
 		D_ASSERT(!sorted_run);
+		if (key.ColumnCount() == 0) {
+			key_executor.AddExpression(*sort.create_sort_key);
+			key.Initialize(context, {sort.create_sort_key->GetReturnType()});
+			payload.InitializeEmpty(sort.payload_layout->GetTypes());
+		}
 		sorted_run = make_uniq<SortedRun>(context, sort, false);
 	}
 
@@ -253,7 +255,7 @@ public:
 };
 
 unique_ptr<LocalSinkState> Sort::GetLocalSinkState(ExecutionContext &context) const {
-	return make_uniq<SortLocalSinkState>(*this, context.client);
+	return make_uniq<SortLocalSinkState>(context.client);
 }
 
 unique_ptr<GlobalSinkState> Sort::GetGlobalSinkState(ClientContext &context) const {
@@ -300,7 +302,6 @@ SinkResultType Sort::Sink(ExecutionContext &context, DataChunk &chunk, OperatorS
 
 	// Sink data into sorted run
 	lstate.key.Reset();
-	lstate.payload.Reset();
 	lstate.key_executor.Execute(chunk, lstate.key);
 	lstate.payload.ReferenceColumns(chunk, input_projection_map);
 	lstate.sorted_run->Sink(lstate.key, lstate.payload);
@@ -443,7 +444,7 @@ ProgressData Sort::GetSinkProgress(const ProgressData &source_progress, idx_t so
 class SortGlobalSourceState : public GlobalSourceState {
 public:
 	SortGlobalSourceState(const Sort &sort, ClientContext &context, SortGlobalSinkState &sink_p)
-	    : sink(sink_p), merger(sort, std::move(sink.sorted_runs), sink.partition_size, sink.external, false),
+	    : sink(sink_p), merger(context, sort, std::move(sink.sorted_runs), sink.partition_size, sink.external, false),
 	      merger_global_state(merger.total_count == 0 ? nullptr : merger.GetGlobalSourceState(context)), registered(0) {
 	}
 

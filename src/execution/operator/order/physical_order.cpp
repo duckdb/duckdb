@@ -1,141 +1,92 @@
 #include "duckdb/execution/operator/order/physical_order.hpp"
 
-#include "duckdb/common/sorting/sort.hpp"
-
 namespace duckdb {
 
-PhysicalOrder::PhysicalOrder(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders,
-                             vector<idx_t> projections, idx_t estimated_cardinality, bool is_index_sort_p)
+PhysicalOrder::PhysicalOrder(PhysicalPlan &physical_plan, ClientContext &context, vector<LogicalType> types,
+                             PhysicalOperator &child, vector<BoundOrderByNode> orders, vector<idx_t> projections_p,
+                             idx_t estimated_cardinality, bool is_index_sort_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::ORDER_BY, std::move(types), estimated_cardinality),
-      orders(std::move(orders)), projections(std::move(projections)), is_index_sort(is_index_sort_p) {
+      orders(std::move(orders)), projections(std::move(projections_p)), is_index_sort(is_index_sort_p),
+      sort(make_uniq<Sort>(context, this->orders, child.types, this->projections, is_index_sort)) {
+	children.push_back(child);
+}
+
+PhysicalOrder::PhysicalOrder(PhysicalPlan &physical_plan, vector<LogicalType> types, vector<BoundOrderByNode> orders,
+                             vector<idx_t> projections_p, idx_t estimated_cardinality, bool is_index_sort_p)
+    : PhysicalOperator(physical_plan, PhysicalOperatorType::ORDER_BY, std::move(types), estimated_cardinality),
+      orders(std::move(orders)), projections(std::move(projections_p)), is_index_sort(is_index_sort_p) {
 }
 
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
-class OrderGlobalSinkState : public GlobalSinkState {
-public:
-	OrderGlobalSinkState(const PhysicalOrder &op, ClientContext &context)
-	    : sort(context, op.orders, op.children[0].get().types, op.projections, op.is_index_sort),
-	      state(sort.GetGlobalSinkState(context)) {
-	}
-
-public:
-	Sort sort;
-	unique_ptr<GlobalSinkState> state;
-};
-
-class OrderLocalSinkState : public LocalSinkState {
-public:
-	OrderLocalSinkState() {
-	}
-
-public:
-	unique_ptr<LocalSinkState> state;
-};
-
-unique_ptr<LocalSinkState> PhysicalOrder::GetLocalSinkState(ExecutionContext &) const {
-	return make_uniq<OrderLocalSinkState>();
+unique_ptr<LocalSinkState> PhysicalOrder::GetLocalSinkState(ExecutionContext &context) const {
+	D_ASSERT(sort);
+	return sort->GetLocalSinkState(context);
 }
 
 unique_ptr<GlobalSinkState> PhysicalOrder::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<OrderGlobalSinkState>(*this, context);
+	if (!sort) {
+		sort = make_uniq<Sort>(context, orders, children[0].get().types, projections, is_index_sort);
+	}
+	return sort->GetGlobalSinkState(context);
 }
 
 SinkResultType PhysicalOrder::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
-	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
-	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
-	if (!lstate.state) {
-		lstate.state = gstate.sort.GetLocalSinkState(context);
-	}
-	OperatorSinkInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
-	return gstate.sort.Sink(context, chunk, sort_input);
+	D_ASSERT(sort);
+	return sort->Sink(context, chunk, input);
 }
 
 SinkCombineResultType PhysicalOrder::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
-	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
-	auto &lstate = input.local_state.Cast<OrderLocalSinkState>();
-	if (!lstate.state) {
-		return SinkCombineResultType::FINISHED;
-	}
-	OperatorSinkCombineInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
-	return gstate.sort.Combine(context, sort_input);
+	D_ASSERT(sort);
+	return sort->Combine(context, input);
 }
 
 SinkFinalizeType PhysicalOrder::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                          OperatorSinkFinalizeInput &input) const {
-	auto &gstate = input.global_state.Cast<OrderGlobalSinkState>();
-	OperatorSinkFinalizeInput sort_input {*gstate.state, input.interrupt_state};
-	return gstate.sort.Finalize(context, sort_input);
+	D_ASSERT(sort);
+	return sort->Finalize(context, input);
 }
 
-ProgressData PhysicalOrder::GetSinkProgress(ClientContext &context, GlobalSinkState &gstate_p,
+ProgressData PhysicalOrder::GetSinkProgress(ClientContext &context, GlobalSinkState &gstate,
                                             const ProgressData source_progress) const {
-	auto &gstate = gstate_p.Cast<OrderGlobalSinkState>();
-	return gstate.sort.GetSinkProgress(context, *gstate.state, source_progress);
+	D_ASSERT(sort);
+	return sort->GetSinkProgress(context, gstate, source_progress);
 }
 
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
-class OrderGlobalSourceState : public GlobalSourceState {
-public:
-	explicit OrderGlobalSourceState(ClientContext &context, OrderGlobalSinkState &sink)
-	    : sort(sink.sort), state(sort.GetGlobalSourceState(context, *sink.state)) {
-	}
-
-public:
-	idx_t MaxThreads() override {
-		return state->MaxThreads();
-	}
-
-public:
-	Sort &sort;
-	unique_ptr<GlobalSourceState> state;
-};
-
-class OrderLocalSourceState : public LocalSourceState {
-public:
-	explicit OrderLocalSourceState(ExecutionContext &context, OrderGlobalSourceState &gstate)
-	    : state(gstate.sort.GetLocalSourceState(context, *gstate.state)) {
-	}
-
-public:
-	unique_ptr<LocalSourceState> state;
-};
-
 unique_ptr<LocalSourceState> PhysicalOrder::GetLocalSourceState(ExecutionContext &context,
-                                                                GlobalSourceState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<OrderGlobalSourceState>();
-	return make_uniq<OrderLocalSourceState>(context, gstate);
+                                                                GlobalSourceState &gstate) const {
+	D_ASSERT(sort);
+	return sort->GetLocalSourceState(context, gstate);
 }
 
 unique_ptr<GlobalSourceState> PhysicalOrder::GetGlobalSourceState(ClientContext &context) const {
-	return make_uniq<OrderGlobalSourceState>(context, sink_state->Cast<OrderGlobalSinkState>());
+	D_ASSERT(sort);
+	return sort->GetGlobalSourceState(context, *sink_state);
 }
 
 SourceResultType PhysicalOrder::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                 OperatorSourceInput &input) const {
-	auto &gstate = input.global_state.Cast<OrderGlobalSourceState>();
-	auto &lstate = input.local_state.Cast<OrderLocalSourceState>();
-	OperatorSourceInput sort_input {*gstate.state, *lstate.state, input.interrupt_state};
-	return gstate.sort.GetData(context, chunk, sort_input);
+	D_ASSERT(sort);
+	return sort->GetData(context, chunk, input);
 }
 
 OperatorPartitionData PhysicalOrder::GetPartitionData(ExecutionContext &context, DataChunk &chunk,
-                                                      GlobalSourceState &gstate_p, LocalSourceState &lstate_p,
+                                                      GlobalSourceState &gstate, LocalSourceState &lstate,
                                                       const OperatorPartitionInfo &partition_info) const {
-	auto &gstate = gstate_p.Cast<OrderGlobalSourceState>();
-	auto &lstate = lstate_p.Cast<OrderLocalSourceState>();
 	if (partition_info.RequiresPartitionColumns()) {
 		throw InternalException("PhysicalOrder::GetPartitionData: partition columns not supported");
 	}
-	return gstate.sort.GetPartitionData(context, chunk, *gstate.state, *lstate.state, partition_info);
+	D_ASSERT(sort);
+	return sort->GetPartitionData(context, chunk, gstate, lstate, partition_info);
 }
 
-ProgressData PhysicalOrder::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
-	auto &gstate = gstate_p.Cast<OrderGlobalSourceState>();
-	return gstate.sort.GetProgress(context, *gstate.state);
+ProgressData PhysicalOrder::GetProgress(ClientContext &context, GlobalSourceState &gstate) const {
+	D_ASSERT(sort);
+	return sort->GetProgress(context, gstate);
 }
 
 InsertionOrderPreservingMap<string> PhysicalOrder::ParamsToString() const {
