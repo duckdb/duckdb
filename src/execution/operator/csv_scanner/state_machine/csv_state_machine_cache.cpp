@@ -748,8 +748,7 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	// A tab separates fields wherever a space does
 	if (whitespace_delimiter) {
 		for (uint32_t state = 0; state < StateMachine::NUM_STATES; state++) {
-			transition_array[static_cast<uint8_t>('\t')][state] =
-			    transition_array[static_cast<uint8_t>(' ')][state];
+			transition_array[static_cast<uint8_t>('\t')][state] = transition_array[static_cast<uint8_t>(' ')][state];
 		}
 	}
 

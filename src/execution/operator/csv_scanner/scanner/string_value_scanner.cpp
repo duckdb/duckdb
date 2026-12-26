@@ -1117,7 +1117,7 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 		value_end--;
 	}
 	const bool trailing_whitespace = result.state_machine.state_machine_options.whitespace_delimiter.GetValue() &&
-	                                result.states.states[0] == CSVState::DELIMITER;
+	                                 result.states.states[0] == CSVState::DELIMITER;
 	if (result.last_position.buffer_pos <= buffer_pos) {
 		// We add the value
 		if (trailing_whitespace) {

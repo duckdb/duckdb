@@ -22,9 +22,7 @@ def query(sql: str):
 
 
 def main() -> None:
-    rows = query(
-        "SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = true) ORDER BY name"
-    )
+    rows = query("SELECT * FROM read_csv('data/csv/whitespace_space.txt', whitespace_delimiter = true) ORDER BY name")
     assert rows == [
         {"name": "alice", "year": 2021, "score": 3.5},
         {"name": "bob", "year": 2022, "score": 4.25},

@@ -648,7 +648,8 @@ void CSVSniffer::DetectDialect() {
 	const auto &sm_options = options.dialect_options.state_machine_options;
 	if (!sm_options.delimiter.IsSetByUser() && !sm_options.whitespace_delimiter.IsSetByUser() &&
 	    (candidates.empty() || max_columns_found < 2)) {
-		// AnalyzeDialectCandidate updates sniffer-wide counters, so keep the normal pass intact if whitespace is rejected
+		// AnalyzeDialectCandidate updates sniffer-wide counters, so keep the normal pass intact if whitespace is
+		// rejected
 		const auto saved_max_columns_found = max_columns_found;
 		const auto saved_max_columns_found_error = max_columns_found_error;
 		const auto saved_lines_sniffed = lines_sniffed;

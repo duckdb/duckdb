@@ -748,8 +748,7 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 		auto &state_machine_options = dialect_options.state_machine_options;
 		if (state_machine_options.whitespace_delimiter.GetValue()) {
 			if (state_machine_options.delimiter.IsSetByUser() && state_machine_options.delimiter.GetValue() != " ") {
-				throw BinderException(
-				    "whitespace_delimiter = true cannot be combined with a different delimiter");
+				throw BinderException("whitespace_delimiter = true cannot be combined with a different delimiter");
 			}
 			state_machine_options.delimiter.Set(" ", false);
 		}
