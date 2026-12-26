@@ -1,0 +1,65 @@
+# name: test/sql/update/rollback_failed_update_oom.test
+# description: Rolling back an update that ran out of memory keeps the committed updates of other rows
+# group: [update]
+
+require no_alternative_verify
+
+require skip_reload
+
+require no_force_storage
+
+require vector_size 2048
+
+# the memory limits below fit this block size
+require block_size 262144
+
+load {TEST_DIR}/rollback_failed_update_oom.db
+
+statement ok
+SET threads = 1
+
+statement ok
+SET temp_directory = '{TEST_DIR}/rollback_failed_update_oom_tmp'
+
+# small steps, so that one of the limits fails at the pin of the neighbouring update info
+loop i 0 24
+
+statement ok
+SET memory_limit = '4GB'
+
+statement ok
+CREATE OR REPLACE TABLE t AS SELECT i AS id, 0 AS v FROM range(102400) t(i)
+
+statement ok
+CHECKPOINT
+
+# an older snapshot keeps the update info of the next update in the chain
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM t
+
+statement ok
+UPDATE t SET v = 333 WHERE id % 2048 = 3
+
+statement ok
+SET memory_limit = (600 + {i} * 64) || 'KiB'
+
+statement maybe
+UPDATE t SET v = 777 WHERE id % 2048 = 7
+----
+Out of Memory
+
+statement ok
+SET memory_limit = '4GB'
+
+statement ok con1
+COMMIT
+
+query I
+SELECT count(*) FROM t WHERE id % 2048 = 3 AND v <> 333
+----
+0
+
+endloop

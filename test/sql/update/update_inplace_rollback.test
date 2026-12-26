@@ -1,0 +1,473 @@
+# name: test/sql/update/update_inplace_rollback.test
+# description: Test UpdateSegment in-place rollback and root pin reuse
+# group: [update]
+
+statement ok
+SET immediate_transaction_mode=true
+
+# ==============================================================================
+# 1. Full-vector root (root.N == 2048): pure in-place overwrite rollback
+# ==============================================================================
+statement ok
+CREATE TABLE t_full AS
+SELECT i::INTEGER AS id, i::BIGINT AS v, ('base_' || i) AS s, (i % 3 = 0) AS b
+FROM range(2048) tbl(i);
+
+statement ok
+UPDATE t_full
+SET v = v + 10000,
+    s = CASE WHEN id % 4 = 0 THEN repeat('long_', 10) || id ELSE 'v1_' || id END,
+    b = CASE WHEN id % 5 = 0 THEN NULL ELSE NOT b END;
+
+statement ok
+CREATE TABLE t_full_expected AS SELECT * FROM t_full;
+
+# 1a. Single-row rollbacks at start, middle, end of full root
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_full SET v = -1, s = repeat('rb0_', 15), b = NULL WHERE id = 0;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_full SET v = -2, s = 'rb_mid', b = false WHERE id = 1024;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_full SET v = -3, s = repeat('rbend_', 15), b = NULL WHERE id = 2047;
+
+statement ok
+ROLLBACK;
+
+# 1b. Sparse multi-row rollback on full root
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_full SET v = -v, s = 'sparse_' || id, b = NOT b WHERE id IN (1, 255, 1000, 1500, 2046);
+
+statement ok
+ROLLBACK;
+
+# 1c. Full-vector rollback (rollback_info.N == root.N == 2048)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_full SET v = v + 99999, s = 'all_' || id, b = NULL;
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT COUNT(*) FROM (
+    (SELECT * FROM t_full EXCEPT SELECT * FROM t_full_expected)
+    UNION ALL
+    (SELECT * FROM t_full_expected EXCEPT SELECT * FROM t_full)
+);
+----
+0
+
+# ==============================================================================
+# 2. Partial root (0 < root.N < 2048): in-place overwrite & compaction rollbacks
+# ==============================================================================
+statement ok
+CREATE TABLE t_part AS
+SELECT i::INTEGER AS id, i::BIGINT AS v, ('base_' || i) AS s, (i % 3 = 0) AS b
+FROM range(2048) tbl(i);
+
+# Populate 1024 even tuples into root
+statement ok
+UPDATE t_part
+SET v = v + 20000,
+    s = CASE WHEN id % 8 = 0 THEN repeat('part_', 10) || id ELSE 'p1_' || id END,
+    b = CASE WHEN id % 6 = 0 THEN NULL ELSE NOT b END
+WHERE id % 2 = 0;
+
+statement ok
+CREATE TABLE t_part_expected AS SELECT * FROM t_part;
+
+# 2a. Single-row in-place overwrite rollback (first, middle, last tuple in root)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -10, s = 'rb_first', b = true WHERE id = 0;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -20, s = repeat('rb_mid_', 10), b = NULL WHERE id = 1024;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -30, s = 'rb_last', b = false WHERE id = 2046;
+
+statement ok
+ROLLBACK;
+
+# 2b. Sparse multi-row in-place overwrite on partial root
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -v, s = 'sp_' || id, b = NULL WHERE id IN (2, 200, 800, 1400, 2044);
+
+statement ok
+ROLLBACK;
+
+# 2c. Contiguous multi-row in-place overwrite on partial root
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = v + 500, s = 'dn_' || id, b = NOT b WHERE id % 2 = 0 AND id < 400;
+
+statement ok
+ROLLBACK;
+
+# 2d. Exact full-root overwrite rollback on partial root (rollback_info.N == root.N == 1024)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = v + 777, s = 'fullpart_' || id, b = NULL WHERE id % 2 = 0;
+
+statement ok
+ROLLBACK;
+
+# 2e. Compaction: deleting single newly-inserted tuple at start, middle, and tail
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -101, s = repeat('new1_', 10), b = NULL WHERE id = 1;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -102, s = 'new_mid', b = true WHERE id = 1025;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -103, s = repeat('newtail_', 10), b = false WHERE id = 2047;
+
+statement ok
+ROLLBACK;
+
+# 2f. Compaction: mixed valid (existing) + invalid (new) tuples in various orders
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -200, s = 'mix1_' || id, b = NULL WHERE id IN (0, 100, 1001, 2047);
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -201, s = 'mix2_' || id, b = true WHERE id IN (1, 100, 1001, 2046);
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = -202, s = repeat('mix3_', 8) || id, b = NOT b WHERE id BETWEEN 500 AND 700;
+
+statement ok
+ROLLBACK;
+
+# 2g. Multi-statement update within one rolled-back transaction
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_part SET v = 111, s = 'step1' WHERE id = 100;
+
+statement ok
+UPDATE t_part SET v = 222, s = repeat('step2_', 10) WHERE id = 101;
+
+statement ok
+UPDATE t_part SET v = 333, s = 'step3' WHERE id = 100;
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT COUNT(*) FROM (
+    (SELECT * FROM t_part EXCEPT SELECT * FROM t_part_expected)
+    UNION ALL
+    (SELECT * FROM t_part_expected EXCEPT SELECT * FROM t_part)
+);
+----
+0
+
+# ==============================================================================
+# 3. Full clear (valid_count == 0 && rollback_info.N == root.N)
+# ==============================================================================
+statement ok
+CREATE TABLE t_cold AS
+SELECT i::INTEGER AS id, i::BIGINT AS v, ('cold_' || i) AS s
+FROM range(2048) tbl(i);
+
+statement ok
+CREATE TABLE t_cold_expected AS SELECT * FROM t_cold;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_cold SET v = -v, s = repeat('coldrb_', 10) || id WHERE id % 4 = 0;
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_cold SET v = v + 1, s = repeat('coldall_', 10) || id;
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT COUNT(*) FROM (
+    (SELECT * FROM t_cold EXCEPT SELECT * FROM t_cold_expected)
+    UNION ALL
+    (SELECT * FROM t_cold_expected EXCEPT SELECT * FROM t_cold)
+);
+----
+0
+
+# Subsequent committed update works cleanly after full clear
+statement ok
+UPDATE t_cold SET v = 42, s = 'after_clear' WHERE id = 7;
+
+# Rolling back a long string over an inlined string releases the string heap while keeping root.N > 0
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_cold SET s = repeat('heap_', 10) WHERE id = 7;
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT id, v, s FROM t_cold WHERE id IN (6, 7, 8) ORDER BY id;
+----
+6	6	cold_6
+7	42	after_clear
+8	8	cold_8
+
+# ==============================================================================
+# 4. Compaction from full root (root.N == 2048 -> 2047)
+# ==============================================================================
+statement ok
+CREATE TABLE t_almost_full AS
+SELECT i::INTEGER AS id, i::BIGINT AS v, ('af_' || i) AS s
+FROM range(2048) tbl(i);
+
+statement ok
+UPDATE t_almost_full SET v = v + 5000, s = 'u_' || id WHERE id != 0;
+
+statement ok
+CREATE TABLE t_af_expected AS SELECT * FROM t_almost_full;
+
+# Inserting id=0 fills root.N to 2048, then rollback removes id=0
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_almost_full SET v = -1, s = 'rb_zero' WHERE id = 0;
+
+statement ok
+ROLLBACK;
+
+# Mixed valid + invalid on full root (root.N == 2048 -> 2047)
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE t_almost_full SET v = -9, s = 'rb_mix_' || id WHERE id IN (0, 500, 1500, 2047);
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT COUNT(*) FROM (
+    (SELECT * FROM t_almost_full EXCEPT SELECT * FROM t_af_expected)
+    UNION ALL
+    (SELECT * FROM t_af_expected EXCEPT SELECT * FROM t_almost_full)
+);
+----
+0
+
+# ==============================================================================
+# 5. Concurrent multi-updater rollbacks (info.prev != root and info.prev == root)
+# ==============================================================================
+statement ok con1
+CREATE TABLE t_conc AS
+SELECT i::INTEGER AS id, i::BIGINT AS v, ('c_' || i) AS s
+FROM range(2048) tbl(i);
+
+statement ok con1
+UPDATE t_conc SET v = v + 100, s = repeat('init_', 10) || id WHERE id % 2 = 0;
+
+# Case A: chain is root <-> con3 <-> con2 <-> con1
+# Roll back con1 first (prev == con2 != root), then con3 (prev == root, next == con2), then commit con2
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+UPDATE t_conc SET v = 1000, s = 'con1_even' WHERE id = 10;
+
+statement ok con1
+UPDATE t_conc SET v = 1001, s = repeat('con1_odd_', 10) WHERE id = 11;
+
+statement ok con2
+BEGIN TRANSACTION;
+
+statement ok con2
+UPDATE t_conc SET v = 2000, s = 'con2_even' WHERE id = 20;
+
+statement ok con2
+UPDATE t_conc SET v = 2001, s = 'con2_odd' WHERE id = 21;
+
+statement ok con3
+BEGIN TRANSACTION;
+
+statement ok con3
+UPDATE t_conc SET v = 3000, s = 'con3_even' WHERE id = 30;
+
+statement ok con3
+UPDATE t_conc SET v = 3001, s = repeat('con3_odd_', 10) WHERE id = 31;
+
+# Roll back oldest updater (con1): info.prev is con2, not root
+statement ok con1
+ROLLBACK;
+
+# con2 still sees its own updates and original values for con1/con3 rows
+query III con2
+SELECT id, v, s FROM t_conc WHERE id IN (10, 11, 20, 21, 30, 31) ORDER BY id;
+----
+10	110	init_init_init_init_init_init_init_init_init_init_10
+11	11	c_11
+20	2000	con2_even
+21	2001	con2_odd
+30	130	init_init_init_init_init_init_init_init_init_init_30
+31	31	c_31
+
+# con3 still sees its own updates and original values for con1/con2 rows
+query III con3
+SELECT id, v, s FROM t_conc WHERE id IN (10, 11, 20, 21, 30, 31) ORDER BY id;
+----
+10	110	init_init_init_init_init_init_init_init_init_init_10
+11	11	c_11
+20	120	init_init_init_init_init_init_init_init_init_init_20
+21	21	c_21
+30	3000	con3_even
+31	3001	con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_con3_odd_
+
+# Roll back newest updater (con3): info.prev == root and info.next == con2
+statement ok con3
+ROLLBACK;
+
+# Commit con2
+statement ok con2
+COMMIT;
+
+query III con1
+SELECT id, v, s FROM t_conc WHERE id IN (10, 11, 20, 21, 30, 31) ORDER BY id;
+----
+10	110	init_init_init_init_init_init_init_init_init_init_10
+11	11	c_11
+20	2000	con2_even
+21	2001	con2_odd
+30	130	init_init_init_init_init_init_init_init_init_init_30
+31	31	c_31
+
+# Case B: roll back middle updater (con2: prev == con3 != root, next == con1)
+statement ok con1
+BEGIN TRANSACTION;
+
+statement ok con1
+UPDATE t_conc SET v = 4000, s = 'b_con1' WHERE id = 40;
+
+statement ok con2
+BEGIN TRANSACTION;
+
+statement ok con2
+UPDATE t_conc SET v = 5000, s = 'b_con2' WHERE id = 50;
+
+statement ok con3
+BEGIN TRANSACTION;
+
+statement ok con3
+UPDATE t_conc SET v = 6000, s = 'b_con3' WHERE id = 60;
+
+statement ok con2
+ROLLBACK;
+
+query III con1
+SELECT id, v, s FROM t_conc WHERE id IN (40, 50, 60) ORDER BY id;
+----
+40	4000	b_con1
+50	150	init_init_init_init_init_init_init_init_init_init_50
+60	160	init_init_init_init_init_init_init_init_init_init_60
+
+query III con3
+SELECT id, v, s FROM t_conc WHERE id IN (40, 50, 60) ORDER BY id;
+----
+40	140	init_init_init_init_init_init_init_init_init_init_40
+50	150	init_init_init_init_init_init_init_init_init_init_50
+60	6000	b_con3
+
+statement ok con1
+COMMIT;
+
+statement ok con3
+ROLLBACK;
+
+query III con1
+SELECT id, v, s FROM t_conc WHERE id IN (40, 50, 60) ORDER BY id;
+----
+40	4000	b_con1
+50	150	init_init_init_init_init_init_init_init_init_init_50
+60	160	init_init_init_init_init_init_init_init_init_init_60

@@ -50,7 +50,8 @@ public:
 	               Vector &result, idx_t result_offset);
 
 	void RollbackUpdate(UpdateInfo &info);
-	void CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo &info);
+	void CleanupUpdateInternal(const StorageLockKey &lock, UpdateInfo &info,
+	                           optional_ptr<UpdateInfo> pinned_prev = nullptr);
 	void CleanupUpdate(UpdateInfo &info);
 
 	unique_ptr<BaseStatistics> GetStatistics();

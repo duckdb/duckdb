@@ -1,0 +1,75 @@
+# name: test/sql/update/rollback_other_row.test_slow
+# description: Rolling back an update that raced another rollback leaves the committed values of other rows alone
+# group: [update]
+
+statement ok
+CREATE TABLE t AS SELECT i AS id, i AS v FROM range(2048) t(i)
+
+statement ok
+CREATE TABLE w AS SELECT i AS id FROM range(4000000) t(i)
+
+# a committed value that neither transaction below touches
+statement ok
+UPDATE t SET v = 333 WHERE id = 3
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+BEGIN
+
+onlyif threadid=0
+statement ok
+UPDATE t SET v = -1 WHERE id = 5
+
+# many undo entries in between widen the rollback
+onlyif threadid=0
+statement ok
+DELETE FROM w WHERE id % 2 = 0
+
+# conflicts only when the machine is so slow that the other thread was first, then there is nothing to test
+onlyif threadid=0
+statement maybe
+UPDATE t SET v = -1 WHERE id = 6
+----
+Conflict on update
+
+sleep 1 second
+
+onlyif threadid=0
+statement ok
+ROLLBACK
+
+loop i 0 100
+
+onlyif threadid=1
+statement ok
+BEGIN
+
+onlyif threadid=1
+statement maybe
+UPDATE t SET v = 100 WHERE id = 6
+----
+Conflict on update
+
+# keeps the transaction open once its update succeeded, fails right away when it did not
+onlyif threadid=1
+statement maybe
+SELECT sum(hash(range)) FROM range(3000000)
+----
+Current transaction is aborted
+
+onlyif threadid=1
+statement ok
+ROLLBACK
+
+endloop
+
+endloop
+
+query II
+SELECT id, v FROM t WHERE id IN (3, 5, 6) ORDER BY id
+----
+3	333
+5	5
+6	6
