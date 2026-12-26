@@ -1,6 +1,7 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/types/sel_cache.hpp"
@@ -175,7 +176,8 @@ buffer_ptr<VectorBuffer> DictionaryBuffer::FlattenSliceInternal(const LogicalTyp
 //! Mint a process-unique dictionary id using thread-local batches to avoid atomic contention.
 static string NextDictionaryId() {
 	static constexpr uint64_t BATCH_SIZE = 4096;
-	static atomic<uint64_t> global_next_id {0};
+	// Loadable extensions have their own copy of this counter, so each copy starts at a random id
+	static atomic<uint64_t> global_next_id {RandomEngine().NextRandomInteger64() >> 15};
 	struct LocalIdBatch {
 		uint64_t next;
 		uint64_t end;

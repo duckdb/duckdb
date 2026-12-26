@@ -237,11 +237,11 @@ TEST_CASE("Reusable dictionary ids are non-empty and unique across threads and b
 	vector<vector<string>> thread_ids(THREAD_COUNT);
 	vector<std::thread> threads;
 	threads.reserve(THREAD_COUNT);
-	for (idx_t t = 0; t < THREAD_COUNT; t++) {
-		threads.emplace_back([&, t] {
-			auto &ids = thread_ids[t];
+	for (idx_t thread_idx = 0; thread_idx < THREAD_COUNT; thread_idx++) {
+		threads.emplace_back([&, thread_idx] {
+			auto &ids = thread_ids[thread_idx];
 			ids.reserve(PER_THREAD);
-			for (idx_t i = 0; i < PER_THREAD; i++) {
+			for (idx_t id_idx = 0; id_idx < PER_THREAD; id_idx++) {
 				auto entry = DictionaryVector::CreateReusableDictionary(LogicalType::INTEGER, 1);
 				ids.push_back(entry->id);
 			}
