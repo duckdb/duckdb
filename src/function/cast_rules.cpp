@@ -509,14 +509,8 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 			// types) as an argument.
 			return 0;
 		}
-		if (!from.HasParameters()) {
-			return -1;
-		}
-		// Unions can be cast member-to-member if the source tags are a subset of the target tags and every matching
-		// member is implicitly castable, in which case the most expensive member cast cost is used.
-		// If a source tag is not present in the target, fall back to casting the source union to a member of target.
-		bool all_tags_found = true;
-		bool all_members_castable = true;
+		// Unions can be cast if the source tags are a subset of the target tags and every matching member is
+		// implicitly castable, in which case the most expensive member cast cost is used.
 		int64_t cost = -1;
 		for (idx_t from_member_idx = 0; from_member_idx < UnionType::GetMemberCount(from); from_member_idx++) {
 			auto &from_member_name = UnionType::GetMemberName(from, from_member_idx);
@@ -531,23 +525,18 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 
 					auto child_cost = ImplicitCast(from_member_type, to_member_type);
 					if (child_cost == -1) {
-						all_members_castable = false;
-					} else {
-						cost = MaxValue(cost, child_cost);
+						return -1;
 					}
+					cost = MaxValue(cost, child_cost);
 					found = true;
 					break;
 				}
 			}
 			if (!found) {
-				all_tags_found = false;
-				break;
+				return -1;
 			}
 		}
-		if (!all_tags_found) {
-			return ImplicitCastToUnionMember(from, to);
-		}
-		return all_members_castable ? cost : -1;
+		return cost;
 	}
 	if (StructType::IsStruct(from) && StructType::IsStruct(to)) {
 		if (!to.HasParameters()) {

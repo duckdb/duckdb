@@ -658,10 +658,10 @@ CREATE TABLE d.un (u UNION(a BIGNUM, b INTEGER))
 statement ok
 CREATE INDEX unx ON d.un ((union_extract(union_extract(try_cast(u AS UNION(w UNION(a BIGNUM, b INTEGER))), 'w'), 'b')))
 
-# BIGNUM does not implicitly cast to DECIMAL, so u cannot be promoted into member w and TRY_CAST yields NULL
-# without binding a BIGNUM -> DECIMAL cast
-statement ok
+statement error
 CREATE UNIQUE INDEX unx2 ON d.un ((coalesce(union_extract(union_extract(try_cast(u AS UNION(w UNION(a DECIMAL(18,0), b INTEGER))), 'w'), 'a'), 0::DECIMAL(18,0))))
+----
+<REGEX>:.*Index key expressions with a cast between BIGNUM and DECIMAL are not supported in storage versions prior to v2\.1\.0.*
 
 statement error
 CREATE INDEX unx3 ON d.un ((union_extract(try_cast(u AS UNION(a DECIMAL(18,0), b INTEGER)), 'a')))

@@ -84,24 +84,57 @@ SELECT all_tags_bad(union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB));
 ----
 Binder Error
 
-# When a source tag is absent from target, casting the whole UNION to a compatible nested member is allowed
+# Exact overload beside a nested union overload remains unambiguous
 statement ok
-CREATE MACRO nested_u(x UNION(u UNION(a INTEGER, c VARCHAR))) AS union_tag(x)::VARCHAR || ':' || typeof(x);
+CREATE MACRO exact_vs_nested(x UNION(a INTEGER)) AS 'exact',
+                           (x UNION(u UNION(a INTEGER))) AS 'nested';
 
 query I
-SELECT nested_u(union_value(a := 1::INTEGER)::UNION(a INTEGER, c VARCHAR));
+SELECT exact_vs_nested(union_value(a := 1));
 ----
-u:UNION(u UNION(a INTEGER, c VARCHAR))
+exact
 
+# Ambiguous nested union overload is not chosen over a direct widening match
 statement ok
-CREATE MACRO nested_partial(x UNION(a VARCHAR, u UNION(a BLOB, c VARCHAR))) AS union_tag(x)::VARCHAR || ':' || typeof(x);
+CREATE MACRO nested_tie(x UNION(u UNION(a INTEGER), v UNION(a INTEGER))) AS union_tag(x)::VARCHAR,
+                      (x UNION(a BIGINT)) AS union_tag(x)::VARCHAR;
 
 query I
-SELECT nested_partial(union_value(a := 'xy'::BLOB)::UNION(a BLOB, c VARCHAR));
+SELECT nested_tie(union_value(a := 1));
 ----
-u:UNION(a VARCHAR, u UNION(a BLOB, c VARCHAR))
+a
 
-# Missing source tag with no compatible target member is still rejected
+# Explicit CAST, TRY_CAST, and INSERT into nested unions preserve legacy member promotion
+query I
+SELECT TRY_CAST(u AS UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER)) FROM t ORDER BY id;
+----
+1
+xy
+
+query I
+SELECT CAST(u AS UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER)) FROM t ORDER BY id;
+----
+1
+xy
+
+statement ok
+CREATE TABLE nested_target (u UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER));
+
+statement ok
+INSERT INTO nested_target SELECT u FROM t ORDER BY id;
+
+query I
+SELECT u FROM nested_target ORDER BY u::VARCHAR;
+----
+1
+xy
+
+query I
+SELECT union_value(a := 1)::UNION(x UNION(a INTEGER), y UNION(z UNION(a INTEGER)));
+----
+1
+
+# Missing source tag is rejected in overload resolution
 statement ok
 CREATE MACRO missing_tag(x UNION(a BIGINT, c VARCHAR)) AS typeof(x);
 
@@ -109,6 +142,15 @@ statement error
 SELECT missing_tag(union_value(a := 1::INTEGER)::UNION(a INTEGER, b BLOB));
 ----
 Binder Error
+
+# CASE over LIST and ARRAY of UNIONs no longer truncates DECIMAL to INTEGER
+query I
+SELECT CASE WHEN i = 0 THEN [union_value(a := 1)] ELSE array_value(union_value(a := 2.5)) END AS v
+FROM range(2) t(i)
+ORDER BY i;
+----
+[1.0]
+[2.5]
 
 # Case-insensitive member names still resolve valid overloads
 statement ok
