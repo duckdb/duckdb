@@ -51,7 +51,7 @@
         "name": "regr_sxx",
         "parameters": "y,x",
         "description": "",
-        "example": "regr_sxx(y, x)",
+        "example": "REGR_COUNT(y, x) * VAR_POP(x)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
     },
@@ -67,7 +67,7 @@
         "name": "regr_syy",
         "parameters": "y,x",
         "description": "",
-        "example": "regr_syy(y, x)",
+        "example": "REGR_COUNT(y, x) * VAR_POP(y)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"
     }
