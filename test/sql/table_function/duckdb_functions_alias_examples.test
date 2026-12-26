@@ -7,18 +7,17 @@ require json
 # json_serialize_sql reports every function call with a lowercase function_name.
 # Examples that do not parse are left out.
 query III
-WITH examples AS (
-	SELECT DISTINCT function_name, alias_of, unnest(examples) AS example
+WITH serialize_func_alias_examples AS (
+	SELECT DISTINCT function_name
+	,      alias_of
+	,      unnest(examples) AS example
+	,      json_serialize_sql('SELECT ' || example) AS parse_tree
 	FROM duckdb_functions()
 	WHERE alias_of IS NOT NULL
-), calls AS (
-	SELECT function_name, alias_of, example,
-	       json_serialize_sql('SELECT ' || example) AS serialized
-	FROM examples
 )
 SELECT function_name, alias_of, example
-FROM calls
-WHERE NOT json_extract(serialized, '$.error')::BOOLEAN
-  AND NOT list_contains(regexp_extract_all(serialized, '"function_name":"([^"]*)"', 1), lower(function_name))
+FROM serialize_func_alias_examples
+WHERE NOT json_extract(parse_tree, '$.error')::BOOLEAN
+  AND NOT list_contains(regexp_extract_all(parse_tree, '"function_name":"([^"]*)"', 1), lower(function_name))
 ORDER BY ALL;
 ----
