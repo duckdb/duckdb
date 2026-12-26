@@ -1404,6 +1404,35 @@ GROUP BY f.i,d.k,d.a,d.b;
 ----
 physical_plan	<REGEX>:.*"Groups": "#0",\s*"Aggregates": "min\(#1\) EXPORT_STATE",\s*"Estimated Cardinality": "18446744073709551615".*
 
+# Issue #30222: Double-eager partial aggregate pushdown must not repeat product()
+# states by join multiplicity: raising a partial product to a multiplicity can
+# overflow to +inf and produce NaN when combined with a zero factor.
+statement ok
+CREATE TEMP TABLE de_prod_l AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 4)::INTEGER AS g
+FROM range(6000) t(i) WHERE i % 150 <> 75;
+
+statement ok
+CREATE TEMP TABLE de_prod_v AS
+SELECT (i % 150)::INTEGER AS k, (i % 150 % 7)::BIGINT AS n
+FROM range(6000) t(i);
+
+statement ok
+RESET disabled_optimizers
+
+query II
+EXPLAIN SELECT g, product(n) FROM de_prod_l JOIN de_prod_v USING (k) GROUP BY g ORDER BY g;
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query IR
+SELECT g, product(n) FROM de_prod_l JOIN de_prod_v USING (k) GROUP BY g ORDER BY g;
+----
+0	0.0
+1	0.0
+2	0.0
+3	0.0
+
 # Projection fusion still allows pushdown. The rewrite is gated on the estimated group count being at most
 # 2 * STANDARD_VECTOR_SIZE, and this query's estimate falls between the 512 and 2048 thresholds, so the plan
 # shape only holds at the default vector size. Kept last so the result checks above run at every size.

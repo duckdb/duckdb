@@ -1,0 +1,35 @@
+diff --git a/src/sqlite_scanner.cpp b/src/sqlite_scanner.cpp
+index 9c8e735..fd12752 100644
+--- a/src/sqlite_scanner.cpp
++++ b/src/sqlite_scanner.cpp
+@@ -9,6 +9,7 @@
+ #include "storage/sqlite_table_entry.hpp"
+ #include "storage/sqlite_transaction.hpp"
+ #include <stdint.h>
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/parser/parser.hpp"
+ #include "duckdb/parser/expression/cast_expression.hpp"
+ #include "duckdb/parser/expression/constant_expression.hpp"
+diff --git a/src/storage/sqlite_query.cpp b/src/storage/sqlite_query.cpp
+index b4b44de..453a544 100644
+--- a/src/storage/sqlite_query.cpp
++++ b/src/storage/sqlite_query.cpp
+@@ -1,5 +1,6 @@
+ #include "duckdb.hpp"
+ 
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+ #include "sqlite_scanner.hpp"
+ #include "duckdb/main/database_manager.hpp"
+diff --git a/database-connector/src/include/dbconnector/functions/configure_pool.hpp b/database-connector/src/include/dbconnector/functions/configure_pool.hpp
+index 3c45123..192be38 100644
+--- a/database-connector/src/include/dbconnector/functions/configure_pool.hpp
++++ b/database-connector/src/include/dbconnector/functions/configure_pool.hpp
+@@ -6,6 +6,7 @@
+ 
+ #include "duckdb/catalog/catalog.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/attached_database.hpp"
+ #include "duckdb/main/database_manager.hpp"
+ 

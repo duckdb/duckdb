@@ -1,0 +1,16 @@
+diff --git a/test/template/branch_named_files.test_template b/test/template/branch_named_files.test_template
+index 9e1d9961a..7c7283ef8 100644
+--- a/test/template/branch_named_files.test_template
++++ b/test/template/branch_named_files.test_template
+@@ -10,9 +10,10 @@ LEFT JOIN meta.ducklake_data_file f USING (data_file_id)
+ UNION ALL SELECT d.path FROM meta.ducklake_delete_file_visibility v
+ LEFT JOIN meta.ducklake_delete_file d USING (delete_file_id) WHERE v.branch_id <> 0
+ 
++# the metadata stores a path with slashes, glob returns backslashes on Windows
+ query TI
+ SELECT count(*) > 0, count(*) FILTER (WHERE n.path IS NULL OR NOT EXISTS (
+-    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(g.file, n.path)))
++    SELECT 1 FROM glob('{DATA_PATH}/{BASE_TEST_NAME}_files/**') g WHERE ends_with(replace(g.file, '\', '/'), n.path)))
+ FROM named_files n
+ ----
+ true	0

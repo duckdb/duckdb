@@ -1,0 +1,178 @@
+diff --git a/src/include/postgres_sql_writer.hpp b/src/include/postgres_sql_writer.hpp
+index f982a6e..ec8272c 100644
+--- a/src/include/postgres_sql_writer.hpp
++++ b/src/include/postgres_sql_writer.hpp
+@@ -11,6 +11,7 @@
+ #include "duckdb.hpp"
+ #include "duckdb/common/case_insensitive_map.hpp"
+ #include "duckdb/common/optional_ptr.hpp"
++#include "duckdb/common/reference_map.hpp"
+ #include "duckdb/main/client_context.hpp"
+ #include "duckdb/parser/parsed_expression.hpp"
+ #include "duckdb/parser/query_node.hpp"
+@@ -231,6 +232,12 @@ private:
+ 	case_insensitive_set_t ambiguous_identifiers;
+ 	//! The CTE names visible at the current position in the query
+ 	vector<reference<const CommonTableExpressionMap>> cte_scopes;
++	//! The base table references of the statement that are not references to a CTE
++	reference_set_t<const BaseTableRef> catalog_table_refs;
++	//! The names of the CTEs of the statement
++	identifier_set_t cte_names;
++	//! The depth of the query node that CollectNames is collecting the names of
++	idx_t collect_depth = 0;
+ 	//! The tables in scope at the current position in the query (e.g. the FROM clause of the enclosing SELECT,
+ 	//! or the target and FROM clause of an UPDATE)
+ 	vector<vector<reference<const unique_ptr<TableRef>>>> table_scopes;
+diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
+index 6752a2a..ab4f9a7 100644
+--- a/src/postgres_sql_writer.cpp
++++ b/src/postgres_sql_writer.cpp
+@@ -636,10 +636,14 @@ void PostgresSQLWriter::CollectNames(TableRef &ref) {
+ 		table_function_aliases[ref.alias.GetIdentifierName()] = function_name.GetIdentifierName();
+ 	}
+ 	if (ref.type == TableReferenceType::BASE_TABLE) {
+-		auto table = LookupTable(ref.Cast<BaseTableRef>());
++		auto &base = ref.Cast<BaseTableRef>();
++		// a reference to a CTE has no table to look up, Postgres would be queried for a table of its name
++		bool is_cte = base.GetQualifiedName().Path().size() == 1 && cte_names.count(base.Table()) > 0 &&
++		              catalog_table_refs.count(base) == 0;
++		auto table = is_cte ? optional_ptr<TableCatalogEntry>() : LookupTable(base);
+ 		if (table) {
+ 			AddTableNames(*table);
+-			auto binding = ref.alias.empty() ? ref.Cast<BaseTableRef>().Table() : ref.alias;
++			auto binding = ref.alias.empty() ? base.Table() : ref.alias;
+ 			binding_tables.emplace(binding.GetIdentifierName(), *table);
+ 		}
+ 	}
+@@ -705,6 +709,16 @@ string PostgresSQLWriter::WriteColumnName(TableCatalogEntry &table, const Column
+ }
+ 
+ void PostgresSQLWriter::CollectNames(QueryNode &node) {
++	if (collect_depth == 0) {
++		// classify the table references of the statement, with the CTEs that are visible at each of them
++		EnumerateTables(node, [&](BaseTableRef &ref) { catalog_table_refs.insert(ref); });
++		ParsedExpressionIterator::EnumerateQueryNodes(node, [&](QueryNode &child) {
++			for (auto &cte : child.cte_map.map) {
++				cte_names.insert(cte.first);
++			}
++		});
++	}
++	collect_depth++;
+ 	if (node.type == QueryNodeType::INSERT_QUERY_NODE) {
+ 		auto table = LookupTable(node.Cast<InsertQueryNode>().qualified_name);
+ 		if (table) {
+@@ -723,6 +737,7 @@ void PostgresSQLWriter::CollectNames(QueryNode &node) {
+ 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+ 	    node, [&](unique_ptr<ParsedExpression> &child) { CollectNames(*child); },
+ 	    [&](TableRef &ref) { CollectNames(ref); });
++	collect_depth--;
+ }
+ 
+ string PostgresSQLWriter::WriteIdentifier(const string &identifier) {
+diff --git a/test/sql/remote_pushdown/remote_pushdown_scope.test b/test/sql/remote_pushdown/remote_pushdown_scope.test
+new file mode 100644
+index 0000000..54ce410
+--- /dev/null
++++ b/test/sql/remote_pushdown/remote_pushdown_scope.test
+@@ -0,0 +1,101 @@
++# name: test/sql/remote_pushdown/remote_pushdown_scope.test
++# description: Test the scope of a CTE with the name of a table in a query that is pushed down into Postgres
++# group: [remote_pushdown]
++
++require postgres_scanner
++
++require-env POSTGRES_TEST_DATABASE_AVAILABLE
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++CREATE SCHEMA d
++
++# the same tables in DuckDB and in Postgres
++foreach db d s
++
++statement ok
++CREATE OR REPLACE TABLE {db}.rp_scope ("X" INTEGER)
++
++statement ok
++INSERT INTO {db}.rp_scope VALUES (1), (2), (3)
++
++statement ok
++CREATE OR REPLACE TABLE {db}.rp_scope2 AS SELECT 42 AS x
++
++endloop
++
++statement ok
++SET pg_enable_remote_pushdown = false
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s_local (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++RESET pg_enable_remote_pushdown
++
++# the DuckDB tables, the Postgres tables with the remote pushdown and without it
++foreach db d s s_local
++
++# a CTE shadows the table of its name
++query I
++WITH rp_scope AS (SELECT x FROM {db}.rp_scope2) SELECT x FROM rp_scope
++----
++42
++
++# the table outside the scope of a CTE of its name
++query I
++SELECT rp_scope.x FROM {db}.rp_scope
++WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++# the spelling of its column comes from the lookup of the table
++query I
++SELECT x FROM {db}.rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++# the same with the bare name of the table
++statement ok
++USE {db}
++
++query I
++SELECT x FROM rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++1
++2
++3
++
++statement ok
++USE memory
++
++endloop
++
++# with the remote pushdown both are executed by Postgres
++query II
++EXPLAIN WITH rp_scope AS (SELECT x FROM s.rp_scope2) SELECT x FROM rp_scope
++----
++physical_plan	<REGEX>:(?s).*Postgres Query.*WITH "rp_scope" AS \(SELECT "x" FROM "public"\."rp_scope2"\) SELECT "x".*
++
++query II
++EXPLAIN SELECT x FROM s.rp_scope WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++physical_plan	<REGEX>:(?s).*Postgres Query.*SELECT "X" FROM "public"\."rp_scope" WHERE EXISTS\(WITH "rp_scope" AS.*
++
++query II
++EXPLAIN SELECT x FROM s_local.rp_scope
++WHERE EXISTS (WITH rp_scope AS (SELECT 1 AS y) SELECT y FROM rp_scope) ORDER BY 1
++----
++physical_plan	<!REGEX>:(?s).*Postgres Query.*
++
++statement ok
++DROP TABLE s.rp_scope
++
++statement ok
++DROP TABLE s.rp_scope2

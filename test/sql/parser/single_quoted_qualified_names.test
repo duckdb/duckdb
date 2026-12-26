@@ -1,0 +1,166 @@
+# name: test/sql/parser/single_quoted_qualified_names.test
+# description: A single-quoted name is only accepted where it stands alone, not after a qualification
+# group: [parser]
+
+# the name of a new entry can be written as a string literal
+statement ok
+CREATE SCHEMA 's1';
+
+statement ok
+CREATE TABLE 't1'(i INTEGER);
+
+statement ok
+CREATE VIEW 'v1' AS SELECT 42 AS i;
+
+statement ok
+CREATE SEQUENCE 'seq1';
+
+statement ok
+CREATE MACRO 'm1'(a) AS a + 1;
+
+statement ok
+CREATE TYPE 'ty1' AS ENUM ('a');
+
+query I
+SELECT m1(i) FROM v1;
+----
+43
+
+query I
+SELECT count(*) FROM (SHOW TABLES FROM 'main');
+----
+2
+
+# but not after a schema or a catalog
+statement error
+CREATE SCHEMA main.'1';
+----
+Parser Error: syntax error at or near "'1'"
+
+statement error
+CREATE TABLE main.'t2'(i INTEGER);
+----
+Parser Error: syntax error at or near "'t2'"
+
+statement error
+CREATE TABLE memory.main.'t2'(i INTEGER);
+----
+Parser Error: syntax error at or near "'t2'"
+
+statement error
+CREATE VIEW main.'v2' AS SELECT 42;
+----
+Parser Error: syntax error at or near "'v2'"
+
+statement error
+CREATE VIEW main.'' AS SELECT 42;
+----
+Parser Error: syntax error at or near "''"
+
+statement error
+CREATE SEQUENCE main.'seq2';
+----
+Parser Error: syntax error at or near "'seq2'"
+
+statement error
+CREATE MACRO main.'m2'(a) AS a;
+----
+Parser Error: syntax error at or near "'m2'"
+
+statement error
+CREATE TYPE main.'ty2' AS ENUM ('a');
+----
+Parser Error: syntax error at or near "'ty2'"
+
+statement error
+DROP SCHEMA memory.'s1';
+----
+Parser Error: syntax error at or near "'s1'"
+
+statement error
+SHOW TABLES FROM memory.'main';
+----
+Parser Error: syntax error at or near "'main'"
+
+# the owner of a sequence is not a string literal
+statement error
+ALTER SEQUENCE seq1 OWNED BY 't1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+ALTER SEQUENCE seq1 OWNED BY main.'t1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement ok
+ALTER SEQUENCE seq1 OWNED BY t1;
+
+statement ok
+ALTER SEQUENCE seq1 OWNED BY main.t1;
+
+statement ok
+ALTER SEQUENCE seq1 OWNED BY memory.main.t1;
+
+# a table reference is a path where it stands alone
+statement ok
+CREATE TABLE "'t1'"(i INTEGER);
+
+statement ok
+INSERT INTO t1 VALUES (1);
+
+query I
+SELECT i FROM 't1';
+----
+1
+
+statement error
+SELECT i FROM main.'t1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+SELECT i FROM memory.main.'t1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+INSERT INTO main.'t1' VALUES (2);
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+UPDATE main.'t1' SET i = 2;
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+DELETE FROM main.'t1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+ALTER TABLE main.'t1' ADD COLUMN j INTEGER;
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+DROP TABLE main.'t1';
+----
+Parser Error: syntax error at or near "'t1'"
+
+statement error
+DROP VIEW IF EXISTS main.'v1';
+----
+Parser Error: syntax error at or near "'v1'"
+
+# quoted identifiers keep working after a qualification
+query I
+SELECT i FROM main."t1";
+----
+1
+
+query I
+SELECT count(*) FROM main."'t1'";
+----
+0
