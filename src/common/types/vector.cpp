@@ -522,6 +522,110 @@ void Vector::Shred(Vector &shredded_data, idx_t capacity) {
 	this->buffer = make_buffer<ShreddedVectorBuffer>(shredded_data, count_t(capacity));
 }
 
+namespace {
+
+void SerializeValidityMask(Serializer &serializer, const UnifiedVectorFormat &vdata, idx_t count) {
+	D_ASSERT(count > 0 && vdata.validity.CanHaveNull());
+	auto mask_size = ValidityMask::ValidityMaskSize(count);
+	if (!vdata.sel->IsSet() && ValidityMask::IsAligned(count)) {
+		serializer.WriteProperty(101, "validity", const_data_ptr_cast(vdata.validity.GetData()), mask_size);
+		return;
+	}
+	ValidityMask flat_mask(count);
+	flat_mask.Initialize();
+	flat_mask.CopySel(vdata.validity, *vdata.sel, 0, 0, count);
+	serializer.WriteProperty(101, "validity", const_data_ptr_cast(flat_mask.GetData()), mask_size);
+}
+
+void SerializeConstantSizeData(Serializer &serializer, const Vector &vector, const UnifiedVectorFormat &vdata,
+                               idx_t count, bool has_validity_mask) {
+	auto type_size = GetTypeIdSize(vector.GetType().InternalType());
+	idx_t write_size = type_size * count;
+	if (write_size == 0) {
+		serializer.WriteProperty(102, "data", nullptr, 0);
+		return;
+	}
+	if (!has_validity_mask && !vdata.sel->IsSet()) {
+		D_ASSERT(vdata.data);
+		serializer.WriteProperty(102, "data", vdata.data, write_size);
+		return;
+	}
+	if (count == 1) {
+		auto idx = vdata.sel->get_index(0);
+		if (!has_validity_mask || vdata.validity.RowIsValid(idx)) {
+			D_ASSERT(vdata.data);
+			serializer.WriteProperty(102, "data", vdata.data + idx * type_size, write_size);
+			return;
+		}
+	}
+	auto ptr = make_unsafe_uniq_array_uninitialized<data_t>(write_size);
+	VectorOperations::WriteToStorage(vector, ptr.get());
+	serializer.WriteProperty(102, "data", ptr.get(), write_size);
+}
+
+void SerializeVarcharV2(Serializer &serializer, const UnifiedVectorFormat &vdata, idx_t count, bool has_validity_mask) {
+	if (count == 0) {
+		serializer.WriteProperty(107, "byte_data_length", optional_idx(0));
+		serializer.WriteProperty(108, "length_data", nullptr, 0);
+		serializer.WriteProperty(109, "byte_data", nullptr, 0);
+		return;
+	}
+	auto strings = UnifiedVectorFormat::GetData<string_t>(vdata);
+	auto &sel = *vdata.sel;
+	if (count == 1) {
+		auto idx = sel.get_index(0);
+		bool is_valid = !has_validity_mask || vdata.validity.RowIsValid(idx);
+		uint32_t len = is_valid ? UnsafeNumericCast<uint32_t>(strings[idx].GetSize()) : 0;
+		serializer.WriteProperty(107, "byte_data_length", optional_idx(len));
+		serializer.WriteProperty(108, "length_data", const_data_ptr_cast(&len), sizeof(uint32_t));
+		serializer.WriteProperty(109, "byte_data", len > 0 ? const_data_ptr_cast(strings[idx].GetData()) : nullptr,
+		                         len);
+		return;
+	}
+
+	// we write all the lengths whether the string is null or not. lets not pull a parquet.
+	auto length_data_length = sizeof(uint32_t) * count;
+	auto length_data = make_unsafe_uniq_array_uninitialized<uint32_t>(count);
+	idx_t byte_data_length = 0;
+
+	if (!has_validity_mask && !sel.IsSet()) {
+		for (idx_t i = 0; i < count; i++) {
+			auto len = UnsafeNumericCast<uint32_t>(strings[i].GetSize());
+			length_data[i] = len;
+			byte_data_length += len;
+		}
+	} else {
+		for (idx_t i = 0; i < count; i++) {
+			auto idx = sel.get_index(i);
+			uint32_t len = vdata.validity.RowIsValid(idx) ? UnsafeNumericCast<uint32_t>(strings[idx].GetSize()) : 0;
+			length_data[i] = len;
+			byte_data_length += len;
+		}
+	}
+
+	serializer.WriteProperty(107, "byte_data_length", optional_idx(byte_data_length));
+	// we do not encode length_data_length because its not required
+	serializer.WriteProperty(108, "length_data", const_data_ptr_cast(length_data.get()), length_data_length);
+	if (byte_data_length == 0) {
+		serializer.WriteProperty(109, "byte_data", nullptr, 0);
+		return;
+	}
+
+	auto byte_data = make_unsafe_uniq_array_uninitialized<data_t>(byte_data_length);
+	auto write_ptr = byte_data.get();
+	for (idx_t i = 0; i < count; i++) {
+		if (length_data[i] > 0) {
+			auto idx = sel.get_index(i);
+			memcpy(write_ptr, strings[idx].GetData(), length_data[i]);
+			write_ptr += length_data[i];
+		}
+	}
+	D_ASSERT(static_cast<idx_t>(write_ptr - byte_data.get()) == byte_data_length);
+	serializer.WriteProperty(109, "byte_data", byte_data.get(), byte_data_length);
+}
+
+} // namespace
+
 // FIXME: This should ideally be const
 void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 	auto &logical_type = GetType();
@@ -555,21 +659,10 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 	const bool has_validity_mask = (count > 0) && vdata.validity.CanHaveNull();
 	serializer.WriteProperty(100, "has_validity_mask", has_validity_mask);
 	if (has_validity_mask) {
-		ValidityMask flat_mask(count);
-		flat_mask.Initialize();
-		for (idx_t i = 0; i < count; ++i) {
-			auto row_idx = vdata.sel->get_index(i);
-			flat_mask.Set(i, vdata.validity.RowIsValid(row_idx));
-		}
-		serializer.WriteProperty(101, "validity", const_data_ptr_cast(flat_mask.GetData()),
-		                         flat_mask.ValidityMaskSize(count));
+		SerializeValidityMask(serializer, vdata, count);
 	}
 	if (TypeIsConstantSize(logical_type.InternalType())) {
-		// constant size type: simple copy
-		idx_t write_size = GetTypeIdSize(logical_type.InternalType()) * count;
-		auto ptr = make_unsafe_uniq_array_uninitialized<data_t>(write_size);
-		VectorOperations::WriteToStorage(*this, ptr.get());
-		serializer.WriteProperty(102, "data", ptr.get(), write_size);
+		SerializeConstantSizeData(serializer, *this, vdata, count, has_validity_mask);
 	} else if (is_geo_type) {
 		auto geoms = UnifiedVectorFormat::GetData<string_t>(vdata);
 
@@ -598,41 +691,11 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 	} else {
 		switch (logical_type.InternalType()) {
 		case PhysicalType::VARCHAR: {
-			auto strings = UnifiedVectorFormat::GetData<string_t>(vdata);
 			// new way to serialize strings, two blobs, first lengths, then string bytes
 			if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-				// we write all the lengths whether the string is null or not. lets not pull a parquet.
-				auto length_data_length = sizeof(uint32_t) * count;
-				auto length_data = make_unsafe_uniq_array_uninitialized<data_t>(length_data_length);
-				idx_t byte_data_length = 0;
-
-				// write all the lengths
-				auto lengths_write_ptr = reinterpret_cast<uint32_t *>(length_data.get());
-				for (idx_t i = 0; i < count; i++) {
-					auto idx = vdata.sel->get_index(i);
-					auto this_length = vdata.validity.RowIsValid(idx) ? strings[idx].GetSize() : 0;
-					lengths_write_ptr[i] = UnsafeNumericCast<uint32_t>(this_length);
-					byte_data_length += this_length;
-				}
-
-				// write the bytes
-				auto byte_data = make_unsafe_uniq_array_uninitialized<data_t>(byte_data_length);
-				// write the non-null strings
-				auto string_write_ptr = byte_data.get();
-				for (idx_t i = 0; i < count; i++) {
-					auto idx = vdata.sel->get_index(i);
-					if (!vdata.validity.RowIsValid(idx)) {
-						continue;
-					}
-					auto this_length = strings[idx].GetSize();
-					memcpy(string_write_ptr, strings[idx].GetData(), this_length);
-					string_write_ptr += this_length;
-				}
-				serializer.WriteProperty(107, "byte_data_length", optional_idx(byte_data_length));
-				// we do not encode length_data_length because its not required
-				serializer.WriteProperty(108, "length_data", length_data.get(), length_data_length);
-				serializer.WriteProperty(109, "byte_data", byte_data.get(), byte_data_length);
+				SerializeVarcharV2(serializer, vdata, count, has_validity_mask);
 			} else { // old and slow way: list
+				auto strings = UnifiedVectorFormat::GetData<string_t>(vdata);
 				serializer.WriteList(102, "data", count, [&](Serializer::List &list, idx_t i) {
 					auto idx = vdata.sel->get_index(i);
 					auto str = !vdata.validity.RowIsValid(idx) ? NullValue<string_t>() : strings[idx];
@@ -654,26 +717,15 @@ void Vector::Serialize(Serializer &serializer, bool compressed_serialization) {
 		case PhysicalType::LIST: {
 			auto &child = ListVector::GetChildMutable(*this);
 			auto list_size = ListVector::GetListSize(*this);
-
-			// serialize the list entries in a flat array
-			auto entries = make_unsafe_uniq_array_uninitialized<list_entry_t>(count);
 			auto source_array = UnifiedVectorFormat::GetData<list_entry_t>(vdata);
-			for (idx_t i = 0; i < count; i++) {
-				auto idx = vdata.sel->get_index(i);
-				auto source = source_array[idx];
-				if (vdata.validity.RowIsValid(idx)) {
-					entries[i].offset = source.offset;
-					entries[i].length = source.length;
-				} else {
-					entries[i].offset = 0;
-					entries[i].length = 0;
-				}
-			}
+
 			serializer.WriteProperty(104, "list_size", list_size);
 			serializer.WriteList(105, "entries", count, [&](Serializer::List &list, idx_t i) {
+				auto idx = vdata.sel->get_index(i);
+				auto entry = vdata.validity.RowIsValid(idx) ? source_array[idx] : list_entry_t(0, 0);
 				list.WriteObject([&](Serializer &object) {
-					object.WriteProperty(100, "offset", entries[i].offset);
-					object.WriteProperty(101, "length", entries[i].length);
+					object.WriteProperty(100, "offset", entry.offset);
+					object.WriteProperty(101, "length", entry.length);
 				});
 			});
 			serializer.WriteObject(106, "child",
