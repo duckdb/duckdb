@@ -209,7 +209,7 @@ SELECT col_a, col_gen, col_b, col_unused FROM gen_t;
 ----
 3	6	11	20
 
-# Self-join UPDATE FROM: prunes target self-assignment, keeps joined alias column, and preserves RETURNING.
+# Self-join UPDATE FROM: skips pruning to avoid flipping the join build side while another scan reads the target table.
 statement ok
 CREATE TABLE self_join_t (col_id INTEGER, col_val INTEGER, col_self INTEGER);
 
@@ -222,7 +222,7 @@ SET col_val = t2.col_val, col_self = self_join_t.col_self + 0
 FROM self_join_t AS t2
 WHERE self_join_t.col_id = 1 AND t2.col_id = 2;
 ----
-logical_opt	<!REGEX>:.*col_self.*
+logical_opt	<REGEX>:.*col_self.*
 
 query II
 EXPLAIN UPDATE self_join_t
@@ -244,6 +244,20 @@ query II
 UPDATE self_join_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE col_id = 1 RETURNING col_val, col_self;
 ----
 21	200
+
+statement ok
+CREATE TABLE nodes AS SELECT i AS id, i // 2 AS parent_id, 0 AS depth, 'n' || i AS name, i % 10 AS grp FROM range(1, 10001) r(i);
+
+query I
+UPDATE nodes SET depth = p.depth + 1, name = nodes.name FROM nodes p WHERE nodes.parent_id = p.id AND nodes.grp < 9;
+----
+8999
+
+query II
+SELECT depth, count(*) FROM nodes GROUP BY depth ORDER BY depth;
+----
+0	1001
+1	8999
 
 # Non-integral types (VARCHAR, STRUCT) are pruned; floating-point (-0.0 + 0 = +0.0) is not.
 statement ok

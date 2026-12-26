@@ -704,8 +704,8 @@ static void RetainCheckConstraintColumns(const LogicalUpdate &update, vector<boo
 			auto &check = constraint->Cast<BoundCheckConstraint>();
 			bool retain = check.expression && (check.expression->IsVolatile() || check.expression->RequiresRebind());
 			if (!retain && check.bound_columns.size() > 1) {
-				for (idx_t i = 0; i < update.columns.size(); i++) {
-					if (keep[i] && check.bound_columns.count(update.columns[i])) {
+				for (idx_t column_idx = 0; column_idx < update.columns.size(); column_idx++) {
+					if (keep[column_idx] && check.bound_columns.count(update.columns[column_idx])) {
 						retain = true;
 						break;
 					}
@@ -714,15 +714,28 @@ static void RetainCheckConstraintColumns(const LogicalUpdate &update, vector<boo
 			if (!retain) {
 				continue;
 			}
-			for (idx_t i = 0; i < update.columns.size(); i++) {
-				if (!keep[i] && check.bound_columns.count(update.columns[i])) {
-					keep[i] = true;
+			for (idx_t column_idx = 0; column_idx < update.columns.size(); column_idx++) {
+				if (!keep[column_idx] && check.bound_columns.count(update.columns[column_idx])) {
+					keep[column_idx] = true;
 					kept_count++;
 					changed = true;
 				}
 			}
 		}
 	}
+}
+
+static bool HasOtherScan(const LogicalOperator &op, const TableCatalogEntry &table, const LogicalGet &target_get) {
+	if (op.type == LogicalOperatorType::LOGICAL_GET && &op != &target_get &&
+	    op.Cast<LogicalGet>().GetTable().get() == &table) {
+		return true;
+	}
+	for (auto &child : op.children) {
+		if (HasOtherScan(*child, table, target_get)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool TryPruneUpdateSelfAssignments(LogicalUpdate &update) {
@@ -764,6 +777,9 @@ static bool TryPruneUpdateSelfAssignments(LogicalUpdate &update) {
 	vector<reference<const LogicalProjection>> intermediate_projections;
 	auto target_get = FindUpdateTargetGet(*proj.children[0], rowid_binding, update.table, intermediate_projections);
 	if (!target_get) {
+		return false;
+	}
+	if (HasOtherScan(*proj.children[0], update.table, *target_get)) {
 		return false;
 	}
 
