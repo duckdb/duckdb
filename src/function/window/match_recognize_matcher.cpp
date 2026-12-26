@@ -2,7 +2,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
 namespace duckdb {

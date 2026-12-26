@@ -14,7 +14,7 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/common/pair.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 
 namespace duckdb {
 

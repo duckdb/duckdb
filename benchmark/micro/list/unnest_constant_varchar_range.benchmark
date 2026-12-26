@@ -1,0 +1,13 @@
+# name: benchmark/micro/list/unnest_constant_varchar_range.benchmark
+# description: Unnest a large constant list of strings
+# group: [list]
+
+name Unnest Constant VARCHAR Range
+group micro
+subgroup list
+
+run
+SELECT count(*), max(x) FROM (SELECT unnest(range(0, 500000)::VARCHAR[]) AS x);
+
+result II
+500000	99999
