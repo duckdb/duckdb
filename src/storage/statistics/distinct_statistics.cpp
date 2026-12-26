@@ -8,15 +8,18 @@
 
 namespace duckdb {
 
-DistinctStatistics::DistinctStatistics() : log(make_uniq<HyperLogLog>()), sample_count(0), total_count(0) {
+DistinctStatistics::DistinctStatistics() : sample_count(0), total_count(0), log(make_uniq<HyperLogLog>()) {
 }
 
 DistinctStatistics::DistinctStatistics(unique_ptr<HyperLogLog> log, idx_t sample_count, idx_t total_count)
-    : log(std::move(log)), sample_count(sample_count), total_count(total_count) {
+    : sample_count(sample_count), total_count(total_count), log(std::move(log)) {
 }
 
 unique_ptr<DistinctStatistics> DistinctStatistics::Copy() const {
-	return make_uniq<DistinctStatistics>(log->Copy(), sample_count, total_count);
+	auto result = make_uniq<DistinctStatistics>(log->Copy(), sample_count.load(std::memory_order_relaxed),
+	                                            total_count.load(std::memory_order_relaxed));
+	result->cached_hll_count.store(cached_hll_count.load(std::memory_order_relaxed), std::memory_order_relaxed);
+	return result;
 }
 
 static SelectionVector CreateSampleSelection(idx_t sample_count) {
@@ -102,7 +105,9 @@ static bool TryUpdateSampleValues(HyperLogLog &log, const Vector &input, const S
 }
 
 void DistinctStatistics::Merge(const DistinctStatistics &other) {
-	log->Merge(*other.log);
+	if (log->Merge(*other.log)) {
+		cached_hll_count.store(DConstants::INVALID_INDEX, std::memory_order_relaxed);
+	}
 	sample_count += other.sample_count;
 	total_count += other.total_count;
 }
@@ -128,6 +133,7 @@ void DistinctStatistics::UpdateSample(const Vector &new_data, idx_t count, Vecto
 	auto &sample_selection = new_data.GetType().IsIntegral() ? *integral_sample : *other_sample;
 	if (TryUpdateSampleValues(*log, new_data, sample_selection, count)) {
 		sample_count += count;
+		cached_hll_count.store(DConstants::INVALID_INDEX, std::memory_order_relaxed);
 		return;
 	}
 	// Borrow the static indices to avoid reference-count contention between insertion threads.
@@ -146,6 +152,7 @@ void DistinctStatistics::UpdateInternal(const Vector &new_data, idx_t count, Vec
 	VectorOperations::Hash(new_data, hashes, count);
 
 	log->Update(new_data, hashes);
+	cached_hll_count.store(DConstants::INVALID_INDEX, std::memory_order_relaxed);
 }
 
 string DistinctStatistics::ToString() const {
@@ -153,20 +160,36 @@ string DistinctStatistics::ToString() const {
 }
 
 idx_t DistinctStatistics::GetCount() const {
-	if (sample_count == 0 || total_count == 0) {
+	const auto sample = sample_count.load(std::memory_order_relaxed);
+	const auto total = total_count.load(std::memory_order_relaxed);
+	if (sample == 0 || total == 0) {
 		return 0;
 	}
 
-	double u = static_cast<double>(MinValue<idx_t>(log->Count(), sample_count));
-	double s = static_cast<double>(sample_count.load());
-	double n = static_cast<double>(total_count.load());
+	auto hll_count = cached_hll_count.load(std::memory_order_relaxed);
+	if (hll_count == DConstants::INVALID_INDEX) {
+		hll_count = log->Count();
+		cached_hll_count.store(hll_count, std::memory_order_relaxed);
+	} else {
+		D_ASSERT(hll_count == log->Count());
+	}
 
-	// Assume this proportion of the the sampled values occurred only once
-	double u1 = pow(u / s, 2) * u;
+	const auto sampled_uniques = MinValue<idx_t>(hll_count, sample);
+	if (sample == total) {
+		return sampled_uniques;
+	}
+
+	double u = static_cast<double>(sampled_uniques);
+	double s = static_cast<double>(sample);
+	double n = static_cast<double>(total);
+
+	// Assume this proportion of the sampled values occurred only once
+	const double ratio = u / s;
+	double u1 = ratio * ratio * u;
 
 	// Estimate total uniques using Good Turing Estimation
 	idx_t estimate = LossyNumericCast<idx_t>(u + u1 / s * (n - s));
-	return MinValue<idx_t>(estimate, total_count);
+	return MinValue<idx_t>(estimate, total);
 }
 
 bool DistinctStatistics::TypeIsSupported(const LogicalType &type) {
