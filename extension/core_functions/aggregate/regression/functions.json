@@ -19,7 +19,7 @@
         "name": "regr_count",
         "parameters": "y,x",
         "description": "Returns the number of non-NULL number pairs in a group.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)",
+        "example": "regr_count(y, x)",
         "type": "aggregate_function",
         "struct": "RegrCountFun"
     },
@@ -27,7 +27,7 @@
         "name": "regr_intercept",
         "parameters": "y,x",
         "description": "Returns the intercept of the univariate linear regression line for non-NULL pairs in a group.",
-        "example": "AVG(y)-REGR_SLOPE(y, x)*AVG(x)",
+        "example": "regr_intercept(y, x)",
         "type": "aggregate_function",
         "struct": "RegrInterceptFun"
     },
@@ -43,7 +43,7 @@
         "name": "regr_slope",
         "parameters": "y,x",
         "description": "Returns the slope of the linear regression line for non-NULL pairs in a group.",
-        "example": "COVAR_POP(x, y) / VAR_POP(x)",
+        "example": "regr_slope(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSlopeFun"
     },
@@ -51,7 +51,7 @@
         "name": "regr_sxx",
         "parameters": "y,x",
         "description": "",
-        "example": "REGR_COUNT(y, x) * VAR_POP(x)",
+        "example": "regr_sxx(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
     },
@@ -59,7 +59,7 @@
         "name": "regr_sxy",
         "parameters": "y,x",
         "description": "Returns the population covariance of input values",
-        "example": "REGR_COUNT(y, x) * COVAR_POP(y, x)",
+        "example": "regr_sxy(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSXYFun"
     },
@@ -67,7 +67,7 @@
         "name": "regr_syy",
         "parameters": "y,x",
         "description": "",
-        "example": "REGR_COUNT(y, x) * VAR_POP(y)",
+        "example": "regr_syy(y, x)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"
     }

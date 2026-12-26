@@ -11,21 +11,21 @@
         "name": "corr",
         "parameters": "y,x",
         "description": "Returns the correlation coefficient for non-NULL pairs in a group.",
-        "example": "COVAR_POP(y, x) / (STDDEV_POP(x) * STDDEV_POP(y))",
+        "example": "corr(y, x)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_pop",
         "parameters": "y,x",
         "description": "Returns the population covariance of input values.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)",
+        "example": "covar_pop(y, x)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_samp",
         "parameters": "y,x",
         "description": "Returns the sample covariance for non-NULL pairs in a group.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / (COUNT(*) - 1)",
+        "example": "covar_samp(y, x)",
         "type": "aggregate_function"
     },
     {
@@ -48,7 +48,7 @@
         "name": "stddev_pop",
         "parameters": "x",
         "description": "Returns the population standard deviation.",
-        "example": "sqrt(var_pop(x))",
+        "example": "stddev_pop(x)",
         "type": "aggregate_function",
         "struct": "StdDevPopFun"
     },

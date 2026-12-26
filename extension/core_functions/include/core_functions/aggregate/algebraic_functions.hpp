@@ -35,7 +35,7 @@ struct CorrFun {
 	static constexpr const char *Name = "corr";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the correlation coefficient for non-NULL pairs in a group.";
-	static constexpr const char *Example = "COVAR_POP(y, x) / (STDDEV_POP(x) * STDDEV_POP(y))";
+	static constexpr const char *Example = "corr(y, x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -45,7 +45,7 @@ struct CovarPopFun {
 	static constexpr const char *Name = "covar_pop";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the population covariance of input values.";
-	static constexpr const char *Example = "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)";
+	static constexpr const char *Example = "covar_pop(y, x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -55,7 +55,7 @@ struct CovarSampFun {
 	static constexpr const char *Name = "covar_samp";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the sample covariance for non-NULL pairs in a group.";
-	static constexpr const char *Example = "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / (COUNT(*) - 1)";
+	static constexpr const char *Example = "covar_samp(y, x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -85,7 +85,7 @@ struct StdDevPopFun {
 	static constexpr const char *Name = "stddev_pop";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the population standard deviation.";
-	static constexpr const char *Example = "sqrt(var_pop(x))";
+	static constexpr const char *Example = "stddev_pop(x)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
