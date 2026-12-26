@@ -353,6 +353,12 @@
       "reason": "Without optimizer cardinality estimates the probe consumer is kept materialized by cost, so no cycle demotion occurs.",
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"      ]
+    },
+    {
+      "reason": "Relies on STRUCT projection pushdown; without it the whole column is cast, including fields the query does not use.",
+      "paths": [
+        "test/sql/json/issues/issue30624_projection_pushdown.test"
+      ]
     }
   ]
 }

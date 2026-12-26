@@ -1,3 +1,7 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/exception.hpp"

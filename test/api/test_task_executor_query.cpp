@@ -3,6 +3,7 @@
 #include "result_wait_helpers.hpp"
 
 #include "duckdb/execution/executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_result_stream.hpp"

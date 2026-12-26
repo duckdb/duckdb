@@ -1,0 +1,71 @@
+# name: test/optimizer/joins/commuted_sum_casts.test
+# description: Integral widening on either side of a sum join preserves the costing domain
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+# INTEGER widens the column to BIGINT. HUGEINT widens the sum to HUGEINT.
+foreach type INTEGER HUGEINT
+
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN (SELECT range::{type} AS pos FROM range(6000)) b ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN range(6000) a(pos)
+JOIN (SELECT range::{type} AS pos FROM range(6000)) b ON b.pos = {lhs} + {rhs};
+----
+119810
+
+endloop
+
+endloop
+
+# A strict cast of a translation preserves every value. TRY_CAST can collapse values to NULL.
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT (i - 1)::INTEGER AS pos FROM range(1, 6001) t(i)) a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT (i - 1)::INTEGER AS pos FROM range(1, 6001) t(i)) a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT TRY_CAST(i - 1 AS TINYINT) AS pos FROM range(1, 6001) t(i)) a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN (SELECT TRY_CAST(i - 1 AS TINYINT) AS pos FROM range(1, 6001) t(i)) a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+2560
+
+endloop
