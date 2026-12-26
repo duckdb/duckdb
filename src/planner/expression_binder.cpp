@@ -327,9 +327,6 @@ BindResult ExpressionBinder::Bind(const ParsedExpression &expr, idx_t depth, boo
 	if (alias.IsSet()) {
 		result.expression->SetAlias(alias);
 	}
-	if (expr.IsGeneratedColumn()) {
-		result.expression->SetGeneratedColumn(true);
-	}
 	return result;
 }
 

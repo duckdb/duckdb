@@ -67,7 +67,7 @@ b	INTEGER	YES	NULL	NULL	NULL
 c	INTEGER	NO	PRI	10	NULL
 d	INTEGER	NO	PRI	10	NULL
 
-# Views, subqueries, CTEs, DISTINCT, and GROUP BY over generated columns
+# Views, subqueries, positional refs, macros, DISTINCT, and GROUP BY over generated columns
 statement ok
 CREATE VIEW v_t AS SELECT * FROM t;
 
@@ -90,9 +90,28 @@ price	INTEGER	NO	PRI	NULL	NULL
 g	INTEGER	YES	NULL	NULL	NULL
 
 query TTTTTT
+DESCRIBE SELECT #2 FROM t;
+----
+g	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+CREATE MACRO ident(x) AS x;
+
+query TTTTTT
+DESCRIBE SELECT ident(g) AS q, ident(price) AS p FROM t;
+----
+q	INTEGER	YES	NULL	NULL	NULL
+p	INTEGER	NO	PRI	NULL	NULL
+
+query TTTTTT
 DESCRIBE SELECT DISTINCT g FROM t;
 ----
 g	INTEGER	YES	NULL	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT g AS q FROM t GROUP BY q;
+----
+q	INTEGER	YES	NULL	NULL	NULL
 
 query TTTTTT
 DESCRIBE SELECT price, g FROM t GROUP BY price;
@@ -101,8 +120,15 @@ price	INTEGER	NO	PRI	NULL	NULL
 g	INTEGER	YES	NULL	NULL	NULL
 
 query TTTTTT
-DESCRIBE SELECT first(g) AS fg FROM t GROUP BY price;
+DESCRIBE SELECT first(g) AS fg, first(price) AS fp FROM t GROUP BY price;
 ----
+fg	INTEGER	YES	NULL	NULL	NULL
+fp	INTEGER	NO	PRI	NULL	NULL
+
+query TTTTTT
+DESCRIBE SELECT first(price) AS fp, first(g) AS fg FROM t GROUP BY price;
+----
+fp	INTEGER	NO	PRI	NULL	NULL
 fg	INTEGER	YES	NULL	NULL	NULL
 
 # Composite primary key with generated columns
