@@ -202,7 +202,9 @@ struct NestedComparison<GreaterThan> {
 //! Whether the sort keys of the type order its values differently from the comparison operators
 static bool SortKeyOrderDiffers(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
-		return child.id() == LogicalTypeId::INTERVAL || child.id() == LogicalTypeId::TIME_TZ || child.id() == LogicalTypeId::VARIANT || child.id() == LogicalTypeId::BIT || (child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty());
+		return child.id() == LogicalTypeId::INTERVAL || child.id() == LogicalTypeId::TIME_TZ ||
+		       child.id() == LogicalTypeId::VARIANT || child.id() == LogicalTypeId::BIT ||
+		       (child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty());
 	});
 }
 
@@ -499,7 +501,8 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
 		bound_function.SetInitStateCallback(LeastGreatestNestedInit);
 	}
-	if (child_type.id() == LogicalTypeId::VARCHAR && (!StringType::GetCollation(child_type).empty() || !Settings::Get<DefaultCollationSetting>(context).empty())) {
+	if (child_type.id() == LogicalTypeId::VARCHAR &&
+	    (!StringType::GetCollation(child_type).empty() || !Settings::Get<DefaultCollationSetting>(context).empty())) {
 		bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
 		bound_function.SetInitStateCallback(LeastGreatestNestedInit);
 	}
