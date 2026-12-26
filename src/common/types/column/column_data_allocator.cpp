@@ -285,13 +285,14 @@ string_t ColumnDataAllocator::UnswizzleString(const string_t &entry, const Swizz
 	return result;
 }
 
-void ColumnDataAllocator::UnswizzlePointers(ChunkManagementState &state, Vector &result,
-                                            SwizzleMetaData &swizzle_segment, const VectorMetaData &string_heap_segment,
-                                            const idx_t &v_offset, const bool &copied) {
-	D_ASSERT(result.GetType().InternalType() == PhysicalType::VARCHAR);
+void ColumnDataAllocator::UnswizzlePointers(ChunkManagementState &state, data_ptr_t base_ptr,
+                                            const ValidityMask &validity, const LogicalType &type,
+                                            SwizzleMetaData &swizzle_segment,
+                                            const VectorMetaData &string_heap_segment) {
+	D_ASSERT(type.InternalType() == PhysicalType::VARCHAR);
 	const auto new_base_ptr =
 	    char_ptr_cast(GetDataPointer(state, string_heap_segment.block_id, string_heap_segment.offset));
-	if (!copied && swizzle_segment.ptr.load(std::memory_order_acquire) == data_ptr_cast(new_base_ptr)) {
+	if (swizzle_segment.ptr.load(std::memory_order_acquire) == data_ptr_cast(new_base_ptr)) {
 		return;
 	}
 	lock_guard<mutex> guard(lock);
@@ -300,11 +301,10 @@ void ColumnDataAllocator::UnswizzlePointers(ChunkManagementState &state, Vector 
 		return; // pointers are still valid
 	}
 
-	const auto &validity = FlatVector::Validity(result);
-	const auto strings = FlatVector::GetDataMutable<string_t>(result);
+	const auto strings = reinterpret_cast<string_t *>(base_ptr);
 
 	// recompute pointers
-	const auto start = NumericCast<idx_t>(v_offset + swizzle_segment.offset);
+	const auto start = NumericCast<idx_t>(swizzle_segment.offset);
 	const auto end = start + NumericCast<idx_t>(swizzle_segment.count);
 	for (idx_t i = start; i < end; i++) {
 		auto &str = strings[i];
@@ -315,16 +315,14 @@ void ColumnDataAllocator::UnswizzlePointers(ChunkManagementState &state, Vector 
 		D_ASSERT(str_offset >= 0);
 		str.SetPointer(new_base_ptr + str_offset);
 #ifdef D_ASSERT_IS_ENABLED
-		if (result.GetType() == LogicalType::VARCHAR) {
+		if (type == LogicalType::VARCHAR) {
 			str.Verify();
 		}
 #endif
 	}
 
-	if (!copied) {
-		// if the data was not copied, we modified data on the blocks. store the new base ptr
-		swizzle_segment.ptr.store(data_ptr_cast(new_base_ptr), std::memory_order_release);
-	}
+	// we modified data on the blocks. store the new base ptr
+	swizzle_segment.ptr.store(data_ptr_cast(new_base_ptr), std::memory_order_release);
 }
 
 void ColumnDataAllocator::SetDestroyBufferUponUnpin(uint32_t block_id) {

@@ -263,7 +263,7 @@ public:
 	void AllocateVectorStorage(VectorDataIndex index, idx_t allocation_size, ChunkMetaData &chunk_meta,
 	                           ChunkManagementState *chunk_state);
 	//! Fix string pointers of a single entry that point into relocated heap blocks
-	void UnswizzleEntryPointers(ChunkManagementState &state, VectorMetaData &vdata, Vector &result);
+	void UnswizzleEntryPointers(ChunkManagementState &state, VectorMetaData &vdata, const LogicalType &type);
 	//! Read the materialized dictionary values of the given slot as a zero-copy vector
 	Vector ReadSegmentDictionary(ChunkManagementState &state, idx_t slot);
 	//! Whether an entry references shared list child storage instead of block data

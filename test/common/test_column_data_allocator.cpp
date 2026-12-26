@@ -31,28 +31,55 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 	config->SetOptionByName("temp_directory", TestCreatePath("column_data_relocation.tmp"));
 	DuckDB db(nullptr, config.get());
 	auto &buffer_manager = BufferManager::GetBufferManager(*db.instance);
-	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR});
+	const auto struct_type = LogicalType::STRUCT({{"s", LogicalType::VARCHAR}});
+	ColumnDataCollection collection(buffer_manager, {LogicalType::VARCHAR, struct_type});
 	DataChunk input;
 	collection.InitializeScanChunk(input);
 	const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, 1024);
+	const auto batch_size = MaxValue<idx_t>(1, count / 4);
 	vector<Value> expected;
-	{
-		auto writer = FlatVector::Writer<string_t>(input.data[0], count);
-		for (idx_t i = 0; i < count; i++) {
-			if (i % 13 == 0) {
-				writer.WriteNull();
-				expected.emplace_back(LogicalType::VARCHAR);
-			} else {
-				const auto value = i % 7 == 0 ? "short" : "long string payload for relocation " + to_string(i);
-				writer.WriteValue(string_t(value));
-				expected.emplace_back(value);
-			}
-		}
-	}
-	input.CheckCardinality(count);
+	vector<Value> expected_struct;
 	ColumnDataAppendState append_state;
 	collection.InitializeAppend(append_state);
-	collection.Append(append_state, input);
+	for (idx_t base = 0; base < count; base += batch_size) {
+		const auto batch_count = MinValue<idx_t>(batch_size, count - base);
+		input.Reset();
+		{
+			auto writer = FlatVector::Writer<string_t>(input.data[0], batch_count);
+			auto struct_writer = FlatVector::Writer<VectorStructType<string_t>>(input.data[1], batch_count);
+			for (idx_t offset = 0; offset < batch_count; offset++) {
+				const auto i = base + offset;
+				if (i % 13 == 0) {
+					writer.WriteNull();
+					expected.emplace_back(LogicalType::VARCHAR);
+				} else {
+					const auto value = i % 7 == 0 ? "short" : "long string payload for relocation " + to_string(i);
+					writer.WriteValue(string_t(value));
+					expected.emplace_back(value);
+				}
+				if (i % 17 == 0) {
+					struct_writer.WriteNull();
+					expected_struct.emplace_back(struct_type);
+				} else if (i % 11 == 0) {
+					struct_writer.WriteValue(
+					    [](VectorWriter<string_t> &field_writer) { field_writer.WriteNull(); });
+					expected_struct.push_back(Value::STRUCT(struct_type, {Value(LogicalType::VARCHAR)}));
+				} else {
+					const auto value = i % 5 == 0 ? "tiny" : "nested struct payload for relocation " + to_string(i);
+					struct_writer.WriteValue(
+					    [&](VectorWriter<string_t> &field_writer) { field_writer.WriteValue(string_t(value)); });
+					expected_struct.push_back(Value::STRUCT(struct_type, {Value(value)}));
+				}
+			}
+		}
+		input.CheckCardinality(batch_count);
+		collection.Append(append_state, input);
+	}
+	REQUIRE(collection.ChunkCount() == 1);
+	if (count >= 4) {
+		auto &seg = *collection.GetSegments()[0];
+		REQUIRE(seg.GetVectorData(seg.chunk_data[0].vector_data[0]).swizzle_data.size() > 1);
+	}
 	vector<shared_ptr<BlockHandle>> handles;
 	for (const auto &entry : append_state.current_chunk_state.handles) {
 		handles.push_back(entry.second.GetBlockHandle());
@@ -91,12 +118,17 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 					}
 					try {
 						if (worker >= 4) {
-							for (idx_t i = 0; i < expected.size(); i++) {
-								const auto actual = collection.GetValue(0, i);
-								if (actual.IsNull() != expected[i].IsNull() ||
-								    (!actual.IsNull() && !Value::DefaultValuesAreEqual(actual, expected[i]))) {
-									errors[worker] = "incorrect GetValue string at row " + to_string(i);
-									return;
+							const idx_t col_order[2] = {worker == 4 ? idx_t(1) : idx_t(0),
+							                            worker == 4 ? idx_t(0) : idx_t(1)};
+							for (idx_t col : col_order) {
+								const auto &expected_col = col == 0 ? expected : expected_struct;
+								for (idx_t i = 0; i < expected_col.size(); i++) {
+									const auto actual = collection.GetValue(col, i);
+									if (!Value::NotDistinctFrom(actual, expected_col[i])) {
+										errors[worker] = "incorrect GetValue at col " + to_string(col) + ", row " +
+										                 to_string(i);
+										return;
+									}
 								}
 							}
 							return;
@@ -110,10 +142,12 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 							return;
 						}
 						for (idx_t i = 0; i < expected.size(); i++) {
-							const auto actual = result.GetValue(0, i);
-							if (actual.IsNull() != expected[i].IsNull() ||
-							    (!actual.IsNull() && !Value::DefaultValuesAreEqual(actual, expected[i]))) {
+							if (!Value::NotDistinctFrom(result.GetValue(0, i), expected[i])) {
 								errors[worker] = "incorrect string at row " + to_string(i);
+								return;
+							}
+							if (!Value::NotDistinctFrom(result.GetValue(1, i), expected_struct[i])) {
+								errors[worker] = "incorrect struct at row " + to_string(i);
 								return;
 							}
 						}
@@ -189,7 +223,7 @@ SELECT
 	for (const auto allocator_type :
 	     {ColumnDataAllocatorType::IN_MEMORY_ALLOCATOR, ColumnDataAllocatorType::BUFFER_MANAGER_ALLOCATOR,
 	      ColumnDataAllocatorType::HYBRID}) {
-		auto aliased_int = LogicalType::INTEGER.WithAlias("my_int");
+		auto aliased_int = LogicalType(LogicalTypeId::INTEGER).WithAlias("my_int");
 		vector<LogicalType> types = {aliased_int, LogicalType::VARCHAR};
 		ColumnDataCollection combined(*con.context, types, allocator_type);
 		ColumnDataAppendState empty_append;

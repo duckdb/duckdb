@@ -179,6 +179,7 @@ public:
 	DUCKDB_API ColumnDataRowCollection GetRows() const;
 
 	//! Reads a single value from the collection at the given column and row index
+	//! Every call walks the chunks up to the row, so use Chunks or GetRows to read many values
 	DUCKDB_API Value GetValue(idx_t column, idx_t index) const;
 
 	//! Truncates the collection in place. NOP if it is already smaller.
