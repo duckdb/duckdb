@@ -1,0 +1,13 @@
+# name: test/sql/table_function/duckdb_functions_examples_run.test
+# description: Runs the examples in duckdb_functions() of functions whose examples parse but can be rejected when they run
+# group: [table_function]
+
+foreach fn st_geomfromwkb st_geogfromwkb st_astext create_sort_key
+
+statement ok
+SET VARIABLE example = (SELECT 'SELECT ' || examples[1] FROM duckdb_functions() WHERE function_name = '${fn}' LIMIT 1);
+
+statement ok
+FROM query(getvariable('example'));
+
+endloop
