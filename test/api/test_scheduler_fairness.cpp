@@ -220,14 +220,19 @@ TEST_CASE("Scheduler CPU estimates match pthread_cpu_number_np on Apple platform
 		idx_t matched = 0;
 	};
 
-	const auto thread_count = MinValue<idx_t>(static_cast<idx_t>(ncpu), 32);
+	constexpr idx_t MAX_TEST_THREADS = 32;
+	constexpr idx_t SAMPLES_PER_THREAD = 1000;
+	constexpr idx_t MIN_MATCH_NUMERATOR = 19;
+	constexpr idx_t MIN_MATCH_DENOMINATOR = 20;
+
+	const auto thread_count = MinValue<idx_t>(static_cast<idx_t>(ncpu), MAX_TEST_THREADS);
 	vector<Observation> results(thread_count);
 	vector<std::thread> threads;
 	threads.reserve(thread_count);
-	for (idx_t t = 0; t < thread_count; t++) {
-		threads.emplace_back([&, t]() {
-			auto &obs = results[t];
-			for (idx_t i = 0; i < 1000; i++) {
+	for (idx_t thread_idx = 0; thread_idx < thread_count; thread_idx++) {
+		threads.emplace_back([&, thread_idx]() {
+			auto &obs = results[thread_idx];
+			for (idx_t sample_idx = 0; sample_idx < SAMPLES_PER_THREAD; sample_idx++) {
 				size_t before = 0;
 				size_t after = 0;
 				if (!TryGetAppleCPUId(before)) {
@@ -259,7 +264,7 @@ TEST_CASE("Scheduler CPU estimates match pthread_cpu_number_np on Apple platform
 		CHECK(obs.in_range);
 		CHECK(obs.unmigrated > 0);
 		// A thread can occasionally migrate A -> B -> A between the two probes.
-		CHECK(obs.matched * 20 >= obs.unmigrated * 19);
+		CHECK(obs.matched * MIN_MATCH_DENOMINATOR >= obs.unmigrated * MIN_MATCH_NUMERATOR);
 	}
 }
 #endif
