@@ -1,0 +1,57 @@
+diff --git a/src/http/httpfs.cpp b/src/http/httpfs.cpp
+index f2074d61f45ecf7464f6e66e9f6f5e86e5ea17d5..0bd170f68100d52e20015c6ea31e582fa215363d 100644
+--- a/src/http/httpfs.cpp
++++ b/src/http/httpfs.cpp
+@@ -40,19 +40,6 @@ HTTPUtil &HTTPFSUtil::GetHTTPUtil(Context &context) {
+ 	return HTTPUtil::Get(context.GetDatabase());
+ }
+ 
+-void HTTPFSUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) {
+-	if (!request.params.logger || !request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL)) {
+-		return;
+-	}
+-	if (!request.headers.HasHeader("x-amz-server-side-encryption-customer-key")) {
+-		HTTPUtil::LogRequest(request, response);
+-		return;
+-	}
+-	auto sanitized_request = request;
+-	sanitized_request.headers.Set("x-amz-server-side-encryption-customer-key", "redacted");
+-	HTTPUtil::LogRequest(sanitized_request, response);
+-}
+-
+ void HTTPFSUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) {
+ 	HTTPUtil::PrepareAttempt(request, attempt, max_attempts);
+ 	if (attempt <= 1 || !request.params.logger ||
+diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
+index 963497c17421685a6c7a2ed46afd2362c1b288b6..9c2ffd34b9b2015cc275f5a269ca3e73a0572719 100644
+--- a/src/include/http/httpfs_client.hpp
++++ b/src/include/http/httpfs_client.hpp
+@@ -105,7 +105,6 @@ public:
+ 	static unique_ptr<HTTPFSParams> InitializeRawParameters(HTTPFSUtil &http_util, Context &context,
+ 	                                                        optional_ptr<FileLookupInfo> info);
+ 	unique_ptr<HTTPClient> InitializeClient(HTTPParams &http_params, const string &proto_host_port) override;
+-	void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) override;
+ 	//! Log each retried attempt of a request at the HTTPFS info log level.
+ 	void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) override;
+ 	HTTPTransportReusePolicy GetTransportReusePolicy() const override;
+diff --git a/test/unittest/s3/s3_sse_test.cpp b/test/unittest/s3/s3_sse_test.cpp
+index 4c281064590ac2f7fe0678ecb479bec8f3034092..8db98da0d9de79935319e7d81a2a3a23914dff18 100644
+--- a/test/unittest/s3/s3_sse_test.cpp
++++ b/test/unittest/s3/s3_sse_test.cpp
+@@ -274,6 +274,16 @@ SELECT count(*) FROM duckdb_logs_parsed('HTTP')
+ WHERE request.headers['%s'] = 'redacted'
+ )",
+ 	                                           SSE_C_KEY_HEADER)) > 0);
++
++	S3TestHelper::RequireQueryOk(con, "SET redact_http_logs=false");
++	S3TestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
++	REQUIRE(ReadOneByte(con, S3TestHelper::S3_PATH, false) == server.ObjectData().substr(0, 1));
++	S3TestHelper::RequireQueryOk(con, "COMMIT");
++	REQUIRE(QueryCount(con, StringUtil::Format(R"(
++SELECT count(*) FROM duckdb_logs_parsed('HTTP')
++WHERE request.headers['%s'] = '%s'
++)",
++	                                           SSE_C_KEY_HEADER, SSE_C_KEY)) > 0);
+ }
+ 
+ static void RunSSECustomerAlias(const string &client_implementation) {

@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/debug_functions.hpp"
 
 #include "duckdb/catalog/catalog.hpp"

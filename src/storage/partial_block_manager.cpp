@@ -28,9 +28,9 @@ public:
 	//! How many packables are residing in the current block.
 	idx_t UseCount() const;
 	//! Consume the source pin, adopting its buffer when eligible or copying otherwise.
-	BlockPointer Store(BlockPackable &packable, BufferHandle &&source, uint32_t byte_size);
+	BlockPointer Store(shared_ptr<BlockPackable> packable, BufferHandle &&source, uint32_t byte_size);
 	//! Borrow the source pin and copy its bytes into the packing buffer.
-	BlockPointer Store(BlockPackable &packable, const BufferHandle &source, uint32_t byte_size);
+	BlockPointer Store(shared_ptr<BlockPackable> packable, const BufferHandle &source, uint32_t byte_size);
 	//! Persist the block to disk and zero-initialize any tail free space without touching packables.
 	void Persist(Context &context, PartialBlockType type);
 	//! Finalize all packables with the persisted or in-memory block handle.
@@ -48,13 +48,14 @@ private:
 	//! Whether the source can serve as the packing buffer without an allocation or copy.
 	bool CanReuseBuffer(const BufferHandle &source);
 	//! Zero alignment padding and register an allocation whose bytes are already in the destination.
-	BlockPointer FinishStore(BlockPackable &packable, BufferHandle destination, uint32_t byte_size);
+	BlockPointer FinishStore(shared_ptr<BlockPackable> packable, BufferHandle destination, uint32_t byte_size);
 
 private:
 	BlockManager &block_manager;
 	//! The temporary packing buffer, replaced by a persistent handle when flushed to disk.
 	shared_ptr<BlockHandle> block_handle;
-	vector<std::pair<reference<BlockPackable>, uint32_t>> packables;
+	//! Pending packables and their offsets, kept alive until they are finalized or discarded.
+	vector<std::pair<shared_ptr<BlockPackable>, uint32_t>> packables;
 	//! The reserved database block id, or INVALID_BLOCK.
 	block_id_t block_id;
 	//! Next allocation offset, and also the current allocation size.
@@ -116,7 +117,7 @@ bool PartialBlock::CanReuseBuffer(const BufferHandle &source) {
 	return true;
 }
 
-BlockPointer PartialBlock::Store(BlockPackable &packable, BufferHandle &&source, uint32_t byte_size) {
+BlockPointer PartialBlock::Store(shared_ptr<BlockPackable> packable, BufferHandle &&source, uint32_t byte_size) {
 	BufferHandle owned_source(std::move(source));
 	D_ASSERT(owned_source.IsValid());
 	D_ASSERT(byte_size > 0);
@@ -125,12 +126,12 @@ BlockPointer PartialBlock::Store(BlockPackable &packable, BufferHandle &&source,
 	if (!block_handle && CanReuseBuffer(owned_source)) {
 		D_ASSERT(offset == 0);
 		block_handle = owned_source.GetBlockHandle();
-		return FinishStore(packable, std::move(owned_source), byte_size);
+		return FinishStore(std::move(packable), std::move(owned_source), byte_size);
 	}
-	return Store(packable, owned_source, byte_size);
+	return Store(std::move(packable), owned_source, byte_size);
 }
 
-BlockPointer PartialBlock::Store(BlockPackable &packable, const BufferHandle &source, uint32_t byte_size) {
+BlockPointer PartialBlock::Store(shared_ptr<BlockPackable> packable, const BufferHandle &source, uint32_t byte_size) {
 	D_ASSERT(source.IsValid());
 	D_ASSERT(byte_size > 0);
 	D_ASSERT(byte_size <= source.GetFileBuffer().Size());
@@ -150,11 +151,13 @@ BlockPointer PartialBlock::Store(BlockPackable &packable, const BufferHandle &so
 	}
 
 	memcpy(dst.GetDataMutable() + offset, source.Ptr(), byte_size);
-	packable.UsePackedCopy(block_handle, offset);
-	return FinishStore(packable, std::move(dst), byte_size);
+	packable->UsePackedCopy(block_handle, offset);
+	return FinishStore(std::move(packable), std::move(dst), byte_size);
 }
 
-BlockPointer PartialBlock::FinishStore(BlockPackable &packable, BufferHandle destination, uint32_t byte_size) {
+BlockPointer PartialBlock::FinishStore(shared_ptr<BlockPackable> packable, BufferHandle destination,
+                                       uint32_t byte_size) {
+	D_ASSERT(packable);
 	D_ASSERT(destination.IsValid());
 	D_ASSERT(destination.GetBlockHandle() == block_handle);
 	D_ASSERT(destination.GetFileBuffer().Size() == block_manager.GetBlockSize());
@@ -170,7 +173,7 @@ BlockPointer PartialBlock::FinishStore(BlockPackable &packable, BufferHandle des
 		memset(destination.GetDataMutable() + unaligned_size, 0, aligned_size - unaligned_size);
 	}
 
-	packables.emplace_back(packable, offset);
+	packables.emplace_back(std::move(packable), offset);
 	offset = NumericCast<uint32_t>(aligned_size);
 
 	if (block_id != INVALID_BLOCK && UseCount() > 1) {
@@ -227,7 +230,7 @@ void PartialBlock::Finalize() {
 	}
 
 	for (auto &[packable, packable_offset] : packables) {
-		packable.get().Finalize(block_handle, packable_offset);
+		packable->Finalize(block_handle, packable_offset);
 	}
 }
 
@@ -399,15 +402,15 @@ unique_ptr<PartialBlock> PartialBlockManager::RetainPartialBlock(unique_ptr<Part
 }
 
 template <class SOURCE>
-optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, BlockPackable &packable, SOURCE &&source,
-                                                          uint32_t byte_size) {
+optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, shared_ptr<BlockPackable> packable,
+                                                          SOURCE &&source, uint32_t byte_size) {
 	D_ASSERT(byte_size <= block_manager.GetBlockSize());
 
 	BlockPointer block_ptr;
 	if (byte_size > max_partial_block_size || max_use_count <= 1) {
 		// Non-reusable allocations never touch partially_filled_blocks, so skip partial_block_lock.
 		auto block_to_flush = CreatePartialBlock();
-		block_ptr = block_to_flush->Store(packable, std::forward<SOURCE>(source), byte_size);
+		block_ptr = block_to_flush->Store(std::move(packable), std::forward<SOURCE>(source), byte_size);
 		block_to_flush->Flush(context, partial_block_type);
 	} else {
 		unique_ptr<PartialBlock> block_to_flush;
@@ -418,7 +421,7 @@ optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, Bloc
 			if (!block) {
 				block = CreatePartialBlock();
 			}
-			block_ptr = block->Store(packable, std::forward<SOURCE>(source), byte_size);
+			block_ptr = block->Store(std::move(packable), std::forward<SOURCE>(source), byte_size);
 			block_to_flush = RetainPartialBlock(std::move(block));
 			if (block_to_flush) {
 				if (partial_block_type == PartialBlockType::IN_MEMORY_CHECKPOINT) {
@@ -459,15 +462,15 @@ optional<BlockPointer> PartialBlockManager::WriteInternal(Context &context, Bloc
 	return nullopt;
 }
 
-optional<BlockPointer> PartialBlockManager::Write(Context &context, BlockPackable &packable, BufferHandle &&source,
-                                                  uint32_t byte_size) {
+optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<BlockPackable> packable,
+                                                  BufferHandle &&source, uint32_t byte_size) {
 	BufferHandle owned_source(std::move(source));
-	return WriteInternal(context, packable, std::move(owned_source), byte_size);
+	return WriteInternal(context, std::move(packable), std::move(owned_source), byte_size);
 }
 
-optional<BlockPointer> PartialBlockManager::Write(Context &context, BlockPackable &packable, const BufferHandle &source,
-                                                  uint32_t byte_size) {
-	return WriteInternal(context, packable, source, byte_size);
+optional<BlockPointer> PartialBlockManager::Write(Context &context, shared_ptr<BlockPackable> packable,
+                                                  const BufferHandle &source, uint32_t byte_size) {
+	return WriteInternal(context, std::move(packable), source, byte_size);
 }
 
 BlockManager &PartialBlockManager::GetBlockManager() const {
