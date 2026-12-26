@@ -1193,3 +1193,34 @@ TEST_CASE("Test BaseAppender::Append to target DataChunk", "[appender]") {
 	REQUIRE(CHECK_COLUMN(result, 1, {42}));
 	REQUIRE(CHECK_COLUMN(result, 2, {Value()}));
 }
+
+TEST_CASE("QueryAppender rejects incomplete column types", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_THROWS_MATCHES(QueryAppender(con, "FROM appended_data", {LogicalType(LogicalTypeId::DECIMAL)}),
+	                       std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Contains("Cannot create an appender with a column of type")));
+	REQUIRE_THROWS_MATCHES(
+	    QueryAppender(con, "FROM appended_data", {LogicalType::LIST(LogicalType(LogicalTypeId::DECIMAL))}),
+	    std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                     Catch::Contains("Cannot create an appender with a column of type")));
+}
+
+TEST_CASE("Test adding a column after appending rows", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(a INTEGER, b VARCHAR)"));
+
+	Appender appender(con, "t");
+	appender.AppendRow(1, "one");
+	appender.AddColumn("b");
+	appender.AppendRow("two");
+	appender.Close();
+
+	auto result = con.Query("SELECT a, b FROM t ORDER BY b");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, Value()}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"one", "two"}));
+}

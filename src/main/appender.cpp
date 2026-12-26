@@ -743,6 +743,11 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
     : BaseAppender(Allocator::DefaultAllocator(), AppenderType::LOGICAL), context(con.context),
       query(std::move(query_p)), names(std::move(names_p)), table_name(std::move(table_name_p)) {
 	types = std::move(types_p);
+	for (auto &type : types) {
+		if (!type.IsComplete()) {
+			throw InvalidInputException("Cannot create an appender with a column of type %s", type);
+		}
+	}
 	flush_memory_threshold = (flush_memory_threshold_p == DConstants::INVALID_INDEX)
 	                             ? optional_idx::Invalid()
 	                             : optional_idx(flush_memory_threshold_p);
