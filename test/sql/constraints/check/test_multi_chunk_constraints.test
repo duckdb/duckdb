@@ -151,3 +151,20 @@ query IIIIII
 SELECT count(*), count(parsed), count(label), max(nested.a), max(items[2]), max(pair[2]) FROM gen_multi;
 ----
 7058	5010	5010	10009	10010	10010
+
+# Constant, constant NULL, and flat results reused within the same pipeline and constraint state.
+statement ok
+CREATE TABLE shapes (
+	id INTEGER,
+	a INTEGER,
+	items INTEGER[] GENERATED ALWAYS AS (CASE WHEN id < 2048 THEN [1, 2, 3] WHEN id < 4096 THEN NULL ELSE [a, id] END),
+	CHECK (CASE WHEN id < 2048 THEN true WHEN id < 4096 THEN NULL ELSE a >= 0 END)
+);
+
+statement ok
+INSERT INTO shapes (id, a) SELECT i, i FROM range(5000) t(i);
+
+statement error
+INSERT INTO shapes (id, a) SELECT i, CASE WHEN i = 4500 THEN -1 ELSE i END FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*

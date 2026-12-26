@@ -837,8 +837,9 @@ struct ConstraintState::ExecutionState {
 		physical_index_set_t bound_columns;
 		CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
 
-		auto executor = make_uniq<ExpressionExecutor>(context);
+		// The executor references the expressions of columns, so it must be destroyed first.
 		vector<GeneratedColumn> columns;
+		auto executor = make_uniq<ExpressionExecutor>(context);
 		auto &allocator = Allocator::Get(context);
 		for (auto &col : table.GetColumns().Logical()) {
 			if (!col.Generated()) {
@@ -847,8 +848,8 @@ struct ConstraintState::ExecutionState {
 			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
 			generated_check_binder.target_type = col.Type();
 			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
-			executor->AddExpression(*bound_expression);
 			columns.emplace_back(col.Logical(), std::move(bound_expression), VectorCache(allocator, col.Type().Copy()));
+			executor->AddExpression(*columns.back().expression);
 		}
 		generated_columns = std::move(columns);
 		generated_executor = std::move(executor);
