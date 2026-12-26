@@ -61,8 +61,7 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 					struct_writer.WriteNull();
 					expected_struct.emplace_back(struct_type);
 				} else if (i % 11 == 0) {
-					struct_writer.WriteValue(
-					    [](VectorWriter<string_t> &field_writer) { field_writer.WriteNull(); });
+					struct_writer.WriteValue([](VectorWriter<string_t> &field_writer) { field_writer.WriteNull(); });
 					expected_struct.push_back(Value::STRUCT(struct_type, {Value(LogicalType::VARCHAR)}));
 				} else {
 					const auto value = i % 5 == 0 ? "tiny" : "nested struct payload for relocation " + to_string(i);
@@ -125,8 +124,8 @@ TEST_CASE("Concurrent column scans repair relocated string heaps", "[column_data
 								for (idx_t i = 0; i < expected_col.size(); i++) {
 									const auto actual = collection.GetValue(col, i);
 									if (!Value::NotDistinctFrom(actual, expected_col[i])) {
-										errors[worker] = "incorrect GetValue at col " + to_string(col) + ", row " +
-										                 to_string(i);
+										errors[worker] =
+										    "incorrect GetValue at col " + to_string(col) + ", row " + to_string(i);
 										return;
 									}
 								}
