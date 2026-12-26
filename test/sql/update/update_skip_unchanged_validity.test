@@ -56,7 +56,7 @@ SELECT id, v, s, st.a, st.b FROM t WHERE id IN (1, 2048, 4096) ORDER BY id;
 
 # 3. Same-vector multi-segment check: all-valid Constant segment + appended NULL segment in the same row group
 statement ok
-ATTACH '{TEST_DIR}/update_skip_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'v1.4.0');
+ATTACH '{TEST_DIR}/update_skip_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'v1.4.0', vacuum_rebuild_indexes 0);
 
 statement ok
 SET force_compression = 'dict_fsst';
