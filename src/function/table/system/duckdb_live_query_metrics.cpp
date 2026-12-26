@@ -1,7 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

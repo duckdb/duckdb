@@ -1,0 +1,20 @@
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index 48515174345a..8da4b80560e4 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -132,12 +132,13 @@
+ #define CPPHTTPLIB_REQUEST_URI_MAX_LENGTH 8192
+ #endif
+ 
++// DuckDB allows large headers, including github.com's Content-Security-Policy.
+ #ifndef CPPHTTPLIB_HEADER_MAX_LENGTH
+-#define CPPHTTPLIB_HEADER_MAX_LENGTH 8192
++#define CPPHTTPLIB_HEADER_MAX_LENGTH 65536
+ #endif
+ 
+ #ifndef CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH
+-#define CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH 32768
++#define CPPHTTPLIB_RESPONSE_HEADER_MAX_LENGTH CPPHTTPLIB_HEADER_MAX_LENGTH
+ #endif
+ 
+ #ifndef CPPHTTPLIB_HEADER_MAX_COUNT
