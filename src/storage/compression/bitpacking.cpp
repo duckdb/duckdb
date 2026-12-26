@@ -9,7 +9,7 @@
 #include "duckdb/function/compression/compression.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/storage/compression/compression_segment_reader.hpp"
@@ -656,47 +656,9 @@ template <class T, class T_U = typename MakeUnsigned<T>::type>
 static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	D_ASSERT(!values.empty());
 
-#if DUCKDB_AUTOVEC_X86
-	// 4-lane prefix sum: one add+splat per 4 values instead of per value (1.6x on x86; a loss on NEON)
-	if constexpr (sizeof(T) == 4) {
-		auto lanes = reinterpret_cast<uint32_t *>(values.data());
-		const auto size = values.size();
-		UInt32x4 run = UInt32x4 {} + static_cast<uint32_t>(previous_value);
-		idx_t k = 0;
-		for (; k + 4 <= size; k += 4) {
-			UInt32x4 v;
-			memcpy(&v, lanes + k, 16);
-			v = PrefixSum(v) + run;
-			memcpy(lanes + k, &v, 16);
-			run = UInt32x4 {} + v[3];
-		}
-		uint32_t prev = run[0];
-		for (; k < size; k++) {
-			prev = lanes[k] += prev;
-		}
-		return static_cast<T>(prev);
-	}
-#endif
-
 	// Use unsigned arithmetic to avoid signed overflow on corrupt data.
-	auto udata = reinterpret_cast<T_U *>(values.data());
-	T_U carry = static_cast<T_U>(previous_value);
-
-	auto count = values.size();
-	const size_t UnrollQty = 4;
-	const size_t sz0 = (count / UnrollQty) * UnrollQty;
-	size_t i = 0;
-	for (; i < sz0; i += UnrollQty) {
-		carry = udata[i] += carry;
-		carry = udata[i + 1] += carry;
-		carry = udata[i + 2] += carry;
-		carry = udata[i + 3] += carry;
-	}
-	for (; i < count; ++i) {
-		carry = udata[i] += carry;
-	}
-
-	return values[count - 1];
+	return static_cast<T>(
+	    AutoVec::PrefixSum(reinterpret_cast<T_U *>(values.data()), values.size(), static_cast<T_U>(previous_value)));
 }
 
 template <class T, class T_S = typename MakeSigned<T>::type>
@@ -819,7 +781,6 @@ public:
 	//! Segment row count retained for consistent group bounds.
 	idx_t segment_count;
 
-	T decompression_buffer[BITPACKING_METADATA_GROUP_SIZE];
 	//! Scratch space for dense selections, which scan the whole range before gathering the selected rows.
 	unsafe_unique_array<T> select_buffer;
 	idx_t select_buffer_capacity = 0;
@@ -1035,6 +996,7 @@ public:
 			// DELTA_FOR must decode skipped values to retain the preceding delta.
 			D_ASSERT(current_group.metadata.mode == BitpackingMode::DELTA_FOR);
 
+			T decompression_buffer[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
 			while (skipped < skip_count) {
 				idx_t offset_in_compression_group =
 				    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
@@ -1146,12 +1108,12 @@ void BitpackingScanData(BitpackingScanState<T> &scan_state, idx_t scan_count, T 
 		} else {
 			to_scan = MinValue<idx_t>(to_scan, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
 			                                       offset_in_compression_group);
+			T decompression_buffer[BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE];
 			// Decompress compression algorithm to buffer
-			current_group.DecodeAlgorithmGroups(unsafe_array_ptr<T>(
-			    scan_state.decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+			current_group.DecodeAlgorithmGroups(
+			    unsafe_array_ptr<T>(decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
 
-			memcpy(current_result_ptr, scan_state.decompression_buffer + offset_in_compression_group,
-			       to_scan * sizeof(T));
+			memcpy(current_result_ptr, decompression_buffer + offset_in_compression_group, to_scan * sizeof(T));
 		}
 
 		if (current_group.metadata.mode == BitpackingMode::DELTA_FOR) {

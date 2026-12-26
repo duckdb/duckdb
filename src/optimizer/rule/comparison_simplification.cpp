@@ -123,6 +123,10 @@ static bool ConstantCastIsInvertible(ClientContext &context, BoundFunctionExpres
 		if (Value::NotDistinctFrom(*roundtrip, constant_value)) {
 			return true;
 		}
+		// only numeric casts round a non-matching constant to an adjacent source value
+		if (!target_type.IsNumeric() || !cast_type.IsNumeric()) {
+			return false;
+		}
 		return CompareWithRoundedConstant(expr, column_ref_left, *roundtrip > constant_value);
 	}
 	if (target_type.id() != LogicalTypeId::DATE || cast_type.id() != LogicalTypeId::TIMESTAMP) {
@@ -323,6 +327,11 @@ unique_ptr<Expression> ComparisonSimplificationRule::Apply(LogicalOperator &op, 
 		//! invertible in practice.
 		auto &cast_expression = column_ref_expr.Cast<BoundFunctionExpression>();
 		auto target_type = BoundCastExpression::SourceType(cast_expression);
+		if (BoundCastExpression::IsTryCast(cast_expression) &&
+		    BoundCastExpression::CastCanThrow(target_type, cast_expression.GetReturnType(), false)) {
+			// a TRY_CAST turns failing values into NULL, which is lost when the cast is removed
+			return nullptr;
+		}
 		auto &casts = CastFunctionSet::Get(GetContext());
 		if (!constant_value.IsNull() && IsEqualityComparisonType(expr.GetExpressionType()) &&
 		    BoundCastExpression::CastIsInvertibleForEquality(casts, target_type, cast_expression.GetReturnType())) {

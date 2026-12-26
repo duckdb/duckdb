@@ -1,0 +1,104 @@
+# name: test/sql/join/semianti/exact_prf_anti_scan_filter.test
+# description: Only a lossless prefix-range filter can reject rows at an anti join's probe scan
+# group: [semianti]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+CREATE TABLE probe AS
+SELECT CASE WHEN i%16=0 THEN NULL WHEN i%4=1 THEN i%4096*128+1 ELSE i%4096*128 END::INTEGER k
+FROM range(32768) t(i);
+
+statement ok
+CREATE TABLE build AS SELECT (i*128)::INTEGER k FROM range(4096) t(i);
+
+statement ok
+INSERT INTO build VALUES (NULL), (128);
+
+statement ok
+SET enable_profiling='no_output';
+
+statement ok
+PREPARE anti_count AS SELECT count(*), count(*) FILTER (WHERE p.k IS NULL)
+FROM probe p ANTI JOIN build b USING (k);
+
+query II
+EXECUTE anti_count;
+----
+10240	2048
+
+query II
+EXECUTE anti_count;
+----
+10240	2048
+
+# This plan check needs a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
+# The scan's row count depends on the vector size and is checked in exact_prf_anti_scan_filter_plan.test
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe p ANTI JOIN build b USING (k);
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "[^\n]*[.]probe"[^}]*"Dynamic Filters": [^}]*NOT IN PRF.*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+# Rebuild the bitmap for the next execution. The keys that used to fall in holes now match.
+statement ok
+UPDATE build SET k=k+1;
+
+query II
+EXECUTE anti_count;
+----
+24576	2048
+
+# Four adjacent integers share a bit. Rejecting every hit here would lose all the probes at k+1.
+statement ok
+CREATE TABLE coarse_probe AS SELECT CASE WHEN k%128=1 THEN (k-1)*8+1 ELSE k*8 END::INTEGER k FROM probe;
+
+statement ok
+CREATE TABLE coarse_build AS SELECT ((k-1)*8)::INTEGER k FROM build;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE p.k IS NULL) FROM coarse_probe p ANTI JOIN coarse_build b USING (k);
+----
+10240	2048
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM coarse_probe p ANTI JOIN coarse_build b USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+
+# Widen the build range of the same prepared join until adjacent probe keys share a bit.
+statement ok
+UPDATE build SET k=(k-1)*8;
+
+query II
+EXECUTE anti_count;
+----
+30720	2048
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE anti_count;
+----
+analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*
+
+# Distinct strings can have identical prefixes. A prefix hit cannot reject an anti probe.
+statement ok
+CREATE TABLE string_build AS SELECT 'same-prefix-' || i::VARCHAR k FROM range(4096) t(i);
+
+statement ok
+CREATE TABLE string_probe AS SELECT 'same-prefix-' || (i%8192)::VARCHAR k FROM range(32768) t(i);
+
+query I
+SELECT count(*) FROM string_probe p ANTI JOIN string_build b USING (k);
+----
+16384
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM string_probe p ANTI JOIN string_build b USING (k);
+----
+analyzed_plan	<!REGEX>:(?s).*NOT IN PRF.*

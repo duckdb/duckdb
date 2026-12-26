@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/assert.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -100,9 +101,18 @@ public:
 	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
 
 private:
+	static constexpr uint64_t WRITER_BIT = 1ULL << 0;
+	static constexpr uint64_t READER_UNIT = 1ULL << 1;
+	static constexpr uint64_t READER_MASK = ~WRITER_BIT;
+
+	bool TryLockSharedFast();
+	void LockSharedSlow();
+	void UnlockSharedSlow();
+
+	//! Bit 0 is set while any writer is active or waiting (writer_tickets != writers_done); bits 1..63 hold read_count
+	atomic<uint64_t> state {0};
 	annotated_mutex state_lock;
 	std::condition_variable state_cv;
-	idx_t read_count DUCKDB_GUARDED_BY(state_lock) = 0;
 	idx_t waiters DUCKDB_GUARDED_BY(state_lock) = 0;
 	bool writer_active DUCKDB_GUARDED_BY(state_lock) = false;
 	//! Incremented when a writer registers (blocking acquisition) or acquires (try/upgrade)
