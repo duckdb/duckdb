@@ -33,7 +33,7 @@ public:
 public:
 	explicit LogicalDependency(CatalogEntry &entry);
 	LogicalDependency();
-	LogicalDependency(optional_ptr<Catalog> catalog, CatalogEntryInfo entry, Identifier catalog_str);
+	DUCKDB_API LogicalDependency(optional_ptr<Catalog> catalog, CatalogEntryInfo entry, Identifier catalog_str);
 	bool operator==(const LogicalDependency &other) const;
 
 public:
@@ -42,11 +42,11 @@ public:
 };
 
 struct LogicalDependencyHashFunction {
-	uint64_t operator()(const LogicalDependency &a) const;
+	DUCKDB_API uint64_t operator()(const LogicalDependency &a) const;
 };
 
 struct LogicalDependencyEquality {
-	bool operator()(const LogicalDependency &a, const LogicalDependency &b) const;
+	DUCKDB_API bool operator()(const LogicalDependency &a, const LogicalDependency &b) const;
 };
 
 //! The LogicalDependencyList containing LogicalDependency objects, not looked up in the catalog yet
@@ -64,8 +64,8 @@ public:
 	DUCKDB_API void VerifyDependencies(Catalog &catalog, const Identifier &name);
 	void Serialize(Serializer &serializer) const;
 	static LogicalDependencyList Deserialize(Deserializer &deserializer);
-	bool operator==(const LogicalDependencyList &other) const;
-	const create_info_set_t &Set() const;
+	DUCKDB_API bool operator==(const LogicalDependencyList &other) const;
+	DUCKDB_API const create_info_set_t &Set() const;
 
 private:
 	create_info_set_t set;
