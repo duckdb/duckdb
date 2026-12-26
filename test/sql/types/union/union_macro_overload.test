@@ -171,3 +171,114 @@ query I
 SELECT list_u([union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB)]);
 ----
 valid
+
+# Explicit CAST, TRY_CAST, and INSERT with unions nested inside LIST, ARRAY, and STRUCT preserve legacy member promotion
+statement ok
+CREATE TABLE s_list (id INTEGER, l UNION(a INTEGER, b BLOB)[]);
+
+statement ok
+INSERT INTO s_list VALUES (1, [union_value(a := 1)]), (2, [union_value(b := 'xy'::BLOB)]);
+
+query I
+SELECT TRY_CAST(l AS UNION(w UNION(a BIGINT, b VARCHAR)[], y INTEGER)) FROM s_list ORDER BY id;
+----
+[1]
+[xy]
+
+query I
+SELECT CAST(l AS UNION(w UNION(a BIGINT, b VARCHAR)[], y INTEGER)) FROM s_list ORDER BY id;
+----
+[1]
+[xy]
+
+statement ok
+CREATE TABLE nested_list_target (u UNION(w UNION(a BIGINT, b VARCHAR)[], y INTEGER));
+
+statement ok
+INSERT INTO nested_list_target SELECT l FROM s_list ORDER BY id;
+
+query I
+SELECT u FROM nested_list_target ORDER BY u::VARCHAR;
+----
+[1]
+[xy]
+
+query I
+SELECT TRY_CAST(
+    array_value(union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB))
+    AS UNION(w UNION(a BIGINT, b VARCHAR)[1], y INTEGER)
+);
+----
+[xy]
+
+query I
+SELECT TRY_CAST(
+    {'u': union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB)}
+    AS UNION(w STRUCT(u UNION(a BIGINT, b VARCHAR)), y INTEGER)
+);
+----
+{'u': xy}
+
+query I
+SELECT CAST(
+    {'u': union_value(a := 1)::UNION(a INTEGER, b BLOB)}
+    AS UNION(w STRUCT(u UNION(a BIGINT, b VARCHAR)), y INTEGER)
+);
+----
+{'u': 1}
+
+statement ok
+CREATE TABLE nested_struct_target (u UNION(w STRUCT(u UNION(a BIGINT, b VARCHAR)), y INTEGER));
+
+statement ok
+INSERT INTO nested_struct_target VALUES ({'u': union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB)});
+
+query I
+SELECT u FROM nested_struct_target;
+----
+{'u': xy}
+
+# Competing target members with unions nested inside LIST still prefer the cheaper implicit member
+query I
+SELECT union_tag(
+    union_value(a := [union_value(p := 1)::UNION(p INTEGER, q BLOB)])
+    ::UNION(w UNION(a UNION(p HUGEINT, q VARCHAR)[]), v UNION(a UNION(p BIGINT, q BLOB)[]))
+);
+----
+v
+
+# Stored UNIQUE index over TRY_CAST of LIST of UNIONs stays consistent across reopen and DELETE
+statement ok
+ATTACH '{TEST_DIR}/union_nested_list_index.db' AS idx_db;
+
+statement ok
+CREATE TABLE idx_db.t (l UNION(a INTEGER, b BLOB)[]);
+
+statement ok
+INSERT INTO idx_db.t VALUES ([union_value(a := 1)]);
+
+statement ok
+CREATE UNIQUE INDEX i ON idx_db.t ((coalesce(union_extract(list_extract(union_extract(
+    TRY_CAST(l AS UNION(w UNION(a BIGINT, b VARCHAR)[])), 'w'), 1), 'a'), 0)));
+
+statement ok
+DETACH idx_db;
+
+statement ok
+ATTACH '{TEST_DIR}/union_nested_list_index.db' AS idx_db;
+
+statement error
+INSERT INTO idx_db.t VALUES ([union_value(a := 1)]);
+----
+Duplicate key
+
+statement ok
+DELETE FROM idx_db.t;
+
+query I
+SELECT count(*) FROM idx_db.t;
+----
+0
+
+statement ok
+DETACH idx_db;

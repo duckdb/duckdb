@@ -319,7 +319,7 @@ bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const Lo
 }
 
 int64_t CastFunctionSet::ImplicitCastCost(optional_ptr<ClientContext> context, const LogicalType &source,
-                                          const LogicalType &target) {
+                                          const LogicalType &target, UnionMemberRule union_rule) {
 	if (registration_probe && registration_probe->HasRegisteredCast(source, target)) {
 		registered_cast_found = true;
 	}
@@ -331,7 +331,7 @@ int64_t CastFunctionSet::ImplicitCastCost(optional_ptr<ClientContext> context, c
 		}
 	}
 	// if not, fallback to the default implicit cast rules
-	auto score = CastRules::ImplicitCast(source, target);
+	auto score = CastRules::ImplicitCast(source, target, union_rule);
 	if (score < 0 && source.id() != LogicalTypeId::BLOB && target.id() == LogicalTypeId::VARCHAR) {
 		bool old_implicit_casting = false;
 		if (context) {
@@ -348,13 +348,14 @@ int64_t CastFunctionSet::ImplicitCastCost(optional_ptr<ClientContext> context, c
 	return score;
 }
 
-int64_t CastFunctionSet::ImplicitCastCost(ClientContext &context, const LogicalType &source,
-                                          const LogicalType &target) {
-	return CastFunctionSet::Get(context).ImplicitCastCost(&context, source, target);
+int64_t CastFunctionSet::ImplicitCastCost(ClientContext &context, const LogicalType &source, const LogicalType &target,
+                                          UnionMemberRule union_rule) {
+	return CastFunctionSet::Get(context).ImplicitCastCost(&context, source, target, union_rule);
 }
 
-int64_t CastFunctionSet::ImplicitCastCost(DatabaseInstance &db, const LogicalType &source, const LogicalType &target) {
-	return CastFunctionSet::Get(db).ImplicitCastCost(nullptr, source, target);
+int64_t CastFunctionSet::ImplicitCastCost(DatabaseInstance &db, const LogicalType &source, const LogicalType &target,
+                                          UnionMemberRule union_rule) {
+	return CastFunctionSet::Get(db).ImplicitCastCost(nullptr, source, target, union_rule);
 }
 
 static BoundCastInfo MapCastFunction(BindCastInput &input, const LogicalType &source, const LogicalType &target) {
