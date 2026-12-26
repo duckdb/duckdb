@@ -120,3 +120,9 @@ query II
 EXPLAIN (FORMAT JSON) WITH s AS (SELECT g + 1 AS a, 7 AS b FROM t) SELECT a, b FROM s;
 ----
 physical_plan	<!REGEX>:.*"name":\s*"PROJECTION".*"name":\s*"PROJECTION".*
+
+# The constant is added above the sort, not carried through it.
+query II
+EXPLAIN (FORMAT JSON) SELECT g, 'tag' AS k FROM t ORDER BY h;
+----
+physical_plan	<!REGEX>:.*"name":\s*"ORDER_BY".*"name":\s*"PROJECTION".*

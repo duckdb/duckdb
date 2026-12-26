@@ -60,7 +60,44 @@ static bool CanPropagateConstants(const LogicalOperator &op) {
 	}
 }
 
-void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const ConstantMap &constants) {
+static bool PreservesPassthroughOnly(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_LIMIT:
+	case LogicalOperatorType::LOGICAL_INSERT:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	case LogicalOperatorType::LOGICAL_EXPLAIN:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool KeepPassthroughReferences(const LogicalOperator &op, bool only_passed_through) {
+	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.empty()) {
+		return false;
+	}
+	// A projection that computes anything cannot become an identity projection.
+	for (auto &expr : op.expressions) {
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return false;
+		}
+	}
+	switch (op.children[0]->type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		// Later optimizers can follow the reference to the constant below.
+		return true;
+	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
+		// Later optimizers do not look into VALUES.
+		return only_passed_through;
+	default:
+		// A sort or a join would have to carry the constant column.
+		return false;
+	}
+}
+
+void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const ConstantMap &constants,
+                                             bool only_passed_through) {
 	if (constants.empty()) {
 		return;
 	}
@@ -90,7 +127,7 @@ void ConstantPropagation::RewriteExpressions(LogicalOperator &op, const Constant
 		}
 		return;
 	}
-	const bool keep_passthrough_refs = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+	const bool keep_passthrough_refs = KeepPassthroughReferences(op, only_passed_through);
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expr) {
 		// Keep pass-through column references in projections so identity projections can still be omitted.
 		if (keep_passthrough_refs && (*expr)->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
@@ -159,22 +196,23 @@ ConstantPropagation::ConstantMap ConstantPropagation::GetOutputConstants(Logical
 	return result;
 }
 
-ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator &op) {
+ConstantPropagation::ConstantMap ConstantPropagation::Propagate(LogicalOperator &op, bool only_passed_through) {
+	const bool child_only_passed_through = only_passed_through && PreservesPassthroughOnly(op);
 	ConstantMap constants;
 	for (auto &child : op.children) {
-		auto child_constants = Propagate(*child);
+		auto child_constants = Propagate(*child, child_only_passed_through);
 		constants.insert(child_constants.begin(), child_constants.end());
 	}
 	if (!CanPropagateConstants(op)) {
 		return {};
 	}
 
-	RewriteExpressions(op, constants);
+	RewriteExpressions(op, constants, only_passed_through);
 	return GetOutputConstants(op, constants);
 }
 
 void ConstantPropagation::Optimize(LogicalOperator &op) {
-	Propagate(op);
+	Propagate(op, true);
 }
 
 } // namespace duckdb
