@@ -632,18 +632,18 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.GetPath()).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.GetPath()).last_modification_time;
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	int fd = handle.Cast<UnixFileHandle>().fd;
+	return StatsInternal(fd, handle.GetPath()).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
@@ -1510,13 +1510,13 @@ bool LocalFileSystem::Trim(FileHandle &handle, idx_t offset_bytes, idx_t length_
 }
 
 int64_t LocalFileSystem::GetFileSize(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_size;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.GetPath()).file_size;
 }
 
 timestamp_t LocalFileSystem::GetLastModifiedTime(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.last_modification_time;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.GetPath()).last_modification_time;
 }
 
 void LocalFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
@@ -1765,8 +1765,8 @@ void LocalFileSystem::MoveFile(Context &context, const string &source, const str
 }
 
 FileType LocalFileSystem::GetFileType(FileHandle &handle) {
-	const auto file_metadata = Stats(handle);
-	return file_metadata.file_type;
+	HANDLE hFile = handle.Cast<WindowsFileHandle>().fd;
+	return StatsInternal(hFile, handle.GetPath()).file_type;
 }
 
 FileMetadata LocalFileSystem::Stats(FileHandle &handle) {
