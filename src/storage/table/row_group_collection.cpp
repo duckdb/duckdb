@@ -936,18 +936,21 @@ void RowGroupCollection::FinalizeAppend(TransactionData transaction, TableAppend
 	Verify();
 }
 
-void RowGroupCollection::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
+bool RowGroupCollection::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
 	auto row_groups = GetRowGroups();
 	auto row_group = row_groups->GetSegment(row_start);
 	D_ASSERT(row_group);
 	idx_t current_row = row_start;
 	idx_t remaining = count;
+	bool completed_vector = false;
 	while (true) {
 		auto &current_row_group = row_group->GetNode();
 		idx_t start_in_row_group = current_row - row_group->GetRowStart();
 		idx_t append_count = MinValue<idx_t>(current_row_group.count - start_in_row_group, remaining);
 
-		current_row_group.CommitAppend(commit_id, start_in_row_group, append_count);
+		if (current_row_group.CommitAppend(commit_id, start_in_row_group, append_count)) {
+			completed_vector = true;
+		}
 
 		current_row += append_count;
 		remaining -= append_count;
@@ -956,6 +959,7 @@ void RowGroupCollection::CommitAppend(transaction_t commit_id, idx_t row_start, 
 		}
 		row_group = row_groups->GetNextSegment(*row_group);
 	}
+	return completed_vector;
 }
 
 void RowGroupCollection::RevertAppendInternal(idx_t new_end_idx) {

@@ -242,8 +242,8 @@ public:
 
 	//! Append count rows to the version info
 	void AppendVersionInfo(TransactionData transaction, idx_t count);
-	//! Commit a previous append made by RowGroup::AppendVersionInfo
-	void CommitAppend(transaction_t commit_id, idx_t start, idx_t count);
+	//! Commit a previous append made by RowGroup::AppendVersionInfo; returns true if CleanupAppend has work to do
+	bool CommitAppend(transaction_t commit_id, idx_t start, idx_t count);
 	//! Revert a previous append made by RowGroup::AppendVersionInfo
 	void RevertAppend(idx_t new_count);
 	//! Clean up append states that can either be compressed or deleted

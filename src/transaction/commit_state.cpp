@@ -399,7 +399,9 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 		auto info = reinterpret_cast<AppendInfo *>(data);
 		VerifyTableNotModified(*info->table, transaction.GetTransactionId());
 		// mark the tuples as committed
-		info->table->GetStorage().CommitAppend(commit_id, info->start_row, info->count);
+		if (info->table->GetStorage().CommitAppend(commit_id, info->start_row, info->count)) {
+			commit_info.has_append_cleanup = true;
+		}
 		break;
 	}
 	case UndoFlags::DELETE_TUPLE: {

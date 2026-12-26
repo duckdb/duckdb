@@ -150,7 +150,8 @@ public:
 	optional_idx Append(DataChunk &chunk, TableAppendState &state);
 	//! FinalizeAppend flushes an append with a variable number of rows.
 	void FinalizeAppend(TransactionData transaction, TableAppendState &state);
-	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! Commit the append; returns true if any vector was filled and needs CleanupAppend
+	bool CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
 	void RevertAppendInternal(idx_t start_row);
 	//! Reverts an append that failed before it was finalized
 	void RevertFailedAppend(TableAppendState &state);
