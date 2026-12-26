@@ -174,7 +174,8 @@ def configure_extension_groups(
     for group in groups:
         config = {"config": f"duckdb/.github/config/{EXTENSION_GROUP_CONFIGS[group]}"}
         if group in MAIN_EXTENSION_GROUPS:
-            config.update(extra_toolchains="unixodbc;parser_tools", opt_in_archs=opt_in_archs, toolchain="main")
+            extra_toolchains = "parser_tools" if group == "core" else "unixodbc;parser_tools"
+            config.update(extra_toolchains=extra_toolchains, opt_in_archs=opt_in_archs, toolchain="main")
             if group not in expanded_groups:
                 config.update(default_exclude_archs=LINUX_AMD64_ONLY_EXCLUDE_ARCHS, opt_in_archs="")
         else:
