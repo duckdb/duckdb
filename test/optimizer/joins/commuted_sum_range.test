@@ -1,0 +1,61 @@
+# name: test/optimizer/joins/commuted_sum_range.test
+# description: Preserve integer range uniqueness through windows and materialized CTEs
+# group: [joins]
+
+statement ok
+SET explain_output='optimized_only';
+
+statement ok
+CREATE VIEW window_positions AS SELECT range AS pos, row_number() OVER () AS rn FROM range(6000);
+
+statement ok
+CREATE VIEW materialized_positions AS WITH r AS MATERIALIZED (SELECT * FROM range(6000)) SELECT * FROM r;
+
+statement ok
+CREATE VIEW descending_positions AS SELECT generate_series AS pos, row_number() OVER () AS rn FROM generate_series(5999, 0, -1);
+
+statement ok
+CREATE VIEW repeated_positions AS SELECT range % 20 AS pos, row_number() OVER () AS rn FROM range(6000);
+
+foreach lhs,rhs a.pos,c.d c.d,a.pos
+
+foreach input window_positions materialized_positions descending_positions
+
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"600000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN {input} a(pos)
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+119810
+
+endloop
+
+# A non-injective projection loses uniqueness even when the window preserves rows.
+query II
+EXPLAIN (FORMAT JSON)
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN repeated_positions a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+logical_opt	<REGEX>:.*"Join Type":\s*"INNER"[^}]*"Estimated Cardinality":\s*"180000000".*
+
+query I
+SELECT count(*)
+FROM range(20) c(d)
+CROSS JOIN repeated_positions a
+JOIN range(6000) b(pos) ON b.pos = {lhs} + {rhs};
+----
+120000
+
+endloop

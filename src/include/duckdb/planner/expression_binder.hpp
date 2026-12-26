@@ -122,6 +122,8 @@ public:
 	optional_ptr<vector<DummyBinding>> lambda_bindings;
 	//! The number of (outer) lambda bindings whose parameters can not be referenced, e.g. inside an aggregate
 	idx_t inaccessible_lambda_binding_count = 0;
+	//! Whether it is a window function that makes them inaccessible
+	bool lambda_bindings_inaccessible_in_window = false;
 
 public:
 	unique_ptr<Expression> Bind(const ParsedExpression &expr, optional_ptr<LogicalType> result_type = nullptr,
@@ -251,6 +253,8 @@ public:
 	//! FIXME: Generalise this for extensibility.
 	//! Recursively replaces macro parameters with the provided input parameters.
 	void ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr, vector<identifier_set_t> &lambda_params);
+	//! Replaces macro parameters in a query node, including the bodies of the macros of its WITH clauses
+	void ReplaceMacroParameters(QueryNode &node, vector<identifier_set_t> &lambda_params);
 	//! Enables special-handling of lambda parameters during macro replacement by tracking them in the lambda_params
 	//! vector.
 	void ReplaceMacroParametersInLambda(FunctionExpression &function, vector<identifier_set_t> &lambda_params);
@@ -385,6 +389,17 @@ protected:
 	                               const LambdaSyntaxType syntax_type);
 
 	virtual void ThrowIfUnnestInLambda(const ColumnBinding &column_binding);
+};
+
+//! Makes the parameters of the lambdas around an aggregate or a window function inaccessible while it is bound.
+//! Such a function is computed over the rows of the query, not over the elements a lambda is applied to
+struct InaccessibleLambdaBindings {
+	InaccessibleLambdaBindings(ExpressionBinder &binder, bool in_window);
+	~InaccessibleLambdaBindings();
+
+	ExpressionBinder &binder;
+	idx_t previous_count;
+	bool previous_in_window;
 };
 
 } // namespace duckdb

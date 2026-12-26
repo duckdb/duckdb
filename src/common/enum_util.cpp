@@ -1159,9 +1159,68 @@ template CAPIResultSetType EnumUtil::FromString<CAPIResultSetType>(const char *v
 
 namespace {
 template <>
+struct EnumStringInfo<CSVColumnCountMismatch> {
+	static constexpr const char *NAME = "CSVColumnCountMismatch";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::THROW), "THROW" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::PAD), "PAD" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::TRUNCATE), "TRUNCATE" },
+		{ static_cast<uint32_t>(CSVColumnCountMismatch::PAD_AND_TRUNCATE), "PAD_AND_TRUNCATE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<CSVColumnCountMismatch>(CSVColumnCountMismatch value);
+template CSVColumnCountMismatch EnumUtil::FromString<CSVColumnCountMismatch>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<CSVEmbeddedQuotes> {
+	static constexpr const char *NAME = "CSVEmbeddedQuotes";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVEmbeddedQuotes::NONE), "NONE" },
+		{ static_cast<uint32_t>(CSVEmbeddedQuotes::DOUBLED), "DOUBLED" },
+		{ static_cast<uint32_t>(CSVEmbeddedQuotes::TOGGLE), "TOGGLE" },
+		{ static_cast<uint32_t>(CSVEmbeddedQuotes::DOUBLED_TOGGLE), "DOUBLED_TOGGLE" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<CSVEmbeddedQuotes>(CSVEmbeddedQuotes value);
+template CSVEmbeddedQuotes EnumUtil::FromString<CSVEmbeddedQuotes>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<CSVEscapeMode> {
+	static constexpr const char *NAME = "CSVEscapeMode";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVEscapeMode::QUOTED), "QUOTED" },
+		{ static_cast<uint32_t>(CSVEscapeMode::ANYWHERE), "ANYWHERE" },
+		{ static_cast<uint32_t>(CSVEscapeMode::QUOTES_ONLY), "QUOTES_ONLY" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<CSVEscapeMode>(CSVEscapeMode value);
+template CSVEscapeMode EnumUtil::FromString<CSVEscapeMode>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<CSVState> {
 	static constexpr const char *NAME = "CSVState";
-	static constexpr uint32_t COUNT = 19;
+	static constexpr uint32_t COUNT = 26;
 	static const StringUtil::EnumStringLiteral *Values() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(CSVState::STANDARD), "STANDARD" },
@@ -1182,7 +1241,14 @@ struct EnumStringInfo<CSVState> {
 		{ static_cast<uint32_t>(CSVState::STANDARD_NEWLINE), "STANDARD_NEWLINE" },
 		{ static_cast<uint32_t>(CSVState::UNQUOTED_ESCAPE), "UNQUOTED_ESCAPE" },
 		{ static_cast<uint32_t>(CSVState::ESCAPED_RETURN), "ESCAPED_RETURN" },
-		{ static_cast<uint32_t>(CSVState::MAYBE_QUOTED), "MAYBE_QUOTED" }
+		{ static_cast<uint32_t>(CSVState::MAYBE_QUOTED), "MAYBE_QUOTED" },
+		{ static_cast<uint32_t>(CSVState::FIELD_START), "FIELD_START" },
+		{ static_cast<uint32_t>(CSVState::FIELD_QUOTE), "FIELD_QUOTE" },
+		{ static_cast<uint32_t>(CSVState::STANDARD_NO_FIELD), "STANDARD_NO_FIELD" },
+		{ static_cast<uint32_t>(CSVState::QUOTED_NO_FIELD), "QUOTED_NO_FIELD" },
+		{ static_cast<uint32_t>(CSVState::ESCAPE_NO_FIELD), "ESCAPE_NO_FIELD" },
+		{ static_cast<uint32_t>(CSVState::UNQUOTED_IN_FIELD), "UNQUOTED_IN_FIELD" },
+		{ static_cast<uint32_t>(CSVState::QUOTED_CARRIAGE_RETURN), "QUOTED_CARRIAGE_RETURN" }
 	};
 	return values;
 	}
@@ -1191,6 +1257,25 @@ struct EnumStringInfo<CSVState> {
 
 template const char *EnumUtil::ToChars<CSVState>(CSVState value);
 template CSVState EnumUtil::FromString<CSVState>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<CSVUnterminatedQuote> {
+	static constexpr const char *NAME = "CSVUnterminatedQuote";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CSVUnterminatedQuote::THROW), "THROW" },
+		{ static_cast<uint32_t>(CSVUnterminatedQuote::VALUE), "VALUE" },
+		{ static_cast<uint32_t>(CSVUnterminatedQuote::NULL_AT_LINE_END), "NULL_AT_LINE_END" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<CSVUnterminatedQuote>(CSVUnterminatedQuote value);
+template CSVUnterminatedQuote EnumUtil::FromString<CSVUnterminatedQuote>(const char *value);
 
 namespace {
 template <>
@@ -3341,6 +3426,25 @@ template HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const
 
 namespace {
 template <>
+struct EnumStringInfo<HTTPErrorPolicy> {
+	static constexpr const char *NAME = "HTTPErrorPolicy";
+	static constexpr uint32_t COUNT = 3;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_ALL_ERRORS), "THROW_ALL_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::THROW_REQUEST_ERRORS), "THROW_REQUEST_ERRORS" },
+		{ static_cast<uint32_t>(HTTPErrorPolicy::RETURN_ERRORS), "RETURN_ERRORS" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPErrorPolicy>(HTTPErrorPolicy value);
+template HTTPErrorPolicy EnumUtil::FromString<HTTPErrorPolicy>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<HTTPRequestErrorType> {
 	static constexpr const char *NAME = "HTTPRequestErrorType";
 	static constexpr uint32_t COUNT = 6;
@@ -3363,6 +3467,26 @@ template HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const c
 
 namespace {
 template <>
+struct EnumStringInfo<HTTPResponseAction> {
+	static constexpr const char *NAME = "HTTPResponseAction";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPResponseAction::CONTINUE), "CONTINUE" },
+		{ static_cast<uint32_t>(HTTPResponseAction::BUFFER), "BUFFER" },
+		{ static_cast<uint32_t>(HTTPResponseAction::STOP), "STOP" },
+		{ static_cast<uint32_t>(HTTPResponseAction::BUFFER_BOUNDED), "BUFFER_BOUNDED" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPResponseAction>(HTTPResponseAction value);
+template HTTPResponseAction EnumUtil::FromString<HTTPResponseAction>(const char *value);
+
+namespace {
+template <>
 struct EnumStringInfo<HTTPRetryOutcomeOwner> {
 	static constexpr const char *NAME = "HTTPRetryOutcomeOwner";
 	static constexpr uint32_t COUNT = 2;
@@ -3378,6 +3502,26 @@ struct EnumStringInfo<HTTPRetryOutcomeOwner> {
 
 template const char *EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
 template HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
+
+namespace {
+template <>
+struct EnumStringInfo<HTTPRetryStopReason> {
+	static constexpr const char *NAME = "HTTPRetryStopReason";
+	static constexpr uint32_t COUNT = 4;
+	static const StringUtil::EnumStringLiteral *Values() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(HTTPRetryStopReason::NONE), "NONE" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::RETRY_LIMIT), "RETRY_LIMIT" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::HOST_QUOTA), "HOST_QUOTA" },
+		{ static_cast<uint32_t>(HTTPRetryStopReason::CORRECTION_LIMIT), "CORRECTION_LIMIT" }
+	};
+	return values;
+	}
+};
+}
+
+template const char *EnumUtil::ToChars<HTTPRetryStopReason>(HTTPRetryStopReason value);
+template HTTPRetryStopReason EnumUtil::FromString<HTTPRetryStopReason>(const char *value);
 
 namespace {
 template <>

@@ -87,30 +87,19 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructExtract(unique_ptr<Par
 	return std::move(extract_fun);
 }
 
-// Build the candidate table-qualification interpretations for a reference "[qualifiers...].table", in precedence
-// order (most top-level first): "catalog + schema path" before "schema path only".
-static vector<BindingAlias> GetTableQualifications(const vector<Identifier> &names, idx_t table_index) {
-	auto result = vector<BindingAlias>::WithCapacity(table_index >= 1 ? 2 : 1);
-	auto &table = names[table_index];
-	if (table.empty()) {
-		// tables cannot have an empty name
-		return result;
-	}
-	if (table_index >= 1) {
-		// interpret names[0] as the catalog and names[1..table_index-1] as the schema path
-		auto schema_path = vector<Identifier>::WithCapacity(table_index - 1);
-		for (idx_t i = 1; i < table_index; i++) {
-			schema_path.push_back(names[i]);
+// qualify names[table_index] with the non-empty names before it, names[0] being the catalog if has_catalog is set
+static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_t table_index, bool has_catalog) {
+	D_ASSERT(!has_catalog || table_index >= 1);
+	D_ASSERT(!names[table_index].empty());
+	const idx_t path_start = has_catalog ? 1 : 0;
+	auto path = vector<Identifier>::WithCapacity(table_index + 1 - path_start);
+	for (idx_t i = path_start; i < table_index; i++) {
+		if (!names[i].empty()) {
+			path.push_back(names[i]);
 		}
-		result.emplace_back(names[0], std::move(schema_path), table);
 	}
-	// interpret all qualifiers as a (nested) schema path with no catalog
-	auto schema_path = vector<Identifier>::WithCapacity(table_index);
-	for (idx_t i = 0; i < table_index; i++) {
-		schema_path.push_back(names[i]);
-	}
-	result.emplace_back(Identifier(), std::move(schema_path), table);
-	return result;
+	path.push_back(names[table_index]);
+	return BindingAlias::FromPath(has_catalog ? names[0] : Identifier(), std::move(path));
 }
 
 unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref) {
@@ -120,7 +109,13 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefEx
 	ErrorData error;
 	optional_ptr<Binding> binding;
 	auto &names = col_ref.ColumnNames();
-	for (auto &alias : GetTableQualifications(names, names.size() - 1)) {
+	const idx_t table_index = names.size() - 1;
+	if (names[table_index].empty()) {
+		return nullptr;
+	}
+	const idx_t num_candidates = table_index >= 1 ? 2 : 1;
+	for (idx_t candidate_idx = 0; candidate_idx < num_candidates; candidate_idx++) {
+		auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
 		binding = binder.bind_context.GetBinding(alias, error);
 		if (binding) {
 			break;
@@ -135,7 +130,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefEx
 	vector<FunctionArgument> child_expressions;
 	child_expressions.reserve(column_names.size());
 	for (const auto &column_name : column_names) {
-		auto ref = binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name,
+		auto ref = binder.bind_context.CreateColumnReference(*binding, column_name,
 		                                                     ColumnBindType::DO_NOT_EXPAND_GENERATED_COLUMNS);
 		child_expressions.emplace_back(column_name, std::move(ref));
 	}
@@ -183,12 +178,12 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnName(const ParsedExpr
 
 	// bind as a macro column
 	if (is_macro_column) {
-		return binder.bind_context.CreateColumnReference(binder.macro_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(*binder.macro_binding, column_name);
 	}
 
 	// bind as a regular column
 	if (table_binding) {
-		return binder.bind_context.CreateColumnReference(table_binding->GetBindingAlias(), column_name);
+		return binder.bind_context.CreateColumnReference(*table_binding, column_name);
 	}
 
 	// it's not, find candidates and error
@@ -452,25 +447,29 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	// try each possible table position, from the most-qualified (table furthest to the right) to the least
 	for (idx_t table_index = names.size() - 2;; table_index--) {
 		auto &column_name = names[table_index + 1];
-		for (auto &alias : GetTableQualifications(names, table_index)) {
-			ErrorData attempt_error;
-			auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
-			if (binding) {
-				struct_extract_start = table_index + 2;
-				return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), column_name);
-			}
-			idx_t priority = 0;
-			if (TableBindingExists(alias)) {
-				// the full qualification matched a binding, but it has no such column
-				priority = 2;
-			} else if (TableNameExists(alias.GetAlias())) {
-				// the table name matches a binding, but the catalog/schema qualification does not
-				priority = 1;
-			}
-			// prefer the first (most-qualified) error of the highest priority we have seen
-			if (priority > best_error_priority || (priority == best_error_priority && !best_error.HasError())) {
-				best_error = std::move(attempt_error);
-				best_error_priority = priority;
+		if (!names[table_index].empty()) {
+			const idx_t num_candidates = table_index >= 1 ? 2 : 1;
+			for (idx_t candidate_idx = 0; candidate_idx < num_candidates; candidate_idx++) {
+				auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
+				ErrorData attempt_error;
+				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
+				if (binding) {
+					struct_extract_start = table_index + 2;
+					return binder.bind_context.CreateColumnReference(*binding, column_name);
+				}
+				idx_t priority = 0;
+				if (TableBindingExists(alias)) {
+					// the full qualification matched a binding, but it has no such column
+					priority = 2;
+				} else if (TableNameExists(alias.GetAlias())) {
+					// the table name matches a binding, but the catalog/schema qualification does not
+					priority = 1;
+				}
+				// prefer the first (most-qualified) error of the highest priority we have seen
+				if (priority > best_error_priority || (priority == best_error_priority && !best_error.HasError())) {
+					best_error = std::move(attempt_error);
+					best_error_priority = priority;
+				}
 			}
 		}
 		if (table_index == 0) {
@@ -588,7 +587,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameInternal(const Co
 		auto binding = binder.GetMatchingBinding(col_ref.ColumnNames()[0], col_ref.ColumnNames()[1], error);
 		if (binding) {
 			// it is! return the column reference directly
-			return binder.bind_context.CreateColumnReference(binding->GetBindingAlias(), col_ref.GetColumnName());
+			return binder.bind_context.CreateColumnReference(*binding, col_ref.GetColumnName());
 		}
 
 		// otherwise check if we can turn this into a struct extract

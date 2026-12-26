@@ -1,4 +1,5 @@
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -721,8 +722,18 @@ BoundStatement Binder::BindCopyFrom(CopyStatement &stmt, const CopyFunction &fun
 	if (function_data && !function_data->SupportStatementCache()) {
 		SetAlwaysRequireRebind();
 	}
-	auto get = make_uniq<LogicalGet>(source_bindings[0].table_index, BoundTableFunction(copy_from_function),
-	                                 std::move(function_data), expected_types, expected_names);
+	unique_ptr<LogicalGet> get;
+	if (input.call) {
+		// scan the call the bind resolved, as a SQL call is scanned
+		auto &call = *input.call;
+		get = make_uniq<LogicalGet>(source_bindings[0].table_index, std::move(call.function), std::move(function_data),
+		                            expected_types, expected_names);
+		get->parameters = std::move(call.parameters);
+		get->named_parameters = std::move(call.named_parameters);
+	} else {
+		get = make_uniq<LogicalGet>(source_bindings[0].table_index, BoundTableFunction(copy_from_function),
+		                            std::move(function_data), expected_types, expected_names);
+	}
 	for (idx_t i = 0; i < expected_types.size(); i++) {
 		get->AddColumnId(i);
 	}

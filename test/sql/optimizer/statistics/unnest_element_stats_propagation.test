@@ -93,6 +93,18 @@ EXPLAIN SELECT x FROM (SELECT unnest([NULL::INT, NULL]) AS x) WHERE x IS NOT NUL
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
+# a truncated max stays above the exact values it is a prefix of
+query I
+SELECT count(*) FROM (SELECT unnest(['bbbbbbbbbbbbc', 'bbbbbbbbbbbb' || repeat('z', 100000)]) AS x) WHERE x > 'bbbbbbbbbbbbc';
+----
+1
+
+# the bounds of TYPE elements are their serialized bytes, also when they are not inlined
+query I
+SELECT count(*) FROM (SELECT unnest([get_type(1), NULL, get_type('a'), get_type({'a': 1, 'b': 'x', 'c': [1.5]})]) AS x) WHERE x = get_type(1);
+----
+1
+
 # several unnests in one operator pad the shorter lists with NULL
 query II
 SELECT unnest([1, 2, 3]) a, unnest([7]) b;

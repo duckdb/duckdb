@@ -176,6 +176,16 @@ PEGTransformerFactory::TransformGenericCopyOptionExpression(PEGTransformer &tran
 	return result;
 }
 
+// A keyword that does not parse as an expression, such as BINARY in FORMAT BINARY, is read like a bare column name in
+// the same place, e.g. the csv in FORMAT csv.
+GenericCopyOptionValue PEGTransformerFactory::TransformGenericCopyOptionKeyword(PEGTransformer &transformer,
+                                                                                const string &col_label) {
+	GenericCopyOptionValue result;
+	result.has_value = true;
+	result.expression = make_uniq<ColumnRefExpression>(Identifier(col_label));
+	return result;
+}
+
 vector<OrderByNode> PEGTransformerFactory::TransformGenericCopyOptionParenthesizedExpressionList(
     PEGTransformer &transformer, vector<OrderByNode> order_by_expression_list) {
 	return order_by_expression_list;

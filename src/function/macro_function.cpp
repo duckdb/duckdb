@@ -334,6 +334,24 @@ MacroFunction::GetPositionalParametersForSerialization(Serializer &serializer) c
 }
 
 void MacroFunction::FinalizeDeserialization() {
+	// the definition is read from user data, so its shape is checked before it is used
+	for (auto &parameter : parameters) {
+		if (!parameter || parameter->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+			throw SerializationException("Failed to deserialize macro: a parameter is not a column reference");
+		}
+	}
+	for (auto &kv : default_parameters) {
+		if (!kv.second) {
+			throw SerializationException("Failed to deserialize macro: missing default value for parameter %s",
+			                             kv.first);
+		}
+	}
+	if (type == MacroType::SCALAR_MACRO && !Cast<ScalarMacroFunction>().expression) {
+		throw SerializationException("Failed to deserialize macro: missing macro body");
+	}
+	if (type == MacroType::TABLE_MACRO && !Cast<TableMacroFunction>().query_node) {
+		throw SerializationException("Failed to deserialize macro: missing macro body");
+	}
 	// In older versions of DuckDB, parameters with defaults were not stored in "parameters", this adds them
 	for (auto &kv : default_parameters) {
 		bool found = false;

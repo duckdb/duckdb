@@ -14,6 +14,22 @@
 
 namespace duckdb {
 
+//! Check the first bit_count bits, ignoring any remaining bits in the last word.
+inline bool AllBitsSet(const uint64_t *words, idx_t bit_count) {
+	const auto full_words = bit_count / 64;
+	for (idx_t i = 0; i < full_words; i++) {
+		if (words[i] != ~uint64_t(0)) {
+			return false;
+		}
+	}
+	const auto remaining = bit_count % 64;
+	if (remaining == 0) {
+		return true;
+	}
+	const auto mask = (uint64_t(1) << remaining) - 1;
+	return (words[full_words] & mask) == mask;
+}
+
 template <class T>
 struct CountZeros {};
 

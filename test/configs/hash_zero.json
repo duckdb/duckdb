@@ -135,6 +135,7 @@
         "test/optimizer/setop_all_aggregate.test",
         "test/optimizer/shared_key_domain_plan.test",
         "test/optimizer/statistics/constant_membership_estimate.test",
+        "test/optimizer/statistics/full_join_cardinality.test",
         "test/optimizer/statistics/scan_selectivity_zonemaps_guards.test",
         "test/optimizer/statistics/statistics_join_aggregate_bounds.test",
         "test/sql/join/hash_join/perfect_hash_join_lifecycle.test",

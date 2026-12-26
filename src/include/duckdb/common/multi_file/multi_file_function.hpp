@@ -12,7 +12,7 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/block_allocator.hpp"
@@ -23,6 +23,7 @@
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include <numeric>
 
 namespace duckdb {
@@ -121,6 +122,7 @@ public:
 		get_bind_info = MultiFileGetBindInfo;
 		projection_pushdown = true;
 		pushdown_complex_filter = MultiFileComplexFilterPushdown;
+		copy_pushdown = MultiFileCopyPushdown;
 		get_partition_info = MultiFileGetPartitionInfo;
 		get_virtual_columns = MultiFileGetVirtualColumns;
 		get_metrics = MultiFileGetMetrics;
@@ -284,6 +286,7 @@ public:
 		interface->InitializeInterface(context, *multi_file_reader, *file_list);
 
 		auto options = interface->InitializeOptions(context, input.info);
+		MultiFileReader::VerifySampleFilesOptions(input.named_parameters);
 		for (auto &kv : input.named_parameters) {
 			if (multi_file_reader->ParseOption(kv.first, kv.second, file_options, context)) {
 				continue;
@@ -1470,6 +1473,16 @@ public:
 			data.file_list = std::move(new_list);
 			MultiFileReader::PruneReaders(data, *data.file_list);
 		}
+	}
+
+	static void MultiFileCopyPushdown(const LogicalGet &source, LogicalGet &copy) {
+		if (!source.extra_info.total_files.IsValid()) {
+			return;
+		}
+		// the files the consumed file filters left: binding again lists every file, and the filters are gone
+		auto &data = copy.bind_data.write().Cast<MultiFileBindData>();
+		data.file_list = source.bind_data->Cast<MultiFileBindData>().file_list->Copy();
+		MultiFileReader::PruneReaders(data, *data.file_list);
 	}
 
 	static BindInfo MultiFileGetBindInfo(TableFunctionGetBindInfoInput &input) {

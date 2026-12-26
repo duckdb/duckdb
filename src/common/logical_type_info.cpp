@@ -21,9 +21,9 @@ bool ExtensionTypeInfo::Equals(optional_ptr<ExtensionTypeInfo> lhs, optional_ptr
 	if (lhs.get() == rhs.get()) {
 		return true;
 	}
-	// If one is null, then we cant compare them
+	// A missing info has no properties, the modifiers of the other one are optional
 	if (lhs == nullptr || rhs == nullptr) {
-		return true;
+		return (lhs ? lhs : rhs)->properties.empty();
 	}
 
 	// Both are not null, so we can compare them
@@ -57,15 +57,17 @@ bool ExtensionTypeInfo::Equals(optional_ptr<ExtensionTypeInfo> lhs, optional_ptr
 		}
 	}
 
-	// Properties are optional, so only compare those present in both
+	// Properties are part of the type, so a property that only one side has makes them differ
 	const auto &lhs_props = lhs->properties;
 	const auto &rhs_props = rhs->properties;
+	if (lhs_props.size() != rhs_props.size()) {
+		return false;
+	}
 
 	for (const auto &kv : lhs_props) {
 		auto it = rhs_props.find(kv.first);
 		if (it == rhs_props.end()) {
-			// Continue
-			continue;
+			return false;
 		}
 		if (kv.second != it->second) {
 			// Mismatch!
