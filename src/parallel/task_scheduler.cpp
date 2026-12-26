@@ -26,7 +26,7 @@ DUCKDB_ALLOW_STATIC_LIFETIME_END
 #elif defined(__GNUC__)
 #include <sched.h>
 #include <unistd.h>
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) || defined(__APPLE__)
 #include <pthread.h>
 #endif
 #endif
@@ -489,36 +489,38 @@ idx_t TaskScheduler::GetEstimatedCPUId() {
 	}
 #if defined(__EMSCRIPTEN__)
 	// FIXME: Wasm + multithreads can likely be implemented as
-	//   return return (idx_t)std::hash<std::thread::id>()(std::this_thread::get_id());
+	//   return (idx_t)std::hash<std::thread::id>()(std::this_thread::get_id());
 	return 0;
+#elif defined(_WIN32)
+	return static_cast<idx_t>(GetCurrentProcessorNumber());
 #else
-	// this code comes from jemalloc
-#if defined(_WIN32)
-	return (idx_t)GetCurrentProcessorNumber();
+#if defined(__APPLE__)
+#if defined(__MAC_11_0)
+#if defined(__clang__)
+	if (__builtin_available(macOS 11.0, iOS 14.2, tvOS 14.2, watchOS 7.1, *)) {
+		size_t cpu = 0;
+		if (pthread_cpu_number_np(&cpu) == 0) {
+			return static_cast<idx_t>(cpu);
+		}
+	}
+#elif defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= __MAC_11_0
+	size_t cpu = 0;
+	if (pthread_cpu_number_np(&cpu) == 0) {
+		return static_cast<idx_t>(cpu);
+	}
+#endif
+#endif
 #elif defined(_GNU_SOURCE)
 	auto cpu = sched_getcpu();
-	if (cpu < 0) {
-#ifndef DUCKDB_NO_THREADS
-		// fallback to thread id
-		return (idx_t)std::hash<std::thread::id>()(std::this_thread::get_id());
-#else
-
-		return 0;
-#endif
+	if (cpu >= 0) {
+		return static_cast<idx_t>(cpu);
 	}
-	return (idx_t)cpu;
-#elif defined(__aarch64__) && defined(__APPLE__)
-	/* Other oses most likely use tpidr_el0 instead */
-	uintptr_t c;
-	asm volatile("mrs %x0, tpidrro_el0" : "=r"(c)::"memory");
-	return (idx_t)(c & ((1 << 3) - 1));
-#else
+#endif
 #ifndef DUCKDB_NO_THREADS
 	// fallback to thread id
-	return (idx_t)std::hash<std::thread::id>()(std::this_thread::get_id());
+	return static_cast<idx_t>(std::hash<std::thread::id>()(std::this_thread::get_id()));
 #else
 	return 0;
-#endif
 #endif
 #endif
 }
