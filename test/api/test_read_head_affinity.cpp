@@ -10,6 +10,7 @@
 
 // Thrift's Windows headers define macros that collide with DuckDB identifiers.
 #include "duckdb/common/windows_undefs.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

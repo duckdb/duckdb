@@ -183,3 +183,29 @@ query IRIR
 SELECT abs(-7),log2(8),sum(i),quantile_cont(i,0.5) FROM compatibility_values;
 ----
 7	3	3	1.5
+
+# collated keys that the optimizer moved into a shared projection are written as the plan shows them
+statement ok
+CREATE TABLE collated_keys(s VARCHAR);
+
+statement ok
+SET default_collation = 'nocase';
+
+query TT
+EXPLAIN (SQL) SELECT min(s), max(s) FROM collated_keys;
+----
+sql	<REGEX>:.*arg_min\(r[0-9]+\.c[0-9]+, r[0-9]+\.c[0-9]+\).*arg_max\(r[0-9]+\.c[0-9]+, r[0-9]+\.c[0-9]+\).*
+
+# an ORDER BY key the optimizer removed leaves the other keys as they were
+statement ok
+CREATE TABLE removed_keys AS SELECT * FROM (VALUES ('G', 1), ('g', 2)) t(g, i);
+
+query TT
+EXPLAIN (SQL) SELECT list(i ORDER BY g, i + 1 DESC) FROM removed_keys GROUP BY g;
+----
+sql	<REGEX>:.*ORDER BY "system".main."\+"\(r[0-9]+\.c[0-9]+, CAST\(1 AS INTEGER\)\) DESC.*
+
+query TT
+EXPLAIN (SQL) SELECT list(i ORDER BY s COLLATE nocase), string_agg(i::VARCHAR ORDER BY s COLLATE nocase) FROM (SELECT 1 i, 'a' s);
+----
+sql	<REGEX>:.*ORDER BY r[0-9]+\.c[0-9]+ COLLATE C ASC.*ORDER BY r[0-9]+\.c[0-9]+ COLLATE C ASC.*

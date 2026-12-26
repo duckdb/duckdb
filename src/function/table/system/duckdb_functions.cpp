@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/function/table/system_catalog_scanner.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 constexpr const char *AggregateFunctionCatalogEntry::Name;

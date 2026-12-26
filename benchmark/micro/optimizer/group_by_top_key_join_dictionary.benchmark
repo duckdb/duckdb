@@ -1,0 +1,23 @@
+# name: benchmark/micro/optimizer/group_by_top_key_join_dictionary.benchmark
+# description: ORDER BY ... LIMIT on a group key of the build side of a join, which the top-key filter reads as a dictionary
+# group: [optimizer]
+
+name Group By Top Key Join Dictionary
+group micro
+subgroup optimizer
+
+load
+CREATE TABLE fact AS SELECT (i % 100)::INTEGER AS k, i % 1000 AS v FROM range(50000000) t(i);
+COPY (SELECT i::INTEGER AS k, 'name' || i AS name FROM range(100) t(i)) TO '${BENCHMARK_DIR}/group_by_top_key_dim.parquet' (FORMAT parquet);
+
+run
+SELECT d.name, count(*), sum(f.v)
+FROM fact f
+JOIN read_parquet('${BENCHMARK_DIR}/group_by_top_key_dim.parquet') d ON f.k = d.k
+GROUP BY 1
+ORDER BY 1
+LIMIT 2;
+
+result III
+name0	500000	225000000
+name1	500000	225500000

@@ -1,3 +1,4 @@
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
@@ -22,6 +23,22 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+
+unique_ptr<ParsedExpression> StringLiteralParseResult::ToExpression() {
+	switch (string_type) {
+	case SpecialStringCharacter::STANDARD:
+	case SpecialStringCharacter::ESCAPE_STRING:
+		return ConstantExpression::String(result);
+	case SpecialStringCharacter::NATIONAL_STRING:
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, ConstantExpression::String(result));
+	case SpecialStringCharacter::HEXADECIMAL_STRING:
+		// result contains raw hex digits (e.g. "FF" for X'FF')
+		return ConstantExpression::Hex(result);
+	case SpecialStringCharacter::BIT_STRING:
+		return ConstantExpression::Bit(result);
+	}
+	return ConstantExpression::String(result);
+}
 
 //! Only an unqualified star (e.g. COUNT(*)) refers to the rows themselves - a qualified star (e.g. COUNT(tbl.*))
 //! refers to the columns of that relation and is expanded by the binder
@@ -478,17 +495,47 @@ PEGTransformerFactory::TransformFilterClauseContents(PEGTransformer &transformer
 	return expression;
 }
 
-unique_ptr<ParsedExpression>
-PEGTransformerFactory::TransformParenthesisExpression(PEGTransformer &transformer,
-                                                      optional<vector<unique_ptr<ParsedExpression>>> expression) {
-	// ParenthesisExpression <- Parens(List(Expression)?)
-	// Python-style tuples: (), (x,) and (a, b, ...) all build an (unnamed) row/TUPLE.
-	// A single (x) without a trailing comma is grouping and is handled earlier by ParensExpression.
+// A row, or with an OVERLAPS tail the call overlaps(start, end, start, end) over the two rows
+static unique_ptr<ParsedExpression>
+TransformRowOrOverlaps(optional<vector<unique_ptr<ParsedExpression>>> expression,
+                       optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
 	vector<unique_ptr<ParsedExpression>> children;
 	if (expression) {
 		children = std::move(*expression);
 	}
-	return make_uniq<FunctionExpression>("row", std::move(children));
+	if (!overlaps_tail) {
+		return make_uniq<FunctionExpression>("row", std::move(children));
+	}
+	if (children.size() != 2) {
+		throw ParserException("wrong number of parameters on left side of OVERLAPS expression");
+	}
+	if (overlaps_tail->size() != 2) {
+		throw ParserException("wrong number of parameters on right side of OVERLAPS expression");
+	}
+	for (auto &child : *overlaps_tail) {
+		children.push_back(std::move(child));
+	}
+	return make_uniq<FunctionExpression>("overlaps", std::move(children));
+}
+
+unique_ptr<ParsedExpression>
+PEGTransformerFactory::TransformParenthesisExpression(PEGTransformer &transformer,
+                                                      optional<vector<unique_ptr<ParsedExpression>>> expression,
+                                                      optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
+	// ParenthesisExpression <- Parens(List(Expression)?) OverlapsTail?
+	// Python-style tuples: (), (x,) and (a, b, ...) all build an (unnamed) row/TUPLE.
+	// A single (x) without a trailing comma is grouping and is handled earlier by ParensExpression.
+	return TransformRowOrOverlaps(std::move(expression), std::move(overlaps_tail));
+}
+
+// OverlapsRow <- 'ROW'? Parens(List(Expression)?)
+vector<unique_ptr<ParsedExpression>>
+PEGTransformerFactory::TransformOverlapsRow(PEGTransformer &transformer, const bool &,
+                                            optional<vector<unique_ptr<ParsedExpression>>> expression) {
+	if (!expression) {
+		return vector<unique_ptr<ParsedExpression>>();
+	}
+	return std::move(*expression);
 }
 
 void PEGTransformerFactory::RemoveOrderQualificationRecursive(unique_ptr<ParsedExpression> &root_expr) {
@@ -1276,7 +1323,8 @@ PEGTransformerFactory::TransformBetweenLikeOp(PEGTransformer &transformer, const
                                               unique_ptr<ParsedExpression> between_like_op_expression) {
 	if (has_result && between_like_op_expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &function_name = between_like_op_expression->Cast<FunctionExpression>().FunctionName();
-		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!")) {
+		if (StringUtil::StartsWith(function_name.GetIdentifierName(), "!") || function_name == "not_like_escape" ||
+		    function_name == "not_ilike_escape") {
 			throw ParserException("NOT cannot precede an operator that is already negated (!~~, !~~*, !~ or !~*)");
 		}
 	}
@@ -1356,6 +1404,10 @@ PEGTransformerFactory::TransformLikeClause(PEGTransformer &transformer, const st
 			like_variation = "like_escape";
 		} else if (like_variation == "~~*") {
 			like_variation = "ilike_escape";
+		} else if (like_variation == "!~~") {
+			like_variation = "not_like_escape";
+		} else if (like_variation == "!~~*") {
+			like_variation = "not_ilike_escape";
 		}
 		like_children.push_back(std::move(*escape_clause));
 	}
@@ -2738,12 +2790,9 @@ PEGTransformerFactory::TransformNullIfArguments(PEGTransformer &transformer, uni
 
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformRowExpression(PEGTransformer &transformer,
-                                              optional<vector<unique_ptr<ParsedExpression>>> expression) {
-	if (!expression) {
-		return make_uniq<FunctionExpression>("row", vector<unique_ptr<ParsedExpression>>());
-	}
-	auto func_expr = make_uniq<FunctionExpression>("row", std::move(*expression));
-	return std::move(func_expr);
+                                              optional<vector<unique_ptr<ParsedExpression>>> expression,
+                                              optional<vector<unique_ptr<ParsedExpression>>> overlaps_tail) {
+	return TransformRowOrOverlaps(std::move(expression), std::move(overlaps_tail));
 }
 
 unique_ptr<ParsedExpression>

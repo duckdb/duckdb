@@ -1479,14 +1479,16 @@ TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[ca
 	// The limits of ART are not those of the scan.
 	ExecSQL(fx.conn, "SET index_scan_percentage = 0");
 	ExecSQL(fx.conn, "SET index_scan_max_count = 5");
-	// The scan produces the ten rows around the key.
+	// The scan produces the ten rows around the key, at most one vector of row ids per callback.
 	record.superset = true;
 	const char *filter = "k = 42";
+	const idx_t data_calls = (10 + STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 
-	// Without a limit the scan runs to its end: a second scan callback reports 0 row ids.
+	// Without a limit the scan runs to its end: a last scan callback reports 0 row ids.
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
 	REQUIRE(record.scanned_rows == 10);
-	REQUIRE(record.scan_calls == 2);
+	const idx_t full_scan_calls = data_calls + 1;
+	REQUIRE(record.scan_calls == full_scan_calls);
 	REQUIRE(record.scan_states == 1);
 	REQUIRE(record.scan_destroys == 1);
 
@@ -1495,7 +1497,8 @@ TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[ca
 	record.row_limit = 9;
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
 	REQUIRE(record.scanned_rows == 20);
-	REQUIRE(record.scan_calls == 3);
+	// It stops at the callback that takes the rows past the limit.
+	REQUIRE(record.scan_calls == full_scan_calls + data_calls);
 	REQUIRE(record.scan_states == 2);
 	REQUIRE(record.scan_destroys == 2);
 
@@ -1503,7 +1506,7 @@ TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[ca
 	record.row_limit = 10;
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == std::vector<int32_t> {84});
 	REQUIRE(record.scanned_rows == 30);
-	REQUIRE(record.scan_calls == 5);
+	REQUIRE(record.scan_calls == 2 * full_scan_calls + data_calls);
 	REQUIRE(record.scan_destroys == 3);
 
 	// An index that expects more rows than its limit declines, and no scan callback runs.
@@ -1512,7 +1515,7 @@ TEST_CASE("V2 index type: a scan above the row limit it sets is abandoned", "[ca
 	REQUIRE(LookupValues(fx.conn, "tbl", filter) == LookupValues(fx.conn, "plain", filter));
 	REQUIRE(record.table_rows == 101);
 	REQUIRE(record.declines == 1);
-	REQUIRE(record.scan_calls == 5);
+	REQUIRE(record.scan_calls == 2 * full_scan_calls + data_calls);
 	REQUIRE(record.scan_destroys == 4);
 
 	// Within the limit it scans.

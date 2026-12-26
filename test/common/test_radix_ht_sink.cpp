@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/thread.hpp"

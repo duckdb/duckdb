@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/common/atomic.hpp"
 
@@ -12,6 +13,7 @@
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/main/query_result.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <set>
 

@@ -53,7 +53,62 @@ jobs:
 
     - uses: ./.github/actions/cleanup_runner
 
+    - name: Show macOS environment
+      run: |
+        sw_vers
+        xcodebuild -version
+
+    # The build runs sanitized binaries. Some runner images deadlock the ASan runtime at startup:
+    # build without ASan there, and fail fast with a stack sample if UBSan hangs as well.
+    - name: Check sanitizer startup
+      timeout-minutes: 5
+      shell: bash
+      run: |
+        src="$RUNNER_TEMP/sanitizer_startup.cpp"
+        printf '#include <iostream>\nint main() { std::cout << "ok" << std::endl; }\n' > "$src"
+        # Returns 2 if the binary built with the given sanitizer flags does not exit within 60 seconds. A binary that
+        # does not build or exits with an error fails the step, so only a hang turns a sanitizer off.
+        starts() {
+          local name="$1"
+          shift
+          local bin="$RUNNER_TEMP/sanitizer_startup_$name"
+          if ! clang++ -g "$@" "$src" -o "$bin"; then
+            echo "::error::The $name startup check did not build"
+            exit 1
+          fi
+          "$bin" &
+          local pid=$!
+          for _ in $(seq 60); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            sample "$pid" 5 -file "$bin.sample.txt" || true
+            cat "$bin.sample.txt" || true
+            kill -9 "$pid"
+            return 2
+          fi
+          if ! wait "$pid"; then
+            echo "::error::The $name startup check exited with an error"
+            exit 1
+          fi
+        }
+        rc=0
+        starts ubsan -fsanitize=undefined -fno-sanitize-recover=all || rc=$?
+        if [ "$rc" -ne 0 ]; then
+          echo "::error::A binary built with UBSan did not finish starting within 60 seconds"
+          exit 1
+        fi
+        rc=0
+        starts asan -fsanitize=address || rc=$?
+        if [ "$rc" -eq 2 ]; then
+          image="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+          echo "::warning::ASan hangs at startup on runner image $image, building without ASan"
+          echo "EXTRA_CMAKE_VARIABLES=${EXTRA_CMAKE_VARIABLES:-} -DENABLE_SANITIZER=FALSE" >> "$GITHUB_ENV"
+        fi
+
     - name: Build
+      timeout-minutes: 60
       run: python3 scripts/ci/retry.py -- make
 
     - name: Set DUCKDB_INSTALL_LIB for ADBC tests

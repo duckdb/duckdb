@@ -30,6 +30,12 @@ public:
 	EnumerateQueryNodeChildren(QueryNode &node,
 	                           const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
 	                           const std::function<void(TableRef &ref)> &ref_callback = DefaultRefCallback);
+	//! The same, also calling back for every query node
+	static void
+	EnumerateQueryNodeChildren(QueryNode &node,
+	                           const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                           const std::function<void(TableRef &ref)> &ref_callback,
+	                           const std::function<void(QueryNode &node)> &node_callback);
 
 	//! Also visit expressions in structural clauses and table-reference inputs of a stored query.
 	static void

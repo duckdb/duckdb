@@ -136,6 +136,37 @@ SELECT finalize(combine(
 ----
 84
 
+# a key that is compared through a sort key is not accepted raw
+foreach key_type BIT TIMETZ VARIANT
+
+statement error
+SELECT to_aggregate_state({'arg': 1, 'by': NULL::{key_type}}, 'arg_max', ['INTEGER', '{key_type}']);
+----
+<REGEX>:Binder Error: Type mismatch for exported aggregate arg_max.*
+
+statement error
+SELECT to_aggregate_state({'arg': 1, 'by': k}, 'arg_max', [get_type(1), get_type(k)]) FROM (SELECT {'s': 'a' COLLATE nocase, 't': NULL::{key_type}} k);
+----
+<REGEX>:Binder Error: Type mismatch for exported aggregate arg_max.*
+
+endloop
+
+statement error
+SELECT to_aggregate_state({'arg': 1, 'by': NULL::BIT}, 'arg_min', ['INTEGER', 'BIT', 'BIGINT']);
+----
+<REGEX>:Binder Error: Type mismatch for exported aggregate arg_min.*
+
+# a rebound key keeps the collations of its strings, also next to fields that other comparators convert
+query I
+SELECT finalize(arg_max(i, {'s': s COLLATE nocase, 't': INTERVAL '1 day'}) EXPORT_STATE) FROM (VALUES (1, 'Z'), (2, 'a')) v(i, s);
+----
+1
+
+query I
+SELECT finalize(arg_max(123, st) EXPORT_STATE) FROM (SELECT arg_max('1'::BIT, 'X'::VARCHAR COLLATE nocase) EXPORT_STATE st);
+----
+123
+
 # string values are exported with the corresponding runtime types (e.g. BLOB instead of VARCHAR)
 query I
 SELECT typeof((arg_min(v, v) EXPORT_STATE)::STRUCT(arg BLOB, "by" BLOB)) FROM (VALUES ('\xAA\xBB'::BLOB)) t(v);
@@ -168,6 +199,13 @@ FROM (VALUES ('x', 1), (NULL, 3), ('z', NULL), ('y', 2)) t(a, v);
 
 statement error
 SELECT finalize(to_aggregate_state({'n': 2, 'entries': [{'arg': 1, 'val': NULL}]}, 'arg_max', ['BIGINT', 'BIGINT', 'BIGINT']));
+----
+Invalid arg_min/arg_max state - the entries cannot be NULL
+
+# a vector of states is validated and imported row by row: the first row's NULL entry is reported before the second row's n
+statement error
+SELECT finalize(to_aggregate_state(s, 'arg_max', ['BIGINT', 'BIGINT', 'BIGINT']))
+FROM (VALUES ({'n': 2, 'entries': [{'arg': 1, 'val': NULL}]}), ({'n': 0, 'entries': [{'arg': 1, 'val': 1}]})) t(s);
 ----
 Invalid arg_min/arg_max state - the entries cannot be NULL
 
@@ -208,3 +246,67 @@ query T
 SELECT finalize(combine_aggr(st)) FROM saved;
 ----
 a
+
+# the state records the collation of the key before it is pushed, also for JSON keys
+require json
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE json_nocase AS SELECT arg_max(v, k::JSON) EXPORT_STATE st FROM (VALUES (1, '"A"')) t(v, k);
+
+statement ok
+SET default_collation = 'noaccent';
+
+statement ok
+CREATE TEMP TABLE json_noaccent AS SELECT arg_max(v, k::JSON) EXPORT_STATE st FROM (VALUES (2, '"Z"')) t(v, k);
+
+statement error
+SELECT finalize(combine(json_nocase.st, json_noaccent.st)) FROM json_nocase, json_noaccent;
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+# values with two different collations do not combine
+statement error
+SELECT finalize(combine(arg_max(s COLLATE nocase, k) EXPORT_STATE, arg_max(s COLLATE noaccent, k) EXPORT_STATE)) FROM (VALUES ('Z', 1), ('a', 2)) t(s, k);
+----
+<REGEX>:Binder Error: Cannot COMBINE aggregate states of "arg_max" that were created with different collations.*
+
+# the members of a UNION value combine to the collations of both, in either order
+query TT
+SELECT typeof(finalize(combine(a, b))), typeof(finalize(combine(b, a)))
+FROM (SELECT arg_max(union_value(v := 'A'::VARCHAR), 1) EXPORT_STATE a, arg_max(union_value(v := 'A'::VARCHAR COLLATE nocase), 1) EXPORT_STATE b);
+----
+UNION(v VARCHAR('nocase'))	UNION(v VARCHAR('nocase'))
+
+statement ok
+CREATE TEMP TABLE inner_states AS SELECT max('A'::VARCHAR COLLATE nocase) EXPORT_STATE st;
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE outer_states AS SELECT arg_max(st, 'A'::VARCHAR) EXPORT_STATE a, arg_max(st, 'A'::VARCHAR COLLATE nocase) EXPORT_STATE b FROM inner_states;
+
+query T
+SELECT finalize(finalize(combine(a, b))) FROM outer_states;
+----
+A
+
+# payload states that differ only in the collation of their value combine in either order
+statement ok
+CREATE TEMP TABLE value_payloads AS SELECT arg_max(s, 1) EXPORT_STATE x, arg_max(t, 2) EXPORT_STATE y FROM (SELECT count(k ORDER BY i) EXPORT_STATE s, count(k COLLATE nocase ORDER BY i) EXPORT_STATE t FROM (VALUES ('A', 1)) v(k, i));
+
+query II
+SELECT finalize(finalize(combine(x, y))), finalize(finalize(combine(y, x))) FROM value_payloads;
+----
+1	1
+
+statement ok
+SET VARIABLE nested_state = (SELECT arg_max(1, st) EXPORT_STATE FROM (SELECT min(1) EXPORT_STATE st));
+
+query I
+SELECT get_type(getvariable('nested_state')) = get_type(combine(getvariable('nested_state'), getvariable('nested_state')));
+----
+true

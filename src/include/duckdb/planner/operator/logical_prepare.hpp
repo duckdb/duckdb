@@ -33,6 +33,8 @@ public:
 
 	Identifier name;
 	shared_ptr<PreparedStatementData> prepared;
+	//! Whether the current execution runs on the plan, which is then planned also for a statement that does not keep it
+	bool serves_execution = false;
 
 public:
 	idx_t EstimateCardinality(ClientContext &context) override;
@@ -47,7 +49,8 @@ protected:
 	}
 
 	bool RequireOptimizer() const override {
-		if (!prepared->properties.bound_all_parameters || prepared->properties.always_require_rebind) {
+		if (!prepared->properties.bound_all_parameters ||
+		    (prepared->properties.always_require_rebind && !serves_execution)) {
 			return false;
 		}
 		return children[0]->RequireOptimizer();

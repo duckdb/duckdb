@@ -1,15 +1,20 @@
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "httplib.hpp"
+#include "test_helpers.hpp"
 
+#include <atomic>
+#include <stdexcept>
 #include <thread>
 
 namespace duckdb {
 
-TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[httplib]") {
+TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	DBConfig config;
 	config.options.load_extensions = false;
 	DuckDB db(nullptr, &config);
@@ -23,9 +28,17 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 	auto &http_util = HTTPUtil::Get(*db.instance);
 	REQUIRE(http_util.GetName() == "Built-In");
 
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
+
 	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
+	bool retry_truncated = false;
+	bool use_callbacks = false;
+	bool stream_content = false;
+	bool no_content = false;
+	bool not_found = false;
 	SECTION("Content-Length") {
 	}
 	SECTION("Chunked") {
@@ -35,10 +48,53 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 		response_length = 128;
 		truncated = true;
 	}
+	SECTION("Truncated Content-Length retries with a complete body") {
+		response_length = 128;
+		retry_truncated = true;
+		use_callbacks = GENERATE(false, true);
+		stream_content = use_callbacks;
+	}
+	SECTION("Completed HTTP error retains its reason in logs") {
+		response_length = 128;
+		not_found = true;
+	}
+	SECTION("Successful streaming delivers headers before content") {
+		response_length = 128;
+		use_callbacks = true;
+		stream_content = true;
+	}
+	SECTION("Content-only callback receives the body") {
+		response_length = 128;
+		stream_content = true;
+	}
+	SECTION("Response-only callback retains the buffered body") {
+		response_length = 128;
+		use_callbacks = true;
+	}
+	SECTION("204 delivers headers without a body") {
+		response_length = 0;
+		use_callbacks = true;
+		no_content = true;
+	}
+	SECTION("Content-only callback, 204 No Content") {
+		response_length = 0;
+		stream_content = true;
+		no_content = true;
+	}
 
 	const string block(64 * 1024, 'x');
+	std::atomic<idx_t> sends {0};
 	duckdb_httplib::Server server;
 	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		const auto attempt = ++sends;
+		const bool truncate = truncated || (retry_truncated && attempt == 1);
+		if (no_content) {
+			response.status = 204;
+			return;
+		}
+		if (not_found) {
+			response.status = 404;
+		}
 		if (chunked) {
 			response.set_chunked_content_provider(
 			    "application/octet-stream", [&](idx_t offset, duckdb_httplib::DataSink &sink) {
@@ -53,11 +109,12 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 			    });
 		} else {
 			response.set_content_provider(
-			    response_length, "application/octet-stream", [&](idx_t offset, idx_t, duckdb_httplib::DataSink &sink) {
-				    if (truncated && offset > 0) {
+			    response_length, "application/octet-stream",
+			    [&, truncate](idx_t offset, idx_t, duckdb_httplib::DataSink &sink) {
+				    if (truncate && offset > 0) {
 					    return false;
 				    }
-				    auto length = truncated ? idx_t(16) : MinValue<idx_t>(block.size(), response_length - offset);
+				    auto length = truncate ? idx_t(16) : MinValue<idx_t>(block.size(), response_length - offset);
 				    return sink.write(block.data(), length);
 			    });
 		}
@@ -71,26 +128,286 @@ TEST_CASE("Built-in HTTP client downloads responses larger than 100 MiB", "[http
 	});
 	server.wait_until_ready();
 
-	HTTPParams params(http_util);
-	params.retries = 0;
+	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	auto initialized_params = http_util.InitializeParameters(*connection.context, url);
+	auto &params = *initialized_params;
+	params.retries = retry_truncated ? 1 : 0;
+	params.retry_wait_ms = 0;
 	params.keep_alive = false;
 	params.follow_location = false;
-	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
 	GetRequestInfo request(url, HTTPHeaders(), params, nullptr, nullptr);
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	const auto expected_status = no_content  ? HTTPStatusCode::NoContent_204
+	                             : not_found ? HTTPStatusCode::NotFound_404
+	                                         : HTTPStatusCode::OK_200;
+	idx_t response_calls = 0;
+	idx_t content_calls = 0;
+	optional_ptr<const HTTPResponse> delivered_response;
+	string content;
+	if (use_callbacks) {
+		request.response_headers_handler = [&](const HTTPResponse &response) {
+			delivered_response = response;
+			response_calls++;
+			CHECK(response_calls == sends.load());
+			if (retry_truncated && response_calls == 2) {
+				CHECK(content == string(16, 'x'));
+				// The consumer owns any content already delivered by the failed attempt.
+				content.clear();
+			}
+			CHECK(response.status == expected_status);
+			CHECK(response.url == url);
+			if (!no_content) {
+				CHECK(response.GetHeaderValue("Content-Length") == to_string(response_length));
+			}
+			CHECK(content.empty());
+			CHECK(response.body.empty());
+			return HTTPResponseAction::CONTINUE;
+		};
+	}
+	if (stream_content) {
+		request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
+			content_calls++;
+			CHECK(response_calls == (use_callbacks ? sends.load() : 0));
+			content.append(const_char_ptr_cast(data), size);
+			return HTTPResponseAction::CONTINUE;
+		};
+	}
 	auto client = http_util.InitializeClient(params, request.proto_host_port);
 	REQUIRE(client);
-	auto response = client->Get(request);
+	auto response = http_util.Request(request, client);
 	REQUIRE(response);
+	CHECK_FALSE(response->stopped_by_callback);
+	auto logs = connection.Query("SELECT response.status, response.reason FROM duckdb_logs_parsed('HTTP')");
+	REQUIRE_NO_FAIL(*logs);
+	if (retry_truncated) {
+		CHECK(CHECK_COLUMN(logs, 0, {"OK_200", "OK_200"}));
+		CHECK(CHECK_COLUMN(logs, 1, {"UNKNOWN: Failed to read connection", "OK"}));
+		CHECK(response->GetDiagnostic() == "OK");
+	} else {
+		CHECK(CHECK_COLUMN(logs, 0, {no_content ? "NoContent_204" : not_found ? "NotFound_404" : "OK_200"}));
+		CHECK(CHECK_COLUMN(logs, 1,
+		                   {truncated    ? "UNKNOWN: Failed to read connection"
+		                    : no_content ? "No Content"
+		                    : not_found  ? "Not Found"
+		                                 : "OK"}));
+	}
+	const idx_t expected_attempts = retry_truncated ? 2 : 1;
+	CHECK(sends.load() == expected_attempts);
+	CHECK(response_calls == (use_callbacks ? expected_attempts : 0));
+	if (use_callbacks) {
+		CHECK(delivered_response.get() == response.get());
+	}
+	if (stream_content) {
+		CHECK(response->body.empty());
+	}
 	if (truncated) {
 		CHECK(response->HasRequestError());
 		CHECK(response->GetRequestError().GetType() == HTTPRequestErrorType::UNKNOWN);
-		CHECK(response->GetRequestError().GetMessage() == "Failed to read connection");
+		CHECK(response->GetDiagnostic() == "UNKNOWN: Failed to read connection");
+		ErrorData error(HTTPException(*response, "download failed"));
+		CHECK(error.ExtraInfo().at("reason") == response->GetDiagnostic());
+		CHECK(response->status == HTTPStatusCode::OK_200);
+		CHECK(response->GetHeaderValue("Content-Length") == to_string(response_length));
+		CHECK(response->body == string(16, 'x'));
 	} else {
 		REQUIRE(!response->HasRequestError());
-		CHECK(response->status == HTTPStatusCode::OK_200);
-		CHECK(response->body.size() == response_length);
-		CHECK(response->body.find_first_not_of('x') == string::npos);
+		CHECK(response->status == expected_status);
+		const auto &body = stream_content ? content : response->body;
+		CHECK(body.size() == response_length);
+		CHECK(body.find_first_not_of('x') == string::npos);
+		if (no_content) {
+			CHECK(response->body.empty());
+			CHECK(content_calls == 0);
+		}
 	}
+}
+
+TEST_CASE("HTTP exceptions retain native httplib response metadata", "[httplib]") {
+	duckdb_httplib::Response response;
+	response.status = 404;
+	response.reason = "Custom missing object";
+	response.body = "missing object";
+	response.headers.emplace("ETag", "missing-etag");
+	ErrorData error(HTTPException(response, "download failed"));
+	CHECK(error.ExtraInfo().at("status_code") == "404");
+	CHECK(error.ExtraInfo().at("reason") == response.reason);
+	CHECK(error.ExtraInfo().at("response_body") == response.body);
+	CHECK(error.ExtraInfo().at("header_ETag") == "missing-etag");
+}
+
+TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests can be reused", "[httplib]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	bool linked = false;
+	for (auto &entry : db.instance->config.linked_extensions) {
+		linked = linked || entry.name == "httplib";
+	}
+	if (!linked) {
+		return;
+	}
+	auto &http_util = HTTPUtil::Get(*db.instance);
+	REQUIRE(http_util.GetName() == "Built-In");
+
+	bool stop_in_body = false;
+	bool throw_in_callback = false;
+	SECTION("Header stop") {
+	}
+	SECTION("Body stop") {
+		stop_in_body = true;
+	}
+	SECTION("Header exception") {
+		throw_in_callback = true;
+	}
+	SECTION("Body exception") {
+		stop_in_body = true;
+		throw_in_callback = true;
+	}
+
+	std::atomic<idx_t> sends {0};
+	duckdb_httplib::Server server;
+	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		response.status = ++sends == 1 ? 503 : 200;
+		response.set_content("response body", "text/plain");
+	});
+	auto port = server.bind_to_any_port("127.0.0.1");
+	REQUIRE(port > 0);
+	std::thread listener([&]() { server.listen_after_bind(); });
+	duckdb_httplib::detail::scope_exit cleanup([&]() {
+		server.stop();
+		listener.join();
+	});
+	server.wait_until_ready();
+
+	HTTPParams params(http_util);
+	params.retries = 1;
+	params.retry_wait_ms = 0;
+	params.keep_alive = false;
+	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	GetRequestInfo request(url, HTTPHeaders(), params);
+	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+	auto stop = [&]() -> HTTPResponseAction {
+		if (throw_in_callback) {
+			throw std::runtime_error("consumer callback failed");
+		}
+		return HTTPResponseAction::STOP;
+	};
+	idx_t header_calls = 0;
+	idx_t body_calls = 0;
+	request.response_headers_handler = [&](const HTTPResponse &response) {
+		header_calls++;
+		CHECK(response.status == HTTPStatusCode::ServiceUnavailable_503);
+		CHECK(response.url == url);
+		return stop_in_body ? HTTPResponseAction::CONTINUE : stop();
+	};
+	request.response_content_handler = [&](const_data_ptr_t, idx_t) {
+		body_calls++;
+		CHECK(header_calls == 1);
+		return stop();
+	};
+	if (throw_in_callback) {
+		REQUIRE_THROWS_WITH(http_util.Request(request), Catch::Contains("consumer callback failed"));
+	} else {
+		auto response = http_util.Request(request);
+		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
+		CHECK_FALSE(response->Success());
+		CHECK(response->stopped_by_callback);
+		CHECK_FALSE(response->HasRequestError());
+		CHECK(response->retry_stop_reason == HTTPRetryStopReason::NONE);
+		CHECK(response->GetHeaderValue("Content-Length") == "13");
+	}
+	CHECK(sends.load() == 1);
+	CHECK(header_calls == 1);
+	CHECK(body_calls == (stop_in_body ? 1 : 0));
+
+	request.response_headers_handler = nullptr;
+	request.response_content_handler = nullptr;
+	auto response = http_util.Request(request);
+	CHECK(sends.load() == 2);
+	CHECK(response->Success());
+	CHECK_FALSE(response->stopped_by_callback);
+	CHECK(response->body == "response body");
+}
+
+TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[httplib]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	bool linked = false;
+	for (auto &entry : db.instance->config.linked_extensions) {
+		linked = linked || entry.name == "httplib";
+	}
+	if (!linked) {
+		return;
+	}
+	auto &http_util = HTTPUtil::Get(*db.instance);
+	REQUIRE(http_util.GetName() == "Built-In");
+
+	auto action = HTTPResponseAction::STOP;
+	bool throw_in_callback = false;
+	SECTION("STOP") {
+	}
+	SECTION("Callback exception") {
+		throw_in_callback = true;
+	}
+	SECTION("BUFFER") {
+		action = HTTPResponseAction::BUFFER;
+	}
+	SECTION("BUFFER_BOUNDED") {
+		action = HTTPResponseAction::BUFFER_BOUNDED;
+	}
+
+	std::atomic<idx_t> sends {0};
+	duckdb_httplib::Server server;
+	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
+		const auto first_send = ++sends == 1;
+		response.status = 200;
+		response.set_content(first_send ? "first body" : "second body", "text/plain");
+	});
+	auto port = server.bind_to_any_port("127.0.0.1");
+	REQUIRE(port > 0);
+	std::thread listener([&]() { server.listen_after_bind(); });
+	duckdb_httplib::detail::scope_exit cleanup([&]() {
+		server.stop();
+		listener.join();
+	});
+	server.wait_until_ready();
+
+	HTTPParams params(http_util);
+	params.keep_alive = false;
+	const auto url = StringUtil::Format("http://127.0.0.1:%d/", port);
+	GetRequestInfo request(url, HTTPHeaders(), params);
+	auto client = http_util.InitializeClient(params, request.proto_host_port);
+	REQUIRE(client);
+	request.response_headers_handler = [&](const HTTPResponse &) -> HTTPResponseAction {
+		if (throw_in_callback) {
+			throw std::runtime_error("consumer callback failed");
+		}
+		return action;
+	};
+	if (throw_in_callback) {
+		REQUIRE_THROWS_WITH(client->Request(request), Catch::Contains("consumer callback failed"));
+	} else {
+		auto response = client->Request(request);
+		CHECK(response->status == HTTPStatusCode::OK_200);
+		CHECK(response->Success());
+		CHECK(response->stopped_by_callback == (action == HTTPResponseAction::STOP));
+		CHECK(response->body == (action == HTTPResponseAction::STOP ? "" : "first body"));
+	}
+	CHECK(sends.load() == 1);
+
+	request.response_headers_handler = nullptr;
+	string content;
+	request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
+		content.append(const_char_ptr_cast(data), size);
+		return HTTPResponseAction::CONTINUE;
+	};
+	auto response = client->Request(request);
+	CHECK(sends.load() == 2);
+	CHECK(response->Success());
+	CHECK_FALSE(response->stopped_by_callback);
+	CHECK(content == "second body");
+	CHECK(response->body.empty());
 }
 
 } // namespace duckdb

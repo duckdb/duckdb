@@ -1,4 +1,5 @@
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/main/context.hpp"
@@ -9,15 +10,50 @@
 
 namespace duckdb {
 
+std::string FileSystem::GetName() const {
+	auto fixed_fs = GetFixedFileSystem();
+	return "FileSystem - " + (fixed_fs ? fixed_fs->GetName() : GetFileSystem().GetName());
+}
+
+void FileSystem::RegisterSubSystem(unique_ptr<BaseFileSystem> sub_fs) {
+	GetFileSystem().RegisterSubSystem(std::move(sub_fs));
+}
+
+void FileSystem::UnregisterSubSystem(const string &name) {
+	GetFileSystem().UnregisterSubSystem(name);
+}
+
+unique_ptr<BaseFileSystem> FileSystem::ExtractSubSystem(const string &name) {
+	return GetFileSystem().ExtractSubSystem(name);
+}
+
+void FileSystem::SetDisabledFileSystems(const vector<string> &names) {
+	GetFileSystem().SetDisabledFileSystems(names);
+}
+
+vector<string> FileSystem::GetDisabledFileSystems() {
+	return GetFileSystem().GetDisabledFileSystems();
+}
+
+bool FileSystem::SubSystemIsDisabled(const string &name) {
+	return GetFileSystem().SubSystemIsDisabled(name);
+}
+
+bool FileSystem::IsDisabledForPath(const string &path) {
+	return GetFileSystem().IsDisabledForPath(path);
+}
+
+vector<string> FileSystem::ListSubSystems() {
+	return GetFileSystem().ListSubSystems();
+}
+
 unique_ptr<FileHandle> FileSystem::OpenFile(const string &path, const FileOpenFlags &flags) {
 	return OpenFile(OpenFileInfo(path), flags);
 }
 
 unique_ptr<FileHandle> FileSystem::OpenFile(const OpenFileInfo &file, const FileOpenFlags &flags) {
 	VerifyCanAccessFile(file.path);
-	if (IsDuckDBExtensionName(file.path)) {
-		VerifyCanAccessExtension(file.path, flags);
-	}
+	VerifyCanAccessExtension(file.path, flags);
 	auto fixed_fs = GetFixedFileSystem();
 	if (fixed_fs) {
 		return fixed_fs->OpenFile(GetContext(), file, flags);
@@ -47,9 +83,7 @@ unique_ptr<FileHandle> FileSystem::OpenCachedFile(const OpenFileInfo &file, cons
 unique_ptr<MemoryMappedFile> FileSystem::MemoryMapFile(const OpenFileInfo &path, const FileOpenFlags &flags,
                                                        const MMapOptions &options) {
 	VerifyCanAccessFile(path.path);
-	if (IsDuckDBExtensionName(path.path)) {
-		VerifyCanAccessExtension(path.path, flags);
-	}
+	VerifyCanAccessExtension(path.path, flags);
 	return FindFileSystem(path.path).MemoryMapFile(GetContext(), path, flags, options);
 }
 

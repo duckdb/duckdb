@@ -14,8 +14,8 @@
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
-#include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -26,6 +26,13 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 
 namespace duckdb {
+
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(CatalogTransaction &transaction) {
+	if (transaction.context) {
+		transaction.context->CountWrite();
+	}
+}
 
 void CatalogEntryMap::AddEntry(unique_ptr<CatalogEntry> entry) {
 	auto name = entry->name;
@@ -202,6 +209,7 @@ bool CatalogSet::CreateEntryInternal(CatalogTransaction transaction, const Ident
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -210,6 +218,10 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
                              const LogicalDependencyList &dependencies) {
 	CheckCatalogEntryInvariants(*value, name);
 
+	if (GetEntry(transaction, name)) {
+		// a taken name leaves the entry and its dependencies unwritten
+		return false;
+	}
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
@@ -406,6 +418,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
+		CountWrite(transaction);
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -466,6 +479,7 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -581,29 +595,42 @@ CatalogEntry &CatalogSet::GetEntryForTransaction(CatalogTransaction transaction,
 }
 
 SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name) {
-	unique_lock<mutex> lock(catalog_lock);
-
-	// Score the names of default entries that have not been created yet without creating them: creating a default
-	// view parses and binds its SQL, which is far more work than an error suggestion needs.
-	// The candidates are visited in map order, so ties resolve as they would if the defaults had been created.
-	set<Identifier, IdentifierCompare> candidates;
-	for (auto &kv : map.Entries()) {
-		candidates.insert(kv.first);
-	}
-	if (defaults && !defaults->created_all_entries) {
-		for (auto &default_entry : defaults->GetDefaultEntries()) {
-			if (!map.GetEntry(default_entry)) {
-				candidates.insert(default_entry);
+	// Snapshot candidate names under the lock so similarity scoring (and container cleanup) runs without holding it.
+	// Include uncreated default entries without creating them (creating a default view parses and binds its SQL).
+	vector<Identifier> candidates;
+	vector<Identifier> default_entries;
+	{
+		lock_guard<mutex> lock(catalog_lock);
+		auto &entries = map.Entries();
+		if (defaults && !defaults->created_all_entries) {
+			default_entries = defaults->GetDefaultEntries();
+		}
+		if (entries.empty()) {
+			candidates = std::move(default_entries);
+		} else {
+			candidates.reserve(entries.size() + default_entries.size());
+			for (auto &kv : entries) {
+				candidates.push_back(kv.first);
+			}
+			for (auto &default_entry : default_entries) {
+				if (!map.GetEntry(default_entry)) {
+					candidates.push_back(std::move(default_entry));
+				}
 			}
 		}
 	}
+	if (candidates.empty()) {
+		return SimilarCatalogEntry();
+	}
 
+	// Break score ties in map order so results match having created the defaults.
 	SimilarCatalogEntry result;
+	auto &target = name.GetIdentifierName();
 	for (auto &candidate : candidates) {
-		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), name.GetIdentifierName());
-		if (entry_score > result.score) {
+		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), target);
+		if (entry_score > result.score || (entry_score == result.score && result.Found() && candidate < result.name)) {
 			result.score = entry_score;
-			result.name = Identifier(candidate.GetIdentifierName());
+			result.name = std::move(candidate);
 		}
 	}
 	return result;

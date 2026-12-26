@@ -10,8 +10,13 @@ LogicalCreate::LogicalCreate(LogicalOperatorType type, unique_ptr<CreateInfo> in
 
 LogicalCreate::LogicalCreate(LogicalOperatorType type, ClientContext &context, unique_ptr<CreateInfo> info_p)
     : LogicalOperator(type), info(std::move(info_p)) {
-	this->schema = Catalog::GetSchema(context, info->GetQualifiedName().Catalog(), info->GetQualifiedName().Schema(),
-	                                  OnEntryNotFound::RETURN_NULL);
+	// the schema can be a nested one
+	auto &name = info->GetQualifiedName();
+	auto schema_path = name.SchemaPath();
+	if (schema_path.empty()) {
+		schema_path.push_back(name.Schema());
+	}
+	this->schema = Catalog::GetSchema(context, name.Catalog(), schema_path, OnEntryNotFound::RETURN_NULL);
 }
 
 idx_t LogicalCreate::EstimateCardinality(ClientContext &context) {
