@@ -8,7 +8,7 @@
 #include "duckdb/main/database.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/attached_database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"

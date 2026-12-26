@@ -19,14 +19,13 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	// bind the prepared statement
 	auto &client_data = ClientData::Get(context);
 
-	auto entry = client_data.prepared_statements.find(stmt.name);
-	if (entry == client_data.prepared_statements.end()) {
+	auto prepared = client_data.prepared_statements.Find(stmt.name);
+	if (!prepared) {
 		throw BinderException("Prepared statement %s does not exist", stmt.name);
 	}
 
 	// check if we need to rebind the prepared statement
 	// this happens if the catalog changes, since in this case e.g. tables we relied on may have been deleted
-	auto prepared = entry->second;
 	auto &named_param_map = prepared->unbound_statement->named_param_map;
 
 	// values that were supplied pre-typed do not go through the literal binding below
@@ -71,17 +70,20 @@ PreparedExecution Binder::ResolveExecute(ExecuteStatement &stmt) {
 	if (prepared->RequireRebind(context, bind_values)) {
 		rebind = RebindQueryInfo::ATTEMPT_TO_REBIND;
 	}
+	bool rebind_requested = false;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		BindPreparedStatementCallbackInfo info {*prepared, bind_values};
 		auto new_rebind = state.OnRebindPreparedStatement(context, info, rebind);
 		if (new_rebind == RebindQueryInfo::ATTEMPT_TO_REBIND) {
 			rebind = RebindQueryInfo::ATTEMPT_TO_REBIND;
+			rebind_requested = true;
 		}
 	});
 	PreparedExecution result;
 	result.prepared = std::move(prepared);
 	result.bind_values = std::move(bind_values);
 	result.rebind = rebind == RebindQueryInfo::ATTEMPT_TO_REBIND;
+	result.rebind_requested = rebind_requested;
 	result.parameter_count = parameter_count;
 	return result;
 }

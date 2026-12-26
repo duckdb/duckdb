@@ -20,6 +20,7 @@
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/scan_read_ahead.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct MultiFileReader;

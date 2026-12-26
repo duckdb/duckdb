@@ -37,6 +37,7 @@
 // The pass runs before the join order, statistics propagation and compressed materialization, which then see an
 // ordinary aggregate or join.
 #include "duckdb/optimizer/set_operation_aggregate.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
@@ -58,6 +59,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

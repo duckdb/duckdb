@@ -1,4 +1,5 @@
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"

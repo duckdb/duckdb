@@ -61,6 +61,21 @@ USE "";
 Empty schema name not supported
 
 statement error
+SHOW TABLES FROM "";
+----
+Empty schema name not supported
+
+statement error
+SHOW TABLES FROM '';
+----
+Empty schema name not supported
+
+statement error
+SHOW TABLES FROM memory."";
+----
+Empty schema name not supported
+
+statement error
 EXPORT DATABASE "" TO '{TEST_DIR}/empty_qualifier_export';
 ----
 Empty database name not supported
