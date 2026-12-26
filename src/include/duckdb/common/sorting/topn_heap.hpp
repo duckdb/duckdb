@@ -32,12 +32,11 @@ struct TopNEntry {
 };
 
 struct TopNScanState {
-	TopNScanState() : pos(0), sel(STANDARD_VECTOR_SIZE) {
+	TopNScanState() : pos(0) {
 	}
 
 	idx_t pos;
 	vector<sel_t> scan_order;
-	SelectionVector sel;
 };
 
 struct TopNBoundaryValue {

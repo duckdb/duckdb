@@ -299,22 +299,13 @@ TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<Lo
 	}
 	// initialize the executor and the sort_chunk
 	vector<LogicalType> sort_types;
-	vector<bool> initialize_sort_chunk;
-	bool any_computed = false;
 	for (auto &order : orders) {
 		auto &expr = order.expression;
 		sort_types.push_back(expr->GetReturnType());
-		const bool computed = expr->GetExpressionClass() != ExpressionClass::BOUND_REF;
-		initialize_sort_chunk.push_back(computed);
-		any_computed = any_computed || computed;
 		executor.AddExpression(*expr);
 		modifiers.emplace_back(order.type, order.null_order);
 	}
-	if (!any_computed) {
-		sort_chunk.InitializeEmpty(sort_types);
-	} else {
-		sort_chunk.Initialize(allocator, sort_types, initialize_sort_chunk);
-	}
+	sort_chunk.Initialize(allocator, sort_types);
 
 	heap_data.Initialize(allocator, payload_types, InitialHeapAllocSize());
 

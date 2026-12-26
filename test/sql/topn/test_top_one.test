@@ -24,6 +24,10 @@ SELECT
 	[i, i * 2]::BIGINT[2] AS arr
 FROM range(10000) t(i);
 
+# Disable late materialization so wide payload columns stay inside the Top-N heap
+statement ok
+SET disabled_optimizers = 'late_materialization';
+
 query IIIII
 SELECT k, s, l, st, arr FROM wide_tbl ORDER BY k DESC LIMIT 1;
 ----
@@ -40,21 +44,24 @@ SELECT i, range(i // 2000 + 1) FROM range(10000) t(i) ORDER BY i DESC LIMIT 1;
 ----
 9999	[0, 1, 2, 3, 4]
 
-# Computed (non-BOUND_REF) ordering expression
+# Computed (non-BOUND_REF) ordering expression normalized inside Top-N
 query II
-SELECT k, s FROM wide_tbl ORDER BY -k LIMIT 1;
+SELECT k, s FROM wide_tbl ORDER BY to_days(-k::INTEGER) LIMIT 1;
 ----
 9999	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9999
 
 # Mixed BOUND_REF and computed ordering expressions with small LIMIT (non-TopOne)
 query II
-SELECT k, s FROM wide_tbl ORDER BY k DESC, -k LIMIT 5;
+SELECT k, s FROM wide_tbl ORDER BY k DESC, s COLLATE NOCASE LIMIT 5;
 ----
 9999	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9999
 9998	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9998
 9997	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9997
 9996	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9996
 9995	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx9995
+
+statement ok
+RESET disabled_optimizers;
 
 # NULL ordering variants and all-NULL input
 statement ok
@@ -131,3 +138,21 @@ query II
 SELECT 42 AS c, i >= 0 FROM range(3000) t(i) ORDER BY c LIMIT 1;
 ----
 42	true
+
+# Verify right-sized initial allocation stays within a tight memory limit for wide rows
+statement ok
+SET threads = 1;
+
+statement ok
+SET memory_limit = '100MiB';
+
+query II
+SELECT k, list_sum(arr::BIGINT[])
+FROM (
+	SELECT i AS k, range(i, i + 1000)::BIGINT[1000] AS arr
+	FROM range(3000) t(i)
+	ORDER BY k DESC
+	LIMIT 1
+);
+----
+2999	3498500
