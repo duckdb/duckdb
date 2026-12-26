@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
@@ -8,6 +9,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/value_operations/value_operations.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

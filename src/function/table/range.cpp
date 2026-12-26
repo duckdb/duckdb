@@ -1,10 +1,13 @@
 #include "duckdb/function/table/range.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/summary.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -509,6 +512,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.table_scan_progress = RangeFunctionProgress;
 	range_function.in_out_function = RangeFunction<false>;
 	range_function.cardinality = RangeCardinality;
+	range_function.unique_column = 0;
 	range_function.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 
