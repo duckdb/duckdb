@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/main/retained_result_collection.hpp"
 
 using namespace duckdb;
@@ -53,6 +54,9 @@ vector<int64_t> DrainBigints(ChunkRetainedCollection &collection) {
 	vector<int64_t> result;
 	while (auto chunk = collection.FetchRaw()) {
 		REQUIRE(chunk->GetCapacity() == chunk->size());
+		for (idx_t col = 0; col < chunk->ColumnCount(); col++) {
+			REQUIRE(FlatVector::GetCapacity(chunk->data[col]) == chunk->size());
+		}
 		for (idx_t i = 0; i < chunk->size(); i++) {
 			result.push_back(chunk->GetValue(0, i).GetValue<int64_t>());
 		}

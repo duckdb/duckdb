@@ -501,3 +501,38 @@ TEST_CASE("Arrow scan of dict-encoded ARRAY of null type column with NULL sentin
 	REQUIRE(
 	    ScanColumnMatches(col.schema, col.array, "SELECT * FROM (VALUES ([NULL, NULL]), (NULL), ([NULL, NULL])) t(d)"));
 }
+
+TEST_CASE("Arrow scan of 3-value dict-encoded STRUCT column with NULL sentinel", "[arrow]") {
+	ArrowSchema i_schema {};
+	i_schema.format = "i";
+	i_schema.name = "i";
+	i_schema.flags = 2;
+	i_schema.release = NoopReleaseSchema;
+	int32_t i_values[3] = {10, 20, 30};
+	const void *i_buffers[2] = {nullptr, i_values};
+	ArrowArray i_array {};
+	i_array.length = 3;
+	i_array.n_buffers = 2;
+	i_array.buffers = i_buffers;
+	i_array.release = NoopReleaseArray;
+
+	ArrowSchema *value_schema_children[1] = {&i_schema};
+	ArrowSchema value_schema {};
+	value_schema.format = "+s";
+	value_schema.flags = 2;
+	value_schema.n_children = 1;
+	value_schema.children = value_schema_children;
+	value_schema.release = NoopReleaseSchema;
+	ArrowArray *value_array_children[1] = {&i_array};
+	const void *value_buffers[1] = {nullptr};
+	ArrowArray value_array {};
+	value_array.length = 3;
+	value_array.n_buffers = 1;
+	value_array.buffers = value_buffers;
+	value_array.n_children = 1;
+	value_array.children = value_array_children;
+	value_array.release = NoopReleaseArray;
+
+	NullIndexColumn col(value_schema, value_array);
+	REQUIRE(ScanColumnMatches(col.schema, col.array, "SELECT * FROM (VALUES ({'i': 10}), (NULL), ({'i': 20})) t(d)"));
+}

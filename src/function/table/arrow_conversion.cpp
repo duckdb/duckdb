@@ -1570,12 +1570,11 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 	D_ASSERT(arrow_type.HasDictionary());
 	const bool has_nulls = CanContainNull(array, parent_mask);
 	if (array_state.CacheOutdated(array.dictionary)) {
-		//! We need to set the dictionary data for this column
-		//! Allocate one extra entry beyond dictionary length for the NULL sentinel.
-		//! SetMaskedSelectionVectorLoop points NULL indices at last_element_pos (= dictionary->length),
-		//! so the buffer must be large enough and that entry must be marked invalid.
+		//! We need to set the dictionary data for this column.
+		//! Start with dict_length slots so nested children stay aligned with the parent before Reserve(dict_length + 1)
+		//! appends the trailing NULL sentinel slot referenced by SetMaskedSelectionVectorLoop.
 		auto dict_length = NumericCast<idx_t>(array.dictionary->length);
-		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length + 1);
+		auto base_vector = make_uniq<Vector>(vector.GetType(), dict_length);
 		ArrowToDuckDBConversion::SetValidityMask(*base_vector, *array.dictionary, 0, dict_length, 0, 0, has_nulls);
 		auto &dictionary_type = arrow_type.GetDictionary();
 		auto arrow_physical_type = dictionary_type.GetPhysicalType();
