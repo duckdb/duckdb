@@ -67,7 +67,7 @@ SELECT * FROM stock ORDER BY s_i_id;
 query II
 EXPLAIN UPDATE stock SET s_i_id = s_i_id, s_quantity = 42 WHERE s_i_id = 100 AND s_w_id = 1;
 ----
-logical_opt	<REGEX>:.*s_remote_cnt.*
+logical_opt	<REGEX>:.*Expressions: s_i_id,.*
 
 # Direct self-assignments, arithmetic identities, NULL preservation, swaps, and all-self-assigned MVCC conflicts.
 statement ok
@@ -257,6 +257,11 @@ EXPLAIN UPDATE types_t SET col_keep = col_keep + 1, col_str = col_str, col_struc
 ----
 logical_opt	<!REGEX>:.*(col_str|col_struct).*
 
+query II
+EXPLAIN UPDATE types_t SET col_keep = col_keep + 1, col_f = col_f + 0;
+----
+logical_opt	<REGEX>:.*col_f.*
+
 query I
 UPDATE types_t SET col_keep = col_keep + 1, col_f = col_f + 0, col_str = col_str, col_struct = col_struct;
 ----
@@ -267,7 +272,7 @@ SELECT col_keep, CAST(col_f AS VARCHAR), col_str, col_struct FROM types_t;
 ----
 11	0.0	hello	{'x': 1, 'y': 2}
 
-# Statement triggers (including AFTER UPDATE OF a pruned column) continue to fire.
+# Statement triggers require returning rows, so updates with triggers skip pruning and continue to fire.
 statement ok
 CREATE TEMP TABLE trg_audit (msg VARCHAR);
 
@@ -284,6 +289,11 @@ CREATE TRIGGER trg_before BEFORE UPDATE ON trg_t FOR EACH STATEMENT
 statement ok
 CREATE TRIGGER trg_after_of AFTER UPDATE OF col_self ON trg_t FOR EACH STATEMENT
     INSERT INTO trg_audit VALUES ('after_of');
+
+query II
+EXPLAIN UPDATE trg_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE col_id = 1;
+----
+logical_opt	<REGEX>:.*col_self.*
 
 query I
 UPDATE trg_t SET col_val = col_val + 1, col_self = col_self + 0 WHERE col_id = 1;
