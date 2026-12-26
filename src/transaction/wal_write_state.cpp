@@ -204,13 +204,10 @@ void WALWriteState::Flush() {
 }
 
 void WALWriteState::WriteDelete(DeleteInfo &info) {
-	if (info.count == 0) {
-		return;
-	}
+	D_ASSERT(info.count > 0 && info.count <= STANDARD_VECTOR_SIZE);
 	// switch to the current table, if necessary
 	SwitchTable(*info.table, UndoFlags::DELETE_TUPLE);
 
-	D_ASSERT(info.count <= STANDARD_VECTOR_SIZE);
 	if (!delete_chunk) {
 		delete_chunk = make_uniq<DataChunk>();
 		vector<LogicalType> delete_types = {LogicalType::ROW_TYPE};
