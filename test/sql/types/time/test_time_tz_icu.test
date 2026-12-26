@@ -116,6 +116,12 @@ SELECT '2024-01-02 07:59:59'::TIMETZ,
 ----
 07:59:59+08	00:00:00+08	07:59:59+08
 
+# Epoch is a fixed instant at midnight UTC.
+query I
+SELECT 'epoch'::TIMETZ;
+----
+00:00:00+00
+
 statement ok
 SET TimeZone='America/Phoenix';
 
