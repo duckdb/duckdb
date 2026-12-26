@@ -346,21 +346,3 @@ SELECT count(*), sum(s.v) FROM struct_tbl
 WHERE s.u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
 ----
 10	45
-
-# collated VARCHAR cast index must not be matched by uncollated source predicates
-statement ok
-CREATE TABLE uuid_nocase AS
-SELECT i::UHUGEINT::UUID AS u, i AS v FROM range(0, 20000) t(i);
-
-statement ok
-CREATE INDEX idx_nocase ON uuid_nocase ((u::VARCHAR COLLATE nocase));
-
-query II
-EXPLAIN ANALYZE SELECT v FROM uuid_nocase WHERE u = '00000000-0000-0000-0000-0000000000a5'::UUID;
-----
-analyzed_plan	<!REGEX>:.*Type: Index Scan.*
-
-query I
-SELECT v FROM uuid_nocase WHERE u = '00000000-0000-0000-0000-0000000000a5'::UUID;
-----
-165

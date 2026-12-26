@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
@@ -819,4 +820,36 @@ TEST_CASE("Parquet Bloom filters keep registered casts to VARCHAR", "[optimizer]
 	check_count("SELECT count(*) FROM read_parquet(['" + int_path + "', '" + bigint_path +
 	                "'], union_by_name = true) WHERE i > 0",
 	            4096);
+}
+
+static bool TimestampToDatePlusTenCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	auto values = source.Values<timestamp_t>();
+	auto writer = FlatVector::Writer<date_t>(result, count);
+	for (auto entry : values) {
+		if (!entry.IsValid()) {
+			writer.WriteNull();
+			continue;
+		}
+		writer.WriteValue(date_t(Timestamp::GetDate(entry.GetValue()).days + 10));
+	}
+	return true;
+}
+
+TEST_CASE("Comparisons over a cast DATE column keep all rows when the reverse cast is registered",
+          "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	auto &casts = CastFunctionSet::Get(*connection.context);
+	casts.RegisterCastFunction(LogicalType::TIMESTAMP, LogicalType::DATE, BoundCastInfo(TimestampToDatePlusTenCast));
+
+	REQUIRE_NO_FAIL(
+	    connection.Query("CREATE TABLE dates AS SELECT unnest([DATE '1999-01-01', DATE '2000-01-01']) AS d"));
+
+	auto result = connection.Query("SELECT count(*) FROM dates WHERE d::TIMESTAMP >= TIMESTAMP '2000-01-01'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
+
+	result = connection.Query("SELECT count(*) FROM dates WHERE d::TIMESTAMP = TIMESTAMP '2000-01-01'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
 }

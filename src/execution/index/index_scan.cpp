@@ -198,11 +198,27 @@ private:
 			}
 			scan_path.push_back(current.get().GetPrimaryIndex());
 		}
+		auto &casts = CastFunctionSet::Get(input.context);
 		auto matches = [&](const Expression &expr) {
+			if (expr.GetReturnType() != scan_column.GetScanType()) {
+				return false;
+			}
+			reference<const Expression> unwrapped = expr;
+			while (BoundCastExpression::IsCast(unwrapped.get())) {
+				auto &cast_expr = unwrapped.get().Cast<BoundFunctionExpression>();
+				if (!BoundCastExpression::HasValidBindData(cast_expr) || BoundCastExpression::IsTryCast(cast_expr)) {
+					return false;
+				}
+				auto &child = BoundCastExpression::Child(cast_expr);
+				if (casts.CanOverrideDefaultCast(child.GetReturnType(), cast_expr.GetReturnType())) {
+					return false;
+				}
+				unwrapped = child;
+			}
 			idx_t key_column;
 			vector<idx_t> key_path;
-			return TryGetKeyPath(expr, key_column, key_path) && key_column == ordinal.GetIndex() &&
-			       key_path == scan_path && expr.GetReturnType() == scan_column.GetScanType();
+			return TryGetKeyPath(unwrapped.get(), key_column, key_path) && key_column == ordinal.GetIndex() &&
+			       key_path == scan_path;
 		};
 		for (idx_t i = 0; i < index.unbound_expressions.size(); i++) {
 			auto &key = *index.unbound_expressions[i];
