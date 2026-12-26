@@ -1,0 +1,31 @@
+diff --git a/src/lance_storage.cpp b/src/lance_storage.cpp
+--- a/src/lance_storage.cpp
++++ b/src/lance_storage.cpp
+@@ -1918,7 +1918,7 @@ public:
+              cleanup_idx++) {
+           lance_free_transaction(appends[cleanup_idx].transaction);
+         }
+-        DuckTransactionManager::RollbackTransaction(transaction_p);
++        DuckTransactionManager::RollbackTransaction(context, transaction_p);
+         return ErrorData(ExceptionType::TRANSACTION,
+                          "Failed to commit Lance append transaction for '" +
+                              pending.path + "'" + LanceFormatErrorSuffix());
+@@ -1935,7 +1935,8 @@ public:
+     return result;
+   }
+
+-  void RollbackTransaction(Transaction &transaction_p) override {
++  void RollbackTransaction(ClientContext &context,
++                           Transaction &transaction_p) override {
+     auto &transaction = transaction_p.Cast<DuckTransaction>();
+     vector<LancePendingAppend> appends;
+     {
+@@ -1949,7 +1950,7 @@ public:
+     for (auto &pending : appends) {
+       lance_free_transaction(pending.transaction);
+     }
+-    DuckTransactionManager::RollbackTransaction(transaction_p);
++    DuckTransactionManager::RollbackTransaction(context, transaction_p);
+   }
+
+ private:

@@ -133,8 +133,11 @@ const HTTPRequestError &HTTPResponse::GetRequestError() const {
 	return request_error;
 }
 
-string HTTPResponse::GetError() const {
-	return HasRequestError() ? request_error.ToString() : reason;
+string HTTPResponse::GetDiagnostic() const {
+	if (HasRequestError()) {
+		return request_error.ToString() + retry_note;
+	}
+	return (reason.empty() ? HTTPUtil::GetStatusMessage(status) : reason) + retry_note;
 }
 
 HTTPUtil::HTTPUtil() {
@@ -567,6 +570,22 @@ static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTP
 	return HTTPRetryDecision::Retry();
 }
 
+static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason, bool retried) {
+	switch (stop_reason) {
+	case HTTPRetryStopReason::NONE:
+		return string();
+	case HTTPRetryStopReason::RETRY_LIMIT:
+		return retried ? " (retry limit reached)" : string();
+	case HTTPRetryStopReason::HOST_QUOTA:
+		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
+		                          request.proto_host_port);
+	case HTTPRetryStopReason::CORRECTION_LIMIT:
+		return " (request correction limit reached)";
+	default:
+		throw InternalException("Invalid HTTP retry stop reason");
+	}
+}
+
 // Core retries eligible methods and responses within the shared budget.
 // A coordinator-owned budget waits for the consumer's final outcome report.
 unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
@@ -582,6 +601,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
+	const auto retries_before = retry_budget->RetriesUsed();
 	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
@@ -606,40 +626,11 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
 	response->retry_stop_reason = stop_reason;
 	retry_budget->RecordStatusOutcome(stop_reason == HTTPRetryStopReason::NONE && response->Success());
+	response->retry_note = GetRetryNote(request, stop_reason, retry_budget->RetriesUsed() > retries_before);
 	return response;
 }
 
-static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason) {
-	switch (stop_reason) {
-	case HTTPRetryStopReason::NONE:
-		return string();
-	case HTTPRetryStopReason::RETRY_LIMIT:
-		return " (retry limit reached)";
-	case HTTPRetryStopReason::HOST_QUOTA:
-		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
-		                          request.proto_host_port);
-	case HTTPRetryStopReason::CORRECTION_LIMIT:
-		return " (request correction limit reached)";
-	default:
-		throw InternalException("Invalid HTTP retry stop reason");
-	}
-}
-
-static void AppendRetryQuotaNote(const BaseRequest &request, HTTPResponse &response) {
-	if (response.retry_stop_reason != HTTPRetryStopReason::HOST_QUOTA) {
-		return;
-	}
-	const auto note = GetRetryNote(request, response.retry_stop_reason);
-	// A received error keeps its status, the note goes to the field GetError() reports.
-	if (response.HasRequestError()) {
-		auto &error = response.request_error;
-		error = {error.GetType(), error.GetMessage() + note};
-	} else {
-		response.reason += note;
-	}
-}
-
-void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response) {
+void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response) {
 	if (response.Success() && response.retry_stop_reason == HTTPRetryStopReason::NONE) {
 		return;
 	}
@@ -659,16 +650,14 @@ void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &respon
 		throw InternalException("Invalid HTTP error policy");
 	}
 	if (return_error) {
-		AppendRetryQuotaNote(request, response);
 		return;
 	}
-	const auto retry_note = GetRetryNote(request, response.retry_stop_reason);
 	auto method = EnumUtil::ToString(request.type);
 	if (!response.HasRequestError()) {
 		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
-		                    static_cast<int>(response.status), method, request.url, retry_note);
+		                    static_cast<int>(response.status), method, request.url, response.retry_note);
 	}
-	throw IOException("%s error for HTTP %s to '%s'%s", response.GetError(), method, request.url, retry_note);
+	throw IOException("%s error for HTTP %s to '%s'", response.GetDiagnostic(), method, request.url);
 }
 
 void HTTPParams::Initialize(Context &context) {
