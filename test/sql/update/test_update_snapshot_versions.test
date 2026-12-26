@@ -176,9 +176,39 @@ SELECT v, s FROM p WHERE id = 42
 statement ok
 UPDATE p SET v = NULL, s = 'changed' WHERE id = 42 OR id = 43
 
+statement ok con2
+BEGIN
+
+query II con2
+SELECT v, s FROM p WHERE id = 42
+----
+NULL	changed
+
 statement ok
 UPDATE p SET v = 7 WHERE id = 43
 
+statement ok
+UPDATE p SET v = 2000, s = 'changed_again_long_string' WHERE id = 42
+
+statement ok con3
+BEGIN
+
+statement ok con3
+UPDATE p SET v = -1, s = 'uncommitted' WHERE id = 42 OR id = 43
+
+# unupdated rows in the same vector skip the invisible update chain
+query II con1
+SELECT v, s FROM p WHERE id = 44
+----
+44	val44
+
+query III con1
+SELECT id, v, s FROM p WHERE id IN (44, 45) ORDER BY id
+----
+44	44	val44
+45	45	val45
+
+# single-row lookups walk multiple invisible updates (and stop on base-value fallback)
 query II con1
 SELECT v, s FROM p WHERE id = 42
 ----
@@ -189,20 +219,68 @@ SELECT v, s FROM p WHERE id = 43
 ----
 43	val43
 
-query III
-SELECT id, v, s FROM p WHERE id = 42 OR id = 43 ORDER BY id
+query II con2
+SELECT v, s FROM p WHERE id = 42
+----
+NULL	changed
+
+query II con2
+SELECT v, s FROM p WHERE id = 43
+----
+NULL	changed
+
+# multi-row lookup with only one updated row in the vector
+query III con1
+SELECT id, v, s FROM p WHERE id IN (44, 42, 45) ORDER BY id
+----
+42	1000	val42
+44	44	val44
+45	45	val45
+
+# multi-row lookups with multiple updated rows across snapshots
+query III con1
+SELECT id, v, s FROM p WHERE id IN (42, 43, 44) ORDER BY id
+----
+42	1000	val42
+43	43	val43
+44	44	val44
+
+query III con2
+SELECT id, v, s FROM p WHERE id IN (42, 43, 44) ORDER BY id
 ----
 42	NULL	changed
+43	NULL	changed
+44	44	val44
+
+query III
+SELECT id, v, s FROM p WHERE id IN (42, 43, 44) ORDER BY id
+----
+42	2000	changed_again_long_string
 43	7	changed
+44	44	val44
+
+query III con3
+SELECT id, v, s FROM p WHERE id IN (42, 43, 44) ORDER BY id
+----
+42	-1	uncommitted
+43	-1	uncommitted
+44	44	val44
+
+statement ok con3
+ROLLBACK
+
+statement ok con2
+COMMIT
 
 statement ok con1
 COMMIT
 
 query III con1
-SELECT id, v, s FROM p WHERE id = 42 OR id = 43 ORDER BY id
+SELECT id, v, s FROM p WHERE id IN (42, 43, 44) ORDER BY id
 ----
-42	NULL	changed
+42	2000	changed_again_long_string
 43	7	changed
+44	44	val44
 
 # many updates of the same vector within one transaction grow its update info
 statement ok
@@ -259,3 +337,39 @@ query IIII
 SELECT SUM(i), COUNT(s), COUNT(*) FILTER (s = 'last'), COUNT(*) FROM g
 ----
 65770529	3630	521	3630
+
+# one fetch whose row ids span two vectors, with updated rows in both
+statement ok
+CREATE TABLE q (id INTEGER PRIMARY KEY, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO q SELECT i, i, 'val' || i::VARCHAR FROM range(10000) tbl(i);
+
+statement ok
+UPDATE q SET v = 1000 WHERE id = 42
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT v, s FROM q WHERE id = 42
+----
+1000	val42
+
+statement ok
+UPDATE q SET v = NULL, s = 'changed' WHERE id IN (42, 4242)
+
+statement ok
+UPDATE q SET v = 7, s = 'changed_again_long_string' WHERE id IN (42, 43, 4242, 4243)
+
+query III con1
+SELECT id, v, s FROM q WHERE id IN (42, 43, 4242, 4243, 4244) ORDER BY id
+----
+42	1000	val42
+43	43	val43
+4242	4242	val4242
+4243	4243	val4243
+4244	4244	val4244
+
+statement ok con1
+COMMIT
