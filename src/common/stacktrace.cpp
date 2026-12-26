@@ -14,8 +14,9 @@ static string UnmangleSymbol(string symbol) {
 	// find the mangled name
 	idx_t mangle_start = symbol.size();
 	idx_t mangle_end = 0;
-	for (idx_t i = 0; i < symbol.size(); ++i) {
-		if (symbol[i] == '_') {
+	for (idx_t i = 0; i + 1 < symbol.size(); ++i) {
+		bool token_start = i == 0 || StringUtil::CharacterIsSpace(symbol[i - 1]) || symbol[i - 1] == '(';
+		if (token_start && symbol[i] == '_' && symbol[i + 1] == 'Z') {
 			mangle_start = i;
 			break;
 		}

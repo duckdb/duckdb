@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
 #include "duckdb/common/exception.hpp"
@@ -516,8 +518,8 @@ static unique_ptr<FunctionData> BindDateSub(BindScalarFunctionInput &input) {
 	default:
 		return nullptr;
 	}
-	function.SetArgProperties(1, ArgProperties().NonIncreasing());
-	function.SetArgProperties(2, ArgProperties().NonDecreasing());
+	function.SetArgProperties(1, ArgProperties().NonIncreasing().TotalOnFiniteDomain());
+	function.SetArgProperties(2, ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 	function.SetStatisticsCallback(StatisticsPropagator::PropagateFiniteMonotoneBounds);
 	return nullptr;
 }

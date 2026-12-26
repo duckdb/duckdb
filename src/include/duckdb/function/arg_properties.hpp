@@ -29,9 +29,15 @@ enum class IntegerRounding : uint8_t { UNKNOWN = 0, FLOOR, CEIL, TRUNCATE };
 struct ArgProperties {
 	Monotonicity monotonicity = Monotonicity::UNKNOWN;
 	IntegerRounding integer_rounding = IntegerRounding::UNKNOWN;
+	//! True if the function always returns a non-NULL value without throwing across the argument's finite domain.
+	bool total_on_finite_domain = false;
 
 	ArgProperties &RoundsToInteger(IntegerRounding rounding) {
 		integer_rounding = rounding;
+		return *this;
+	}
+	ArgProperties &TotalOnFiniteDomain() {
+		total_on_finite_domain = true;
 		return *this;
 	}
 	ArgProperties &StrictlyIncreasing() {

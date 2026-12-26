@@ -126,6 +126,9 @@ EXECUTE selected;
 ----
 9	4500
 
+# Small vectors change how many seeds the runtime filter prunes.
+require vector_size 2048
+
 # The scan admits only the three build keys, even though their range spans almost every seed.
 query II
 EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM walk JOIN wanted USING (root) WHERE wanted.keep;

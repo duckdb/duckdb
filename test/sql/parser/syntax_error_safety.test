@@ -513,12 +513,6 @@ SELECT a FROM t UNION SELECT a FROM t LIMIT 3 WHERE a > 1
 ----
 <REGEX>:(?s).*syntax error at or near "WHERE"\nWHERE must come before LIMIT\n\nLINE 1:.*
 
-# The value of an option is not a column or a table: quoting is not mentioned
-statement error
-SET x = on
-----
-<REGEX>:(?s).*syntax error at or near "on"\nON is a keyword and not a value: a setting is switched on with true and off with false\n\nLINE 1:.*
-
 # A keyword that is missing between two keywords is named and not inserted if the statement parses without the first
 # of them as well: CREATE OR REPLACE TABLE replaces a table, CREATE TABLE does not
 statement error

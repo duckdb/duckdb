@@ -22,6 +22,7 @@ from comparison import (
 print = functools.partial(print, flush=True)
 
 INITIAL_RUNS = 2 * SAMPLE_BATCH_SIZE
+EARLY_STOP_INTERVAL = 2 * SAMPLE_BATCH_SIZE
 REGRESSION_LIMIT = 1.10
 NOISE_THRESHOLD = 0.03
 GEOMEAN_REGRESSION_SECONDS = 0.050
@@ -114,7 +115,13 @@ def parse_arguments():
     parser.add_argument("--threads", type=int, help="Number of threads used by each benchmark runner.")
     parser.add_argument("--memory-limit", help="Memory limit used by each benchmark runner.")
     parser.add_argument(
-        "--samples", type=positive_integer, help="Fixed samples per binary; rounded up to a batch of five."
+        "--samples", type=positive_integer, help="Fixed samples per binary; rounded up to a whole batch."
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=positive_integer,
+        default=SAMPLE_BATCH_SIZE,
+        help="Timed runs per runner invocation before switching binaries; smaller batches resist runner drift.",
     )
     parser.add_argument(
         "--early-stop", action="store_true", help="Stop after a ten-sample checkpoint within ±3 percent."
@@ -147,11 +154,12 @@ def run_paired_samples(
     requested_runs: int,
     initial_batch_index: int,
     early_stop: bool = False,
+    batch_size: int = SAMPLE_BATCH_SIZE,
 ):
     old_timings = []
     new_timings = []
     batch_index = initial_batch_index
-    batch_sizes = sampling_batch_sizes(requested_runs)
+    batch_sizes = sampling_batch_sizes(requested_runs, batch_size)
     planned_runs = sum(batch_sizes)
     for batch_size in batch_sizes:
         if batch_index % 2 == 0:
@@ -194,7 +202,10 @@ def run_paired_samples(
         new_timings.extend(new_batch)
         batch_index += 1
         completed_runs = len(old_timings)
-        if early_stop and completed_runs < planned_runs and completed_runs % (2 * SAMPLE_BATCH_SIZE) == 0:
+        reached_checkpoint = (
+            completed_runs // EARLY_STOP_INTERVAL > (completed_runs - len(old_batch)) // EARLY_STOP_INTERVAL
+        )
+        if early_stop and completed_runs < planned_runs and reached_checkpoint:
             if within_noise(benchmark_measurement(old_timings, new_timings)):
                 return old_timings, new_timings, None, None, batch_index, True
 
@@ -248,9 +259,10 @@ def run_fixed_benchmark(
     samples: int,
     early_stop: bool,
     verbose: bool,
+    batch_size: int = SAMPLE_BATCH_SIZE,
 ) -> BenchmarkResult:
     old_timings, new_timings, old_failure, new_failure, _, stopped_early = run_paired_samples(
-        old_runner, new_runner, benchmark, samples, 0, early_stop
+        old_runner, new_runner, benchmark, samples, 0, early_stop, batch_size
     )
     run_count = min(len(old_timings), len(new_timings))
     if old_failure or new_failure:
@@ -279,9 +291,10 @@ def run_adaptive_benchmark(
     benchmark: str,
     early_stop: bool,
     verbose: bool,
+    batch_size: int = SAMPLE_BATCH_SIZE,
 ) -> BenchmarkResult:
     old_initial, new_initial, old_failure, new_failure, batch_index, _ = run_paired_samples(
-        old_runner, new_runner, benchmark, INITIAL_RUNS, 0
+        old_runner, new_runner, benchmark, INITIAL_RUNS, 0, batch_size=batch_size
     )
     initial_count = min(len(old_initial), len(new_initial))
     if old_failure or new_failure:
@@ -315,6 +328,7 @@ def run_adaptive_benchmark(
         requested_confirmation_runs,
         batch_index,
         early_stop,
+        batch_size,
     )
     confirmation_count = min(len(old_confirmation), len(new_confirmation))
     if old_failure or new_failure:
@@ -948,15 +962,17 @@ def main() -> int:
         args.benchmark_argument,
         root_directory=str(new_root_directory),
     )
-    rounded_samples = sum(sampling_batch_sizes(args.samples)) if args.samples is not None else None
+    rounded_samples = sum(sampling_batch_sizes(args.samples, args.batch_size)) if args.samples is not None else None
     if args.samples is None:
         results = [
-            run_adaptive_benchmark(old_runner, new_runner, benchmark, args.early_stop, args.verbose)
+            run_adaptive_benchmark(old_runner, new_runner, benchmark, args.early_stop, args.verbose, args.batch_size)
             for benchmark in benchmarks
         ]
     else:
         results = [
-            run_fixed_benchmark(old_runner, new_runner, benchmark, args.samples, args.early_stop, args.verbose)
+            run_fixed_benchmark(
+                old_runner, new_runner, benchmark, args.samples, args.early_stop, args.verbose, args.batch_size
+            )
             for benchmark in benchmarks
         ]
 

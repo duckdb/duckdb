@@ -5022,6 +5022,31 @@ TEST_CASE("Domain restriction choices use shared grouping aliases", "[optimizer]
 		                       "(SELECT k x,k y FROM ") +
 		                    keys + ") q ON p.x=q.x AND p.y=q.y GROUP BY p.x,p.y");
 		auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+		// Keep cost decisions independent of distinct-statistics sampling.
+		vector<reference<LogicalOperator>> operators {*plan};
+		for (idx_t index = 0; index < operators.size(); index++) {
+			auto &op = operators[index].get();
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = op.Cast<LogicalGet>();
+				const bool input = get.returned_types.size() == 2;
+				const idx_t distinct = input ? 64 : (string(keys) == "half_keys" ? 32 : 16);
+				auto provider = CreateDomainProvider(get.table_index, input ? 256 : distinct,
+				                                     DistinctCount(distinct, DistinctCountSource::HLL));
+				provider->function.statistics = [](ClientContext &, const FunctionData *bind_data, column_t column) {
+					const auto &data = bind_data->Cast<CardinalityProviderData>();
+					auto result =
+					    BaseStatistics::CreateUnknown(column == 0 ? LogicalType::INTEGER : LogicalType::DOUBLE);
+					result.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+					result.SetDistinctCount(column == 0 ? data.domain.distinct_count.GetIndex() : 256);
+					return result.ToUnique();
+				};
+				get.function = std::move(provider->function);
+				get.bind_data = std::move(provider->bind_data);
+			}
+			for (auto &child : op.children) {
+				operators.push_back(*child);
+			}
+		}
 		DomainAnalysis analysis(*connection.context);
 		SummarizeDomainTestPlan(*plan, analysis);
 		DomainRestriction restriction(analysis, aggregate,

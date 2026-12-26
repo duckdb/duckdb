@@ -11,7 +11,7 @@
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/execution/operator/helper/physical_verify_vector.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 namespace duckdb {
 
@@ -277,6 +277,8 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlanInternal(LogicalOperator &op)
 		return CreatePlan(op.Cast<LogicalUpdateExtensions>());
 	case LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR: {
 		auto &extension_op = op.Cast<LogicalExtensionOperator>();
+		// Join ordering is done, so the default estimate can be stored now.
+		extension_op.SetEstimatedCardinality(extension_op.EstimateCardinality(context));
 		return extension_op.CreatePlan(context, *this);
 	}
 	case LogicalOperatorType::LOGICAL_JOIN:

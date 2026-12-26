@@ -324,6 +324,70 @@ SELECT count(*), sum(payload) FROM outer_fact o, selected_dim d WHERE o.dim_id =
 ----
 2	300
 
+# A filtering OR on the same key uses one deduplicated domain for both evidence arms.
+statement ok
+CREATE VIEW same_key_evidence AS
+SELECT count(*) FROM outer_fact o WHERE o.dim_id = 10 AND (EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id) OR EXISTS (SELECT 1 FROM evidence_c c WHERE c.id = o.id));
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM same_key_evidence;
+----
+logical_opt	<REGEX>:.*UNION.*"CTE Name": "__duckdb_delim_dedup_[0-9]+".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM same_key_evidence;
+----
+logical_opt	<!REGEX>:.*"CTE Name": "__duckdb_delim_dedup_[0-9]+".*"CTE Name": "__duckdb_delim_dedup_[0-9]+".*
+
+query I
+SELECT * FROM same_key_evidence;
+----
+3
+
+# A third arm can reuse the same domain. Each arm supplies a different matching customer.
+query I rowsort
+SELECT o.id FROM outer_fact o WHERE o.dim_id = 10 AND (EXISTS (SELECT 1 FROM evidence_a a WHERE a.id = o.id AND a.id = 1) OR EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id AND b.id = 2) OR EXISTS (SELECT 1 FROM evidence_c c WHERE c.id = o.id AND c.id = 4));
+----
+1
+2
+4
+
+# The NULL outer key matches neither evidence table under ordinary equality.
+query I
+SELECT count(*) FROM outer_fact o WHERE o.dim_id = 10 AND NOT (EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id) OR EXISTS (SELECT 1 FROM evidence_c c WHERE c.id = o.id));
+----
+1
+
+# Both marks remain independently observable in a projection.
+query III rowsort
+SELECT o.id, EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id), EXISTS (SELECT 1 FROM evidence_c c WHERE c.id = o.id) FROM outer_fact o WHERE o.dim_id = 10;
+----
+1	0	1
+2	1	0
+4	1	1
+NULL	0	0
+
+# ANY has an extra value comparison and can return NULL.
+query III rowsort
+SELECT o.id, EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id), o.payload IN (SELECT c.id FROM evidence_c c WHERE c.id = o.id) FROM outer_fact o WHERE o.dim_id = 10;
+----
+1	0	0
+2	1	0
+4	1	NULL
+NULL	0	0
+
+# Changing the correlation key changes the domain, even when its type stays the same.
+statement ok
+CREATE TABLE evidence_payload AS SELECT id FROM evidence_c UNION ALL SELECT 100;
+
+query III rowsort
+SELECT o.id, EXISTS (SELECT 1 FROM evidence_b b WHERE b.id = o.id), EXISTS (SELECT 1 FROM evidence_payload c WHERE c.id = o.payload) FROM outer_fact o WHERE o.dim_id = 10;
+----
+1	0	1
+2	1	0
+4	1	0
+NULL	0	0
+
 # Evidence-side filters do not select the outer delimiter domain
 query II
 EXPLAIN SELECT count(*), sum(payload) FROM outer_fact o WHERE EXISTS (SELECT 1 FROM evidence_a_flag a WHERE a.id = o.id AND a.selected) AND (EXISTS (SELECT 1 FROM evidence_b_flag b WHERE b.id = o.id AND b.selected) OR EXISTS (SELECT 1 FROM evidence_c_flag c WHERE c.id = o.id AND c.selected));

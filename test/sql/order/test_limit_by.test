@@ -1,0 +1,921 @@
+# name: test/sql/order/test_limit_by.test
+# description: Test LIMIT ... BY, which limits the number of rows of every group
+# group: [order]
+
+statement ok
+CREATE TABLE limit_by (id INTEGER, val INTEGER);
+
+statement ok
+INSERT INTO limit_by VALUES (1, 10), (1, 11), (1, 12), (2, 20), (2, 21)
+
+# the first two rows of every id
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 BY id
+----
+1	10
+1	11
+2	20
+2	21
+
+# the ORDER BY decides which rows of a group are kept
+query II
+SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 1 BY id
+----
+1	12
+2	21
+
+# the result has the order of the ORDER BY, not of the groups
+query II
+SELECT * FROM limit_by ORDER BY val DESC LIMIT 2 BY id
+----
+2	21
+2	20
+1	12
+1	11
+
+# a limit that is larger than every group
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 10 BY id
+----
+1	10
+1	11
+1	12
+2	20
+2	21
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 0 BY id
+----
+
+# LIMIT NULL is no limit
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT NULL BY id
+----
+1	10
+1	11
+1	12
+2	20
+2	21
+
+# the limit is a constant expression
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 + 1 BY id
+----
+1	10
+1	11
+2	20
+2	21
+
+# OFFSET skips rows of every group
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 OFFSET 1 BY id
+----
+1	11
+1	12
+2	21
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 OFFSET 2 BY id
+----
+1	12
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 5 OFFSET 3 BY id
+----
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT NULL OFFSET 1 BY id
+----
+1	11
+1	12
+2	21
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 OFFSET 1 ROWS BY id
+----
+1	11
+1	12
+2	21
+
+# a limit and offset that overflow together
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 9223372036854775807 OFFSET 2 BY id
+----
+1	12
+
+# LIMIT BY is followed by a regular LIMIT and OFFSET, which apply to the limited result
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 BY id LIMIT 3
+----
+1	10
+1	11
+2	20
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 BY id LIMIT 2 OFFSET 1
+----
+1	11
+2	20
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 2 BY id OFFSET 3
+----
+2	21
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 OFFSET 1 BY id OFFSET 1 LIMIT 1
+----
+2	21
+
+# the group is not part of the result
+query I
+SELECT val FROM limit_by ORDER BY id, val LIMIT 1 BY id
+----
+10
+20
+
+query I
+SELECT val FROM limit_by ORDER BY val DESC LIMIT 1 BY id
+----
+21
+12
+
+# aliases and positions of the select list
+query II
+SELECT id AS k, val AS v FROM limit_by ORDER BY k, v DESC LIMIT 1 BY k
+----
+1	12
+2	21
+
+query II
+SELECT id, val FROM limit_by ORDER BY 1, 2 LIMIT 1 BY 1
+----
+1	10
+2	20
+
+query II
+SELECT id, val FROM limit_by ORDER BY #1, #2 LIMIT 1 BY #1
+----
+1	10
+2	20
+
+# expressions
+query II
+SELECT * FROM limit_by ORDER BY val LIMIT 1 BY val % 2
+----
+1	10
+1	11
+
+query II
+SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY limit_by.id + 1
+----
+2	21
+1	12
+
+# several targets, duplicates are ignored
+query II
+SELECT * FROM limit_by ORDER BY val LIMIT 1 BY id, val % 2, id
+----
+1	10
+1	11
+2	20
+2	21
+
+# all columns
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY *
+----
+1	10
+1	11
+1	12
+2	20
+2	21
+
+query II
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY COLUMNS('i.*')
+----
+1	10
+2	20
+
+# a group of all rows
+query II
+SELECT id, val FROM limit_by ORDER BY val LIMIT 2 BY id > 0
+----
+1	10
+1	11
+
+# an ORDER BY of only the target leaves the rows of a group unordered
+query I
+SELECT id FROM limit_by ORDER BY id LIMIT 2 BY id
+----
+1
+1
+2
+2
+
+query II
+SELECT id, count(*) FROM (SELECT * FROM limit_by ORDER BY id LIMIT 2 BY id) GROUP BY id ORDER BY id
+----
+1	2
+2	2
+
+# NULL is a group
+statement ok
+CREATE TABLE nulls AS SELECT * FROM (VALUES (NULL, 1), (NULL, 2), (NULL, 3), (1, 4), (1, 5), (NULL, NULL)) t(k, v)
+
+query II
+SELECT * FROM nulls ORDER BY v LIMIT 2 BY k
+----
+NULL	1
+NULL	2
+1	4
+1	5
+
+query II
+SELECT * FROM nulls ORDER BY v DESC NULLS FIRST LIMIT 2 BY k
+----
+NULL	NULL
+1	5
+1	4
+NULL	3
+
+# strings and nested types
+statement ok
+CREATE TABLE typed AS SELECT * FROM (VALUES
+	('a', [1, 2], {'x': 1}, 1),
+	('a', [1, 2], {'x': 1}, 2),
+	('A', [1], {'x': 2}, 3),
+	('b', [1], {'x': 2}, 4),
+	('b', NULL, NULL, 5)
+) t(s, l, st, v)
+
+query TI
+SELECT s, v FROM typed ORDER BY v LIMIT 1 BY s
+----
+a	1
+A	3
+b	4
+
+query TI
+SELECT l, v FROM typed ORDER BY v LIMIT 1 BY l
+----
+[1, 2]	1
+[1]	3
+NULL	5
+
+query TI
+SELECT st, v FROM typed ORDER BY v DESC LIMIT 1 BY st
+----
+NULL	5
+{'x': 2}	4
+{'x': 1}	2
+
+# a collation of the target defines the groups
+query TI
+SELECT s, v FROM typed ORDER BY v LIMIT 1 BY s COLLATE NOCASE
+----
+a	1
+b	4
+
+# the limit applies to the result of an aggregation
+query III
+SELECT id, val % 2 AS parity, count(*) AS c FROM limit_by GROUP BY ALL ORDER BY c DESC, parity LIMIT 1 BY id
+----
+1	0	2
+2	0	1
+
+query II
+SELECT id, sum(val) FROM limit_by GROUP BY id ORDER BY sum(val) DESC LIMIT 1 BY id
+----
+2	41
+1	33
+
+# window functions are computed before the limit
+query III
+SELECT id, val, row_number() OVER (PARTITION BY id ORDER BY val DESC) AS rn FROM limit_by ORDER BY id, val LIMIT 1 BY id
+----
+1	10	3
+2	20	2
+
+# and QUALIFY filters first
+query II
+SELECT * FROM limit_by QUALIFY row_number() OVER (PARTITION BY id ORDER BY val) > 1 ORDER BY id, val LIMIT 1 BY id
+----
+1	11
+2	21
+
+# DISTINCT is applied first
+query I
+SELECT DISTINCT id FROM limit_by ORDER BY id LIMIT 5 BY id
+----
+1
+2
+
+query I
+SELECT DISTINCT val % 2 FROM limit_by ORDER BY 1 LIMIT 1 BY id IS NULL
+----
+0
+
+query II
+SELECT DISTINCT ON (id) id, val FROM limit_by ORDER BY id, val DESC LIMIT 1 BY val % 2
+----
+1	12
+2	21
+
+# a target that is not part of a SELECT DISTINCT has an arbitrary value of its row, like in an ORDER BY
+query I
+SELECT DISTINCT id FROM limit_by ORDER BY id LIMIT 1 BY val
+----
+1
+2
+
+# set operations
+query II
+SELECT * FROM limit_by UNION ALL SELECT id, val + 100 FROM limit_by ORDER BY id, val DESC LIMIT 2 BY id
+----
+1	112
+1	111
+2	121
+2	120
+
+query II
+SELECT id, val FROM limit_by UNION ALL SELECT id, val FROM limit_by ORDER BY id, val LIMIT 3 BY id, val LIMIT 4
+----
+1	10
+1	10
+1	11
+1	11
+
+query I
+SELECT id FROM limit_by INTERSECT ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY id
+----
+1
+2
+
+# an expression over the columns of a set operation
+query I
+SELECT val FROM limit_by UNION ALL SELECT val + 100 FROM limit_by ORDER BY val LIMIT 1 BY val % 2
+----
+10
+11
+
+query I
+SELECT val FROM limit_by UNION SELECT val FROM limit_by ORDER BY val DESC LIMIT 2 OFFSET 1 BY val // 10 LIMIT 3
+----
+20
+11
+10
+
+# the ORDER BY keeps referring to what the children select
+query I
+SELECT val + 1 AS x FROM limit_by UNION ALL SELECT val + 1 FROM limit_by ORDER BY val + 1 DESC LIMIT 1 BY x % 2
+----
+22
+21
+
+query I
+SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY limit_by.val DESC LIMIT 1 BY val % 2
+----
+21
+20
+
+query T
+SELECT 'a' AS s UNION ALL SELECT 'A' UNION ALL SELECT 'b' ORDER BY s COLLATE NOCASE, s LIMIT 1 BY lower(s)
+----
+A
+b
+
+# also when the ORDER BY is an expression over the result
+query I
+SELECT i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i + 1 AS x FROM (VALUES (1), (3)) u(i) ORDER BY x + 0 LIMIT 1 BY i + 1
+----
+2
+3
+4
+
+query I
+SELECT i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT i + 1 AS x FROM (VALUES (1), (3)) u(i) ORDER BY x + 0 DESC, i + 1 LIMIT 1 BY x % 2
+----
+4
+3
+
+# the name of a column of the result comes before a column of a child with that name
+query IT
+SELECT -t.i AS i, t.i > 1 AS y FROM (VALUES (1), (2), (3)) t(i) UNION ALL SELECT 0 AS i, false AS y ORDER BY i LIMIT 1 BY i > 1
+----
+-3	true
+
+query IT
+SELECT -t.i AS i, t.i > 1 AS y FROM (VALUES (1), (2), (3)) t(i) UNION ALL SELECT 0 AS i, false AS y ORDER BY i LIMIT 1 BY y
+----
+-3	true
+-1	false
+
+# and when the target has a collation
+query TT
+SELECT left(t.s, 1) AS s, upper(t.s) COLLATE nocase AS y FROM (VALUES ('ab'), ('ac'), ('b')) t(s) UNION ALL SELECT 'c', 'C' ORDER BY s, y LIMIT 1 BY upper(s) COLLATE nocase
+----
+a	AB
+b	B
+c	C
+
+# a child that unnests a struct has more columns than select list entries
+query III
+SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (3)) t(i) ORDER BY x LIMIT 1 BY i + 1
+----
+0	0	2
+0	0	3
+0	0	4
+
+query III
+SELECT unnest({'a': 0, 'b': 0}), i + 1 AS x FROM (VALUES (1), (2)) t(i) UNION ALL BY NAME SELECT i + 1 AS x, unnest({'b': 0, 'a': 0}) FROM (VALUES (3)) t(i) ORDER BY x DESC LIMIT 1 BY i + 1
+----
+0	0	4
+0	0	3
+0	0	2
+
+# all columns of a set operation: the columns of UNION BY NAME are those of all children
+query II
+SELECT * FROM (VALUES (1)) t(k) UNION ALL BY NAME SELECT * FROM (VALUES (1, 10), (1, 20)) u(k, v) ORDER BY k, v LIMIT 1 BY *
+----
+1	10
+1	20
+1	NULL
+
+query II
+SELECT val AS v, id AS k FROM limit_by UNION ALL BY NAME SELECT id AS k, val AS v FROM limit_by ORDER BY k, v LIMIT 1 BY * EXCLUDE (v)
+----
+10	1
+20	2
+
+query II
+SELECT id, val % 2 FROM limit_by UNION ALL SELECT id, val % 2 FROM limit_by ORDER BY 1, 2 LIMIT 1 BY *
+----
+1	0
+1	1
+2	0
+2	1
+
+query II
+SELECT id, val FROM limit_by UNION ALL SELECT id, val FROM limit_by ORDER BY id, val LIMIT 1 BY COLUMNS('i.*')
+----
+1	10
+2	20
+
+query TT
+SELECT 'a' AS s UNION ALL BY NAME SELECT 'B' AS t, 'A' AS s UNION ALL BY NAME SELECT 'b' AS t, 'a' AS s ORDER BY s, t LIMIT 1 BY COLUMNS(*) COLLATE NOCASE
+----
+A	B
+a	NULL
+
+# columns of a set operation with the same name
+query II
+SELECT 1 AS a, 2 AS a UNION ALL SELECT 1, 3 ORDER BY 1, 2 LIMIT 1 BY #1 % 2
+----
+1	2
+
+# a set operation that is a child of a set operation, a subquery and a correlated subquery
+query I
+(SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY val LIMIT 1 BY val % 2) UNION ALL SELECT 5 ORDER BY val
+----
+5
+10
+11
+
+query I
+SELECT sum(val) FROM (SELECT val FROM limit_by UNION ALL SELECT val FROM limit_by ORDER BY val LIMIT 1 BY val % 2)
+----
+21
+
+query II
+SELECT id, (SELECT o.val AS k UNION ALL SELECT o.val + 2 ORDER BY k DESC LIMIT 1 BY k % 2) FROM limit_by o ORDER BY ALL
+----
+1	12
+1	13
+1	14
+2	22
+2	23
+
+# VALUES and FROM-first
+query II
+VALUES (1, 'a'), (1, 'b'), (2, 'c') ORDER BY 1, 2 DESC LIMIT 1 BY 1
+----
+1	b
+2	c
+
+query II
+FROM limit_by ORDER BY id, val LIMIT 1 BY id
+----
+1	10
+2	20
+
+# subqueries and CTEs
+query I
+SELECT sum(val) FROM (SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 1 BY id)
+----
+33
+
+query II
+WITH top AS (SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY id) SELECT * FROM top ORDER BY id
+----
+1	12
+2	21
+
+query II
+SELECT id, (SELECT val FROM limit_by l2 WHERE l2.id = l1.id ORDER BY val DESC LIMIT 1 BY id) FROM limit_by l1 ORDER BY ALL LIMIT 1 BY id
+----
+1	12
+2	21
+
+query I
+SELECT TRY((SELECT val FROM limit_by ORDER BY val DESC LIMIT 1 BY id LIMIT 1))
+----
+21
+
+query I
+SELECT TRY((SELECT CAST(s AS INTEGER) FROM (VALUES ('bad', 1)) t(s, g) ORDER BY g LIMIT 1 BY g))
+----
+NULL
+
+query II
+SELECT * FROM limit_by WHERE val IN (SELECT val FROM limit_by ORDER BY val LIMIT 1 BY id) ORDER BY id
+----
+1	10
+2	20
+
+query T
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY val DESC LIMIT 1 BY id)
+----
+[21, 12]
+
+# a position in an ARRAY subquery is a column of the subquery, not a sort key that the ARRAY keeps for its order
+query T
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY 1)
+----
+[20, 21, 10, 11, 12]
+
+statement error
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY 2)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT ARRAY(SELECT val FROM limit_by ORDER BY id DESC, val LIMIT 1 BY #2)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+# the number of columns of a star or an unnested struct is not known when the subquery is parsed
+query T
+SELECT ARRAY(SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY 2)
+----
+[2, 2, 1, 1, 1]
+
+query T
+SELECT ARRAY(SELECT * FROM limit_by ORDER BY val DESC LIMIT 1 BY 1)
+----
+[2, 1]
+
+query T
+SELECT ARRAY(SELECT unnest({'a': val, 'b': id}) FROM limit_by ORDER BY val DESC LIMIT 1 BY #2)
+----
+[21, 12]
+
+# lateral joins
+query II
+SELECT ids.id, t.val FROM (SELECT DISTINCT id FROM limit_by) ids, LATERAL (SELECT val FROM limit_by WHERE limit_by.id = ids.id ORDER BY val DESC LIMIT 1 BY val % 2) t ORDER BY ALL
+----
+1	11
+1	12
+2	20
+2	21
+
+# ORDER BY ALL
+query II
+SELECT * FROM limit_by ORDER BY ALL DESC LIMIT 1 BY id
+----
+2	21
+1	12
+
+# views and macros keep the clause, test_limit_by_storage.test covers the stored ones
+statement ok
+CREATE TEMP VIEW limit_by_view AS SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 2 OFFSET 1 BY id LIMIT 3
+
+query II
+FROM limit_by_view
+----
+1	11
+1	10
+2	20
+
+query T
+SELECT regexp_extract(sql, ' AS (.*);$', 1) FROM duckdb_views() WHERE view_name = 'limit_by_view'
+----
+SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 2 OFFSET 1 BY id LIMIT 3
+
+statement ok
+CREATE TEMP MACRO top_vals(n) AS TABLE SELECT * FROM limit_by ORDER BY id, val DESC LIMIT 1 BY id LIMIT n
+
+query II
+FROM top_vals(1)
+----
+1	12
+
+# prepared statements
+statement ok
+PREPARE limit_by_prepared AS SELECT * FROM limit_by WHERE val > ? ORDER BY id, val LIMIT 1 BY id
+
+query II
+EXECUTE limit_by_prepared(10)
+----
+1	11
+2	20
+
+# CREATE TABLE AS
+statement ok
+CREATE TABLE limited AS SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY id
+
+query II
+FROM limited ORDER BY ALL
+----
+1	10
+2	20
+
+statement ok
+CREATE TABLE no_data AS SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY id WITH NO DATA
+
+query I
+SELECT count(*) FROM no_data
+----
+0
+
+# a larger input with many groups gives the rows of the equivalent window query
+statement ok
+CREATE TABLE large AS SELECT i % 1000 AS grp, (i * 7919) % 100003 AS v, i FROM range(100000) t(i)
+
+query II
+SELECT count(*), count(DISTINCT grp) FROM (SELECT * FROM large ORDER BY v DESC, i LIMIT 3 BY grp)
+----
+3000	1000
+
+query I
+SELECT count(*) FROM (
+	(SELECT * FROM large ORDER BY v DESC, i LIMIT 3 BY grp)
+	EXCEPT
+	(SELECT * FROM large QUALIFY row_number() OVER (PARTITION BY grp ORDER BY v DESC, i) <= 3)
+)
+----
+0
+
+query II
+SELECT count(*), count(DISTINCT grp) FROM (SELECT * FROM large ORDER BY grp, i LIMIT 2 OFFSET 3 BY grp)
+----
+2000	1000
+
+query I
+SELECT count(*) FROM (
+	(SELECT * FROM large ORDER BY grp, i LIMIT 2 OFFSET 3 BY grp)
+	EXCEPT
+	(SELECT * FROM large QUALIFY row_number() OVER (PARTITION BY grp ORDER BY i) BETWEEN 4 AND 5)
+)
+----
+0
+
+query III
+SELECT * FROM large ORDER BY i DESC LIMIT 1 BY grp LIMIT 3
+----
+999	68327	99999
+998	60408	99998
+997	52489	99997
+
+# LIMIT BY without an ORDER BY is not supported
+statement error
+SELECT * FROM limit_by LIMIT 2 BY id
+----
+<REGEX>:Not implemented Error:.*LIMIT BY without ORDER BY is not supported.*
+
+statement error
+SELECT * FROM limit_by UNION ALL SELECT * FROM limit_by LIMIT 2 BY id
+----
+<REGEX>:Not implemented Error:.*LIMIT BY without ORDER BY is not supported.*
+
+statement error
+SELECT DISTINCT * FROM limit_by LIMIT 2 BY id
+----
+<REGEX>:Not implemented Error:.*LIMIT BY without ORDER BY is not supported.*
+
+# the limit and the offset are non-negative constants
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT -1 BY id
+----
+<REGEX>:Binder Error:.*LIMIT/OFFSET cannot be negative.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 OFFSET -1 BY id
+----
+<REGEX>:Binder Error:.*LIMIT/OFFSET cannot be negative.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT val BY id
+----
+<REGEX>:Binder Error:.*not found.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT (SELECT 1) BY id
+----
+<REGEX>:Binder Error:.*The LIMIT and OFFSET of a LIMIT BY clause must be constant integers.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 OFFSET (SELECT 1) BY id
+----
+<REGEX>:Binder Error:.*The LIMIT and OFFSET of a LIMIT BY clause must be constant integers.*
+
+statement error
+PREPARE limit_by_parameter AS SELECT * FROM limit_by ORDER BY id, val LIMIT ? BY id
+----
+<REGEX>:Binder Error:.*The LIMIT and OFFSET of a LIMIT BY clause must be constant integers.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 'a' BY id
+----
+<REGEX>:Binder Error:.*The LIMIT and OFFSET of a LIMIT BY clause must be constant integers.*
+
+# the targets are bound like an ORDER BY
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY nonexistent
+----
+<REGEX>:Binder Error:.*not found.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY 3
+----
+<REGEX>:Binder Error:.*out of range.*
+
+# a position is a column of the result, not a column that only the ORDER BY or the LIMIT BY uses
+query I
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY val // 10
+----
+1
+2
+
+statement error
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY val, id LIMIT 1 BY #2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY 2 LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY #2 LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT id FROM limit_by ORDER BY val, 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT DISTINCT ON (val) id FROM limit_by ORDER BY 2
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+# and a column of an unnested struct counts
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY d LIMIT 1 BY 2
+----
+0	0	0
+1	1	1
+
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY d LIMIT 1 BY #2
+----
+0	0	0
+1	1	1
+
+query III
+SELECT unnest({'a': i, 'b': i % 2}), i AS d FROM range(4) t(i) ORDER BY #2, #3 DESC LIMIT 1 BY #2
+----
+2	0	2
+3	1	3
+
+query III
+SELECT unnest({'a': 1, 'b': 2, 'c': 3}) ORDER BY #3
+----
+1	2	3
+
+statement error
+SELECT unnest({'a': 1, 'b': 2, 'c': 3}) ORDER BY #4
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 3.*
+
+statement error
+SELECT unnest({'a': i, 'b': i % 2}) FROM range(4) t(i) ORDER BY i LIMIT 1 BY #3
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 2.*
+
+# a collation does not change what an alias or a position refers to
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY label COLLATE nocase
+----
+a	same	A
+a	same	B
+
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY 3 COLLATE nocase
+----
+a	same	A
+a	same	B
+
+query TTT
+SELECT unnest({'a': 'a', 'b': 'same'}), s AS label FROM (VALUES ('A'), ('a'), ('B')) t(s) ORDER BY label LIMIT 1 BY #2 COLLATE nocase
+----
+a	same	A
+
+statement error
+SELECT unnest({'a': 1, 'b': 2}), s AS label FROM (VALUES ('B'), ('a')) t(s) ORDER BY label LIMIT 1 BY 2 COLLATE nocase
+----
+<REGEX>:Binder Error:.*COLLATE can only be applied to varchar columns.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY #2 % 2
+----
+<REGEX>:Binder Error:.*Positional reference 2 out of range.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY 'a'
+----
+<REGEX>:Binder Error:.*LIMIT BY non-integer literal has no effect.*
+
+statement error
+PREPARE limit_by_parameter AS SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY ?
+----
+<REGEX>:.*Parameter not supported in LIMIT BY clause.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*Could not LIMIT BY column.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by ORDER BY id LIMIT 1 BY val % 2
+----
+<REGEX>:Binder Error:.*Referenced column "val" not found.*
+
+statement error
+SELECT id FROM limit_by UNION ALL SELECT id FROM limit_by LIMIT 1 BY *
+----
+<REGEX>:Not implemented Error:.*LIMIT BY without ORDER BY is not supported.*
+
+statement error
+SELECT id FROM limit_by GROUP BY id ORDER BY id LIMIT 1 BY val
+----
+<REGEX>:Binder Error:.*must appear in the GROUP BY clause.*
+
+# syntax that is not supported
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1, 2 BY id
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 50 PERCENT BY id
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT ALL BY id
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY ALL
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+SELECT * FROM limit_by ORDER BY id, val LIMIT 1 BY id LIMIT 1 BY val
+----
+<REGEX>:Parser Error:.*syntax error.*
+
+statement error
+WITH RECURSIVE r(id, val) AS (SELECT 1, 1 UNION ALL SELECT id, val FROM r ORDER BY id LIMIT 1 BY id) SELECT * FROM r
+----
+<REGEX>:Parser Error:.*in a recursive query is not allowed.*
+
+statement error
+WITH RECURSIVE r(id, val) AS (SELECT 1, 1 UNION ALL SELECT id, val FROM r LIMIT 1 BY id) SELECT * FROM r
+----
+<REGEX>:Parser Error:.*LIMIT or OFFSET in a recursive query is not allowed.*

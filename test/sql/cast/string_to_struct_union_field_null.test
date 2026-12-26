@@ -1,0 +1,118 @@
+# name: test/sql/cast/string_to_struct_union_field_null.test
+# description: VARCHAR -> STRUCT cast: a UNION field of a NULL struct is NULL
+# group: [cast]
+
+statement ok
+CREATE TABLE t (id INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, '{''u'': x, ''nope'': 1}'), (2, '{''u'': z, ''i'': 1}'), (3, NULL);
+
+# a NULL VARCHAR cast to a UNION is a union with a NULL member
+query II
+SELECT CAST(NULL::VARCHAR AS UNION(a VARCHAR)) IS NULL, union_tag(CAST(NULL::VARCHAR AS UNION(a VARCHAR)))
+----
+false	a
+
+# the struct is NULL for a NULL string and for a string that is not a struct
+query IT
+SELECT id, TRY_CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER)) FROM t ORDER BY id
+----
+1	NULL
+2	{'u': z, 'i': 1}
+3	NULL
+
+# and so is its UNION field
+query IIIT
+SELECT id, x IS NULL, x.u IS NULL, union_tag(x.u)
+FROM (SELECT id, TRY_CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER)) AS x FROM t) ORDER BY id
+----
+1	true	true	NULL
+2	false	false	a
+3	true	true	NULL
+
+# the UNION field last, several members
+query IIIT
+SELECT id, x IS NULL, x.u IS NULL, union_tag(x.u)
+FROM (SELECT id, TRY_CAST(s AS STRUCT(i INTEGER, u UNION(n INTEGER, v VARCHAR))) AS x FROM t) ORDER BY id
+----
+1	true	true	NULL
+2	false	false	v
+3	true	true	NULL
+
+# CAST of a NULL string
+query III
+SELECT id, x IS NULL, x.u IS NULL
+FROM (SELECT id, CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER)) AS x FROM t WHERE id > 1) ORDER BY id
+----
+2	false	false
+3	true	true
+
+# an unnamed struct
+query IIIT
+SELECT id, x IS NULL, x[1] IS NULL, union_tag(x[1])
+FROM (SELECT id, TRY_CAST(s AS TUPLE(UNION(a VARCHAR), INTEGER)) AS x
+      FROM (VALUES (1, '(x, y, 1)'), (2, '(z, 1)'), (3, NULL)) v(id, s)) ORDER BY id
+----
+1	true	true	NULL
+2	false	false	a
+3	true	true	NULL
+
+# the UNION inside a nested struct
+query IIII
+SELECT id, x IS NULL, x.n IS NULL, x.n.u IS NULL
+FROM (SELECT id, TRY_CAST(s AS STRUCT(n STRUCT(u UNION(a VARCHAR)), i INTEGER)) AS x
+      FROM (VALUES (1, '{''n'': {''u'': x}, ''nope'': 1}'), (2, '{''n'': {''u'': z}, ''i'': 1}'), (3, NULL)) v(id, s))
+ORDER BY id
+----
+1	true	true	true
+2	false	false	false
+3	true	true	true
+
+# a field whose cast does not exist is a constant NULL next to the UNION field
+query IIII
+SELECT id, x IS NULL, x.u IS NULL, x.c IS NULL
+FROM (SELECT id, TRY_CAST(replace(s, '''i''', '''c''') AS STRUCT(u UNION(a VARCHAR), c UNION(i INTEGER))) AS x FROM t)
+ORDER BY id
+----
+1	true	true	true
+2	false	false	true
+3	true	true	true
+
+# a filter on the field
+query I
+SELECT count(*) FROM t WHERE (TRY_CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER))).u IS NULL
+----
+2
+
+# stored in a table
+statement ok
+CREATE TABLE r AS SELECT id, TRY_CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER)) AS x FROM t;
+
+query III
+SELECT id, x IS NULL, x.u IS NULL FROM r ORDER BY id
+----
+1	true	true
+2	false	false
+3	true	true
+
+# the struct as an element of a LIST, of an ARRAY and as a MAP value
+query TTT
+SELECT TRY_CAST('[(x, y, 1), (z, 1)]' AS TUPLE(UNION(a VARCHAR), INTEGER)[]),
+       TRY_CAST('[(x, y, 1), (z, 1)]' AS TUPLE(UNION(a VARCHAR), INTEGER)[2]),
+       TRY_CAST('{k=(x, y, 1)}' AS MAP(VARCHAR, TUPLE(UNION(a VARCHAR), INTEGER)))
+----
+[NULL, (z, 1)]	[NULL, (z, 1)]	{k=NULL}
+
+# a field that fails on its own is NULL in a struct that is not, CAST keeps its error
+query IT
+SELECT id, TRY_CAST(replace(s, '1}', 'abc}') AS STRUCT(u UNION(a VARCHAR), i INTEGER)) FROM t ORDER BY id
+----
+1	NULL
+2	{'u': z, 'i': NULL}
+3	NULL
+
+statement error
+SELECT CAST(s AS STRUCT(u UNION(a VARCHAR), i INTEGER)) FROM t
+----
+can't be cast to the destination type STRUCT(u UNION(a VARCHAR), i INTEGER)

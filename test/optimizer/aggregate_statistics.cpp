@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_state.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 

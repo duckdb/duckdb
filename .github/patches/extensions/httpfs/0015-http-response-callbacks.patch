@@ -1,0 +1,757 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index e3c1fd2dfd4c7c71418cab8231cb58607adf4a4f..c7f290fae2e6d989ba8e4a71e1426cf8f1618cdd 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -77,7 +77,7 @@ unique_ptr<HTTPResponse> HTTPFileSystem::RunGetRequest(HTTPFileHandle &hfh, cons
+ 	    target.http_url, request_headers, http_params,
+ 	    [&](const HTTPResponse &response) {
+ 		    if (static_cast<int>(response.status) >= 400) {
+-			    return true;
++			    return HTTPResponseAction::BUFFER_BOUNDED;
+ 		    }
+ 		    if (static_cast<int>(response.status) < 300) {
+ 			    ValidateResponseVersion(hfh, target, read_config, response);
+@@ -95,11 +95,11 @@ unique_ptr<HTTPResponse> HTTPFileSystem::RunGetRequest(HTTPFileHandle &hfh, cons
+ 		    if (content_length.IsValid() && content_length.GetIndex() > 0) {
+ 			    download.Reserve(content_length.GetIndex());
+ 		    }
+-		    return true;
++		    return HTTPResponseAction::CONTINUE;
+ 	    },
+ 	    [&](const_data_ptr_t data, idx_t data_length) {
+ 		    download.Append(data, data_length);
+-		    return true;
++		    return HTTPResponseAction::CONTINUE;
+ 	    });
+ 
+ 	// Return failed responses so callers can handle repairs and report errors.
+@@ -118,25 +118,25 @@ public:
+ 	}
+ 
+ public:
+-	bool HandleResponse(const HTTPResponse &response) {
++	HTTPResponseAction HandleResponse(const HTTPResponse &response) {
+ 		if (static_cast<int>(response.status) >= 300) {
+-			return true;
++			return HTTPResponseAction::BUFFER_BOUNDED;
+ 		}
+ 
+ 		out_offset = 0;
+ 		validate_response(response);
+ 		if (!ValidateContentLength(response)) {
+-			return false;
++			return HTTPResponseAction::STOP;
+ 		}
+ 		if (response.status == HTTPStatusCode::PartialContent_206) {
+ 			range_request.MarkSupported();
+ 		}
+-		return true;
++		return HTTPResponseAction::CONTINUE;
+ 	}
+ 
+-	bool HandleContent(const_data_ptr_t data, idx_t data_length) {
++	HTTPResponseAction HandleContent(const_data_ptr_t data, idx_t data_length) {
+ 		if (!buffer_out) {
+-			return true;
++			return HTTPResponseAction::CONTINUE;
+ 		}
+ 		if (out_offset > buffer_out_len || data_length > buffer_out_len - out_offset) {
+ 			throw HTTPException("Server sent back more data than expected, `SET force_download=true` might "
+@@ -144,7 +144,7 @@ public:
+ 		}
+ 		memcpy(buffer_out + out_offset, data, data_length);
+ 		out_offset += data_length;
+-		return true;
++		return HTTPResponseAction::CONTINUE;
+ 	}
+ 
+ 	HTTPResultBase Finalize(unique_ptr<HTTPResponse> response_p, const GetRequestInfo &request) {
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index 6904cfb82fa70bfaccf6949e83a52d893d6cd4fb..93de0cb1fe403d9ac4f8df8ecb866d4b46a0f20a 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -336,9 +336,11 @@ private:
+ 	};
+ 
+ 	class GetTransferState {
++	private:
++		enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
++
+ 	public:
+-		GetTransferState(HTTPFSCurlClient &client_p, GetRequestInfo &request_p)
+-		    : client(client_p), request(request_p), stream_content(bool(request.content_handler)) {
++		GetTransferState(HTTPFSCurlClient &client_p, GetRequestInfo &request_p) : client(client_p), request(request_p) {
+ 			try {
+ 				client.curl->SetOption(CURLOPT_HEADERFUNCTION, HeaderCallback);
+ 				client.curl->SetOption(CURLOPT_HEADERDATA, this);
+@@ -366,31 +368,24 @@ private:
+ 	public:
+ 		unique_ptr<HTTPResponse> Finish(CURLcode result) {
+ 			client.request_info->response_code = client.curl->GetResponseCode();
+-			const bool include_body = !stream_content || client.request_info->response_code >= 400;
+-			unique_ptr<HTTPResponse> response;
+-			try {
+-				if (error) {
+-					std::rethrow_exception(error);
+-				}
+-				if (stopped) {
+-					result = CURLE_OK;
+-				}
+-
+-				if (result == CURLE_OK && !response_handler_called) {
+-					response_handler_called = true;
+-					response = client.TransformResponseCurl(result, include_body);
+-					// a response that never arrived carries a request error and is not handed to the handler
+-					if (request.response_handler && !response->HasRequestError()) {
+-						request.response_handler(*response);
+-					}
+-				}
+-			} catch (...) {
+-				RecordMetrics();
+-				throw;
+-			}
+ 			RecordMetrics();
+-			if (!response) {
+-				response = client.TransformResponseCurl(result, include_body);
++			if (parsing_error) {
++				std::rethrow_exception(parsing_error);
++			}
++			if (delivery_state == DeliveryState::STOPPED && result == CURLE_WRITE_ERROR) {
++				result = CURLE_OK;
++			}
++			if (result == CURLE_OK && delivery_state == DeliveryState::AWAITING_HEADERS &&
++			    client.request_info->response_code != 0) {
++				// Preserve the existing final notification for responses excluded by the redirect filter.
++				delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
++				                     ? DeliveryState::BODY
++				                     : DeliveryState::STOPPED;
++			}
++			auto response = request.FinalizeResponse(client.GetRequestError(result));
++			if (delivery_state == DeliveryState::AWAITING_HEADERS) {
++				// Preserve a received status even if the transfer failed before completing its headers.
++				response->status = HTTPUtil::ToStatusCode(client.request_info->response_code);
+ 			}
+ 			return response;
+ 		}
+@@ -398,20 +393,18 @@ private:
+ 	private:
+ 		static size_t HeaderCallback(void *contents, size_t size, size_t nmemb, void *userp) {
+ 			auto &state = *static_cast<GetTransferState *>(userp);
+-			const auto total_size = RequestHeaderCallback(
+-			    contents, size, nmemb, static_cast<void *>(&state.client.request_info->header_collection));
+-			if (total_size == 0 || !state.IsEndOfHeaders(contents, total_size)) {
+-				return total_size;
+-			}
+ 			try {
+-				if (!state.response_started && !state.StartResponse()) {
+-					return state.stopped ? 0 : total_size;
++				const auto total_size = RequestHeaderCallback(
++				    contents, size, nmemb, static_cast<void *>(&state.client.request_info->header_collection));
++				if (total_size != 0 && state.IsEndOfHeaders(contents, total_size) &&
++				    state.delivery_state == DeliveryState::AWAITING_HEADERS) {
++					state.StartResponse();
+ 				}
++				return state.delivery_state == DeliveryState::STOPPED ? 0 : total_size;
+ 			} catch (...) {
+-				state.error = std::current_exception();
++				state.parsing_error = std::current_exception();
+ 				return 0;
+ 			}
+-			return total_size;
+ 		}
+ 
+ 		static size_t WriteCallback(void *contents, size_t size, size_t nmemb, void *userp) {
+@@ -420,7 +413,7 @@ private:
+ 			try {
+ 				return state.Write(contents, total_size);
+ 			} catch (...) {
+-				state.error = std::current_exception();
++				state.parsing_error = std::current_exception();
+ 				return 0;
+ 			}
+ 		}
+@@ -431,46 +424,28 @@ private:
+ 		}
+ 
+ 		size_t Write(void *contents, idx_t size) {
+-			if (!response_started && !StartResponse()) {
+-				return stopped ? 0 : size;
++			if (delivery_state == DeliveryState::AWAITING_HEADERS) {
++				StartResponse();
+ 			}
+-			if (!stream_content) {
+-				client.request_info->body.append(char_ptr_cast(contents), size);
+-			} else if (client.request_info->response_code >= 400) {
+-				// an error body is buffered for the message, not streamed: cap it, the content handler's own limit does
+-				// not apply to it
+-				auto &body = client.request_info->body;
+-				if (body.size() < HTTPFSParams::MAX_BUFFERED_ERROR_BODY) {
+-					body.append(char_ptr_cast(contents),
+-					            MinValue<idx_t>(size, HTTPFSParams::MAX_BUFFERED_ERROR_BODY - body.size()));
+-				}
+-			} else if (!request.content_handler(const_data_ptr_cast(contents), size)) {
+-				stopped = true;
+-				return 0;
++			if (delivery_state != DeliveryState::BODY) {
++				return delivery_state == DeliveryState::STOPPED ? 0 : size;
+ 			}
+ 			bytes_received += size;
+-			return size;
++			if (!request.OnResponseContent(const_data_ptr_cast(contents), size)) {
++				delivery_state = DeliveryState::STOPPED;
++			}
++			return delivery_state == DeliveryState::STOPPED ? 0 : size;
+ 		}
+ 
+-		bool StartResponse() {
++		void StartResponse() {
+ 			auto response_code = client.curl->GetResponseCode();
+ 			client.request_info->response_code = response_code;
+ 			if (response_code < 200 || (response_code >= 300 && response_code < 400)) {
+-				return false;
+-			}
+-			response_started = true;
+-			if (!stream_content || response_code >= 400) {
+-				return true;
+-			}
+-			response_handler_called = true;
+-			if (request.response_handler) {
+-				auto response = client.TransformResponseCurl(CURLE_OK, false);
+-				if (!request.response_handler(*response)) {
+-					stopped = true;
+-					return false;
+-				}
++				return;
+ 			}
+-			return true;
++			delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
++			                     ? DeliveryState::BODY
++			                     : DeliveryState::STOPPED;
+ 		}
+ 
+ 		void RecordMetrics() {
+@@ -490,12 +465,10 @@ private:
+ 	private:
+ 		HTTPFSCurlClient &client;
+ 		GetRequestInfo &request;
+-		const bool stream_content;
+-		std::exception_ptr error;
++		//! Retain metadata parsing failures until curl unwinds, core owns consumer exceptions.
++		std::exception_ptr parsing_error;
+ 		idx_t bytes_received = 0;
+-		bool response_started = false;
+-		bool response_handler_called = false;
+-		bool stopped = false;
++		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
+ 	};
+ 
+ public:
+@@ -1016,26 +989,32 @@ private:
+ 		}
+ 	}
+ 
+-	unique_ptr<HTTPResponse> TransformResponseCurl(CURLcode res, bool include_body = true) {
+-		auto status_code = HTTPUtil::ToStatusCode(request_info->response_code);
+-		auto response = make_uniq<HTTPResponse>(status_code);
++	HTTPRequestError GetRequestError(CURLcode res) {
+ 		if (res != CURLcode::CURLE_OK) {
+ 			long os_errno = 0; // NOLINT(google-runtime-int): required by curl_easy_getinfo
+ 			curl_easy_getinfo(*curl, CURLINFO_OS_ERRNO, &os_errno);
+ 			if (os_errno == 0) {
+ 				os_errno = curl->GetExecuteErrno();
+ 			}
+-			response->request_error = {
+-			    ClassifyRequestError(res),
+-			    HTTPFSUtil::DescribeRequestError(curl_easy_strerror(res), static_cast<int>(os_errno))};
+-			return response;
++			return {ClassifyRequestError(res),
++			        HTTPFSUtil::DescribeRequestError(curl_easy_strerror(res), static_cast<int>(os_errno))};
+ 		}
+ 		if (request_info->response_code == 0) {
+ 			// curl reported success without a status line: the connection ended before a response arrived
+-			response->url = request_info->url;
+-			response->request_error = {
+-			    HTTPRequestErrorType::TRANSPORT,
+-			    HTTPFSUtil::DescribeRequestError("the connection ended before a response arrived")};
++			return {HTTPRequestErrorType::TRANSPORT,
++			        HTTPFSUtil::DescribeRequestError("the connection ended before a response arrived")};
++		}
++		return {};
++	}
++
++	unique_ptr<HTTPResponse> TransformResponseCurl(CURLcode res, bool include_body = true) {
++		auto status_code = HTTPUtil::ToStatusCode(request_info->response_code);
++		auto response = make_uniq<HTTPResponse>(status_code);
++		response->request_error = GetRequestError(res);
++		if (response->HasRequestError()) {
++			if (res == CURLE_OK) {
++				response->url = request_info->url;
++			}
+ 			return response;
+ 		}
+ 		if (include_body) {
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index cf316143919fcc06da870cbcb7a4fe37f5ee4781..83eb6a4e6d8e2850e508380e98f89b9d2fcb31ba 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -10,6 +10,9 @@ namespace duckdb {
+ class HTTPFSClient : public HTTPClient {
+ private:
+ 	class GetTransferState {
++	private:
++		enum class DeliveryState : uint8_t { AWAITING_HEADERS, BODY, STOPPED };
++
+ 	public:
+ 		GetTransferState(HTTPFSClient &client_p, GetRequestInfo &request_p)
+ 		    : client(client_p), request(request_p), request_monotonic_start(TimePoint::Tick()) {
+@@ -17,16 +20,9 @@ private:
+ 
+ 	public:
+ 		bool HandleResponse(const duckdb_httplib_openssl::Response &response) {
+-			auto http_response = client.TransformResponse(response);
+-			if (static_cast<int>(http_response->status) >= 400) {
+-				deferred_response = std::move(http_response);
+-				return true;
+-			}
+-			if (request.response_handler && !request.response_handler(*http_response)) {
+-				stopped_response = std::move(http_response);
+-				return false;
+-			}
+-			return true;
++			delivery_state = request.OnResponseHeaders(client.TransformResponse(response)) ? DeliveryState::BODY
++			                                                                               : DeliveryState::STOPPED;
++			return delivery_state != DeliveryState::STOPPED;
+ 		}
+ 
+ 		bool HandleContent(const char *data, size_t data_length) {
+@@ -36,34 +32,23 @@ private:
+ 			if (client.state) {
+ 				client.state->RecordBytesReceived(chunk_size);
+ 			}
+-			if (deferred_response) {
+-				// an error body is buffered for the message, not streamed: cap it, the content handler's own limit does
+-				// not apply to it
+-				auto &body = deferred_response->body;
+-				if (body.size() < HTTPFSParams::MAX_BUFFERED_ERROR_BODY) {
+-					body.append(data, MinValue<idx_t>(chunk_size, HTTPFSParams::MAX_BUFFERED_ERROR_BODY - body.size()));
+-				}
+-				return true;
++			if (!request.OnResponseContent(const_data_ptr_cast(data), chunk_size)) {
++				delivery_state = DeliveryState::STOPPED;
+ 			}
+-			return !request.content_handler || request.content_handler(const_data_ptr_cast(data), chunk_size);
++			return delivery_state != DeliveryState::STOPPED;
+ 		}
+ 
+ 		unique_ptr<HTTPResponse> Finish(duckdb_httplib_openssl::Result result) {
++			const auto os_errno = errno;
+ 			request.bytes_received = total_bytes;
+-			if (stopped_response) {
+-				return std::move(stopped_response);
+-			}
+-			// Error headers can arrive before the body transfer fails.
+-			if (result.error() != duckdb_httplib_openssl::Error::Success) {
+-				return client.TransformResult(result, std::move(deferred_response));
++			HTTPRequestError error;
++			if (result.error() != duckdb_httplib_openssl::Error::Success &&
++			    !(delivery_state == DeliveryState::STOPPED &&
++			      result.error() == duckdb_httplib_openssl::Error::Canceled)) {
++				error = {client.ClassifyRequestError(result.error()),
++				         HTTPFSUtil::DescribeRequestError(to_string(result.error()), os_errno)};
+ 			}
+-			if (deferred_response) {
+-				if (request.response_handler) {
+-					request.response_handler(*deferred_response);
+-				}
+-				return std::move(deferred_response);
+-			}
+-			return client.TransformResult(result);
++			return request.FinalizeResponse(std::move(error));
+ 		}
+ 
+ 	private:
+@@ -83,8 +68,7 @@ private:
+ 		const TimePoint request_monotonic_start;
+ 		idx_t total_bytes = 0;
+ 		bool first_chunk = true;
+-		unique_ptr<HTTPResponse> deferred_response;
+-		unique_ptr<HTTPResponse> stopped_response;
++		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
+ 	};
+ 
+ public:
+@@ -171,9 +155,6 @@ public:
+ 			state->RecordRequest(RequestType::GET_REQUEST);
+ 		}
+ 		auto headers = TransformHeaders(info.headers);
+-		if (!info.response_handler && !info.content_handler) {
+-			return TransformBufferedResult(client->Get(info.path, headers));
+-		}
+ 		GetTransferState transfer(*this, info);
+ 		auto result = client->Get(
+ 		    info.path.c_str(), headers,
+diff --git a/src/include/http/httpfs_client.hpp b/src/include/http/httpfs_client.hpp
+index 9c2ffd34b9b2015cc275f5a269ca3e73a0572719..b61fa86686a8fdd16db14274698e0418a56adb30 100644
+--- a/src/include/http/httpfs_client.hpp
++++ b/src/include/http/httpfs_client.hpp
+@@ -61,10 +61,6 @@ public:
+ 	static constexpr bool DEFAULT_ENABLE_SERVER_CERT_VERIFICATION = false;
+ 	static constexpr uint64_t DEFAULT_HF_MAX_PER_PAGE = 0;
+ 	static constexpr bool DEFAULT_FORCE_DOWNLOAD = false;
+-	//! When a GET streams its content through a content handler, the body of an error response (status 400 and up) is
+-	//! not streamed but buffered for the error message. It is buffered up to this size and cut there: an error body
+-	//! is read for what it says, which is at its start, and the content handler's own size limit cannot see it
+-	static constexpr idx_t MAX_BUFFERED_ERROR_BODY = 65536;
+ 	static constexpr bool AUTO_FALLBACK_TO_FULL_DOWNLOAD = true;
+ 
+ 	//! Runtime parameters owned by HTTPFS; browser clients consume only the HTTPParams base.
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index d1cf2efdb21c258050372864188ffda8099a490d..ad8f9e8ae6802cfecf004ef91063c5b433f7a17e 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -411,12 +411,13 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 		    response_calls++;
+ 		    callback_status = response.status;
+ 		    callback_body = response.body;
+-		    return true;
++		    CHECK(callback_body.empty());
++		    return response.Success() ? HTTPResponseAction::CONTINUE : HTTPResponseAction::BUFFER_BOUNDED;
+ 	    },
+ 	    [&](const_data_ptr_t data, idx_t size) {
+ 		    content_calls++;
+ 		    content.append(const_char_ptr_cast(data), size);
+-		    return true;
++		    return HTTPResponseAction::CONTINUE;
+ 	    });
+ 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 	auto response = http_util.Request(request);
+@@ -426,20 +427,17 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 	CHECK(response->HasRequestError() == failed_transfer);
+ 	CHECK(response->status == (retried ? HTTPStatusCode::OK_200 : HTTPStatusCode::BadRequest_400));
+ 	CHECK(response->Success() == retried);
+-	CHECK(response_calls == (failed_transfer ? 0 : 1));
++	CHECK(response_calls == (retried ? 2 : 1));
+ 	CHECK(content == (retried ? object_data : string()));
+ 	CHECK(server.Observations().size() == (retried ? 2 : 1));
+ 	if (failed_transfer) {
+ 		CHECK_FALSE(response->GetRequestError().GetMessage().empty());
+-		if (!use_curl) {
+-			CHECK(response->HasHeader("Content-Length"));
+-			CHECK(response->body == "<");
+-		}
++		CHECK(response->HasHeader("Content-Length"));
++		CHECK(response->body == "<");
+ 	} else {
+ 		CHECK(callback_status == response->status);
+ 		if (!retried) {
+-			CHECK(StringUtil::Contains(callback_body, "InvalidRequest"));
+-			CHECK(response->body == callback_body);
++			CHECK(StringUtil::Contains(response->body, "InvalidRequest"));
+ 		}
+ 	}
+ 	if (!retried) {
+@@ -447,38 +445,243 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 	}
+ }
+ 
+-TEST_CASE("HTTP GET response handlers can stop before reading the body", "[httpfs][get-completion]") {
++TEST_CASE("HTTP GET delivers range headers before content and buffers requests without callbacks",
++          "[httpfs][get-completion]") {
+ 	const auto use_curl = GENERATE(false, true);
+ 	HTTPFSUtil httplib_util;
+ 	HTTPFSCurlUtil curl_util;
+ 	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
+ 	CAPTURE(http_util.GetName());
+-	MockS3Server server {MockS3ServerConfig()};
++	MockS3ServerConfig config;
++	config.object.data += string(65536, 'x');
++	MockS3Server server(std::move(config));
++	HTTPFSParams params(http_util);
++	params.retries = 0;
++	params.timeout = 5;
++	auto client = http_util.InitializeClient(params, "http://" + server.Endpoint());
++	HTTPHeaders headers;
++	headers.Set("Range", "bytes=0-3");
++	idx_t response_calls = 0;
++	string content;
++	GetRequestInfo request(
++	    server.HTTPPath(), headers, params,
++	    [&](const HTTPResponse &response) {
++		    response_calls++;
++		    CHECK(response.status == HTTPStatusCode::PartialContent_206);
++		    CHECK(response.GetHeaderValue("Content-Range") == "bytes 0-3/" + to_string(server.ObjectData().size()));
++		    CHECK(content.empty());
++		    CHECK(response.body.empty());
++		    return HTTPResponseAction::CONTINUE;
++	    },
++	    [&](const_data_ptr_t data, idx_t size) {
++		    CHECK(response_calls == 1);
++		    content.append(const_char_ptr_cast(data), size);
++		    return HTTPResponseAction::CONTINUE;
++	    });
++	auto response = http_util.Request(request, client);
++	REQUIRE(response);
++	REQUIRE(response->Success());
++	CHECK(response_calls == 1);
++	CHECK(content == server.ObjectData().substr(0, 4));
++	CHECK(response->body.empty());
++
++	GetRequestInfo buffered(server.HTTPPath(), HTTPHeaders(), params, nullptr, nullptr);
++	response = http_util.Request(buffered, client);
++	REQUIRE(response);
++	REQUIRE(response->Success());
++	CHECK(response->body == server.ObjectData());
++	CHECK(response_calls == 1);
++
++	GetRequestInfo response_only(server.HTTPPath(), HTTPHeaders(), params, [&](const HTTPResponse &response) {
++		response_calls++;
++		CHECK(response.body.empty());
++		return HTTPResponseAction::CONTINUE;
++	});
++	response = http_util.Request(response_only, client);
++	REQUIRE(response->Success());
++	CHECK(response->body == server.ObjectData());
++	CHECK(response_calls == 2);
++}
++
++TEST_CASE("HTTP GET consumer stops and exceptions do not retry and allow client reuse", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName());
++	bool stop_in_body = false;
++	bool throw_in_callback = false;
++	SECTION("Header STOP") {
++	}
++	SECTION("Content STOP") {
++		stop_in_body = true;
++	}
++	SECTION("Header exception") {
++		throw_in_callback = true;
++	}
++	SECTION("Content exception") {
++		stop_in_body = true;
++		throw_in_callback = true;
++	}
++	MockS3ServerConfig config;
++	config.auth.refresh_target = MockS3RefreshTarget::FULL_GET;
++	config.auth.stale_authorization = "Bearer rejected";
++	config.auth.stale_status = 503;
++	MockS3Server server(std::move(config));
+ 	HTTPFSParams params(http_util);
+ 	params.retries = 1;
+ 	params.retry_wait_ms = 0;
+ 	params.timeout = 5;
++	auto client = http_util.InitializeClient(params, "http://" + server.Endpoint());
++	auto stop = [&]() -> HTTPResponseAction {
++		if (throw_in_callback) {
++			throw IOException("consumer callback failed");
++		}
++		return HTTPResponseAction::STOP;
++	};
+ 	idx_t response_calls = 0;
+ 	idx_t content_calls = 0;
++	HTTPHeaders headers;
++	headers.Set("Authorization", "Bearer rejected");
+ 	GetRequestInfo request(
+-	    server.HTTPPath(), HTTPHeaders(), params,
+-	    [&](const HTTPResponse &) {
++	    server.HTTPPath(), headers, params,
++	    [&](const HTTPResponse &response) {
+ 		    response_calls++;
+-		    return false;
++		    CHECK(response.body.empty());
++		    return stop_in_body ? HTTPResponseAction::CONTINUE : stop();
+ 	    },
+ 	    [&](const_data_ptr_t, idx_t) {
+ 		    content_calls++;
+-		    return true;
++		    return stop();
+ 	    });
+ 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+-	auto response = http_util.Request(request);
++	if (throw_in_callback) {
++		REQUIRE_THROWS_WITH(http_util.Request(request, client), Catch::Contains("consumer callback failed"));
++	} else {
++		auto response = http_util.Request(request, client);
++		REQUIRE(response);
++		CHECK_FALSE(response->HasRequestError());
++		CHECK(response->status == HTTPStatusCode::ServiceUnavailable_503);
++		CHECK(response->body.empty());
++	}
++	CHECK(response_calls == 1);
++	CHECK(content_calls == (stop_in_body ? 1 : 0));
++	CHECK(server.Observations().size() == 1);
++	GetRequestInfo followup(server.HTTPPath(), HTTPHeaders(), params);
++	auto response = http_util.Request(followup, client);
++	REQUIRE(response->Success());
++	CHECK(response->body == server.ObjectData());
++	CHECK(server.Observations().size() == 2);
++}
++
++TEST_CASE("HTTP GET consumers choose whether error bodies stream or buffer", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName());
++	HTTPResponseAction header_action = HTTPResponseAction::CONTINUE;
++	HTTPResponseAction content_action = HTTPResponseAction::CONTINUE;
++	SECTION("CONTINUE streams error bodies") {
++	}
++	SECTION("Header BUFFER bypasses the content callback") {
++		header_action = HTTPResponseAction::BUFFER;
++	}
++	SECTION("Content BUFFER retains its current chunk and the rest") {
++		content_action = HTTPResponseAction::BUFFER;
++	}
++	SECTION("BUFFER_BOUNDED consumes the complete transfer") {
++		header_action = HTTPResponseAction::BUFFER_BOUNDED;
++	}
++	MockS3ServerConfig config;
++	config.auth.refresh_target = MockS3RefreshTarget::FULL_GET;
++	config.auth.stale_authorization = "Bearer rejected";
++	config.auth.stale_status = 401;
++	config.auth.stale_error_code = string(65536 + 100, 'x');
++	const auto expected =
++	    "<Error><Code>" + config.auth.stale_error_code + "</Code><Message>stale credentials</Message></Error>";
++	MockS3Server server(std::move(config));
++	HTTPFSParams params(http_util);
++	params.retries = 0;
++	params.timeout = 5;
++	auto client = http_util.InitializeClient(params, "http://" + server.Endpoint());
++	HTTPHeaders headers;
++	headers.Set("Authorization", "Bearer rejected");
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	string content;
++	GetRequestInfo request(
++	    server.HTTPPath(), headers, params,
++	    [&](const HTTPResponse &response) {
++		    response_calls++;
++		    CHECK(response.status == HTTPStatusCode::Unauthorized_401);
++		    CHECK(response.body.empty());
++		    return header_action;
++	    },
++	    [&](const_data_ptr_t data, idx_t size) {
++		    CHECK(response_calls == 1);
++		    content_calls++;
++		    if (content_action == HTTPResponseAction::CONTINUE) {
++			    content.append(const_char_ptr_cast(data), size);
++		    }
++		    return content_action;
++	    });
++	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
++	auto response = http_util.Request(request, client);
+ 	REQUIRE(response);
+ 	CHECK_FALSE(response->HasRequestError());
+-	CHECK(response->Success());
+-	CHECK(response->status == HTTPStatusCode::OK_200);
++	CHECK(response_calls == 1);
++	CHECK(request.bytes_received == expected.size());
++	CHECK(response->status == HTTPStatusCode::Unauthorized_401);
++	const bool buffered =
++	    header_action != HTTPResponseAction::CONTINUE || content_action != HTTPResponseAction::CONTINUE;
++	const auto retained = header_action == HTTPResponseAction::BUFFER_BOUNDED ? expected.substr(0, 65536) : expected;
++	CHECK(response->body == (buffered ? retained : string()));
++	CHECK(content == (buffered ? string() : expected));
++	if (header_action != HTTPResponseAction::CONTINUE) {
++		CHECK(content_calls == 0);
++	}
++	GetRequestInfo followup(server.HTTPPath(), HTTPHeaders(), params);
++	REQUIRE(http_util.Request(followup, client)->Success());
++	CHECK(server.Observations().size() == 2);
++}
++
++TEST_CASE("HTTP GET delivers final 204 headers once", "[httpfs][get-completion]") {
++	const auto use_curl = GENERATE(false, true);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	CAPTURE(http_util.GetName());
++	MockS3ServerConfig config;
++	config.auth.refresh_target = MockS3RefreshTarget::FULL_GET;
++	config.auth.stale_authorization = "Bearer no-content";
++	config.auth.stale_status = 204;
++	MockS3Server server(std::move(config));
++	HTTPFSParams params(http_util);
++	params.retries = 0;
++	params.timeout = 5;
++	HTTPHeaders headers;
++	headers.Set("Authorization", "Bearer no-content");
++	idx_t response_calls = 0;
++	idx_t content_calls = 0;
++	GetRequestInfo request(
++	    server.HTTPPath(), headers, params,
++	    [&](const HTTPResponse &response) {
++		    response_calls++;
++		    CHECK(response.status == HTTPStatusCode::NoContent_204);
++		    CHECK(response.body.empty());
++		    return HTTPResponseAction::CONTINUE;
++	    },
++	    [&](const_data_ptr_t, idx_t) {
++		    content_calls++;
++		    return HTTPResponseAction::CONTINUE;
++	    });
++	auto response = http_util.Request(request);
++	REQUIRE(response->Success());
++	CHECK(response->status == HTTPStatusCode::NoContent_204);
+ 	CHECK(response_calls == 1);
+ 	CHECK(content_calls == 0);
+-	CHECK(server.Observations().size() == 1);
++	CHECK(response->body.empty());
+ }
+ 
+ TEST_CASE("Curl response headers accept exact empty fields", "[httpfs][curl][headers]") {
+diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
+index 83114632f5bcbb986e1fee7d082b80daca595741..0f5fe52de2b8902301881503cb66f2d46c45937f 100644
+--- a/test/unittest/http/range_read_test.cpp
++++ b/test/unittest/http/range_read_test.cpp
+@@ -617,21 +617,22 @@ TEST_CASE("HTTP request errors preserve diagnostics and request context", "[http
+ }
+ 
+ TEST_CASE("HTTP GET failures retain their responses and leave output buffers untouched", "[httpfs][errors][retry]") {
++	const string client = GENERATE("curl", "httplib");
+ 	const bool full_download = GENERATE(false, true);
+-	CAPTURE(full_download);
++	CAPTURE(client, full_download);
+ 	MockS3ServerConfig config;
+ 	config.auth.refresh_target = full_download ? MockS3RefreshTarget::FULL_GET : MockS3RefreshTarget::RANGE_GET;
+ 	config.auth.stale_authorization = "Bearer rejected";
+ 	config.auth.stale_status = 503;
+-	config.auth.stale_error_code = string(HTTPFSParams::MAX_BUFFERED_ERROR_BODY, 'x');
++	config.auth.stale_error_code = string(65536, 'x');
+ 	config.auth.response_headers = {
+ 	    {"X-Request-Id", "first"}, {"X-Request-Id", "second"}, {"ETag", "\"not-the-object\""}};
+ 	auto expected_body = "<Error><Code>" + config.auth.stale_error_code;
+-	expected_body.resize(HTTPFSParams::MAX_BUFFERED_ERROR_BODY);
++	expected_body.resize(65536);
+ 	MockS3Server server(std::move(config));
+ 	DuckDB db(nullptr);
+ 	Connection con(db);
+-	HTTPTestHelper::Configure(db, con, 0);
++	HTTPTestHelper::Configure(db, con, 0, client);
+ 	HTTPTestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
+ 	auto &fs = FileSystem::GetFileSystem(*con.context);
+ 	auto handle = fs.OpenFile(server.HTTPPath(), FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
+diff --git a/test/unittest/s3/s3_file_credentials_test.cpp b/test/unittest/s3/s3_file_credentials_test.cpp
+index bbddb67ed89f31ce7235d63e62027456f9700669..4f3a8bbc95d404e52f1d5e00028fe5f373861f8f 100644
+--- a/test/unittest/s3/s3_file_credentials_test.cpp
++++ b/test/unittest/s3/s3_file_credentials_test.cpp
+@@ -943,10 +943,13 @@ TEST_CASE("Named S3 files retain metadata through credential refresh and region
+ 					    headers.InsertIfAbsent("If-Match", etag);
+ 					    GetRequestInfo request(
+ 					        request_data.target.http_url, headers, *request_data.http_params,
+-					        [](const HTTPResponse &) { return true; },
++					        [](const HTTPResponse &response) {
++						        return response.Success() ? HTTPResponseAction::CONTINUE
++						                                  : HTTPResponseAction::BUFFER_BOUNDED;
++					        },
+ 					        [&](const_data_ptr_t data, idx_t size) {
+ 						        buffer.append(const_char_ptr_cast(data), size);
+-						        return true;
++						        return HTTPResponseAction::CONTINUE;
+ 					        });
+ 					    request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+ 					    return HTTPResultBase {S3RequestExecutor::SendSessionRequest(*session, request_data, request)};

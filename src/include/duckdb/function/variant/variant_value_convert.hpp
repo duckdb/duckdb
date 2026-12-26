@@ -110,20 +110,9 @@ struct ValueConverter {
 		}
 	}
 
+	//! An ARRAY whose elements have different types is a LIST of VARIANT values, copied from the stored values
 	static Value VisitArray(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
-	                        idx_t depth) {
-		auto array_items = VariantVisitor<ValueConverter>::VisitArrayItems(variant, row, nested_data, depth);
-		if (array_items.empty()) {
-			return Value::LIST(LogicalType::VARIANT(), std::move(array_items));
-		}
-		auto &child_type = array_items[0].type();
-		for (idx_t i = 1; i < array_items.size(); i++) {
-			if (child_type != array_items[i].type()) {
-				return Value::LIST(LogicalType::VARIANT(), std::move(array_items));
-			}
-		}
-		return Value::LIST(child_type, std::move(array_items));
-	}
+	                        idx_t depth);
 
 	static Value VisitObject(const UnifiedVariantVectorData &variant, idx_t row, const VariantNestedData &nested_data,
 	                         idx_t depth) {

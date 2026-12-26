@@ -296,7 +296,8 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 		return nullptr;
 	}
 	const idx_t col_idx = col_arg.GetIndex();
-	auto m = func.Function().GetArgProperties(col_idx).monotonicity;
+	const auto &arg_props = func.Function().GetArgProperties(col_idx);
+	const auto m = arg_props.monotonicity;
 	if (!IsKnownMonotonic(m) || m == Monotonicity::CONSTANT) {
 		return nullptr;
 	}
@@ -307,7 +308,8 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
 	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
-	if (!is_float_rounding && !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity)) {
+	if (!is_float_rounding &&
+	    (!arg_props.total_on_finite_domain || !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {
 		return nullptr;
 	}
 	// Infinity sentinels can make date/time functions return NULL for non-NULL inputs.

@@ -4,7 +4,6 @@
 
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/time_point.hpp"
-#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/common/helper.hpp"
@@ -755,10 +754,6 @@ bool BaseFileSystem::IsManuallySet() {
 
 FileWriteMode BaseFileSystem::GetWriteMode(FileHandle &handle) {
 	return FileWriteMode::SEQUENTIAL;
-}
-
-unique_ptr<FileHandle> BaseFileSystem::OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle, bool write) {
-	throw NotImplementedException("%s: OpenCompressedFile is not implemented!", GetName());
 }
 
 bool BaseFileSystem::IsLocalFileSystem() const {

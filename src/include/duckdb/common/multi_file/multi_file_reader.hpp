@@ -151,6 +151,8 @@ public:
 	                                    ClientContext &context);
 	//! Whether the base ParseOption consumes an option of this name
 	DUCKDB_API static bool IsOption(const Identifier &key);
+	//! Throw if both "maximum_sample_files" and its deprecated alias "files_to_sniff" are given
+	DUCKDB_API static void VerifySampleFilesOptions(const named_argument_map_t &named_parameters);
 	//! Perform filter pushdown into the MultiFileList. Returns a new MultiFileList if filters were pushed down
 	DUCKDB_API virtual unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, MultiFileList &files,
 	                                                                   const MultiFileOptions &options,

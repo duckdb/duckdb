@@ -114,7 +114,8 @@ public:
 	DUCKDB_API void InitializeScanChunk(DataChunk &chunk) const;
 	DUCKDB_API void InitializeScanChunk(Allocator &allocator, DataChunk &chunk) const;
 	//! Initializes a chunk with the correct types for a given scan state
-	DUCKDB_API void InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk) const;
+	DUCKDB_API void InitializeScanChunk(ColumnDataScanState &state, DataChunk &chunk,
+	                                    idx_t capacity = STANDARD_VECTOR_SIZE) const;
 	//! Initializes a Scan state for scanning all columns
 	DUCKDB_API void
 	InitializeScan(ColumnDataScanState &state,
@@ -133,6 +134,8 @@ public:
 	               ColumnDataScanProperties properties = ColumnDataScanProperties::ALLOW_ZERO_COPY) const;
 	//! Scans a DataChunk from the ColumnDataCollection
 	DUCKDB_API bool Scan(ColumnDataScanState &state, DataChunk &result) const;
+	//! Scans the next DataChunk from the ColumnDataCollection, allocating it with the exact stored chunk size
+	DUCKDB_API unique_ptr<DataChunk> Scan(ColumnDataScanState &state) const;
 	//! Scans a DataChunk from the ColumnDataCollection
 	DUCKDB_API bool Scan(ColumnDataParallelScanState &state, ColumnDataLocalScanState &lstate, DataChunk &result) const;
 
