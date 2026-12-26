@@ -326,23 +326,29 @@ ColumnQualifier::ResolveFunction(const FunctionExpression &function, FunctionQua
 		return nullptr;
 	}
 	// the function exists in the system catalog - turn this into a dot call
-	ErrorData error;
-	unique_ptr<ColumnRefExpression> colref;
-	if (qualified_name.Catalog().empty()) {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema());
-	} else {
-		colref = make_uniq<ColumnRefExpression>(qualified_name.Schema(), qualified_name.Catalog());
-	}
-	auto new_colref = QualifyColumnName(*colref, error);
-	if (!new_colref) {
-		new_colref = std::move(colref);
-	}
-	new_colref->ClearAlias();
-	// we can! transform this into a function call on the column
-	// i.e. "x.lower()" becomes "lower(x)"
 	result.rewritten = true;
 	result.name = QualifiedName(qualified_name.Name());
-	result.receiver = std::move(new_colref);
+	ErrorData error;
+	const auto &catalog = qualified_name.Catalog();
+	const auto &schema = qualified_name.Schema();
+	// As in QualifyColumnNameInternal, a matching table column takes precedence over a struct field.
+	if (qualified_name.Path().size() == 3 && lambda_params &&
+	    LambdaExpression::IsLambdaParameter(*lambda_params, catalog) &&
+	    !binder.GetMatchingBinding(catalog, schema, error)) {
+		result.receiver = CreateStructExtract(make_uniq<ColumnRefExpression>(catalog), schema);
+		return func;
+	}
+	unique_ptr<ColumnRefExpression> colref;
+	if (catalog.empty()) {
+		colref = make_uniq<ColumnRefExpression>(schema);
+	} else {
+		colref = make_uniq<ColumnRefExpression>(schema, catalog);
+	}
+	result.receiver = QualifyColumnName(*colref, error);
+	if (!result.receiver) {
+		result.receiver = std::move(colref);
+	}
+	result.receiver->ClearAlias();
 	return func;
 }
 

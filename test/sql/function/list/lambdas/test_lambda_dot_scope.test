@@ -37,3 +37,50 @@ statement error
 SELECT (SELECT 1 WHERE max(main.upper('b')) = 'B') FROM (VALUES ('a'), ('b')) t(main);
 ----
 WHERE clause cannot contain aggregates
+
+# x.a is a lambda field even when a table exposes an unrelated column x.
+query I
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# Capturing the intermediate x would produce two rows instead of one.
+query I
+SELECT (SELECT (SELECT 1 WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+        FROM (VALUES ({'a': 1})) s(x))
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x) JOIN (VALUES (2)) b(v)
+        ON max([x.a.abs() FOR x IN [y]][1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# A table named x without a column a does not hide the parameter field.
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) x(b)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# A struct column with a different name from the parameter is still local.
+statement error
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x)
+        WHERE max(list_transform([y], lambda z: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+WHERE clause cannot contain aggregates
+
+# A real table column x.a still makes the aggregate local to WHERE.
+statement error
+SELECT (SELECT 1 FROM (VALUES (1)) x(a)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+WHERE clause cannot contain aggregates

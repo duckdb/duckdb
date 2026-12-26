@@ -113,3 +113,10 @@ SELECT (SELECT max(discard(coalesce(j -> 'a', '0'))))
 FROM (VALUES ('{"a":1}'::JSON), ('{"a":2}'::JSON)) t(j);
 ----
 7
+
+# length has no lambda slot, even when single-arrow lambdas are enabled.
+query I
+SELECT (SELECT max(length(j -> 'a')))
+FROM (VALUES ('{"a":1}'::JSON), ('{"a":2}'::JSON)) t(j);
+----
+1
