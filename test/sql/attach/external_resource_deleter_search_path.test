@@ -319,3 +319,28 @@ RESET search_path;
 
 statement ok
 CALL deregister_external_resource('re');
+
+# Catalog and schema lookup is case-insensitive, so a differently-cased spelling of the same path is the
+# same identity too.
+statement ok
+CREATE MACRO c_destroy(h) AS TABLE SELECT 1 AS n;
+
+statement ok
+SET search_path = 'RDB.main';
+
+statement ok
+CALL register_external_resource('t@ci', 'rc', MAP {'id': 'c1'}, deleter_function := 'c_destroy');
+
+statement ok
+SET search_path = 'rdb.MAIN';
+
+query T
+SELECT * FROM register_external_resource('t@ci', 'rc', MAP {'id': 'c1'}, deleter_function := 'c_destroy');
+----
+false
+
+statement ok
+RESET search_path;
+
+statement ok
+CALL deregister_external_resource('rc');

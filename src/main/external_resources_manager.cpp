@@ -255,6 +255,15 @@ static bool SameRecord(const ExternalResource &a, const ExternalResource &b) {
 	return a.name == b.name && a.type == b.type && Value::NotDistinctFrom(a.handle, b.handle);
 }
 
+//! Whether two rendered search paths name the same entries. Catalog and schema lookup is case-insensitive,
+//! so two spellings of the same path are the same path: compare as identifiers, not as strings.
+static bool SameSearchPath(const string &a, const string &b) {
+	if (a == b) {
+		return true;
+	}
+	return CatalogSearchEntry::ParseList(a) == CatalogSearchEntry::ParseList(b);
+}
+
 //! The deregister statement that removes exactly this record, quoted so it can be run as given.
 static string DeregisterCall(const ExternalResource &record) {
 	return StringUtil::Format("CALL deregister_external_resource(%s, type := %s, handle := %s)",
@@ -291,7 +300,7 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 		}
 		if (!instance.lazy && (existing.uri != instance.uri || existing.attached_db_type != instance.attached_db_type ||
 		                       existing.deleter_function != instance.deleter_function ||
-		                       existing.deleter_search_path != instance.deleter_search_path)) {
+		                       !SameSearchPath(existing.deleter_search_path, instance.deleter_search_path))) {
 			// An unset field was registered as NULL, so it is named as NULL, not as an empty string.
 			auto field = [](const string &value) {
 				return value.empty() ? string("NULL") : Value(value).ToSQLString();
@@ -299,7 +308,7 @@ bool ExternalResourcesManager::Record(ExternalResource instance) {
 			// The search path is derived, not a parameter: name it only when it is what differs.
 			string path_difference;
 			if (existing.deleter_function == instance.deleter_function &&
-			    existing.deleter_search_path != instance.deleter_search_path) {
+			    !SameSearchPath(existing.deleter_search_path, instance.deleter_search_path)) {
 				path_difference =
 				    StringUtil::Format(" (its teardown runs under search path %s, this registration's would run "
 				                       "under %s)",
