@@ -6,6 +6,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
@@ -96,13 +97,26 @@ vector<pair<string, string>> AdaptiveFilter::BuildInitInfo(AdaptiveFilterSource 
 	return info;
 }
 
+void AdaptiveFilter::PlanNextSwap() {
+	D_ASSERT(right_random_border > 0);
+	if (!generator) {
+		// An explicit seed skips the entropy source and varies by instance and time.
+		const auto seed = CombineHash(Hash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this))),
+		                              Hash(TimePoint::GetTickMs()));
+		generator = make_uniq<RandomEngine>(UnsafeNumericCast<int64_t>(seed >> 1));
+	}
+	auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
+	swap_idx = random_number / 100;                    // index to be swapped
+	idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)
+	measure_execute = swap_likeliness[swap_idx] > likeliness;
+}
+
 AdaptiveFilterState AdaptiveFilter::BeginFilter() const {
-	if (permutation.size() <= 1 || disable_permutations) {
+	if (!ShouldMeasure()) {
 		return AdaptiveFilterState();
 	}
-	AdaptiveFilterState state;
-	state.monotonic_start = TimePoint::Tick();
-	return state;
+	D_ASSERT(permutation.size() > 1 && !disable_permutations);
+	return {TimePoint::Tick()};
 }
 
 void AdaptiveFilter::EndFilter(AdaptiveFilterState state) {
@@ -110,7 +124,7 @@ void AdaptiveFilter::EndFilter(AdaptiveFilterState state) {
 		// nothing to permute
 		return;
 	}
-	AdaptRuntimeStatistics(state.monotonic_start.ElapsedSeconds());
+	AdaptRuntimeStatistics(ShouldMeasure() ? state.monotonic_start.ElapsedSeconds() : 0.0);
 }
 
 void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
@@ -149,30 +163,23 @@ void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 			}
 			observe = false;
 
-			// reset values
+			// reset values and decide whether the next execute interval needs timing
 			iteration_count = 0;
 			runtime_sum = 0.0;
+			PlanNextSwap();
 		} else if (!observe && iteration_count == execute_interval) {
-			// save old mean to evaluate swap
-			prev_mean = runtime_sum / static_cast<double>(iteration_count);
+			if (measure_execute) {
+				// save old mean to evaluate swap
+				prev_mean = runtime_sum / static_cast<double>(iteration_count);
 
-			// get swap index and swap likeliness
-			// a <= i <= b
-			if (!generator) {
-				generator = make_uniq<RandomEngine>();
-			}
-			auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
-
-			swap_idx = random_number / 100;                    // index to be swapped
-			idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)
-
-			// check if swap is going to happen
-			if (swap_likeliness[swap_idx] > likeliness) { // always true for the first swap of an index
 				// swap
 				std::swap(permutation[swap_idx], permutation[swap_idx + 1]);
 
 				// observe whether swap will be applied
 				observe = true;
+				measure_execute = false;
+			} else {
+				PlanNextSwap();
 			}
 
 			// reset values
@@ -186,6 +193,7 @@ void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 			runtime_sum = 0.0;
 			observe = false;
 			warmup = false;
+			PlanNextSwap();
 		}
 	}
 }

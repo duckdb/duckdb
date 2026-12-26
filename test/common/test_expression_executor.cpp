@@ -5,12 +5,15 @@
 #include "duckdb/execution/adaptive_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/storage/table/scan_state.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -50,6 +53,98 @@ TEST_CASE("Adaptive filter trials stop when they cannot improve the previous ord
 		filter.AdaptRuntimeStatistics(1);
 		REQUIRE(filter.GetPermutation()[0] == 0);
 	}
+}
+
+TEST_CASE("Adaptive filter reads the clock only for a trial", "[adaptive_filter]") {
+	BoundConjunctionExpression expression(ExpressionType::CONJUNCTION_AND,
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0),
+	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
+	AdaptiveFilter filter(expression);
+	auto starts_clock = [&]() {
+		return TimePoint::ElapsedNanos(TimePoint(), filter.BeginFilter().monotonic_start) > 0;
+	};
+	// Warmup durations are discarded and must not skew the first baseline mean.
+	for (idx_t i = 0; i < 5; i++) {
+		REQUIRE_FALSE(starts_clock());
+		filter.AdaptRuntimeStatistics(1000);
+	}
+	REQUIRE(filter.GetPermutation()[0] == 0);
+	idx_t untimed_intervals = 0;
+	for (idx_t interval = 0; interval < 200; interval++) {
+		const bool timed = starts_clock();
+		for (idx_t i = 0; i < 20; i++) {
+			REQUIRE(starts_clock() == timed);
+			filter.AdaptRuntimeStatistics(1);
+		}
+		// Only a timed interval ends in a trial.
+		REQUIRE((filter.GetPermutation()[0] == 1) == timed);
+		if (timed) {
+			REQUIRE(starts_clock());
+			filter.AdaptRuntimeStatistics(10);
+			REQUIRE(filter.GetPermutation()[0] == 0);
+		} else {
+			untimed_intervals++;
+		}
+	}
+	REQUIRE(untimed_intervals > 0);
+}
+
+TEST_CASE("ScanFilterInfo skips adaptive filter updates with at most one active filter", "[adaptive_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	TableFilterSet filters;
+	filters.PushFilter(ProjectionIndex(0),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1)));
+	filters.PushFilter(ProjectionIndex(1),
+	                   ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(2)));
+	vector<StorageIndex> column_ids {StorageIndex(0), StorageIndex(1)};
+	TableScanState scan_state;
+	scan_state.Initialize(column_ids, *con.context, filters);
+	auto &filter_info = scan_state.GetFilterInfo();
+	REQUIRE(filter_info.GetAdaptiveFilter());
+	const auto initial_order = filter_info.GetAdaptiveFilter()->GetPermutation();
+
+	// With one of two filters always true, reordering has no effect and BeginFilter/EndFilter is a no-op.
+	filter_info.SetFilterAlwaysTrue(0);
+	for (idx_t i = 0; i < 25; i++) {
+		auto state = filter_info.BeginFilter();
+		filter_info.EndFilter(state);
+	}
+	REQUIRE(filter_info.GetAdaptiveFilter()->GetPermutation() == initial_order);
+
+	// Re-enabling both filters resumes adaptive reordering on the first guaranteed swap at iteration 25.
+	filter_info.CheckAllFilters();
+	for (idx_t i = 0; i < 24; i++) {
+		auto state = filter_info.BeginFilter();
+		filter_info.EndFilter(state);
+	}
+	REQUIRE(filter_info.GetAdaptiveFilter()->GetPermutation() == initial_order);
+	auto swap_state = filter_info.BeginFilter();
+	filter_info.EndFilter(swap_state);
+	REQUIRE(filter_info.GetAdaptiveFilter()->GetPermutation() != initial_order);
+
+	// AdaptiveFilter::BeginFilter/EndFilter is also a no-op with a single filter or disabled permutations.
+	TableFilterSet single_filter;
+	single_filter.PushFilter(
+	    ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(1)));
+	AdaptiveFilter single_adaptive(single_filter);
+	for (idx_t i = 0; i < 30; i++) {
+		auto state = single_adaptive.BeginFilter();
+		single_adaptive.EndFilter(state);
+	}
+	REQUIRE(single_adaptive.GetPermutation() == vector<idx_t> {0});
+
+	auto throwing = BoundCastExpression::AddCastToType(
+	    *con.context, make_uniq<BoundReferenceExpression>(LogicalType::VARCHAR, 0), LogicalType::BOOLEAN);
+	REQUIRE(throwing->CanThrow());
+	BoundConjunctionExpression throwing_expr(ExpressionType::CONJUNCTION_AND, std::move(throwing),
+	                                         make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
+	AdaptiveFilter disabled_adaptive(throwing_expr);
+	for (idx_t i = 0; i < 30; i++) {
+		auto state = disabled_adaptive.BeginFilter();
+		disabled_adaptive.EndFilter(state);
+	}
+	REQUIRE(disabled_adaptive.GetPermutation() == vector<idx_t> {0, 1});
 }
 
 static void VerifyBooleanSelection(ExpressionExecutor &executor, DataChunk &input) {

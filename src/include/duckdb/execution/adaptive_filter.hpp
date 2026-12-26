@@ -52,6 +52,10 @@ public:
 private:
 	vector<pair<string, string>> BuildInitInfo(AdaptiveFilterSource source,
 	                                           const vector<idx_t> &filter_identities) const;
+	bool ShouldMeasure() const {
+		return observe || measure_execute;
+	}
+	void PlanNextSwap();
 
 private:
 	vector<idx_t> permutation;
@@ -68,6 +72,7 @@ private:
 	double prev_mean = 0;
 	bool observe = false;
 	bool warmup = false;
+	bool measure_execute = false;
 	unique_ptr<RandomEngine> generator;
 	shared_ptr<Logger> logger;
 	string log_file_path;
