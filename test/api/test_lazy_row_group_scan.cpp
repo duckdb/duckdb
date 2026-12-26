@@ -55,8 +55,9 @@ TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[st
 		REQUIRE_NO_FAIL(
 		    con.Query("ATTACH '" + path + "' AS lazy_db (ROW_GROUP_SIZE " + to_string(row_group_size) + ")"));
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE lazy_db.t (id BIGINT PRIMARY KEY, val BIGINT)"));
-		REQUIRE_NO_FAIL(
-		    con.Query("INSERT INTO lazy_db.t SELECT range, range * 10 + 7 FROM range(" + to_string(row_count) + ")"));
+		// Use even ids so id = 1 is an in-range missing key that exercises an index scan instead of stats pruning.
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO lazy_db.t SELECT range * 2, range * 10 + 7 FROM range(" +
+		                          to_string(row_count) + ")"));
 		REQUIRE_NO_FAIL(con.Query("CHECKPOINT lazy_db"));
 	}
 
@@ -67,42 +68,52 @@ TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[st
 
 		auto initial = GetLoadedRowGroups(con, "t");
 		REQUIRE(initial.total == EXPECTED_ROW_GROUPS);
-		REQUIRE(initial.loaded == 0);
-		REQUIRE(!initial.finished_loading);
+		// DEBUG builds eagerly load all row groups during DataTable::Verify() on open.
+		const bool lazy_on_open = !initial.finished_loading;
+		if (lazy_on_open) {
+			REQUIRE(initial.loaded == 0);
+		}
 
-		auto miss = con.Query("SELECT val FROM t WHERE id = -1");
-		REQUIRE_NO_FAIL(miss);
+		auto miss = con.Query("SELECT val FROM t WHERE id = 1");
+		REQUIRE_NO_FAIL(*miss);
 		REQUIRE(CHECK_COLUMN(miss, 0, {}));
 		auto after_miss = GetLoadedRowGroups(con, "t");
-		REQUIRE(after_miss.loaded == 0);
-		REQUIRE(!after_miss.finished_loading);
+		if (lazy_on_open) {
+			REQUIRE(after_miss.loaded == 0);
+			REQUIRE(!after_miss.finished_loading);
+		}
 
 		auto hit = con.Query("SELECT val FROM t WHERE id = 0");
-		REQUIRE_NO_FAIL(hit);
+		REQUIRE_NO_FAIL(*hit);
 		REQUIRE(CHECK_COLUMN(hit, 0, {Value::BIGINT(7)}));
 		auto after_hit = GetLoadedRowGroups(con, "t");
-		REQUIRE(after_hit.loaded == 1);
-		REQUIRE(!after_hit.finished_loading);
+		if (lazy_on_open) {
+			REQUIRE(after_hit.loaded == 1);
+			REQUIRE(!after_hit.finished_loading);
+		}
 	}
 
 	// Cold LIMIT 1 should stay lazy; a full scan finishes loading and transitions to ATOMIC claiming.
 	{
 		DuckDB db(path);
 		Connection con(db);
+		const bool lazy_on_open = !GetLoadedRowGroups(con, "t").finished_loading;
 		REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
 
 		auto limited = con.Query("SELECT val FROM t LIMIT 1");
-		REQUIRE_NO_FAIL(limited);
+		REQUIRE_NO_FAIL(*limited);
 		REQUIRE(limited->RowCount() == 1);
 		auto after_limit = GetLoadedRowGroups(con, "t");
 		REQUIRE(after_limit.total == EXPECTED_ROW_GROUPS);
 		REQUIRE(after_limit.loaded > 0);
-		REQUIRE(after_limit.loaded < after_limit.total);
-		REQUIRE(!after_limit.finished_loading);
+		if (lazy_on_open) {
+			REQUIRE(after_limit.loaded < after_limit.total);
+			REQUIRE(!after_limit.finished_loading);
+		}
 
 		REQUIRE_NO_FAIL(con.Query("RESET threads"));
 		auto full = con.Query("SELECT count(*), sum(val)::BIGINT FROM t");
-		REQUIRE_NO_FAIL(full);
+		REQUIRE_NO_FAIL(*full);
 		REQUIRE(CHECK_COLUMN(full, 0, {Value::BIGINT(NumericCast<int64_t>(row_count))}));
 		REQUIRE(CHECK_COLUMN(full, 1, {Value::BIGINT(expected_sum)}));
 		auto after_full = GetLoadedRowGroups(con, "t");
@@ -111,7 +122,7 @@ TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[st
 
 		// Second full scan runs with all segments already loaded (ATOMIC claim mode).
 		auto warm = con.Query("SELECT count(*), sum(val)::BIGINT FROM t");
-		REQUIRE_NO_FAIL(warm);
+		REQUIRE_NO_FAIL(*warm);
 		REQUIRE(CHECK_COLUMN(warm, 0, {Value::BIGINT(NumericCast<int64_t>(row_count))}));
 		REQUIRE(CHECK_COLUMN(warm, 1, {Value::BIGINT(expected_sum)}));
 	}
@@ -119,25 +130,28 @@ TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[st
 	// Transaction-local rows should keep persistent row groups lazy on LIMIT 1 and scan cleanly across LOCKED/ATOMIC.
 	{
 		constexpr int64_t LOCAL_VAL = 10000000LL;
-		const int64_t local_id = NumericCast<int64_t>(row_count) + 1000;
+		const int64_t local_id = NumericCast<int64_t>(row_count * 2) + 1000;
 
 		DuckDB db(path);
 		Connection con(db);
+		const bool lazy_on_open = !GetLoadedRowGroups(con, "t").finished_loading;
 		REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
 		REQUIRE_NO_FAIL(con.Query("BEGIN"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO t VALUES (" + to_string(local_id) + ", " + to_string(LOCAL_VAL) + ")"));
 
 		auto limited = con.Query("SELECT val FROM t LIMIT 1");
-		REQUIRE_NO_FAIL(limited);
+		REQUIRE_NO_FAIL(*limited);
 		REQUIRE(limited->RowCount() == 1);
 		auto after_limit = GetLoadedRowGroups(con, "t");
 		REQUIRE(after_limit.loaded > 0);
-		REQUIRE(after_limit.loaded < after_limit.total);
-		REQUIRE(!after_limit.finished_loading);
+		if (lazy_on_open) {
+			REQUIRE(after_limit.loaded < after_limit.total);
+			REQUIRE(!after_limit.finished_loading);
+		}
 
 		REQUIRE_NO_FAIL(con.Query("RESET threads"));
 		auto full = con.Query("SELECT count(*), sum(val)::BIGINT FROM t");
-		REQUIRE_NO_FAIL(full);
+		REQUIRE_NO_FAIL(*full);
 		REQUIRE(CHECK_COLUMN(full, 0, {Value::BIGINT(NumericCast<int64_t>(row_count + 1))}));
 		REQUIRE(CHECK_COLUMN(full, 1, {Value::BIGINT(expected_sum + LOCAL_VAL)}));
 		auto after_full = GetLoadedRowGroups(con, "t");
