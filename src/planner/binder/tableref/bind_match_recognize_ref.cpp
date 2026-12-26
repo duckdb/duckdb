@@ -1,4 +1,5 @@
 
+#include "duckdb/function/aggregate_function_decl.hpp"
 #include "duckdb/function/match_recognize.hpp"
 
 #include "duckdb/function/window/match_recognize_functions.hpp"

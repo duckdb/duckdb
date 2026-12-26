@@ -13,8 +13,8 @@ uint8_t ComputeMatcherTokenClass(TokenType type, const string &text) {
 	case TokenType::IDENTIFIER:
 		return MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	case TokenType::STRING_LITERAL:
-		// string literals are also accepted in identifier positions (e.g. table and file names)
-		return MatcherTokenClass::STRING | MatcherTokenClass::WORD;
+		// an identifier position that takes a string literal (a table or file name) lists STRING in its FIRST set
+		return MatcherTokenClass::STRING;
 	case TokenType::NUMBER_LITERAL:
 		// malformed literals such as 1.2.3 match nothing
 		return NumberLiteralMatcher::IsNumberLiteral(text) ? MatcherTokenClass::NUMBER : 0;

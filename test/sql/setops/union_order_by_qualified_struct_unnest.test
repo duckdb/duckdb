@@ -1,0 +1,225 @@
+# name: test/sql/setops/union_order_by_qualified_struct_unnest.test
+# description: An ORDER BY key of a set operation that matches a select-list expression of a child behind a struct unnest reads that expression's column
+# group: [setops]
+
+# a struct unnest in the select list of a child becomes one result column per field: a qualified name or an
+# expression that a child's select list holds answers what the unqualified name and the subquery form answer
+
+statement ok
+CREATE TABLE m(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO m VALUES ({'a': 'p1', 'b': 'n3'}, 'B'), ({'a': 'p2', 'b': 'n1'}, 'a'), ({'a': 'p3', 'b': 'n2'}, 'C');
+
+# the yardsticks
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT * FROM (SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C') ORDER BY x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x DESC
+----
+p2	n1	a
+p3	n2	C
+p3	n2	C
+p1	n3	B
+
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x LIMIT 2
+----
+p1	n3	B
+p3	n2	C
+
+# UNION, INTERSECT, EXCEPT
+query TTT
+SELECT unnest(s), x FROM m UNION SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m INTERSECT SELECT unnest(s), x FROM m WHERE x <> 'C' ORDER BY m.x
+----
+p1	n3	B
+p2	n1	a
+
+query TTT
+SELECT unnest(s), x FROM m EXCEPT SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p2	n1	a
+
+# three children
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' UNION ALL SELECT unnest(s), x FROM m WHERE x = 'a' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+p2	n1	a
+
+# the unnest in one child only: the column of m.x is the third result column of both children
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT s.a, s.b, x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT s.a, s.b, x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+# BY NAME with the unnest at different positions
+query TTT
+SELECT unnest(s), x FROM m UNION ALL BY NAME SELECT x, unnest(s) FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+query TTT
+SELECT x, unnest(s) FROM m UNION ALL BY NAME SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x
+----
+B	p1	n3
+C	p3	n2
+C	p3	n2
+a	p2	n1
+
+# an expression that the select lists hold
+query TTT
+SELECT unnest(s), lower(x) FROM m UNION ALL SELECT unnest(s), lower(x) FROM m WHERE x = 'C' ORDER BY lower(x)
+----
+p2	n1	a
+p1	n3	b
+p3	n2	c
+p3	n2	c
+
+# two aliases of one table
+statement ok
+CREATE TABLE d(s STRUCT(a VARCHAR, b VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO d VALUES ({'a': 'p1', 'b': 'n'}, 'k1');
+
+query TTT
+SELECT unnest(s), x FROM m AS t1 UNION ALL SELECT unnest(s), x FROM d AS t2 ORDER BY t2.x
+----
+p1	n3	B
+p3	n2	C
+p2	n1	a
+p1	n	k1
+
+# two unnests in front of the key
+statement ok
+CREATE TABLE w(s STRUCT(a VARCHAR, b VARCHAR), t STRUCT(c VARCHAR, e VARCHAR), x VARCHAR, y INTEGER);
+
+statement ok
+INSERT INTO w VALUES ({'a': 'p1', 'b': 'n3'}, {'c': 'c2', 'e': 'e1'}, 'B', 3), ({'a': 'p2', 'b': 'n1'}, {'c': 'c3', 'e': 'e3'}, 'a', 1), ({'a': 'p3', 'b': 'n2'}, {'c': 'c1', 'e': 'e2'}, 'C', 2), ({'a': 'p4', 'b': 'n4'}, {'c': 'c4', 'e': 'e4'}, 'b', 4);
+
+query TTTTTI
+SELECT unnest(s), x, unnest(t), y FROM w UNION ALL SELECT unnest(s), x, unnest(t), y FROM w WHERE y > 2 ORDER BY w.y DESC, w.x
+----
+p4	n4	b	c4	e4	4
+p4	n4	b	c4	e4	4
+p1	n3	B	c2	e1	3
+p1	n3	B	c2	e1	3
+p3	n2	C	c1	e2	2
+p2	n1	a	c3	e3	1
+
+# a recursive unnest
+statement ok
+CREATE TABLE n(r STRUCT(p STRUCT(a VARCHAR, b VARCHAR), q VARCHAR), x VARCHAR);
+
+statement ok
+INSERT INTO n VALUES ({'p': {'a': 'p1', 'b': 'n3'}, 'q': 'q2'}, 'B'), ({'p': {'a': 'p2', 'b': 'n1'}, 'q': 'q3'}, 'a'), ({'p': {'a': 'p3', 'b': 'n2'}, 'q': 'q1'}, 'C');
+
+query TTTT
+SELECT unnest(r, recursive := true), x FROM n UNION ALL SELECT unnest(r, recursive := true), x FROM n WHERE x = 'C' ORDER BY n.x
+----
+p1	n3	q2	B
+p3	n2	q1	C
+p3	n2	q1	C
+p2	n1	q3	a
+
+# in a view
+statement ok
+CREATE VIEW vb AS SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x;
+
+query TTT
+SELECT * FROM vb
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+# unchanged: the unnest itself as the key, children without an unnest, a real ambiguity, the loud refusals
+query TTT
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY unnest(s) DESC
+----
+p3	n2	C
+p3	n2	C
+p2	n1	a
+p1	n3	B
+
+query TTT
+SELECT s.a, s.b, x FROM m UNION ALL SELECT s.a, s.b, x FROM m WHERE x = 'C' ORDER BY m.x
+----
+p1	n3	B
+p3	n2	C
+p3	n2	C
+p2	n1	a
+
+statement error
+SELECT s.a, x, s.b FROM m UNION ALL SELECT s.a, s.b, x FROM m WHERE x = 'C' ORDER BY m.x
+----
+Ambiguous reference to column
+
+statement error
+SELECT unnest(s), x, x FROM m UNION ALL SELECT unnest(s), x, x FROM m WHERE x = 'C' ORDER BY m.x
+----
+Ambiguous reference to column
+
+statement error
+SELECT unnest(s), x FROM m UNION ALL SELECT x FROM m ORDER BY m.x
+----
+Set operations can only apply to expressions with the same number of result columns
+
+statement error
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.x COLLATE NOCASE
+----
+Could not ORDER BY column
+
+statement error
+SELECT unnest(s), x FROM m UNION ALL SELECT unnest(s), x FROM m WHERE x = 'C' ORDER BY m.s.b
+----
+Could not ORDER BY column

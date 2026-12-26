@@ -7,6 +7,8 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -100,6 +102,43 @@ TEST_CASE("Tuple Bloom pruning requires complete bounds and hashes keys in build
 	bitmap->InsertHashes(hashes);
 	bitmap->Seal(*con.context);
 	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	// NULL contributes one possible hash, even for a key with no numeric bounds.
+	first.Copy(BaseStatistics::FromConstant(Value(types[0])));
+	second.Copy(BaseStatistics::FromConstant(Value::UBIGINT(last)));
+	third.Copy(BaseStatistics::FromConstant(Value::INTEGER(43)));
+	fourth.Copy(BaseStatistics::FromConstant(Value(types[3])));
+	tuple.data[0].SetValue(0, Value(types[0]));
+	tuple.data[3].SetValue(0, Value(types[3]));
+	ChunkHasher::HashColumns(tuple, hashes);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+	// Preserve the numeric bounds so the mixed key must probe its NULL hash.
+	first.Copy(BaseStatistics::FromConstant(Value::TINYINT(-1)));
+	first.SetHasNull();
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE);
+	bitmap->Initialize(*con.context, 1);
+	bitmap->InsertHashes(hashes);
+	bitmap->Seal(*con.context);
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	// With a wider second key, the first cursor must advance from -1 to NULL.
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 2)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE);
+
+	bitmap->Initialize(*con.context, 1);
+	bitmap->Seal(*con.context);
+	second.Merge(BaseStatistics::FromConstant(Value::UBIGINT(last - 63)));
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-31)));
+	REQUIRE(prune() == FilterPropagateResult::FILTER_ALWAYS_FALSE); // (31 values + NULL) * 64
+	first.Merge(BaseStatistics::FromConstant(Value::TINYINT(-32)));
+	REQUIRE(prune() == FilterPropagateResult::NO_PRUNING_POSSIBLE); // (32 values + NULL) * 64
 }
 
 TEST_CASE("Bloom sector indexing preserves concurrent inserts, folding and mapped probes", "[filter][bloom_filter]") {
@@ -258,6 +297,19 @@ TEST_CASE("Bloom filter selection preserves NULL policy and mapped rows", "[filt
 			BoundFunctionExpression expr(
 			    BoundScalarFunction(BloomFilterScalarFun::GetFunction(LogicalType::BIGINT)), std::move(children),
 			    make_uniq<BloomFilterFunctionData>(filter, filters_null_values, "k", LogicalType::BIGINT, 0.0f, 0ULL));
+			auto prune = [&](const BaseStatistics &stats) {
+				vector<optional_ptr<const BaseStatistics>> bounds {&stats};
+				FunctionStatisticsPruneInput input(expr, expr.BindInfo().get(), bounds);
+				return BloomFilterScalarFun::FilterPrune(input);
+			};
+			auto null_stats = BaseStatistics::FromConstant(Value(LogicalType::BIGINT));
+			REQUIRE(prune(null_stats) == (filters_null_values ? FilterPropagateResult::FILTER_ALWAYS_FALSE
+			                                                  : FilterPropagateResult::FILTER_ALWAYS_TRUE));
+			auto matched_stats = BaseStatistics::FromConstant(Value::BIGINT(11));
+			matched_stats.SetHasNull();
+			REQUIRE(prune(matched_stats) == (filters_null_values ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+			                                                     : FilterPropagateResult::FILTER_ALWAYS_TRUE));
+
 			ExpressionExecutor executor(context, expr);
 
 			for (bool dictionary : {false, true}) {
@@ -289,6 +341,90 @@ TEST_CASE("Bloom filter selection preserves NULL policy and mapped rows", "[filt
 					for (idx_t i = 0; i < count - true_count; i++) {
 						REQUIRE(false_sel.get_index(i) == expected_false[i]);
 					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("Tuple Bloom disjunction preserves selections when an arm pauses or keys are constant",
+          "[filter][bloom_filter]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const vector<LogicalType> types {LogicalType::INTEGER, LogicalType::INTEGER};
+	DataChunk input;
+	input.Initialize(*con.context, types, 3);
+	for (idx_t row = 0; row < 3; row++) {
+		input.data[0].SetValue(row, Value::INTEGER(NumericCast<int32_t>(row)));
+		input.data[1].SetValue(row, Value::INTEGER(42));
+	}
+	input.SetChildCardinality(3);
+	Vector hashes(LogicalType::HASH, 3);
+	ChunkHasher::HashColumns(input, hashes);
+	auto make_arm = [&](idx_t row) {
+		auto filter = make_shared_ptr<BloomFilter>();
+		filter->Initialize(*con.context, 1);
+		SelectionVector build_sel(1);
+		build_sel.set_index(0, row);
+		filter->InsertHashes(hashes, build_sel, 1);
+		filter->Seal(*con.context);
+		REQUIRE_FALSE(filter->LookupOne(hashes.GetValue(1).GetValue<hash_t>()));
+		vector<unique_ptr<Expression>> keys;
+		for (idx_t i = 0; i < types.size(); i++) {
+			keys.push_back(make_uniq<BoundReferenceExpression>(types[i], i));
+		}
+		return make_uniq<BoundFunctionExpression>(
+		    BoundScalarFunction(BloomFilterScalarFun::GetFunction(types)), std::move(keys),
+		    make_uniq<BloomFilterFunctionData>(filter, false, "tuple", LogicalType::HASH, 0.4f, 2ULL));
+	};
+	BoundConjunctionExpression expr(ExpressionType::CONJUNCTION_OR, make_arm(2), make_arm(0));
+	SelectionVector selection(3), matches(3), misses(3);
+	selection.set_index(0, 2);
+	selection.set_index(1, 0);
+	selection.set_index(2, 1);
+	SECTION("The second arm sees only the two misses from the first arm") {
+		ExpressionExecutor executor(*con.context, expr);
+		ExpressionExecutor first(*con.context, *expr.GetChildren()[0]);
+		ExpressionExecutor second(*con.context, *expr.GetChildren()[1]);
+		SelectionVector first_misses(3), ordinary_misses(3);
+		bool paused = false;
+		bool resumed = false;
+		for (idx_t chunk = 0; chunk < 20; chunk++) {
+			CAPTURE(chunk);
+			auto count = executor.SelectExpression(input, &matches, &misses, &selection, 3);
+			// Evaluate the arms separately to check the shared path against ordinary short-circuit OR.
+			auto first_count = first.SelectExpression(input, nullptr, &first_misses, &selection, 3);
+			auto second_count =
+			    second.SelectExpression(input, nullptr, &ordinary_misses, &first_misses, 3 - first_count);
+			REQUIRE(count == first_count + second_count);
+			CHECK(matches.get_index(0) == 0);
+			if (count == 3) {
+				paused = true;
+				CHECK(matches.get_index(1) == 1);
+				CHECK(matches.get_index(2) == 2);
+			} else {
+				REQUIRE(count == 2);
+				resumed = resumed || paused;
+				CHECK(matches.get_index(1) == 2);
+				CHECK(misses.get_index(0) == 1);
+				CHECK(ordinary_misses.get_index(0) == 1);
+			}
+		}
+		REQUIRE(resumed);
+	}
+	SECTION("Constant tuple matches either arm or neither") {
+		input.data[1].Reference(Value::INTEGER(42), count_t(3));
+		for (int32_t key : {0, 1, 2}) {
+			CAPTURE(key);
+			input.data[0].Reference(Value::INTEGER(key), count_t(3));
+			ExpressionExecutor executor(*con.context, expr);
+			auto count = executor.SelectExpression(input, &matches, &misses, &selection, 3);
+			REQUIRE(count == (key == 1 ? 0 : 3));
+			for (idx_t i = 0; i < 3; i++) {
+				if (key == 1) {
+					CHECK(misses.get_index(i) == selection.get_index(i));
+				} else {
+					CHECK(matches.get_index(i) == i);
 				}
 			}
 		}

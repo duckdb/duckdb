@@ -18,6 +18,7 @@
 
 namespace duckdb {
 class CommitDropState;
+struct DataTableInfo;
 class DuckTableEntry;
 class LocalTableStorage;
 class RowGroupCollection;
@@ -67,7 +68,7 @@ public:
 	static DuckTransaction &Get(ClientContext &context, Catalog &catalog);
 	LocalStorage &GetLocalStorage();
 	//! Transfers flushed or rolled-back local table storages so they can be destroyed outside transaction/commit locks
-	vector<shared_ptr<LocalTableStorage>> TakeRetiredLocalStorage();
+	unique_ptr<reference_map_t<const DataTable, shared_ptr<LocalTableStorage>>> TakeRetiredLocalStorage();
 
 	void PushCatalogEntry(CatalogEntry &entry, data_ptr_t extra_data, idx_t extra_data_size);
 	void PushAttach(AttachedDatabase &db);
@@ -98,6 +99,8 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetUndoProperties();
+	//! Whether the transaction deleted committed rows of the table (or of another version of it, see ALTER)
+	bool DeletedFrom(DataTable &table);
 
 	//! Pushes the undo entry of a delete (DELETE_TUPLE) or of an update's markers (UPDATE_ROWS) in one vector
 	void PushWrite(UndoFlags type, DuckTableEntry &table_entry, RowVersionManager &info, idx_t vector_idx,
@@ -131,6 +134,10 @@ private:
 	UndoBuffer undo_buffer;
 	//! The set of uncommitted appends for the transaction
 	unique_ptr<LocalStorage> storage;
+	//! Guards deleted_tables against the concurrent deletes of connections sharing the transaction
+	mutex deleted_tables_lock;
+	//! The tables the transaction deleted committed rows from
+	reference_set_t<DataTableInfo> deleted_tables;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting
@@ -139,8 +146,8 @@ private:
 	StorageLockKey vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! Map of all sequences that were used during the transaction and the value they had in this transaction
-	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
+	//! The value of each sequence used in this transaction, which the sequence's undo entry points to
+	reference_map_t<SequenceCatalogEntry, unique_ptr<SequenceValue>> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	atomic<bool> is_checkpoint_transaction {false};
 };

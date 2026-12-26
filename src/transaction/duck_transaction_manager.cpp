@@ -14,13 +14,15 @@
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/local_storage.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/write_ahead_log.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -423,7 +425,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(context, db);
-	vector<shared_ptr<LocalTableStorage>> retired_local_storage;
+	unique_ptr<local_table_storage_map_t> retired_local_storage;
 	unique_lock<mutex> t_lock(transaction_lock);
 	if (!db.IsSystem() && !db.IsTemporary()) {
 		if (transaction.ChangesMade()) {
@@ -526,13 +528,20 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		// COMMIT not successful: ROLLBACK.
 		checkpoint_decision = CheckpointDecision(error.Message());
 		transaction.commit_id = 0;
+		if (lock) {
+			skip_wal_write_due_to_checkpoint = false;
+			lock.Reset();
+		}
 
+		// Roll back outside transaction_lock. If acquired, held_commit_lock still serializes storage/index reverts.
+		t_lock.unlock();
 		auto rollback_error = transaction.Rollback();
 		if (rollback_error.HasError()) {
 			throw FatalException(
 			    "Failed to rollback transaction. Cannot continue operation.\nOriginal Error: %s\nRollback Error: %s",
 			    error.Message(), rollback_error.Message());
 		}
+		t_lock.lock();
 	} else {
 		DUCKDB_LOG(context, TransactionLogType, db, "Commit", info.commit_id);
 		last_commit = info.commit_id;
@@ -583,7 +592,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
 		held_commit_lock.unlock();
 	}
-	retired_local_storage.clear();
+	retired_local_storage.reset();
 
 	if (commit_wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits
@@ -669,23 +678,22 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 
 	DUCKDB_LOG(db.GetDatabase(), TransactionLogType, db, "Rollback", transaction.GetTransactionId());
 
-	ErrorData error;
-	vector<shared_ptr<LocalTableStorage>> retired_local_storage;
-	{
-		// Obtain the transaction lock and roll back.
-		lock_guard<mutex> t_lock(transaction_lock);
-		error = transaction.Rollback();
-		retired_local_storage = transaction.TakeRetiredLocalStorage();
+	// Roll back outside transaction_lock so concurrent transactions are not stalled; writers touching unreverted
+	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
+	ErrorData error = transaction.Rollback();
+	auto retired_local_storage = transaction.TakeRetiredLocalStorage();
 
+	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.
+		lock_guard<mutex> t_lock(transaction_lock);
 		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
 	}
-	retired_local_storage.clear();
+	retired_local_storage.reset();
 
 	CleanupTransactions();
 
 	// Run external-resource teardowns the rollback queued (see RollbackState): they execute SQL, so
-	// they can only run here, after the transaction lock is released.
+	// they can only run here, after rollback finishes and the transaction is removed.
 	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
 
 	if (error.HasError()) {

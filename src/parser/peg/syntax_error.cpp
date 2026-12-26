@@ -11,7 +11,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/peg/tokenizer/parser_tokenizer.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
@@ -2794,16 +2794,18 @@ bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &
 enum class ParseOutcome { PARSES, FAILS_IN_EDIT, FAILS_LATER };
 
 //! Whether an exception is one the tokenizer and the transformer reject a text with that is not a valid statement:
-//! a ParserException, a NotImplementedException for syntax that is not supported, and for a value that does not fit
-//! where it stands an InvalidInputException, a BinderException, or the ConversionException or OutOfRangeException of
-//! a cast. Anything else (an internal error, an interrupt, running out of memory) is not about the statement and is
-//! not for this file to handle.
+//! a ParserException, a NotImplementedException for syntax that is not supported, a CatalogException for a name that
+//! cannot stand where it does (a column name used twice), and for a value that does not fit where it stands an
+//! InvalidInputException, a BinderException, or the ConversionException or OutOfRangeException of a cast. Anything
+//! else (an internal error, an interrupt, running out of memory) is not about the statement and is not for this file
+//! to handle.
 bool RejectsStatement(const Exception &exception) {
 	switch (ErrorData(exception).Type()) {
 	case ExceptionType::PARSER:
 	case ExceptionType::NOT_IMPLEMENTED:
 	case ExceptionType::INVALID_INPUT:
 	case ExceptionType::BINDER:
+	case ExceptionType::CATALOG:
 	case ExceptionType::CONVERSION:
 	case ExceptionType::OUT_OF_RANGE:
 		return true;

@@ -73,6 +73,7 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		}
 		if (target_attached.HasStorageManager()) {
 			target_attached.GetStorageManager().CheckLimitByIsSupported(*create_info);
+			target_attached.GetStorageManager().CheckScopedMacrosAreSupported(*create_info);
 		}
 		LegacyCase::Normalize(target_catalog, *create_info);
 		auto on_conflict = create_info->type == CatalogType::SCHEMA_ENTRY ? OnCreateConflict::IGNORE_ON_CONFLICT

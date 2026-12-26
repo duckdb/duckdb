@@ -1,4 +1,5 @@
 #include "duckdb/main/query_profiler.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/enums/metric_type.hpp"
 #include "duckdb/common/fstream.hpp"
@@ -19,7 +20,7 @@
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/profiler/gathered_metrics.hpp"
 #include "duckdb/main/profiler/metrics_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/common/json_document.hpp"
@@ -465,9 +466,8 @@ void QueryProfiler::PrintProfilerOutput(optional_ptr<TreeRenderer> renderer, con
 
 void QueryProfiler::RenderProfilingNodeTree(TreeRenderer &renderer, BaseTreeRenderer &ss) const {
 	lock_guard<std::mutex> guard(lock);
-	// checking the tree to ensure the query is really empty
-	// the query string is empty when a logical plan is deserialized
-	if (query_metrics.query_sql.empty() || !root) {
+	// the query string is empty when a logical plan is deserialized, so only return early when there is no tree
+	if (!root) {
 		return;
 	}
 	renderer.Render(*root, ss);

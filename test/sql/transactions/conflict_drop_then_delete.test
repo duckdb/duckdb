@@ -28,13 +28,14 @@ drop table original_table
 statement ok con2
 COMMIT
 
-statement ok con1
-delete from original_table where rowid % 2 = 0
-
 statement error con1
-COMMIT
+delete from original_table where rowid % 2 = 0
 ----
-another transaction has dropped this table
+has been dropped by a different transaction
+
+# the failed delete aborted the transaction
+statement ok con1
+ROLLBACK
 
 statement ok
 create or replace table original_table as from range(10) select 1 as col

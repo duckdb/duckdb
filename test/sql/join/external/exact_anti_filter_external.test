@@ -1,0 +1,93 @@
+# name: test/sql/join/external/exact_anti_filter_external.test
+# description: An external anti join does not publish a scan filter from a partial build
+# group: [external]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+CREATE TABLE probe AS
+SELECT CASE WHEN i%16=0 THEN NULL WHEN i%4=1 THEN (i%128)*4096+1 ELSE (i%128)*4096 END::INTEGER k
+FROM range(32768) t(i);
+
+statement ok
+CREATE TABLE keys AS SELECT ((i%128)*4096)::INTEGER k, i AS row_id FROM range(4096) t(i);
+
+# Four build producers each allocate partition buffers. Together they can spill at one thread.
+statement ok
+CREATE VIEW build AS
+SELECT k FROM keys WHERE row_id%4=0 UNION ALL
+SELECT k FROM keys WHERE row_id%4=1 UNION ALL
+SELECT k FROM keys WHERE row_id%4=2 UNION ALL
+SELECT k FROM keys WHERE row_id%4=3;
+
+# An in-memory join reuses its exact bitmap even if the build fits the small IN filter threshold.
+statement ok
+SET debug_force_external=false;
+
+# These plan checks need a direct probe scan. Verification can insert a projection above it.
+statement ok
+SET SESSION debug_verification_projection = false;
+
+statement ok
+SET dynamic_or_filter_threshold=4096;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe ANTI JOIN build USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*NOT IN PRF.*
+
+statement ok
+SET dynamic_or_filter_threshold=0;
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe ANTI JOIN build USING(k);
+----
+analyzed_plan	<REGEX>:(?s).*"Dynamic Filters":.*NOT IN PRF.*
+
+statement ok
+RESET SESSION debug_verification_projection;
+
+statement ok
+SET debug_force_external=true;
+
+foreach threshold 4096 0
+
+statement ok
+SET dynamic_or_filter_threshold={threshold};
+
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator', storage='memory');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM probe ANTI JOIN build USING(k);
+----
+analyzed_plan	<!REGEX>:(?s).*"Dynamic Filters":.*
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT info.external::BOOLEAN FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='Finalize';
+----
+true
+
+statement ok
+COMMIT;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE k IS NULL) FROM probe ANTI JOIN build USING(k);
+----
+10240	2048
+
+endloop
