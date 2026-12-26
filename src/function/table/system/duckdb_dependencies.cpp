@@ -6,6 +6,7 @@
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

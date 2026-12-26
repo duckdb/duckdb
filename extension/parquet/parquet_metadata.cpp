@@ -57,6 +57,7 @@
 #include "thrift/protocol/TCompactProtocol.h"
 #include "thrift_tools.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 class ClientContext;

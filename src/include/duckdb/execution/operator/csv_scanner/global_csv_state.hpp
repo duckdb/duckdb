@@ -16,6 +16,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_validator.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 class PhysicalOperator;

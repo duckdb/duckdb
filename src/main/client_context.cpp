@@ -325,12 +325,11 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	}
 	if (statement->type == StatementType::EXECUTE_STATEMENT) {
 		// the profiler state set up when preparing is gone by the time the statement is executed
-		auto &prepared_statements = ClientData::Get(context).prepared_statements;
-		auto entry = prepared_statements.find(statement->Cast<ExecuteStatement>().name);
-		if (entry == prepared_statements.end()) {
+		auto prepared = ClientData::Get(context).prepared_statements.Find(statement->Cast<ExecuteStatement>().name);
+		if (!prepared) {
 			return false;
 		}
-		return IsExplainAnalyze(context, entry->second->unbound_statement.get());
+		return IsExplainAnalyze(context, prepared->unbound_statement.get());
 	}
 	if (statement->type != StatementType::EXPLAIN_STATEMENT) {
 		return false;
@@ -369,8 +368,8 @@ static void PlanReplacement(ClientContext &context, PreparedStatementReplacement
 shared_ptr<PreparedStatementData> ClientContext::AcceptPlannedStatement(PlannedStatement &planned) {
 	if (planned.replacement) {
 		// later executions of the prepared statement use its replacement
-		ClientData::Get(*this).prepared_statements[planned.replacement->name] =
-		    std::move(planned.replacement->prepared);
+		ClientData::Get(*this).prepared_statements.Insert(planned.replacement->name,
+		                                                  std::move(planned.replacement->prepared));
 	}
 	return std::move(planned.prepared);
 }
@@ -656,17 +655,17 @@ unique_ptr<PreparedStatement> ClientContext::PrepareInternal(ClientContextLock &
 	QueryParameters parameters;
 	auto result = RunStatementInternal(lock, std::move(prepare), parameters, false);
 	result->ThrowIfError();
-	auto entry = client_data->prepared_statements.find(Identifier(name));
-	if (entry == client_data->prepared_statements.end()) {
+	auto registered = client_data->prepared_statements.Find(Identifier(name));
+	if (!registered) {
 		throw InternalException("PREPARE succeeded but the prepared statement was not registered");
 	}
 	return make_uniq<PreparedStatement>(shared_from_this(), std::move(name), std::move(statement_query),
-	                                    GetPreparedStatementInfo(*entry->second));
+	                                    GetPreparedStatementInfo(*registered));
 }
 
 void ClientContext::RemovePreparedStatement(const string &name) {
 	auto lock = LockContext();
-	client_data->prepared_statements.erase(Identifier(name));
+	client_data->prepared_statements.Erase(Identifier(name));
 }
 
 unique_ptr<PreparedStatement> ClientContext::Prepare(unique_ptr<SQLStatement> statement) {
