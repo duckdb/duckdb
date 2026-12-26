@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/sorting/sort.hpp"
@@ -17,8 +20,8 @@
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parallel/thread_context.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
 #include "duckdb/planner/collation_binding.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 
 namespace duckdb {
 

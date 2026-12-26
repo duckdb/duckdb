@@ -93,6 +93,8 @@ struct StringStats {
 
 	//! Construct string stats from a constant
 	DUCKDB_API static void FromConstant(BaseStatistics &stats, string_t input);
+	//! Sets the bounds and validity of empty statistics from constants, the same as merging FromConstant of each
+	DUCKDB_API static void FromConstants(BaseStatistics &stats, const vector<Value> &constants);
 
 	DUCKDB_API static void MergeInConstant(BaseStatistics &stats, string_t input);
 
@@ -147,6 +149,9 @@ private:
 	static string_t AssignString(BaseStatistics &stats, const string_t &input, bool is_min);
 	static void MergeStats(BaseStatistics &stats, string_t &target, StringStatsType &target_type,
 	                       const string_t &source, StringStatsType source_type, bool is_min);
+	//! Merges source into the target min (or max) bound, returns whether source replaced it
+	static inline bool MergeBound(string_t &target, StringStatsType &target_type, const string_t &source,
+	                              StringStatsType source_type, bool is_min);
 };
 
 } // namespace duckdb

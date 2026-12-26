@@ -1,0 +1,12 @@
+diff --git a/src/encodings_extension.cpp b/src/encodings_extension.cpp
+index cb7333f4..9c07b229 100644
+--- a/src/encodings_extension.cpp
++++ b/src/encodings_extension.cpp
+@@ -7,6 +7,7 @@
+ #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+ #include "duckdb/function/encoding_function.hpp"
+ #include "duckdb/function/table_function.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+ 
+ #include "generated_encoded_function.hpp"

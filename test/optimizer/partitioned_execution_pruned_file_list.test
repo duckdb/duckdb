@@ -1,0 +1,43 @@
+# name: test/optimizer/partitioned_execution_pruned_file_list.test
+# description: The partitions of a scan whose file list was pruned by a filter read the remaining files
+# group: [optimizer]
+
+require parquet
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+SET explain_output = 'optimized_only';
+
+# The optimizer's split size depends on the number of active threads.
+statement ok
+SET threads = 1;
+
+# This is large enough to produce two useful partitions with one thread.
+statement ok
+COPY (SELECT (i // 102_400 * 102_400)::INTEGER AS i FROM range(5_000_000) t(i)) TO '{TEST_DIR}/partitioned_pruned_1.parquet' (ROW_GROUP_SIZE 102_400);
+
+# the same keys with 20 rows each, in the file the filter excludes
+statement ok
+COPY (SELECT (i // 20 * 102_400)::INTEGER AS i FROM range(980) t(i)) TO '{TEST_DIR}/partitioned_pruned_2.parquet';
+
+query II
+EXPLAIN SELECT i, count(*) AS c FROM read_parquet('{TEST_DIR}/partitioned_pruned_*.parquet', filename = true) WHERE filename LIKE '%partitioned_pruned_1%' GROUP BY i;
+----
+logical_opt	<REGEX>:.*UNION.*
+
+query II
+SELECT count(*), max(c) FROM (
+	SELECT i, count(*) AS c FROM read_parquet('{TEST_DIR}/partitioned_pruned_*.parquet', filename = true) WHERE filename LIKE '%partitioned_pruned_1%' GROUP BY i);
+----
+49	102400
+
+statement ok
+SET disabled_optimizers = 'partitioned_execution';
+
+query II
+SELECT count(*), max(c) FROM (
+	SELECT i, count(*) AS c FROM read_parquet('{TEST_DIR}/partitioned_pruned_*.parquet', filename = true) WHERE filename LIKE '%partitioned_pruned_1%' GROUP BY i);
+----
+49	102400
