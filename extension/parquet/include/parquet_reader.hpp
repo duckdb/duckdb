@@ -453,9 +453,11 @@ public:
 
 	idx_t NumRows() const;
 	idx_t NumRowGroups() const;
+	idx_t GetRowGroupOffset(idx_t group_idx) const;
 	idx_t GetFileSize() const;
 	idx_t GetDataSize() const;
 
+	const ParquetMetadata &GetParquetMetadata() const;
 	const duckdb_parquet::FileMetaData *GetFileMetadata() const;
 	ParquetIntervalBloomFilterVersion GetIntervalBloomFilterVersion() const {
 		return interval_bloom_filter_version;
@@ -499,7 +501,7 @@ public:
 	//! statistics of the file, but not read it
 	static shared_ptr<ParquetReader> CreateMetadataReader(ClientContext &context, ParquetOptions parquet_options,
 	                                                      shared_ptr<ParquetFileMetadataCache> metadata);
-	static void GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
+	static void GetPartitionStats(const ParquetMetadata &metadata, vector<PartitionStatistics> &result,
 	                              optional_ptr<ParquetColumnSchema> root_schema = nullptr,
 	                              optional_ptr<ParquetOptions> parquet_options = nullptr);
 	static bool MetadataCacheEnabled(ClientContext &context);

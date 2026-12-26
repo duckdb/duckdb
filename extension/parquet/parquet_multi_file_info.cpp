@@ -254,13 +254,13 @@ static vector<PartitionStatistics> GetCachedPartitionStats(ClientContext &contex
 	// all caches are valid! we can return the partition stats
 	for (auto &cache : cached_metadata) {
 		if (bind_data.file_options.union_by_name || !parquet_options) {
-			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+			ParquetReader::GetPartitionStats(*cache.metadata->metadata, result);
 			continue;
 		}
 		auto reader = ParquetReader::CreateMetadataReader(context, *parquet_options, cache.metadata);
 		// Column accessors address physical ordinals and types, not the mapped output or generated roles.
 		if (!bind_data.HasIdentityMapping(reader->GetColumns())) {
-			ParquetReader::GetPartitionStats(cache.metadata->metadata->file_metadata, result);
+			ParquetReader::GetPartitionStats(*cache.metadata->metadata, result);
 			continue;
 		}
 		const idx_t first_new = result.size();

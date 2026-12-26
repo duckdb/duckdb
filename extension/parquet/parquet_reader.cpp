@@ -690,14 +690,15 @@ ParquetColumnSchema ParquetReader::ParseColumnSchema(const SchemaElement &s_ele,
 	                                              parquet_options);
 }
 
-static unique_ptr<BaseStatistics> ReadColumnStatistics(const FileMetaData &file_meta_data,
+static unique_ptr<BaseStatistics> ReadColumnStatistics(const ParquetMetadata &parquet_metadata,
                                                        const ParquetColumnSchema &column,
                                                        const ParquetOptions &parquet_options) {
 	unique_ptr<BaseStatistics> column_stats;
+	auto &file_meta_data = parquet_metadata.file_metadata;
 
 	for (idx_t row_group_idx = 0; row_group_idx < file_meta_data.row_groups.size(); row_group_idx++) {
 		auto &row_group = file_meta_data.row_groups[row_group_idx];
-		auto chunk_stats = column.Stats(file_meta_data, parquet_options, row_group_idx, row_group.columns);
+		auto chunk_stats = column.Stats(parquet_metadata, parquet_options, row_group_idx, row_group.columns);
 		if (!chunk_stats) {
 			return nullptr;
 		}
@@ -710,11 +711,11 @@ static unique_ptr<BaseStatistics> ReadColumnStatistics(const FileMetaData &file_
 	return column_stats;
 }
 
-static unique_ptr<BaseStatistics> ReadStatisticsInternal(const FileMetaData &file_meta_data,
+static unique_ptr<BaseStatistics> ReadStatisticsInternal(const ParquetMetadata &parquet_metadata,
                                                          const ParquetColumnSchema &root_schema,
                                                          const ParquetOptions &parquet_options,
                                                          const idx_t &file_col_idx) {
-	return ReadColumnStatistics(file_meta_data, root_schema.children[file_col_idx], parquet_options);
+	return ReadColumnStatistics(parquet_metadata, root_schema.children[file_col_idx], parquet_options);
 }
 
 unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(const Identifier &name) {
@@ -754,8 +755,7 @@ ParquetReader::ReadVirtualColumnStatistics(ClientContext &context, const Parquet
 		return nullptr;
 	}
 	// the row numbers of every row group follow on from those of the row groups before it
-	return ReadColumnStatistics(metadata->metadata->file_metadata, ParquetColumnSchema::FileRowNumber(),
-	                            parquet_options);
+	return ReadColumnStatistics(*metadata->metadata, ParquetColumnSchema::FileRowNumber(), parquet_options);
 }
 
 unique_ptr<BaseStatistics> ParquetReader::GetVirtualColumnStatistics(ClientContext &context,
@@ -780,8 +780,8 @@ unique_ptr<BaseStatistics> ParquetReader::ReadStatistics(ClientContext &context,
 		return nullptr;
 	}
 
-	return ReadStatisticsInternal(union_data.metadata->metadata->file_metadata, *union_data.root_schema,
-	                              union_data.options, file_col_idx);
+	return ReadStatisticsInternal(*union_data.metadata->metadata, *union_data.root_schema, union_data.options,
+	                              file_col_idx);
 }
 
 static bool IsFullyShredded(const BaseStatistics &variant_stats, const ColumnIndex &column_index) {
@@ -801,7 +801,7 @@ optional_ptr<const BaseStatistics> ParquetReader::GetColumnStatistics(const Parq
 		}
 	}
 
-	auto column_stats = ReadColumnStatistics(*GetFileMetadata(), schema, parquet_options);
+	auto column_stats = ReadColumnStatistics(GetParquetMetadata(), schema, parquet_options);
 
 	const annotated_lock_guard<annotated_mutex> guard(column_stats_lock);
 	auto res = column_stats_cache.emplace(cache_key, std::move(column_stats));
@@ -1658,10 +1658,14 @@ ParquetReader::ParquetReader(ClientContext &context_p, ParquetOptions parquet_op
 ParquetReader::~ParquetReader() {
 }
 
-const FileMetaData *ParquetReader::GetFileMetadata() const {
+const ParquetMetadata &ParquetReader::GetParquetMetadata() const {
 	D_ASSERT(metadata);
 	D_ASSERT(metadata->metadata);
-	return &metadata->metadata->file_metadata;
+	return *metadata->metadata;
+}
+
+const FileMetaData *ParquetReader::GetFileMetadata() const {
+	return &GetParquetMetadata().file_metadata;
 }
 
 string ParquetReader::GetUniqueFileIdentifier(const duckdb_parquet::EncryptionAlgorithm &encryption_algorithm) {
@@ -1697,13 +1701,8 @@ uint32_t ParquetReader::ReadDataEncrypted(duckdb_apache::thrift::protocol::TProt
 	                               *encryption_util, aad_crypto_metadata);
 }
 
-static idx_t GetRowGroupOffset(const ParquetReader &reader, idx_t group_idx) {
-	idx_t row_group_offset = 0;
-	auto &row_groups = reader.GetFileMetadata()->row_groups;
-	for (idx_t i = 0; i < group_idx; i++) {
-		row_group_offset += row_groups[i].num_rows;
-	}
-	return row_group_offset;
+idx_t ParquetReader::GetRowGroupOffset(idx_t group_idx) const {
+	return GetParquetMetadata().GetRowGroupOffset(group_idx);
 }
 
 const ParquetRowGroup &ParquetReader::GetGroup(ParquetReaderScanState &state) {
@@ -2214,7 +2213,7 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 	ReadAheadBuffer read_ahead(transport.GetCachingFileHandle(), transport.GetAcceptedColumnGap());
 	for (auto &range : ranges) {
 		if (!read_ahead.read_heads.empty()) {
-			auto &last_head = *read_ahead.read_heads.front();
+			auto &last_head = *read_ahead.read_heads.back();
 			const auto merged_end = MaxValue(last_head.GetEnd(), range.offset + range.length);
 			if (merged_end - last_head.location > group_size) {
 				read_ahead.merge_set.clear();
@@ -2233,13 +2232,11 @@ ParquetReader::PlanBloomFilterReads(ClientContext &context, ThriftFileTransport 
 		// Include the block header and sector rounding in the retained-memory estimate.
 		const auto allocation_size = BufferManager::GetAllocSize(head->size + Storage::DEFAULT_BLOCK_HEADER_SIZE);
 		if (allocation_size > budget - retained_bytes) {
-			read_ahead.read_heads.clear();
+			read_ahead.Clear();
 			break;
 		}
 		retained_bytes += allocation_size;
 	}
-	// AddReadHead prepends heads; match them to the ranges in file order.
-	std::reverse(read_ahead.read_heads.begin(), read_ahead.read_heads.end());
 	BloomFilterReadPlan plan;
 	idx_t head_idx = 0;
 	for (auto &range : ranges) {
@@ -2667,18 +2664,17 @@ void ParquetReader::GetPartitionStats(vector<PartitionStatistics> &result) {
 	if (!can_use_metadata_statistics) {
 		return;
 	}
-	GetPartitionStats(*GetFileMetadata(), result, *root_schema, parquet_options);
+	GetPartitionStats(GetParquetMetadata(), result, *root_schema, parquet_options);
 }
 
 struct ParquetPartitionRowGroup : public PartitionRowGroup {
-	ParquetPartitionRowGroup(const duckdb_parquet::FileMetaData &metadata_p,
-	                         optional_ptr<ParquetColumnSchema> root_schema_p,
+	ParquetPartitionRowGroup(const ParquetMetadata &metadata_p, optional_ptr<ParquetColumnSchema> root_schema_p,
 	                         optional_ptr<ParquetOptions> parquet_options_p, const idx_t row_group_idx_p)
 	    : metadata(metadata_p), root_schema(root_schema_p), parquet_options(parquet_options_p),
 	      row_group_idx(row_group_idx_p) {
 	}
 
-	const duckdb_parquet::FileMetaData &metadata;
+	const ParquetMetadata &metadata;
 	const optional_ptr<ParquetColumnSchema> root_schema;
 	const optional_ptr<ParquetOptions> parquet_options;
 	const idx_t row_group_idx;
@@ -2688,9 +2684,10 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 		if (primary_index >= root_schema->children.size()) {
 			return nullptr;
 		}
-		D_ASSERT(metadata.row_groups.size() > row_group_idx);
+		const auto &file_metadata = metadata.file_metadata;
+		D_ASSERT(file_metadata.row_groups.size() > row_group_idx);
 
-		const auto &row_group = metadata.row_groups[row_group_idx];
+		const auto &row_group = file_metadata.row_groups[row_group_idx];
 		const auto &column_schema = root_schema->children[primary_index];
 		auto column_stats = column_schema.Stats(metadata, *parquet_options, row_group_idx, row_group.columns);
 		if (!column_stats || !storage_index.IsPushdownExtract() || !column_stats->GetType().IsNested()) {
@@ -2704,7 +2701,8 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 		if (primary_index >= root_schema->children.size()) {
 			return false;
 		}
-		D_ASSERT(metadata.row_groups.size() > row_group_idx);
+		const auto &file_metadata = metadata.file_metadata;
+		D_ASSERT(file_metadata.row_groups.size() > row_group_idx);
 
 		// Special handle generated columns.
 		reference<const ParquetColumnSchema> column_schema = root_schema->children[primary_index];
@@ -2729,7 +2727,7 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 			return false;
 		}
 
-		const auto &row_group = metadata.row_groups[row_group_idx];
+		const auto &row_group = file_metadata.row_groups[row_group_idx];
 		const auto &column_chunk = row_group.columns[leaf_schema.column_index];
 
 		if (column_chunk.__isset.meta_data && column_chunk.meta_data.__isset.statistics &&
@@ -2754,12 +2752,13 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 	}
 };
 
-void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
+void ParquetReader::GetPartitionStats(const ParquetMetadata &metadata, vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
+	const auto &file_metadata = metadata.file_metadata;
 	idx_t offset = 0;
-	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
-		auto &row_group = metadata.row_groups[i];
+	for (idx_t i = 0; i < file_metadata.row_groups.size(); i++) {
+		auto &row_group = file_metadata.row_groups[i];
 		PartitionStatistics partition_stats;
 		partition_stats.row_start = offset;
 		partition_stats.count = row_group.num_rows;
@@ -2959,7 +2958,7 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	}
 
 	// TODO: only need this if we have a deletion vector?
-	state.group_offset = GetRowGroupOffset(*this, state.group_index);
+	state.group_offset = GetRowGroupOffset(state.group_index);
 
 	auto &group = GetGroup(state);
 	// the schema is checked against the column chunks of the first row group: the others must have the same chunks
@@ -3084,8 +3083,8 @@ AsyncResult ParquetReader::ScheduleRowGroupReads(ParquetReaderScanState &state, 
 	switch (strategy) {
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS:
 	case ParquetPrefetchStrategy::PREFETCH_FILTERS_PAGES:
-		// schedule only the filter columns' I/O, they are last in our list
-		return PrepareReadHeads(trans, state.file_handle, read_head_count - state.filter_head_count, read_head_count);
+		// schedule only the filter columns' I/O, they are first in our list
+		return PrepareReadHeads(trans, state.file_handle, 0, state.filter_head_count);
 	case ParquetPrefetchStrategy::WHOLE_GROUP:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER:
 	case ParquetPrefetchStrategy::COLUMN_WISE_EAGER_PAGES:
@@ -3221,9 +3220,8 @@ vector<unique_ptr<AsyncTask>> ParquetReader::ScheduleRemainingColumns(ParquetRea
 		return {};
 	}
 	auto &trans = reinterpret_cast<ThriftFileTransport &>(*state.thrift_file_proto->getTransport());
-	auto payload_head_count = trans.GetReadHeads().size() - state.filter_head_count;
-	// payload columns are the leading read heads
-	auto scheduled = PrepareReadHeads(trans, state.file_handle, 0, payload_head_count);
+	// payload columns follow the filter columns' read heads
+	auto scheduled = PrepareReadHeads(trans, state.file_handle, state.filter_head_count, trans.GetReadHeads().size());
 	if (!scheduled.HasTasks()) {
 		// no payload to do
 		return {};
