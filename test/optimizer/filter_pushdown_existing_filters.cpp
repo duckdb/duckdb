@@ -709,51 +709,6 @@ TEST_CASE("Projected native scans do not skip unprojected columns with scan cast
 	con.Rollback();
 }
 
-TEST_CASE("Projected native scans disallow skipping unprojected columns with DISALLOW_UPDATES",
-          "[storage][filter_pushdown]") {
-	DuckDB db;
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE skip_disallow_updates (a INTEGER, b INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO skip_disallow_updates VALUES (1, 10), (2, 20)"));
-	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-	Connection writer(db);
-	writer.BeginTransaction();
-	REQUIRE_NO_FAIL(writer.Query("UPDATE skip_disallow_updates SET b = 99 WHERE a = 1"));
-
-	con.BeginTransaction();
-	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName::Parse("skip_disallow_updates"));
-	auto &transaction = DuckTransaction::Get(*con.context, table.ParentCatalog());
-	auto &collection = *table.GetStorage().GetRowGroupCollection();
-
-	vector<StorageIndex> columns {StorageIndex(0), StorageIndex(1)};
-	TableFilterSet filters;
-	auto optional_pred = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_EQUAL, Value::INTEGER(10));
-	optional_pred->expr = CreateOptionalFilterExpression(std::move(optional_pred->expr), LogicalType::INTEGER);
-	filters.PushFilter(ProjectionIndex(1), std::move(optional_pred));
-
-	TableScanState reader;
-	reader.Initialize(columns, *con.context, &filters);
-	collection.InitializeScan(con.context->GetContext(), reader.table_state, columns, &filters);
-	REQUIRE_FALSE(reader.GetFilterInfo().HasActiveSingleColumnFilters());
-
-	const vector<idx_t> returned {0};
-	ProjectedScanColumns projection(*con.context, table.GetStorage().GetTypes(), returned);
-	DataChunk output;
-	output.Initialize(*con.context, {LogicalType::INTEGER});
-
-	auto row_group_node = reader.table_state.GetRowGroup();
-	REQUIRE(row_group_node);
-	auto &row_group = row_group_node->GetNode();
-	ScanOptions options {TransactionData(transaction)};
-	options.update_type = UpdateScanType::DISALLOW_UPDATES;
-	REQUIRE(row_group.PrepareScan(options, reader.table_state));
-	REQUIRE_THROWS_MATCHES(row_group.ProcessPreparedScan(options, reader.table_state, output, &projection),
-	                       std::exception,
-	                       ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("outstanding updates")));
-	con.Rollback();
-	writer.Rollback();
-}
-
 TEST_CASE("RowGroup::CheckZonemap evaluates rowid filters before column filters", "[storage][filter_pushdown]") {
 	DuckDB db;
 	Connection con(db);

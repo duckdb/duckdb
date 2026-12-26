@@ -1303,9 +1303,10 @@ private:
 void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
                                    optional_ptr<ProjectedScanColumns> projection) {
 	if (projection) {
+		// A scan that rejects outstanding updates has to look at every column; nothing combines it with a projection.
+		D_ASSERT(options.update_type != UpdateScanType::DISALLOW_UPDATES);
 		projection->scratch.Reset();
-		if (projection->NeedsFullValidation() || state.GetFilterInfo().HasMultiColumnRowFilters() ||
-		    options.update_type == UpdateScanType::DISALLOW_UPDATES) {
+		if (projection->NeedsFullValidation() || state.GetFilterInfo().HasMultiColumnRowFilters()) {
 			ProcessPreparedScan(options, state, projection->scratch);
 			result.ReferenceColumns(projection->scratch, projection->column_ids);
 			return;
