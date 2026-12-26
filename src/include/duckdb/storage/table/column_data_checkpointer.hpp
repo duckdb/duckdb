@@ -69,13 +69,14 @@ public:
 
 private:
 	void ScanSegments(const std::function<void(Vector &)> &callback);
-	vector<CheckpointAnalyzeResult> DetectBestCompressionMethod();
+	vector<CheckpointAnalyzeResult> DetectBestCompressionMethod(const vector<bool> &handled);
 	void WriteToDisk();
 	void WritePersistentSegments(ColumnCheckpointState &state);
 	bool HasChanges(ColumnData &col_data);
 	void InitAnalyze();
 	void DropSegments();
 	bool ValidityCoveredByBasedata(vector<CheckpointAnalyzeResult> &result);
+	bool TryCheckpointConstantValidity(ColumnCheckpointState &checkpoint_state);
 
 private:
 	vector<reference<ColumnCheckpointState>> &checkpoint_states;

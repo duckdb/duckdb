@@ -77,18 +77,6 @@ ColumnDataCheckpointer::ColumnDataCheckpointer(vector<reference<ColumnCheckpoint
                                                ColumnCheckpointInfo &checkpoint_info)
     : checkpoint_states(checkpoint_states), storage_manager(storage_manager), row_group(row_group),
       checkpoint_info(checkpoint_info) {
-	auto &db = storage_manager.GetDatabase();
-	auto &config = DBConfig::GetConfig(db);
-	compression_functions.resize(checkpoint_states.size());
-	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
-		auto &col_data = checkpoint_states[i].get().original_column;
-		auto to_add = config.GetCompressionFunctions(col_data.type.InternalType());
-		auto &functions = compression_functions[i];
-		for (auto &func : to_add) {
-			functions.push_back(&func.get());
-		}
-	}
-	CreateIntermediateVector(checkpoint_states, intermediate);
 }
 
 void ColumnDataCheckpointer::ScanSegments(const std::function<void(Vector &)> &callback) {
@@ -157,6 +145,9 @@ void ColumnDataCheckpointer::InitAnalyze() {
 	analyze_states.resize(checkpoint_states.size());
 	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
 		auto &functions = compression_functions[i];
+		if (functions.empty()) {
+			continue;
+		}
 		auto &states = analyze_states[i];
 		auto &checkpoint_state = checkpoint_states[i];
 		auto &coldata = checkpoint_state.get().GetResultColumn();
@@ -171,15 +162,23 @@ void ColumnDataCheckpointer::InitAnalyze() {
 	}
 }
 
-vector<CheckpointAnalyzeResult> ColumnDataCheckpointer::DetectBestCompressionMethod() {
-	D_ASSERT(!compression_functions.empty());
+vector<CheckpointAnalyzeResult> ColumnDataCheckpointer::DetectBestCompressionMethod(const vector<bool> &handled) {
+	D_ASSERT(!checkpoint_states.empty());
 	auto &db = storage_manager.GetDatabase();
 	auto &config = DBConfig::GetConfig(db);
 	vector<CompressionType> forced_methods(checkpoint_states.size(), CompressionType::COMPRESSION_AUTO);
+	compression_functions.resize(checkpoint_states.size());
 
 	auto compression_type = checkpoint_info.GetCompressionType();
 	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
+		if (handled[i]) {
+			continue;
+		}
+		auto &col_data = checkpoint_states[i].get().original_column;
 		auto &functions = compression_functions[i];
+		for (auto &func : config.GetCompressionFunctions(col_data.type.InternalType())) {
+			functions.push_back(&func.get());
+		}
 		if (compression_type != CompressionType::COMPRESSION_AUTO) {
 			forced_methods[i] = ForceCompression(storage_manager, functions, compression_type);
 		}
@@ -216,6 +215,9 @@ vector<CheckpointAnalyzeResult> ColumnDataCheckpointer::DetectBestCompressionMet
 	result.resize(checkpoint_states.size());
 
 	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
+		if (handled[i]) {
+			continue;
+		}
 		auto &functions = compression_functions[i];
 		auto &states = analyze_states[i];
 		auto &forced_method = forced_methods[i];
@@ -301,17 +303,72 @@ void ColumnDataCheckpointer::DropSegments() {
 }
 
 bool ColumnDataCheckpointer::ValidityCoveredByBasedata(vector<CheckpointAnalyzeResult> &result) {
-	if (result.size() != 2) {
+	if (result.size() != 2 || !result[0].function || !result[1].function) {
 		return false;
 	}
-	auto &base = result[0];
-	D_ASSERT(base.function);
-	return base.function->validity == CompressionValidity::NO_VALIDITY_REQUIRED;
+	return result[0].function->validity == CompressionValidity::NO_VALIDITY_REQUIRED;
 }
 
-void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions to select one of them to use for
-	                                         // compression
-	auto analyze_result = DetectBestCompressionMethod();
+bool ColumnDataCheckpointer::TryCheckpointConstantValidity(ColumnCheckpointState &checkpoint_state) {
+	auto &col_data = checkpoint_state.original_column;
+	if (col_data.type.id() != LogicalTypeId::VALIDITY) {
+		return false;
+	}
+	if (col_data.HasChanges(0, col_data.count)) {
+		return false;
+	}
+	auto stats = BaseStatistics::CreateEmpty(col_data.type);
+	idx_t total_count = 0;
+	for (auto &segment : col_data.data.Segments()) {
+		if (segment.count == 0) {
+			continue;
+		}
+		auto &segment_stats = segment.GetStats();
+		if (!segment_stats.IsConstant()) {
+			return false;
+		}
+		stats.Merge(segment_stats);
+		if (!stats.IsConstant()) {
+			return false;
+		}
+		total_count += segment.count;
+	}
+	if (total_count == 0) {
+		return false;
+	}
+
+	D_ASSERT(total_count == col_data.count.load());
+	auto &db = storage_manager.GetDatabase();
+	auto &config = DBConfig::GetConfig(db);
+	auto &block_manager = storage_manager.GetBlockManager();
+	auto &constant_func = config.GetCompressionFunction(CompressionType::COMPRESSION_CONSTANT, PhysicalType::BIT).get();
+	DUCKDB_LOG_TRACE(db, "ColumnDataCheckpointer FinalAnalyze(%s) result for %s.%s.%d(%s): %d",
+	                 EnumUtil::ToString(constant_func.type), col_data.info.GetSchemaName(),
+	                 col_data.info.GetTableName(), col_data.column_index, col_data.type.ToString(), 0);
+	auto segment = make_uniq<ColumnSegment>(db, nullptr, ColumnSegmentType::TRANSIENT, total_count, constant_func,
+	                                        std::move(stats), INVALID_BLOCK, 0U, block_manager.GetBlockSize());
+	checkpoint_state.FlushSegmentInternal(std::move(segment), 0);
+	return true;
+}
+
+void ColumnDataCheckpointer::WriteToDisk() {
+	vector<bool> handled(checkpoint_states.size(), false);
+	bool any_remaining = false;
+	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
+		if (TryCheckpointConstantValidity(checkpoint_states[i].get())) {
+			handled[i] = true;
+		} else {
+			any_remaining = true;
+		}
+	}
+	if (!any_remaining) {
+		DropSegments();
+		return;
+	}
+	CreateIntermediateVector(checkpoint_states, intermediate);
+
+	// Analyze the candidate functions to select one of them to use for compression
+	auto analyze_result = DetectBestCompressionMethod(handled);
 	// Readers prior to v1.4.0 treat any segment without a block as a constant segment,
 	// so the block-less COMPRESSION_EMPTY segments can only be written to v1.4.0+ files.
 	const bool supports_empty_segments =
@@ -331,8 +388,11 @@ void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions 
 	vector<ColumnDataCheckpointData> checkpoint_data(checkpoint_states.size());
 	vector<unique_ptr<CompressionState>> compression_states(checkpoint_states.size());
 	for (idx_t i = 0; i < analyze_result.size(); i++) {
-		auto &analyze_state = analyze_result[i].analyze_state;
 		auto &function = analyze_result[i].function;
+		if (!function) {
+			continue;
+		}
+		auto &analyze_state = analyze_result[i].analyze_state;
 
 		auto &checkpoint_state = checkpoint_states[i];
 		auto &col_data = checkpoint_state.get().GetResultColumn();
@@ -346,6 +406,9 @@ void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions 
 	ScanSegments([&](Vector &scan_vector) {
 		for (idx_t i = 0; i < checkpoint_states.size(); i++) {
 			auto &function = analyze_result[i].function;
+			if (!function) {
+				continue;
+			}
 			auto &compression_state = compression_states[i];
 			function->compress(*compression_state, scan_vector);
 		}
@@ -354,6 +417,9 @@ void ColumnDataCheckpointer::WriteToDisk() { // Analyze the candidate functions 
 	// Finalize the compression
 	for (idx_t i = 0; i < checkpoint_states.size(); i++) {
 		auto &function = analyze_result[i].function;
+		if (!function) {
+			continue;
+		}
 		auto &compression_state = compression_states[i];
 		function->compress_finalize(*compression_state);
 	}
