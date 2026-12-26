@@ -73,7 +73,7 @@ static vector<string> GetExamplesForFunctionAlias(const Identifier &function_nam
 	                             !(alias_of_str[0] >= 'A' && alias_of_str[0] <= 'Z'));
 	// select examples that start with the function name (as a whole name, in any case), or contain the operator
 	for (string &example : all_examples) {
-		if ((!is_operator && StringUtil::StartsWith(StringUtil::Lower(example), StringUtil::Lower(function_name_str)) &&
+		if ((!is_operator && StringUtil::CIStartsWith(example, function_name_str) &&
 		     IsWholeNameAt(example, function_name_str, 0)) ||
 		    (is_operator && example.find(function_name_str) != string::npos)) {
 			filtered_examples.emplace_back(std::move(example));
