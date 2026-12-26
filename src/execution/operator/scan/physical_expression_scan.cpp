@@ -11,6 +11,15 @@ static bool IsSingleRowInput(const PhysicalExpressionScan &op) {
 	return !op.children.empty() && op.children[0].get().type == PhysicalOperatorType::DUMMY_SCAN;
 }
 
+static bool HasVolatileExpression(const vector<unique_ptr<Expression>> &exprs) {
+	for (auto &expr : exprs) {
+		if (expr->IsVolatile()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void LoadExpressions(ExpressionExecutor &executor, const vector<unique_ptr<Expression>> &exprs) {
 	executor.ClearExpressions();
 	for (auto &expr : exprs) {
@@ -56,8 +65,6 @@ public:
 
 	void Reset() override {
 		expression_index = 0;
-		loaded_expression_index.SetInvalid();
-		executor.ClearExpressions();
 		temp_chunk.Reset();
 	}
 };
@@ -86,11 +93,15 @@ OperatorResultType PhysicalExpressionScan::Execute(ExecutionContext &context, Da
 
 	for (; chunk.size() + input.size() <= capacity && state.expression_index < expressions.size();
 	     state.expression_index++) {
-		if (!state.loaded_expression_index.IsValid() ||
+		const auto &row_exprs = expressions[state.expression_index];
+		const bool is_volatile = HasVolatileExpression(row_exprs);
+		if (is_volatile || !state.loaded_expression_index.IsValid() ||
 		    state.loaded_expression_index.GetIndex() != state.expression_index) {
 			state.loaded_expression_index.SetInvalid();
-			LoadExpressions(state.executor, expressions[state.expression_index]);
-			state.loaded_expression_index = state.expression_index;
+			LoadExpressions(state.executor, row_exprs);
+			if (!is_volatile) {
+				state.loaded_expression_index = state.expression_index;
+			}
 		}
 		ExecuteLoadedExpressions(state.executor, &input, chunk, state.temp_chunk);
 	}
