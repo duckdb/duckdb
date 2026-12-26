@@ -700,9 +700,8 @@ void QueryProfiler::RenderQueryTree(BaseTreeRenderer &ss) const {
 
 	// the registered states write profiling info through an ostream - capture it and emit as layout text
 	duckdb::stringstream state_info;
-	for (auto &state : context.GetContext().GetRegisteredState().States()) {
-		state->WriteProfilingInformation(state_info);
-	}
+	context.GetContext().GetRegisteredState().ForEachState(
+	    [&](ClientContextState &state) { state.WriteProfilingInformation(state_info); });
 	ss << state_info.str();
 
 	// summary box, styled to match the operator boxes (rounded corners, title in the top border)

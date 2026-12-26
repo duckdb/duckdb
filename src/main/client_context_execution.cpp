@@ -82,15 +82,15 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	}
 	// Notify any registered state of query begin - all of them, also when one of them fails, so that all see it end
 	ErrorData begin_error;
-	for (auto &state : context->GetRegisteredState().States()) {
+	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		try {
-			state->QueryBegin(*this);
+			state.QueryBegin(*this);
 		} catch (std::exception &ex) {
 			if (!begin_error.HasError()) {
 				begin_error = ErrorData(ex);
 			}
 		}
-	}
+	});
 	if (begin_error.HasError()) {
 		// a state rejected the query: end it right away, which rolls back the transaction it started
 		EndQueryInternal(lock, false, false, &begin_error);
@@ -195,13 +195,13 @@ ErrorData ClientContext::EndQueryInternal(ClientContextLock &lock, bool success,
 	}
 
 	// Notify any registered state of query end
-	for (auto const &s : context->GetRegisteredState().States()) {
+	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		if (error.HasError()) {
-			s->QueryEnd(*this, &error);
+			state.QueryEnd(*this, &error);
 		} else {
-			s->QueryEnd(*this, previous_error);
+			state.QueryEnd(*this, previous_error);
 		}
-	}
+	});
 	return error;
 }
 

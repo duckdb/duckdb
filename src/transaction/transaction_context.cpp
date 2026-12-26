@@ -37,14 +37,10 @@ TransactionContext::TransactionContext(ClientContext &context)
       auto_rollback(false), current_transaction(nullptr) {
 }
 
-void TransactionContext::SetCurrentTransaction(shared_ptr<MetaTransaction> transaction) {
+shared_ptr<MetaTransaction> TransactionContext::SetCurrentTransaction(shared_ptr<MetaTransaction> transaction) {
 	lock_guard<mutex> guard(current_transaction_lock);
-	current_transaction = std::move(transaction);
-}
-
-shared_ptr<MetaTransaction> TransactionContext::TakeCurrentTransaction() {
-	lock_guard<mutex> guard(current_transaction_lock);
-	return std::move(current_transaction);
+	current_transaction.swap(transaction);
+	return transaction;
 }
 
 shared_ptr<MetaTransaction> TransactionContext::GetCurrentTransaction() {
@@ -81,15 +77,15 @@ void TransactionContext::BeginTransaction() {
 	// Notify any registered state of transaction begin - all of them, also when one of them fails, so that all see the
 	// transaction end
 	ErrorData begin_error;
-	for (auto &state : context.GetContext().GetRegisteredState().States()) {
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		try {
-			state->TransactionBegin(*current_transaction, context);
+			state.TransactionBegin(*current_transaction, context);
 		} catch (std::exception &ex) {
 			if (!begin_error.HasError()) {
 				begin_error = ErrorData(ex);
 			}
 		}
-	}
+	});
 	if (begin_error.HasError()) {
 		// a state rejected the transaction: it does not stay open
 		try {
@@ -120,23 +116,20 @@ void TransactionContext::Commit() {
 	EndingTransaction ending_transaction(ending);
 	autocheckpoint_error = ErrorData();
 	const bool was_inherited = inherited;
-	auto transaction = TakeCurrentTransaction();
-	ClearTransaction();
+	auto transaction = TakeAndClearTransaction();
 	auto leave = transaction->Leave(true, was_inherited);
 	if (!leave.last) {
 		if (leave.orphaned) {
 			ValidChecker::Invalidate(*transaction, "the transaction was rolled back: it was ended while a connection "
 			                                       "that inherited it was still open");
-			for (auto const &state : context.GetContext().GetRegisteredState().States()) {
-				state->TransactionRollback(*transaction, context, nullptr);
-			}
+			context.GetContext().GetRegisteredState().ForEachState(
+			    [&](ClientContextState &state) { state.TransactionRollback(*transaction, context, nullptr); });
 			throw TransactionException(
 			    "Failed to commit: a connection that inherited the transaction is still open, it is rolled back");
 		}
 		// other connections still participate in the transaction, the last one to leave ends it
-		for (auto &state : context.GetContext().GetRegisteredState().States()) {
-			state->TransactionCommit(*transaction, context);
-		}
+		context.GetContext().GetRegisteredState().ForEachState(
+		    [&](ClientContextState &state) { state.TransactionCommit(*transaction, context); });
 		return;
 	}
 	const bool commit_result = leave.commit;
@@ -148,18 +141,16 @@ void TransactionContext::Commit() {
 	auto error = transaction->Commit(context);
 	// Notify any registered state of transaction commit
 	if (error.HasError()) {
-		for (auto const &s : context.GetContext().GetRegisteredState().States()) {
-			s->TransactionRollback(*transaction, context, error);
-		}
+		context.GetContext().GetRegisteredState().ForEachState(
+		    [&](ClientContextState &state) { state.TransactionRollback(*transaction, context, error); });
 		if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL) {
 			// throw fatal / internal exceptions directly
 			error.Throw();
 		}
 		throw TransactionException("Failed to commit: %s", error.RawMessage());
 	}
-	for (auto &state : context.GetContext().GetRegisteredState().States()) {
-		state->TransactionCommit(*transaction, context);
-	}
+	context.GetContext().GetRegisteredState().ForEachState(
+	    [&](ClientContextState &state) { state.TransactionCommit(*transaction, context); });
 	transaction->Finalize(context);
 	if (autocheckpoint_error.HasError()) {
 		auto err = std::move(autocheckpoint_error);
@@ -185,8 +176,7 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 	}
 	EndingTransaction ending_transaction(ending);
 	const bool was_inherited = inherited;
-	auto transaction = TakeCurrentTransaction();
-	ClearTransaction();
+	auto transaction = TakeAndClearTransaction();
 	// a connection that inherited the transaction does not vote: its failures already invalidated the transaction
 	auto leave = transaction->Leave(was_inherited, was_inherited);
 	if (!leave.last) {
@@ -194,9 +184,8 @@ void TransactionContext::Rollback(optional_ptr<ErrorData> error) {
 			ValidChecker::Invalidate(*transaction, "the transaction was rolled back while a connection that "
 			                                       "inherited it was still open");
 		}
-		for (auto &state : context.GetContext().GetRegisteredState().States()) {
-			state->TransactionRollback(*transaction, context, error);
-		}
+		context.GetContext().GetRegisteredState().ForEachState(
+		    [&](ClientContextState &state) { state.TransactionRollback(*transaction, context, error); });
 		return;
 	}
 	RollbackTransaction(transaction, error);
@@ -211,15 +200,15 @@ void TransactionContext::RollbackTransaction(const shared_ptr<MetaTransaction> &
 		rollback_error = ErrorData(ex);
 	}
 	// Notify any registered state of transaction rollback - all of them, also when one of them fails
-	for (auto const &s : context.GetContext().GetRegisteredState().States()) {
+	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &state) {
 		try {
-			s->TransactionRollback(*transaction, context, error);
+			state.TransactionRollback(*transaction, context, error);
 		} catch (std::exception &ex) {
 			if (!rollback_error.HasError()) {
 				rollback_error = ErrorData(ex);
 			}
 		}
-	}
+	});
 	if (rollback_error.HasError()) {
 		rollback_error.Throw();
 	}
@@ -282,8 +271,7 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 		throw TransactionException(not_active_error);
 	}
 	// a JOIN TRANSACTION statement runs in a transaction of its own: discard it and continue in the joined one
-	auto previous = TakeCurrentTransaction();
-	SetCurrentTransaction(std::move(transaction));
+	auto previous = SetCurrentTransaction(std::move(transaction));
 	auto_commit = false;
 	inherited = inherit;
 	if (previous) {
@@ -294,16 +282,20 @@ void TransactionContext::EnterTransaction(shared_ptr<MetaTransaction> transactio
 			// the discarded transaction is empty, a failure to end it must not undo the join
 		}
 	}
-	for (auto &state : context.GetContext().GetRegisteredState().States()) {
-		state->TransactionBegin(*current_transaction, context);
-	}
+	context.GetContext().GetRegisteredState().ForEachState(
+	    [&](ClientContextState &state) { state.TransactionBegin(*current_transaction, context); });
+}
+
+shared_ptr<MetaTransaction> TransactionContext::TakeAndClearTransaction() {
+	inherited = false;
+	SetAutoCommit(true);
+	auto transaction = SetCurrentTransaction(nullptr);
+	active_query_id = MAXIMUM_QUERY_ID;
+	return transaction;
 }
 
 void TransactionContext::ClearTransaction() {
-	inherited = false;
-	SetAutoCommit(true);
-	SetCurrentTransaction(nullptr);
-	active_query_id = MAXIMUM_QUERY_ID;
+	TakeAndClearTransaction();
 }
 
 idx_t TransactionContext::GetActiveQuery() {
