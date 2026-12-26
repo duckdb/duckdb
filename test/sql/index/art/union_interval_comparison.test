@@ -1,0 +1,30 @@
+# name: test/sql/index/art/union_interval_comparison.test
+# description: An expression index comparing UNION intervals remains writable after reopening
+# group: [art]
+
+load {TEST_DIR}/union_interval_comparison.db
+
+statement ok
+CREATE TABLE t (id INTEGER, v UNION(n INTEGER, k INTERVAL));
+
+statement ok
+CREATE INDEX i ON t ((v = union_value(k := INTERVAL '1 day')));
+
+statement ok
+INSERT INTO t VALUES (1, union_value(k := INTERVAL '24 hours'));
+
+restart
+
+statement ok
+INSERT INTO t VALUES (2, union_value(n := 7));
+
+statement ok
+UPDATE t SET v = union_value(k := INTERVAL '1 day') WHERE id = 2;
+
+statement ok
+DELETE FROM t WHERE id = 1;
+
+query I
+SELECT id FROM t WHERE v = union_value(k := INTERVAL '24 hours');
+----
+2

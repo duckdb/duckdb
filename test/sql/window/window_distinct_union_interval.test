@@ -117,3 +117,62 @@ SELECT count(DISTINCT direct_value), count(DISTINCT nested_value) FROM vals;
 
 statement ok
 RESET default_collation;
+
+# Grouping preserves the original interval representation.
+query T
+SELECT union_extract(v, 'k')::VARCHAR FROM t WHERE id = 2 GROUP BY v;
+----
+48:00:00
+
+# Evaluate volatile groups once per input row, including the projected key.
+statement ok
+CREATE SEQUENCE group_seq;
+
+query II
+SELECT count(*), count(DISTINCT v)
+FROM (SELECT union_value(k := to_days((nextval('group_seq') % 2)::INTEGER)) AS v
+      FROM range(10) GROUP BY v) groups_seen;
+----
+2	2
+
+query I
+SELECT currval('group_seq');
+----
+10
+
+query II
+SELECT id, count(*) OVER (PARTITION BY v) FROM t ORDER BY id;
+----
+1	2
+2	2
+3	1
+
+query II
+SELECT a.id, b.id FROM t a JOIN t b ON a.v < b.v ORDER BY a.id, b.id;
+----
+3	1
+3	2
+
+# A month compares as 30 days, even though its stored month field is larger.
+statement ok
+CREATE TABLE extrema AS SELECT union_value(k := x) AS v
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '45 days')) t(x);
+
+query TTTT
+SELECT min(v), (SELECT v FROM extrema ORDER BY v LIMIT 1),
+       max(v), (SELECT v FROM extrema ORDER BY v DESC LIMIT 1) FROM extrema;
+----
+1 month	1 month	45 days	45 days
+
+# Wrap the UNION in other containers, crossing multiple vector boundaries.
+query III
+WITH vals AS (
+    SELECT i, union_value(k := CASE WHEN i % 2 = 0 THEN INTERVAL '2 days' ELSE INTERVAL '48 hours' END) AS v
+    FROM range(8192) r(i)
+)
+SELECT count(DISTINCT struct_pack(x := v)) OVER w, count(DISTINCT [v]) OVER w,
+       count(DISTINCT union_value(x := v)) OVER w
+FROM vals WINDOW w AS (ORDER BY i ROWS UNBOUNDED PRECEDING)
+ORDER BY i DESC LIMIT 1;
+----
+1	1	1

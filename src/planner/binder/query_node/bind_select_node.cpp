@@ -730,8 +730,9 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 			bool contains_subquery = bound_expr->HasSubquery();
 			unique_ptr<Expression> uncollated_expr = contains_subquery ? nullptr : bound_expr->Copy();
 
-			// push a potential collation, if necessary
-			bool requires_collation = ExpressionBinder::PushCollation(context, bound_expr, group_type);
+			// As in GROUP BY ALL, avoid evaluating a volatile group again in first(x).
+			const bool requires_collation =
+			    !bound_expr->IsVolatile() && ExpressionBinder::PushCollation(context, bound_expr, group_type);
 			if (requires_collation && contains_subquery) {
 				// bound subqueries cannot be copied, so bind the group a second time
 				uncollated_expr = group_binder.Bind(*group_expressions[i]);

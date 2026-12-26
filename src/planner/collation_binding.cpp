@@ -3,8 +3,6 @@
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
@@ -144,6 +142,10 @@ static vector<CollationFunctionName> GetBitStringCollationFunctions(ClientContex
 
 static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type,
                                                                    CollationType) {
+	if (sql_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(sql_type, LogicalTypeId::INTERVAL)) {
+		// Keep comparison keys valid in expression indexes, which cannot contain lambdas.
+		return {CollationFunctionName(Identifier("union_normalize_intervals"))};
+	}
 	if (sql_type.id() != LogicalTypeId::INTERVAL) {
 		return vector<CollationFunctionName>();
 	}
@@ -194,75 +196,6 @@ static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, con
 	}
 	function->SetAlias(source_alias);
 	return function;
-}
-
-static void InvokeCollation(FunctionBinder &binder, unique_ptr<Expression> &source, const Identifier &parameter,
-                            unique_ptr<Expression> body) {
-	auto lambda =
-	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(1));
-	lambda->SetParameterNames({parameter});
-	auto alias = source->GetAlias();
-	vector<unique_ptr<Expression>> arguments;
-	arguments.push_back(std::move(lambda));
-	arguments.push_back(std::move(source));
-	source = binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments), false, nullptr,
-	                                   std::move(alias));
-}
-
-// Select by tag so a tagged NULL remains distinct from a NULL union.
-static bool PushUnionCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
-                               CollationType type, const CollationBinding &binding) {
-	FunctionBinder binder(context);
-	const Identifier parameter("x");
-	BoundReferenceExpression input(parameter, sql_type, idx_t(0));
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto union_value = catalog.GetEntry<ScalarFunctionCatalogEntry>(
-	    context, QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), "union_value"),
-	    OnEntryNotFound::RETURN_NULL);
-	if (!union_value) {
-		return false;
-	}
-	vector<unique_ptr<Expression>> tag_args;
-	tag_args.push_back(input.Copy());
-	auto tag = binder.BindScalarFunction(Identifier::DefaultSchema(), "union_tag", std::move(tag_args));
-	auto body = make_uniq<BoundCaseExpression>(sql_type);
-	for (idx_t i = 0; i < UnionType::GetMemberCount(sql_type); i++) {
-		const auto &member_type = UnionType::GetMemberType(sql_type, i);
-		if (!TypeVisitor::Contains(member_type, LogicalTypeId::INTERVAL)) {
-			continue;
-		}
-		const auto &name = UnionType::GetMemberName(sql_type, i);
-		vector<unique_ptr<Expression>> extract_args;
-		extract_args.push_back(input.Copy());
-		extract_args.push_back(make_uniq<BoundConstantExpression>(Value(name.GetIdentifierName())));
-		auto field = binder.BindScalarFunction(Identifier::DefaultSchema(), "union_extract", std::move(extract_args));
-		if (!binding.PushCollation(context, field, member_type, type)) {
-			continue;
-		}
-
-		// list_transform returns a LIST even for fixed-size ARRAY members.
-		field = BoundCastExpression::AddCastToType(context, std::move(field), member_type);
-		vector<pair<Identifier, unique_ptr<Expression>>> args;
-		args.emplace_back(name.AsSet(), std::move(field));
-		ErrorData error;
-		auto value = binder.BindScalarFunction(*union_value, std::move(args), error);
-		if (!value) {
-			error.Throw();
-		}
-
-		BoundCaseCheck check;
-		auto label = make_uniq<BoundConstantExpression>(Value::ENUM(i, tag->GetReturnType()));
-		check.when_expr =
-		    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, tag->Copy(), std::move(label));
-		check.then_expr = BoundCastExpression::AddCastToType(context, std::move(value), sql_type);
-		body->CaseChecksMutable().push_back(std::move(check));
-	}
-	if (body->CaseChecks().empty()) {
-		return false;
-	}
-	body->ElseMutable() = input.Copy();
-	InvokeCollation(binder, source, parameter, std::move(body));
-	return true;
 }
 
 //! Pushes collations into STRUCT/TUPLE fields using invoke with a lambda that rebuilds the value and preserves NULLs.
@@ -317,7 +250,17 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 	                                                  lambda_parameter_expr->Copy());
 	auto null_result = make_uniq<BoundConstantExpression>(Value(result->GetReturnType()));
 	auto body = make_uniq<BoundCaseExpression>(std::move(is_null), std::move(null_result), std::move(result));
-	InvokeCollation(function_binder, source, lambda_parameter, std::move(body));
+	auto lambda =
+	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(1));
+	lambda->SetParameterNames({lambda_parameter});
+
+	// Invoke evaluates the source once, even when several fields need collations.
+	auto source_alias = source->GetAlias();
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(std::move(lambda));
+	arguments.push_back(std::move(source));
+	source = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments), false,
+	                                            nullptr, std::move(source_alias));
 	return true;
 }
 
@@ -472,12 +415,6 @@ bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expressi
                                      const LogicalType &sql_type, CollationType type) const {
 	// Leave collation of aliased structs, lists and arrays to the registered callbacks.
 	if (!sql_type.HasAlias()) {
-		if (sql_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(sql_type, LogicalTypeId::INTERVAL)) {
-			// An interval member must not change comparison semantics for unrelated fields.
-			CollationBinding intervals;
-			intervals.collations = {CollationCallback(GetIntervalCollationFunctions)};
-			return PushUnionCollation(context, source, sql_type, type, intervals);
-		}
 		if (StructType::IsStruct(sql_type)) {
 			return PushStructCollation(context, source, sql_type, type, *this);
 		}

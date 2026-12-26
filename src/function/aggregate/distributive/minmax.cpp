@@ -5,6 +5,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/operator/aggregate_operators.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/types/null_value.hpp"
@@ -356,6 +357,8 @@ static bool MinMaxUsesCollation(ClientContext &context, const LogicalType &input
 	case LogicalTypeId::TIME_TZ:
 	case LogicalTypeId::VARIANT:
 		return true;
+	case LogicalTypeId::UNION:
+		return TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL);
 	case LogicalTypeId::INTERVAL:
 		// nested values are compared by their sort keys, which order an INTERVAL by its stored fields
 		return nested;
