@@ -101,9 +101,7 @@ void FixedSizeBuffer::Finalize(shared_ptr<BlockHandle> block_handle_p, uint32_t 
 }
 
 shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partial_block_manager,
-                                                     const idx_t initial_buffer_size,
-                                                     const idx_t initial_available_segments,
-                                                     const idx_t full_available_segments, const idx_t segment_size,
+                                                     const idx_t initial_buffer_size, const idx_t segment_size,
                                                      const idx_t bitmask_offset) {
 	D_ASSERT(readers == 0);
 	D_ASSERT(RequiresPersist());
@@ -115,12 +113,13 @@ shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partia
 		throw InternalException("invalid or missing buffer in FixedSizeAllocator");
 	}
 
-	const auto new_allocation_size = GetNewAllocationSize(segment_size, bitmask_offset);
-	const auto fits_initial = new_allocation_size <= initial_buffer_size && segment_count <= initial_available_segments;
-	const auto result_buffer_size = fits_initial ? initial_buffer_size : block_manager.GetBlockSize();
-	const auto result_available_segments = fits_initial ? initial_available_segments : full_available_segments;
-	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size,
-	                                               result_buffer_size, result_available_segments);
+	auto new_allocation_size = GetNewAllocationSize(segment_size, bitmask_offset);
+	if (buffer_size > initial_buffer_size) {
+		// Loads give every buffer that fits it the small size, so full blocks must be larger on disk.
+		new_allocation_size = MaxValue<idx_t>(new_allocation_size, initial_buffer_size + sizeof(validity_t));
+	}
+	auto result = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, new_allocation_size, buffer_size,
+	                                               available_segments);
 	// Index::Checkpoint has no context, so the blocks are written with the database-wide one
 	auto &context = block_manager.buffer_manager.GetDatabase().GetContext();
 	auto new_block_pointer =

@@ -319,7 +319,7 @@ FixedSizeAllocatorInfo FixedSizeAllocator::GetInfo() const {
 		info.segment_counts.push_back(buffer->segment_count);
 		info.allocation_sizes.push_back(buffer->allocation_size);
 
-		// Deserialized buffers always load into full blocks, so check against full block capacity.
+		// Older releases load every buffer into a full block and read this list, so check against full block capacity.
 		if (buffer->segment_count < available_segments_per_buffer) {
 			info.buffers_with_free_space.push_back(buffer_id);
 		}
@@ -344,8 +344,7 @@ unsafe_unique_ptr<FixedSizeAllocator> FixedSizeAllocator::Persist(PartialBlockMa
 		D_ASSERT(buffer->readers == 0);
 		if (buffer->RequiresPersist()) {
 			result->buffers[buffer_id] =
-			    buffer->Persist(partial_block_manager, initial_buffer_size, initial_available_segments,
-			                    available_segments_per_buffer, segment_size, bitmask_offset);
+			    buffer->Persist(partial_block_manager, initial_buffer_size, segment_size, bitmask_offset);
 		} else {
 			result->buffers[buffer_id] = buffer;
 		}

@@ -213,3 +213,29 @@ true
 
 statement ok
 DETACH reload_mem_db;
+
+# 7. Repeated small-batch inserts with CHECKPOINT do not shrink promoted buffers and leak blocks.
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_batches.db' AS small_batches;
+
+statement ok
+CREATE TABLE small_batches.events (ts TIMESTAMP PRIMARY KEY);
+
+loop i 0 100
+
+statement ok
+INSERT INTO small_batches.events
+SELECT TIMESTAMP '2026-01-01' + to_minutes({i} * 100 + r) FROM range(100) s(r);
+
+statement ok
+CHECKPOINT small_batches;
+
+endloop
+
+query I
+SELECT used_blocks < 20 FROM pragma_database_size() WHERE database_name = 'small_batches';
+----
+true
+
+statement ok
+DETACH small_batches;

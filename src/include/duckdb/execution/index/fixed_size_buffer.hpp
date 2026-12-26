@@ -86,7 +86,6 @@ private:
 	//! Constructs a new FixedSizeBuffer based on the live FixedSizeBuffer, which is prepared for
 	//! serialization without affecting the in-memory buffer.
 	shared_ptr<FixedSizeBuffer> Persist(PartialBlockManager &partial_block_manager, const idx_t initial_buffer_size,
-	                                    const idx_t initial_available_segments, const idx_t full_available_segments,
 	                                    const idx_t segment_size, const idx_t bitmask_offset);
 
 	//! Load a buffer from disk, if not in memory.
