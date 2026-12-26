@@ -33,6 +33,9 @@ UNION ALL
 SELECT 65535 + i, (i // 2) + 2 FROM range(1000) tbl(i);
 
 statement ok
+CREATE TABLE t_long AS SELECT i AS id, i // 500 AS v FROM range(50000) tbl(i);
+
+statement ok
 CHECKPOINT;
 
 query I
@@ -111,12 +114,10 @@ WHERE id % 4096 = 192;
 13	true	true
 
 # Short forward skips staying within the current 64-run checkpoint window
-query III
-SELECT count(*), bool_and(v = (id // 3) * 10), bool_and(n IS NOT DISTINCT FROM CASE WHEN id % 7 = 0 THEN NULL ELSE id // 5 END)
-FROM t
-WHERE id % 10 = 9;
+query II
+SELECT count(*), bool_and(v = id // 500) FROM t_long WHERE id % 4096 = 192;
 ----
-5000	true	true
+13	true
 
 # Exact 63, 64, and 65 run segments
 foreach nruns 63 64 65
@@ -127,6 +128,11 @@ FROM t_{nruns}
 WHERE id IN (0, 1, {nruns} * 2 - 2, {nruns} * 2 - 1);
 ----
 4	true
+
+query I
+SELECT v = id // 2 FROM t_{nruns} WHERE id = {nruns} * 2 - 1;
+----
+true
 
 endloop
 

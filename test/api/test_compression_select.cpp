@@ -608,6 +608,8 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 	SECTION("skip") {
 		state.offset_in_column = row_count;
 		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
+		// A failed validation is not cached
+		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
 	}
 	SECTION("filter validates beyond the requested vector") {
 		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));

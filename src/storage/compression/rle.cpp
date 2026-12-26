@@ -285,46 +285,6 @@ struct RLESegmentState : public CompressedSegmentState {
 	idx_t validated_entry_count = 0;
 	//! Cumulative row offset at run (i + 1) * CHECKPOINT_STRIDE.
 	vector<idx_t> checkpoint_row_offsets;
-
-	void EnsureInitialized(unsafe_array_ptr<const rle_count_t> run_counts, idx_t entry_capacity, idx_t segment_count) {
-		initialized.Call([&]() {
-			vector<idx_t> offsets;
-			if (entry_capacity > CHECKPOINT_STRIDE && segment_count > 0) {
-				offsets.reserve((entry_capacity - 1) / CHECKPOINT_STRIDE);
-			}
-			idx_t entry_count = 0;
-			idx_t remaining = segment_count;
-			idx_t cumulative_rows = 0;
-			while (remaining > 0 && entry_capacity - entry_count >= CHECKPOINT_STRIDE) {
-				uint32_t batch_count = 0;
-				for (idx_t i = 0; i < CHECKPOINT_STRIDE; i++) {
-					batch_count += run_counts[entry_count + i];
-				}
-				if (batch_count >= remaining) {
-					break;
-				}
-				remaining -= batch_count;
-				cumulative_rows += batch_count;
-				entry_count += CHECKPOINT_STRIDE;
-				offsets.push_back(cumulative_rows);
-			}
-			while (remaining > 0) {
-				if (entry_count >= entry_capacity) {
-					ThrowRLERunCountArrayExhausted();
-				}
-				auto run_count = run_counts[entry_count];
-				if (run_count > remaining) {
-					ThrowRLERunCountExceedsRemaining(run_count, remaining);
-				}
-				remaining -= run_count;
-				entry_count++;
-			}
-			validated_entry_count = entry_count;
-			if (!offsets.empty()) {
-				checkpoint_row_offsets = std::move(offsets);
-			}
-		});
-	}
 };
 
 static unique_ptr<CompressedSegmentState> RLEInitSegment(ColumnSegment &, block_id_t,
@@ -369,10 +329,6 @@ struct RLEScanState : public SegmentScanState {
 			return values.SubArray(0, validated_run_count);
 		}
 
-		unsafe_array_ptr<const rle_count_t> GetRunCounts() const {
-			return run_counts;
-		}
-
 		idx_t GetEntryCapacity() const {
 			return entry_capacity;
 		}
@@ -385,8 +341,8 @@ struct RLEScanState : public SegmentScanState {
 		}
 
 		//! Validate through the requested remaining-row count before decoding.
-		void ValidateUntil(idx_t remaining) {
-			static constexpr idx_t BATCH_SIZE = 32;
+		template <idx_t BATCH_SIZE = 32, class CALLBACK>
+		void ValidateUntil(idx_t remaining, CALLBACK on_batch) {
 			while (unvalidated_row_count > remaining && entry_capacity - validated_entry_count >= BATCH_SIZE) {
 				uint32_t batch_count = 0;
 				for (idx_t i = 0; i < BATCH_SIZE; i++) {
@@ -400,10 +356,15 @@ struct RLEScanState : public SegmentScanState {
 				}
 				unvalidated_row_count -= batch_count;
 				validated_entry_count += BATCH_SIZE;
+				on_batch(unvalidated_row_count);
 			}
 			while (unvalidated_row_count > remaining) {
 				ValidateNextRun();
 			}
+		}
+
+		void ValidateUntil(idx_t remaining) {
+			ValidateUntil<32>(remaining, [](idx_t) {});
 		}
 
 	private:
@@ -624,8 +585,21 @@ void RLESkip(ColumnSegment &segment, ColumnScanState &state, idx_t skip_count) {
 		return;
 	}
 	auto &segment_state = segment.GetSegmentState()->Cast<RLESegmentState>();
-	segment_state.EnsureInitialized(scan_state.layout.GetRunCounts(), scan_state.layout.GetEntryCapacity(),
-	                                scan_state.segment_count);
+	segment_state.initialized.Call([&]() {
+		const auto segment_count = scan_state.segment_count;
+		auto layout = RLEScanState<T>::ReadSegmentLayout(scan_state.handle, segment, segment_count);
+		vector<idx_t> offsets;
+		const auto entry_capacity = layout.GetEntryCapacity();
+		if (entry_capacity > RLESegmentState::CHECKPOINT_STRIDE && segment_count > 0) {
+			offsets.reserve((entry_capacity - 1) / RLESegmentState::CHECKPOINT_STRIDE);
+		}
+		layout.template ValidateUntil<RLESegmentState::CHECKPOINT_STRIDE>(
+		    0, [&](idx_t remaining_rows) { offsets.push_back(segment_count - remaining_rows); });
+		segment_state.validated_entry_count = layout.ValidateAllRuns();
+		if (!offsets.empty()) {
+			segment_state.checkpoint_row_offsets = std::move(offsets);
+		}
+	});
 	scan_state.layout.MarkAllRunsValidated(segment_state.validated_entry_count);
 
 	const auto &checkpoints = segment_state.checkpoint_row_offsets;
