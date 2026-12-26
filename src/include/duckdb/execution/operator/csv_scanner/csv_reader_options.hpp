@@ -60,6 +60,8 @@ struct CSVReaderOptions {
 	idx_t buffer_sample_size = static_cast<idx_t>(STANDARD_VECTOR_SIZE * 50);
 	//! Specifies the strings that represents a null value
 	vector<string> null_str = {""};
+	//! If the null strings were set by the user
+	bool null_str_set = false;
 	//! Whether file is compressed or not, and if so which compression type
 	//! AUTO_DETECT (default; infer from file extension)
 	FileCompressionType compression = FileCompressionType::AUTO_DETECT;

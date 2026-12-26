@@ -166,3 +166,24 @@ statement error
 COPY data TO '{TEMP_DIR}/multiple_nulls.csv' (nullstr ['a', 'b']);
 ----
 CSV Writer function option "nullstr" accepts exactly one nullstr value.
+
+# null and nullstr are aliases, only one of them can be given
+statement error
+FROM read_csv('{DATA_DIR}/csv/null/multiple_nulls.csv', "null" = 'none', nullstr = 'null');
+----
+CSV Reader function option null and nullstr are aliases, only one can be supplied
+
+statement error
+FROM read_csv('{DATA_DIR}/csv/null/multiple_nulls.csv', nullstr = [], "null" = 'none');
+----
+CSV Reader function option null and nullstr are aliases, only one can be supplied
+
+statement error
+COPY data FROM '{DATA_DIR}/csv/null/multiple_nulls.csv' (NULL 'none', NULLSTR 'null');
+----
+CSV Reader function option null and nullstr are aliases, only one can be supplied
+
+statement error
+COPY data TO '{TEMP_DIR}/multiple_nulls.csv' (NULL 'none', NULLSTR 'null');
+----
+CSV Reader function option null and nullstr are aliases, only one can be supplied
