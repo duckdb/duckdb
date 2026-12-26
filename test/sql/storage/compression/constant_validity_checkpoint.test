@@ -92,25 +92,31 @@ true
 
 # 4. Multi-segment validity: matching all-valid takes Constant fast path; mixed all-valid + all-NULL falls back.
 statement ok
-CREATE TABLE t_same (a INTEGER);
+CREATE TABLE t_same (id INTEGER PRIMARY KEY, a INTEGER);
 
 statement ok
-CREATE TABLE t_mixed (a INTEGER);
+CREATE TABLE t_mixed (id INTEGER PRIMARY KEY, a INTEGER);
 
 statement ok
-INSERT INTO t_same SELECT i FROM range(1000) t(i);
+INSERT INTO t_same SELECT i, i FROM range(1000) t(i);
 
 statement ok
-INSERT INTO t_mixed SELECT i FROM range(1000) t(i);
+INSERT INTO t_mixed SELECT i, i FROM range(1000) t(i);
 
 statement ok
 CHECKPOINT;
 
 statement ok
-INSERT INTO t_same SELECT i FROM range(1000, 2000) t(i);
+INSERT INTO t_same SELECT i, i FROM range(1000, 2000) t(i);
 
 statement ok
-INSERT INTO t_mixed VALUES (NULL);
+INSERT INTO t_mixed VALUES (1000, NULL);
+
+query I
+SELECT count(*) >= 2 AND max(row_group_id) = 0
+FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY' AND column_name = 'a';
+----
+true
 
 statement ok
 CALL enable_logging(level='trace');
@@ -131,9 +137,9 @@ true
 query II
 SELECT
 	(SELECT count(*) = 1 AND bool_and(compression = 'Constant' AND block_id = -1)
-	 FROM pragma_storage_info('t_same') WHERE segment_type = 'VALIDITY'),
+	 FROM pragma_storage_info('t_same') WHERE segment_type = 'VALIDITY' AND column_name = 'a'),
 	(SELECT bool_and(compression != 'Constant')
-	 FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY');
+	 FROM pragma_storage_info('t_mixed') WHERE segment_type = 'VALIDITY' AND column_name = 'a');
 ----
 true	true
 
