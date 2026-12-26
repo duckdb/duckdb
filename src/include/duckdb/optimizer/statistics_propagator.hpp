@@ -227,7 +227,6 @@ private:
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
-	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 
 	unique_ptr<NodeStatistics> PropagateUnion(LogicalSetOperation &setop, unique_ptr<LogicalOperator> &node_ptr);
