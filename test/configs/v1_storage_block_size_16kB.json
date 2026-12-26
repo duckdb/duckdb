@@ -45,7 +45,8 @@
     {
       "reason": "Explicit constraint check mode requires storage version v2.0.0 or higher.",
       "paths": [
-        "test/optimizer/remove_redundant_order_keys_deferred.test"
+        "test/optimizer/remove_redundant_order_keys_deferred.test",
+        "test/sql/index/art/scan/test_art_scan_local_index_deferred.test"
       ]
     },
     {

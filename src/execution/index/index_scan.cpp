@@ -551,11 +551,10 @@ void SortAndDeduplicate(unsafe_vector<row_t> &row_ids) {
 enum class IndexScanResult : uint8_t { COMPLETED, DECLINED, ROW_LIMIT_EXCEEDED };
 
 //! Appends the row ids of the scan of one index instance. The row limit is the one scan init sets if it is unset.
-IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &index_type, const BoundIndex &index,
-                          const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids, unsafe_vector<row_t> &row_ids,
-                          optional_idx &row_limit) {
-	IndexScanInitInput init_input {input.context,    index,         index_type.index_info.get(), scan_keys,
-	                               input.table_rows, optional_idx()};
+IndexScanResult ScanIndex(ClientContext &context, idx_t table_rows, const IndexType &index_type,
+                          const BoundIndex &index, const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids,
+                          unsafe_vector<row_t> &row_ids, optional_idx &row_limit) {
+	IndexScanInitInput init_input {context, index, index_type.index_info.get(), scan_keys, table_rows, optional_idx()};
 	auto state = index_type.scan_init(init_input);
 	if (!state) {
 		return IndexScanResult::DECLINED;
@@ -565,7 +564,7 @@ IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &ind
 	}
 	const auto max_rows = row_limit.IsValid() ? row_limit.GetIndex() : NumericLimits<idx_t>::Maximum();
 
-	IndexScanInput scan_input {input.context, index, index_type.index_info.get(), *state};
+	IndexScanInput scan_input {context, index, index_type.index_info.get(), *state};
 	while (true) {
 		const auto count = index_type.scan(scan_input, scan_row_ids);
 		if (count == 0) {
@@ -587,32 +586,12 @@ IndexScanResult ScanIndex(const IndexScanTableInput &input, const IndexType &ind
 	}
 }
 
-} // namespace
-
-bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
-	return index_type.scan_init && index_type.scan;
-}
-
-bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
-                        unsafe_vector<row_t> &row_ids) {
-	row_ids.clear();
-
-	// writers are excluded while the handle is held; other scans are not
-	auto handle = entry.GetReadHandle<BoundIndex>();
-	auto &index = *handle;
-	if (!index.SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
-		// a commit this transaction does not see removed rows from the index
-		return false;
-	}
-
-	const auto scan_keys = GetScanKeys(input, index_type, index);
-	if (scan_keys.empty()) {
-		return false;
-	}
-
-	Vector scan_row_ids(LogicalType::ROW_TYPE);
+//! Scans an index handle and its deltas, collecting the sorted, distinct row ids.
+bool ScanEntryHandle(ClientContext &context, idx_t table_rows, const IndexType &index_type,
+                     IndexReadHandle<BoundIndex> handle, const vector<IndexScanKey> &scan_keys, Vector &scan_row_ids,
+                     unsafe_vector<row_t> &row_ids) {
 	optional_idx row_limit;
-	if (ScanIndex(input, index_type, index, scan_keys, scan_row_ids, row_ids, row_limit) !=
+	if (ScanIndex(context, table_rows, index_type, *handle, scan_keys, scan_row_ids, row_ids, row_limit) !=
 	    IndexScanResult::COMPLETED) {
 		return false;
 	}
@@ -626,12 +605,60 @@ bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index
 		if (!delta) {
 			continue;
 		}
-		if (ScanIndex(input, index_type, *delta, scan_keys, scan_row_ids, row_ids, row_limit) !=
+		if (ScanIndex(context, table_rows, index_type, *delta, scan_keys, scan_row_ids, row_ids, row_limit) !=
 		    IndexScanResult::COMPLETED) {
 			return false;
 		}
 	}
 	SortAndDeduplicate(row_ids);
+	return true;
+}
+
+} // namespace
+
+bool IndexScan::HasScanCallbacks(const IndexType &index_type) {
+	return index_type.scan_init && index_type.scan;
+}
+
+bool IndexScan::TryScan(const IndexScanTableInput &input, const IndexType &index_type, IndexEntry &entry,
+                        IndexScanOutput &output, optional_ptr<IndexEntry> local_entry) {
+	output.row_ids.clear();
+	output.scanned_local = false;
+
+	// writers are excluded while the handle is held; other scans are not
+	auto handle = entry.GetReadHandle<BoundIndex>();
+	if (!handle->SupportsDeltaIndexes() && !entry.RemovalsVisibleTo(input.visibility_bound)) {
+		// a commit this transaction does not see removed rows from the index
+		return false;
+	}
+
+	const auto scan_keys = GetScanKeys(input, index_type, *handle);
+	if (scan_keys.empty()) {
+		return false;
+	}
+
+	Vector scan_row_ids(LogicalType::ROW_TYPE);
+	// Move handle so the main entry's read lock is released before locking local_entry.
+	if (!ScanEntryHandle(input.context, input.table_rows, index_type, std::move(handle), scan_keys, scan_row_ids,
+	                     output.row_ids)) {
+		return false;
+	}
+	if (!local_entry) {
+		return true;
+	}
+
+	auto local_handle = local_entry->GetReadHandle<BoundIndex>();
+	unsafe_vector<row_t> local_row_ids;
+	if (ScanEntryHandle(input.context, input.local_table_rows, index_type, std::move(local_handle), scan_keys,
+	                    scan_row_ids, local_row_ids)) {
+		if (output.row_ids.empty()) {
+			output.row_ids = std::move(local_row_ids);
+		} else if (!local_row_ids.empty()) {
+			D_ASSERT(output.row_ids.back() < MAX_ROW_ID && local_row_ids.front() >= MAX_ROW_ID);
+			output.row_ids.insert(output.row_ids.end(), local_row_ids.begin(), local_row_ids.end());
+		}
+		output.scanned_local = true;
+	}
 	return true;
 }
 

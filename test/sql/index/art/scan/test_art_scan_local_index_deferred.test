@@ -1,0 +1,32 @@
+# name: test/sql/index/art/scan/test_art_scan_local_index_deferred.test
+# description: Deferred UNIQUE constraint falls back to local storage scan during index scans
+# group: [scan]
+
+# Deferred UNIQUE constraint (no transaction-local append index) falls back to local storage scan
+statement ok
+CREATE TABLE deferred_uniq (id BIGINT, val VARCHAR);
+
+statement ok
+INSERT INTO deferred_uniq VALUES (1, 'c1'), (2, 'c2');
+
+statement ok
+ALTER TABLE deferred_uniq ADD UNIQUE (id) DEFERRED;
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO deferred_uniq VALUES (3, 'l3'), (4, 'l4');
+
+query I
+SELECT val FROM deferred_uniq WHERE id = 1;
+----
+c1
+
+query I
+SELECT val FROM deferred_uniq WHERE id = 3;
+----
+l3
+
+statement ok
+ROLLBACK;

@@ -1,0 +1,663 @@
+# name: test/sql/index/art/scan/test_art_scan_local_index.test
+# description: Index scans probe transaction-local append indexes instead of full-scanning local storage
+# group: [scan]
+
+statement ok
+CREATE TABLE kv (id BIGINT PRIMARY KEY, val VARCHAR);
+
+statement ok
+INSERT INTO kv SELECT i, 'c_' || i::VARCHAR FROM range(10000) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO kv SELECT i, 'l_' || i::VARCHAR FROM range(10000, 20000) t(i);
+
+query II
+EXPLAIN ANALYZE SELECT val FROM kv WHERE id = 15000;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# Hit committed row, hit local row, miss both
+query I
+SELECT val FROM kv WHERE id = 42;
+----
+c_42
+
+query I
+SELECT val FROM kv WHERE id = 15000;
+----
+l_15000
+
+query I
+SELECT count(*) FROM kv WHERE id = -1;
+----
+0
+
+# Range scan spanning committed and local rows
+query II
+SELECT id, val FROM kv WHERE id BETWEEN 9998 AND 10002 ORDER BY id;
+----
+9998	c_9998
+9999	c_9999
+10000	l_10000
+10001	l_10001
+10002	l_10002
+
+# IN-list spanning committed and local rows, with residual filter and virtual rowid
+query II
+SELECT id, val FROM kv WHERE id IN (42, 15000, -1) ORDER BY id;
+----
+42	c_42
+15000	l_15000
+
+query II
+SELECT id, val FROM kv WHERE id IN (42, 15000) AND val LIKE 'l_%';
+----
+15000	l_15000
+
+query II
+SELECT count(*), count(DISTINCT rowid) FROM kv WHERE id IN (42, 15000);
+----
+2	2
+
+# Delete and re-insert a local row
+statement ok
+DELETE FROM kv WHERE id = 15000;
+
+query I
+SELECT count(*) FROM kv WHERE id = 15000;
+----
+0
+
+statement ok
+INSERT INTO kv VALUES (15000, 'l_reinserted');
+
+query I
+SELECT val FROM kv WHERE id = 15000;
+----
+l_reinserted
+
+# Delete a committed row and re-insert the same key locally
+statement ok
+DELETE FROM kv WHERE id = 42;
+
+query I
+SELECT count(*) FROM kv WHERE id = 42;
+----
+0
+
+statement ok
+INSERT INTO kv VALUES (42, 'l_replaced');
+
+query I
+SELECT val FROM kv WHERE id = 42;
+----
+l_replaced
+
+# In-place update on non-indexed column and delete+insert update on indexed column of a local row
+statement ok
+UPDATE kv SET val = 'l_updated' WHERE id = 15000;
+
+query I
+SELECT val FROM kv WHERE id = 15000;
+----
+l_updated
+
+statement ok
+UPDATE kv SET id = 25000 WHERE id = 15000;
+
+query I
+SELECT count(*) FROM kv WHERE id = 15000;
+----
+0
+
+query I
+SELECT val FROM kv WHERE id = 25000;
+----
+l_updated
+
+statement ok
+COMMIT;
+
+query I
+SELECT val FROM kv WHERE id = 42;
+----
+l_replaced
+
+query I
+SELECT count(*) FROM kv WHERE id = 15000;
+----
+0
+
+query I
+SELECT val FROM kv WHERE id = 25000;
+----
+l_updated
+
+# Empty committed table with only transaction-local rows
+statement ok
+CREATE TABLE empty_pk (id BIGINT PRIMARY KEY, val VARCHAR);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO empty_pk SELECT i, 'e_' || i::VARCHAR FROM range(5000) t(i);
+
+query II
+EXPLAIN ANALYZE SELECT val FROM empty_pk WHERE id = 1234;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT val FROM empty_pk WHERE id = 1234;
+----
+e_1234
+
+query I
+SELECT count(*) FROM empty_pk WHERE id = 99999;
+----
+0
+
+# Empty committed table falls back to sequential scan when local index probe exceeds row limit
+statement ok
+SET index_scan_max_count = 10;
+
+statement ok
+SET index_scan_percentage = 0;
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM empty_pk WHERE id >= 0 AND id < 100;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query I
+SELECT count(*) FROM empty_pk WHERE id >= 0 AND id < 100;
+----
+100
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
+statement ok
+ROLLBACK;
+
+# Empty committed table with secondary index preceding PK skips unindexed secondary and probes PK
+statement ok
+CREATE TABLE empty_sec_pk (k BIGINT, id BIGINT, val VARCHAR);
+
+statement ok
+CREATE INDEX idx_empty_sec ON empty_sec_pk(k);
+
+statement ok
+CREATE UNIQUE INDEX idx_empty_id ON empty_sec_pk(id);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO empty_sec_pk SELECT i % 10, i, 'es_' || i::VARCHAR FROM range(5000) t(i);
+
+query II
+EXPLAIN ANALYZE SELECT val FROM empty_sec_pk WHERE k = 4 AND id = 1234;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT val FROM empty_sec_pk WHERE k = 4 AND id = 1234;
+----
+es_1234
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM empty_sec_pk WHERE k = 4;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+query I
+SELECT count(*) FROM empty_sec_pk WHERE k = 4;
+----
+500
+
+statement ok
+ROLLBACK;
+
+# UNIQUE index with NULLs in committed and local storage
+statement ok
+CREATE TABLE uniq_tbl (id BIGINT, u BIGINT UNIQUE, val VARCHAR);
+
+statement ok
+INSERT INTO uniq_tbl VALUES (1, 10, 'c1'), (2, NULL, 'c_null');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO uniq_tbl VALUES (3, 30, 'l3'), (4, NULL, 'l_null');
+
+query II
+SELECT id, val FROM uniq_tbl WHERE u = 10;
+----
+1	c1
+
+query II
+SELECT id, val FROM uniq_tbl WHERE u = 30;
+----
+3	l3
+
+query I
+SELECT count(*) FROM uniq_tbl WHERE u IS NULL;
+----
+2
+
+statement ok
+ROLLBACK;
+
+# Fallback to local-storage scan when local index probe exceeds row limit
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO kv SELECT i, 'over_' || i::VARCHAR FROM range(30000, 30100) t(i);
+
+statement ok
+SET index_scan_max_count = 10;
+
+statement ok
+SET index_scan_percentage = 0;
+
+query I
+SELECT count(*) FROM kv WHERE id >= 30000 AND id < 30100;
+----
+100
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+RESET index_scan_percentage;
+
+statement ok
+ROLLBACK;
+
+# Fallback for non-unique secondary index (no transaction-local append index)
+statement ok
+CREATE TABLE sec_tbl (k BIGINT, val VARCHAR);
+
+statement ok
+INSERT INTO sec_tbl SELECT i, 'c_' || i::VARCHAR FROM range(1000) t(i);
+
+statement ok
+CREATE INDEX idx_sec ON sec_tbl(k);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO sec_tbl VALUES (42, 'l_42'), (5000, 'l_5000');
+
+query I
+SELECT val FROM sec_tbl WHERE k = 42 ORDER BY val;
+----
+c_42
+l_42
+
+query I
+SELECT val FROM sec_tbl WHERE k = 5000;
+----
+l_5000
+
+statement ok
+ROLLBACK;
+
+# UNIQUE index created inside a transaction that already has local appends
+statement ok
+CREATE TABLE late_uniq (id BIGINT, val VARCHAR);
+
+statement ok
+INSERT INTO late_uniq SELECT i, 'c_' || i::VARCHAR FROM range(100) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO late_uniq SELECT i, 'l_' || i::VARCHAR FROM range(100, 200) t(i);
+
+statement ok
+CREATE UNIQUE INDEX idx_late_uniq ON late_uniq(id);
+
+query II
+EXPLAIN ANALYZE SELECT val FROM late_uniq WHERE id = 150;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT val FROM late_uniq WHERE id = 50;
+----
+c_50
+
+query I
+SELECT val FROM late_uniq WHERE id = 150;
+----
+l_150
+
+query I
+SELECT count(*) FROM late_uniq WHERE id = 999;
+----
+0
+
+statement ok
+ROLLBACK;
+
+# Parallel multi-batch fetch (> STANDARD_VECTOR_SIZE) spanning committed and local rows
+statement ok
+CREATE TABLE multi_batch (id BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO multi_batch SELECT range FROM range(3000);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO multi_batch SELECT range FROM range(3000, 6000);
+
+statement ok
+SET threads = 4;
+
+statement ok
+SET index_scan_max_count = 10000;
+
+statement ok
+PRAGMA verify_parallelism;
+
+query IIII
+SELECT count(*), min(id), max(id), sum(id) FROM multi_batch WHERE id >= 500 AND id < 5500;
+----
+5000	500	5499	14997500
+
+statement ok
+PRAGMA disable_verify_parallelism;
+
+statement ok
+RESET threads;
+
+statement ok
+RESET index_scan_max_count;
+
+statement ok
+ROLLBACK;
+
+# Foreign key index (also maintained in transaction-local append indexes, allows duplicates and NULLs)
+statement ok
+CREATE TABLE fk_parent (id BIGINT PRIMARY KEY);
+
+statement ok
+INSERT INTO fk_parent SELECT range FROM range(100);
+
+statement ok
+CREATE TABLE fk_child (id BIGINT, pid BIGINT REFERENCES fk_parent(id));
+
+statement ok
+INSERT INTO fk_child VALUES (1, 10), (2, 10), (3, NULL);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO fk_child VALUES (4, 10), (5, 20), (6, 20), (7, NULL);
+
+query I
+SELECT id FROM fk_child WHERE pid = 10 ORDER BY id;
+----
+1
+2
+4
+
+query I
+SELECT id FROM fk_child WHERE pid = 20 ORDER BY id;
+----
+5
+6
+
+query I
+SELECT count(*) FROM fk_child WHERE pid IS NULL;
+----
+2
+
+statement ok
+DELETE FROM fk_child WHERE id = 5;
+
+statement ok
+UPDATE fk_child SET pid = 30 WHERE id = 6;
+
+query I
+SELECT count(*) FROM fk_child WHERE pid = 20;
+----
+0
+
+query I
+SELECT id FROM fk_child WHERE pid = 30;
+----
+6
+
+statement ok
+ROLLBACK;
+
+# Fallback in a shared transaction (skips probing transaction-local append indexes)
+statement ok
+BEGIN;
+
+statement ok
+SELECT share_transaction();
+
+statement ok
+INSERT INTO kv SELECT i, 'shared_' || i::VARCHAR FROM range(40000, 40100) t(i);
+
+query I
+SELECT val FROM kv WHERE id = 42;
+----
+l_replaced
+
+query I
+SELECT val FROM kv WHERE id = 40050;
+----
+shared_40050
+
+query I
+SELECT count(*) FROM kv WHERE id = -1;
+----
+0
+
+statement ok
+ROLLBACK;
+
+# Multi-column composite PRIMARY KEY with committed and local rows
+statement ok
+CREATE TABLE comp_pk (a BIGINT, b BIGINT, val VARCHAR, PRIMARY KEY (a, b));
+
+statement ok
+INSERT INTO comp_pk VALUES (1, 10, 'c_1_10'), (1, 20, 'c_1_20'), (2, 10, 'c_2_10');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO comp_pk VALUES (1, 30, 'l_1_30'), (2, 20, 'l_2_20');
+
+query I
+SELECT val FROM comp_pk WHERE a = 1 AND b = 30;
+----
+l_1_30
+
+query II
+SELECT b, val FROM comp_pk WHERE a = 1 ORDER BY b;
+----
+10	c_1_10
+20	c_1_20
+30	l_1_30
+
+statement ok
+ROLLBACK;
+
+# Expression UNIQUE index with committed and local rows
+statement ok
+CREATE TABLE expr_uniq (id BIGINT, s VARCHAR);
+
+statement ok
+CREATE UNIQUE INDEX idx_expr_uniq ON expr_uniq(lower(s));
+
+statement ok
+INSERT INTO expr_uniq VALUES (1, 'Alpha'), (2, 'Beta');
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO expr_uniq VALUES (3, 'Gamma'), (4, 'Delta');
+
+query I
+SELECT id FROM expr_uniq WHERE lower(s) = 'alpha';
+----
+1
+
+query I
+SELECT id FROM expr_uniq WHERE lower(s) = 'gamma';
+----
+3
+
+statement ok
+ROLLBACK;
+
+# ALTER TABLE ADD/DROP COLUMN inside a transaction with local rows
+statement ok
+CREATE TABLE alter_pk (id BIGINT PRIMARY KEY, val VARCHAR, extra BIGINT);
+
+statement ok
+INSERT INTO alter_pk VALUES (1, 'c1', 100);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO alter_pk VALUES (2, 'l2', 200);
+
+statement ok
+ALTER TABLE alter_pk ADD COLUMN tag VARCHAR DEFAULT 't';
+
+statement ok
+ALTER TABLE alter_pk DROP COLUMN extra;
+
+query II
+SELECT val, tag FROM alter_pk WHERE id = 1;
+----
+c1	t
+
+query II
+SELECT val, tag FROM alter_pk WHERE id = 2;
+----
+l2	t
+
+statement ok
+ROLLBACK;
+
+# ON CONFLICT DO UPDATE and self-referencing DML using local append index
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO kv VALUES (50000, 'l_50000'), (50001, 'l_50001');
+
+statement ok
+INSERT INTO kv VALUES (42, 'upsert_c'), (50000, 'upsert_l')
+ON CONFLICT (id) DO UPDATE SET val = excluded.val;
+
+query II
+SELECT id, val FROM kv WHERE id IN (42, 50000) ORDER BY id;
+----
+42	upsert_c
+50000	upsert_l
+
+statement ok
+INSERT INTO kv SELECT id + 10, val || '_copy' FROM kv WHERE id = 50000;
+
+query I
+SELECT val FROM kv WHERE id = 50010;
+----
+upsert_l_copy
+
+statement ok
+ROLLBACK;
+
+# Mixed committed + local fetch with filter column removed and non-inlined VARCHAR / STRUCT / LIST columns
+statement ok
+CREATE TABLE mixed_types (id BIGINT PRIMARY KEY, s VARCHAR, st STRUCT(a INT, b VARCHAR), lst BIGINT[]);
+
+statement ok
+INSERT INTO mixed_types VALUES
+    (1, 'committed_long_string_value_0001', {'a': 1, 'b': 'committed_nested_str'}, [1, 2, 3]),
+    (2, 'committed_long_string_value_0002', {'a': 2, 'b': 'committed_nested_two'}, [4, 5]);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO mixed_types VALUES
+    (3, 'local_long_string_value_0003_extra', {'a': 3, 'b': 'local_nested_string_3'}, [6, 7, 8, 9]),
+    (4, 'local_long_string_value_0004_extra', {'a': 4, 'b': 'local_nested_string_4'}, [10]);
+
+query III
+SELECT s, st, lst FROM mixed_types WHERE id IN (1, 3) ORDER BY s;
+----
+committed_long_string_value_0001	{'a': 1, 'b': committed_nested_str}	[1, 2, 3]
+local_long_string_value_0003_extra	{'a': 3, 'b': local_nested_string_3}	[6, 7, 8, 9]
+
+# Deleting all local rows leaves empty local storage safely handled
+statement ok
+DELETE FROM mixed_types WHERE id IN (3, 4);
+
+query I
+SELECT s FROM mixed_types WHERE id IN (1, 3);
+----
+committed_long_string_value_0001
+
+statement ok
+ROLLBACK;
+
+# ALTER TABLE ADD PRIMARY KEY inside a transaction with existing local rows
+statement ok
+CREATE TABLE alter_add_pk (id BIGINT, val VARCHAR);
+
+statement ok
+INSERT INTO alter_add_pk SELECT i, 'c_' || i::VARCHAR FROM range(100) t(i);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO alter_add_pk SELECT i, 'l_' || i::VARCHAR FROM range(100, 200) t(i);
+
+statement ok
+ALTER TABLE alter_add_pk ADD PRIMARY KEY (id);
+
+query II
+EXPLAIN ANALYZE SELECT val FROM alter_add_pk WHERE id = 150;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT val FROM alter_add_pk WHERE id = 50;
+----
+c_50
+
+query I
+SELECT val FROM alter_add_pk WHERE id = 150;
+----
+l_150
+
+statement ok
+ROLLBACK;

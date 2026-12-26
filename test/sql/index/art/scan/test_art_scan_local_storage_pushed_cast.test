@@ -48,3 +48,52 @@ query I
 SELECT s.a::BIGINT FROM t WHERE id = 1;
 ----
 11
+
+# Also cover sequential local-row scanning (plain secondary index has no transaction-local append index)
+statement ok
+CREATE TABLE t_sec (id INTEGER, s STRUCT(a INTEGER), v VARIANT);
+
+statement ok
+INSERT INTO t_sec VALUES (0, {'a': 10}, {'x': 0}::VARIANT), (2, {'a': 12}, {'x': 2}::VARIANT);
+
+statement ok
+CREATE INDEX idx ON t_sec(id);
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO t_sec VALUES (1, {'a': 11}, {'x': 42}::VARIANT);
+
+query I
+SELECT s.a::BIGINT FROM t_sec WHERE id = 1;
+----
+11
+
+query I
+SELECT v.x::INTEGER FROM t_sec WHERE id = 1;
+----
+42
+
+query I
+SELECT s.a::BIGINT FROM t_sec WHERE id = 2;
+----
+12
+
+query II
+SELECT id, s.a::BIGINT FROM t_sec WHERE id = 1 AND s.a > 5;
+----
+1	11
+
+query I
+SELECT count(*) FROM t_sec WHERE id = 1 AND s.a > 100;
+----
+0
+
+statement ok
+COMMIT;
+
+query I
+SELECT s.a::BIGINT FROM t_sec WHERE id = 1;
+----
+11
