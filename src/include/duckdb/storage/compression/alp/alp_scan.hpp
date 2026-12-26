@@ -40,46 +40,26 @@ public:
 		index = 0;
 	}
 
+	T *GetDecodedValues() {
+		if (!decoded_values) {
+			decoded_values = make_unsafe_uniq_array_uninitialized<T>(AlpConstants::ALP_VECTOR_SIZE);
+		}
+		return decoded_values.get();
+	}
+
 	// Scan of the data itself
 	template <bool SKIP = false>
 	void Scan(uint8_t *dest, idx_t count) {
 		if (!SKIP) {
-			memcpy(dest, (void *)(decoded_values + index), sizeof(T) * count);
+			D_ASSERT(decoded_values);
+			memcpy(dest, decoded_values.get() + index, sizeof(T) * count);
 		}
 		index += count;
 	}
 
-	template <bool SKIP>
-	void LoadValues(T *value_buffer, idx_t count) {
-		if (SKIP) {
-			return;
-		}
-		value_buffer[0] = (T)0;
-		alp::AlpDecompression<T>::Decompress(const_data_ptr_cast(for_encoded), value_buffer, count, v_factor,
-		                                     v_exponent, exceptions_count, exceptions, exceptions_positions,
-		                                     frame_of_reference, bit_width);
-	}
-
 public:
-	idx_t index;
-	T decoded_values[AlpConstants::ALP_VECTOR_SIZE];
-	//! Exception values read from the segment after validating exceptions_count <= vector_size.
-	T exceptions[AlpConstants::ALP_VECTOR_SIZE];
-	//! Exception positions read from the segment and validated as exceptions_positions[i] < vector_size.
-	AlpConstants::EXCEPTION_POSITION_TYPE exceptions_positions[AlpConstants::ALP_VECTOR_SIZE];
-	//! Packed values read from the segment through a bounded vector reader.
-	AlpConstants::ENCODED_VALUE_TYPE for_encoded[AlpConstants::ALP_VECTOR_SIZE];
-	//! Exponent or UNCOMPRESSED_MODE_SENTINEL read from the segment.
-	//! Exponents are validated as v_exponent <= AlpTypedConstants<T>::MAX_EXPONENT.
-	AlpConstants::EXPONENT_TYPE v_exponent;
-	//! Factor read from the segment and validated as v_factor <= v_exponent.
-	AlpConstants::FACTOR_TYPE v_factor;
-	//! Exception count read from the segment and validated as exceptions_count <= vector_size.
-	AlpConstants::EXCEPTIONS_COUNT_TYPE exceptions_count;
-	//! Frame of reference read from the segment, no validation is needed for FRAME_OF_REFERENCE_TYPE values.
-	AlpConstants::FRAME_OF_REFERENCE_TYPE frame_of_reference;
-	//! Bit width read from the segment and validated as bit_width <= AlpConstants::MAX_BIT_WIDTH.
-	AlpConstants::BIT_WIDTH_TYPE bit_width;
+	idx_t index = 0;
+	unsafe_unique_array<T> decoded_values;
 };
 
 template <class T>
@@ -175,7 +155,7 @@ public:
 				return;
 			} else {
 				// Even if SKIP is given, the vector size is not big enough to be able to fully skip the entire vector
-				LoadVector<false>(vector_state.decoded_values);
+				LoadVector<false>(vector_state.GetDecodedValues());
 			}
 		}
 		vector_state.template Scan<SKIP>((uint8_t *)values, vector_size);
@@ -199,9 +179,9 @@ public:
 		idx_t vector_size = MinValue((idx_t)AlpConstants::ALP_VECTOR_SIZE, (count - total_value_count));
 
 		// Load the vector data
-		vector_state.v_exponent = vector_reader.template Read<AlpConstants::EXPONENT_TYPE>();
+		auto v_exponent = vector_reader.template Read<AlpConstants::EXPONENT_TYPE>();
 
-		const bool uncompressed_mode = vector_state.v_exponent == AlpConstants::UNCOMPRESSED_MODE_SENTINEL;
+		const bool uncompressed_mode = v_exponent == AlpConstants::UNCOMPRESSED_MODE_SENTINEL;
 		if (uncompressed_mode) {
 			const idx_t value_buffer_copy_size = sizeof(T) * vector_size;
 			if (!SKIP) {
@@ -212,46 +192,50 @@ public:
 			}
 			return;
 		}
-		if (vector_state.v_exponent > AlpTypedConstants<T>::MAX_EXPONENT) {
-			ThrowAlpExponentOutOfRange(vector_state.v_exponent, AlpTypedConstants<T>::MAX_EXPONENT);
+		if (v_exponent > AlpTypedConstants<T>::MAX_EXPONENT) {
+			ThrowAlpExponentOutOfRange(v_exponent, AlpTypedConstants<T>::MAX_EXPONENT);
 		}
-		vector_state.v_factor = vector_reader.template Read<AlpConstants::FACTOR_TYPE>();
-		vector_state.exceptions_count = vector_reader.template Read<AlpConstants::EXCEPTIONS_COUNT_TYPE>();
-		vector_state.frame_of_reference = vector_reader.template Read<AlpConstants::FRAME_OF_REFERENCE_TYPE>();
-		vector_state.bit_width = vector_reader.template Read<AlpConstants::BIT_WIDTH_TYPE>();
+		auto v_factor = vector_reader.template Read<AlpConstants::FACTOR_TYPE>();
+		auto exceptions_count = vector_reader.template Read<AlpConstants::EXCEPTIONS_COUNT_TYPE>();
+		auto frame_of_reference = vector_reader.template Read<AlpConstants::FRAME_OF_REFERENCE_TYPE>();
+		auto bit_width = vector_reader.template Read<AlpConstants::BIT_WIDTH_TYPE>();
 
-		if (vector_state.exceptions_count > vector_size) {
-			ThrowAlpExceptionCountOutOfRange(vector_state.exceptions_count, vector_size);
+		if (exceptions_count > vector_size) {
+			ThrowAlpExceptionCountOutOfRange(exceptions_count, vector_size);
 		}
-		if (vector_state.v_factor > vector_state.v_exponent) {
-			ThrowAlpFactorOutOfRange(vector_state.v_factor, vector_state.v_exponent);
+		if (v_factor > v_exponent) {
+			ThrowAlpFactorOutOfRange(v_factor, v_exponent);
 		}
-		if (vector_state.bit_width > AlpConstants::MAX_BIT_WIDTH) {
-			ThrowAlpBitWidthOutOfRange(vector_state.bit_width);
-		}
-
-		if (vector_state.bit_width > 0) {
-			auto bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, vector_state.bit_width);
-			vector_reader.ReadBytesIntoArray(vector_state.for_encoded, bp_size);
+		if (bit_width > AlpConstants::MAX_BIT_WIDTH) {
+			ThrowAlpBitWidthOutOfRange(bit_width);
 		}
 
-		if (vector_state.exceptions_count > 0) {
-			//! Load the exceptions
-			vector_reader.ReadIntoArray(vector_state.exceptions, vector_state.exceptions_count);
+		auto bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, bit_width);
+		auto for_encoded = vector_reader.ReadBytes(bp_size);
 
-			//! Load the exceptions_positions
-			vector_reader.ReadIntoArray(vector_state.exceptions_positions, vector_state.exceptions_count);
+		const_data_ptr_t exceptions = nullptr;
+		const_data_ptr_t exceptions_positions = nullptr;
+		if (exceptions_count > 0) {
+			exceptions = vector_reader.ReadBytes(exceptions_count * sizeof(T)).data();
+			exceptions_positions =
+			    vector_reader.ReadBytes(exceptions_count * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE)).data();
 
 			//! The exception positions index into the decoded vector, so they must stay within its bounds
-			for (idx_t i = 0; i < vector_state.exceptions_count; i++) {
-				if (vector_state.exceptions_positions[i] >= vector_size) {
-					ThrowAlpExceptionPositionOutOfRange(vector_state.exceptions_positions[i], vector_size);
+			for (idx_t i = 0; i < exceptions_count; i++) {
+				auto pos = Load<AlpConstants::EXCEPTION_POSITION_TYPE>(
+				    exceptions_positions + i * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE));
+				if (pos >= vector_size) {
+					ThrowAlpExceptionPositionOutOfRange(pos, vector_size);
 				}
 			}
 		}
 
 		// Decode all the vector values to the specified 'value_buffer'
-		vector_state.template LoadValues<SKIP>(value_buffer, vector_size);
+		if (!SKIP) {
+			alp::AlpDecompression<T>::Decompress(for_encoded.data(), value_buffer, vector_size, v_factor, v_exponent,
+			                                     exceptions_count, exceptions, exceptions_positions, frame_of_reference,
+			                                     bit_width);
+		}
 	}
 
 public:
