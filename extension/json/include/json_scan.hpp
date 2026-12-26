@@ -18,6 +18,7 @@
 #include "json_enums.hpp"
 #include "json_transform.hpp"
 #include "json_reader_options.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct JSONStructureNode;

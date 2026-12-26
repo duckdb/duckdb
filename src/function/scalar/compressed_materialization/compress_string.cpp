@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/main/context.hpp"
 #include "duckdb/main/database.hpp"

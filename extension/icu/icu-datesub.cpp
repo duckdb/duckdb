@@ -244,18 +244,20 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		ICUDateFunc::Bind(input);
 	}
 
-	static int64_t DifferenceEra(Calendar *calendar, timestamp_tz_t start_date, timestamp_tz_t end_date) {
+	static int64_t DifferenceField(Calendar *calendar, CalendarField field, timestamp_tz_t start_date,
+	                               timestamp_tz_t end_date) {
 		SetTime(calendar, start_date);
-		const auto start_era = ExtractField(calendar, CAL_ERA);
+		const auto start_value = ExtractField(calendar, field);
 		SetTime(calendar, end_date);
-		return int64_t(ExtractField(calendar, CAL_ERA)) - start_era;
+		return int64_t(ExtractField(calendar, field)) - start_value;
 	}
 
-	static int64_t DifferenceEra(Calendar *calendar, timestamp_tz_ns_t start_date, timestamp_tz_ns_t end_date) {
+	static int64_t DifferenceField(Calendar *calendar, CalendarField field, timestamp_tz_ns_t start_date,
+	                               timestamp_tz_ns_t end_date) {
 		SetTimeNS(calendar, start_date);
-		const auto start_era = ExtractField(calendar, CAL_ERA);
+		const auto start_value = ExtractField(calendar, field);
 		SetTimeNS(calendar, end_date);
-		return int64_t(ExtractField(calendar, CAL_ERA)) - start_era;
+		return int64_t(ExtractField(calendar, field)) - start_value;
 	}
 
 	static timestamp_tz_t TruncateForDiff(Calendar *calendar, timestamp_tz_t date, part_trunc_t trunc_func) {
@@ -283,17 +285,6 @@ struct ICUCalendarDiff : public ICUDateFunc {
 		return sub_func(calendar, start_micros, end_micros);
 	}
 
-	static part_trunc_t DiffTruncationFactory(DatePartSpecifier type) {
-		switch (type) {
-		case DatePartSpecifier::WEEK:
-			//	Weeks are computed without anchors
-			return TruncationFactory(DatePartSpecifier::DAY);
-		default:
-			break;
-		}
-		return TruncationFactory(type);
-	}
-
 	template <typename T>
 	static void ICUDateDiffFunction(cxx::ScalarFunction::ExecInput &input) {
 		auto &info = input.GetBindData<BindData>();
@@ -311,7 +302,7 @@ struct ICUCalendarDiff : public ICUDateFunc {
 			if (part_reader.IsValid(0)) {
 				constant_part = true;
 				part = GetDatePartSpecifier(part_reader.Get(0));
-				trunc_func = DiffTruncationFactory(part);
+				trunc_func = TruncationFactory(part);
 				sub_func = SubtractFactory(part);
 			}
 		}
@@ -324,11 +315,19 @@ struct ICUCalendarDiff : public ICUDateFunc {
 				    part = GetDatePartSpecifier(specifier);
 			    }
 			    if (part == DatePartSpecifier::ERA) {
-				    return DifferenceEra(calendar, start_date, end_date);
+				    return DifferenceField(calendar, CAL_ERA, start_date, end_date);
 			    }
 			    if (!constant_part) {
-				    trunc_func = DiffTruncationFactory(part);
+				    trunc_func = TruncationFactory(part);
 				    sub_func = SubtractFactory(part);
+			    }
+			    // A missing midnight can leave the truncated dates less than a whole calendar day apart.
+			    if (sub_func == ICUCalendarSub::SubtractDay) {
+				    return DifferenceField(calendar, CAL_JULIAN_DAY, start_date, end_date);
+			    }
+			    // Weeks count complete seven-day spans without a weekday anchor.
+			    if (part == DatePartSpecifier::WEEK) {
+				    return DifferenceField(calendar, CAL_JULIAN_DAY, start_date, end_date) / Interval::DAYS_PER_WEEK;
 			    }
 			    return DifferenceFunc(calendar, start_date, end_date, trunc_func, sub_func);
 		    });

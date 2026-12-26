@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
 
 #include <iostream>

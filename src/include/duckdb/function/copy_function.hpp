@@ -25,6 +25,7 @@ class BaseStatistics;
 class Binder;
 class ColumnDataCollection;
 class ExecutionContext;
+class PhysicalOperator;
 class PhysicalOperatorLogger;
 
 struct CopyFunctionInfo {

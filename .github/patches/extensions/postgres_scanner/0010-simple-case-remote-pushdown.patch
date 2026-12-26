@@ -1,0 +1,82 @@
+diff --git a/src/postgres_sql_writer.cpp b/src/postgres_sql_writer.cpp
+index c3f4b93..6752a2a 100644
+--- a/src/postgres_sql_writer.cpp
++++ b/src/postgres_sql_writer.cpp
+@@ -2240,6 +2240,13 @@ string PostgresSQLWriter::WriteOperator(const OperatorExpression &op) {
+ }
+ 
+ string PostgresSQLWriter::WriteCase(const CaseExpression &case_expr) {
++	if (case_expr.CaseOperand()) {
++		// a simple CASE is written as the searched CASE it stands for
++		auto searched = case_expr.Copy();
++		auto &searched_case = searched->Cast<CaseExpression>();
++		searched_case.ConvertToSearched();
++		return WriteCase(searched_case);
++	}
+ 	string result = "CASE";
+ 	for (auto &check : case_expr.CaseChecks()) {
+ 		result += " WHEN " + WriteExpression(*check.when_expr);
+diff --git a/test/sql/remote_pushdown/remote_pushdown_case.test b/test/sql/remote_pushdown/remote_pushdown_case.test
+new file mode 100644
+index 0000000..86bdd0d
+--- /dev/null
++++ b/test/sql/remote_pushdown/remote_pushdown_case.test
+@@ -0,0 +1,58 @@
++# name: test/sql/remote_pushdown/remote_pushdown_case.test
++# description: Test a simple CASE in a query that is pushed down into Postgres
++# group: [remote_pushdown]
++
++require postgres_scanner
++
++require-env POSTGRES_TEST_DATABASE_AVAILABLE
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++CREATE SCHEMA d
++
++# the same table in DuckDB and in Postgres
++foreach db d s
++
++statement ok
++CREATE OR REPLACE TABLE {db}.rp_case (k INTEGER)
++
++statement ok
++INSERT INTO {db}.rp_case VALUES (1), (2), (3), (NULL)
++
++endloop
++
++statement ok
++SET pg_enable_remote_pushdown = false
++
++statement ok
++ATTACH 'dbname=postgresscanner' AS s_local (TYPE POSTGRES, SCHEMA 'public')
++
++statement ok
++RESET pg_enable_remote_pushdown
++
++# the DuckDB table, the Postgres table with the remote pushdown and without it
++foreach db d s s_local
++
++# two WHEN arms, because a simple CASE with one WHEN of one value is parsed as a searched CASE
++query II
++SELECT k, CASE k WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END AS c
++FROM {db}.rp_case ORDER BY k NULLS LAST
++----
++1	one
++2	two
++3	other
++NULL	other
++
++endloop
++
++# with the remote pushdown the CASE is executed by Postgres
++query II
++EXPLAIN SELECT k, CASE k WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END AS c
++FROM s.rp_case ORDER BY k NULLS LAST
++----
++physical_plan	<REGEX>:(?s).*Postgres Query.*CASE.*WHEN.*'one'.*WHEN.*'two'.*ELSE.*'other'.*END.*
++
++statement ok
++DROP TABLE s.rp_case

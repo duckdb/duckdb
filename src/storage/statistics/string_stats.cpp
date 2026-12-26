@@ -510,24 +510,70 @@ void StringStats::Deserialize(Deserializer &deserializer, BaseStatistics &base) 
 	}
 }
 
-void StringStats::FromConstant(BaseStatistics &stats, string_t value) {
+//! The min/max of a constant is its exact value, or the stats writer's truncated prefix if it is REALLY long
+static string_t ConstantBound(const string_t &value, StringStatsType &type) {
 	static constexpr const idx_t CONSTANT_STATS_BOUND = 100000;
+	if (value.GetSize() <= CONSTANT_STATS_BOUND) {
+		type = StringStatsType::EXACT_STATS;
+		return value;
+	}
+	type = StringStatsType::TRUNCATED_STATS;
+	return string_t(value.GetData(), StringStatsData::CURRENT_MAX_STRING_MINMAX_SIZE);
+}
 
+void StringStats::FromConstant(BaseStatistics &stats, string_t value) {
 	// use the string stats writer for setting stats
 	StatsWriter<string_t> writer(stats.GetType());
 	writer.Update(value);
 	writer.Merge(stats);
 
-	// just directly assign the min/max, since the stats writer truncates
-	// ... except if it is REALLY long
-	if (value.GetSize() <= CONSTANT_STATS_BOUND) {
-		SetMin(stats, value, StringStatsType::EXACT_STATS);
-		SetMax(stats, value, StringStatsType::EXACT_STATS);
-	}
+	// directly assign the min/max, since the stats writer truncates
+	StringStatsType type;
+	auto bound = ConstantBound(value, type);
+	SetMin(stats, bound, type);
+	SetMax(stats, bound, type);
 
 	// constants don't have a "total string length"
 	auto &string_stats = GetDataUnsafe(stats);
 	string_stats.has_total_string_length = false;
+}
+
+void StringStats::FromConstants(BaseStatistics &stats, const vector<Value> &constants) {
+	if (constants.empty()) {
+		// no constants leave the statistics empty
+		return;
+	}
+	if (stats.GetType().id() == LogicalTypeId::TYPE) {
+		// TYPE values hold a type, whose serialized bytes are only temporaries
+		for (auto &constant : constants) {
+			stats.Merge(BaseStatistics::FromConstant(constant));
+		}
+		return;
+	}
+	StatsWriter<string_t> writer(stats.GetType());
+	// the bounds point into the constants until they are assigned at the end
+	string_t min, max;
+	auto min_type = StringStatsType::EMPTY_STATS;
+	auto max_type = StringStatsType::EMPTY_STATS;
+	for (auto &constant : constants) {
+		if (constant.IsNull()) {
+			writer.SetHasNull();
+			continue;
+		}
+		string_t value(StringValue::Get(constant));
+		writer.Update(value);
+		StringStatsType type;
+		auto bound = ConstantBound(value, type);
+		MergeBound(min, min_type, bound, type, true);
+		MergeBound(max, max_type, bound, type, false);
+	}
+	writer.Merge(stats);
+	if (writer.AnyValid()) {
+		SetMin(stats, min, min_type);
+		SetMax(stats, max, max_type);
+		// constants don't have a "total string length"
+		GetDataUnsafe(stats).has_total_string_length = false;
+	}
 }
 
 void StringStats::MergeInConstant(BaseStatistics &stats, string_t input) {
@@ -604,20 +650,32 @@ void StringStats::Copy(BaseStatistics &stats, const BaseStatistics &other) {
 
 void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStatsType &target_type,
                              const string_t &source, StringStatsType source_type, bool is_min) {
+	// merge into copies, so a failed AssignString leaves the target unchanged
+	auto bound = target;
+	auto bound_type = target_type;
+	if (MergeBound(bound, bound_type, source, source_type, is_min)) {
+		bound = AssignString(stats, source, is_min);
+	}
+	target = bound;
+	target_type = bound_type;
+}
+
+inline bool StringStats::MergeBound(string_t &target, StringStatsType &target_type, const string_t &source,
+                                    StringStatsType source_type, bool is_min) {
 	if (target_type == StringStatsType::NO_STATS || source_type == StringStatsType::NO_STATS) {
 		// no min/max available - result is no min/max
 		target_type = StringStatsType::NO_STATS;
-		return;
+		return false;
 	}
 	if (source_type == StringStatsType::EMPTY_STATS) {
 		// source is empty - nothing to update
-		return;
+		return false;
 	}
 	if (target_type == StringStatsType::EMPTY_STATS) {
-		// we don't have min/max - copy them from the target
-		target = AssignString(stats, source, is_min);
+		// we don't have min/max, so take the source
+		target = source;
 		target_type = source_type;
-		return;
+		return true;
 	}
 	// both min/max stats are there - compare
 	auto comparison = Comparator::Operation(source, target);
@@ -625,7 +683,7 @@ void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStat
 		if (target_type == StringStatsType::TRUNCATED_STATS || source_type == StringStatsType::TRUNCATED_STATS) {
 			target_type = StringStatsType::TRUNCATED_STATS;
 		}
-		return;
+		return false;
 	}
 	bool new_is_more_extreme = is_min ? comparison < 0 : comparison > 0;
 	// for min: a prefix is always <= its extensions, so the shorter value is already a safe lower bound
@@ -640,11 +698,11 @@ void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStat
 		}
 	}
 	if (!new_is_more_extreme) {
-		return;
+		return false;
 	}
-	// assign the new value
-	target = AssignString(stats, source, is_min);
+	target = source;
 	target_type = source_type;
+	return true;
 }
 
 void StringStats::Merge(BaseStatistics &stats, const StringStatsData &other_data, StatsMergeType merge_type) {
