@@ -436,6 +436,14 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 			if (!child_stats) {
 				return nullptr;
 			}
+			if (func.CanThrow() && child_stats->GetStatsType() == StatisticsType::NUMERIC_STATS &&
+			    NumericStats::HasMinMax(*child_stats)) {
+				auto min_val = NumericStats::Min(*child_stats);
+				auto max_val = NumericStats::Max(*child_stats);
+				if (!StatisticsPropagator::IsFiniteValue(min_val) || !StatisticsPropagator::IsFiniteValue(max_val)) {
+					return nullptr;
+				}
+			}
 			auto expr_copy = func.Copy();
 			auto &func_copy = expr_copy->Cast<BoundFunctionExpression>();
 			auto cast_stats = BoundCastExpression::PropagateStatistics(func_copy, *child_stats, context_p);
@@ -674,18 +682,61 @@ bool ExpressionFilter::CanPropagateExpressionStatistics(const Expression &expr) 
 	return expr.IsConsistent() && !expr.CanThrow() && CanPropagateExpressionStatisticsInternal(expr);
 }
 
+//! Whether the expression can fail for the values of a row group. A statistics callback can prove that a call is safe
+//! although its function is fallible, see StatisticsPropagator::PropagateExpression(BoundFunctionExpression &, ...).
+static bool CanThrowInRange(optional_ptr<ClientContext> context_p, const Expression &expr,
+                            const FilterStatisticsView &input_stats) {
+	if (!expr.CanThrow()) {
+		return false;
+	}
+	bool child_can_throw = false;
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { child_can_throw |= CanThrowInRange(context_p, child, input_stats); });
+	if (child_can_throw || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return child_can_throw;
+	}
+	auto &func = expr.Cast<BoundFunctionExpression>();
+	if (!context_p || func.Function().HasBindLambdaCallback()) {
+		// the body of a lambda is not one of its children
+		return true;
+	}
+	if (func.Function().GetErrorMode() != FunctionErrors::CAN_THROW_RUNTIME_ERROR) {
+		return false;
+	}
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	vector<BaseStatistics> child_stats;
+	for (auto &child : func.GetChildren()) {
+		auto stats = TryGetExpressionStats(context_p, *child, input_stats, owned_stats);
+		child_stats.push_back(stats ? stats->Copy() : BaseStatistics::CreateUnknown(child->GetReturnType()));
+	}
+	if (StatisticsPropagator::PropagateConstantInputs(*context_p, func, child_stats)) {
+		return false;
+	}
+	if (!func.Function().HasStatisticsCallback()) {
+		return !StatisticsPropagator::MonotoneInputsAreFiniteAndConvex(func, child_stats) ||
+		       !StatisticsPropagator::PropagateMonotoneBounds(*context_p, func, child_stats);
+	}
+	auto copy = func.Copy();
+	auto &func_copy = copy->Cast<BoundFunctionExpression>();
+	FunctionStatisticsInput input(func_copy, func_copy.BindInfoMutable(), child_stats, &copy);
+	func.Function().GetStatisticsCallback()(*context_p, input);
+	return copy.get() == &func_copy && !input.proven_non_throwing &&
+	       func_copy.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR;
+}
+
 //! The range of a CASE covers its branches only; it says nothing about an error in a condition.
-static bool HasFallibleCaseCondition(const Expression &expr) {
+static bool HasFallibleCaseCondition(optional_ptr<ClientContext> context_p, const Expression &expr,
+                                     const FilterStatisticsView &input_stats) {
 	bool result = false;
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
 		auto &case_expr = expr.Cast<BoundCaseExpression>();
-		result = case_expr.Operand() && case_expr.Operand()->CanThrow();
+		result = case_expr.Operand() && CanThrowInRange(context_p, *case_expr.Operand(), input_stats);
 		for (auto &check : case_expr.CaseChecks()) {
-			result |= check.when_expr->CanThrow();
+			result |= CanThrowInRange(context_p, *check.when_expr, input_stats);
 		}
 	}
-	ExpressionIterator::EnumerateChildren(expr,
-	                                      [&](const Expression &child) { result |= HasFallibleCaseCondition(child); });
+	ExpressionIterator::EnumerateChildren(
+	    expr, [&](const Expression &child) { result |= HasFallibleCaseCondition(context_p, child, input_stats); });
 	return result;
 }
 
@@ -693,7 +744,7 @@ static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientC
                                                             const Expression &expr,
                                                             const FilterStatisticsView &input_stats,
                                                             vector<unique_ptr<BaseStatistics>> &owned_stats) {
-	if (HasFallibleCaseCondition(expr)) {
+	if (HasFallibleCaseCondition(context_p, expr, input_stats)) {
 		return nullptr;
 	}
 	return TryGetExpressionStats(context_p, expr, input_stats, owned_stats);
@@ -702,7 +753,7 @@ static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientC
 unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
                                                                         array_ptr<const BaseStatistics> input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
-	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	auto result = TryGetFilterStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
 	return result ? result->ToUnique() : nullptr;
 }
 
@@ -710,7 +761,7 @@ unique_ptr<BaseStatistics>
 ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
                                              const vector<optional_ptr<const BaseStatistics>> &input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
-	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	auto result = TryGetFilterStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
 	return result ? result->ToUnique() : nullptr;
 }
 

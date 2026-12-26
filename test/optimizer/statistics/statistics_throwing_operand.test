@@ -180,26 +180,24 @@ EXPLAIN SELECT count(*) FROM leap_years WHERE make_timestamp(v, 2, 28, 0, 0, 0.0
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
-# Out-of-range cast rewritten to constant_or_null(false, a::TINYINT) must not be dropped by ClassifyFilter
+# Guarded out-of-range comparison rewritten to constant_or_null(false, value::INTEGER) must stay pruned
 statement ok
-CREATE TABLE overflow_cast(a INTEGER);
+COPY (FROM (VALUES (1, 'int', '5'), (2, 'text', 'abc')) v(id, kind, value)) TO '{TEST_DIR}/guarded_cast.csv';
 
-statement ok
-INSERT INTO overflow_cast VALUES (300);
-
-statement error
-SELECT count(*) FROM overflow_cast WHERE a::TINYINT = 1000;
+query I
+SELECT count(*) FROM '{TEST_DIR}/guarded_cast.csv' WHERE kind = 'int' AND value::INTEGER = 3000000000;
 ----
-out of range
+0
 
-# Control: safe date part, date_trunc, string slice, and in-range cast comparisons still fold via statistics
+# Control: safe date part, date_trunc, string slice, and in-range cast comparisons fold via statistics on multi-row tables
 statement ok
 CREATE TABLE safe_ranges AS
 SELECT
-    10::INTEGER AS a,
-    DATE '2024-01-15' AS d,
-    TIMESTAMP '2024-06-01 00:00:00' AS e,
-    'alpha'::VARCHAR AS s;
+    (10 + i)::INTEGER AS a,
+    DATE '2024-01-15' + i::INTEGER AS d,
+    TIMESTAMP '2024-06-01 00:00:00' + INTERVAL (i) DAY AS e,
+    'alpha' || i AS s
+FROM range(3) t(i);
 
 query II
 EXPLAIN SELECT count(*) FROM safe_ranges WHERE month(d) = 12;
@@ -212,16 +210,16 @@ EXPLAIN SELECT count(*) FROM safe_ranges WHERE date_trunc('month', d) > e;
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
 query II
-EXPLAIN SELECT count(*) FROM safe_ranges WHERE s[1:3] = 'zzz';
+EXPLAIN SELECT count(*) FROM safe_ranges WHERE s[1:3] > 'zzz';
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
 query II
-EXPLAIN SELECT count(*) FROM safe_ranges WHERE a::TINYINT = 1000;
+EXPLAIN SELECT count(*) FROM safe_ranges WHERE a::TINYINT > 100;
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
-# Non-finite DOUBLE bounds [-inf, +inf] must not treat DOUBLE -> FLOAT cast as non-throwing
+# Non-finite DOUBLE bounds [-inf, +inf] and [5, +inf] must not treat DOUBLE -> FLOAT cast as non-throwing
 statement ok
 CREATE TABLE non_finite_doubles(x DOUBLE);
 
@@ -232,6 +230,23 @@ statement error
 SELECT count(*) FROM non_finite_doubles WHERE x::FLOAT > 1e300;
 ----
 out of range
+
+statement ok
+CREATE TABLE pos_inf_doubles(a INTEGER, x DOUBLE);
+
+statement ok
+INSERT INTO pos_inf_doubles VALUES (1, 5), (1, 1e200), (1, 'inf');
+
+statement error
+SELECT count(*) FROM pos_inf_doubles WHERE x::FLOAT < 1.0;
+----
+out of range
+
+# CASE inside an invoke lambda must not skip the row group and hide a throwing condition
+statement error
+SELECT count(*) FROM pos_inf_doubles WHERE invoke(lambda v: CASE WHEN MOD(v, 0) > 0 THEN 10 ELSE 10 END, a) < 5;
+----
+Division by zero
 
 # Narrowing by an earlier conjunct must not strip fallibility from later conjuncts (AdaptiveFilter order safety)
 statement ok

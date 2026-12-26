@@ -66,3 +66,25 @@ SELECT count(*) FROM case_pruning
 WHERE (CASE WHEN x % 2 = 0 THEN x ELSE 0 END) > 1000000;
 ----
 0
+
+# Statically fallible date functions proven non-throwing over row-group bounds still prune row groups
+statement ok
+CREATE TABLE case_dates AS
+SELECT DATE '2000-01-01' + i::INTEGER AS d
+FROM range(6144) r(i);
+
+statement ok
+CHECKPOINT;
+
+query II
+EXPLAIN ANALYZE
+SELECT count(*) FROM case_dates
+WHERE (CASE WHEN month(d) >= 4 THEN year(d) ELSE year(d) - 1 END) = 2015;
+----
+analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
+
+query I
+SELECT count(*) FROM case_dates
+WHERE (CASE WHEN month(d) >= 4 THEN year(d) ELSE year(d) - 1 END) = 2015;
+----
+366
