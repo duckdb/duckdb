@@ -23,13 +23,6 @@ class DuckCatalog;
 class ClientContext;
 class DependencyEntry;
 class LogicalDependencyList;
-struct AlterForeignKeyInfo;
-class SchemaCatalogEntry;
-
-struct PendingForeignKeyDrop {
-	reference<SchemaCatalogEntry> schema;
-	vector<unique_ptr<AlterForeignKeyInfo>> fk_alters;
-};
 
 // The subject of this dependency
 struct DependencySubject {
@@ -150,7 +143,7 @@ private:
 	//! Returns the objects that should be dropped alongside the object
 	catalog_entry_set_t CheckDropDependencies(CatalogTransaction transaction, CatalogEntry &object, bool cascade);
 	void DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade,
-	                vector<PendingForeignKeyDrop> &pending_fk_drops);
+	                catalog_entry_vector_t &dropped_entries);
 	void AlterObject(CatalogTransaction transaction, CatalogEntry &old_obj, CatalogEntry &new_obj, AlterInfo &info);
 
 private:

@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry_map.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/pair.hpp"
@@ -22,7 +23,6 @@
 namespace duckdb {
 struct AlterInfo;
 struct ChangeOwnershipInfo;
-struct PendingForeignKeyDrop;
 struct SimilarCatalogEntry;
 
 class ClientContext;
@@ -149,9 +149,9 @@ public:
 
 private:
 	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
-	                      bool allow_drop_internal, vector<PendingForeignKeyDrop> &pending_fk_drops);
+	                      bool allow_drop_internal, catalog_entry_vector_t &dropped_entries);
 	bool DropEntry(CatalogTransaction transaction, const Identifier &name, bool cascade, bool allow_drop_internal,
-	               vector<PendingForeignKeyDrop> &pending_fk_drops);
+	               catalog_entry_vector_t &dropped_entries);
 	//! Given a root entry, gets the entry valid for this transaction, 'visible' is used to indicate whether the entry
 	//! is actually visible to the transaction
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current, bool &visible);

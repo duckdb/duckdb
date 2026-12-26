@@ -1425,6 +1425,9 @@ unique_ptr<CatalogEntry> DuckTableEntry::DropForeignKeyConstraint(AlterForeignKe
 		}
 		remaining_constraints.push_back(std::move(constraint));
 	}
+	if (remaining_constraints.size() == table_constraints.size()) {
+		return nullptr;
+	}
 	table_constraints = std::move(remaining_constraints);
 
 	auto bound_create_info = Binder::BindCreateTableCheckpoint(std::move(create_info), schema);

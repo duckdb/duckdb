@@ -17,7 +17,6 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/trigger_catalog_entry.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
-#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/catalog/dependency_catalog_set.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 
@@ -709,7 +708,7 @@ catalog_entry_set_t DependencyManager::CheckDropDependencies(CatalogTransaction 
 }
 
 void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry &object, bool cascade,
-                                   vector<PendingForeignKeyDrop> &pending_fk_drops) {
+                                   catalog_entry_vector_t &dropped_entries) {
 	if (IsSystemEntry(object)) {
 		// Don't do anything for this
 		return;
@@ -723,14 +722,8 @@ void DependencyManager::DropObject(CatalogTransaction transaction, CatalogEntry 
 		auto &entry = entry_ref.get();
 		auto set = entry.set;
 		D_ASSERT(set);
-		if (!set->DropEntry(transaction, entry.name, cascade, false, pending_fk_drops)) {
-			continue;
-		}
-		if (entry.type == CatalogType::TABLE_ENTRY) {
-			auto fk_alters = entry.Cast<TableCatalogEntry>().GetForeignKeyAlters(AlterForeignKeyType::AFT_DELETE);
-			if (!fk_alters.empty()) {
-				pending_fk_drops.push_back({entry.ParentSchema(), std::move(fk_alters)});
-			}
+		if (set->DropEntry(transaction, entry.name, cascade, false, dropped_entries)) {
+			dropped_entries.push_back(entry);
 		}
 	}
 }
