@@ -101,8 +101,8 @@ void AdaptiveFilter::PlanNextSwap() {
 	D_ASSERT(right_random_border > 0);
 	if (!generator) {
 		// An explicit seed skips the entropy source and varies by instance and time.
-		const auto seed = CombineHash(Hash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this))),
-		                              Hash(TimePoint::GetTickMs()));
+		const auto seed =
+		    CombineHash(Hash(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(this))), Hash(TimePoint::GetTickMs()));
 		generator = make_uniq<RandomEngine>(UnsafeNumericCast<int64_t>(seed >> 1));
 	}
 	auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
