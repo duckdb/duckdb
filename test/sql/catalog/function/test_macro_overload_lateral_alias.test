@@ -255,3 +255,107 @@ query I
 SELECT r IS NOT NULL FROM (SELECT random() AS r WHERE m_ignore(r) = 'any');
 ----
 true
+
+# Macros inside HAVING aggregates resolve table columns rather than SELECT aliases
+statement ok
+CREATE MACRO cents(x INTEGER) AS x, (x) AS CAST(round(x * 100) AS INTEGER);
+
+statement ok
+CREATE TABLE sales(k INT, v INT);
+
+statement ok
+INSERT INTO sales VALUES (1, 60), (1, 50), (2, 10);
+
+query II
+SELECT k, avg(v) AS v FROM sales GROUP BY k HAVING sum(cents(v)) > 100 ORDER BY k;
+----
+1	55.0
+
+query II
+SELECT k, avg(v) AS v FROM sales GROUP BY k HAVING sum(v) FILTER (WHERE cents(v) > 55) > 0 ORDER BY k;
+----
+1	55.0
+
+# Constant aliases preserve foldable values for functions requiring constant arguments (e.g. strftime)
+statement ok
+CREATE MACRO label(x VARCHAR) AS x;
+
+query II
+SELECT '%Y-%m'::VARCHAR AS fmt, label(strftime(DATE '2024-05-09', fmt));
+----
+%Y-%m	2024-05
+
+query III
+SELECT '%Y-%m'::VARCHAR AS fmt, fmt AS fmt2, label(strftime(DATE '2024-05-09', fmt2));
+----
+%Y-%m	%Y-%m	2024-05
+
+query I
+SELECT '%Y-%m'::VARCHAR AS fmt WHERE label(strftime(DATE '2024-05-09', fmt)) = '2024-05';
+----
+%Y-%m
+
+# QUALIFY resolves window/aggregate alias types and gives enclosing columns precedence over local aliases
+statement ok
+CREATE MACRO m_qual(x INTEGER) AS 'int', (x) AS 'any';
+
+query I
+SELECT row_number() OVER () AS rn QUALIFY m_qual(rn) = 'any';
+----
+1
+
+query II
+SELECT k, sum(v) AS s FROM agg_t GROUP BY k QUALIFY row_number() OVER (ORDER BY k) = 1 AND m_qual(s) = 'any';
+----
+1	5.64
+
+query I
+SELECT (SELECT 'local' AS value QUALIFY row_number() OVER () = 1 AND m_qual(value) = 'int') FROM (VALUES (1)) o(value);
+----
+local
+
+query I
+SELECT (SELECT 'local' AS value QUALIFY row_number() OVER () = 1 AND m_qual(alias.value) = 'any') FROM (VALUES (1)) o(value);
+----
+local
+
+# Aliases defined by subqueries and subqueries referencing outer SELECT aliases
+statement ok
+CREATE MACRO norm(x VARCHAR) AS lower(x);
+
+query II
+SELECT 'Hello' AS a, (SELECT a) AS b WHERE norm(b) = 'hello';
+----
+Hello	Hello
+
+query II
+SELECT 'Hello' AS a, norm((SELECT a));
+----
+Hello	hello
+
+# MATCH_RECOGNIZE measures referencing earlier measures through typed macros
+statement ok
+CREATE MACRO only_dbl(x DOUBLE) AS x;
+
+query III
+SELECT * FROM (VALUES ('a', 1, 10.5::DOUBLE)) t(sym, i, price)
+MATCH_RECOGNIZE (PARTITION BY sym ORDER BY i MEASURES LAST(price) AS p, only_dbl(p) AS q PATTERN (A) DEFINE A AS true);
+----
+a	10.5	10.5
+
+# Deep alias chains in WHERE stay linear (cached speculative alias resolution)
+statement ok
+CREATE MACRO pick(x INTEGER) AS x, (x) AS x;
+
+query I
+SELECT a24 FROM (
+    SELECT 1 AS a0,
+        pick(a0) AS a1, pick(a1) AS a2, pick(a2) AS a3, pick(a3) AS a4, pick(a4) AS a5,
+        pick(a5) AS a6, pick(a6) AS a7, pick(a7) AS a8, pick(a8) AS a9, pick(a9) AS a10,
+        pick(a10) AS a11, pick(a11) AS a12, pick(a12) AS a13, pick(a13) AS a14, pick(a14) AS a15,
+        pick(a15) AS a16, pick(a16) AS a17, pick(a17) AS a18, pick(a18) AS a19, pick(a19) AS a20,
+        pick(a20) AS a21, pick(a21) AS a22, pick(a22) AS a23, pick(a23) AS a24
+    WHERE pick(a24) = 1
+);
+----
+1

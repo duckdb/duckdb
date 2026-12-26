@@ -22,6 +22,13 @@ namespace duckdb {
 
 namespace {
 
+unique_ptr<Expression> MakeSpeculativeAliasExpression(const Expression &bound_expr) {
+	if (bound_expr.IsFoldable()) {
+		return bound_expr.Copy();
+	}
+	return make_uniq<BoundReferenceExpression>(bound_expr.GetReturnType(), 0ULL);
+}
+
 //! Speculative ExpressionBinder used during macro overload selection to determine argument types.
 //! Resolves SELECT-list aliases through the calling binder without mutating binder or SelectBindState state.
 class MacroArgBinder : public ExpressionBinder {
@@ -59,18 +66,35 @@ public:
 		if (!calling_binder) {
 			return false;
 		}
+		if (calling_binder->PreferEnclosingColumnOverAlias()) {
+			if (!colref.IsQualified()) {
+				auto value_function = GetSQLValueFunction(colref.GetColumnName());
+				if (value_function) {
+					result = BindExpression(*value_function, depth);
+					return true;
+				}
+			}
+			if (ScopeCount() > 1) {
+				auto outer_result = BindInEnclosingScope(colref, depth, ErrorData(ExceptionType::BINDER, "not found"));
+				if (!outer_result.HasError() && outer_result.expression) {
+					result = std::move(outer_result);
+					return true;
+				}
+			}
+		}
 		optional_idx alias_index;
 		optional_ptr<const ParsedExpression> alias_expr;
-		LogicalType bound_type = LogicalType::INVALID;
-		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_type)) {
+		optional_ptr<const Expression> bound_expr;
+		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_expr)) {
 			return false;
 		}
 		// Already-bound non-literal expressions (including aggregates, windows, and complex chains) already have
-		// their exact return type; only re-bind constants/column refs to preserve literal narrowing semantics.
-		if (bound_type.id() != LogicalTypeId::INVALID &&
+		// their exact return type (and constant values when foldable); only re-bind constants/column refs to
+		// preserve literal/NULL typing semantics.
+		if (bound_expr &&
 		    (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
 		                     alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
-			result = BindResult(make_uniq<BoundReferenceExpression>(std::move(bound_type), 0ULL));
+			result = BindResult(MakeSpeculativeAliasExpression(*bound_expr));
 			return true;
 		}
 		if (alias_index.IsValid()) {
@@ -84,19 +108,30 @@ public:
 		if (alias_index.IsValid()) {
 			visited_select_indexes.erase(alias_index.GetIndex());
 		}
-		if ((!alias_expr || result.HasError()) && bound_type.id() != LogicalTypeId::INVALID) {
-			result = BindResult(make_uniq<BoundReferenceExpression>(std::move(bound_type), 0ULL));
+		if ((!alias_expr || result.HasError()) && bound_expr) {
+			result = BindResult(MakeSpeculativeAliasExpression(*bound_expr));
+		} else if (!bound_expr && depth == 0 && (!lambda_bindings || lambda_bindings->empty()) &&
+		           alias_index.IsValid() && !result.HasError() && result.expression) {
+			calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(),
+			                                      MakeSpeculativeAliasExpression(*result.expression));
 		}
 		return true;
 	}
 
+	bool ClaimsAlias(const ColumnRefExpression &colref) override {
+		optional_idx alias_index;
+		optional_ptr<const ParsedExpression> alias_expr;
+		optional_ptr<const Expression> bound_expr;
+		return TryResolveSpeculativeAlias(colref, 0, alias_index, alias_expr, bound_expr);
+	}
+
 	bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
 	                                optional_ptr<const ParsedExpression> &alias_expr,
-	                                LogicalType &bound_type) const override {
+	                                optional_ptr<const Expression> &bound_expr) const override {
 		if (!calling_binder) {
 			return false;
 		}
-		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_type)) {
+		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_expr)) {
 			return false;
 		}
 		if (alias_index.IsValid() &&
@@ -108,6 +143,16 @@ public:
 
 	bool PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const override {
 		return calling_binder && calling_binder->PreferSpeculativeAliasOverColumn(colref, depth);
+	}
+
+	bool PreferEnclosingColumnOverAlias() const override {
+		return calling_binder && calling_binder->PreferEnclosingColumnOverAlias();
+	}
+
+	void CacheSpeculativeAlias(idx_t alias_index, unique_ptr<Expression> expr) const override {
+		if (calling_binder) {
+			calling_binder->CacheSpeculativeAlias(alias_index, std::move(expr));
+		}
 	}
 
 private:

@@ -39,7 +39,7 @@ bool WhereBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 
 bool WhereBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
                                              optional_ptr<const ParsedExpression> &alias_expr,
-                                             LogicalType &bound_type) const {
+                                             optional_ptr<const Expression> &bound_expr) const {
 	if (!column_alias_binder) {
 		return false;
 	}
@@ -52,7 +52,15 @@ bool WhereBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, 
 	if (idx.GetIndex() < bind_state.original_expressions.size()) {
 		alias_expr = bind_state.original_expressions[idx.GetIndex()].get();
 	}
+	auto cache_entry = speculative_alias_cache.find(idx.GetIndex());
+	if (cache_entry != speculative_alias_cache.end()) {
+		bound_expr = cache_entry->second.get();
+	}
 	return true;
+}
+
+void WhereBinder::CacheSpeculativeAlias(idx_t alias_index, unique_ptr<Expression> expr) const {
+	speculative_alias_cache[alias_index] = std::move(expr);
 }
 
 } // namespace duckdb

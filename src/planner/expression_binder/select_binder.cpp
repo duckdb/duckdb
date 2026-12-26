@@ -42,7 +42,7 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 
 bool SelectBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
                                               optional_ptr<const ParsedExpression> &alias_expr,
-                                              LogicalType &bound_type) const {
+                                              optional_ptr<const Expression> &bound_expr) const {
 	if (!ExpressionBinder::IsPotentialAlias(colref)) {
 		return false;
 	}
@@ -59,7 +59,7 @@ bool SelectBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref,
 	if (idx < node.bind_state.original_expressions.size()) {
 		alias_expr = node.bind_state.original_expressions[idx].get();
 	}
-	bound_type = TryGetBoundAliasType(idx);
+	bound_expr = TryGetBoundAliasExpression(idx);
 	return true;
 }
 
