@@ -341,8 +341,8 @@ struct RLEScanState : public SegmentScanState {
 		}
 
 		//! Validate through the requested remaining-row count before decoding.
-		template <idx_t BATCH_SIZE = 32, class CALLBACK>
-		void ValidateUntil(idx_t remaining, CALLBACK on_batch) {
+		template <idx_t BATCH_SIZE = 32, class FUNC>
+		void ValidateUntil(idx_t remaining, FUNC on_batch) {
 			while (unvalidated_row_count > remaining && entry_capacity - validated_entry_count >= BATCH_SIZE) {
 				uint32_t batch_count = 0;
 				for (idx_t i = 0; i < BATCH_SIZE; i++) {

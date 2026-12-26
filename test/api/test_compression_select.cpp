@@ -640,7 +640,7 @@ TEST_CASE("RLE skip checkpoints handle empty runs and repeated forward skips", "
 		counts[i] = 2;
 		expected.insert(expected.end(), 2, NumericCast<int32_t>(i + 1));
 	}
-	const auto row_count = expected.size();
+	const idx_t row_count = expected.size();
 	auto segment = MakeRLETestSegment(db, function, counts, row_count);
 
 	for (const idx_t target : {idx_t(0), idx_t(127), idx_t(128), idx_t(129), idx_t(320), row_count - 1}) {
