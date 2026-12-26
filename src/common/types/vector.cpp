@@ -303,9 +303,6 @@ void Vector::AddAuxiliaryData(unique_ptr<AuxiliaryDataHolder> data) {
 }
 
 void Vector::AddHeapReference(const Vector &other) {
-	if (!other.buffer) {
-		return;
-	}
 	if (other.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
 		AddHeapReference(DictionaryVector::Child(other));
 		return;

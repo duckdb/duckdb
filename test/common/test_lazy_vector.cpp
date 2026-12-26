@@ -1009,42 +1009,24 @@ TEST_CASE("StringVector avoids allocating a StringHeap for inlined strings", "[l
 			Vector scratch(LogicalType::VARCHAR, nullptr);
 			auto inlined_str = StringVector::AddString(scratch, inlined);
 			REQUIRE(inlined_str.GetString() == inlined);
-			REQUIRE(scratch.GetBufferRef().get() == nullptr);
+			REQUIRE(scratch.GetBufferRef().get() != nullptr);
+			REQUIRE(scratch.Buffer().GetAuxiliaryData().get() == nullptr);
 			StringVector::AddHeapReference(ref_target, scratch);
 			REQUIRE(ref_target.Buffer().GetAuxiliaryData().get() == nullptr);
 
 			auto heap_str = StringVector::AddString(scratch, non_inlined);
-			REQUIRE(scratch.GetBufferRef().get() != nullptr);
+			REQUIRE(scratch.Buffer().GetAuxiliaryData().get() != nullptr);
 			FlatVector::GetDataMutable<string_t>(ref_target)[0] = heap_str;
 			FlatVector::SetSize(ref_target, 1);
 			StringVector::AddHeapReference(ref_target, scratch);
 		}
 		REQUIRE(ref_target.Buffer().GetAuxiliaryData().get() != nullptr);
 		REQUIRE(ref_target.GetValue(0) == Value(non_inlined));
-	}
 
-	SECTION("VectorStringBuffer constructors defer heap allocation") {
-		auto state = make_uniq<LazyAllocationState>();
-		auto &allocations = *state;
-		Allocator allocator(LazyAllocationState::Allocate, LazyAllocationState::Free, LazyAllocationState::Reallocate,
-		                    std::move(state));
-		{
-			auto empty_buf = make_buffer<VectorStringBuffer>(allocator);
-			REQUIRE(empty_buf->GetAuxiliaryData().get() == nullptr);
-			REQUIRE(allocations.allocations == 0);
-			auto empty_heap_str = empty_buf->GetHeap().AddBlob(non_inlined);
-			REQUIRE(empty_heap_str.GetString() == non_inlined);
-			REQUIRE(allocations.allocations > 0);
-
-			auto before_owned = allocations.allocations.load();
-			auto owned_data = allocator.Allocate(sizeof(string_t) * 2);
-			auto owned_buf = make_buffer<VectorStringBuffer>(std::move(owned_data), count_t(2));
-			REQUIRE(owned_buf->GetAuxiliaryData().get() == nullptr);
-			REQUIRE(allocations.allocations == before_owned + 1);
-			auto owned_heap_str = owned_buf->GetHeap().AddBlob(non_inlined);
-			REQUIRE(owned_heap_str.GetString() == non_inlined);
-			REQUIRE(allocations.allocations > before_owned + 1);
-		}
-		REQUIRE(allocations.live_bytes == 0);
+		Vector null_buf_target(LogicalType::VARCHAR, nullptr);
+		StringVector::AddString(null_buf_target, inlined);
+		Vector long_source(Value(non_inlined), count_t(1));
+		StringVector::AddHeapReference(null_buf_target, long_source);
+		REQUIRE(null_buf_target.Buffer().GetAuxiliaryData().get() != nullptr);
 	}
 }
