@@ -1,5 +1,5 @@
 # name: test/sql/prepared/prepared_rebind_macro_view.test
-# description: Prepared statements are re-bound when a macro or view they use is replaced or dropped
+# description: Prepared statements are re-bound when a macro or view they use is replaced or dropped, or when the search path changes
 # group: [prepared]
 
 statement ok
@@ -85,3 +85,377 @@ query I
 EXECUTE qtm;
 ----
 2
+
+statement ok
+CREATE SCHEMA s1;
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+CREATE VIEW s1.path_v AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW s2.path_v AS SELECT 2 AS i;
+
+statement ok
+CREATE MACRO s2.abs(x) AS 42;
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE q_path AS SELECT i FROM path_v;
+
+statement ok
+PREPARE q_abs AS SELECT abs(-1);
+
+statement ok
+SET schema = 's2';
+
+query I
+EXECUTE q_path;
+----
+2
+
+query I
+EXECUTE q_abs;
+----
+42
+
+# a path change in a transaction that rolls back stays, as for a direct query
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE q_rollback AS SELECT i FROM path_v;
+
+statement ok
+BEGIN;
+
+statement ok
+SET schema = 's2';
+
+statement ok
+ROLLBACK;
+
+query I
+EXECUTE q_rollback;
+----
+2
+
+# a change of a later search path entry binds the statement again
+statement ok
+SET search_path = 'main,s1';
+
+statement ok
+PREPARE q_later AS SELECT i FROM path_v;
+
+statement ok
+SET search_path = 'main,s2';
+
+query I
+EXECUTE q_later;
+----
+2
+
+# a parameter that filter pushdown invalidates on the new path is bound with its value
+statement ok
+CREATE MACRO s1.duckdb_tables() AS TABLE SELECT 'path_missing' AS table_name;
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE q_pushdown AS SELECT count(*) FROM duckdb_tables() WHERE table_name = $1::VARCHAR;
+
+statement ok
+SET schema = 's2';
+
+query I
+EXECUTE q_pushdown('path_missing');
+----
+0
+
+# a path whose binding leaves the parameter untyped keeps the old types, so the earlier path reuses a plan again
+statement ok
+CREATE MACRO s1.path_f(x) AS lower(x);
+
+statement ok
+CREATE MACRO s2.path_f(x) AS x;
+
+statement ok
+SET schema = 's1';
+
+statement ok
+PREPARE q_untyped AS SELECT path_f($1);
+
+statement ok
+SET schema = 's2';
+
+query T
+EXECUTE q_untyped('B');
+----
+B
+
+statement ok
+SET schema = 's1';
+
+statement ok
+EXECUTE q_untyped('C');
+
+query T
+SELECT result_types::VARCHAR FROM duckdb_prepared_statements() WHERE name = 'q_untyped';
+----
+[VARCHAR]
+
+# a statement that binds with its values at every execution binds with them on the new path, so date_part sees a constant part
+statement ok
+CREATE SCHEMA d1_part;
+
+statement ok
+CREATE TABLE d1_part.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+PREPARE q_part AS SELECT (date_part($1::VARCHAR, d) // 2)::VARCHAR AS r FROM d1_part.dates;
+
+statement ok
+SET schema = 'd1_part';
+
+query T
+EXECUTE q_part('year');
+----
+1011
+
+# a statement that binds with its values on a path where it never kept a plan keeps binding with them there
+statement ok
+CREATE SCHEMA d1_tdates;
+
+statement ok
+CREATE SCHEMA d1_vdates;
+
+statement ok
+CREATE TABLE d1_tdates.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+CREATE VIEW d1_vdates.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+SET schema = 'd1_tdates';
+
+statement ok
+PREPARE q_stable AS SELECT (date_part($1::VARCHAR, d) // 2)::VARCHAR AS r FROM dates;
+
+statement ok
+SET schema = 'd1_vdates';
+
+query T
+EXECUTE q_stable('year');
+----
+1011
+
+query T
+EXECUTE q_stable('year');
+----
+1011
+
+# back on the path of the plan it kept last, with nothing that plan read changed, the statement runs a plan with slots there again
+statement ok
+CREATE SCHEMA d1_pa;
+
+statement ok
+CREATE SCHEMA d1_pb;
+
+statement ok
+CREATE VIEW d1_pa.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+CREATE TABLE d1_pb.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+CREATE SCHEMA d1_pc;
+
+statement ok
+CREATE TABLE d1_pc.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+SET schema = 'd1_pa';
+
+statement ok
+PREPARE q_pa AS SELECT (date_part($1::VARCHAR, d) // 2)::VARCHAR AS r FROM dates;
+
+statement ok
+SET schema = 'd1_pb';
+
+query T
+EXECUTE q_pa('year');
+----
+1011.5
+
+query T
+EXECUTE q_pa('year');
+----
+1011
+
+statement ok
+SET schema = 'd1_pc';
+
+query T
+EXECUTE q_pa('year');
+----
+1011
+
+statement ok
+SET schema = 'd1_pa';
+
+query T
+EXECUTE q_pa('year');
+----
+1011.5
+
+# a catalog change since the PREPARE makes the statement bind with its values on the new path too
+statement ok
+CREATE SCHEMA d1_cat;
+
+statement ok
+CREATE SCHEMA d1_cat_other;
+
+statement ok
+CREATE VIEW d1_cat.v AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+PREPARE q_cat AS SELECT (date_part($1::VARCHAR, d) // 2)::VARCHAR AS r FROM d1_cat.v;
+
+statement ok
+CREATE OR REPLACE VIEW d1_cat.v AS SELECT DATE '2025-01-01' AS d;
+
+statement ok
+SET schema = 'd1_cat_other';
+
+query T
+EXECUTE q_cat('year');
+----
+1012
+
+# back on a path where the statement kept a plan, a binding that now binds again at every execution is not prepared again
+statement ok
+CREATE SCHEMA d1_rb1;
+
+statement ok
+CREATE SCHEMA d1_rb2;
+
+statement ok
+CREATE VIEW d1_rb1.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+CREATE TABLE d1_rb2.dates AS SELECT DATE '2023-01-01' AS d;
+
+statement ok
+CREATE MACRO d1_rb1.g() AS 0;
+
+statement ok
+CREATE MACRO d1_rb2.g() AS 0;
+
+statement ok
+SET schema = 'd1_rb1';
+
+statement ok
+PREPARE q_rb AS SELECT (date_part($1::VARCHAR, d) // 2 + g())::VARCHAR AS r FROM dates;
+
+statement ok
+SET schema = 'd1_rb2';
+
+query T
+EXECUTE q_rb('year');
+----
+1011.5
+
+statement ok
+CREATE OR REPLACE MACRO d1_rb1.g() AS (current_schema() = 'x')::INTEGER;
+
+statement ok
+SET schema = 'd1_rb1';
+
+query T
+EXECUTE q_rb('year');
+----
+1011
+
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE VIEW db1.main.path_v AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW db2.main.path_v AS SELECT 2 AS i;
+
+statement ok
+USE db1;
+
+statement ok
+PREPARE q_db AS SELECT i FROM path_v;
+
+statement ok
+USE db2;
+
+statement ok
+DETACH db1;
+
+query I
+EXECUTE q_db;
+----
+2
+
+# prepared DML that the new path makes write to another database marks that database as modified
+statement ok
+ATTACH ':memory:' AS db3;
+
+statement ok
+CREATE TABLE db2.main.path_ins (i INTEGER);
+
+statement ok
+CREATE TABLE db3.main.path_ins (i INTEGER);
+
+statement ok
+USE db3;
+
+statement ok
+PREPARE q_ins AS INSERT INTO path_ins VALUES ($1);
+
+statement ok
+EXECUTE q_ins(1);
+
+statement ok
+USE db2;
+
+statement ok
+EXECUTE q_ins(2);
+
+query TI
+SELECT 'db2', i FROM db2.main.path_ins UNION ALL SELECT 'db3', i FROM db3.main.path_ins ORDER BY ALL;
+----
+db2	2
+db3	1
+
+# prepared DML binds with its values on the new path after a change of the database it writes to, as main binds it then
+statement ok
+PREPARE q_ins_part AS INSERT INTO path_ins SELECT date_part($1::VARCHAR, DATE '2023-01-01') // 2;
+
+statement ok
+CREATE TABLE db2.main.path_other (i INTEGER);
+
+statement ok
+USE db3;
+
+statement ok
+EXECUTE q_ins_part('year');
+
+query I
+SELECT i FROM db3.main.path_ins ORDER BY ALL;
+----
+1
+1011

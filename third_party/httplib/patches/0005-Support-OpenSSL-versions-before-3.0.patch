@@ -1,0 +1,13 @@
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index 444010d7a1ea..e8b52c19d8a7 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -541,7 +541,7 @@
+ #endif
+ #define SSL_get1_peer_certificate SSL_get_peer_certificate
+ #elif OPENSSL_VERSION_NUMBER < 0x30000000L
+-#error Sorry, OpenSSL versions prior to 3.0.0 are not supported
++#define SSL_get1_peer_certificate SSL_get_peer_certificate
+ #endif
+ 
+ #endif // CPPHTTPLIB_OPENSSL_SUPPORT

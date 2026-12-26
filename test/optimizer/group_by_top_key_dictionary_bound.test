@@ -1,0 +1,74 @@
+# name: test/optimizer/group_by_top_key_dictionary_bound.test
+# description: The top-key filter compares the entries of a dictionary key with a bound that moves
+# group: [optimizer]
+
+statement ok
+SET threads=4
+
+# the columns of the build side of the join reach the filter as a dictionary of 3000 entries, more than a vector holds.
+# The names descend with k and the fact table is in the order of k, so later rows lower the bound of ORDER BY name
+statement ok
+CREATE TABLE dim AS SELECT i::INTEGER AS k, CASE WHEN i % 500 = 3 THEN NULL ELSE 'n' || lpad((2999 - i)::VARCHAR, 4, '0') END AS name, 'c' || (i % 7) AS cat FROM range(3000) r(i)
+
+statement ok
+CREATE TABLE fact AS SELECT (i // 134)::INTEGER AS k, (i % 97)::INTEGER AS v FROM range(402000) r(i)
+
+# every query runs with the rule disabled and enabled, the rewritten plan must reproduce the rows of the unmodified plan
+# and also without compressed materialization, which hands the filter a flat key on a build with assertions
+
+foreach disabled 'group_by_top_key,compressed_materialization' 'compressed_materialization' 'group_by_top_key' ''
+
+statement ok
+SET disabled_optimizers = {disabled};
+
+# the bound moves with the input
+query III nosort
+SELECT name, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY name ORDER BY name LIMIT 3
+----
+n0000	134	5622
+n0001	134	7357
+n0002	134	5988
+
+# the first rows set the bound
+query III nosort
+SELECT name, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY name ORDER BY name DESC LIMIT 3
+----
+n2999	134	5322
+n2998	134	6691
+n2997	134	6702
+
+# NULL entries of the dictionary
+query III nosort
+SELECT name, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY name ORDER BY name NULLS FIRST LIMIT 3
+----
+NULL	804	38000
+n0000	134	5622
+n0001	134	7357
+
+query III nosort
+SELECT name, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY name ORDER BY name DESC NULLS FIRST LIMIT 2 OFFSET 1
+----
+n2999	134	5322
+n2998	134	6691
+
+# many entries of the dictionary are one key
+query III nosort
+SELECT cat, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY cat ORDER BY cat LIMIT 2
+----
+c0	57486	2757364
+c1	57486	2758688
+
+query I nosort
+SELECT DISTINCT name FROM fact JOIN dim USING (k) ORDER BY name LIMIT 4
+----
+n0000
+n0001
+n0002
+n0003
+
+endloop
+
+query II
+EXPLAIN SELECT name, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY name ORDER BY name LIMIT 3
+----
+physical_plan	<REGEX>:.*Top Key Filter.*

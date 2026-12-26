@@ -21,7 +21,8 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
 	// The rule of the sniffer, which counts the lines to skip: a comment behind a delimiter does not start the line
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER)) {
+	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
+	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
@@ -84,9 +85,16 @@ void SkipScanner::FinalizeChunkProcess() {
 			Process(result);
 		}
 	}
-	// Skip the LF of a CRLF pair
-	if (state_machine->options.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
-	    states.IsCarriageReturn() && cur_buffer_handle && iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
+	// Skip the LF of a CRLF pair, which the next buffer holds when the CR ended this one
+	if (states.IsCarriageReturn() && cur_buffer_handle && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
+	    !cur_buffer_handle->is_last_buffer) {
+		cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
+		if (cur_buffer_handle) {
+			iterator.pos.buffer_pos = 0;
+			buffer_handle_ptr = cur_buffer_handle->Ptr();
+		}
+	}
+	if (states.IsCarriageReturn() && cur_buffer_handle && iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 	    buffer_handle_ptr[iterator.pos.buffer_pos] == '\n') {
 		iterator.pos.buffer_pos++;
 	}
