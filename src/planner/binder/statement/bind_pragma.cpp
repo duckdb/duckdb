@@ -60,6 +60,12 @@ BoundStatement Binder::Bind(PragmaStatement &stmt) {
 	// bind the pragma function
 	QueryErrorContext error_context(stmt.stmt_location);
 	auto bound_info = BindPragma(*stmt.info, error_context);
+	if (bound_info->function.query) {
+		// query pragmas are expanded only when they are run as a standalone statement
+		throw BinderException("PRAGMA %s expands into other statements and cannot be used inside another statement "
+		                      "(such as EXPLAIN) - run it as a standalone statement instead",
+		                      stmt.info->name.GetIdentifierName());
+	}
 	if (!bound_info->function.function) {
 		throw BinderException("PRAGMA function does not have a function specified");
 	}
