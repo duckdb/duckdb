@@ -582,6 +582,7 @@ bool UnnestRewriter::RewriteCTECandidate(unique_ptr<LogicalOperator> &root, uniq
 		return false;
 	}
 	idx_t other_side = 1 - domain_side.GetIndex();
+	auto domain_ref_bindings = join.children[domain_side.GetIndex()]->GetColumnBindings();
 
 	if (join.children[other_side]->type == LogicalOperatorType::LOGICAL_GET &&
 	    !ConvertCTETableInOutUnnest(context, root, join.children[other_side], dedup_cte.table_index)) {
@@ -611,21 +612,35 @@ bool UnnestRewriter::RewriteCTECandidate(unique_ptr<LogicalOperator> &root, uniq
 
 	delim_columns = std::move(candidate_delim_columns);
 	GetLHSExpressions(*domain_cte.children[0]);
+	if (domain_ref_bindings.size() != lhs_bindings.size()) {
+		delim_columns.clear();
+		lhs_bindings.clear();
+		return false;
+	}
+
+	ColumnBindingReplacer domain_ref_replacer;
+	for (idx_t binding_idx = 0; binding_idx < lhs_bindings.size(); binding_idx++) {
+		domain_ref_replacer.replacement_bindings.emplace_back(
+		    domain_ref_bindings[binding_idx], lhs_bindings[binding_idx].binding, lhs_bindings[binding_idx].type);
+	}
+	domain_ref_replacer.VisitOperator(*domain_cte.children[1]);
+
 	overwritten_tbl_idx = dedup_ref.table_index;
 	distinct_unnest_count = dedup_ref.chunk_types.size();
 
 	unnest.children[0] = std::move(domain_cte.children[0]);
 	topmost_op.children[0] = std::move(path_to_unnest.front().get());
 
-	updater.overwritten_tbl_idx = overwritten_tbl_idx;
-	UpdateBoundUnnestBindings(updater, dedup_cte.children[1]);
-	UpdateRHSBindings(root, dedup_cte.children[1], updater);
-
 	auto replacement = std::move(domain_cte.children[1]);
 	auto &replacement_projection = replacement->Cast<LogicalProjection>();
 	auto &replacement_dedup_cte = replacement_projection.children[0]->Cast<LogicalMaterializedCTE>();
 	replacement_projection.children[0] = std::move(replacement_dedup_cte.children[1]);
 	candidate = std::move(replacement);
+
+	auto &rewritten_projection = candidate->Cast<LogicalProjection>();
+	updater.overwritten_tbl_idx = overwritten_tbl_idx;
+	UpdateBoundUnnestBindings(updater, rewritten_projection.children[0]);
+	UpdateRHSBindings(root, rewritten_projection.children[0], updater);
 
 	delim_columns.clear();
 	lhs_bindings.clear();
