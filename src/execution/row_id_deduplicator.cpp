@@ -32,20 +32,14 @@ idx_t RowIdDeduplicator::Register(DataChunk &input, idx_t row_id_start, optional
 	if (count == 0) {
 		return 0;
 	}
-	if (!hash_table && is_single_row_id) {
-		auto distinct = TryRegisterSmall(input.data[row_id_start], count, sel);
-		if (distinct.IsValid()) {
-			return distinct.GetIndex();
-		}
-	}
-	if (!hash_table) {
-		InitializeHashTable();
+	if (row_id_chunk.ColumnCount() == 0) {
+		row_id_chunk.InitializeEmpty(row_id_types);
 	}
 	for (idx_t i = 0; i < row_id_types.size(); i++) {
 		row_id_chunk.data[i].Reference(input.data[row_id_start + i]);
 	}
 	row_id_chunk.SetCardinalityUnsafe(count);
-	return RegisterHashTable(row_id_chunk, sel);
+	return Register(row_id_chunk, sel);
 }
 
 idx_t RowIdDeduplicator::Register(const Vector &row_ids, idx_t count, optional_ptr<SelectionVector> sel) {
@@ -58,8 +52,21 @@ idx_t RowIdDeduplicator::Register(const Vector &row_ids, idx_t count, optional_p
 	if (count == 0) {
 		return 0;
 	}
-	if (!hash_table && is_single_row_id) {
-		auto distinct = TryRegisterSmall(row_ids, count, sel);
+	if (row_id_chunk.ColumnCount() == 0) {
+		row_id_chunk.InitializeEmpty(row_id_types);
+	}
+	row_id_chunk.data[0].Reference(row_ids);
+	row_id_chunk.SetCardinalityUnsafe(count);
+	return Register(row_id_chunk, sel);
+}
+
+idx_t RowIdDeduplicator::Register(DataChunk &row_ids, optional_ptr<SelectionVector> sel) {
+	auto count = row_ids.size();
+	if (count == 0) {
+		return 0;
+	}
+	if (!hash_table && is_single_row_id && count <= SMALL_ID_MAX_CHUNK_SIZE) {
+		auto distinct = TryRegisterSmall(row_ids.data[0], count, sel);
 		if (distinct.IsValid()) {
 			return distinct.GetIndex();
 		}
@@ -67,9 +74,7 @@ idx_t RowIdDeduplicator::Register(const Vector &row_ids, idx_t count, optional_p
 	if (!hash_table) {
 		InitializeHashTable();
 	}
-	row_id_chunk.data[0].Reference(row_ids);
-	row_id_chunk.SetCardinalityUnsafe(count);
-	return RegisterHashTable(row_id_chunk, sel);
+	return RegisterHashTable(row_ids, sel);
 }
 
 optional_idx RowIdDeduplicator::TryRegisterSmall(const Vector &row_ids, idx_t count,

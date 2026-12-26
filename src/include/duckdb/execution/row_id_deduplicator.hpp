@@ -31,7 +31,9 @@ public:
 
 private:
 	static constexpr idx_t SMALL_ID_CAPACITY = 16;
+	static constexpr idx_t SMALL_ID_MAX_CHUNK_SIZE = 64;
 
+	idx_t Register(DataChunk &row_ids, optional_ptr<SelectionVector> sel);
 	optional_idx TryRegisterSmall(const Vector &row_ids, idx_t count, optional_ptr<SelectionVector> sel);
 	void InitializeHashTable();
 	idx_t RegisterHashTable(DataChunk &row_ids, optional_ptr<SelectionVector> sel);

@@ -295,3 +295,42 @@ TEST_CASE("Preserve input order when row ID hashes collide after hash-table prom
 	REQUIRE(first_seen.get_index(0) == 0);
 	REQUIRE(first_seen.get_index(1) == 1);
 }
+
+TEST_CASE("Keep row IDs first seen in a call that falls back on NULL", "[row_id_deduplicator]") {
+	DuckDB db;
+	Connection con(db);
+	auto &context = *con.context;
+
+	RowIdDeduplicator deduplicator(context, {LogicalType::ROW_TYPE});
+	Vector seed(LogicalType::ROW_TYPE);
+	seed.Append(Value::BIGINT(10));
+	REQUIRE(deduplicator.Register(seed, 1) == 1);
+	Vector with_null(LogicalType::ROW_TYPE);
+	with_null.Append(Value::BIGINT(20));
+	with_null.Append(Value(LogicalType::ROW_TYPE));
+	SelectionVector seen(2);
+	REQUIRE(deduplicator.Register(with_null, 2, seen) == 2);
+	REQUIRE(seen.get_index(0) == 0);
+	REQUIRE(seen.get_index(1) == 1);
+	REQUIRE(deduplicator.Register(with_null, 2) == 0);
+
+	// The same fallback through the single-column chunk overload.
+	RowIdDeduplicator chunk_deduplicator(context, {LogicalType::ROW_TYPE});
+	DataChunk chunk;
+	chunk.Initialize(context, {LogicalType::INTEGER, LogicalType::ROW_TYPE});
+	chunk.data[0].Append(Value::INTEGER(1));
+	chunk.data[1].Append(Value::BIGINT(10));
+	chunk.SetChildCardinality(1);
+	REQUIRE(chunk_deduplicator.Register(chunk, 1) == 1);
+	DataChunk chunk_with_null;
+	chunk_with_null.Initialize(context, {LogicalType::INTEGER, LogicalType::ROW_TYPE});
+	chunk_with_null.data[0].Append(Value::INTEGER(2));
+	chunk_with_null.data[1].Append(Value::BIGINT(20));
+	chunk_with_null.data[0].Append(Value::INTEGER(3));
+	chunk_with_null.data[1].Append(Value(LogicalType::ROW_TYPE));
+	chunk_with_null.SetChildCardinality(2);
+	SelectionVector chunk_seen(2);
+	REQUIRE(chunk_deduplicator.Register(chunk_with_null, 1, chunk_seen) == 2);
+	REQUIRE(chunk_seen.get_index(0) == 0);
+	REQUIRE(chunk_seen.get_index(1) == 1);
+}
