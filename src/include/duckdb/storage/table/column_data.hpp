@@ -138,6 +138,7 @@ public:
 
 	//! Whether or not the column has any updates
 	bool HasUpdates() const;
+	bool MayHaveUpdates(idx_t vector_index) const;
 	bool HasChanges(idx_t start_row, idx_t end_row) const;
 	//! Whether or not the column has changes at this level
 	bool HasChanges() const;
@@ -147,7 +148,8 @@ public:
 	//! Whether or not the column has ANY updates, including in child columns
 	virtual bool HasAnyUpdates() const;
 	//! Whether or not we can scan an entire vector
-	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t scan_count, Vector &result);
+	virtual ScanVectorType GetVectorScanType(ColumnScanState &state, idx_t vector_index, idx_t scan_count,
+	                                         Vector &result);
 
 	//! Initialize prefetch state with the I/O data required to scan the rows in [start_row, end_row)
 	virtual void InitializePrefetch(PrefetchState &prefetch_state, ColumnScanState &scan_state, idx_t start_row,
@@ -269,7 +271,6 @@ protected:
 
 	void FetchUpdates(TransactionData transaction, idx_t vector_index, Vector &result, idx_t scan_count,
 	                  UpdateScanType update_type);
-	void FetchUpdateRow(TransactionData transaction, row_t row_id, Vector &result, idx_t result_idx);
 	//! Returns false without modifying state if base_vector is null and the target vector has no update node yet.
 	bool UpdateInternal(TransactionData transaction, DuckTableEntry &table_entry, idx_t column_index,
 	                    Vector &update_vector, row_t *row_ids, idx_t update_count,
@@ -291,12 +292,17 @@ protected:
 	ColumnSegmentTree data;
 
 private:
+	static uint64_t VectorUpdateBit(idx_t vector_index) {
+		return uint64_t(1) << (vector_index & 63);
+	}
+
 	//! The lock for the updates
 	mutable mutex update_lock;
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
-	//! False permits skipping update_lock. Set before construction, even if construction throws; never cleared.
-	atomic<bool> updates_may_exist {false};
+	//! Bit (vector_index mod 64) is set once that vector holds update info, and is never cleared.
+	//! A zero bit permits skipping update_lock.
+	atomic<uint64_t> updated_vectors {0};
 
 protected:
 	//! The lock for the stats
