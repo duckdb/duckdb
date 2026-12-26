@@ -86,6 +86,7 @@ static optional<Value> ConstantSQLInput(const Expression &expression, LogicalOpe
 	case LogicalOperatorType::LOGICAL_TOP_N:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_DISTINCT:
+	case LogicalOperatorType::LOGICAL_TOP_KEY_FILTER:
 		return ConstantSQLInput(expression, *input.children[0], context);
 	default:
 		return {};
