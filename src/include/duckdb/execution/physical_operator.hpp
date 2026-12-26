@@ -254,6 +254,11 @@ public:
 		return false;
 	}
 
+	//! Whether sibling scans must share the worker limit because the sink divides memory among threads.
+	virtual bool SinkUsesPerThreadMemoryLimit() const {
+		return false;
+	}
+
 	virtual OperatorPartitionInfo RequiredPartitionInfo() const {
 		return OperatorPartitionInfo::NoPartitionInfo();
 	}
