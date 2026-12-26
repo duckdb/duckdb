@@ -1,0 +1,37 @@
+# name: test/sql/copy/parquet/parquet_hive_copied_scan.test
+# description: A copy of a scan over Hive-partitioned Parquet files reads the files its consumed file filters left
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g) TO '{TEMP_DIR}/parquet_hive_copied_scan' (FORMAT parquet, PARTITION_BY (h, g));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g) TO '{TEMP_DIR}/parquet_hive_copied_scan' (FORMAT parquet, PARTITION_BY (h, g), APPEND);
+
+statement ok
+CREATE MACRO pruned_scan() AS TABLE SELECT a FROM read_parquet('{TEMP_DIR}/parquet_hive_copied_scan/*/*/*.parquet') WHERE h = 1 AND g::INTEGER = 1;
+
+statement ok
+CREATE MACRO empty_scan() AS TABLE SELECT a FROM read_parquet('{TEMP_DIR}/parquet_hive_copied_scan/*/*/*.parquet') WHERE a > 5 AND a < 3;
+
+# the file with g = 'x' is pruned by h = 1: no copy of the scan casts its g
+query II
+WITH c AS (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+80	8
+
+query II
+WITH c AS MATERIALIZED (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+80	8
+
+# the CTE is still inlined
+query II
+EXPLAIN WITH c AS (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+physical_plan	<!REGEX>:[\s\S]*CTE[\s\S]*

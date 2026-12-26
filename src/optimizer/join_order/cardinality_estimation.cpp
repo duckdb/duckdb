@@ -1535,6 +1535,7 @@ void CardinalityEstimation::Initialize(vector<RelationStats> relations,
 	for (auto &entry : stage.predicate_scopes) {
 		auto predicate = predicate_model.GetPredicateByFilterIndex(entry.first);
 		D_ASSERT(predicate && (predicate->GetFilter().must_remain_at_root || predicate->GetFilter().set.get().Empty()));
+		(void)predicate;
 		for (auto &scope : entry.second) {
 			if (HasScopedSingletonResidual(scope)) {
 				cardinalities.erase(scope);

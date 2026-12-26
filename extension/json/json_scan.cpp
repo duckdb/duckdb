@@ -14,6 +14,7 @@
 #include "json_schema_inference.hpp"
 #include "json_transform.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

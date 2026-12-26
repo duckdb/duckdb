@@ -7,6 +7,7 @@
 #include "duckdb/planner/expression/bound_unnest_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/execution/operator/projection/physical_unnest.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

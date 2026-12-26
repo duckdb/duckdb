@@ -33,6 +33,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 
