@@ -1,0 +1,356 @@
+# name: test/sql/table_function/duckdb_columns_projection.test
+# description: Test projection pushdown for duckdb_columns()
+# group: [table_function]
+
+statement ok
+ATTACH ':memory:' AS proj_db;
+
+statement ok
+CREATE SCHEMA proj_db.s;
+
+statement ok
+CREATE TABLE proj_db.s.t(
+    id INTEGER NOT NULL,
+    price DECIMAL(18, 3),
+    name VARCHAR DEFAULT 'hello',
+    gen INTEGER AS (1),
+    tiny TINYINT,
+    small SMALLINT,
+    big BIGINT,
+    huge HUGEINT,
+    flt FLOAT,
+    dbl DOUBLE
+);
+
+statement ok
+COMMENT ON COLUMN proj_db.s.t.name IS 'display name';
+
+statement ok
+CREATE VIEW proj_db.s.v (aliased_a) AS SELECT 1 AS dup, 2 AS dup, 3 AS c;
+
+statement ok
+COMMENT ON COLUMN proj_db.s.v.c IS 'view col comment';
+
+# Projection pushdown only projects requested columns
+query II
+EXPLAIN SELECT column_name FROM duckdb_columns();
+----
+physical_plan	<REGEX>:[\s\S]*Projections: column_name[\s\S]*
+
+query II
+EXPLAIN SELECT column_name FROM duckdb_columns();
+----
+physical_plan	<!REGEX>:[\s\S]*data_type[\s\S]*
+
+# count(*) uses the empty virtual column instead of scanning database_name
+query II
+EXPLAIN SELECT count(*) FROM duckdb_columns();
+----
+physical_plan	<!REGEX>:[\s\S]*database_name[\s\S]*
+
+# Filter pruning drops pushed-down filter-only columns from scan projections
+query II
+EXPLAIN SELECT column_name FROM duckdb_columns() WHERE database_name = 'proj_db' AND table_name = 't';
+----
+physical_plan	<REGEX>:[\s\S]*Projections: column_name[\s\S]*
+
+query II
+EXPLAIN SELECT column_name FROM duckdb_columns() WHERE database_name = 'proj_db' AND table_name = 't';
+----
+physical_plan	<!REGEX>:[\s\S]*Projections:[\s\S]*(database_name|table_name)[\s\S]*Filters:[\s\S]*
+
+# Empty-column count matches scanning a non-null projected column
+query I
+SELECT count(*) = (SELECT count(column_index) FROM duckdb_columns()) FROM duckdb_columns();
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'proj_db';
+----
+13
+
+query I
+SELECT sum(1) FROM duckdb_columns() WHERE database_name = 'proj_db';
+----
+13
+
+# Reordered and duplicate projections on a view with aliases and duplicate names
+query TTT
+SELECT column_name, table_name, column_name
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 'v'
+ORDER BY column_index;
+----
+aliased_a	v	aliased_a
+dup_1	v	dup_1
+c	v	c
+
+# Comments on table and view columns
+query TTT
+SELECT table_name, column_name, comment
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND comment IS NOT NULL
+ORDER BY table_name, column_index;
+----
+t	name	display name
+v	c	view col comment
+
+# Nullability, defaults and generated columns projected independently
+query TTIT
+SELECT column_name, column_default, is_generated, generation_expression
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 't' AND column_index <= 4
+ORDER BY column_index;
+----
+id	NULL	false	NULL
+price	NULL	false	NULL
+name	'hello'	false	NULL
+gen	CAST(1 AS INTEGER)	true	CAST(1 AS INTEGER)
+
+query TI
+SELECT column_name, is_nullable
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 't' AND column_index <= 4
+ORDER BY column_index;
+----
+id	false
+price	true
+name	true
+gen	true
+
+# Numeric precision, radix and scale across all supported numeric types and VARCHAR
+query TIIII
+SELECT column_name, numeric_precision, numeric_precision_radix, numeric_scale, character_maximum_length
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 't'
+ORDER BY column_index;
+----
+id	32	2	0	NULL
+price	18	10	3	NULL
+name	NULL	NULL	NULL	NULL
+gen	32	2	0	NULL
+tiny	8	2	0	NULL
+small	16	2	0	NULL
+big	64	2	0	NULL
+huge	128	2	0	NULL
+flt	24	2	0	NULL
+dbl	53	2	0	NULL
+
+# Non-identity filters stay above the scan and return exact results
+query TT
+SELECT table_name, column_name
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND is_nullable = false
+ORDER BY ALL;
+----
+t	id
+
+query TT
+SELECT table_name, column_name
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND data_type = 'VARCHAR'
+ORDER BY ALL;
+----
+t	name
+
+query T
+SELECT column_name
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND is_generated
+ORDER BY column_index;
+----
+gen
+
+# Every projected column matches SELECT * for both tables and views
+statement ok
+CREATE TEMP TABLE captured_cols AS
+SELECT * FROM duckdb_columns() WHERE database_name = 'proj_db';
+
+query I
+SELECT count(*) FROM captured_cols;
+----
+13
+
+query I
+SELECT count(*)
+FROM captured_cols c
+FULL OUTER JOIN (
+    SELECT database_name, database_oid, schema_name, schema_oid, table_name, table_oid,
+           column_name, column_index, comment, internal, column_default, is_nullable,
+           data_type, data_type_id, character_maximum_length, numeric_precision,
+           numeric_precision_radix, numeric_scale, tags, is_generated, generation_expression
+    FROM duckdb_columns()
+    WHERE database_name = 'proj_db'
+) d USING (table_oid, column_index)
+WHERE c.table_oid IS NULL OR d.table_oid IS NULL
+   OR (c.database_name, c.database_oid, c.schema_name, c.schema_oid, c.table_name,
+       c.column_name, c.comment, c.internal, c.column_default, c.is_nullable,
+       c.data_type, c.data_type_id, c.character_maximum_length, c.numeric_precision,
+       c.numeric_precision_radix, c.numeric_scale, c.tags, c.is_generated, c.generation_expression)
+      IS DISTINCT FROM
+      (d.database_name, d.database_oid, d.schema_name, d.schema_oid, d.table_name,
+       d.column_name, d.comment, d.internal, d.column_default, d.is_nullable,
+       d.data_type, d.data_type_id, d.character_maximum_length, d.numeric_precision,
+       d.numeric_precision_radix, d.numeric_scale, d.tags, d.is_generated, d.generation_expression);
+----
+0
+
+# Subset projections match SELECT * as well
+query I
+SELECT count(*)
+FROM captured_cols c
+FULL OUTER JOIN (
+    SELECT table_oid, column_index, data_type_id, cardinality(tags) AS tag_count
+    FROM duckdb_columns()
+    WHERE database_name = 'proj_db'
+) d USING (table_oid, column_index)
+WHERE c.table_oid IS NULL OR d.table_oid IS NULL
+   OR c.data_type_id IS DISTINCT FROM d.data_type_id
+   OR cardinality(c.tags) IS DISTINCT FROM d.tag_count;
+----
+0
+
+# information_schema.columns and SHOW ALL TABLES through projection pushdown
+query TTTTTT
+SELECT column_name, is_nullable, data_type, is_generated, generation_expression, column_comment
+FROM information_schema.columns
+WHERE table_catalog = 'proj_db' AND table_name = 't' AND ordinal_position <= 4
+ORDER BY ordinal_position;
+----
+id	NO	INTEGER	NEVER	NULL	NULL
+price	YES	DECIMAL(18,3)	NEVER	NULL	NULL
+name	YES	VARCHAR	NEVER	NULL	display name
+gen	YES	INTEGER	ALWAYS	CAST(1 AS INTEGER)	NULL
+
+query TTT
+SELECT name, column_names, column_types
+FROM (SHOW ALL TABLES)
+WHERE database = 'proj_db' AND name = 'v';
+----
+v	[aliased_a, dup_1, c]	[INTEGER, INTEGER, INTEGER]
+
+# WITH ORDINALITY remains compatible
+query I
+SELECT count(*)
+FROM duckdb_columns() WITH ORDINALITY
+WHERE database_name = 'proj_db' AND table_name = 'v' AND ordinality > 0;
+----
+3
+
+# Prepared statements reflect subsequent DDL changes under projection pushdown
+statement ok
+PREPARE proj_cols AS
+SELECT column_name FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 't' AND column_index > 9
+ORDER BY column_index;
+
+query T
+EXECUTE proj_cols;
+----
+dbl
+
+statement ok
+ALTER TABLE proj_db.s.t ADD COLUMN extra BIGINT;
+
+query T
+EXECUTE proj_cols;
+----
+dbl
+extra
+
+statement ok
+ALTER TABLE proj_db.s.t DROP COLUMN extra;
+
+query T
+EXECUTE proj_cols;
+----
+dbl
+
+# Fully aliased view avoids column name deduplication path
+statement ok
+CREATE VIEW proj_db.s.v_aliased (x, y) AS SELECT 1, 2;
+
+query TI
+SELECT column_name, column_index
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 'v_aliased'
+ORDER BY column_index;
+----
+x	1
+y	2
+
+# Multi-chunk boundary (> STANDARD_VECTOR_SIZE rows) with empty-column, constant-NULL and non-inlined string projections
+statement ok
+ATTACH ':memory:' AS wide_projection_db;
+
+loop i 0 50
+
+statement ok
+CREATE TABLE wide_projection_db.main.wide_table_name_{i}(
+    c0 INTEGER NOT NULL, c1 INTEGER, c2 INTEGER, c3 INTEGER, c4 INTEGER,
+    c5 INTEGER, c6 INTEGER, c7 INTEGER, c8 INTEGER, c9 INTEGER,
+    c10 INTEGER, c11 INTEGER, c12 INTEGER, c13 INTEGER, c14 INTEGER,
+    c15 INTEGER, c16 INTEGER, c17 INTEGER, c18 INTEGER, c19 INTEGER,
+    c20 INTEGER, c21 INTEGER, c22 INTEGER, c23 INTEGER, c24 INTEGER,
+    c25 INTEGER, c26 INTEGER, c27 INTEGER, c28 INTEGER, c29 INTEGER,
+    c30 INTEGER, c31 INTEGER, c32 INTEGER, c33 INTEGER, c34 INTEGER,
+    c35 INTEGER, c36 INTEGER, c37 INTEGER, c38 INTEGER, c39 INTEGER,
+    c40 INTEGER, c41 INTEGER, c42 INTEGER, c43 INTEGER, c44 INTEGER,
+    c45 INTEGER, c46 INTEGER, c47 INTEGER, c48 INTEGER, c49 INTEGER
+);
+
+endloop
+
+query I
+SELECT count(*) >= 2500 AND count(*) = (SELECT count(column_index) FROM duckdb_columns())
+FROM duckdb_columns();
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'wide_projection_db';
+----
+2500
+
+query IIIIII
+SELECT count(*), count(character_maximum_length), sum(column_index),
+       count(*) FILTER (WHERE NOT is_nullable),
+       count(DISTINCT table_name), count(DISTINCT database_name)
+FROM duckdb_columns()
+WHERE database_name = 'wide_projection_db';
+----
+2500	0	63750	50	50	1
+
+query II
+SELECT count(table_name), count(DISTINCT table_name)
+FROM duckdb_columns()
+WHERE database_name = 'wide_projection_db';
+----
+2500	50
+
+query I
+SELECT count(*) >= 2500 FROM duckdb_columns();
+----
+true
+
+# View rebinding to fewer columns between chunks must not underflow column_offset and loop forever
+statement ok
+ATTACH ':memory:' AS shrink_view_db;
+
+statement ok
+CREATE TABLE shrink_view_db.main.t AS PIVOT range(2500) ON range USING count(*);
+
+statement ok
+CREATE VIEW shrink_view_db.main.v AS FROM shrink_view_db.main.t;
+
+statement ok
+CREATE OR REPLACE TABLE shrink_view_db.main.t(c0 INTEGER);
+
+query I
+SELECT count(*) >= 1 FROM duckdb_columns() POSITIONAL JOIN pragma_table_info('shrink_view_db.main.v');
+----
+true
+
+statement ok
+DETACH shrink_view_db;
