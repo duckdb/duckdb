@@ -1,0 +1,170 @@
+# name: test/sql/constraints/check/test_multi_chunk_constraints.test
+# description: Test multi-chunk CHECK and GENERATED column constraint verification
+# group: [check]
+
+statement ok
+CREATE TABLE check_multi (
+	a INTEGER CHECK (a >= 0),
+	b VARCHAR CHECK (length(b) < 20),
+	flag BOOLEAN CHECK (flag)
+);
+
+# Multi-chunk INSERT passing all CHECK constraints (including NULLs and direct column reference)
+statement ok
+INSERT INTO check_multi
+SELECT i, 'row_' || i::VARCHAR, CASE WHEN i % 100 = 0 THEN NULL ELSE true END
+FROM range(5000) t(i);
+
+query I
+SELECT count(*) FROM check_multi;
+----
+5000
+
+# Failure in a later chunk on an expression CHECK constraint
+statement error
+INSERT INTO check_multi
+SELECT CASE WHEN i = 4500 THEN -1 ELSE i END, 'row_' || i::VARCHAR, true
+FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+# Failure in a later chunk on a direct column reference CHECK constraint
+statement error
+INSERT INTO check_multi
+SELECT i, 'row_' || i::VARCHAR, i != 4500
+FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+# Constant chunk (including constant NULL) followed by failing flat chunk
+statement error
+INSERT INTO check_multi
+SELECT 1, 'ok', true FROM range(2048)
+UNION ALL
+SELECT CASE WHEN i = 5 THEN -1 ELSE i END, 'ok', true FROM range(10) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+statement error
+INSERT INTO check_multi
+SELECT NULL::INTEGER, 'ok', NULL::BOOLEAN FROM range(2048)
+UNION ALL
+SELECT CASE WHEN i = 5 THEN -1 ELSE i END, 'ok', true FROM range(10) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+query I
+SELECT count(*) FROM check_multi;
+----
+5000
+
+# Multi-chunk UPDATE touching only a subset of checked columns
+statement ok
+UPDATE check_multi SET b = 'upd_' || a::VARCHAR;
+
+statement ok
+UPDATE check_multi SET a = a + 1;
+
+# Multi-chunk UPDATE failing in a later chunk
+statement error
+UPDATE check_multi SET a = CASE WHEN a = 4500 THEN -1 ELSE a END;
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+query II
+SELECT min(a), max(a) FROM check_multi;
+----
+1	5000
+
+# Multi-chunk CHECK constraint throwing a runtime error in a later chunk
+statement ok
+CREATE TABLE check_cast_err (
+	s VARCHAR CHECK (CAST(s AS INTEGER) >= 0)
+);
+
+statement ok
+INSERT INTO check_cast_err SELECT i::VARCHAR FROM range(5000) t(i);
+
+statement error
+INSERT INTO check_cast_err
+SELECT CASE WHEN i = 4500 THEN 'not_an_int' ELSE i::VARCHAR END
+FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
+
+query I
+SELECT count(*) FROM check_cast_err;
+----
+5000
+
+# Multi-chunk INSERT with multiple GENERATED columns (scalar, non-inlined string, nested) and CHECK constraint
+statement ok
+CREATE TABLE gen_multi (
+	id INTEGER CHECK (id >= 0),
+	raw VARCHAR,
+	parsed INTEGER GENERATED ALWAYS AS (CAST(raw AS INTEGER)),
+	doubled BIGINT GENERATED ALWAYS AS (parsed * 2),
+	label VARCHAR GENERATED ALWAYS AS (repeat('x', 20) || raw),
+	nested STRUCT(a INTEGER, b VARCHAR) GENERATED ALWAYS AS ({'a': parsed, 'b': label}),
+	items INTEGER[] GENERATED ALWAYS AS ([parsed, parsed + 1]),
+	pair INTEGER[2] GENERATED ALWAYS AS ([parsed, parsed + 1])
+);
+
+statement ok
+INSERT INTO gen_multi (id, raw)
+SELECT i, i::VARCHAR FROM range(5000) t(i);
+
+query IIIII
+SELECT count(*), sum(doubled), min(nested.a), max(items[2]), max(pair[2]) FROM gen_multi;
+----
+5000	24995000	0	5000	5000
+
+# Failure in a later chunk on a GENERATED column expression
+statement error
+INSERT INTO gen_multi (id, raw)
+SELECT i, CASE WHEN i = 4500 THEN 'bad' ELSE i::VARCHAR END
+FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+query I
+SELECT count(*) FROM gen_multi;
+----
+5000
+
+# Constant NULL chunk followed by failing/valid flat chunk with GENERATED columns
+statement error
+INSERT INTO gen_multi (id, raw)
+SELECT 1, NULL::VARCHAR FROM range(2048)
+UNION ALL
+SELECT 10000 + i, CASE WHEN i = 5 THEN 'bad' ELSE (10000 + i)::VARCHAR END FROM range(10) t(i);
+----
+<REGEX>:.*Constraint Error.*Incorrect value for generated column.*
+
+statement ok
+INSERT INTO gen_multi (id, raw)
+SELECT 1, NULL::VARCHAR FROM range(2048)
+UNION ALL
+SELECT 10000 + i, (10000 + i)::VARCHAR FROM range(10) t(i);
+
+query IIIIII
+SELECT count(*), count(parsed), count(label), max(nested.a), max(items[2]), max(pair[2]) FROM gen_multi;
+----
+7058	5010	5010	10009	10010	10010
+
+# Constant, constant NULL, and flat results reused within the same pipeline and constraint state.
+statement ok
+CREATE TABLE shapes (
+	id INTEGER,
+	a INTEGER,
+	items INTEGER[] GENERATED ALWAYS AS (CASE WHEN id < 2048 THEN [1, 2, 3] WHEN id < 4096 THEN NULL ELSE [a, id] END),
+	CHECK (CASE WHEN id < 2048 THEN true WHEN id < 4096 THEN NULL ELSE a >= 0 END)
+);
+
+statement ok
+INSERT INTO shapes (id, a) SELECT i, i FROM range(5000) t(i);
+
+statement error
+INSERT INTO shapes (id, a) SELECT i, CASE WHEN i = 4500 THEN -1 ELSE i END FROM range(5000) t(i);
+----
+<REGEX>:.*Constraint Error.*CHECK constraint failed.*
