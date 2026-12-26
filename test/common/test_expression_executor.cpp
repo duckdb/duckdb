@@ -55,60 +55,38 @@ TEST_CASE("Adaptive filter trials stop when they cannot improve the previous ord
 	}
 }
 
-TEST_CASE("Adaptive filter skips unmeasured execute intervals and retries later", "[adaptive_filter]") {
+TEST_CASE("Adaptive filter reads the clock only for a trial", "[adaptive_filter]") {
 	BoundConjunctionExpression expression(ExpressionType::CONJUNCTION_AND,
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 0),
 	                                      make_uniq<BoundReferenceExpression>(LogicalType::BOOLEAN, 1));
 	AdaptiveFilter filter(expression);
+	auto starts_clock = [&]() {
+		return TimePoint::ElapsedNanos(TimePoint(), filter.BeginFilter().monotonic_start) > 0;
+	};
 	// Warmup durations are discarded and must not skew the first baseline mean.
 	for (idx_t i = 0; i < 5; i++) {
+		REQUIRE_FALSE(starts_clock());
 		filter.AdaptRuntimeStatistics(1000);
 	}
 	REQUIRE(filter.GetPermutation()[0] == 0);
-	for (idx_t i = 0; i < 20; i++) {
-		filter.AdaptRuntimeStatistics(1);
-	}
-	REQUIRE(filter.GetPermutation()[0] == 1);
-	filter.AdaptRuntimeStatistics(10);
-	REQUIRE(filter.GetPermutation()[0] == 0);
-
-	// Reject trials until swap likeliness decays enough to skip an execute interval.
-	bool saw_skipped_interval = false;
-	for (idx_t interval = 0; interval < 64 && !saw_skipped_interval; interval++) {
+	idx_t untimed_intervals = 0;
+	for (idx_t interval = 0; interval < 200; interval++) {
+		const bool timed = starts_clock();
 		for (idx_t i = 0; i < 20; i++) {
+			REQUIRE(starts_clock() == timed);
 			filter.AdaptRuntimeStatistics(1);
 		}
-		if (filter.GetPermutation()[0] == 0) {
-			saw_skipped_interval = true;
-		} else {
+		// Only a timed interval ends in a trial.
+		REQUIRE((filter.GetPermutation()[0] == 1) == timed);
+		if (timed) {
+			REQUIRE(starts_clock());
 			filter.AdaptRuntimeStatistics(10);
 			REQUIRE(filter.GetPermutation()[0] == 0);
+		} else {
+			untimed_intervals++;
 		}
 	}
-	REQUIRE(saw_skipped_interval);
-
-	// Exercise BeginFilter/EndFilter across an unmeasured execute interval.
-	for (idx_t i = 0; i < 20; i++) {
-		auto state = filter.BeginFilter();
-		filter.EndFilter(state);
-	}
-	REQUIRE(filter.GetPermutation()[0] == 0);
-
-	// A later execute interval still retries and keeps a faster order.
-	bool retried_and_kept = false;
-	for (idx_t interval = 0; interval < 256 && !retried_and_kept; interval++) {
-		for (idx_t i = 0; i < 20; i++) {
-			filter.AdaptRuntimeStatistics(1);
-		}
-		if (filter.GetPermutation()[0] == 1) {
-			for (idx_t i = 0; i < 10; i++) {
-				filter.AdaptRuntimeStatistics(0.5);
-			}
-			REQUIRE(filter.GetPermutation()[0] == 1);
-			retried_and_kept = true;
-		}
-	}
-	REQUIRE(retried_and_kept);
+	REQUIRE(untimed_intervals > 0);
 }
 
 TEST_CASE("ScanFilterInfo skips adaptive filter updates with at most one active filter", "[adaptive_filter]") {
