@@ -47,9 +47,14 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
                                                                      unique_ptr<Expression> &expr_ptr) {
 	bool all_have_stats = true;
 	vector<unique_ptr<BaseStatistics>> child_stats;
+	vector<uint8_t> child_can_throw;
 	child_stats.reserve(expr.GetChildren().size());
+	child_can_throw.reserve(expr.GetChildren().size());
+	bool any_child_can_throw = false;
 	for (auto &child : expr.GetChildrenMutable()) {
 		auto stats = PropagateExpression(child);
+		child_can_throw.push_back(expr_can_throw ? 1 : 0);
+		any_child_can_throw |= expr_can_throw;
 		if (!stats) {
 			all_have_stats = false;
 		}
@@ -70,6 +75,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 	}
 	if (!all_have_stats) {
+		expr_can_throw = any_child_can_throw;
 		return nullptr;
 	}
 	switch (expr.GetExpressionType()) {
@@ -83,6 +89,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 				if (expr.GetChildren().size() > 1 && CanDropChild(*expr.GetChildren()[i])) {
 					expr.GetChildrenMutable().erase_at(i);
 					child_stats.erase_at(i);
+					child_can_throw.erase_at(i);
 					i--;
 					removed_expressions = true;
 				}
@@ -94,6 +101,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 					expr.GetChildrenMutable().erase(expr.GetChildrenMutable().begin() + NumericCast<int64_t>(i + 1),
 					                                expr.GetChildren().end());
 					child_stats.erase(child_stats.begin() + NumericCast<int64_t>(i + 1), child_stats.end());
+					child_can_throw.erase(child_can_throw.begin() + NumericCast<int64_t>(i + 1), child_can_throw.end());
 					removed_expressions = true;
 				}
 				break;
@@ -104,16 +112,21 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		if (expr.GetChildren().size() == 1) {
 			// coalesce of one entry: simply return that entry
 			expr_ptr = Expression::PreserveReturnType(expr.GetReturnType(), std::move(expr.GetChildrenMutable()[0]));
+			expr_can_throw = child_can_throw[0] != 0;
 		} else {
 			// coalesce of multiple entries
 			// merge the stats
+			bool remaining_can_throw = child_can_throw[0] != 0;
 			for (idx_t i = 1; i < expr.GetChildren().size(); i++) {
 				child_stats[0]->Merge(*child_stats[i]);
+				remaining_can_throw |= child_can_throw[i] != 0;
 			}
+			expr_can_throw = remaining_can_throw;
 		}
 		return std::move(child_stats[0]);
 	case ExpressionType::OPERATOR_IS_NULL:
 		if (!CanFoldNullCheck(expr)) {
+			expr_can_throw = any_child_can_throw;
 			return nullptr;
 		}
 		if (!child_stats[0]->CanHaveNull()) {
@@ -126,9 +139,11 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
 			return PropagateExpression(expr_ptr);
 		}
+		expr_can_throw = any_child_can_throw;
 		return nullptr;
 	case ExpressionType::OPERATOR_IS_NOT_NULL:
 		if (!CanFoldNullCheck(expr)) {
+			expr_can_throw = any_child_can_throw;
 			return nullptr;
 		}
 		if (!child_stats[0]->CanHaveNull()) {
@@ -141,8 +156,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			expr_ptr = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
 			return PropagateExpression(expr_ptr);
 		}
+		expr_can_throw = any_child_can_throw;
 		return nullptr;
 	default:
+		expr_can_throw = any_child_can_throw;
 		return nullptr;
 	}
 }

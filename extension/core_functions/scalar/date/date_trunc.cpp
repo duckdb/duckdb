@@ -13,6 +13,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 
 namespace duckdb {
 
@@ -490,7 +491,8 @@ void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 }
 
 template <class TA, class TR, class OP>
-unique_ptr<BaseStatistics> DateTruncStatistics(vector<BaseStatistics> &child_stats) {
+unique_ptr<BaseStatistics> DateTruncStatistics(FunctionStatisticsInput &input) {
+	auto &child_stats = input.child_stats;
 	// we can only propagate date stats if the child has stats
 	auto &nstats = child_stats[1];
 	if (!NumericStats::HasMinMax(nstats)) {
@@ -515,6 +517,11 @@ unique_ptr<BaseStatistics> DateTruncStatistics(vector<BaseStatistics> &child_sta
 		return nullptr;
 	}
 
+	if (Value::IsFinite(min) && Value::IsFinite(max) &&
+	    !StatisticsPropagator::RangeContainsNegativeInfinity(NumericStats::Min(nstats), NumericStats::Max(nstats))) {
+		input.proven_non_throwing = true;
+	}
+
 	auto min_value = Value::CreateValue(min_part);
 	auto max_value = Value::CreateValue(max_part);
 	auto result = NumericStats::CreateEmpty(min_value.type());
@@ -527,7 +534,7 @@ unique_ptr<BaseStatistics> DateTruncStatistics(vector<BaseStatistics> &child_sta
 
 template <class TA, class TR, class OP>
 unique_ptr<BaseStatistics> PropagateDateTruncStatistics(ClientContext &context, FunctionStatisticsInput &input) {
-	return DateTruncStatistics<TA, TR, OP>(input.child_stats);
+	return DateTruncStatistics<TA, TR, OP>(input);
 }
 
 template <typename TA, typename TR>

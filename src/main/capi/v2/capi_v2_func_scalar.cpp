@@ -1007,6 +1007,10 @@ duckdb_v2_scalar_function_stats_propagate_monotone_bounds(duckdb_v2_scalar_funct
 		                                                                    stats_info.input->child_stats);
 		*propagated = bounds != nullptr;
 		if (bounds) {
+			if (duckdb::StatisticsPropagator::MonotoneInputsAreFiniteAndConvex(stats_info.input->expr,
+			                                                                   stats_info.input->child_stats)) {
+				stats_info.input->proven_non_throwing = true;
+			}
 			stats_info.result_stats.GetMutableStats("duckdb_v2_scalar_function_stats_propagate_monotone_bounds") =
 			    std::move(*bounds);
 		}

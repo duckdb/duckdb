@@ -13,6 +13,9 @@
 namespace duckdb {
 
 //! Monotonicity of a function in one argument (other args held constant).
+//! A fallible function declaring monotonicity must not throw on any finite input strictly between two finite inputs on
+//! which it succeeds; if it has interior domain holes (such as make_date(year, 2, 29) on non-leap years), it must
+//! register a statistics callback that declines range propagation over those inputs.
 enum class Monotonicity : uint8_t {
 	UNKNOWN = 0,
 	CONSTANT,

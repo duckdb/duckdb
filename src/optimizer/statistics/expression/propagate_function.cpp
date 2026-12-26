@@ -3,6 +3,7 @@
 
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/arg_properties.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -24,24 +25,6 @@ bool TryEvaluateAtConstants(ClientContext &context, const BoundFunctionExpressio
 	auto clone = func.Copy();
 	clone->Cast<BoundFunctionExpression>().GetChildrenMutable() = std::move(children);
 	return ExpressionExecutor::TryEvaluateScalar(context, *clone, result);
-}
-
-// Whether [lo, hi] holds -infinity and another value. The smallest finite DATE or TIMESTAMP sorts below -infinity.
-bool HoldsNegativeInfinity(const Value &lo, const Value &hi) {
-	switch (lo.type().id()) {
-	case LogicalTypeId::DATE:
-	case LogicalTypeId::TIMESTAMP:
-	case LogicalTypeId::TIMESTAMP_SEC:
-	case LogicalTypeId::TIMESTAMP_MS:
-	case LogicalTypeId::TIMESTAMP_NS:
-	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		auto ninfinity = Value::NegativeInfinity(lo.type());
-		return lo < hi && lo <= ninfinity && ninfinity <= hi;
-	}
-	default:
-		return false;
-	}
 }
 
 // Equal bounds need not imply identical inputs for certain types, so we skip this optimization for those values.
@@ -231,16 +214,92 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateMonotoneBounds(ClientC
 	return result.ToUnique();
 }
 
+bool StatisticsPropagator::IsFiniteValue(const Value &value) {
+	switch (value.type().id()) {
+	case LogicalTypeId::FLOAT:
+		return Value::IsFinite(value.GetValue<float>());
+	case LogicalTypeId::DOUBLE:
+		return Value::IsFinite(value.GetValue<double>());
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return value != Value::Infinity(value.type()) && value != Value::NegativeInfinity(value.type());
+	default:
+		return true;
+	}
+}
+
+bool StatisticsPropagator::RangeContainsNegativeInfinity(const Value &lo, const Value &hi) {
+	switch (lo.type().id()) {
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS: {
+		auto ninfinity = Value::NegativeInfinity(lo.type());
+		return lo < hi && lo <= ninfinity && ninfinity <= hi;
+	}
+	default:
+		return false;
+	}
+}
+
+bool StatisticsPropagator::MonotoneInputsAreFiniteAndConvex(const BoundFunctionExpression &func,
+                                                            const vector<BaseStatistics> &child_stats) {
+	if (func.Function().GetNullHandling() != FunctionNullHandling::DEFAULT_NULL_HANDLING) {
+		return false;
+	}
+	for (idx_t i = 0; i < func.GetChildren().size(); i++) {
+		if (func.GetChildren()[i]->IsFoldable()) {
+			continue;
+		}
+		auto &cs = child_stats[i];
+		if (cs.GetStatsType() == StatisticsType::BIGNUM_STATS) {
+			if (!BignumStats::HasMinMax(cs)) {
+				return false;
+			}
+			continue;
+		}
+		if (cs.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(cs)) {
+			return false;
+		}
+		auto lo = NumericStats::Min(cs);
+		auto hi = NumericStats::Max(cs);
+		if (!IsFiniteValue(lo) || !IsFiniteValue(hi) || RangeContainsNegativeInfinity(lo, hi)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(ClientContext &context,
                                                                                FunctionStatisticsInput &input) {
 	// -infinity gives NULL, and it can lie between the bounds of an argument
 	for (auto &stats : input.child_stats) {
 		if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(stats) &&
-		    HoldsNegativeInfinity(NumericStats::Min(stats), NumericStats::Max(stats))) {
+		    RangeContainsNegativeInfinity(NumericStats::Min(stats), NumericStats::Max(stats))) {
 			return nullptr;
 		}
 	}
-	return PropagateMonotoneBounds(context, input.expr, input.child_stats);
+	auto result = PropagateMonotoneBounds(context, input.expr, input.child_stats);
+	if (result && MonotoneInputsAreFiniteAndConvex(input.expr, input.child_stats)) {
+		input.proven_non_throwing = true;
+	}
+	return result;
+}
+
+static bool FunctionLambdaCanThrow(const BoundFunctionExpression &func) {
+	if (!func.Function().HasBindLambdaCallback() || !func.BindInfo()) {
+		return false;
+	}
+	auto lambda_expr = func.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+	return lambda_expr && lambda_expr->CanThrow();
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFunctionExpression &func,
@@ -255,8 +314,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	stats.reserve(func.GetChildren().size());
 	bool has_unresolved_input = false;
 	bool has_all_null_argument = false;
+	bool any_child_can_throw = false;
 	for (auto &child : func.GetChildrenMutable()) {
 		auto stat = PropagateExpression(child);
+		any_child_can_throw |= expr_can_throw;
 		has_all_null_argument = has_all_null_argument || HasNoValidValue(stat.get());
 		// an input whose type depends on an unresolved parameter has no statistics
 		if (!child->GetReturnType().IsComplete()) {
@@ -268,7 +329,10 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 			stats.push_back(stat->Copy());
 		}
 	}
+	const bool lambda_can_throw = FunctionLambdaCanThrow(func);
 	if (has_unresolved_input) {
+		expr_can_throw = any_child_can_throw || lambda_can_throw ||
+		                 func.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR;
 		return nullptr;
 	}
 	if (has_all_null_argument && func.GetReturnType().id() == LogicalTypeId::BOOLEAN &&
@@ -283,13 +347,29 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundFuncti
 	}
 	auto constant_stats = PropagateConstantInputs(context, func, stats);
 	if (constant_stats) {
+		expr_can_throw = any_child_can_throw;
 		return constant_stats;
 	}
 	if (func.Function().HasStatisticsCallback()) {
 		FunctionStatisticsInput input(func, func.BindInfoMutable(), stats, &expr_ptr, this);
-		return func.Function().GetStatisticsCallback()(context, input);
+		auto result = func.Function().GetStatisticsCallback()(context, input);
+		if (expr_ptr.get() != &func) {
+			expr_can_throw =
+			    expr_ptr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ? false : any_child_can_throw;
+		} else {
+			const bool self_can_throw =
+			    !input.proven_non_throwing &&
+			    (func.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR || lambda_can_throw);
+			expr_can_throw = any_child_can_throw || self_can_throw;
+		}
+		return result;
 	}
-	return PropagateMonotoneBounds(context, func, stats);
+	auto monotone_stats = PropagateMonotoneBounds(context, func, stats);
+	const bool self_can_throw =
+	    !(monotone_stats && MonotoneInputsAreFiniteAndConvex(func, stats)) &&
+	    (func.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR || lambda_can_throw);
+	expr_can_throw = any_child_can_throw || self_can_throw;
+	return monotone_stats;
 }
 
 } // namespace duckdb
