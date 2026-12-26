@@ -328,3 +328,29 @@ FROM duckdb_columns()
 WHERE database_name = 'wide_projection_db';
 ----
 2500	50
+
+query I
+SELECT count(*) >= 2500 FROM duckdb_columns();
+----
+true
+
+# View rebinding to fewer columns between chunks must not underflow column_offset and loop forever
+statement ok
+ATTACH ':memory:' AS shrink_view_db;
+
+statement ok
+CREATE TABLE shrink_view_db.main.t AS PIVOT range(2500) ON range USING count(*);
+
+statement ok
+CREATE VIEW shrink_view_db.main.v AS FROM shrink_view_db.main.t;
+
+statement ok
+CREATE OR REPLACE TABLE shrink_view_db.main.t(c0 INTEGER);
+
+query I
+SELECT count(*) >= 1 FROM duckdb_columns() POSITIONAL JOIN pragma_table_info('shrink_view_db.main.v');
+----
+true
+
+statement ok
+DETACH shrink_view_db;

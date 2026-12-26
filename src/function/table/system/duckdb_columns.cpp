@@ -493,7 +493,8 @@ static void DuckDBColumnsFunction(ClientContext &context, TableFunctionInput &da
 	idx_t column_offset = data.column_offset;
 	idx_t index = 0;
 	auto write_entry = [&](ColumnHelper &column_helper) {
-		idx_t columns = column_helper.NumColumns();
+		// another connection can rebind a view to fewer columns between two chunks
+		idx_t columns = MaxValue<idx_t>(column_helper.NumColumns(), column_offset);
 
 		// Check to see if we are going to exceed the maximum index for a DataChunk
 		if (index + (columns - column_offset) > STANDARD_VECTOR_SIZE) {
