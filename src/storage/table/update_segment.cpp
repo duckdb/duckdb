@@ -851,19 +851,17 @@ template <class T, class RESULT>
 static void FetchRowFromChain(const SnapshotView &view, UpdateInfo &root, idx_t row_idx, T value, RESULT &result,
                               idx_t result_idx) {
 	// undo the invisible updates from newest to oldest without collecting pins into a vector
-	auto update_ptr = root.next;
-	while (update_ptr.IsSet()) {
-		auto pin = update_ptr.Pin();
-		auto &info = UpdateInfo::Get(pin);
-		update_ptr = info.next;
-		if (!info.AppliesToTransaction(view)) {
-			continue;
-		}
+	bool keep_base = false;
+	UpdateInfo::ForEachInvisibleUpdate(root, view, [&](UndoBufferReference &, UpdateInfo &info) {
 		if (!UndoInvisibleUpdate<T>(info, row_idx, value)) {
-			return;
+			keep_base = true;
+			return false;
 		}
+		return true;
+	});
+	if (!keep_base) {
+		result.Set(result_idx, value);
 	}
-	result.Set(result_idx, value);
 }
 
 template <class T, class RESULT>

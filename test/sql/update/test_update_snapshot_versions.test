@@ -337,3 +337,39 @@ query IIII
 SELECT SUM(i), COUNT(s), COUNT(*) FILTER (s = 'last'), COUNT(*) FROM g
 ----
 65770529	3630	521	3630
+
+# one fetch whose row ids span two vectors, with updated rows in both
+statement ok
+CREATE TABLE q (id INTEGER PRIMARY KEY, v INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO q SELECT i, i, 'val' || i::VARCHAR FROM range(10000) tbl(i);
+
+statement ok
+UPDATE q SET v = 1000 WHERE id = 42
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT v, s FROM q WHERE id = 42
+----
+1000	val42
+
+statement ok
+UPDATE q SET v = NULL, s = 'changed' WHERE id IN (42, 4242)
+
+statement ok
+UPDATE q SET v = 7, s = 'changed_again_long_string' WHERE id IN (42, 43, 4242, 4243)
+
+query III con1
+SELECT id, v, s FROM q WHERE id IN (42, 43, 4242, 4243, 4244) ORDER BY id
+----
+42	1000	val42
+43	43	val43
+4242	4242	val4242
+4243	4243	val4243
+4244	4244	val4244
+
+statement ok con1
+COMMIT
