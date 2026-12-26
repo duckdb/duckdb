@@ -95,4 +95,26 @@ bool HavingBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return column_alias_binder.DoesColumnAliasExist(colref);
 }
 
+bool HavingBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+                                              optional_ptr<const ParsedExpression> &alias_expr,
+                                              LogicalType &bound_type) const {
+	if (depth > 0) {
+		return false;
+	}
+	auto idx = column_alias_binder.GetAliasIndex(colref);
+	if (!idx.IsValid()) {
+		return false;
+	}
+	alias_index = idx;
+	if (idx.GetIndex() < node.bind_state.original_expressions.size()) {
+		alias_expr = node.bind_state.original_expressions[idx.GetIndex()].get();
+	}
+	bound_type = TryGetBoundAliasType(idx.GetIndex());
+	return true;
+}
+
+bool HavingBinder::PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const {
+	return depth == 0 && ExpressionBinder::IsPotentialAlias(colref);
+}
+
 } // namespace duckdb

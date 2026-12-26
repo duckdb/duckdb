@@ -59,4 +59,18 @@ bool ColumnAliasBinder::DoesColumnAliasExist(const ColumnRefExpression &colref) 
 	return bind_state.alias_map.find(colref.ColumnNames().back()) != bind_state.alias_map.end();
 }
 
+optional_idx ColumnAliasBinder::GetAliasIndex(const ColumnRefExpression &colref) const {
+	if (!ExpressionBinder::IsPotentialAlias(colref)) {
+		return optional_idx();
+	}
+	auto alias_entry = bind_state.alias_map.find(colref.ColumnNames().back());
+	if (alias_entry == bind_state.alias_map.end()) {
+		return optional_idx();
+	}
+	if (visited_select_indexes.find(alias_entry->second) != visited_select_indexes.end()) {
+		return optional_idx();
+	}
+	return alias_entry->second;
+}
+
 } // namespace duckdb

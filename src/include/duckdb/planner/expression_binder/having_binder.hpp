@@ -32,6 +32,10 @@ public:
 
 public:
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
+	bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                optional_ptr<const ParsedExpression> &alias_expr,
+	                                LogicalType &bound_type) const override;
+	bool PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const override;
 
 private:
 	AggregateHandling aggregate_handling;

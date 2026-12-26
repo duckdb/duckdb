@@ -1,5 +1,6 @@
 #include "duckdb/planner/expression_binder/where_binder.hpp"
 #include "duckdb/planner/expression_binder/column_alias_binder.hpp"
+#include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 
 namespace duckdb {
@@ -34,6 +35,24 @@ bool WhereBinder::TryResolveAliasReference(const ColumnRefExpression &colref, id
 
 bool WhereBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return column_alias_binder && column_alias_binder->DoesColumnAliasExist(colref);
+}
+
+bool WhereBinder::TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+                                             optional_ptr<const ParsedExpression> &alias_expr,
+                                             LogicalType &bound_type) const {
+	if (!column_alias_binder) {
+		return false;
+	}
+	auto idx = column_alias_binder->GetAliasIndex(colref);
+	if (!idx.IsValid()) {
+		return false;
+	}
+	alias_index = idx;
+	auto &bind_state = column_alias_binder->GetBindState();
+	if (idx.GetIndex() < bind_state.original_expressions.size()) {
+		alias_expr = bind_state.original_expressions[idx.GetIndex()].get();
+	}
+	return true;
 }
 
 } // namespace duckdb

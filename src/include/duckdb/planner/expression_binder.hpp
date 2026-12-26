@@ -103,6 +103,18 @@ public:
 		return false;
 	}
 
+	//! Speculatively resolve a SELECT-list alias for type inference (e.g. macro overload selection)
+	//! without mutating binder or SelectBindState state.
+	virtual bool TryResolveSpeculativeAlias(const ColumnRefExpression &colref, idx_t depth, optional_idx &alias_index,
+	                                        optional_ptr<const ParsedExpression> &alias_expr,
+	                                        LogicalType &bound_type) const {
+		return false;
+	}
+	//! Whether speculative alias resolution should precede FROM-clause column lookup (e.g. in HAVING).
+	virtual bool PreferSpeculativeAliasOverColumn(const ColumnRefExpression &colref, idx_t depth) const {
+		return false;
+	}
+
 	virtual bool IsLateralBinder() const {
 		return false;
 	}

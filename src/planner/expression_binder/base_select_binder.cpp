@@ -69,6 +69,18 @@ bool BaseSelectBinder::ClaimsAlias(const ColumnRefExpression &colref) {
 	return alias_map.find(colref.ColumnNames().back()) != alias_map.end();
 }
 
+LogicalType BaseSelectBinder::TryGetBoundAliasType(idx_t alias_index) const {
+	if (alias_index >= node.bound_column_count) {
+		return LogicalType::INVALID;
+	}
+	auto start = node.bind_state.GetFinalIndex(alias_index).GetIndex();
+	auto end = node.bind_state.GetFinalIndex(alias_index + 1).GetIndex();
+	if (end != start + 1 || start >= node.select_list.size() || !node.select_list[start]) {
+		return LogicalType::INVALID;
+	}
+	return node.select_list[start]->GetReturnType();
+}
+
 bool BaseSelectBinder::HasCompoundGroups() {
 	return node.bind_state.has_compound_groups;
 }
