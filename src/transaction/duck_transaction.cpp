@@ -50,6 +50,7 @@ SnapshotView DuckTransaction::GetSnapshotView() const {
 }
 
 DuckTransaction::~DuckTransaction() {
+	D_ASSERT(wal_sync_offset == 0 && !prev_unsynced && !next_unsynced);
 }
 
 DuckTransaction &DuckTransaction::Get(ClientContext &context, AttachedDatabase &db) {
