@@ -150,9 +150,10 @@ optional_ptr<const LogicalType> PromotedUnionMember(ClientContext &context, cons
 	optional_ptr<const LogicalType> result;
 	auto best_cost = NumericLimits<int64_t>::Maximum();
 	bool ambiguous = false;
+	auto &cast_functions = CastFunctionSet::Get(context);
 	for (idx_t i = 0; i < UnionType::GetMemberCount(target); i++) {
 		auto &member = UnionType::GetMemberType(target, i);
-		const auto cost = CastFunctionSet::ImplicitCastCost(context, source, member);
+		const auto cost = UnionCast::MemberPromotionCost(&context, cast_functions, source, member);
 		if (cost < 0 || cost > best_cost) {
 			continue;
 		}

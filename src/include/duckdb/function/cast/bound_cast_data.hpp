@@ -107,4 +107,11 @@ public:
 	static BoundCastInfo Bind(BindCastInput &input, const LogicalType &source, const LogicalType &target);
 };
 
+struct UnionCast {
+	//! Computes the promotion cost when selecting a target UNION member for an explicit cast.
+	//! Preserves legacy UNION -> UNION member promotion compatibility for explicit casts and stored index keys.
+	static int64_t MemberPromotionCost(optional_ptr<ClientContext> context, CastFunctionSet &function_set,
+	                                   const LogicalType &source, const LogicalType &member_type);
+};
+
 } // namespace duckdb

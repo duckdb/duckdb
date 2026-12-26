@@ -1,0 +1,173 @@
+# name: test/sql/types/union/union_macro_overload.test
+# description: Issue #30845: UNION implicit cast cost must reject uncastable members in overload resolution
+# group: [union]
+
+statement ok
+CREATE TABLE t (id INTEGER, u UNION(a INTEGER, b BLOB));
+
+statement ok
+INSERT INTO t VALUES (1, union_value(a := 1::INTEGER)), (2, union_value(b := 'xy'::BLOB));
+
+statement ok
+CREATE MACRO f(x UNION(a BIGINT, b VARCHAR)) AS 'invalid overload: ' || typeof(x),
+             (x UNION(a HUGEINT, b BLOB)) AS 'valid overload: ' || typeof(x);
+
+statement ok
+CREATE MACRO g(x STRUCT(a BIGINT, b VARCHAR)) AS 'invalid overload: ' || typeof(x),
+             (x STRUCT(a HUGEINT, b BLOB)) AS 'valid overload: ' || typeof(x);
+
+statement ok
+CREATE MACRO onev(x VARCHAR) AS typeof(x);
+
+statement ok
+CREATE MACRO one(x UNION(a BIGINT, b VARCHAR)) AS typeof(x);
+
+# Must pick the overload whose every shared member is implicitly castable
+query II
+SELECT id, f(u) FROM t ORDER BY id;
+----
+1	valid overload: UNION(a HUGEINT, b BLOB)
+2	valid overload: UNION(a HUGEINT, b BLOB)
+
+query I
+SELECT f(union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB));
+----
+valid overload: UNION(a HUGEINT, b BLOB)
+
+# Single invalid overload must fail with a Binder Error (same as BLOB -> VARCHAR)
+statement error
+SELECT id, one(u) FROM t ORDER BY id;
+----
+Binder Error
+
+statement error
+SELECT onev('xy'::BLOB);
+----
+Binder Error
+
+# Controls: STRUCT overload resolution and explicit UNION cast still work
+query I
+SELECT g({a: 1::INTEGER, b: 'xy'::BLOB});
+----
+valid overload: STRUCT(a HUGEINT, b BLOB)
+
+query I
+SELECT u::UNION(a BIGINT, b VARCHAR) FROM t ORDER BY id;
+----
+1
+xy
+
+# Single-member UNION with uncastable member must not fall through to cost 0
+statement ok
+CREATE MACRO one_blob(x UNION(a VARCHAR)) AS typeof(x);
+
+statement error
+SELECT one_blob(union_value(a := 'xy'::BLOB));
+----
+Binder Error
+
+statement ok
+CREATE MACRO single_overload(x UNION(a VARCHAR)) AS 'invalid',
+                           (x UNION(a BLOB, b INTEGER)) AS 'valid';
+
+query I
+SELECT single_overload(union_value(a := 'xy'::BLOB));
+----
+valid
+
+# When all source tags exist in target, BindUnionToUnionCast does member-to-member cast (not fallback to nested member)
+statement ok
+CREATE MACRO all_tags_bad(x UNION(a BIGINT, b VARCHAR, u UNION(a INTEGER, b BLOB))) AS typeof(x);
+
+statement error
+SELECT all_tags_bad(union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB));
+----
+Binder Error
+
+# Exact overload beside a nested union overload remains unambiguous
+statement ok
+CREATE MACRO exact_vs_nested(x UNION(a INTEGER)) AS 'exact',
+                           (x UNION(u UNION(a INTEGER))) AS 'nested';
+
+query I
+SELECT exact_vs_nested(union_value(a := 1));
+----
+exact
+
+# Ambiguous nested union overload is not chosen over a direct widening match
+statement ok
+CREATE MACRO nested_tie(x UNION(u UNION(a INTEGER), v UNION(a INTEGER))) AS union_tag(x)::VARCHAR,
+                      (x UNION(a BIGINT)) AS union_tag(x)::VARCHAR;
+
+query I
+SELECT nested_tie(union_value(a := 1));
+----
+a
+
+# Explicit CAST, TRY_CAST, and INSERT into nested unions preserve legacy member promotion
+query I
+SELECT TRY_CAST(u AS UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER)) FROM t ORDER BY id;
+----
+1
+xy
+
+query I
+SELECT CAST(u AS UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER)) FROM t ORDER BY id;
+----
+1
+xy
+
+statement ok
+CREATE TABLE nested_target (u UNION(w UNION(a BIGINT, b VARCHAR), y INTEGER));
+
+statement ok
+INSERT INTO nested_target SELECT u FROM t ORDER BY id;
+
+query I
+SELECT u FROM nested_target ORDER BY u::VARCHAR;
+----
+1
+xy
+
+query I
+SELECT union_value(a := 1)::UNION(x UNION(a INTEGER), y UNION(z UNION(a INTEGER)));
+----
+1
+
+# Missing source tag is rejected in overload resolution
+statement ok
+CREATE MACRO missing_tag(x UNION(a BIGINT, c VARCHAR)) AS typeof(x);
+
+statement error
+SELECT missing_tag(union_value(a := 1::INTEGER)::UNION(a INTEGER, b BLOB));
+----
+Binder Error
+
+# CASE over LIST and ARRAY of UNIONs no longer truncates DECIMAL to INTEGER
+query I
+SELECT CASE WHEN i = 0 THEN [union_value(a := 1)] ELSE array_value(union_value(a := 2.5)) END AS v
+FROM range(2) t(i)
+ORDER BY i;
+----
+[1.0]
+[2.5]
+
+# Case-insensitive member names still resolve valid overloads
+statement ok
+CREATE MACRO ci_overload(x UNION(A BIGINT, B VARCHAR)) AS 'invalid',
+                       (x UNION(A HUGEINT, B BLOB)) AS 'valid';
+
+query I
+SELECT ci_overload(union_value(a := 1::INTEGER)::UNION(a INTEGER, b BLOB));
+----
+valid
+
+# Nested containers (LIST) propagate the UNION implicit cast rejection
+statement ok
+CREATE MACRO list_u(x UNION(a BIGINT, b VARCHAR)[]) AS 'invalid',
+                  (x UNION(a HUGEINT, b BLOB)[]) AS 'valid';
+
+query I
+SELECT list_u([union_value(b := 'xy'::BLOB)::UNION(a INTEGER, b BLOB)]);
+----
+valid

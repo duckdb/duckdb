@@ -10,6 +10,7 @@
 #include "duckdb/function/cast/bound_cast_data.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
+#include "duckdb/function/cast_rules.hpp"
 
 namespace duckdb {
 
@@ -37,6 +38,48 @@ public:
 //--------------------------------------------------------------------------------------------------
 // if the source can be implicitly cast to a member of the target union, the cast is valid
 
+static int64_t LegacyUnionToUnionCost(const LogicalType &from, const LogicalType &to) {
+	D_ASSERT(from.id() == LogicalTypeId::UNION && to.id() == LogicalTypeId::UNION);
+	if (!to.HasParameters()) {
+		return 0;
+	}
+	int64_t cost = -1;
+	for (idx_t from_idx = 0; from_idx < UnionType::GetMemberCount(from); from_idx++) {
+		auto &from_name = UnionType::GetMemberName(from, from_idx);
+		bool found = false;
+		for (idx_t to_idx = 0; to_idx < UnionType::GetMemberCount(to); to_idx++) {
+			if (from_name == UnionType::GetMemberName(to, to_idx)) {
+				auto &from_type = UnionType::GetMemberType(from, from_idx);
+				auto &to_type = UnionType::GetMemberType(to, to_idx);
+				auto child_cost = (from_type.id() == LogicalTypeId::UNION && to_type.id() == LogicalTypeId::UNION &&
+				                   from_type.GetAlias() == to_type.GetAlias())
+				                      ? LegacyUnionToUnionCost(from_type, to_type)
+				                      : CastRules::ImplicitCast(from_type, to_type);
+				cost = MaxValue(cost, child_cost);
+				found = true;
+				break;
+			}
+		}
+		if (!found) {
+			return -1;
+		}
+	}
+	return cost != -1 ? cost : 0;
+}
+
+int64_t UnionCast::MemberPromotionCost(optional_ptr<ClientContext> context, CastFunctionSet &function_set,
+                                       const LogicalType &source, const LogicalType &member_type) {
+	auto cost = function_set.ImplicitCastCost(context, source, member_type);
+	if (cost >= 0) {
+		return cost;
+	}
+	if (source.id() != LogicalTypeId::UNION || member_type.id() != LogicalTypeId::UNION ||
+	    !member_type.HasParameters() || source.GetAlias() != member_type.GetAlias()) {
+		return cost;
+	}
+	return LegacyUnionToUnionCost(source, member_type);
+}
+
 static BoundCastInfo BindToUnionMemberCast(BindCastInput &input, const LogicalType &source, const LogicalType &target,
                                            cast_function_t function) {
 	D_ASSERT(target.id() == LogicalTypeId::UNION);
@@ -50,7 +93,7 @@ static BoundCastInfo BindToUnionMemberCast(BindCastInput &input, const LogicalTy
 	for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(target); member_idx++) {
 		auto member_type = UnionType::GetMemberType(target, member_idx);
 		auto member_name = UnionType::GetMemberName(target, member_idx);
-		auto member_cast_cost = input.function_set.ImplicitCastCost(nullptr, source, member_type);
+		auto member_cast_cost = UnionCast::MemberPromotionCost(nullptr, input.function_set, source, member_type);
 		if (member_cast_cost >= 0 && member_cast_cost <= best_cost) {
 			if (member_cast_cost != best_cost) {
 				names.clear();
