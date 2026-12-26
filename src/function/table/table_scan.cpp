@@ -154,7 +154,7 @@ public:
 		auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
 		auto &storage = duck_table.GetStorage();
 		max_threads = storage.MaxThreads(context);
-		total_row_groups_to_scan = storage.GetRowGroupCountWithLocalStorage(context);
+		total_row_groups_to_scan = storage.GetRowGroupCountWithoutLoading(context);
 	}
 
 	//! The maximum number of threads for this table scan.

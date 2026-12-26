@@ -563,7 +563,7 @@ struct ParallelCollectionScanState {
 	atomic<idx_t> skipped_rows;
 	optional_idx row_number_base;
 	mutex lock;
-	//! Fixed during initialization; ordered, partitioned and row-number scans require LOCKED.
+	//! Fixed during initialization; ordered, partitioned, row-number, and lazily loaded scans require LOCKED.
 	ParallelScanClaimMode claim_mode = ParallelScanClaimMode::LOCKED;
 	//! Each atomic ticket owns one entry of claim_nodes.
 	PaddedAtomic<idx_t> claim_index {0};

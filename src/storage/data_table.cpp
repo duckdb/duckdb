@@ -2012,15 +2012,6 @@ idx_t DataTable::GetRowGroupCountWithoutLoading(ClientContext &context) {
 	return GetRowGroupCountWithoutLoading() + storage->GetCollection().GetRowGroupCount();
 }
 
-idx_t DataTable::GetRowGroupCountWithLocalStorage(ClientContext &context) {
-	auto &local_storage = LocalStorage::Get(context, db);
-	auto storage = local_storage.GetStorage(*this);
-	if (!storage) {
-		return GetRowGroupCount();
-	}
-	return GetRowGroupCount() + storage->GetCollection().GetRowGroupCount();
-}
-
 //===--------------------------------------------------------------------===//
 // Column Segment Info
 //===--------------------------------------------------------------------===//

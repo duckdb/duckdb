@@ -260,7 +260,6 @@ public:
 	idx_t GetRowGroupCountWithoutLoading() const;
 	//! The same, including the row groups of the transaction-local storage
 	idx_t GetRowGroupCountWithoutLoading(ClientContext &context);
-	idx_t GetRowGroupCountWithLocalStorage(ClientContext &context);
 
 	vector<ColumnSegmentInfo>
 	GetColumnSegmentInfo(Context &context,
