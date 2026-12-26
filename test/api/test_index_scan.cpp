@@ -1100,7 +1100,8 @@ TEST_CASE("Empty DELETED_ROWS_IN_USE delta index is reclaimed after cleanup", "[
 	result = writer.Query("SELECT v FROM tbl WHERE k = 45");
 	REQUIRE(CHECK_COLUMN(result, 0, {90}));
 
-	// Deleting a NULL key while a reader is open leaves an empty delta that scans skip and cleanup reclaims.
+	// Deleting a NULL key while a reader is open leaves an empty delta; scans still return the expected rows and
+	// cleanup reclaims it.
 	REQUIRE_NO_FAIL(writer.Query("CREATE TABLE nullable_tbl (id INTEGER, k INTEGER)"));
 	REQUIRE_NO_FAIL(writer.Query("CREATE INDEX nullable_idx ON nullable_tbl (k)"));
 	REQUIRE_NO_FAIL(writer.Query("INSERT INTO nullable_tbl VALUES (1, NULL), (2, 10)"));
