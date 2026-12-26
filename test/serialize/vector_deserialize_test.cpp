@@ -405,7 +405,7 @@ TEST_CASE("Deserialize compressed CONSTANT and DICTIONARY vectors sizes buffers 
 	SECTION("Malformed constant vector with zero-capacity target does not crash") {
 		auto write_const = [](Serializer &s) {
 			s.WriteProperty(90, "vector_type", VectorType::CONSTANT_VECTOR);
-			WriteFlatHeader(s);
+			s.WriteProperty(100, "has_validity_mask", false);
 			int32_t value = 7;
 			s.WriteProperty(102, "data", const_data_ptr_cast(&value), sizeof(int32_t));
 		};
