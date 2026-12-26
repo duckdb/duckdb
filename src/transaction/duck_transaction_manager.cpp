@@ -648,7 +648,7 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		t_lock.lock();
 		if (synced && transaction.commit_id >= durable_bound) {
 			// WAL commits serialize under commit_lock, so commit_id and wal_sync_offset increase together;
-			// every commit covered by this sync has commit_id <= transaction.commit_id
+			// every commit with commit_id <= transaction.commit_id is therefore durable once SyncUpTo returns
 			durable_bound = VisibilityBound::Through(transaction.commit_id);
 		}
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
@@ -750,7 +750,9 @@ unique_ptr<DuckCleanupInfo> DuckTransactionManager::RemoveTransaction(DuckTransa
 	                           [](const unique_ptr<DuckTransaction> &entry, transaction_t start_time) {
 		                           return entry->start_time < start_time;
 	                           });
-	D_ASSERT(it != active_transactions.end() && it->get() == &transaction);
+	if (it == active_transactions.end() || it->get() != &transaction) {
+		throw InternalException("RemoveTransaction called on a transaction that is not active");
+	}
 	idx_t t_index = static_cast<idx_t>(it - active_transactions.begin());
 
 	auto new_lowest_visibility_bound = VisibilityBound::AllCommitted();
