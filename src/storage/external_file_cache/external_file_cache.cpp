@@ -6,7 +6,7 @@
 #include "duckdb/common/map.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"

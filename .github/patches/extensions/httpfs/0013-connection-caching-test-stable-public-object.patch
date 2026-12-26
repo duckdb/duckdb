@@ -1,0 +1,49 @@
+diff --git a/test/sql/s3/connection_caching_s3.test b/test/sql/s3/connection_caching_s3.test
+index c82f075..4f0f3d9 100644
+--- a/test/sql/s3/connection_caching_s3.test
++++ b/test/sql/s3/connection_caching_s3.test
+@@ -13,7 +13,7 @@ statement ok
+ SET s3_access_key_id='';
+ SET s3_secret_access_key='';
+ SET s3_endpoint='s3.amazonaws.com';
+-SET s3_region='us-west-2';
++SET s3_region='us-east-2';
+ 
+ statement ok
+ SET enable_logging=true;
+@@ -26,7 +26,7 @@ SET httpfs_connection_caching=true;
+ 
+ # Read a single parquet file — cache miss
+ statement ok
+-FROM parquet_scan('s3://overturemaps-us-west-2/bridgefiles/2025-03-19.0-beta.0/dataset=Esri Community Maps/theme=buildings/type=building/part-00000-947c2149-23db-4abc-a7ee-3a892aac90ff.c000.snappy.parquet') LIMIT 1;
++FROM parquet_scan('s3://coiled-datasets/timeseries/20-years/parquet/part.0.parquet') LIMIT 1;
+ 
+ query I
+ SELECT count(*) > 0 FROM duckdb_logs WHERE message LIKE '%connection_cache_miss%';
+@@ -35,7 +35,7 @@ true
+ 
+ # Read the same file again — the file handle was destroyed, client returned to the manager, should get a hit
+ statement ok
+-FROM parquet_scan('s3://overturemaps-us-west-2/bridgefiles/2025-03-19.0-beta.0/dataset=Esri Community Maps/theme=buildings/type=building/part-00000-947c2149-23db-4abc-a7ee-3a892aac90ff.c000.snappy.parquet') LIMIT 1;
++FROM parquet_scan('s3://coiled-datasets/timeseries/20-years/parquet/part.0.parquet') LIMIT 1;
+ 
+ query I
+ SELECT count(*) > 0 FROM duckdb_logs WHERE message LIKE '%connection_cache_hit%';
+@@ -47,7 +47,7 @@ statement ok
+ CREATE TABLE hits_before AS SELECT count(*) AS cnt FROM duckdb_logs WHERE message LIKE '%connection_cache_hit%';
+ 
+ statement ok
+-FROM parquet_scan('s3://overturemaps-us-west-2/bridgefiles/2025-03-19.0-beta.0/dataset=Esri Community Maps/theme=buildings/type=building/part-00000-947c2149-23db-4abc-a7ee-3a892aac90ff.c000.snappy.parquet') LIMIT 1;
++FROM parquet_scan('s3://coiled-datasets/timeseries/20-years/parquet/part.0.parquet') LIMIT 1;
+ 
+ query I
+ SELECT (SELECT count(*) FROM duckdb_logs WHERE message LIKE '%connection_cache_hit%') > (SELECT cnt FROM hits_before);
+@@ -65,7 +65,7 @@ statement ok
+ CREATE TABLE hits_after_clear AS SELECT count(*) AS cnt FROM duckdb_logs WHERE message LIKE '%connection_cache_miss%';
+ 
+ statement ok
+-FROM parquet_scan('s3://overturemaps-us-west-2/bridgefiles/2025-03-19.0-beta.0/dataset=Esri Community Maps/theme=buildings/type=building/part-00000-947c2149-23db-4abc-a7ee-3a892aac90ff.c000.snappy.parquet') LIMIT 1;
++FROM parquet_scan('s3://coiled-datasets/timeseries/20-years/parquet/part.0.parquet') LIMIT 1;
+ 
+ query I
+ SELECT (SELECT count(*) FROM duckdb_logs WHERE message LIKE '%connection_cache_miss%') > (SELECT cnt FROM hits_after_clear);

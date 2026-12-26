@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/vector/shared_child_vector.hpp"

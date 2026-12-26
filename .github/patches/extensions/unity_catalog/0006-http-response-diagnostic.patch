@@ -1,0 +1,40 @@
+diff --git a/src/uc_api.cpp b/src/uc_api.cpp
+index ae304ee0ca3a145e99bf61cce525bbca750234db..1ce2a7cb652958efcef367ce65fbbaa444432eaa 100644
+--- a/src/uc_api.cpp
++++ b/src/uc_api.cpp
+@@ -108,7 +108,7 @@ static unique_ptr<HTTPResponse> MakeRequestResp(ClientContext &ctx, const string
+ 	// A tolerated status does not make an incomplete response usable.
+ 	if (resp->HasRequestError() || (!resp->Success() && resp->status != tolerated)) {
+ 		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
+-		                  static_cast<int>(resp->status), resp->GetError(),
++		                  static_cast<int>(resp->status), resp->GetDiagnostic(),
+ 		                  resp->body.empty() ? "(empty)" : resp->body);
+ 	}
+ 	return resp;
+@@ -158,7 +158,7 @@ static void CancelPlan(ClientContext &ctx, const string &scan_plan_endpoint, con
+ 		// A completed 404 or 410 means the plan is already gone.
+ 		if (response->HasRequestError() || (!response->Success() && response->status != HTTPStatusCode::NotFound_404 &&
+ 		                                    response->status != HTTPStatusCode::Gone_410)) {
+-			throw IOException("HTTP %d: %s", static_cast<int>(response->status), response->GetError());
++			throw IOException("HTTP %d: %s", static_cast<int>(response->status), response->GetDiagnostic());
+ 		}
+ 	} catch (const std::exception &e) {
+ 		// Still best-effort (we don't rethrow), but a failed cleanup means a plan may leak
+@@ -465,7 +465,7 @@ UCAPIStagingTable UCAPI::CreateStagingTable(ClientContext &ctx, const string &ca
+ 	if (!response->Success()) {
+ 		// A 409 without UC's error body, e.g. from a proxy in front of it: report the status, not a missing field.
+ 		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
+-		                  static_cast<int>(response->status), response->GetError(),
++		                  static_cast<int>(response->status), response->GetDiagnostic(),
+ 		                  response->body.empty() ? "(empty)" : response->body);
+ 	}
+ 
+@@ -509,7 +509,7 @@ void UCAPI::CreateTable(ClientContext &ctx, const string &catalog_name, const st
+ 	}
+ 	if (!response->Success()) {
+ 		throw IOException("Request to '%s' failed (HTTP %d): %s\nResponse body: %s", url,
+-		                  static_cast<int>(response->status), response->GetError(),
++		                  static_cast<int>(response->status), response->GetDiagnostic(),
+ 		                  response->body.empty() ? "(empty)" : response->body);
+ 	}
+ }

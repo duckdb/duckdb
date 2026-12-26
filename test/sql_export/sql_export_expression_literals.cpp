@@ -1,3 +1,4 @@
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/planner/sql_export_helpers.hpp"

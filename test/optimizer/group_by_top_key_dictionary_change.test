@@ -1,0 +1,29 @@
+# name: test/optimizer/group_by_top_key_dictionary_change.test
+# description: The top-key filter compares the bound with the entries of every dictionary that one thread reads
+# group: [optimizer]
+
+require parquet
+
+statement ok
+SET threads=1
+
+# three row groups whose dictionaries hold 100, 200 and 300 keys
+statement ok
+COPY (SELECT 'k' || lpad((i % (100 * (1 + i // 122880)))::VARCHAR, 4, '0') AS s, i AS v FROM range(368640) r(i))
+TO '{TEST_DIR}/group_by_top_key_dictionary_change.parquet' (FORMAT parquet, ROW_GROUP_SIZE 122880)
+
+# the rewritten plan must reproduce the rows of the unmodified plan
+foreach disabled 'group_by_top_key' ''
+
+statement ok
+SET disabled_optimizers = {disabled};
+
+query III nosort
+SELECT s, count(*), sum(v) FROM read_parquet('{TEST_DIR}/group_by_top_key_dictionary_change.parquet')
+GROUP BY s ORDER BY s LIMIT 3
+----
+k0000	2252	314265600
+k0001	2252	314267852
+k0002	2252	314270104
+
+endloop

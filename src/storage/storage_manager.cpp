@@ -42,7 +42,8 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/query_profiler.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/storage/checkpoint_manager.hpp"
@@ -1500,6 +1501,8 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 	}
 
 	if (should_checkpoint) {
+		options.force_full_metadata_write = Settings::Get<MetadataCompactionSetting>(config) &&
+		                                    block_manager->GetMetadataManager().ShouldCompactAllMetadata();
 		try {
 			// Start timing the checkpoint.
 			auto profiler = context.TryGetQueryProfiler();
