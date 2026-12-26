@@ -1,0 +1,366 @@
+# name: test/sql/index/art/scan/test_cast_expression_index_scan.test
+# description: ART index scans match simplified predicates against invertible and order-preserving cast expression indexes
+# group: [scan]
+
+statement ok
+CREATE TABLE uuid_tbl AS
+SELECT i::UHUGEINT::UUID AS u, i AS v FROM range(0, 20000) t(i)
+UNION ALL
+SELECT * FROM (VALUES
+	('7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID, 70000),
+	('80000000-0000-0000-0000-000000000000'::UUID, 80000),
+	('80000000-0000-0000-0000-000000000005'::UUID, 80005),
+	(NULL::UUID, -1)
+) extra(u, v);
+
+statement ok
+CREATE INDEX idx_u ON uuid_tbl ((u::VARCHAR));
+
+# two-sided range (merged into BETWEEN) and cross-7fff/8000 range use the cast expression index
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR <= '00000000-0000-0000-0000-0000000000a5';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR <= '00000000-0000-0000-0000-0000000000a5';
+----
+6	975
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR > '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR < '00000000-0000-0000-0000-0000000000a5';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR > '00000000-0000-0000-0000-0000000000a0' AND u::VARCHAR < '00000000-0000-0000-0000-0000000000a5';
+----
+4	650
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '7fffffff-ffff-ffff-ffff-ffffffffffff' AND u::VARCHAR <= '80000000-0000-0000-0000-000000000005';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '7fffffff-ffff-ffff-ffff-ffffffffffff' AND u::VARCHAR <= '80000000-0000-0000-0000-000000000005';
+----
+3	230005
+
+# single-sided, flipped, and TRY_CAST range predicates
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+2	160005
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl WHERE '80000000-0000-0000-0000-000000000000' <= u::VARCHAR;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl WHERE '80000000-0000-0000-0000-000000000000' <= u::VARCHAR;
+----
+2	160005
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR < '00000000-0000-0000-0000-000000000004';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR < '00000000-0000-0000-0000-000000000004';
+----
+4	6
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl WHERE TRY_CAST(u AS VARCHAR) > '7fffffff-ffff-ffff-ffff-ffffffffffff';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl WHERE TRY_CAST(u AS VARCHAR) > '7fffffff-ffff-ffff-ffff-ffffffffffff';
+----
+2	160005
+
+# equality, IS NOT DISTINCT FROM, and IN list (with NULL)
+query II
+EXPLAIN ANALYZE SELECT v FROM uuid_tbl WHERE u::VARCHAR = '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT v FROM uuid_tbl WHERE u::VARCHAR = '80000000-0000-0000-0000-000000000000';
+----
+80000
+
+query II
+EXPLAIN ANALYZE SELECT v FROM uuid_tbl WHERE u::VARCHAR IS NOT DISTINCT FROM '00000000-0000-0000-0000-0000000000a5';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT v FROM uuid_tbl WHERE u::VARCHAR IS NOT DISTINCT FROM '00000000-0000-0000-0000-0000000000a5';
+----
+165
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR IN ('00000000-0000-0000-0000-00000000000a', '80000000-0000-0000-0000-000000000000', NULL);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR IN ('00000000-0000-0000-0000-00000000000a', '80000000-0000-0000-0000-000000000000', NULL);
+----
+2	80010
+
+# direct predicates on the raw UUID column also use the cast expression index
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u >= '7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID AND u <= '80000000-0000-0000-0000-000000000005'::UUID;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u >= '7fffffff-ffff-ffff-ffff-ffffffffffff'::UUID AND u <= '80000000-0000-0000-0000-000000000005'::UUID;
+----
+3	230005
+
+# mixed canonical (simplified) lower bound and non-canonical uppercase (kept) upper bound
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-000000000007' AND u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl
+WHERE u::VARCHAR >= '00000000-0000-0000-0000-000000000007' AND u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
+----
+3	24
+
+# TRY_CAST index key (non-throwing)
+statement ok
+DROP INDEX idx_u;
+
+statement ok
+CREATE INDEX idx_u_try ON uuid_tbl ((TRY_CAST(u AS VARCHAR)));
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(v) FROM uuid_tbl WHERE u::VARCHAR >= '80000000-0000-0000-0000-000000000000';
+----
+2	160005
+
+# equality-only cast (INTEGER -> VARCHAR): matches = and IN, must NOT rewrite range predicates
+statement ok
+CREATE TABLE int_str_tbl AS
+SELECT i::INTEGER AS i FROM range(0, 20000) t(i)
+UNION ALL
+SELECT NULL::INTEGER;
+
+statement ok
+CREATE INDEX idx_i_str ON int_str_tbl ((i::VARCHAR));
+
+query II
+EXPLAIN ANALYZE SELECT i FROM int_str_tbl WHERE i::VARCHAR = '42';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT i FROM int_str_tbl WHERE i::VARCHAR = '42';
+----
+42
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM int_str_tbl WHERE i::VARCHAR IN ('42', '100', 'not_an_int');
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM int_str_tbl WHERE i::VARCHAR IN ('42', '100', 'not_an_int');
+----
+2	142
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM int_str_tbl WHERE i BETWEEN 2 AND 10;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM int_str_tbl WHERE i BETWEEN 2 AND 10;
+----
+9	54
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM int_str_tbl WHERE i < 5;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM int_str_tbl WHERE i < 5;
+----
+5	10
+
+# numeric widening cast (INTEGER -> BIGINT): order-preserving for range and equality
+statement ok
+CREATE TABLE int_big_tbl AS
+SELECT i::INTEGER AS i FROM range(0, 20000) t(i)
+UNION ALL
+SELECT NULL::INTEGER;
+
+statement ok
+CREATE INDEX idx_i_big ON int_big_tbl ((i::BIGINT));
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM int_big_tbl WHERE i::BIGINT >= 100 AND i::BIGINT <= 105;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM int_big_tbl WHERE i::BIGINT >= 100 AND i::BIGINT <= 105;
+----
+6	615
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM int_big_tbl WHERE i::BIGINT IN (10, 42);
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM int_big_tbl WHERE i::BIGINT IN (10, 42);
+----
+2	52
+
+# chained casts: SMALLINT -> INTEGER -> BIGINT (order-preserving) and BOOLEAN -> INTEGER -> VARCHAR (step-by-step)
+statement ok
+CREATE TABLE small_tbl AS
+SELECT i::SMALLINT AS i FROM range(0, 20000) t(i)
+UNION ALL
+SELECT NULL::SMALLINT;
+
+statement ok
+CREATE INDEX idx_small_chain ON small_tbl ((i::INTEGER::BIGINT));
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(i) FROM small_tbl WHERE i::INTEGER::BIGINT >= 100 AND i::INTEGER::BIGINT <= 105;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(i) FROM small_tbl WHERE i::INTEGER::BIGINT >= 100 AND i::INTEGER::BIGINT <= 105;
+----
+6	615
+
+statement ok
+CREATE TABLE bool_tbl AS
+SELECT false AS b FROM range(0, 19999)
+UNION ALL
+SELECT true
+UNION ALL
+SELECT NULL::BOOLEAN;
+
+statement ok
+CREATE INDEX idx_bool_chain ON bool_tbl ((b::INTEGER::VARCHAR));
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM bool_tbl WHERE b = true;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM bool_tbl WHERE b = true;
+----
+1
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM bool_tbl WHERE b::INTEGER::VARCHAR = '1';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM bool_tbl WHERE b::INTEGER::VARCHAR = '1';
+----
+1
+
+# struct field cast expression index with pushdown struct extract
+statement ok
+CREATE TABLE struct_tbl AS
+SELECT {'u': i::UHUGEINT::UUID, 'v': i} AS s FROM range(0, 20000) t(i);
+
+statement ok
+CREATE INDEX idx_struct_u ON struct_tbl ((s.u::VARCHAR));
+
+query II
+EXPLAIN ANALYZE SELECT s.v FROM struct_tbl
+WHERE s.u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND s.u::VARCHAR <= '00000000-0000-0000-0000-0000000000a2'
+ORDER BY s.v;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s.v FROM struct_tbl
+WHERE s.u::VARCHAR >= '00000000-0000-0000-0000-0000000000a0' AND s.u::VARCHAR <= '00000000-0000-0000-0000-0000000000a2'
+ORDER BY s.v;
+----
+160
+161
+162
+
+query II
+EXPLAIN ANALYZE SELECT s.v FROM struct_tbl WHERE s.u::VARCHAR = '00000000-0000-0000-0000-0000000000a5';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT s.v FROM struct_tbl WHERE s.u::VARCHAR = '00000000-0000-0000-0000-0000000000a5';
+----
+165
+
+query II
+EXPLAIN ANALYZE SELECT count(*), sum(s.v) FROM struct_tbl
+WHERE s.u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query II
+SELECT count(*), sum(s.v) FROM struct_tbl
+WHERE s.u::VARCHAR < '00000000-0000-0000-0000-00000000000A';
+----
+10	45
+
+# collated VARCHAR cast index must not be matched by uncollated source predicates
+statement ok
+CREATE TABLE uuid_nocase AS
+SELECT i::UHUGEINT::UUID AS u, i AS v FROM range(0, 20000) t(i);
+
+statement ok
+CREATE INDEX idx_nocase ON uuid_nocase ((u::VARCHAR COLLATE nocase));
+
+query II
+EXPLAIN ANALYZE SELECT v FROM uuid_nocase WHERE u = '00000000-0000-0000-0000-0000000000a5'::UUID;
+----
+analyzed_plan	<!REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT v FROM uuid_nocase WHERE u = '00000000-0000-0000-0000-0000000000a5'::UUID;
+----
+165
