@@ -26,16 +26,23 @@ NULLs are not allowed as list elements in the second input parameter.
 
 # An out-of-range index yields a NULL element whose STRUCT fields and ARRAY entries are NULL too
 statement ok
-CREATE TABLE struct_lists (id INTEGER, l STRUCT(a INTEGER)[], arr INTEGER[2][]);
+CREATE TABLE struct_lists (id INTEGER, l STRUCT(a INTEGER)[], arr VARCHAR[2][]);
 
 statement ok
-INSERT INTO struct_lists VALUES (1, [{'a': 10}], [[1, 2]]), (2, [{'a': 20}], [[3, 4]]);
+INSERT INTO struct_lists VALUES (1, [{'a': 10}], [['x', 'y']]), (2, [{'a': 20}], [['z', 'w']]);
 
-query IIII
-SELECT id, list_select(l, [2])[1], list_select(l, [2])[1].a, list_select(arr, [2])[1][1] FROM struct_lists ORDER BY id;
+query III
+SELECT id, list_select(l, [2])[1], list_select(l, [2])[1].a FROM struct_lists ORDER BY id;
 ----
-1	NULL	NULL	NULL
-2	NULL	NULL	NULL
+1	NULL	NULL
+2	NULL	NULL
+
+# The cast reads the ARRAY entries, which would fail on 'x' if they were not NULL
+query II
+SELECT id, list_select(arr, [2])::INTEGER[2][] FROM struct_lists ORDER BY id;
+----
+1	[NULL]
+2	[NULL]
 
 query II
 SELECT id, list_select(l, [2, 1]) FROM struct_lists ORDER BY id;
