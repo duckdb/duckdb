@@ -480,8 +480,10 @@ static void ConvertUnshreddedStats(BaseStatistics &result, optional_ptr<BaseStat
 		NumericStats::SetMin<uint32_t>(result, 0);
 		NumericStats::SetMax<uint32_t>(result, 0);
 		result.SetHasNoNull();
+		return;
 	}
-	//! else: there are real overlay values -> leave min/max unset, so this node is not fully shredded
+	//! There are real overlay values -> set the stats to unknown, so this node is not fully shredded
+	result.Copy(BaseStatistics::CreateUnknown(LogicalType::UINTEGER));
 }
 
 static void ConvertShreddedStats(BaseStatistics &result, optional_ptr<BaseStatistics> input_p);
