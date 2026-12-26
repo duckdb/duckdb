@@ -296,6 +296,7 @@ void TableIndexList::RemoveIndex(idx_t index_oid) {
 		}
 	}
 	if (removed_entry) {
+		bind_cv.notify_all();
 		removed_entry->Retire();
 	}
 }
@@ -481,7 +482,6 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 	annotated_unique_lock lock(index_entries_lock);
 	// Indexes left unbound because their stored keys do not match.
 	vector<shared_ptr<IndexEntry>> skipped;
-	// Busy-spin trying to bind all indexes.
 	while (true) {
 		shared_ptr<IndexEntry> index_entry;
 		for (auto &entry : index_entries) {
@@ -497,12 +497,9 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 			break;
 		}
 		if (index_entry->GetBindState() == IndexBindState::BINDING) {
-			// Another thread is binding the index.
-			// Lock and unlock the index entries so that the other thread can commit its changes.
-			lock.unlock();
-			lock.lock();
+			// Another thread is binding this index; wait until it finishes.
+			bind_cv.wait(lock);
 			continue;
-
 		} else if (index_entry->GetBindState() == IndexBindState::UNBOUND) {
 			// We are the thread that'll bind the index.
 			index_entry->SetBindState(IndexBindState::BINDING);
@@ -535,6 +532,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 			// Leave the index unbound, so that a later attempt binds it instead of waiting for this one forever.
 			lock.lock();
 			index_entry->SetBindState(IndexBindState::UNBOUND);
+			bind_cv.notify_all();
 			throw;
 		}
 
@@ -542,6 +540,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		if (!bound_idx) {
 			// The index stays unbound, a write that has to maintain it refuses it.
 			index_entry->SetBindState(IndexBindState::UNBOUND);
+			bind_cv.notify_all();
 			skipped.push_back(index_entry);
 			continue;
 		}
@@ -553,6 +552,7 @@ void TableIndexList::Bind(ClientContext &context, DataTableInfo &table_info, con
 		}
 		index_entry->CommitBind(std::move(bound_idx));
 		unbound_count--;
+		bind_cv.notify_all();
 	}
 }
 
