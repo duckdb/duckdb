@@ -34,7 +34,15 @@ public:
 public:
 	unique_ptr<CreateInfo> GetInfo() const override;
 	unique_ptr<CatalogEntry> Copy(ClientContext &context) const override;
+	unique_ptr<CatalogEntry> AlterEntry(ClientContext &context, AlterInfo &info) override;
+
+	//! Get the comment for a field of a STRUCT type
+	Value GetFieldComment(const Identifier &field_name) const;
 
 	string ToSQL() const override;
+
+private:
+	//! Comments on fields of the type (for STRUCT types)
+	identifier_map_t<Value> field_comments;
 };
 } // namespace duckdb

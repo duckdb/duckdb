@@ -34,6 +34,8 @@ struct CreateTypeInfo : public CreateInfo {
 	unique_ptr<SQLStatement> query;
 	//! The constructors used to bind type modifiers to the type
 	TypeConstructorSet constructors;
+	//! Comments on the fields of a STRUCT type
+	identifier_map_t<Value> field_comments_map;
 
 public:
 	unique_ptr<CreateInfo> Copy() const override;

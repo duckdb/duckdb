@@ -1,0 +1,70 @@
+# name: test/sql/catalog/comment_on_struct_field.test
+# description: Test COMMENT ON COLUMN for fields of user-defined STRUCT types
+# group: [catalog]
+
+load {TEST_DIR}/comment_on_struct_field.db
+
+statement ok
+CREATE TYPE destiny AS STRUCT(id INTEGER, some_text TEXT);
+
+# Repro from issue #17517
+statement ok
+COMMENT ON COLUMN destiny.id IS 'this is an id';
+
+statement ok
+COMMENT ON COLUMN destiny.some_text IS 'this is some text';
+
+query II
+SELECT type_name, field_comments FROM duckdb_types() WHERE type_name='destiny';
+----
+destiny	{id=this is an id, some_text=this is some text}
+
+query II
+SELECT field_comments['id'], field_comments['some_text'] FROM duckdb_types() WHERE type_name='destiny';
+----
+this is an id	this is some text
+
+restart
+
+query II
+SELECT field_comments['id'], field_comments['some_text'] FROM duckdb_types() WHERE type_name='destiny';
+----
+this is an id	this is some text
+
+# Setting a comment to NULL removes it
+statement ok
+COMMENT ON COLUMN destiny.some_text IS NULL;
+
+query I
+SELECT field_comments FROM duckdb_types() WHERE type_name='destiny';
+----
+{id=this is an id}
+
+# Field lookup is case-insensitive
+statement ok
+COMMENT ON COLUMN destiny.ID IS 'uppercase id';
+
+query I
+SELECT field_comments['id'] FROM duckdb_types() WHERE type_name='destiny';
+----
+uppercase id
+
+# Errors for unknown field and non-STRUCT type
+statement error
+COMMENT ON COLUMN destiny.nonexistent IS 'no such field'
+----
+Type "destiny" does not have a field with name "nonexistent"
+
+statement ok
+CREATE TYPE plain_int AS INTEGER;
+
+statement error
+COMMENT ON COLUMN plain_int.something IS 'not a struct'
+----
+Type "plain_int" is not a STRUCT type
+
+statement ok
+DROP TYPE plain_int;
+
+statement ok
+DROP TYPE destiny;
