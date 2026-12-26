@@ -793,6 +793,17 @@ static void VerifyStringsCopied(ColumnSegment &segment, Vector &result, idx_t re
 }
 #endif
 
+void ColumnData::FetchUpdateRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel,
+                                 idx_t fetch_count, Vector &result, idx_t result_offset) {
+	if (fetch_count == 0 || !updates_may_exist.load(std::memory_order_acquire)) {
+		return;
+	}
+	const lock_guard<mutex> update_guard(update_lock);
+	if (updates) {
+		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
+	}
+}
+
 void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
                                          const SelectionVector &sel, idx_t fetch_count, Vector &result,
                                          idx_t result_offset) {
@@ -800,13 +811,7 @@ void ColumnData::FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetc
 		return;
 	}
 	FetchBaseRows(state.context, offsets, sel, fetch_count, result, result_offset);
-	if (!updates_may_exist.load(std::memory_order_acquire)) {
-		return;
-	}
-	const lock_guard<mutex> update_guard(update_lock);
-	if (updates) {
-		updates->FetchRows(transaction, offsets, sel, fetch_count, result, result_offset);
-	}
+	FetchUpdateRows(transaction, offsets, sel, fetch_count, result, result_offset);
 }
 
 void ColumnData::FetchScannedRows(ColumnScanState &state, const SelectionVector &sel, idx_t count, Vector &result,

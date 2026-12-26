@@ -193,9 +193,12 @@ public:
 	//! Fetches a batch of row offsets for leaf columns.
 	void FetchRowsAtSegmentLevel(TransactionData transaction, ColumnFetchState &state, const idx_t *offsets,
 	                             const SelectionVector &sel, idx_t count, Vector &result, idx_t result_offset);
+	//! Applies transaction-visible updates for a batch of row offsets
+	void FetchUpdateRows(TransactionData transaction, const idx_t *offsets, const SelectionVector &sel, idx_t count,
+	                     Vector &result, idx_t result_offset);
 	//! Fetches the base data of a batch of row offsets, without updates
-	virtual void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count,
-	                           Vector &result, idx_t result_offset);
+	void FetchBaseRows(Context &context, const idx_t *offsets, const SelectionVector &sel, idx_t count, Vector &result,
+	                   idx_t result_offset);
 	//! Fetches base values of row_ids into result, densely and in the same order, without updates
 	void FetchBaseRows(const row_t *row_ids, idx_t count, Vector &result, idx_t row_group_start);
 	//! Reads the selected rows of a scan through FetchBaseRows (debug_force_fetch_row)
