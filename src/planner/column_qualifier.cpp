@@ -335,7 +335,10 @@ ColumnQualifier::ResolveFunction(const FunctionExpression &function, FunctionQua
 	const auto &path = qualified_name.Path();
 	// The entire path before the method name is the receiver.
 	auto colref = make_uniq<ColumnRefExpression>(vector<Identifier>(path.begin(), path.end() - 1));
-	if (path.size() >= 3 && is_lambda_parameter(path[0])) {
+	// While qualifying a lambda body, leave the name for binding, which can also find a table of an outer query.
+	const bool is_parameter = (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, path[0])) ||
+	                          LambdaRefExpression::FindMatchingBinding(lambda_bindings, path[0]) != nullptr;
+	if (path.size() >= 3 && is_parameter) {
 		result.receiver = QualifyColumnNameWithManyDots(*colref, error, true);
 	} else {
 		result.receiver = QualifyColumnName(*colref, error);
