@@ -5,7 +5,7 @@
 foreach fn st_geomfromwkb st_geogfromwkb st_astext create_sort_key
 
 statement ok
-SET VARIABLE example = (SELECT 'SELECT ' || examples[1] FROM duckdb_functions() WHERE function_name = '${fn}' LIMIT 1);
+SET VARIABLE example = (SELECT 'SELECT ' || examples[1] FROM duckdb_functions() WHERE function_name = '{fn}' LIMIT 1);
 
 statement ok
 FROM query(getvariable('example'));
