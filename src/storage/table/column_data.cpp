@@ -98,6 +98,14 @@ bool ColumnData::HasUpdates() const {
 	return updates.get();
 }
 
+bool ColumnData::HasUpdates(idx_t vector_index) const {
+	if (!updates_may_exist.load(std::memory_order_acquire)) {
+		return false;
+	}
+	lock_guard<mutex> update_guard(update_lock);
+	return updates && updates->HasUpdates(vector_index);
+}
+
 bool ColumnData::HasChanges(idx_t start_row, idx_t end_row) const {
 	if (!updates_may_exist.load(std::memory_order_acquire)) {
 		return false;

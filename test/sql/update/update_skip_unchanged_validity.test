@@ -1,0 +1,112 @@
+# name: test/sql/update/update_skip_unchanged_validity.test
+# description: Skip validity updates when base vector has no NULLs, no validity updates exist, and updated values are all valid
+# group: [update]
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+# 1. Repeated non-NULL updates on scalar and STRUCT columns keep VALIDITY has_updates = false
+statement ok
+CREATE TABLE t (id BIGINT, v BIGINT, s VARCHAR, st STRUCT(a INTEGER, b VARCHAR));
+
+statement ok
+INSERT INTO t
+SELECT i, i * 10, 'str_' || i::VARCHAR, {'a': i::INTEGER, 'b': 'field_' || i::VARCHAR}
+FROM range(5000) r(i);
+
+statement ok
+UPDATE t SET v = v + 1, s = 'upd_1', st = {'a': st.a + 1, 'b': 'st_1'} WHERE id = 1;
+
+statement ok
+UPDATE t SET v = v + 2, s = 'upd_2', st = {'a': st.a + 2, 'b': 'st_2'} WHERE id = 1;
+
+query III
+SELECT column_name, segment_type, bool_or(has_updates)
+FROM pragma_storage_info('t')
+WHERE column_name IN ('v', 's', 'st')
+GROUP BY ALL
+ORDER BY ALL;
+----
+s	VALIDITY	false
+s	VARCHAR	true
+st	INTEGER	true
+st	VALIDITY	false
+st	VARCHAR	true
+v	BIGINT	true
+v	VALIDITY	false
+
+# 2. Fresh-vector val -> NULL -> val (data has no update node while validity does) and per-vector updates in same RowGroup
+statement ok
+UPDATE t SET v = NULL, s = NULL, st = NULL WHERE id = 2048;
+
+statement ok
+UPDATE t SET v = 20480, s = 'str_2048', st = {'a': 2048, 'b': 'field_2048'} WHERE id = 2048;
+
+statement ok
+UPDATE t SET v = 40961, s = 'vec2', st = {'a': 4097, 'b': 'st_vec2'} WHERE id = 4096;
+
+query IIIII
+SELECT id, v, s, st.a, st.b FROM t WHERE id IN (1, 2048, 4096) ORDER BY id;
+----
+1	13	upd_2	4	st_2
+2048	20480	str_2048	2048	field_2048
+4096	40961	vec2	4097	st_vec2
+
+# 3. Same-vector multi-segment check: all-valid Constant segment + appended NULL segment in the same row group
+statement ok
+ATTACH '{TEST_DIR}/update_skip_validity_ckpt.db' AS ckpt_db (STORAGE_VERSION 'v1.4.0', vacuum_rebuild_indexes 0);
+
+statement ok
+SET force_compression = 'dict_fsst';
+
+statement ok
+CREATE TABLE ckpt_db.t_comp (id INTEGER PRIMARY KEY, s VARCHAR);
+
+statement ok
+INSERT INTO ckpt_db.t_comp SELECT i, 'value_' || (i % 10)::VARCHAR FROM range(50) r(i);
+
+statement ok
+CHECKPOINT ckpt_db;
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'first_update' WHERE id = 1;
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'second_update' WHERE id = 1;
+
+query II
+SELECT segment_type, bool_or(has_updates)
+FROM pragma_storage_info('ckpt_db.t_comp')
+WHERE column_name = 's'
+GROUP BY ALL
+ORDER BY ALL;
+----
+VALIDITY	false
+VARCHAR	true
+
+statement ok
+INSERT INTO ckpt_db.t_comp VALUES (50, NULL);
+
+query III
+SELECT row_group_id, compression, persistent
+FROM pragma_storage_info('ckpt_db.t_comp')
+WHERE column_name = 's' AND segment_type = 'VALIDITY'
+ORDER BY start;
+----
+0	Constant	true
+0	Uncompressed	false
+
+statement ok
+UPDATE ckpt_db.t_comp SET s = 'both_updated' WHERE id IN (1, 50);
+
+query II
+SELECT id, s FROM ckpt_db.t_comp WHERE id IN (0, 1, 50) ORDER BY id;
+----
+0	value_0
+1	both_updated
+50	both_updated
+
+statement ok
+SET force_compression = 'auto';
