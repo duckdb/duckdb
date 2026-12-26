@@ -70,6 +70,17 @@ def test_mixed_table_and_expression(shell):
     result = test.run()
     result.check_stderr("Mix of table names and expressions is not supported")
 
+@pytest.mark.parametrize("statement", ["foo AS x;", "x: foo;", "main.foo AS x;"])
+def test_table_name_alias_rejected(shell, statement):
+    # the alias of a table name has no effect, so it is not accepted
+    test = (
+        ShellTest(shell)
+        .statement("CREATE TABLE foo (i INTEGER);")
+        .statement(statement)
+    )
+    result = test.run()
+    result.check_stderr("a table name cannot have an alias here")
+
 def test_typo_with_argument(shell):
     # "selec 42" is neither a statement nor an aliased expression
     test = ShellTest(shell).statement("selec 42;")

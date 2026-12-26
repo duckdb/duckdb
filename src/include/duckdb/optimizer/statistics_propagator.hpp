@@ -97,6 +97,11 @@ public:
 	//! Update filter statistics from a TableFilter
 	static void UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter);
 
+	//! Propagate statistics into a lambda body, given the statistics of each body reference index. Returns the
+	//! statistics of the body
+	unique_ptr<BaseStatistics> PropagateLambdaStatistics(unique_ptr<Expression> &lambda_body,
+	                                                     const vector<unique_ptr<BaseStatistics>> &lambda_ref_stats);
+
 private:
 	//! Update filter statistics from a filter with a constant
 	static void UpdateFilterStatistics(BaseStatistics &input, ExpressionType comparison_type, const Value &constant);
@@ -205,6 +210,9 @@ private:
 	unique_ptr<BaseStatistics> PropagateExpression(BoundConstantExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundColumnRefExpression &expr, unique_ptr<Expression> &expr_ptr);
 	unique_ptr<BaseStatistics> PropagateExpression(BoundOperatorExpression &expr, unique_ptr<Expression> &expr_ptr);
+	unique_ptr<BaseStatistics> PropagateExpression(BoundReferenceExpression &expr, unique_ptr<Expression> &expr_ptr);
+	//! The statistics of a lambda are those of its captures, as a TUPLE
+	unique_ptr<BaseStatistics> PropagateExpression(BoundLambdaExpression &expr, unique_ptr<Expression> &expr_ptr);
 
 	unique_ptr<BaseStatistics> PropagateComparison(BoundFunctionExpression &expr, unique_ptr<Expression> &expr_ptr);
 	enum class ComparisonContext { SCALAR, JOIN };
@@ -245,6 +253,8 @@ private:
 	optional_ptr<const CTEDefinitionScope> cte_scope;
 	//! Whether any expression, filter or join condition was removed, leaving columns that may now be unused
 	bool removed_expressions = false;
+	//! The statistics of each lambda body reference index, only set within PropagateLambdaStatistics
+	optional_ptr<const vector<unique_ptr<BaseStatistics>>> lambda_ref_stats;
 	//! Node stats for the current node
 	unique_ptr<NodeStatistics> node_stats;
 	//! Whether statistics changed which relations a filter depends on
