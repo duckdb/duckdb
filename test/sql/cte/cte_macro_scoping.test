@@ -1,0 +1,269 @@
+# name: test/sql/cte/cte_macro_scoping.test
+# description: Test where macros defined in a WITH clause are visible
+# group: [cte]
+
+statement ok
+CREATE TABLE target(i INTEGER);
+
+statement ok
+INSERT INTO target VALUES (1), (2), (3);
+
+# DELETE keeps a WITH clause that only defines macros
+query I
+WITH MACRO abs(a) AS 0 SELECT count(*) FROM target WHERE abs(i) > 0;
+----
+0
+
+statement ok
+WITH MACRO abs(a) AS 0 DELETE FROM target WHERE abs(i) > 0;
+
+query I
+SELECT count(*) FROM target;
+----
+3
+
+statement ok
+WITH MACRO is_two(a) AS a = 2 DELETE FROM target WHERE is_two(i);
+
+query I
+SELECT i FROM target ORDER BY ALL;
+----
+1
+3
+
+# RETURNING sees the macros of the statement
+statement ok
+CREATE TABLE returning_target(i INTEGER);
+
+query I
+WITH MACRO abs(x) AS 42 INSERT INTO returning_target VALUES (-1) RETURNING abs(i);
+----
+42
+
+query I
+WITH MACRO plus_one(x) AS x + 1 INSERT INTO returning_target VALUES (5) RETURNING plus_one(i);
+----
+6
+
+query I
+WITH MACRO plus_one(x) AS x + 1 UPDATE returning_target SET i = i * 10 WHERE i = 5 RETURNING plus_one(i);
+----
+51
+
+query I
+WITH MACRO plus_one(x) AS x + 1 DELETE FROM returning_target WHERE i = 50 RETURNING plus_one(i);
+----
+51
+
+# USING KEY aggregates of a recursive CTE see the macros of the WITH clause
+query II
+WITH RECURSIVE MACRO local_identity(x) AS x,
+     rec(k, v) USING KEY (k, max(local_identity(v)) AS v) AS (VALUES (1, 2) UNION ALL SELECT k, v FROM rec WHERE false)
+SELECT * FROM rec;
+----
+1	2
+
+# a scalar macro shadows the aggregate of its name, which USING KEY then rejects like a catalog macro
+statement error
+WITH RECURSIVE MACRO max(x) AS 999,
+     rec(k, v) USING KEY (k, max(v) AS v) AS (VALUES (1, 2) UNION ALL SELECT k, v FROM rec WHERE false)
+SELECT * FROM rec;
+----
+can't be used in the USING KEY clause
+
+query I
+WITH MACRO max(x) AS 999 SELECT max(i) AS plain FROM range(3) t(i) ORDER BY ALL LIMIT 1;
+----
+999
+
+# a method call in a macro body can call another macro of the WITH clause
+query I
+WITH MACRO plus1(a) AS a + 1, MACRO g(a) AS a.plus1() SELECT g(1) AS r FROM (SELECT 100 AS a);
+----
+2
+
+query I
+WITH MACRO plus1(a) AS a + 1, MACRO g(a) AS a.plus1() SELECT g(1) AS r;
+----
+2
+
+# the default values of the macros of an extracted PIVOT see the macros of the outer scopes
+query I
+WITH MACRO abs(x) AS 42
+SELECT "42" FROM (WITH MACRO local_value(x := abs(-1)) AS x PIVOT (SELECT local_value() AS k) ON k);
+----
+1
+
+query I
+WITH MACRO outer_value() AS 42
+SELECT "42" FROM (WITH MACRO local_value(x := outer_value()) AS x PIVOT (SELECT local_value() AS k) ON k);
+----
+1
+
+# a parenthesized query keeps its own WITH clause, whose definitions shadow the outer ones
+query I
+WITH MACRO f() AS 1 (WITH MACRO f() AS 2 SELECT f() AS inner_wins);
+----
+2
+
+query I
+WITH MACRO f() AS 1 (WITH t AS (SELECT 42 AS x) SELECT x FROM t);
+----
+42
+
+query I
+WITH a AS (SELECT 1 AS x) (WITH b AS (SELECT 42 AS x) SELECT x FROM b);
+----
+42
+
+query I
+WITH a AS (SELECT 1 AS x) (WITH b AS (SELECT x + 1 AS y FROM a) SELECT y FROM b);
+----
+2
+
+query II
+WITH MACRO f() AS 1 (WITH t AS (SELECT range AS x FROM range(3)) SELECT x, f() FROM t) ORDER BY x DESC LIMIT 1;
+----
+2	1
+
+# the parameters of an enclosing macro are substituted in the bodies of nested WITH clause macros
+query I
+WITH MACRO tm(x) AS TABLE (
+    WITH MACRO add_x(y) AS x + y
+    SELECT add_x(i) AS v FROM (SELECT 100 AS x, 1 AS i) t)
+SELECT v FROM tm(10);
+----
+11
+
+query I
+WITH MACRO outer_m(x) AS (WITH MACRO inner_m(y) AS x + y SELECT inner_m(1))
+SELECT outer_m(10);
+----
+11
+
+# the parameters of the nested macro shadow those of the enclosing macro
+query I
+WITH MACRO outer_m(x) AS (WITH MACRO inner_m(x) AS x * 2 SELECT inner_m(3))
+SELECT outer_m(10);
+----
+6
+
+query I
+WITH MACRO outer_m(x) AS (WITH MACRO inner_m(y := 5) AS x + y SELECT inner_m())
+SELECT outer_m(10);
+----
+15
+
+# default values follow the rules of CREATE MACRO
+query I
+WITH MACRO f(x := 1 + 1) AS x SELECT f();
+----
+2
+
+statement error
+WITH MACRO scoped_default(x := random()) AS x SELECT scoped_default() = scoped_default();
+----
+is not a constant expression
+
+statement error
+WITH MACRO scoped_default(x := i) AS x SELECT scoped_default() FROM (VALUES (42)) AS input(i);
+----
+<REGEX>:Binder Error:.*Default value.*
+
+statement error
+WITH MACRO scoped_default(x INTEGER := 'abc') AS x SELECT 42;
+----
+<REGEX>:Binder Error:.*Default value.*for parameter.*x.*cannot be implicitly cast.*
+
+# a table macro body without parentheses extends over the rest of the WITH clause, so it has to be the last entry
+statement error
+WITH MACRO t() AS TABLE SELECT 1 AS x, c AS (SELECT 2 AS y) SELECT * FROM t(), c;
+----
+Parser Error
+
+query II
+WITH MACRO t() AS TABLE (SELECT 1 AS x), c AS (SELECT 2 AS y) SELECT * FROM t(), c;
+----
+1	2
+
+query II
+WITH c AS (SELECT 2 AS y), MACRO t() AS TABLE SELECT 1 AS x SELECT * FROM t(), c;
+----
+1	2
+
+# SUMMARIZE and DESCRIBE cannot have a WITH clause
+statement error
+WITH MACRO f() AS 1 SUMMARIZE SELECT 1;
+----
+SUMMARY with a WITH clause not allowed
+
+# malformed serialized macros are rejected
+require json
+
+# serializing a WITH clause macro needs a storage version that can store it
+statement ok
+SET storage_compatibility_version = 'v2.1.0';
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f() AS 1 SELECT 1')::VARCHAR,
+    '"functions":\[.*\]\}\]\},"select_list"', '"functions":[null]}]},"select_list"'));
+----
+Failed to deserialize query node
+
+statement error
+SELECT * FROM json_execute_serialized_sql(regexp_replace(json_serialize_sql('WITH MACRO f() AS 1 SELECT 1')::VARCHAR,
+    '"functions":\[.*\]\}\]\},"select_list"', '"functions":[]}]},"select_list"'));
+----
+Failed to deserialize query node
+
+# malformed macro parameters and default values are rejected
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x := 1) AS x SELECT f()')::VARCHAR,
+    '"parameters":\[\{[^}]*\}\]', '"parameters":[null]'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x) AS x SELECT f(1)')::VARCHAR,
+    '"parameters":\[\{[^}]*\}\]', '"parameters":[null]'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x) AS x SELECT f(1)')::VARCHAR,
+    '"parameters":\[\{"class":"COLUMN_REF","type":"COLUMN_REF"', '"parameters":[{"class":"CONSTANT","type":"VALUE_CONSTANT","literal":{"kind":"INTEGER","text":"1"}'));
+----
+Failed to deserialize macro
+
+statement error
+SELECT json_deserialize_sql(regexp_replace(json_serialize_sql('WITH MACRO f(x := 1) AS x SELECT f()')::VARCHAR,
+    '"value":\{"class":"CONSTANT"[^}]*\}\}', '"value":null'));
+----
+Failed to deserialize macro
+
+# v2.0 readers skip the macros, so serializing them for v2.0 is rejected like for older versions
+statement ok
+SET storage_compatibility_version = 'v2.0.0';
+
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) AS r')::VARCHAR LIKE '%Macros in WITH clauses are not supported in storage versions prior to v2.1.0%';
+----
+true
+
+query I
+SELECT json_serialize_sql('SELECT (SELECT 1 FROM (WITH MACRO f() AS 1 SELECT f()))')::VARCHAR LIKE '%Macros in WITH clauses are not supported%';
+----
+true
+
+query I
+SELECT json_serialize_sql('WITH t AS (SELECT 1 AS i) SELECT i FROM t')::VARCHAR LIKE '%"error":false%';
+----
+true
+
+statement ok
+SET storage_compatibility_version = 'v1.4.0';
+
+query I
+SELECT json_serialize_sql('WITH MACRO abs(x) AS 42 SELECT abs(-1) AS r')::VARCHAR LIKE '%Macros in WITH clauses are not supported in storage versions prior to v2.1.0%';
+----
+true

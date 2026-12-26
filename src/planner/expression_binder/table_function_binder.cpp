@@ -2,7 +2,7 @@
 #include "duckdb/common/enums/table_function_identifier_conversion.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/logging/logger.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/table_binding.hpp"

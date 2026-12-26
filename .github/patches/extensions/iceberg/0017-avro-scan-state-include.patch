@@ -1,0 +1,11 @@
+diff --git a/src/include/planning/metadata_io/avro/avro_scan.hpp b/src/include/planning/metadata_io/avro/avro_scan.hpp
+--- a/src/include/planning/metadata_io/avro/avro_scan.hpp
++++ b/src/include/planning/metadata_io/avro/avro_scan.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+
+ #include "duckdb/common/types/vector.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/common/typedefs.hpp"
+ #include "duckdb/common/column_index.hpp"
+ #include "duckdb/common/types/string_type.hpp"

@@ -200,17 +200,15 @@ public:
 	//! Commit the append
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
 	//! Write a segment of the table to the WAL
-	void WriteToLog(DuckTransaction &transaction, WriteAheadLog &log, idx_t row_start, idx_t count,
-	                optional_ptr<StorageCommitState> commit_state);
+	void WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count, optional_ptr<StorageCommitState> commit_state);
 	//! Revert a set of appends made by the given AppendState, used to revert appends in the event of an error during
 	//! commit (e.g. because of an I/O exception)
-	void RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_t count);
+	void RevertAppend(idx_t start_row, idx_t count);
 	void RevertAppendInternal(idx_t start_row);
 	//! Revert an append that failed before it was finalized
 	void RevertFailedAppend(TableAppendState &state);
 
-	void ScanTableSegment(DuckTransaction &transaction, idx_t start_row, idx_t count,
-	                      const std::function<void(DataChunk &chunk)> &function);
+	void ScanTableSegment(idx_t start_row, idx_t count, const std::function<void(DataChunk &chunk)> &function);
 
 	//! Merge a row group collection directly into this table - appending it to the end of the table without copying
 	void MergeStorage(RowGroupCollection &data, optional_ptr<StorageCommitState> commit_state);
@@ -272,6 +270,9 @@ public:
 
 	//! Scans the next chunk for the CREATE INDEX operator, as of the build commit when building in place
 	bool CreateIndexScan(TableScanState &state, DataChunk &result, optional_ptr<const IndexEntry> build);
+	//! Check that the ADD COLUMN backfill can see all appends to the old table.
+	//! Call on the new table after ADD COLUMN marks the old table ALTERED to prevent further appends.
+	void VerifyDefaultMaterialization(ClientContext &context) const;
 	//! Calls back with the committed rows that the transaction deleted (the given columns) and their row ids
 	void ScanTransactionDeletes(DuckTransaction &transaction, const vector<StorageIndex> &column_ids,
 	                            const std::function<void(DataChunk &chunk, Vector &row_ids)> &callback);
@@ -349,9 +350,6 @@ private:
 	//! Verify constraints with a chunk from the Delete containing all columns of the table
 	void VerifyDeleteConstraints(optional_ptr<LocalTableStorage> storage, TableDeleteState &state,
 	                             ClientContext &context, DataChunk &chunk);
-
-	void InitializeScanWithOffset(DuckTransaction &transaction, TableScanState &state,
-	                              const vector<StorageIndex> &column_ids, idx_t start_row, idx_t end_row);
 
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();

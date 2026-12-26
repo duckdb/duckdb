@@ -33,14 +33,6 @@ struct SelectivityTrackingLocalState : public FunctionLocalState {
 	SelectivityOptionalFilterState::SelectivityStats stats;
 };
 
-inline unique_ptr<FunctionLocalState> InitSelectivityTrackingLocalState(idx_t n_vectors_to_check,
-                                                                        float selectivity_threshold) {
-	if (n_vectors_to_check == 0) {
-		return nullptr;
-	}
-	return make_uniq<SelectivityTrackingLocalState>(n_vectors_to_check, selectivity_threshold);
-}
-
 inline idx_t SetAllTrueSelection(idx_t count, optional_ptr<SelectionVector> true_sel,
                                  optional_ptr<SelectionVector> false_sel) {
 	if (true_sel) {

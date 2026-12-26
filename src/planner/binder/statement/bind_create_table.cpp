@@ -95,7 +95,10 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	// the constraints are owned by the catalog, so they do not see the macros of the statement
+	auto constraint_binder = Binder::CreateBinder(context, this);
+	constraint_binder->HideEnclosingScopedMacros();
+	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -397,6 +400,8 @@ void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expr
 	}
 
 	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
+	// the default values are owned by the catalog, so they do not see the macros of the statement
+	default_binder->HideEnclosingScopedMacros();
 
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;

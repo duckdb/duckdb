@@ -117,21 +117,6 @@ static inline void UnpackBlock(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OU
 		UnpackBlockUnrolled<WIDTH, OUT_T>(in, out, frame, std::make_index_sequence<BITPACKING_GROUP_SIZE> {});
 	}
 }
-template <uint32_t WIDTH, class OUT_T>
-static inline void UnpackBuffer(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
-                                idx_t groups, OUT_T frame = 0) {
-	idx_t start = 0; // groups already handled by the shuffle path
-#if DUCKDB_AUTOVEC
-	if constexpr (UseShuffleUnpack<OUT_T>(WIDTH)) {
-		if (CpuBenefitsFromAutoVec()) {
-			start = ShuffleUnpack<WIDTH, OUT_T>(in, out, groups, frame);
-		}
-	}
-#endif
-	for (idx_t group = start; group < groups; group++) {
-		UnpackBlock<WIDTH, OUT_T>(in + group * WIDTH, out + group * BITPACKING_GROUP_SIZE, frame);
-	}
-}
 //! The group decoders of one width: fast decodes a group that at least reserve groups follow, generic any group
 template <class OUT_T>
 struct GroupKernels {
@@ -142,22 +127,31 @@ struct GroupKernels {
 	idx_t reserve;
 };
 template <class OUT_T, uint32_t WIDTH>
-static GroupKernels<OUT_T> MakeGroupKernels() {
-#if DUCKDB_AUTOVEC
-	if constexpr (UseShuffleUnpack<OUT_T>(WIDTH)) {
-		if (CpuBenefitsFromAutoVec()) {
-			return {ShuffleUnpackGroup<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>,
-			        ByteWindowUnpack<WIDTH, OUT_T>::reserve};
-		}
+static constexpr GroupKernels<OUT_T> MakeGroupKernels() {
+	using Shuffle = ByteWindowUnpack<WIDTH, OUT_T>;
+	if constexpr (Shuffle::SUPPORTED) {
+		return {Shuffle::UnpackGroup, UnpackBlock<WIDTH, OUT_T>, Shuffle::reserve};
+	} else {
+		return {UnpackBlock<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>, 0};
 	}
-#endif
-	return {UnpackBlock<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>, 0};
+}
+template <uint32_t WIDTH, class OUT_T>
+static inline void UnpackBuffer(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
+                                idx_t groups, OUT_T frame = 0) {
+	constexpr auto kernels = MakeGroupKernels<OUT_T, WIDTH>();
+	const idx_t fast = groups > kernels.reserve ? groups - kernels.reserve : 0;
+	idx_t group = 0;
+	for (; group < fast; ++group) {
+		kernels.fast(in + group * WIDTH, out + group * BITPACKING_GROUP_SIZE, frame);
+	}
+	for (; group < groups; ++group) {
+		kernels.generic(in + group * WIDTH, out + group * BITPACKING_GROUP_SIZE, frame);
+	}
 }
 template <class OUT_T, std::size_t... W>
 static GroupKernels<OUT_T> GroupKernelsImpl(uint32_t width, std::index_sequence<W...>) {
-	using Make = GroupKernels<OUT_T> (*)();
-	static constexpr Make table[] = {MakeGroupKernels<OUT_T, uint32_t(W)>...};
-	return table[width]();
+	static constexpr GroupKernels<OUT_T> table[] = {MakeGroupKernels<OUT_T, uint32_t(W)>()...};
+	return table[width];
 }
 //! Resolve the group decoders of a runtime width once
 template <class OUT_T>

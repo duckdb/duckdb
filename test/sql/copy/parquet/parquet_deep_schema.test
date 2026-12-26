@@ -23,6 +23,13 @@ SELECT s.a.a.a FROM read_parquet('{TEMP_DIR}/parquet_nested_ok.parquet');
 ----
 [1, 2]
 
+# Run the deep schemas on the main thread: secondary threads have small stacks on macOS
+statement ok
+SET threads=1;
+
+statement ok
+SET async_threads=0;
+
 # a LIST nested 128 levels deep has definition level 256 (two per list level), and the levels of a page are read into
 # bytes
 statement ok

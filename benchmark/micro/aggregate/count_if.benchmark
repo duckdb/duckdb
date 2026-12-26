@@ -1,0 +1,18 @@
+# name: benchmark/micro/aggregate/count_if.benchmark
+# description: COUNT_IF(b) over a BOOLEAN column
+# group: [aggregate]
+
+name Boolean COUNT_IF (Ungrouped)
+group aggregate
+
+init
+SET threads=8;
+
+load
+CREATE TABLE bt AS SELECT (i % 7 = 0) AS b, CASE WHEN i % 5 = 0 THEN NULL ELSE i % 3 = 0 END AS bn FROM range(100_000_000) t(i);
+
+run
+SELECT count_if(b) FROM bt
+
+result I
+14285715

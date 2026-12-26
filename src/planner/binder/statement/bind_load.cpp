@@ -1,4 +1,5 @@
 #include "duckdb/parser/statement/load_statement.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_load.hpp"
 #include "duckdb/main/database.hpp"

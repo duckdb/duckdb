@@ -9,7 +9,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/main/client_config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
@@ -23,6 +23,18 @@ ExpressionBinder::ExpressionBinder(Binder &binder, ClientContext &context) : bin
 }
 
 ExpressionBinder::~ExpressionBinder() {
+}
+
+InaccessibleLambdaBindings::InaccessibleLambdaBindings(ExpressionBinder &binder_p, bool in_window)
+    : binder(binder_p), previous_count(binder.inaccessible_lambda_binding_count),
+      previous_in_window(binder.lambda_bindings_inaccessible_in_window) {
+	binder.inaccessible_lambda_binding_count = binder.lambda_bindings ? binder.lambda_bindings->size() : 0;
+	binder.lambda_bindings_inaccessible_in_window = in_window;
+}
+
+InaccessibleLambdaBindings::~InaccessibleLambdaBindings() {
+	binder.inaccessible_lambda_binding_count = previous_count;
+	binder.lambda_bindings_inaccessible_in_window = previous_in_window;
 }
 
 void ExpressionBinder::InitializeStackCheck() {
