@@ -366,6 +366,14 @@ StorageLockKey DuckTransaction::GetCheckpointLockForStatement() {
 	return GetTransactionManager().SharedCheckpointLock();
 }
 
+StorageLockKey DuckTransaction::GetVacuumLockForStatement() {
+	lock_guard<mutex> guard(lock_keys_lock);
+	if (checkpoint_lock || vacuum_lock) {
+		return StorageLockKey();
+	}
+	return GetTransactionManager().SharedVacuumLock();
+}
+
 void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {
@@ -378,7 +386,7 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		// not SEQUENCE: a checkpoint writes a sequence's current state, and WAL replay keeps the most used one
 
 		if (require_write_lock) {
-			// obtain a shared checkpoint lock to prevent concurrent checkpoints while this transaction is running
+			// obtain a shared checkpoint lock to prevent concurrent checkpoints (and thus vacuum) while running
 			checkpoint_lock = GetTransactionManager().SharedCheckpointLock();
 		}
 	}

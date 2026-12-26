@@ -50,7 +50,7 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
-#include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/enums/pipeline_execution_order.hpp"
@@ -994,15 +994,17 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 
 	// Exclude rowid-shifting vacuum from the index probe until the index scan finishes: collected rowids must be
 	// fetched against the matching row-group tree. Falling back to a table scan releases the lock on return.
-	StorageLockKey vacuum_lock;
 	auto &attached = storage.GetAttached();
-	const bool indexed_vacuum_may_move_rowids = attached.GetVacuumRebuildIndexThreshold() > 0 ||
-	                                            StorageCompatibility::FromDatabase(attached).CanPersistRowIdGaps();
+	auto &transaction = DuckTransaction::Get(context, attached);
+	StorageLockKey vacuum_lock;
+	const bool indexed_vacuum_may_move_rowids =
+	    !attached.IsReadOnly() &&
+	    (StorageCompatibility::CanPersistRowIdGaps(attached.GetStorageManager().GetStorageVersion()) ||
+	     attached.GetVacuumRebuildIndexThreshold() > 0);
 	if (indexed_vacuum_may_move_rowids) {
-		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
+		vacuum_lock = transaction.GetVacuumLockForStatement();
 	}
 
-	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
 	const IndexScanTableInput scan_input {context,    duck_table.GetColumns(), input.column_indexes,
 	                                      filter_set, storage.GetTotalRows(),  transaction.view.visibility_bound};
 	bool index_scan = false;

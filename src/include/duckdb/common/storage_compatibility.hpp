@@ -27,6 +27,9 @@ public:
 	bool CompareVersionString(const string &property_version) const;
 	StorageVersion GetStorageVersionCompatibility() const;
 	//! Whether this storage version can persist rowid gaps (i.e. serialize next_row_id), added in v2.0.0.
+	static constexpr bool CanPersistRowIdGaps(StorageVersion storage_version_p) {
+		return storage_version_p >= StorageVersion::V2_0_0;
+	}
 	bool CanPersistRowIdGaps() const;
 
 public:
