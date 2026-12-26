@@ -568,7 +568,7 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &type) {
 	if (type.id() == LogicalTypeId::DECIMAL) {
 		fn.SetResolveTypesCallback(NopDecimalResolveTypes);
 	}
-	fn.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing());
+	fn.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing().TotalOnFiniteDomain());
 	return fn;
 }
 
@@ -1008,7 +1008,7 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &type) {
 	} else if (type.id() == LogicalTypeId::DECIMAL) {
 		ScalarFunction func("-", {type}, type, nullptr);
 		func.SetResolveTypesCallback(DecimalNegateResolveTypes);
-		func.SetUnaryArgProperties(ArgProperties().StrictlyDecreasing());
+		func.SetUnaryArgProperties(ArgProperties().StrictlyDecreasing().TotalOnFiniteDomain());
 		return func;
 	} else if (type.id() == LogicalTypeId::BIGNUM) {
 		ScalarFunction func("+", {type}, LogicalType::BIGNUM, BignumNegate);

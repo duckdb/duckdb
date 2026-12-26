@@ -127,12 +127,12 @@ TEST_CASE("Custom monotone increasing and decreasing functions over extended int
 	// BIGINT
 	{
 		ScalarFunction inc("bucket_inc_bi", {LogicalType::BIGINT}, LogicalType::BIGINT, BucketIncFunction<int64_t>);
-		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(inc));
 
 		ScalarFunction dec("bucket_dec_bi", {LogicalType::BIGINT}, LogicalType::BIGINT,
 		                   SignedBucketDecFunction<int64_t>);
-		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing());
+		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(dec));
 
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_bi(v BIGINT)"));
@@ -149,11 +149,11 @@ TEST_CASE("Custom monotone increasing and decreasing functions over extended int
 	// UBIGINT
 	{
 		ScalarFunction inc("bucket_inc_u64", {LogicalType::UBIGINT}, LogicalType::UBIGINT, BucketIncFunction<uint64_t>);
-		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(inc));
 
 		ScalarFunction dec("bucket_dec_u64", {LogicalType::UBIGINT}, LogicalType::UBIGINT, UnsignedBucketDecFunction);
-		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing());
+		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(dec));
 
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_u64(v UBIGINT)"));
@@ -170,12 +170,12 @@ TEST_CASE("Custom monotone increasing and decreasing functions over extended int
 	// HUGEINT
 	{
 		ScalarFunction inc("bucket_inc_hi", {LogicalType::HUGEINT}, LogicalType::HUGEINT, BucketIncFunction<hugeint_t>);
-		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		inc.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(inc));
 
 		ScalarFunction dec("bucket_dec_hi", {LogicalType::HUGEINT}, LogicalType::HUGEINT,
 		                   SignedBucketDecFunction<hugeint_t>);
-		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing());
+		dec.SetUnaryArgProperties(ArgProperties().NonIncreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(dec));
 
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t_hi(v HUGEINT)"));
@@ -207,7 +207,7 @@ TEST_CASE("MonotonePreimageRule skips SPECIAL_HANDLING and infinity-preserving f
 	{
 		ScalarFunction null_zero("null_zero_bigint", {LogicalType::BIGINT}, LogicalType::BIGINT, NullZeroBigint);
 		null_zero.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-		null_zero.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+		null_zero.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(null_zero));
 
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE nb(v BIGINT)"));
@@ -225,7 +225,7 @@ TEST_CASE("MonotonePreimageRule skips SPECIAL_HANDLING and infinity-preserving f
 	// Infinity-preserving registered TIMESTAMP_NS function must not drop ±infinity rows
 	{
 		ScalarFunction ident("ident_ts_ns", {LogicalType::TIMESTAMP_NS}, LogicalType::TIMESTAMP_NS, MonotoneIdentity);
-		ident.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing());
+		ident.SetUnaryArgProperties(ArgProperties().StrictlyIncreasing().TotalOnFiniteDomain());
 		RegisterCustomMonotone(con, std::move(ident));
 
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tsn(v TIMESTAMP_NS)"));
@@ -244,4 +244,57 @@ TEST_CASE("MonotonePreimageRule skips SPECIAL_HANDLING and infinity-preserving f
 		REQUIRE_NO_FAIL(*res_lt);
 		REQUIRE(res_lt->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
 	}
+}
+
+static void HoleBigint(DataChunk &args, ExpressionState &, Vector &result) {
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto v = args.data[0].GetValue(i);
+		if (v.IsNull() || v.GetValue<int64_t>() == 42) {
+			result.SetValue(i, Value(LogicalType::BIGINT));
+		} else {
+			result.SetValue(i, v);
+		}
+	}
+}
+
+static void ThrowBigint(DataChunk &args, ExpressionState &, Vector &result) {
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto v = args.data[0].GetValue(i);
+		if (v.IsNull()) {
+			result.SetValue(i, Value(LogicalType::BIGINT));
+			continue;
+		}
+		if (v.GetValue<int64_t>() == 42) {
+			throw InvalidInputException("boom at 42");
+		}
+		result.SetValue(i, v);
+	}
+}
+
+TEST_CASE("MonotonePreimageRule leaves non-total monotone functions intact", "[api][monotone_preimage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET explain_output = 'OPTIMIZED_ONLY'"));
+
+	ScalarFunction hole("hole_bigint", {LogicalType::BIGINT}, LogicalType::BIGINT, HoleBigint);
+	hole.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	RegisterCustomMonotone(con, std::move(hole));
+
+	ScalarFunction throwing("throw_bigint", {LogicalType::BIGINT}, LogicalType::BIGINT, ThrowBigint);
+	throwing.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	RegisterCustomMonotone(con, std::move(throwing));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hb(v BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO hb VALUES (-5), (41), (42), (43)"));
+
+	auto explain = con.Query("EXPLAIN SELECT count(*) FROM hb WHERE hole_bigint(v) >= 0");
+	REQUIRE_NO_FAIL(*explain);
+	REQUIRE(explain->Collection().GetValue(1, 0).ToString().find("hole_bigint") != string::npos);
+
+	auto res = con.Query("SELECT count(*) FROM hb WHERE hole_bigint(v) >= 0");
+	REQUIRE_NO_FAIL(*res);
+	REQUIRE(res->Collection().GetValue(0, 0).GetValue<int64_t>() == 2);
+
+	auto err_res = con.Query("SELECT count(*) FROM hb WHERE throw_bigint(v) >= 0");
+	REQUIRE(err_res->HasError());
 }
