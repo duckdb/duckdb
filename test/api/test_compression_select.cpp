@@ -608,6 +608,8 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 	SECTION("skip") {
 		state.offset_in_column = row_count;
 		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
+		// A failed validation is not cached
+		REQUIRE_THROWS_WITH(segment->Skip(state), Catch::Contains("Corrupted RLE segment:"));
 	}
 	SECTION("filter validates beyond the requested vector") {
 		auto filter = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::INTEGER(0));
@@ -616,6 +618,54 @@ TEST_CASE("Malformed RLE batches fail before unchecked run access", "[storage][c
 		idx_t selected_count = 1;
 		REQUIRE_THROWS_WITH(segment->Filter(state, 1, result, selection, selected_count, *filter, *filter_state),
 		                    Catch::Contains("Corrupted RLE segment:"));
+	}
+}
+
+TEST_CASE("RLE skip checkpoints handle empty runs and repeated forward skips", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	vector<uint16_t> counts(256, 0);
+	vector<int32_t> expected;
+	for (idx_t i = 0; i < 64; i++) {
+		counts[i] = 2;
+		expected.insert(expected.end(), 2, NumericCast<int32_t>(i + 1));
+	}
+	// Runs 64..127 stay empty, creating duplicate checkpoint offsets [128, 128, 320].
+	for (idx_t i = 128; i < 192; i++) {
+		counts[i] = 3;
+		expected.insert(expected.end(), 3, NumericCast<int32_t>(i + 1));
+	}
+	for (idx_t i = 192; i < 256; i++) {
+		counts[i] = 2;
+		expected.insert(expected.end(), 2, NumericCast<int32_t>(i + 1));
+	}
+	const auto row_count = expected.size();
+	auto segment = MakeRLETestSegment(db, function, counts, row_count);
+
+	for (const idx_t target : {idx_t(0), idx_t(127), idx_t(128), idx_t(129), idx_t(320), row_count - 1}) {
+		ColumnScanState state(nullptr, *con.context);
+		segment->InitializeScan(state);
+		if (target > 0) {
+			state.offset_in_column = target;
+			segment->Skip(state);
+		}
+		Vector result(LogicalType::INTEGER, 1);
+		segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::INTEGER(expected[target]));
+	}
+
+	ColumnScanState state(nullptr, *con.context);
+	segment->InitializeScan(state);
+	for (const idx_t target :
+	     {idx_t(5), idx_t(10), idx_t(127), idx_t(129), idx_t(131), idx_t(320), idx_t(325), row_count - 1}) {
+		state.offset_in_column = target;
+		segment->Skip(state);
+		Vector result(LogicalType::INTEGER, 1);
+		segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+		REQUIRE(result.GetValue(0) == Value::INTEGER(expected[target]));
+		state.offset_in_column = target + 1;
+		state.internal_index = target + 1;
 	}
 }
 

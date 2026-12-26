@@ -1,3 +1,4 @@
+#include "duckdb/common/once_flag.hpp"
 #include "duckdb/common/types/null_value.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/function/compression/compression.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 
+#include <algorithm>
 #include <functional>
 
 namespace duckdb {
@@ -275,6 +277,21 @@ void RLEFinalizeCompress(CompressionState &state_p) {
 	                              remaining_count);
 }
 
+struct RLESegmentState : public CompressedSegmentState {
+	static constexpr idx_t CHECKPOINT_STRIDE = 64;
+
+	OnceFlag initialized;
+	//! Number of runs validated to cover the segment row count.
+	idx_t validated_entry_count = 0;
+	//! Cumulative row offset at run (i + 1) * CHECKPOINT_STRIDE.
+	vector<idx_t> checkpoint_row_offsets;
+};
+
+static unique_ptr<CompressedSegmentState> RLEInitSegment(ColumnSegment &, block_id_t,
+                                                         optional_ptr<ColumnSegmentState>) {
+	return make_uniq<RLESegmentState>();
+}
+
 template <class T>
 struct RLEScanState : public SegmentScanState {
 	struct ValidatedRun {
@@ -301,6 +318,11 @@ struct RLEScanState : public SegmentScanState {
 			return {values[entry_index], run_counts[entry_index]};
 		}
 
+		rle_count_t GetValidatedRunLength(idx_t entry_index) const {
+			D_ASSERT(entry_index < validated_entry_count);
+			return run_counts[entry_index];
+		}
+
 		//! Return the first validated_run_count run values.
 		unsafe_array_ptr<const T> GetRunValues(idx_t validated_run_count) const {
 			D_ASSERT(validated_run_count <= validated_entry_count);
@@ -311,9 +333,16 @@ struct RLEScanState : public SegmentScanState {
 			return entry_capacity;
 		}
 
+		void MarkAllRunsValidated(idx_t run_count) {
+			D_ASSERT(run_count <= entry_capacity);
+			D_ASSERT(run_count >= validated_entry_count);
+			validated_entry_count = run_count;
+			unvalidated_row_count = 0;
+		}
+
 		//! Validate through the requested remaining-row count before decoding.
-		void ValidateUntil(idx_t remaining) {
-			static constexpr idx_t BATCH_SIZE = 32;
+		template <idx_t BATCH_SIZE = 32, class CALLBACK>
+		void ValidateUntil(idx_t remaining, CALLBACK on_batch) {
 			while (unvalidated_row_count > remaining && entry_capacity - validated_entry_count >= BATCH_SIZE) {
 				uint32_t batch_count = 0;
 				for (idx_t i = 0; i < BATCH_SIZE; i++) {
@@ -327,10 +356,15 @@ struct RLEScanState : public SegmentScanState {
 				}
 				unvalidated_row_count -= batch_count;
 				validated_entry_count += BATCH_SIZE;
+				on_batch(unvalidated_row_count);
 			}
 			while (unvalidated_row_count > remaining) {
 				ValidateNextRun();
 			}
+		}
+
+		void ValidateUntil(idx_t remaining) {
+			ValidateUntil<32>(remaining, [](idx_t) {});
 		}
 
 	private:
@@ -393,20 +427,16 @@ struct RLEScanState : public SegmentScanState {
 
 	inline void SkipInternal(idx_t skip_count) {
 		while (skip_count > 0) {
-			auto run_count = GetCurrentRun().length;
-			D_ASSERT(position_in_entry < run_count);
-			idx_t skip_amount = MinValue<idx_t>(skip_count, run_count - position_in_entry);
-
-			skip_count -= skip_amount;
-			position_in_entry += skip_amount;
-			if (ExhaustedRun(run_count)) {
-				ForwardToNextRun();
+			auto run_count = layout.GetValidatedRunLength(entry_pos);
+			D_ASSERT(run_count == 0 ? position_in_entry == 0 : position_in_entry < run_count);
+			idx_t remaining_in_run = run_count - position_in_entry;
+			if (skip_count < remaining_in_run) {
+				position_in_entry += skip_count;
+				return;
 			}
+			skip_count -= remaining_in_run;
+			ForwardToNextRun();
 		}
-	}
-
-	void Skip(ColumnSegment &segment, idx_t skip_count) {
-		SkipInternal(skip_count);
 	}
 
 	inline void ForwardToNextRun() {
@@ -548,10 +578,42 @@ unique_ptr<SegmentScanState> RLEInitScan(Context &context, ColumnSegment &segmen
 template <class T>
 void RLESkip(ColumnSegment &segment, ColumnScanState &state, idx_t skip_count) {
 	auto &scan_state = state.scan_state->Cast<RLEScanState<T>>();
-	D_ASSERT(state.GetPositionInSegment() <= scan_state.segment_count);
-	D_ASSERT(skip_count <= state.GetPositionInSegment());
-	scan_state.layout.ValidateUntil(scan_state.segment_count - state.GetPositionInSegment());
-	scan_state.Skip(segment, skip_count);
+	const auto target_pos = state.GetPositionInSegment();
+	D_ASSERT(target_pos <= scan_state.segment_count);
+	D_ASSERT(skip_count <= target_pos);
+	if (skip_count == 0) {
+		return;
+	}
+	auto &segment_state = segment.GetSegmentState()->Cast<RLESegmentState>();
+	segment_state.initialized.Call([&]() {
+		const auto segment_count = scan_state.segment_count;
+		auto layout = RLEScanState<T>::ReadSegmentLayout(scan_state.handle, segment, segment_count);
+		vector<idx_t> offsets;
+		const auto entry_capacity = layout.GetEntryCapacity();
+		if (entry_capacity > RLESegmentState::CHECKPOINT_STRIDE && segment_count > 0) {
+			offsets.reserve((entry_capacity - 1) / RLESegmentState::CHECKPOINT_STRIDE);
+		}
+		layout.template ValidateUntil<RLESegmentState::CHECKPOINT_STRIDE>(
+		    0, [&](idx_t remaining_rows) { offsets.push_back(segment_count - remaining_rows); });
+		segment_state.validated_entry_count = layout.ValidateAllRuns();
+		if (!offsets.empty()) {
+			segment_state.checkpoint_row_offsets = std::move(offsets);
+		}
+	});
+	scan_state.layout.MarkAllRunsValidated(segment_state.validated_entry_count);
+
+	const auto &checkpoints = segment_state.checkpoint_row_offsets;
+	const idx_t next_checkpoint = scan_state.entry_pos / RLESegmentState::CHECKPOINT_STRIDE;
+	if (next_checkpoint < checkpoints.size() && target_pos >= checkpoints[next_checkpoint]) {
+		auto it = std::upper_bound(checkpoints.begin() +
+		                               UnsafeNumericCast<vector<idx_t>::difference_type>(next_checkpoint + 1),
+		                           checkpoints.end(), target_pos);
+		const idx_t checkpoint_idx = UnsafeNumericCast<idx_t>(it - checkpoints.begin());
+		scan_state.entry_pos = checkpoint_idx * RLESegmentState::CHECKPOINT_STRIDE;
+		scan_state.position_in_entry = 0;
+		skip_count = target_pos - *(it - 1);
+	}
+	scan_state.SkipInternal(skip_count);
 }
 
 template <bool ENTIRE_VECTOR>
@@ -875,8 +937,9 @@ CompressionFunction GetRLEFunction(PhysicalType data_type) {
 	CompressionFunction result(CompressionType::COMPRESSION_RLE, data_type, RLEInitAnalyze<T>, RLEAnalyze<T>,
 	                           RLEFinalAnalyze<T>, RLEInitCompression<T, WRITE_STATISTICS>,
 	                           RLECompress<T, WRITE_STATISTICS>, RLEFinalizeCompress<T, WRITE_STATISTICS>,
-	                           RLEInitScan<T>, RLEScan<T>, RLEScanPartial<T>, RLESkip<T>, nullptr, nullptr, nullptr,
-	                           nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, RLESelect<T>, RLEFilter<T>);
+	                           RLEInitScan<T>, RLEScan<T>, RLEScanPartial<T>, RLESkip<T>, RLEInitSegment, nullptr,
+	                           nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, RLESelect<T>,
+	                           RLEFilter<T>);
 	result.zero_initialize_segments = false;
 	return result;
 }
