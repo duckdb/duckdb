@@ -26,6 +26,7 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/transaction/transaction_data.hpp"
 
 using namespace duckdb;
 
@@ -668,4 +669,190 @@ TEST_CASE("Constant selection preserves the surrounding flat result", "[storage]
 			}
 		}
 	}
+}
+
+TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries", "[storage][compression]") {
+	if (STANDARD_VECTOR_SIZE < 2048) {
+		return;
+	}
+	const auto compression = GENERATE(string("dict_fsst"), string("uncompressed"));
+	auto path = TestCreatePath("lazy_select_vector_" + compression + ".db");
+	DeleteDatabase(path);
+
+	auto expected_string = [](idx_t row) {
+		string prefix = "row_" + std::to_string(row) + "_";
+		string body;
+		body.reserve(240);
+		uint64_t x = row * 0x9e3779b97f4a7c15ULL + 1;
+		for (idx_t j = 0; j < 240; j++) {
+			x = x * 6364136223846793005ULL + 1442695040888963407ULL;
+			body.push_back(static_cast<char>('a' + ((x >> 33) % 26)));
+		}
+		return prefix + body;
+	};
+
+	{
+		DuckDB mem(nullptr);
+		Connection con(mem);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS db (BLOCK_SIZE 16384)"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE db.t (v VARCHAR USING COMPRESSION " + compression + ")"));
+		Appender appender(con, "db", DEFAULT_SCHEMA, "t");
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE * 2; i++) {
+			const auto val = expected_string(i);
+			appender.AppendRow(string_t(val));
+		}
+		appender.Close();
+		REQUIRE_NO_FAIL(con.Query("CHECKPOINT db"));
+		REQUIRE_NO_FAIL(con.Query("DETACH db"));
+	}
+
+	DuckDB db(path);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "t"))
+	        .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+
+	vector<optional_ptr<SegmentNode<ColumnSegment>>> segs;
+	for (auto node = column.GetSegmentTree().GetRootSegment(); node && segs.size() < 4;
+	     node = column.GetSegmentTree().GetNextSegment(*node)) {
+		segs.push_back(node);
+	}
+	REQUIRE(segs.size() == 4);
+	REQUIRE(segs[3]->GetRowStart() + segs[3]->GetNode().count < STANDARD_VECTOR_SIZE);
+	REQUIRE(segs[3]->GetNode().count >= 40);
+	for (idx_t i = 0; i < 4; i++) {
+		REQUIRE(segs[i]->GetNode().GetBlockHandle());
+		for (idx_t j = i + 1; j < 4; j++) {
+			REQUIRE(segs[i]->GetNode().GetBlockHandle()->BlockId() != segs[j]->GetNode().GetBlockHandle()->BlockId());
+		}
+	}
+
+	auto readers = [&](idx_t seg_idx) {
+		return segs[seg_idx]->GetNode().GetBlockHandle()->GetMemory().GetReaders();
+	};
+	int32_t base_readers[4];
+	for (idx_t i = 0; i < 4; i++) {
+		base_readers[i] = readers(i);
+	}
+
+	// Empty selection skips all segments without initializing any of them.
+	{
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		Vector result(LogicalType::VARCHAR);
+		SelectionVector empty_sel;
+		column.Select(TransactionData::Unversioned(), 0, state, result, empty_sel, 0);
+		REQUIRE(result.size() == 0);
+		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(state.initialized);
+		REQUIRE_FALSE(state.scan_state);
+		REQUIRE(state.previous_states.empty());
+		for (idx_t i = 0; i < 4; i++) {
+			REQUIRE(readers(i) == base_readers[i]);
+		}
+
+		result.Initialize();
+		SelectionVector next_sel(1);
+		next_sel.set_index(0, 5);
+		column.Select(TransactionData::Unversioned(), 1, state, result, next_sel, 1);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 5)));
+	}
+
+	// Single hit in the first segment leaves all trailing segments uninitialized.
+	{
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		Vector result(LogicalType::VARCHAR);
+		SelectionVector sel(1);
+		sel.set_index(0, 0);
+		column.Select(TransactionData::Unversioned(), 0, state, result, sel, 1);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.GetValue(0) == Value(expected_string(0)));
+		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(state.initialized);
+		REQUIRE(state.previous_states.empty());
+		REQUIRE(readers(0) > base_readers[0]);
+		REQUIRE(readers(1) == base_readers[1]);
+		REQUIRE(readers(2) == base_readers[2]);
+		REQUIRE(readers(3) == base_readers[3]);
+
+		result.Initialize();
+		sel.set_index(0, 7);
+		column.Select(TransactionData::Unversioned(), 1, state, result, sel, 1);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 7)));
+	}
+
+	// Single hit in an interior segment skips both leading and trailing segments (stack rebase path).
+	{
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		Vector result(LogicalType::VARCHAR);
+		const idx_t target_row = segs[2]->GetRowStart() + 1;
+		SelectionVector sel(1);
+		sel.set_index(0, target_row);
+		column.Select(TransactionData::Unversioned(), 0, state, result, sel, 1);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.GetValue(0) == Value(expected_string(target_row)));
+		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(state.initialized);
+		REQUIRE(state.previous_states.empty());
+		REQUIRE(readers(0) == base_readers[0]);
+		REQUIRE(readers(1) == base_readers[1]);
+		REQUIRE(readers(2) > base_readers[2]);
+		REQUIRE(readers(3) == base_readers[3]);
+	}
+
+	// Non-adjacent hits exercise stack and heap rebasing, skipped interior segment, and pin lifetime.
+	{
+		ColumnScanState state(nullptr, *con.context);
+		state.Initialize(*con.context, column.type, nullptr);
+		column.InitializeScan(state);
+		Vector result(LogicalType::VARCHAR);
+		vector<idx_t> rows;
+		rows.push_back(segs[0]->GetRowStart() + 1);
+		rows.push_back(segs[2]->GetRowStart());
+		rows.push_back(segs[2]->GetRowStart() + 2);
+		for (idx_t i = 0; i < 35; i++) {
+			rows.push_back(segs[3]->GetRowStart() + i);
+		}
+		SelectionVector sel(rows.size());
+		for (idx_t i = 0; i < rows.size(); i++) {
+			sel.set_index(i, rows[i]);
+		}
+		column.Select(TransactionData::Unversioned(), 0, state, result, sel, rows.size());
+		REQUIRE(result.size() == rows.size());
+		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
+		REQUIRE_FALSE(state.initialized);
+		REQUIRE(state.previous_states.size() == 2);
+		REQUIRE(readers(0) > base_readers[0]);
+		REQUIRE(readers(1) == base_readers[1]);
+		REQUIRE(readers(2) > base_readers[2]);
+		REQUIRE(readers(3) > base_readers[3]);
+		for (idx_t i = 0; i < rows.size(); i++) {
+			REQUIRE(result.GetValue(i) == Value(expected_string(rows[i])));
+		}
+
+		// Scanning the next vector releases all previous segment pins and resumes cleanly.
+		result.Initialize();
+		SelectionVector next_sel(1);
+		next_sel.set_index(0, 11);
+		column.Select(TransactionData::Unversioned(), 1, state, result, next_sel, 1);
+		REQUIRE(result.size() == 1);
+		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 11)));
+		REQUIRE(state.previous_states.empty());
+		for (idx_t i = 0; i < 4; i++) {
+			REQUIRE(readers(i) == base_readers[i]);
+		}
+	}
+
+	con.Commit();
 }
