@@ -107,20 +107,20 @@ TEST_CASE("Test HyperLogLog::Merge change tracking and HLLSigma/HLLTau edge case
 	REQUIRE(HyperLogLogBase::HLLTau(1.0) == 0.0);
 	REQUIRE(HyperLogLogBase::HLLTau(0.5) > 0.0);
 
-	HyperLogLog a;
-	HyperLogLog b;
-	REQUIRE(!a.Merge(b));
+	HyperLogLog target;
+	HyperLogLog source;
+	REQUIRE(!target.Merge(source));
 
-	a.InsertElement(Hash<int64_t>(42));
-	b.InsertElement(Hash<int64_t>(42));
-	REQUIRE(!a.Merge(b));
+	target.InsertElement(Hash<int64_t>(42));
+	source.InsertElement(Hash<int64_t>(42));
+	REQUIRE(!target.Merge(source));
 
 	for (int64_t i = 0; i < 1000; i++) {
-		b.InsertElement(Hash<int64_t>(i));
+		source.InsertElement(Hash<int64_t>(i));
 	}
-	REQUIRE(a.Merge(b));
-	REQUIRE(a.Count() == b.Count());
-	REQUIRE(!a.Merge(b));
+	REQUIRE(target.Merge(source));
+	REQUIRE(target.Count() == source.Count());
+	REQUIRE(!target.Merge(source));
 }
 
 TEST_CASE("Test DistinctStatistics cached HLL count invalidation", "[hyperloglog]") {
@@ -153,36 +153,40 @@ TEST_CASE("Test DistinctStatistics cached HLL count invalidation", "[hyperloglog
 	const auto after_update = stats.GetCount();
 	REQUIRE(after_update > 1);
 	{
-		DistinctStatistics fresh(stats.log->Copy(), stats.sample_count, stats.total_count);
+		DistinctStatistics fresh(stats.GetLog().Copy(), stats.sample_count, stats.total_count);
 		REQUIRE(after_update == fresh.GetCount());
 	}
 
 	// UpdateSample exercises the TryUpdateSampleValues fast path when count == STANDARD_VECTOR_SIZE
+	DistinctStatistics sample_stats;
+	sample_stats.Update(one_val, 1, hashes);
+	REQUIRE(sample_stats.GetCount() == 1);
 	Vector full_vec(LogicalType::BIGINT);
 	{
 		auto writer = FlatVector::Writer<int64_t>(full_vec, STANDARD_VECTOR_SIZE);
 		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
-			writer.WriteValue(static_cast<int64_t>(i + 1));
+			writer.WriteValue(42);
 		}
 	}
-	stats.UpdateSample(full_vec, STANDARD_VECTOR_SIZE, hashes);
-	const auto after_sample = stats.GetCount();
-	REQUIRE(after_sample == stats.GetCount());
+	sample_stats.UpdateSample(full_vec, STANDARD_VECTOR_SIZE, hashes);
+	const auto after_sample = sample_stats.GetCount();
+	REQUIRE(after_sample > 1);
+	REQUIRE(after_sample == sample_stats.GetCount());
 	{
-		DistinctStatistics fresh(stats.log->Copy(), stats.sample_count, stats.total_count);
+		DistinctStatistics fresh(sample_stats.GetLog().Copy(), sample_stats.sample_count, sample_stats.total_count);
 		REQUIRE(after_sample == fresh.GetCount());
 	}
 
 	// Copy preserves cached count and matches fresh computation
 	auto copied = stats.Copy();
-	REQUIRE(copied->GetCount() == after_sample);
+	REQUIRE(copied->GetCount() == after_update);
 
 	// Merge with a dominated sketch (no register changes) still reflects updated sample/total counts
 	DistinctStatistics dominated;
 	dominated.Update(one_val, 1, hashes);
 	copied->Merge(dominated);
 	{
-		DistinctStatistics fresh(copied->log->Copy(), copied->sample_count, copied->total_count);
+		DistinctStatistics fresh(copied->GetLog().Copy(), copied->sample_count, copied->total_count);
 		REQUIRE(copied->GetCount() == fresh.GetCount());
 	}
 
@@ -201,9 +205,9 @@ TEST_CASE("Test DistinctStatistics cached HLL count invalidation", "[hyperloglog
 	}
 	copied->Merge(extra);
 	{
-		DistinctStatistics fresh(copied->log->Copy(), copied->sample_count, copied->total_count);
+		DistinctStatistics fresh(copied->GetLog().Copy(), copied->sample_count, copied->total_count);
 		REQUIRE(copied->GetCount() == fresh.GetCount());
-		REQUIRE(copied->GetCount() > after_sample);
+		REQUIRE(copied->GetCount() > after_update);
 	}
 
 	// Serialization round-trip recomputes cleanly from deserialized HLL

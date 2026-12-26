@@ -78,7 +78,7 @@ public:
 		return static_cast<idx_t>(EstimateCardinality(c));
 	}
 
-	//! Algorithm 2 - returns true if any register changed
+	//! Returns true if any register changed
 	bool Merge(const HyperLogLogP &other) {
 		uint8_t diff = 0;
 		for (idx_t i = 0; i < M; ++i) {

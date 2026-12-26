@@ -8,11 +8,11 @@
 
 namespace duckdb {
 
-DistinctStatistics::DistinctStatistics() : log(make_uniq<HyperLogLog>()), sample_count(0), total_count(0) {
+DistinctStatistics::DistinctStatistics() : sample_count(0), total_count(0), log(make_uniq<HyperLogLog>()) {
 }
 
 DistinctStatistics::DistinctStatistics(unique_ptr<HyperLogLog> log, idx_t sample_count, idx_t total_count)
-    : log(std::move(log)), sample_count(sample_count), total_count(total_count) {
+    : sample_count(sample_count), total_count(total_count), log(std::move(log)) {
 }
 
 unique_ptr<DistinctStatistics> DistinctStatistics::Copy() const {
