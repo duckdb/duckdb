@@ -466,10 +466,10 @@ public:
 		return stats.ToUnique();
 	}
 
-	void FlushSegmentInternal(unique_ptr<ColumnSegment> segment, idx_t segment_size) override {
+	void FlushSegment(unique_ptr<ColumnSegment> segment, BufferHandle handle, idx_t segment_size) override {
 		// the list length stats are stored with the column and not with the segments of the offsets
 		ListStats::SetLengthBounds(segment->GetStatsMutable(), optional_idx(), optional_idx());
-		ColumnCheckpointState::FlushSegmentInternal(std::move(segment), segment_size);
+		ColumnCheckpointState::FlushSegment(std::move(segment), std::move(handle), segment_size);
 	}
 
 	PersistentColumnData ToPersistentData() override {
