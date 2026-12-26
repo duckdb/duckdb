@@ -2001,7 +2001,7 @@ private:
 		}
 	}
 
-	//! What matching needs: a copy of the tokens (a matcher can change the type of a token it matches), and the arenas
+	//! What matching needs: a copy of the tokens (matching caches literal lookups in tokens), and the arenas
 	//! and the packrat cache that all rules share
 	struct Matching {
 		Matching(const vector<MatcherToken> &statement, IdentifierCaseMode identifier_case_mode)
@@ -2724,23 +2724,6 @@ EditedText ApplyEdits(const TokenIterator &tokens, const vector<TokenEdit> &edit
 	return edited;
 }
 
-//! A keyword or a name, quoted or not, whatever a matcher has found it to name
-bool IsNameOrKeyword(TokenType type) {
-	switch (type) {
-	case TokenType::STRING_LITERAL:
-	case TokenType::NUMBER_LITERAL:
-	case TokenType::OPERATOR:
-	case TokenType::COMMENT:
-	case TokenType::TERMINATOR:
-	case TokenType::TOKEN_ERROR:
-	case TokenType::END_OF_INPUT:
-	case TokenType::END_OF_INPUT_AUTOCOMPLETE:
-		return false;
-	default:
-		return true;
-	}
-}
-
 //! Whether the tokens of the edited text are the tokens of the statement with each edit's tokens in place of the ones
 //! it replaces - what the edits mean. They are not if text that was added is read as part of a comment or a string,
 //! or if an edit made two tokens into one: the edited text would then parse as something the edit never said.
@@ -2752,12 +2735,8 @@ bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &
 			return false;
 		}
 		auto &token = edited_tokens.GetToken(position++);
-		// the same text, written the same way (a quoted name is not the keyword), and the same kind of token: a
-		// matcher refines the type of a word it has read (a function name, a table name), the tokenizer does not
-		if (token.text != expected.text || token.length != expected.length) {
-			return false;
-		}
-		return token.type == expected.type || (IsNameOrKeyword(token.type) && IsNameOrKeyword(expected.type));
+		// the same text, written the same way (a quoted name is not the keyword), and the same type
+		return token.text == expected.text && token.length == expected.length && token.type == expected.type;
 	};
 	idx_t index = 0;
 	for (auto &edit : edited.applied) {

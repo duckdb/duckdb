@@ -442,7 +442,7 @@ TEST_CASE("Token literal caches follow grammar identity and token edits", "[api]
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	TokenIterator branch(iterator);
 	branch.Advance();
-	branch.SetPreviousTokenType(TokenType::COLUMN_NAME);
+	tokens[0].type = TokenType::COLUMN_NAME;
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	REQUIRE(iterator.CurrentLiteralInfo(*second) == second->Lookup("SELECT"));
 	REQUIRE_FALSE(iterator.CurrentLiteralInfo(*second) == first.Lookup("SELECT"));
@@ -4526,11 +4526,9 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 	REQUIRE(tokens[0].token_class == 0);
 	REQUIRE(tokens[1].type == TokenType::END_OF_INPUT);
 	REQUIRE(tokens[1].token_class == 0);
-	// re-typing a matched token does not change its class
+	// re-typing a token does not change its class
 	tokens = TokenizeFirstSetTestInput(*grammar, "'path'");
-	TokenIterator iterator(tokens);
-	iterator.Advance();
-	iterator.SetPreviousTokenType(TokenType::TABLE_NAME);
+	tokens[0].type = TokenType::TABLE_NAME;
 	REQUIRE(tokens[0].token_class == string_literal);
 }
 
@@ -6236,9 +6234,10 @@ TEST_CASE("ParserExtension fallback receives unmutated lexical token types after
 		CompiledGrammar::DefaultGrammar()->GetTokenizer().TokenizeInput(lexer);
 		auto expected = TokenIterator(lexer).RemainingTokens();
 
-		// 1. Parser::ParseQuery (via Connection::ExtractStatements)
+		// 1. Parser::ParseQuery
 		probe->seen.clear();
-		REQUIRE_THROWS_MATCHES(con.ExtractStatements(sql), std::exception,
+		Parser query_parser(*con.context);
+		REQUIRE_THROWS_MATCHES(query_parser.ParseQuery(sql), std::exception,
 		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("syntax error")));
 		verify_tokens(sql, expected);
 
@@ -6253,6 +6252,26 @@ TEST_CASE("ParserExtension fallback receives unmutated lexical token types after
 		probe->seen.clear();
 		Parser parser(*con.context);
 		REQUIRE(parser.IsQueryComplete(sql));
+		verify_tokens(sql, expected);
+	}
+
+	// Grammar matches, but the PEG transformer throws ParserException and falls back to ParserExtension
+	{
+		const string sql = "SELECT ifnull(a, 2, 3) FROM 'p';";
+		ParserTokenizerBehavior lexer(sql);
+		CompiledGrammar::DefaultGrammar()->GetTokenizer().TokenizeInput(lexer);
+		auto expected = TokenIterator(lexer).RemainingTokens();
+
+		probe->seen.clear();
+		Parser query_parser(*con.context);
+		REQUIRE_THROWS_MATCHES(query_parser.ParseQuery(sql), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("IFNULL")));
+		verify_tokens(sql, expected);
+
+		probe->seen.clear();
+		ParseIterator it(*con.context, sql);
+		REQUIRE_THROWS_MATCHES(it.Peek(), std::exception,
+		                       ExceptionMatches(ExceptionType::PARSER, Catch::Contains("IFNULL")));
 		verify_tokens(sql, expected);
 	}
 

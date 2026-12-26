@@ -42,7 +42,7 @@ public:
 			return MatcherResult::Failure();
 		}
 		state.UpdateMaxTokenIndex();
-		state.SetPreviousTokenType(TokenType::IDENTIFIER);
+		state.AnnotatePreviousToken(TokenType::IDENTIFIER);
 		if (!state.BuildParseResult()) {
 			return MatcherResult::Success();
 		}
