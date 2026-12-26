@@ -194,6 +194,7 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		auto &binding = expressions[i]->Cast<BoundReferenceExpression>();
 		update_chunk.data[i].Reference(chunk.data[binding.Index()]);
 	}
+	// This also clears the count that Slice may have set for the previous chunk.
 	update_chunk.CheckCardinality(chunk.size());
 
 	auto &row_ids = chunk.data[chunk.ColumnCount() - 1];
