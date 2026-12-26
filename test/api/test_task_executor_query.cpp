@@ -89,6 +89,51 @@ TEST_CASE("Independent union scans can overlap under a hash aggregate", "[api][t
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2)}));
 }
 
+TEST_CASE("Union scans share the hash aggregate's worker limit", "[api][task_executor]") {
+	struct ScanState : public FunctionLocalState {
+		ScanState(std::atomic<idx_t> &live_p, std::atomic<bool> &exceeded) : live(live_p) {
+			if (++live > 2) {
+				exceeded = true;
+			}
+		}
+		~ScanState() override {
+			live--;
+		}
+
+		std::atomic<idx_t> &live;
+	};
+
+	std::atomic<idx_t> live {0};
+	std::atomic<bool> exceeded {false};
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	REQUIRE_NO_FAIL(con.Query("SET scheduler_process_partial=true"));
+
+	// The function state stays alive across yields, just like the task's local sink state.
+	RegisterProbe(con, "track_scan", [&](ExpressionState &state) {
+		auto &local = state.Cast<ExecuteFunctionState>().local_state;
+		if (!local) {
+			local = make_uniq<ScanState>(live, exceeded);
+		}
+	});
+	string branch = "SELECT track_scan(i) AS k FROM range(300000) t(i)";
+	const auto extra_dependency = GENERATE(false, true);
+	CAPTURE(extra_dependency);
+	if (extra_dependency) {
+		branch += " WHERE i >= (SELECT min(j) FROM range(2) d(j))";
+	}
+	string scans = branch;
+	for (idx_t i = 1; i < 6; i++) {
+		scans += " UNION ALL " + branch;
+	}
+	auto result = con.Query("SELECT count(*) FROM (SELECT k FROM (" + scans + ") GROUP BY k HAVING count(*) = 6)");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(300000)}));
+	REQUIRE(live.load() == 0);
+	REQUIRE_FALSE(exceeded.load());
+}
+
 TEST_CASE("A task executor joins only the query whose task schedules on it", "[api][task_executor]") {
 	DuckDB db(nullptr);
 	Connection con(db);
