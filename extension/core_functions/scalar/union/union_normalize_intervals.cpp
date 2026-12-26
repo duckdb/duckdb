@@ -12,9 +12,8 @@ static void ResolveUnionNormalizeIntervals(ResolveScalarFunctionTypesInput &inpu
 	if (type.id() == LogicalTypeId::UNKNOWN) {
 		throw ParameterNotResolvedException();
 	}
-	if (type.id() != LogicalTypeId::UNION && type.id() != LogicalTypeId::STRUCT &&
-	    type.id() != LogicalTypeId::TUPLE && type.id() != LogicalTypeId::LIST &&
-	    type.id() != LogicalTypeId::ARRAY) {
+	if (type.id() != LogicalTypeId::UNION && type.id() != LogicalTypeId::STRUCT && type.id() != LogicalTypeId::TUPLE &&
+	    type.id() != LogicalTypeId::LIST && type.id() != LogicalTypeId::ARRAY) {
 		throw BinderException("union_normalize_intervals requires a UNION or nested argument");
 	}
 	function.GetArguments()[0] = type;

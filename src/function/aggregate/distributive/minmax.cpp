@@ -324,7 +324,7 @@ static void CreateNormalizedValueKey(const Vector &input, Vector &result, OrderT
 	Vector normalized_key(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
 	Vector original_key(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
 	CreateSortKeyHelpers::CreateSortKeyWithValidity(normalized, normalized_key,
-	                                               OrderModifiers(order_type, OrderByNullType::NULLS_LAST), count);
+	                                                OrderModifiers(order_type, OrderByNullType::NULLS_LAST), count);
 	CreateSortKeyHelpers::CreateSortKeyWithValidity(input, original_key, modifiers, count);
 	UnifiedVectorFormat normalized_format, original_format;
 	normalized_key.ToUnifiedFormat(normalized_format);
@@ -388,8 +388,8 @@ static void NormalizedMinMaxUpdate(Vector inputs[], AggregateInputData &input_da
 			continue;
 		}
 		auto &state = *states[sdata.sel->get_index(i)];
-		OP::template Execute<string_t, MinMaxSortKeyState<OP::ORDER_TYPE>, OP>(
-		    state, key_data[kdata.sel->get_index(i)], input_data);
+		OP::template Execute<string_t, MinMaxSortKeyState<OP::ORDER_TYPE>, OP>(state, key_data[kdata.sel->get_index(i)],
+		                                                                       input_data);
 	}
 }
 
@@ -440,11 +440,11 @@ template <class BASE>
 static AggregateFunction GetNormalizedMinMax(const LogicalType &type) {
 	using OP = NormalizedMinMaxOperation<BASE>;
 	using STATE = MinMaxSortKeyState<OP::ORDER_TYPE>;
-	auto result = AggregateFunction(
-	    {type}, type, AggregateFunction::StateSize<STATE>, AggregateFunction::StateInitialize<STATE, OP>,
-	    NormalizedMinMaxUpdate<OP>, AggregateFunction::StateCombine<STATE, OP>,
-	    AggregateFunction::StateVoidFinalize<STATE, OP>, FunctionNullHandling::DEFAULT_NULL_HANDLING,
-	    AggregateFunction::NoClusterUpdate());
+	auto result =
+	    AggregateFunction({type}, type, AggregateFunction::StateSize<STATE>,
+	                      AggregateFunction::StateInitialize<STATE, OP>, NormalizedMinMaxUpdate<OP>,
+	                      AggregateFunction::StateCombine<STATE, OP>, AggregateFunction::StateVoidFinalize<STATE, OP>,
+	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, AggregateFunction::NoClusterUpdate());
 	AggregateFunction::WireStructStateType<STATE>(result);
 	result.SetExportAggregateStateCallback(NormalizedMinMaxExport<OP::ORDER_TYPE>);
 	result.SetImportAggregateStateCallback(NormalizedMinMaxImport<OP::ORDER_TYPE>);
@@ -534,8 +534,8 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 
 	const auto collation_type = input.GetCollationType();
 	// Rebound states contain the original value, so rebuild the normalized comparison key on import.
-	const bool normalized_interval_union = input_type.id() == LogicalTypeId::UNION &&
-	    TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
+	const bool normalized_interval_union =
+	    input_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
 	    (arguments[0]->IsVolatile() || collation_type == CollationType::EXPLICIT_COLLATIONS);
 	const auto collation = !normalized_interval_union && MinMaxUsesCollation(context, input_type, collation_type);
 	auto collated_arg = collation ? arguments[0]->Copy() : nullptr;
@@ -561,7 +561,7 @@ unique_ptr<FunctionData> BindMinMax(BindAggregateFunctionInput &input) {
 
 	auto state_export_type = function.GetStateTypeCallback();
 	auto minmax_func = normalized_interval_union ? GetNormalizedMinMax<OP_VECTOR>(input_type)
-	                                           : GetMinMaxOperator<OP, OP_STRING, OP_VECTOR>(input_type);
+	                                             : GetMinMaxOperator<OP, OP_STRING, OP_VECTOR>(input_type);
 
 	if (state_export_type) {
 		minmax_func.SetStructStateExport(state_export_type);
@@ -797,8 +797,8 @@ unique_ptr<FunctionData> MinMaxNBind(BindAggregateFunctionInput &input) {
 	}
 	const auto collation_type = input.GetCollationType();
 	const auto &input_type = arguments[0]->GetReturnType();
-	const bool normalized_interval_union = input_type.id() == LogicalTypeId::UNION &&
-	    TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
+	const bool normalized_interval_union =
+	    input_type.id() == LogicalTypeId::UNION && TypeVisitor::Contains(input_type, LogicalTypeId::INTERVAL) &&
 	    (arguments[0]->IsVolatile() || collation_type == CollationType::EXPLICIT_COLLATIONS);
 	if (!normalized_interval_union && MinMaxUsesCollation(context, input_type, collation_type)) {
 		auto collated_arg = arguments[0]->Copy();

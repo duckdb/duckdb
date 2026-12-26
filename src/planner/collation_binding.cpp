@@ -441,9 +441,11 @@ bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expressi
 	if (!sql_type.HasAlias() &&
 	    (StructType::IsStruct(sql_type) || sql_type.id() == LogicalTypeId::LIST ||
 	     sql_type.id() == LogicalTypeId::ARRAY) &&
-	    TypeVisitor::Contains(sql_type, [](const LogicalType &child) {
-		    return child.id() == LogicalTypeId::UNION && TypeVisitor::Contains(child, LogicalTypeId::INTERVAL);
-	    }) &&
+	    TypeVisitor::Contains(sql_type,
+	                          [](const LogicalType &child) {
+		                          return child.id() == LogicalTypeId::UNION &&
+		                                 TypeVisitor::Contains(child, LogicalTypeId::INTERVAL);
+	                          }) &&
 	    !HasOtherNestedCollation(context, sql_type, type, *this)) {
 		source = ApplyCollationFunction(context, CollationFunctionName(Identifier("union_normalize_intervals")),
 		                                std::move(source));
