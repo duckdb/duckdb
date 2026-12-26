@@ -76,7 +76,7 @@ buffer_ptr<VectorBuffer> ShreddedVectorBuffer::Deserialize(Deserializer &deseria
 	if (TypeVisitor::Contains(inner_shredded_type, LogicalTypeId::VARIANT)) {
 		throw SerializationException("Shredded vector data's second child cannot itself contain a VARIANT type");
 	}
-	Vector shredded_data(shredded_type, MaxValue<idx_t>(count, STANDARD_VECTOR_SIZE));
+	Vector shredded_data(shredded_type, count);
 	deserializer.ReadObject(92, "shredded_data", [&](Deserializer &obj) { shredded_data.Deserialize(obj, count); });
 	FlatVector::SetSize(shredded_data, count);
 	return make_buffer<ShreddedVectorBuffer>(shredded_data, count_t(count));

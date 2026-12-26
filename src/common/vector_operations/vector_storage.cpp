@@ -20,15 +20,6 @@ void CopyToStorageLoop(const Vector &source, data_ptr_t target) {
 	}
 }
 
-template <class T>
-void ReadFromStorageLoop(data_ptr_t source, idx_t count, Vector &result) {
-	auto ldata = (T *)source;
-	auto result_data = FlatVector::Writer<T>(result, count);
-	for (idx_t i = 0; i < count; i++) {
-		result_data.WriteValue(ldata[i]);
-	}
-}
-
 } // namespace
 
 void VectorOperations::WriteToStorage(const Vector &source, data_ptr_t target) {
@@ -79,54 +70,6 @@ void VectorOperations::WriteToStorage(const Vector &source, data_ptr_t target) {
 		break;
 	default:
 		throw NotImplementedException("Unimplemented type for WriteToStorage");
-	}
-}
-
-void VectorOperations::ReadFromStorage(data_ptr_t source, idx_t count, Vector &result) {
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-	switch (result.GetType().InternalType()) {
-	case PhysicalType::BOOL:
-	case PhysicalType::INT8:
-		ReadFromStorageLoop<int8_t>(source, count, result);
-		break;
-	case PhysicalType::INT16:
-		ReadFromStorageLoop<int16_t>(source, count, result);
-		break;
-	case PhysicalType::INT32:
-		ReadFromStorageLoop<int32_t>(source, count, result);
-		break;
-	case PhysicalType::INT64:
-		ReadFromStorageLoop<int64_t>(source, count, result);
-		break;
-	case PhysicalType::UINT8:
-		ReadFromStorageLoop<uint8_t>(source, count, result);
-		break;
-	case PhysicalType::UINT16:
-		ReadFromStorageLoop<uint16_t>(source, count, result);
-		break;
-	case PhysicalType::UINT32:
-		ReadFromStorageLoop<uint32_t>(source, count, result);
-		break;
-	case PhysicalType::UINT64:
-		ReadFromStorageLoop<uint64_t>(source, count, result);
-		break;
-	case PhysicalType::INT128:
-		ReadFromStorageLoop<hugeint_t>(source, count, result);
-		break;
-	case PhysicalType::UINT128:
-		ReadFromStorageLoop<uhugeint_t>(source, count, result);
-		break;
-	case PhysicalType::FLOAT:
-		ReadFromStorageLoop<float>(source, count, result);
-		break;
-	case PhysicalType::DOUBLE:
-		ReadFromStorageLoop<double>(source, count, result);
-		break;
-	case PhysicalType::INTERVAL:
-		ReadFromStorageLoop<interval_t>(source, count, result);
-		break;
-	default:
-		throw NotImplementedException("Unimplemented type for ReadFromStorage");
 	}
 }
 
