@@ -632,9 +632,11 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 		lock.Reset();
 	}
 
-	// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
-	// so the call that fills the queue is the one that empties it.
-	DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	if (error.HasError()) {
+		// A failed commit rolls back inline, queueing teardowns as RollbackTransaction does. Drain here too,
+		// so the call that fills the queue is the one that empties it.
+		DatabaseManager::Get(db.GetDatabase()).DrainPendingTeardowns();
+	}
 
 	// now perform a checkpoint if (1) we are able to checkpoint, and (2) the WAL has reached sufficient size to
 	// checkpoint
