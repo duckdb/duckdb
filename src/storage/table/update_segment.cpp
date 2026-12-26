@@ -1112,27 +1112,34 @@ static idx_t AdvanceToId(const sel_t *info_tuples, idx_t info_idx, idx_t info_en
 	return info_idx;
 }
 
-//! Count how many of the sorted ids in [new_start, new_end) are not present in info_tuples[info_start, info_end)
-template <class FETCH_ID>
-static idx_t CountNewTuples(const sel_t *info_tuples, idx_t info_start, idx_t info_end, idx_t new_start, idx_t new_end,
-                            FETCH_ID &&fetch_id) {
-	D_ASSERT(info_start <= info_end && new_start <= new_end);
-	const bool use_binary_search = ShouldUseBinarySearch(new_end - new_start, info_end - info_start);
-	idx_t extra = 0;
-	idx_t info_idx = info_start;
-	for (idx_t i = new_start; i < new_end; i++) {
-		if (info_idx == info_end) {
-			return extra + (new_end - i);
+//! Count how many of the updated tuples are already present in the root update info
+static idx_t CountRootValues(UpdateInfo &root, row_t *ids, idx_t count, const SelectionVector &sel,
+                             idx_t vector_offset) {
+	if (root.N == 0) {
+		return 0;
+	}
+	if (root.N == STANDARD_VECTOR_SIZE) {
+		return count;
+	}
+	if (count == STANDARD_VECTOR_SIZE) {
+		return root.N;
+	}
+	const auto root_tuples = root.GetTuples();
+	const bool use_binary_search = ShouldUseBinarySearch(count, root.N);
+	idx_t root_idx = 0;
+	idx_t matches = 0;
+	for (idx_t i = 0; i < count; i++) {
+		if (root_idx == root.N) {
+			break;
 		}
-		auto id = fetch_id(i);
-		info_idx = AdvanceToId(info_tuples, info_idx, info_end, id, use_binary_search);
-		if (info_idx < info_end && info_tuples[info_idx] == id) {
-			info_idx++;
-		} else {
-			extra++;
+		auto id = UnsafeNumericCast<sel_t>(UnsafeNumericCast<idx_t>(ids[sel.get_index(i)]) - vector_offset);
+		root_idx = AdvanceToId(root_tuples, root_idx, root.N, id, use_binary_search);
+		if (root_idx < root.N && root_tuples[root_idx] == id) {
+			matches++;
+			root_idx++;
 		}
 	}
-	return extra;
+	return matches;
 }
 
 //! Forward-merge the remaining suffixes info[info_idx, info.N) and new[new_idx, count) via stack buffers
@@ -1768,23 +1775,9 @@ void UpdateSegment::InitializeUpdateInfo(idx_t vector_idx) {
 	}
 }
 
-void UpdateSegment::ReallocateRootInfoIfNeeded(UndoBufferReference &root_pin, row_t *ids, idx_t update_count,
-                                               const SelectionVector &sel, idx_t vector_offset, idx_t vector_index) {
-	VerifyUpdateIds(ids, update_count, sel, vector_offset);
+void UpdateSegment::ReallocateRootInfoIfNeeded(UndoBufferReference &root_pin, idx_t required_capacity,
+                                               idx_t vector_index) {
 	auto &current_info = UpdateInfo::Get(root_pin);
-	// already at max capacity or worst-case union fits
-	if (MinValue<idx_t>(idx_t(current_info.N) + update_count, STANDARD_VECTOR_SIZE) <= idx_t(current_info.max)) {
-		return;
-	}
-	idx_t required_capacity;
-	if (update_count == STANDARD_VECTOR_SIZE) {
-		required_capacity = STANDARD_VECTOR_SIZE;
-	} else {
-		idx_t extra = CountNewTuples(current_info.GetTuples(), 0, current_info.N, 0, update_count, [&](idx_t i) {
-			return UnsafeNumericCast<sel_t>(UnsafeNumericCast<idx_t>(ids[sel.get_index(i)]) - vector_offset);
-		});
-		required_capacity = idx_t(current_info.N) + extra;
-	}
 	D_ASSERT(required_capacity <= STANDARD_VECTOR_SIZE);
 	if (required_capacity <= idx_t(current_info.max)) {
 		return;
@@ -1879,6 +1872,7 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	InitializeUpdateInfo(vector_index);
 
 	UndoBufferReference root_pin;
+	optional_idx root_value_count;
 	if (!root->info[vector_index].IsSet()) {
 		// there are no updates for this vector yet: create the root update info
 		idx_t compact_capacity = UpdateInfo::GetCompactCapacity(count);
@@ -1892,7 +1886,17 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	} else {
 		// make room in the root before modifying anything
 		root_pin = root->info[vector_index].Pin();
-		ReallocateRootInfoIfNeeded(root_pin, ids, count, sel, vector_offset, vector_index);
+		auto &current_info = UpdateInfo::Get(root_pin);
+		if (MinValue<idx_t>(idx_t(current_info.N) + count, STANDARD_VECTOR_SIZE) > idx_t(current_info.max)) {
+			VerifyUpdateIds(ids, count, sel, vector_offset);
+			if (count == STANDARD_VECTOR_SIZE) {
+				ReallocateRootInfoIfNeeded(root_pin, STANDARD_VECTOR_SIZE, vector_index);
+			} else {
+				root_value_count = CountRootValues(current_info, ids, count, sel, vector_offset);
+				ReallocateRootInfoIfNeeded(root_pin, idx_t(current_info.N) + count - root_value_count.GetIndex(),
+				                           vector_index);
+			}
+		}
 	}
 	auto root_pointer = root->info[vector_index];
 	auto &root_info = UpdateInfo::Get(root_pin);
@@ -1959,7 +1963,9 @@ bool UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 			tuple_count = count;
 			value_count = root_info.N == 0 ? 0 : count;
 		} else {
-			CountUndoValues(node, root_info, ids, count, sel, vector_offset, tuple_count, value_count);
+			tuple_count = count;
+			value_count = root_value_count.IsValid() ? root_value_count.GetIndex()
+			                                         : CountRootValues(root_info, ids, count, sel, vector_offset);
 		}
 		if (save_required && node && !fits) {
 			CountUndoValues(node, root_info, ids, count, sel, vector_offset, tuple_count, value_count);

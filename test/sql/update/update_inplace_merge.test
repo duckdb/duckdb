@@ -208,3 +208,26 @@ query I
 SELECT count(*) FROM t_mem WHERE id % 2048 = 0 AND v = id + 3;
 ----
 100
+
+# 1023 + 2 > 1024, but only one of the two rows is new
+statement ok
+CREATE TABLE t_mix (id INTEGER, v HUGEINT NOT NULL);
+
+statement ok
+INSERT INTO t_mix SELECT i, i::HUGEINT FROM range(204800) r(i);
+
+statement ok
+UPDATE t_mix SET v = v + 1 WHERE id % 2048 < 1023;
+
+statement ok
+CREATE TABLE mix_before AS SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'TRANSACTION';
+
+statement ok
+UPDATE t_mix SET v = v + 1 WHERE id % 2048 IN (0, 1023);
+
+query I
+SELECT a.memory_usage_bytes - b.memory_usage_bytes < 524288
+FROM duckdb_memory() a, mix_before b
+WHERE a.tag = 'TRANSACTION';
+----
+true

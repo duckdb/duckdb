@@ -104,8 +104,7 @@ private:
 	                        idx_t result_offset);
 	UndoBufferPointer GetUpdateNode(StorageLockKey &lock, idx_t vector_idx) const;
 	void InitializeUpdateInfo(idx_t vector_idx);
-	void ReallocateRootInfoIfNeeded(UndoBufferReference &root_pin, row_t *ids, idx_t update_count,
-	                                const SelectionVector &sel, idx_t vector_offset, idx_t vector_index);
+	void ReallocateRootInfoIfNeeded(UndoBufferReference &root_pin, idx_t required_capacity, idx_t vector_index);
 	void CompactStringHeapIfNeeded(UpdateInfo &root_info, idx_t vector_index, idx_t new_size);
 	void ReleaseStringHeapIfUnused(const StorageLockKey &lock, UpdateInfo &root_info, idx_t vector_index);
 	void AddStringHeapReference(const StorageLockKey &lock, idx_t vector_index, Vector &result) const;
