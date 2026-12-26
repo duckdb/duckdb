@@ -15,13 +15,13 @@ statement ok
 CREATE TABLE small_pk (k BIGINT PRIMARY KEY);
 
 statement ok
-INSERT INTO small_pk SELECT i FROM range(10);
+INSERT INTO small_pk SELECT i FROM range(10) r(i);
 
 statement ok
 BEGIN TRANSACTION;
 
 statement ok
-INSERT INTO small_pk SELECT i FROM range(10, 20);
+INSERT INTO small_pk SELECT i FROM range(10, 20) r(i);
 
 query I
 SELECT m.memory_usage_bytes - b.bytes < 65536
@@ -35,7 +35,7 @@ COMMIT;
 
 # 2. Spill past the initial small buffer (including Node256) and delete back to empty.
 statement ok
-INSERT INTO small_pk SELECT i FROM range(20, 1200);
+INSERT INTO small_pk SELECT i FROM range(20, 1200) r(i);
 
 statement ok
 DELETE FROM small_pk;
@@ -56,7 +56,7 @@ statement ok
 CREATE TABLE persist_db.t (k VARCHAR PRIMARY KEY);
 
 statement ok
-INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500);
+INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500) r(i);
 
 statement ok
 CHECKPOINT persist_db;
@@ -68,7 +68,7 @@ statement ok
 ATTACH '{TEST_DIR}/small_initial_buffer.db' AS persist_db;
 
 statement ok
-INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600);
+INSERT INTO persist_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600) r(i);
 
 statement ok
 DELETE FROM persist_db.t WHERE k < 'prefix-000550';
@@ -103,7 +103,7 @@ statement ok
 CREATE TABLE wal_db.t (k VARCHAR);
 
 statement ok
-INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500);
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500) r(i);
 
 statement ok
 CREATE UNIQUE INDEX wal_idx ON wal_db.t(k);
@@ -118,7 +118,7 @@ statement ok
 ATTACH '{TEST_DIR}/small_initial_buffer_wal.db' AS wal_db;
 
 statement ok
-INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600);
+INSERT INTO wal_db.t SELECT 'prefix-' || lpad(i::VARCHAR, 6, '0') FROM range(500, 600) r(i);
 
 query I
 SELECT count(*) FROM wal_db.t;
@@ -141,13 +141,24 @@ statement ok
 CREATE TABLE small_blk_db.v (k VARCHAR PRIMARY KEY);
 
 statement ok
-INSERT INTO small_blk_db.v SELECT 'p-' || lpad(i::VARCHAR, 6, '0') FROM range(2500);
+INSERT INTO small_blk_db.v SELECT 'p-' || lpad(i::VARCHAR, 6, '0') FROM range(2500) r(i);
 
 statement ok
-DELETE FROM small_blk_db.v WHERE k >= 'p-000250';
+DELETE FROM small_blk_db.v WHERE k NOT LIKE '%2';
+
+statement ok
+CREATE TEMP TABLE before_vacuum AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
 
 statement ok
 VACUUM small_blk_db.v;
+
+query I
+SELECT m.memory_usage_bytes < b.bytes
+FROM duckdb_memory() m, before_vacuum b
+WHERE m.tag = 'ART_INDEX';
+----
+true
 
 query I
 SELECT count(*) FROM small_blk_db.v;
@@ -161,3 +172,44 @@ Constraint Error
 
 statement ok
 DETACH small_blk_db;
+
+# 6. Reloading a checkpointed index keeps small initial buffers small in memory.
+statement ok
+CREATE TEMP TABLE before_reload_mem AS
+SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'ART_INDEX';
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_reload_mem.db' AS reload_mem_db;
+
+statement ok
+CREATE TABLE reload_mem_db.t (k VARCHAR PRIMARY KEY);
+
+statement ok
+INSERT INTO reload_mem_db.t SELECT md5(i::VARCHAR) FROM range(1000) r(i);
+
+statement ok
+CHECKPOINT reload_mem_db;
+
+statement ok
+DETACH reload_mem_db;
+
+statement ok
+ATTACH '{TEST_DIR}/small_initial_buffer_reload_mem.db' AS reload_mem_db;
+
+statement ok
+INSERT INTO reload_mem_db.t VALUES (md5('1000'));
+
+query I
+SELECT count(*) FROM reload_mem_db.t WHERE k = md5('7');
+----
+1
+
+query I
+SELECT m.memory_usage_bytes - b.bytes < 1048576
+FROM duckdb_memory() m, before_reload_mem b
+WHERE m.tag = 'ART_INDEX';
+----
+true
+
+statement ok
+DETACH reload_mem_db;

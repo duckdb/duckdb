@@ -31,14 +31,15 @@ public:
 
 public:
 	//! Constructor for checkpoint metadata awaiting its packed backing buffer
-	FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size, idx_t available_segments);
+	FixedSizeBuffer(BlockManager &block_manager, idx_t segment_count, idx_t allocation_size, idx_t buffer_size,
+	                idx_t available_segments);
 	//! Constructor for a new in-memory buffer
 	FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_tag, idx_t buffer_size, idx_t available_segments);
 	FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
-	                const idx_t available_segments, shared_ptr<BlockHandle> block_handle);
+	                const idx_t buffer_size, const idx_t available_segments, shared_ptr<BlockHandle> block_handle);
 	//! Constructor for deserializing buffer metadata from disk
 	FixedSizeBuffer(BlockManager &block_manager, const idx_t segment_count, const idx_t allocation_size,
-	                const idx_t available_segments, const BlockPointer &block_pointer);
+	                const idx_t buffer_size, const idx_t available_segments, const BlockPointer &block_pointer);
 
 	~FixedSizeBuffer() override;
 
@@ -84,7 +85,8 @@ private:
 
 	//! Constructs a new FixedSizeBuffer based on the live FixedSizeBuffer, which is prepared for
 	//! serialization without affecting the in-memory buffer.
-	shared_ptr<FixedSizeBuffer> Persist(PartialBlockManager &partial_block_manager, const idx_t full_available_segments,
+	shared_ptr<FixedSizeBuffer> Persist(PartialBlockManager &partial_block_manager, const idx_t initial_buffer_size,
+	                                    const idx_t initial_available_segments, const idx_t full_available_segments,
 	                                    const idx_t segment_size, const idx_t bitmask_offset);
 
 	//! Load a buffer from disk, if not in memory.
@@ -108,6 +110,8 @@ private:
 	idx_t segment_count;
 	//! The size of allocated memory in this buffer (necessary for copying while pinning)
 	idx_t allocation_size;
+	//! The backing memory size of this buffer when loaded in memory
+	idx_t buffer_size;
 	//! The number of segment slots in this buffer
 	idx_t available_segments;
 

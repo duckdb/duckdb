@@ -344,7 +344,8 @@ unsafe_unique_ptr<FixedSizeAllocator> FixedSizeAllocator::Persist(PartialBlockMa
 		D_ASSERT(buffer->readers == 0);
 		if (buffer->RequiresPersist()) {
 			result->buffers[buffer_id] =
-			    buffer->Persist(partial_block_manager, available_segments_per_buffer, segment_size, bitmask_offset);
+			    buffer->Persist(partial_block_manager, initial_buffer_size, initial_available_segments,
+			                    available_segments_per_buffer, segment_size, bitmask_offset);
 		} else {
 			result->buffers[buffer_id] = buffer;
 		}
@@ -398,18 +399,25 @@ void FixedSizeAllocator::Init(const FixedSizeAllocatorInfo &info) {
 		if (info.transient_block_handles) {
 			D_ASSERT(info.transient_block_handles->size() == info.buffer_ids.size());
 			// The storage information keeps its handle, so that a bind that fails after this point can be retried.
-			buffers[buffer_id] =
-			    make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
-			                                     available_segments_per_buffer, (*info.transient_block_handles)[i]);
+			buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(
+			    block_manager, segment_count, allocation_size, block_manager.GetBlockSize(),
+			    available_segments_per_buffer, (*info.transient_block_handles)[i]);
 		} else {
+			const auto fits_initial =
+			    allocation_size <= initial_buffer_size && segment_count <= initial_available_segments;
+			const auto buffer_size = fits_initial ? initial_buffer_size : block_manager.GetBlockSize();
+			const auto capacity = fits_initial ? initial_available_segments : available_segments_per_buffer;
 			buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
-			                                                      available_segments_per_buffer, buffer_block_pointer);
+			                                                      buffer_size, capacity, buffer_block_pointer);
 		}
 		total_segment_count += segment_count;
 	}
 
 	for (const auto &buffer_id : info.buffers_with_free_space) {
-		buffers_with_free_space.insert(buffer_id);
+		auto buffer_it = buffers.find(buffer_id);
+		if (buffer_it != buffers.end() && buffer_it->second->segment_count < buffer_it->second->available_segments) {
+			buffers_with_free_space.insert(buffer_id);
+		}
 	}
 	NextBufferWithFreeSpace();
 }
@@ -427,13 +435,21 @@ void FixedSizeAllocator::Deserialize(MetadataManager &metadata_manager, const Bl
 		auto buffer_block_pointer = reader.Read<BlockPointer>();
 		auto segment_count = reader.Read<idx_t>();
 		auto allocation_size = reader.Read<idx_t>();
+		const auto fits_initial = allocation_size <= initial_buffer_size && segment_count <= initial_available_segments;
+		const auto buffer_size = fits_initial ? initial_buffer_size : block_manager.GetBlockSize();
+		const auto capacity = fits_initial ? initial_available_segments : available_segments_per_buffer;
 		buffers[buffer_id] = make_shared_ptr<FixedSizeBuffer>(block_manager, segment_count, allocation_size,
-		                                                      available_segments_per_buffer, buffer_block_pointer);
+		                                                      buffer_size, capacity, buffer_block_pointer);
 		total_segment_count += segment_count;
 	}
 	for (idx_t i = 0; i < buffers_with_free_space_count; i++) {
-		buffers_with_free_space.insert(reader.Read<idx_t>());
+		auto buffer_id = reader.Read<idx_t>();
+		auto buffer_it = buffers.find(buffer_id);
+		if (buffer_it != buffers.end() && buffer_it->second->segment_count < buffer_it->second->available_segments) {
+			buffers_with_free_space.insert(buffer_id);
+		}
 	}
+	NextBufferWithFreeSpace();
 }
 
 idx_t FixedSizeAllocator::GetAvailableBufferId() const {
