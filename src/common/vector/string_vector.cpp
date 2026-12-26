@@ -2,6 +2,7 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/types/bignum.hpp"
 #include "duckdb/common/types/bit.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -19,11 +20,6 @@ void VectorScatterWriter<string_t>::InitializeHeap() {
 }
 
 VectorStringBuffer::VectorStringBuffer() : StandardVectorBuffer(capacity_t(0), sizeof(string_t)) {
-	buffer_type = VectorBufferType::STRING_BUFFER;
-}
-
-VectorStringBuffer::VectorStringBuffer(Allocator &allocator)
-    : StandardVectorBuffer(allocator, capacity_t(0), sizeof(string_t)), heap(AllocateHeap(allocator)) {
 	buffer_type = VectorBufferType::STRING_BUFFER;
 }
 
@@ -46,11 +42,6 @@ VectorStringBuffer::VectorStringBuffer(data_ptr_t data_ptr_p, count_t count)
 	buffer_type = VectorBufferType::STRING_BUFFER;
 }
 
-VectorStringBuffer::VectorStringBuffer(AllocatedData &&data_p, count_t count)
-    : StandardVectorBuffer(std::move(data_p), count, sizeof(string_t)), heap(AllocateHeap()) {
-	buffer_type = VectorBufferType::STRING_BUFFER;
-}
-
 VectorStringBuffer::VectorStringBuffer(AllocatedData &&data_p, count_t count, const VectorStringBuffer &other)
     : StandardVectorBuffer(std::move(data_p), count, sizeof(string_t)) {
 	auto auxiliary_data = other.GetAuxiliaryData();
@@ -60,15 +51,12 @@ VectorStringBuffer::VectorStringBuffer(AllocatedData &&data_p, count_t count, co
 	buffer_type = VectorBufferType::STRING_BUFFER;
 }
 
-StringHeap &VectorStringBuffer::AllocateHeap(Allocator &allocator) {
-	auto data = make_uniq<StringHeapHolder>(allocator);
+StringHeap &VectorStringBuffer::AllocateHeap() {
+	auto allocator = GetAllocator();
+	auto data = make_uniq<StringHeapHolder>(allocator ? *allocator : Allocator::DefaultAllocator());
 	auto &result = data->heap;
 	AddAuxiliaryData(std::move(data));
 	return result;
-}
-
-StringHeap &VectorStringBuffer::AllocateHeap() {
-	return AllocateHeap(Allocator::DefaultAllocator());
 }
 
 idx_t StringHeapHolder::GetAllocationSize() const {
@@ -79,14 +67,18 @@ void VectorStringBuffer::CopyInternal(const Vector &source, const SelectionVecto
                                       idx_t source_offset, idx_t target_offset, idx_t copy_count) {
 	auto ldata = FlatVector::GetData<string_t>(source);
 	auto tdata = reinterpret_cast<string_t *>(data_ptr);
-	auto &append_heap = GetHeap();
 	for (idx_t i = 0; i < copy_count; i++) {
 		auto source_idx = source_sel.get_index(source_offset + i);
 		auto target_idx = target_offset + i;
 		if (!validity.RowIsValid(target_idx)) {
 			continue;
 		}
-		tdata[target_idx] = append_heap.AddBlob(ldata[source_idx]);
+		auto str = ldata[source_idx];
+		if (str.IsInlined()) {
+			tdata[target_idx] = str;
+			continue;
+		}
+		tdata[target_idx] = GetHeap().AddBlobToHeap(str.GetData(), str.GetSize());
 	}
 }
 
@@ -99,10 +91,16 @@ void VectorStringBuffer::SetValue(const LogicalType &type, idx_t index, const Va
 	validity.Set(index, !val.IsNull());
 	if (!val.IsNull()) {
 		auto strings = reinterpret_cast<string_t *>(data_ptr);
+		auto add_blob = [&](const string &str) {
+			if (str.size() <= string_t::INLINE_LENGTH) {
+				return string_t(str.c_str(), UnsafeNumericCast<uint32_t>(str.size()));
+			}
+			return GetHeap().AddBlobToHeap(str.c_str(), str.size());
+		};
 		if (type.id() == LogicalTypeId::TYPE) {
-			strings[index] = GetHeap().AddBlob(TypeValue::GetSerialized(val));
+			strings[index] = add_blob(TypeValue::GetSerialized(val));
 		} else {
-			strings[index] = GetHeap().AddBlob(StringValue::Get(val));
+			strings[index] = add_blob(StringValue::Get(val));
 		}
 	}
 }
@@ -181,19 +179,29 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::FlattenSliceInternal(const LogicalT
 }
 
 string_t StringVector::AddString(Vector &vector, const char *data, idx_t len) {
-	return StringVector::AddString(vector, string_t(data, UnsafeNumericCast<uint32_t>(len)));
+	D_ASSERT(vector.GetType().id() == LogicalTypeId::VARCHAR || vector.GetType().id() == LogicalTypeId::BIT);
+	D_ASSERT(Utf8Proc::IsValid(data, len));
+	return AddStringOrBlob(vector, data, len);
 }
 
 string_t StringVector::AddStringOrBlob(Vector &vector, const char *data, idx_t len) {
-	return StringVector::AddStringOrBlob(vector, string_t(data, UnsafeNumericCast<uint32_t>(len)));
+	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
+	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
+	if (len <= string_t::INLINE_LENGTH) {
+		if (!vector.GetBufferRef()) {
+			GetStringBuffer(vector);
+		}
+		return string_t(data, UnsafeNumericCast<uint32_t>(len));
+	}
+	return GetStringHeap(vector).AddBlobToHeap(data, len);
 }
 
 string_t StringVector::AddString(Vector &vector, const char *data) {
-	return StringVector::AddString(vector, string_t(data, UnsafeNumericCast<uint32_t>(strlen(data))));
+	return StringVector::AddString(vector, data, strlen(data));
 }
 
 string_t StringVector::AddString(Vector &vector, const string &data) {
-	return StringVector::AddString(vector, string_t(data.c_str(), UnsafeNumericCast<uint32_t>(data.size())));
+	return StringVector::AddString(vector, data.c_str(), data.size());
 }
 
 VectorStringBuffer &StringVector::GetStringBuffer(Vector &vector) {
@@ -223,19 +231,32 @@ StringHeap &StringVector::GetStringHeap(Vector &vector) {
 
 string_t StringVector::AddString(Vector &vector, string_t data) {
 	D_ASSERT(vector.GetType().id() == LogicalTypeId::VARCHAR || vector.GetType().id() == LogicalTypeId::BIT);
-	auto &string_heap = GetStringHeap(vector);
-	return string_heap.AddString(data);
+	D_ASSERT(Utf8Proc::IsValid(data.GetData(), data.GetSize()));
+	return AddStringOrBlob(vector, data);
 }
 
 string_t StringVector::AddStringOrBlob(Vector &vector, string_t data) {
 	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
-	return GetStringHeap(vector).AddBlob(data);
+	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
+	if (data.IsInlined()) {
+		if (!vector.GetBufferRef()) {
+			GetStringBuffer(vector);
+		}
+		return data;
+	}
+	return GetStringHeap(vector).AddBlobToHeap(data.GetData(), data.GetSize());
 }
 
 string_t StringVector::EmptyString(Vector &vector, idx_t len) {
 	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
-	auto &string_heap = GetStringHeap(vector);
-	return string_heap.EmptyString(len);
+	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
+	if (len <= string_t::INLINE_LENGTH) {
+		if (!vector.GetBufferRef()) {
+			GetStringBuffer(vector);
+		}
+		return string_t(UnsafeNumericCast<uint32_t>(len));
+	}
+	return GetStringHeap(vector).CreateEmptyStringInHeap(len);
 }
 
 void StringVector::AddAuxiliaryData(Vector &vector, unique_ptr<AuxiliaryDataHolder> data) {

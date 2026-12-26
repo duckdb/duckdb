@@ -25,23 +25,15 @@ struct StringHeapHolder : AuxiliaryDataHolder {
 class VectorStringBuffer : public StandardVectorBuffer {
 public:
 	VectorStringBuffer();
-	explicit VectorStringBuffer(Allocator &allocator);
 	VectorStringBuffer(Allocator &allocator, capacity_t capacity);
 	VectorStringBuffer(AllocatedData allocation, capacity_t capacity);
 	explicit VectorStringBuffer(capacity_t capacity);
 	explicit VectorStringBuffer(data_ptr_t data_ptr_p, count_t count);
-	explicit VectorStringBuffer(AllocatedData &&data_p, count_t count);
 	VectorStringBuffer(AllocatedData &&data_p, count_t count, const VectorStringBuffer &other);
 
 public:
 	StringHeap &GetHeap() {
-		if (heap) {
-			return *heap;
-		}
-		auto allocator = GetAllocator();
-		if (allocator) {
-			heap = AllocateHeap(*allocator);
-		} else {
+		if (!heap) {
 			heap = AllocateHeap();
 		}
 		return *heap;
@@ -70,7 +62,6 @@ protected:
 	void VerifyInternal(const LogicalType &type, const SelectionVector &sel, idx_t count) const override;
 
 private:
-	StringHeap &AllocateHeap(Allocator &allocator);
 	StringHeap &AllocateHeap();
 
 private:
@@ -78,22 +69,22 @@ private:
 };
 
 struct StringVector {
-	//! Add a string to the string heap of the vector (auxiliary data)
+	//! Add a string to the vector, lazily allocating its string heap on the first non-inlined string
 	DUCKDB_API static string_t AddString(Vector &vector, const char *data, idx_t len);
-	//! Add a string or a blob to the string heap of the vector (auxiliary data)
+	//! Add a string or a blob to the vector, lazily allocating its string heap on the first non-inlined entry
 	//! This function is the same as ::AddString, except the added data does not need to be valid UTF8
 	DUCKDB_API static string_t AddStringOrBlob(Vector &vector, const char *data, idx_t len);
-	//! Add a string to the string heap of the vector (auxiliary data)
+	//! Add a string to the vector, lazily allocating its string heap on the first non-inlined string
 	DUCKDB_API static string_t AddString(Vector &vector, const char *data);
-	//! Add a string to the string heap of the vector (auxiliary data)
+	//! Add a string to the vector, lazily allocating its string heap on the first non-inlined string
 	DUCKDB_API static string_t AddString(Vector &vector, string_t data);
-	//! Add a string to the string heap of the vector (auxiliary data)
+	//! Add a string to the vector, lazily allocating its string heap on the first non-inlined string
 	DUCKDB_API static string_t AddString(Vector &vector, const string &data);
-	//! Add a string or a blob to the string heap of the vector (auxiliary data)
+	//! Add a string or a blob to the vector, lazily allocating its string heap on the first non-inlined entry
 	//! This function is the same as ::AddString, except the added data does not need to be valid UTF8
 	DUCKDB_API static string_t AddStringOrBlob(Vector &vector, string_t data);
-	//! Allocates an empty string of the specified size, and returns a writable pointer that can be used to store the
-	//! result of an operation
+	//! Allocates an empty string of the specified size (lazily allocating the string heap when non-inlined),
+	//! and returns a writable pointer that can be used to store the result of an operation
 	DUCKDB_API static string_t EmptyString(Vector &vector, idx_t len);
 	//! Returns a reference to the underlying VectorStringBuffer - throws an error if vector is not of type VARCHAR
 	DUCKDB_API static VectorStringBuffer &GetStringBuffer(Vector &vector);
@@ -103,7 +94,8 @@ struct StringVector {
 	DUCKDB_API static StringHeap &GetStringHeap(Vector &vector);
 	//! Adds a reference to a handle that stores strings of this vector
 	DUCKDB_API static void AddHandle(Vector &vector, BufferHandle handle);
-	//! Add a reference from this vector to the string heap of the provided vector
+	//! Add a reference from this vector to the current string heap / auxiliary data of `other`
+	//! Must be called after `other` has finished adding non-inlined strings, as its heap is allocated lazily
 	DUCKDB_API static void AddHeapReference(Vector &vector, const Vector &other);
 	//! Add a reference from this vector to the auxiliary data
 	DUCKDB_API static void AddAuxiliaryData(Vector &vector, unique_ptr<AuxiliaryDataHolder> data);
