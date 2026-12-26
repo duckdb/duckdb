@@ -4,16 +4,18 @@
 
 namespace duckdb {
 
-MemoryStream::MemoryStream(Allocator &allocator_p, idx_t capacity)
-    : allocator(&allocator_p), position(0), capacity(capacity) {
+MemoryStream::MemoryStream(Allocator &allocator_p, idx_t capacity) : allocator(&allocator_p), capacity(capacity) {
 	D_ASSERT(capacity != 0 && IsPowerOfTwo(capacity));
 	data = allocator_p.AllocateData(capacity);
+	SetBuffer(data, data + capacity);
 }
 
 MemoryStream::MemoryStream(idx_t capacity) : MemoryStream(Allocator::DefaultAllocator(), capacity) {
 }
 
-MemoryStream::MemoryStream(data_ptr_t buffer, idx_t capacity) : position(0), capacity(capacity), data(buffer) {
+MemoryStream::MemoryStream(data_ptr_t buffer, idx_t capacity) : capacity(capacity), data(buffer) {
+	D_ASSERT(buffer || capacity == 0);
+	SetBuffer(buffer, buffer ? buffer + capacity : nullptr);
 }
 
 MemoryStream::~MemoryStream() {
@@ -25,48 +27,54 @@ MemoryStream::~MemoryStream() {
 MemoryStream::MemoryStream(MemoryStream &&other) noexcept {
 	// Move the data from the other stream into this stream
 	data = other.data;
-	position = other.position;
 	capacity = other.capacity;
 	allocator = other.allocator;
+	SetBuffer(other.buffer_ptr, other.buffer_end);
 
 	// Reset the other stream
 	other.data = nullptr;
-	other.position = 0;
 	other.capacity = 0;
 	other.allocator = nullptr;
+	other.SetBuffer(nullptr, nullptr);
 }
 
 MemoryStream &MemoryStream::operator=(MemoryStream &&other) noexcept {
 	if (this != &other) {
 		// Free the current data
-		if (allocator) {
+		if (allocator && data) {
 			allocator->FreeData(data, capacity);
 		}
 
 		// Move the data from the other stream into this stream
 		data = other.data;
-		position = other.position;
 		capacity = other.capacity;
 		allocator = other.allocator;
+		SetBuffer(other.buffer_ptr, other.buffer_end);
 
 		// Reset the other stream
 		other.data = nullptr;
-		other.position = 0;
 		other.capacity = 0;
 		other.allocator = nullptr;
+		other.SetBuffer(nullptr, nullptr);
 	}
 	return *this;
 }
 
 void MemoryStream::WriteData(const_data_ptr_t source, idx_t write_size) {
-	GrowCapacity(write_size);
-	memcpy(data + position, source, write_size);
-	position += write_size;
+	if (write_size == 0) {
+		return;
+	}
+	if (write_size > Available()) {
+		GrowCapacity(write_size);
+	}
+	memcpy(data + GetPosition(), source, write_size);
+	buffer_ptr += write_size;
 }
 
 void MemoryStream::GrowCapacity(idx_t write_size) {
+	const auto position = GetPosition();
 	const auto old_capacity = capacity;
-	while (position + write_size > capacity) {
+	while (write_size > capacity - position) {
 		if (allocator) {
 			capacity *= 2;
 		} else {
@@ -75,19 +83,23 @@ void MemoryStream::GrowCapacity(idx_t write_size) {
 	}
 	if (capacity != old_capacity) {
 		data = allocator->ReallocateData(data, old_capacity, capacity);
+		SetBuffer(data + position, data + capacity);
 	}
 }
 
 void MemoryStream::ReadData(data_ptr_t destination, idx_t read_size) {
-	if (position + read_size > capacity) {
+	if (read_size == 0) {
+		return;
+	}
+	if (read_size > Available()) {
 		throw SerializationException("Failed to deserialize: not enough data in buffer to fulfill read request");
 	}
-	memcpy(destination, data + position, read_size);
-	position += read_size;
+	memcpy(destination, buffer_ptr, read_size);
+	buffer_ptr += read_size;
 }
 
 void MemoryStream::Rewind() {
-	position = 0;
+	buffer_ptr = data;
 }
 
 void MemoryStream::Release() {
@@ -99,7 +111,7 @@ data_ptr_t MemoryStream::GetData() const {
 }
 
 idx_t MemoryStream::GetPosition() const {
-	return position;
+	return UnsafeNumericCast<idx_t>(buffer_ptr - data);
 }
 
 idx_t MemoryStream::GetCapacity() const {
@@ -107,7 +119,11 @@ idx_t MemoryStream::GetCapacity() const {
 }
 
 void MemoryStream::SetPosition(idx_t position_p) {
-	position = position_p;
+	if (position_p > capacity) {
+		throw SerializationException("Failed to set position in MemoryStream: position %llu exceeds capacity %llu",
+		                             position_p, capacity);
+	}
+	buffer_ptr = data ? data + position_p : nullptr;
 }
 
 } // namespace duckdb

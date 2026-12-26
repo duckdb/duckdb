@@ -1,0 +1,18 @@
+# name: test/sql/storage/catalog/long_enum_values.test
+# description: Test catalog persistence of ENUM values spanning multiple metadata blocks
+# group: [catalog]
+
+load {TEST_DIR}/long_enum_values.db
+
+statement ok
+CREATE TYPE long_enum AS ENUM (SELECT 'v' || i || repeat('z', 4090 + i * 3000) FROM range(5) r(i));
+
+statement ok
+CREATE TABLE t AS SELECT ('v' || i || repeat('z', 4090 + i * 3000))::long_enum AS e FROM range(5) r(i);
+
+restart
+
+query II
+SELECT count(*), sum(length(e::VARCHAR)) FROM t;
+----
+5	50460

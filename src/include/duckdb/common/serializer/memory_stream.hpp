@@ -18,7 +18,6 @@ class Allocator;
 class MemoryStream : public WriteStream, public ReadStream {
 private:
 	optional_ptr<Allocator> allocator;
-	idx_t position;
 	idx_t capacity;
 	data_ptr_t data;
 
