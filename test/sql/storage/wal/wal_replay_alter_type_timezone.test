@@ -1,0 +1,37 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_timezone.test
+# description: Replaying ALTER TABLE ... TYPE TIMESTAMPTZ does not depend on the time zone of the replay
+# group: [wal]
+
+require icu
+
+load {TEST_DIR}/wal_replay_alter_type_timezone.db readwrite v2.0.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+SET TimeZone='Pacific/Kiritimati';
+
+statement ok
+CREATE TABLE tbl (ts VARCHAR);
+
+statement ok
+INSERT INTO tbl VALUES ('2024-01-01 14:00:00');
+
+statement ok
+ALTER TABLE tbl ALTER ts TYPE TIMESTAMPTZ;
+
+query I
+SELECT epoch(ts)::BIGINT FROM tbl;
+----
+1704067200
+
+restart
+
+query I
+SELECT epoch(ts)::BIGINT FROM tbl;
+----
+1704067200

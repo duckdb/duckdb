@@ -149,6 +149,10 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 				properties.estimated_size += index.initial_index_size;
 				break;
 			}
+			case CatalogType::TABLE_ENTRY:
+				properties.estimated_size +=
+				    WALWriteState::EstimatedAlterSize(*catalog_entry, data + sizeof(CatalogEntry *));
+				break;
 			default:
 				break;
 			}

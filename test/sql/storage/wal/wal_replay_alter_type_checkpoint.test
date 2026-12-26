@@ -1,0 +1,61 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_checkpoint.test
+# description: ALTER TABLE ... TYPE of a large column checkpoints instead of writing the converted values to the WAL
+# group: [wal]
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET memory_limit='100MB';
+
+statement ok
+SET wal_autocheckpoint='1MB';
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_checkpoint.db' AS db (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE db.tbl AS SELECT 'https://example.com/items/' || range AS v FROM range(100000);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+ALTER TABLE db.tbl ALTER v TYPE VARCHAR USING upper(v);
+
+# the commit checkpointed, which leaves no WAL to replay
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/wal_replay_alter_type_checkpoint.db.wal');
+----
+0
+
+# long strings count with their length
+statement ok
+CREATE TABLE db.wide AS SELECT repeat('x', 1000) || range AS v FROM range(10000);
+
+statement ok
+CHECKPOINT db;
+
+statement ok
+ALTER TABLE db.wide ALTER v TYPE VARCHAR USING upper(v);
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/wal_replay_alter_type_checkpoint.db.wal');
+----
+0
+
+statement ok
+DETACH db;
+
+statement ok
+ATTACH '{TEST_DIR}/wal_replay_alter_type_checkpoint.db' AS db;
+
+query IT
+SELECT count(*), min(v) FROM db.tbl;
+----
+100000	HTTPS://EXAMPLE.COM/ITEMS/0
+
+query II
+SELECT count(*), max(strlen(v)) FROM db.wide;
+----
+10000	1004

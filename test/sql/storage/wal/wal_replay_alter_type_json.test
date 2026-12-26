@@ -1,0 +1,31 @@
+# name: test/sql/storage/wal/wal_replay_alter_type_json.test
+# description: Replaying ALTER TABLE ... TYPE restores the values converted from JSON
+# group: [wal]
+
+require json
+
+load {TEST_DIR}/wal_replay_alter_type_json.db readwrite v2.0.0
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET wal_autocheckpoint='1TB';
+
+statement ok
+CREATE TABLE tbl (id INTEGER, j JSON[]);
+
+statement ok
+INSERT INTO tbl VALUES (1, ['{"a": 1}', '[1, 2]']), (2, NULL), (3, []);
+
+statement ok
+ALTER TABLE tbl ALTER j TYPE VARCHAR;
+
+restart
+
+query IT
+SELECT * FROM tbl ORDER BY id;
+----
+1	[{"a": 1}, [1, 2]]
+2	NULL
+3	[]

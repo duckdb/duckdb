@@ -255,6 +255,9 @@ public:
 	idx_t ColumnCount() const;
 	idx_t GetTotalRows() const;
 	idx_t GetNextRowId() const;
+	//! Scans a column and the row ids below row_count, without updates that are not cleaned up yet
+	void ScanColumnWithRowIds(idx_t column_index, idx_t row_count,
+	                          const std::function<void(DataChunk &chunk)> &function);
 	idx_t GetRowGroupCount() const;
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
 	idx_t GetRowGroupCountWithoutLoading() const;
