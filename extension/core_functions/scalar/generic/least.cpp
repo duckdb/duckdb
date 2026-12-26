@@ -201,7 +201,7 @@ struct NestedComparison<GreaterThan> {
 //! Whether the sort keys of the type order its values differently from the comparison operators
 static bool SortKeyOrderDiffers(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
-		return child.id() == LogicalTypeId::INTERVAL || child.id() == LogicalTypeId::TIME_TZ;
+		return child.id() == LogicalTypeId::INTERVAL || child.id() == LogicalTypeId::TIME_TZ || child.id() == LogicalTypeId::VARIANT || child.id() == LogicalTypeId::BIT;
 	});
 }
 
@@ -493,6 +493,14 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		// TIMETZ is stored as an INT64 but is ordered by its instant (dtime_tz_t::sort_key), not by the stored bits
 		bound_function.SetFunctionCallback(LeastGreatestFunction<dtime_tz_t, OP>);
 		bound_function.SetInitStateCallback(nullptr);
+	}
+	if (child_type.id() == LogicalTypeId::BIT) {
+		bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
+		bound_function.SetInitStateCallback(LeastGreatestNestedInit);
+	}
+	if (child_type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child_type).empty()) {
+		bound_function.SetFunctionCallback(LeastGreatestNestedFunction<OP>);
+		bound_function.SetInitStateCallback(LeastGreatestNestedInit);
 	}
 	for (auto &arg : bound_function.GetArguments()) {
 		arg = child_type;
