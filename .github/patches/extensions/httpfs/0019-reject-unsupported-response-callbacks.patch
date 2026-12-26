@@ -1,0 +1,216 @@
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index 6350a44..3b6f09c 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -576,6 +576,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		ResetRequestInfo();
+ 		if (state) {
+@@ -612,6 +613,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		ResetRequestInfo();
+ 		if (state) {
+@@ -646,6 +648,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		ResetRequestInfo();
+ 		if (state) {
+ 			state->RecordRequest(RequestType::OPTIONS_REQUEST);
+@@ -679,6 +682,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		ResetRequestInfo();
+ 		if (state) {
+@@ -757,6 +761,13 @@ public:
+ 	}
+ 
+ private:
++	static void RejectUnsupportedResponseCallbacks(const BaseRequest &info) {
++		if (info.response_headers_handler || info.response_content_handler) {
++			throw NotImplementedException("HTTPFS response callbacks are not supported for %s requests",
++			                              HTTPFSUtil::GetRequestMethod(info.type));
++		}
++	}
++
+ 	// Applies the PUT/PATCH redirect policy for the duration of one request: 301/302/307/308
+ 	// preserve the verb and the body, a 303 is followed with a bodyless GET. Restores the handle's
+ 	// pooled defaults on destruction so the policy never leaks into other requests.
+@@ -837,6 +848,7 @@ private:
+ 	// Shared PUT/PATCH mechanics; the verb-specific entry points stay explicit.
+ 	unique_ptr<HTTPResponse> SendBodyRequest(const char *verb, BaseRequest &info, const_data_ptr_t buffer_in,
+ 	                                         idx_t buffer_in_len, const string &content_type) {
++		RejectUnsupportedResponseCallbacks(info);
+ 		auto &params = info.params.Cast<HTTPFSParams>();
+ 		AddUserAgentIfAvailable(params, info.headers);
+ 		ResetRequestInfo();
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index 831f799..7758c40 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -167,6 +167,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+ 			state->RecordRequest(RequestType::HEAD_REQUEST);
+@@ -176,6 +177,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+ 			state->RecordRequest(RequestType::DELETE_REQUEST);
+@@ -185,6 +187,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		if (state) {
+ 			state->RecordRequest(RequestType::OPTIONS_REQUEST);
+ 		}
+@@ -198,6 +201,7 @@ public:
+ 	}
+ 
+ 	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+ 			state->RecordRequest(RequestType::POST_REQUEST);
+@@ -232,12 +236,20 @@ public:
+ 	}
+ 
+ private:
++	static void RejectUnsupportedResponseCallbacks(const BaseRequest &info) {
++		if (info.response_headers_handler || info.response_content_handler) {
++			throw NotImplementedException("HTTPFS response callbacks are not supported for %s requests",
++			                              HTTPFSUtil::GetRequestMethod(info.type));
++		}
++	}
++
+ 	// PUT/PATCH retain their method and body on 301/302/307/308. A 303 becomes a bodyless GET,
+ 	// with content providers and selected body headers cleared. Caller-supplied Content-MD5,
+ 	// x-amz-content-sha256 and x-amz-checksum-* headers are retained. Cross-origin redirects drop
+ 	// Authorization, Proxy-Authorization and Cookie and do not inherit origin authentication settings.
+ 	unique_ptr<HTTPResponse> SendBodyRequest(BaseRequest &info, const_data_ptr_t buffer_in, idx_t buffer_in_len,
+ 	                                         const string &request_content_type, bool is_patch) {
++		RejectUnsupportedResponseCallbacks(info);
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);
+ 		if (state) {
+ 			state->RecordRequest(info.type);
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index 0c27b87..e23e5d0 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -1,4 +1,5 @@
+ #include "catch.hpp"
++#include "test_exception_matcher.hpp"
+ 
+ #include "http/http_test_helper.hpp"
+ #include "http/http_metadata_cache.hpp"
+@@ -684,6 +685,73 @@ TEST_CASE("HTTP GET delivers final 204 headers once", "[httpfs][get-completion]"
+ 	CHECK(response->body.empty());
+ }
+ 
++TEST_CASE("HTTPFS rejects unsupported response callbacks before sending", "[httpfs][unsupported-callbacks]") {
++	const auto use_curl = GENERATE(false, true);
++	const auto headers_only = GENERATE(false, true);
++	const auto direct = GENERATE(false, true);
++	const idx_t method = GENERATE(0, 1, 2, 3, 4, 5, 6);
++	HTTPFSUtil httplib_util;
++	HTTPFSCurlUtil curl_util;
++	HTTPFSUtil &http_util = use_curl ? curl_util : httplib_util;
++	MockS3ServerConfig config;
++	config.http_response.options_body = "options body";
++	MockS3Server server(std::move(config));
++	HTTPFSParams params(http_util);
++	params.retries = 2;
++	params.retry_wait_ms = 0;
++	params.timeout = 5;
++	params.state = make_shared_ptr<HTTPState>();
++	auto client = http_util.InitializeClient(params, "http://" + server.Endpoint());
++	const string payload = "request body";
++	auto data = const_data_ptr_cast(payload.data());
++	HeadRequestInfo head(server.HTTPPath(), {}, params);
++	PostRequestInfo post(server.HTTPPath() + "?uploads", {}, params, data, payload.size());
++	PutRequestInfo put(server.HTTPPath(), {}, params, data, payload.size(), "text/plain");
++	PatchRequestInfo patch(server.HTTPPath(), {}, params, data, payload.size(), "text/plain");
++	DeleteRequestInfo remove(server.HTTPPath(), {}, params);
++	OptionsRequestInfo options(server.HTTPPath(), {}, params);
++	PostRequestInfo post_as_get(server.HTTPPath(), {}, params, data, payload.size());
++	post_as_get.send_post_as_get_request = true;
++	vector<reference<BaseRequest>> requests = {head, post, put, patch, remove, options, post_as_get};
++	auto &request = requests[method].get();
++	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
++	CAPTURE(http_util.GetName(), headers_only, direct, method);
++	auto send = [&]() {
++		return direct ? client->Request(request) : http_util.Request(request, client);
++	};
++	// Prove this method reaches a working route before testing callback rejection.
++	REQUIRE(send()->Success());
++	REQUIRE(server.Observations().size() == 1);
++	const string wire_method = method == 6 ? "GET" : HTTPFSUtil::GetRequestMethod(request.type);
++	CHECK(server.Observations()[0].method == wire_method);
++	params.state->Reset();
++	idx_t callback_calls = 0;
++	if (headers_only) {
++		request.response_headers_handler = [&](const HTTPResponse &) {
++			callback_calls++;
++			return HTTPResponseAction::CONTINUE;
++		};
++	} else {
++		request.response_content_handler = [&](const_data_ptr_t, idx_t) {
++			callback_calls++;
++			return HTTPResponseAction::CONTINUE;
++		};
++	}
++	CHECK_THROWS_MATCHES(
++	    send(), std::exception,
++	    ExceptionMatches(ExceptionType::NOT_IMPLEMENTED,
++	                     Catch::Equals("HTTPFS response callbacks are not supported for " +
++	                                   string(HTTPFSUtil::GetRequestMethod(request.type)) + " requests")));
++	CHECK(server.Observations().size() == 1);
++	CHECK(callback_calls == 0);
++	CHECK(params.state->GetCounters().IsEmpty());
++	request.response_headers_handler = nullptr;
++	request.response_content_handler = nullptr;
++	REQUIRE(send()->Success());
++	CHECK(server.Observations().size() == 2);
++	CHECK(server.Observations().back().method == wire_method);
++}
++
+ TEST_CASE("Curl GET preserves trailers on the delivered response", "[httpfs][curl][response-trailers]") {
+ 	const auto has_body = GENERATE(false, true);
+ 	const auto stream = GENERATE(false, true);
+diff --git a/test/unittest/s3/mock_s3_server.cpp b/test/unittest/s3/mock_s3_server.cpp
+index 7c3adfc..889fda6 100644
+--- a/test/unittest/s3/mock_s3_server.cpp
++++ b/test/unittest/s3/mock_s3_server.cpp
+@@ -1678,6 +1678,12 @@ public:
+ 			HandleObjectPut(request, response);
+ 		});
+ 
++		server.Patch(route_path, [this](const httplib::Request &request, httplib::Response &response) {
++			response.status = 200;
++			response.set_content(request.body, "application/octet-stream");
++			Record(request, response.status);
++		});
++
+ 		server.Post(route_path, [this](const httplib::Request &request, httplib::Response &response) {
+ 			HandleObjectPost(request, response);
+ 		});

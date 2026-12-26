@@ -1,4 +1,6 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/function/table/read_csv.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table/read_duckdb.hpp"
@@ -33,6 +35,7 @@
 #include "duckdb/execution/operator/csv_scanner/csv_schema.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_schema_discovery.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -68,7 +71,7 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("date_format", LogicalType::VARCHAR)
 		    .Add("timestamp_format", LogicalType::VARCHAR)
 		    .Add("quote", LogicalType::VARCHAR)
-		    .Add("new_line", LogicalType::VARCHAR)
+		    .Add("new_line", LogicalType::ANY)
 		    .Add("escape", LogicalType::VARCHAR)
 		    .Add("nullstr", LogicalType::ANY)
 		    .Add("columns", LogicalType::ANY)
@@ -103,7 +106,11 @@ void ReadCSVTableFunction::ReadCSVAddNamedParameters(TableFunction &table_functi
 		    .Add("column_names", LogicalType::LIST(LogicalType::VARCHAR))
 		    .Add("comment", LogicalType::VARCHAR)
 		    .Add("encoding", LogicalType::VARCHAR)
-		    .Add("strict_mode", LogicalType::BOOLEAN)
+		    .Add("escape_mode", LogicalType::VARCHAR)
+		    .Add("embedded_quotes", LogicalType::VARCHAR)
+		    .Add("unterminated_quote", LogicalType::VARCHAR)
+		    .Add("column_count_mismatch", LogicalType::VARCHAR)
+		    .Add("unescaped_quote", LogicalType::VARCHAR)
 		    .Add("thousands", LogicalType::VARCHAR);
 	});
 }
