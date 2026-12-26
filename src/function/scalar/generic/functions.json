@@ -49,7 +49,7 @@
         "name": "create_sort_key",
         "parameters": "key1,...",
         "description": "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers",
-        "example": "create_sort_key('A', 'DESC')",
+        "example": "create_sort_key('A', 'DESC NULLS LAST')",
         "type": "scalar_function"
     },
     {

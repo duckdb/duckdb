@@ -61,7 +61,7 @@ struct ArgMinNullsLastFun {
 	static constexpr const char *Name = "arg_min_nulls_last";
 	static constexpr const char *Parameters = "arg,val,N";
 	static constexpr const char *Description = "Finds the rows with N minimum vals, including nulls. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_min_null_val(A, B, N)";
+	static constexpr const char *Example = "arg_min_nulls_last(name, price, 3) FROM (VALUES ('apple', 3), ('pear', NULL), ('fig', 2)) t(name, price)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -103,7 +103,7 @@ struct ArgMaxNullsLastFun {
 	static constexpr const char *Name = "arg_max_nulls_last";
 	static constexpr const char *Parameters = "arg,val,N";
 	static constexpr const char *Description = "Finds the rows with N maximum vals, including nulls. Calculates the arg expression at that row.";
-	static constexpr const char *Example = "arg_min_null_val(A, B, N)";
+	static constexpr const char *Example = "arg_max_nulls_last(name, price, 3) FROM (VALUES ('apple', 3), ('pear', NULL), ('fig', 2)) t(name, price)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

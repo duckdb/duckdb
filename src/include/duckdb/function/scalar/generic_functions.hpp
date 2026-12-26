@@ -80,7 +80,7 @@ struct CreateSortKeyFun {
 	static constexpr const char *Name = "create_sort_key";
 	static constexpr const char *Parameters = "key1,...";
 	static constexpr const char *Description = "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers";
-	static constexpr const char *Example = "create_sort_key('A', 'DESC')";
+	static constexpr const char *Example = "create_sort_key('A', 'DESC NULLS LAST')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
