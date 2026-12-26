@@ -1,5 +1,5 @@
 # name: test/sql/copy/parquet/parquet_deprecated_min_max_order.test
-# description: The deprecated min/max statistics of byte array columns are not used to skip row groups
+# description: The deprecated min/max statistics are only used when they are valid bounds for the column type
 # group: [parquet]
 
 require parquet
@@ -70,13 +70,82 @@ SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE comments > '
 ----
 82
 
-# the deprecated statistics of other columns are ordered and still used
+# the deprecated statistics of signed integer columns are ordered and still used
 query I
 SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE id > 1000;
 ----
 0
 
+# the deprecated bounds of first_name differ, so they are ignored
 query I
 SELECT count(*) FROM 'data/parquet-testing/userdata1.parquet' WHERE first_name >= 'Amanda';
 ----
 955
+
+# equal deprecated bounds of byte array columns are still used
+query II
+SELECT s.min, s.max FROM (SELECT stats(a) s FROM 'data/parquet-testing/arrow/datapage_v2.snappy.parquet') LIMIT 1
+----
+abc	abc
+
+# deprecated bounds of unsigned columns use signed order, so the minimum can exceed the maximum
+# the files hold 1 and the maximum value of the type in one row group and 5 in another
+statement ok
+COPY (SELECT from_base64('UEFSMRUAFRAVECwVBBUAFQYVBgAAAQAAAP////8VABUIFQgsFQIVABUGFQYAAAUAAAAVAhksSAFtFQIAFQIlABgBdSUaABYGGSwZHCYIHBUCGRUAGRgBdRUAFgQWMhYyJgg8GAQBAAAAGAT/////FgAAAAAWMhYEABkcJjocFQIZFQAZGAF1FQAWAhYqFiomOjwYBAUAAAAYBAUAAAAWAAAAABYqFgIAKBhwYXJxdWV0LW1yIHZlcnNpb24gMS44LjEAkQAAAFBBUjE=') AS content) TO '{TEST_DIR}/legacy_u32.parquet' (FORMAT blob)
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u = 1
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u = 4294967295
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u32.parquet' WHERE u > 5
+----
+1
+
+query I
+SELECT u FROM '{TEST_DIR}/legacy_u32.parquet' ORDER BY u
+----
+1
+5
+4294967295
+
+query II
+SELECT min(u), max(u) FROM '{TEST_DIR}/legacy_u32.parquet'
+----
+1	4294967295
+
+statement ok
+COPY (SELECT from_base64('UEFSMRUAFSAVICwVBBUAFQYVBgAAAQAAAAAAAAD//////////xUAFRAVECwVAhUAFQYVBgAABQAAAAAAAAAVAhksSAFtFQIAFQQlABgBdSUcABYGGSwZHCYIHBUEGRUAGRgBdRUAFgQWQhZCJgg8GAgBAAAAAAAAABgI//////////8WAAAAABZCFgQAGRwmShwVBBkVABkYAXUVABYCFjIWMiZKPBgIBQAAAAAAAAAYCAUAAAAAAAAAFgAAAAAWMhYCACgYcGFycXVldC1tciB2ZXJzaW9uIDEuOC4xAKEAAABQQVIx') AS content) TO '{TEST_DIR}/legacy_u64.parquet' (FORMAT blob)
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u = 1
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u = 18446744073709551615
+----
+1
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/legacy_u64.parquet' WHERE u > 5
+----
+1
+
+query I
+SELECT u FROM '{TEST_DIR}/legacy_u64.parquet' ORDER BY u
+----
+1
+5
+18446744073709551615
+
+query II
+SELECT min(u), max(u) FROM '{TEST_DIR}/legacy_u64.parquet'
+----
+1	18446744073709551615

@@ -97,6 +97,11 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 	} else {
 		max = Value(type);
 	}
+	if (type.IsUnsigned() && !min.IsNull() && !max.IsNull() && min > max) {
+		// deprecated bounds use signed order, so they are not usable if the values cross the sign bit
+		min = Value(type);
+		max = Value(type);
+	}
 	NumericStats::SetMin(stats, min);
 	NumericStats::SetMax(stats, max);
 	return stats.ToUnique();
