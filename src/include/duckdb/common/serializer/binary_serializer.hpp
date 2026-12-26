@@ -19,18 +19,19 @@ namespace duckdb {
 class BinarySerializer : public Serializer {
 public:
 	explicit BinarySerializer(WriteStream &stream, SerializationOptions options_p = SerializationOptions())
-	    : stream(stream) {
-		options = std::move(options_p);
+	    : Serializer(std::move(options_p)), stream(stream) {
 		// Override the value set by the passed in SerializationOptions
 		options.serialize_enum_as_string = false;
 	}
 
 private:
+#ifdef DEBUG
 	struct DebugState {
 		unordered_set<const char *> seen_field_tags;
 		unordered_set<field_id_t> seen_field_ids;
 		vector<pair<const char *, field_id_t>> seen_fields;
 	};
+#endif
 
 	void WriteData(const_data_ptr_t buffer, idx_t write_size) {
 		stream.WriteData(buffer, write_size);
@@ -109,11 +110,10 @@ protected:
 	void WriteDataPtr(const_data_ptr_t ptr, idx_t count) final;
 
 private:
+#ifdef DEBUG
 	vector<DebugState> debug_stack;
+#endif
 	WriteStream &stream;
-
-protected:
-	duckdb::SerializationData data;
 };
 
 } // namespace duckdb
