@@ -1,0 +1,127 @@
+# name: test/sql/function/list/lambdas/test_lambda_dot_scope.test
+# description: Resolve dot calls before WHERE and JOIN conditions are qualified
+# group: [lambdas]
+
+# A lambda parameter takes precedence over both local columns named x.
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) a(x), (VALUES (2)) b(x)
+        WHERE max(list_transform([y], lambda x: x.abs())[1]) = 20)
+FROM (VALUES (10), (20)) t(y);
+----
+1
+
+query I
+SELECT (SELECT count(*) FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(x)
+        ON [x.abs() FOR x IN [a.x]][1] = 1)
+FROM (VALUES (1), (2)) t(y)
+GROUP BY y + 1;
+----
+1
+1
+
+# An implicit column argument determines the aggregate owner just like an explicit one.
+query I
+SELECT (SELECT 1 WHERE max(k.upper()) = 'B') FROM (VALUES ('a'), ('b')) t(k);
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) a(x) JOIN (VALUES (2)) b(x)
+        ON max(k.upper()) = 'B')
+FROM (VALUES ('a'), ('b')) t(k);
+----
+1
+
+# A schema qualifier is not an implicit column argument.
+statement error
+SELECT (SELECT 1 WHERE max(main.upper('b')) = 'B') FROM (VALUES ('a'), ('b')) t(main);
+----
+WHERE clause cannot contain aggregates
+
+# x.a is a lambda field even when a table exposes an unrelated column x.
+query I
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# Capturing the intermediate x would produce two rows instead of one.
+query I
+SELECT (SELECT (SELECT 1 WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+        FROM (VALUES ({'a': 1})) s(x))
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+query I
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x) JOIN (VALUES (2)) b(v)
+        ON max([x.a.abs() FOR x IN [y]][1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# A table named x without a column a does not hide the parameter field.
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) x(b)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+1
+
+# A struct column with a different name from the parameter is still local.
+statement error
+SELECT (SELECT 1 FROM (VALUES ({'a': 1})) s(x)
+        WHERE max(list_transform([y], lambda z: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+WHERE clause cannot contain aggregates
+
+# A real table column x.a still makes the aggregate local to WHERE.
+statement error
+SELECT (SELECT 1 FROM (VALUES (1)) x(a)
+        WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
+FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
+----
+WHERE clause cannot contain aggregates
+
+# Distinct b values expose a dropped intermediate field as well as an incorrect aggregate owner.
+query I
+SELECT (SELECT 1 FROM (VALUES ({'b': 1})) s(x)
+        WHERE max(list_transform([y], lambda x: x.a.b.abs())[1]) = 20)
+FROM (VALUES ({'a': {'b': -10}, 'b': 91}), ({'a': {'b': -20}, 'b': 92})) t(y);
+----
+1
+
+# x.b is not the receiver prefix x.a.
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) x(b)
+        WHERE max([x.a.b.abs() FOR x IN [y]][1]) = 20)
+FROM (VALUES ({'a': {'b': -10}}), ({'a': {'b': -20}})) t(y);
+----
+1
+
+statement error
+SELECT (SELECT 1 FROM (VALUES ({'b': 1})) x(a)
+        WHERE max(list_transform([y], lambda x: x.a.b.abs())[1]) = 20)
+FROM (VALUES ({'a': {'b': -10}}), ({'a': {'b': -20}})) t(y);
+----
+WHERE clause cannot contain aggregates
+
+# Ordinary column receivers also retain every field.
+query I
+SELECT x.a.b.abs() FROM (VALUES ({'a': {'b': -4}, 'b': -9})) s(x);
+----
+4
+
+# A fully qualified table column also takes precedence over the parameter.
+statement ok
+CREATE SCHEMA x;
+
+statement ok
+CREATE TABLE x.a AS SELECT -42 AS b;
+
+query I
+SELECT list_transform([{'a': {'b': -4}}], lambda x: x.a.b.abs()) FROM x.a;
+----
+[42]

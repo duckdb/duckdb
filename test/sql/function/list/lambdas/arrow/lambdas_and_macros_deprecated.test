@@ -69,3 +69,54 @@ CREATE OR REPLACE MACRO foo(bar) AS (SELECT apply([bar], x -> 0));
 statement ok
 SELECT foo(v) FROM (SELECT 0 AS v);
 
+# A forwarded single-arrow lambda shadows the outer column during aggregate ownership resolution.
+statement ok
+CREATE MACRO apply_one(xs, f) AS list_extract(list_transform(xs, f), 1);
+
+query I
+SELECT (SELECT max(apply_one([4], i -> i + 1))) FROM test;
+----
+5
+5
+5
+
+# Legacy lambda parameters shadow outer columns in dot calls and invoke.
+query I
+SELECT (SELECT max(([4]).list_transform(i -> i + 1)[1])) FROM test;
+----
+5
+5
+5
+
+query I
+SELECT (SELECT max(invoke(i -> i + 1, 4))) FROM test;
+----
+5
+5
+5
+
+# WHERE reaches ownership resolution before the named dot receiver is inserted.
+query I
+SELECT (SELECT 1 WHERE max(xs.list_transform(i -> i + 1)[1]) = 5)
+FROM test, (VALUES ([4])) t(xs);
+----
+1
+
+# A nested arrow cannot be forwarded as a lambda, even with legacy syntax enabled.
+require json
+
+statement ok
+CREATE MACRO discard(x) AS 7;
+
+query I
+SELECT (SELECT max(discard(coalesce(j -> 'a', '0'))))
+FROM (VALUES ('{"a":1}'::JSON), ('{"a":2}'::JSON)) t(j);
+----
+7
+
+# length has no lambda slot, even when single-arrow lambdas are enabled.
+query I
+SELECT (SELECT max(length(j -> 'a')))
+FROM (VALUES ('{"a":1}'::JSON), ('{"a":2}'::JSON)) t(j);
+----
+1
