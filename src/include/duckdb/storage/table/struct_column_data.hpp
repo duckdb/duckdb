@@ -18,13 +18,13 @@ class StructColumnData : public ColumnData {
 public:
 	struct StructColumnDataChild {
 	public:
-		StructColumnDataChild(ColumnData &col, optional_idx vector_index, ColumnScanState &child, bool should_scan)
+		StructColumnDataChild(ColumnData &col, idx_t vector_index, ColumnScanState &child, bool should_scan)
 		    : col(col), vector_index(vector_index), state(child), should_scan(should_scan) {
 		}
 
 	public:
 		ColumnData &col;
-		optional_idx vector_index;
+		idx_t vector_index;
 		ColumnScanState &state;
 		bool should_scan;
 	};
@@ -51,6 +51,12 @@ public:
 	idx_t Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
 	           idx_t scan_count) override;
 	idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0) override;
+
+	void Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	            SelectionVector &sel, idx_t &sel_count, const TableFilter &filter,
+	            TableFilterState &filter_state) override;
+	void Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	            SelectionVector &sel, idx_t sel_count) override;
 
 	void Skip(ColumnScanState &state, idx_t count = STANDARD_VECTOR_SIZE) override;
 
@@ -92,6 +98,9 @@ public:
 	const ColumnData &GetChildColumn(idx_t index) const;
 
 	const BaseStatistics &GetChildStats(const ColumnData &child) const override;
+
+private:
+	ColumnData &GetPushdownExtractChild(const StorageIndex &storage_index) const;
 
 protected:
 	//! The sub-columns of the struct

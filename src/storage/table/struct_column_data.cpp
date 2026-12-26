@@ -54,9 +54,7 @@ FilterPropagateResult StructColumnData::CheckZonemap(ColumnScanState &state, con
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	if (state.storage_index.IsPushdownExtract()) {
-		auto children = GetStructChildren(state);
-		D_ASSERT(children.size() == 1);
-		return children[0].col.CheckZonemap(children[0].state, filter, checked_end);
+		return GetPushdownExtractChild(state.storage_index).CheckZonemap(state.child_states[1], filter, checked_end);
 	}
 	return CheckValidityZonemap(state, filter, checked_end, *validity);
 }
@@ -67,32 +65,32 @@ FilterPropagateResult StructColumnData::CheckZonemapAt(ColumnScanState &state, c
 		// the scan judges null checks on the validity child
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	auto children = GetStructChildren(state);
-	D_ASSERT(children.size() == 1);
-	return children[0].col.CheckZonemapAt(children[0].state, filter, row, checked_end);
+	return GetPushdownExtractChild(state.storage_index).CheckZonemapAt(state.child_states[1], filter, row, checked_end);
 }
 
 vector<StructColumnData::StructColumnDataChild> StructColumnData::GetStructChildren(ColumnScanState &state) const {
+	D_ASSERT(!state.storage_index.IsPushdownExtract());
 	vector<StructColumnData::StructColumnDataChild> res;
-	if (state.storage_index.IsPushdownExtract()) {
-		auto &index_children = state.storage_index.GetChildIndexes();
-		D_ASSERT(index_children.size() == 1);
-		auto &child_storage_index = index_children[0];
-		auto child_index = child_storage_index.GetPrimaryIndex();
-		auto &field_state = state.child_states[1];
-		D_ASSERT(state.scan_child_column[0]);
-		res.emplace_back(*sub_columns[child_index], optional_idx(), field_state, true);
-	} else {
-		for (idx_t i = 0; i < sub_columns.size(); i++) {
-			auto &field_state = state.child_states[1 + i];
-			res.emplace_back(*sub_columns[i], i, field_state, state.scan_child_column[i]);
-		}
+	for (idx_t i = 0; i < sub_columns.size(); i++) {
+		auto &field_state = state.child_states[1 + i];
+		res.emplace_back(*sub_columns[i], i, field_state, state.scan_child_column[i]);
 	}
 	return res;
 }
 
+ColumnData &StructColumnData::GetPushdownExtractChild(const StorageIndex &storage_index) const {
+	D_ASSERT(storage_index.IsPushdownExtract());
+	D_ASSERT(storage_index.GetChildIndexes().size() == 1);
+	return *sub_columns[storage_index.GetChildIndex(0).GetPrimaryIndex()];
+}
+
 void StructColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnScanState &scan_state, idx_t start_row,
                                           idx_t end_row) {
+	if (scan_state.storage_index.IsPushdownExtract()) {
+		GetPushdownExtractChild(scan_state.storage_index)
+		    .InitializePrefetch(prefetch_state, scan_state.child_states[1], start_row, end_row);
+		return;
+	}
 	validity->InitializePrefetch(prefetch_state, scan_state.child_states[0], start_row, end_row);
 	auto struct_children = GetStructChildren(scan_state);
 	for (auto &child : struct_children) {
@@ -106,6 +104,11 @@ void StructColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnS
 void StructColumnData::InitializeScan(ColumnScanState &state) {
 	state.offset_in_column = 0;
 	state.current = nullptr;
+
+	if (state.storage_index.IsPushdownExtract()) {
+		GetPushdownExtractChild(state.storage_index).InitializeScan(state.child_states[1]);
+		return;
+	}
 
 	// initialize the validity segment
 	validity->InitializeScan(state.child_states[0]);
@@ -125,6 +128,11 @@ void StructColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t ro
 	state.offset_in_column = row_idx;
 	state.current = nullptr;
 
+	if (state.storage_index.IsPushdownExtract()) {
+		GetPushdownExtractChild(state.storage_index).InitializeScanWithOffset(state.child_states[1], row_idx);
+		return;
+	}
+
 	// initialize the validity segment
 	validity->InitializeScanWithOffset(state.child_states[0], row_idx);
 
@@ -138,17 +146,8 @@ void StructColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t ro
 	}
 }
 
-static Vector &GetFieldVectorForScan(Vector &result, optional_idx field_index) {
-	if (!field_index.IsValid()) {
-		//! Scan is of type PUSHDOWN_EXTRACT, target_vector for the scan is directly to the result
-		return result;
-	}
-	auto index = field_index.GetIndex();
-	auto &children = StructVector::GetEntries(result);
-	return children[index];
-}
-
-static void ScanChild(ColumnScanState &state, Vector &result, const std::function<idx_t(Vector &target)> &callback) {
+template <class CALLBACK>
+static idx_t ScanChild(ColumnScanState &state, Vector &result, CALLBACK &&callback) {
 	if (state.expression_state) {
 		auto &expression_state = *state.expression_state;
 		auto &executor = expression_state.executor;
@@ -161,57 +160,66 @@ static void ScanChild(ColumnScanState &state, Vector &result, const std::functio
 		FlatVector::SetSize(input.data[0], scan_count);
 		executor.Execute(input, target);
 		result.Reference(target.data[0]);
-	} else {
-		callback(result);
+		return scan_count;
 	}
+	return callback(result);
 }
 
 idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                              idx_t target_count) {
-	idx_t scan_count;
-	if (!state.storage_index.IsPushdownExtract()) {
-		// if we are scanning the entire struct we need to scan the validity
-		scan_count = validity->Scan(transaction, vector_index, state.child_states[0], result, target_count);
-		if (result.GetVectorType() == VectorType::CONSTANT_VECTOR) {
-			if (!ConstantVector::IsNull(result)) {
-				throw InternalException("StructColumnData::Scan returned a constant but not NULL vector ");
-			}
-			// constant NULL struct - skip the children instead of scanning them, everything is already NULL
-			auto struct_children = GetStructChildren(state);
-			for (auto &child : struct_children) {
-				if (child.should_scan) {
-					child.col.Skip(child.state, scan_count);
-				}
-			}
-			return scan_count;
-		}
+	if (state.storage_index.IsPushdownExtract()) {
+		auto &sub_column = GetPushdownExtractChild(state.storage_index);
+		auto scan_count = ScanChild(state, result, [&](Vector &child_result) {
+			return sub_column.Scan(transaction, vector_index, state.child_states[1], child_result, target_count);
+		});
+		FlatVector::SetSize(result, scan_count);
+		return scan_count;
 	}
+	D_ASSERT(!state.expression_state);
+	// if we are scanning the entire struct we need to scan the validity
+	auto scan_count = validity->Scan(transaction, vector_index, state.child_states[0], result, target_count);
+	if (result.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		if (!ConstantVector::IsNull(result)) {
+			throw InternalException("StructColumnData::Scan returned a constant but not NULL vector ");
+		}
+		// constant NULL struct - skip the children instead of scanning them, everything is already NULL
+		auto struct_children = GetStructChildren(state);
+		for (auto &child : struct_children) {
+			if (child.should_scan) {
+				child.col.Skip(child.state, scan_count);
+			}
+		}
+		return scan_count;
+	}
+	auto &child_entries = StructVector::GetEntries(result);
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
-		auto &target_vector = GetFieldVectorForScan(result, child.vector_index);
+		auto &target_vector = child_entries[child.vector_index];
 		if (!child.should_scan) {
 			// if we are not scanning this vector - set it to NULL
 			ConstantVector::SetNull(target_vector, count_t(target_count));
 			continue;
 		}
-		ScanChild(state, target_vector, [&](Vector &child_result) {
-			scan_count = child.col.Scan(transaction, vector_index, child.state, child_result, target_count);
-			return scan_count;
-		});
+		scan_count = child.col.Scan(transaction, vector_index, child.state, target_vector, target_count);
 	}
 	FlatVector::SetSize(result, scan_count);
 	return scan_count;
 }
 
 idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset) {
-	idx_t scan_count;
-	if (!state.storage_index.IsPushdownExtract()) {
-		// if we are scanning the entire struct we need to scan the validity
-		scan_count = validity->ScanCount(state.child_states[0], result, count, result_offset);
+	if (state.storage_index.IsPushdownExtract()) {
+		auto &sub_column = GetPushdownExtractChild(state.storage_index);
+		return ScanChild(state, result, [&](Vector &child_result) {
+			return sub_column.ScanCount(state.child_states[1], child_result, count, result_offset);
+		});
 	}
+	D_ASSERT(!state.expression_state);
+	// if we are scanning the entire struct we need to scan the validity
+	auto scan_count = validity->ScanCount(state.child_states[0], result, count, result_offset);
+	auto &child_entries = StructVector::GetEntries(result);
 	auto struct_children = GetStructChildren(state);
 	for (auto &child : struct_children) {
-		auto &target_vector = GetFieldVectorForScan(result, child.vector_index);
+		auto &target_vector = child_entries[child.vector_index];
 		if (!child.should_scan) {
 			// if we are not scanning this vector - set it to NULL
 			target_vector.SetVectorType(VectorType::CONSTANT_VECTOR);
@@ -219,15 +227,48 @@ idx_t StructColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t 
 			ConstantVector::SetNull(target_vector, true);
 			continue;
 		}
-		ScanChild(state, target_vector, [&](Vector &child_result) {
-			scan_count = child.col.ScanCount(child.state, child_result, count, result_offset);
-			return scan_count;
-		});
+		scan_count = child.col.ScanCount(child.state, target_vector, count, result_offset);
 	}
 	return scan_count;
 }
 
+void StructColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+                              SelectionVector &sel, idx_t &sel_count, const TableFilter &filter,
+                              TableFilterState &filter_state) {
+	// With a pushed-down cast, apply the cast before filtering.
+	// Avoid per-row filtering on dense partial selections (e.g. RLE runs).
+	if (state.storage_index.IsPushdownExtract() && !state.expression_state &&
+	    (!sel.IsSet() || sel_count <= GetVectorCount(vector_index) / 2)) {
+		GetPushdownExtractChild(state.storage_index)
+		    .Filter(transaction, vector_index, state.child_states[1], result, sel, sel_count, filter, filter_state);
+		return;
+	}
+	ColumnData::Filter(transaction, vector_index, state, result, sel, sel_count, filter, filter_state);
+}
+
+void StructColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+                              SelectionVector &sel, idx_t sel_count) {
+	if (state.storage_index.IsPushdownExtract()) {
+		auto &sub_column = GetPushdownExtractChild(state.storage_index);
+		// Slicing a scan is cheaper unless few rows are selected, but scanning compressed strings is expensive.
+		static constexpr idx_t SELECT_DENSITY = 5;
+		if (sub_column.type.InternalType() == PhysicalType::VARCHAR ||
+		    sel_count * SELECT_DENSITY <= GetVectorCount(vector_index)) {
+			ScanChild(state, result, [&](Vector &child_result) {
+				sub_column.Select(transaction, vector_index, state.child_states[1], child_result, sel, sel_count);
+				return sel_count;
+			});
+			return;
+		}
+	}
+	ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+}
+
 void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
+	if (state.storage_index.IsPushdownExtract()) {
+		GetPushdownExtractChild(state.storage_index).Skip(state.child_states[1], count);
+		return;
+	}
 	validity->Skip(state.child_states[0], count);
 
 	// skip inside the sub-columns
@@ -339,8 +380,6 @@ unique_ptr<BaseStatistics> StructColumnData::GetUpdateStatistics() {
 void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &state,
                                  const StorageIndex &storage_index, const idx_t *offsets, const SelectionVector &sel,
                                  idx_t fetch_count, Vector &result, idx_t result_offset) {
-	// fetch the validity state
-	validity->FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
 	if (storage_index.IsPushdownExtract()) {
 		auto &index_children = storage_index.GetChildIndexes();
 		D_ASSERT(index_children.size() == 1);
@@ -361,13 +400,13 @@ void StructColumnData::FetchRows(TransactionData transaction, ColumnFetchState &
 				result.SetValue(result_offset + idx, fetched_row);
 			}
 			return;
-		} else {
-			sub_column.FetchRows(transaction, state, child_storage_index, offsets, sel, fetch_count, result,
-			                     result_offset);
-			return;
 		}
+		sub_column.FetchRows(transaction, state, child_storage_index, offsets, sel, fetch_count, result, result_offset);
+		return;
 	}
 
+	// fetch the validity state
+	validity->FetchRowsAtSegmentLevel(transaction, state, offsets, sel, fetch_count, result, result_offset);
 	auto &child_entries = StructVector::GetEntries(result);
 	// fetch the sub-column states
 	for (idx_t i = 0; i < child_entries.size(); i++) {

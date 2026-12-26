@@ -1,0 +1,366 @@
+# name: test/sql/storage/types/struct/pushdown_extract_filter_select.test
+# description: Test Filter, Select, Skip, and FetchRows pushdown extract on StructColumnData
+# group: [struct]
+
+load {TEST_DIR}/struct_pushdown_extract_filter_select.db
+
+statement ok
+CREATE TABLE tbl(
+	k INT,
+	s STRUCT(rle_col INT, tag VARCHAR, const_col INT, nested STRUCT(v INT, label VARCHAR))
+);
+
+statement ok
+INSERT INTO tbl
+SELECT
+	k::INT,
+	CASE
+		WHEN k % 13 = 0 THEN NULL
+		ELSE {
+			'rle_col': CASE WHEN k % 7 = 0 THEN NULL ELSE (k // 2500)::INT END,
+			'tag': 'category_' || (k % 5)::VARCHAR,
+			'const_col': 42::INT,
+			'nested': CASE WHEN k % 11 = 0 THEN NULL ELSE {'v': k::INT, 'label': 'item_' || (k % 3)::VARCHAR} END
+		}
+	END
+FROM range(10000) t(k);
+
+statement ok
+CREATE TABLE tbl_no_null(
+	k INT,
+	s STRUCT(rle_col INT, tag VARCHAR, const_col INT, nested STRUCT(v INT, label VARCHAR))
+);
+
+statement ok
+INSERT INTO tbl_no_null
+SELECT
+	k::INT,
+	{
+		'rle_col': (k // 2500)::INT,
+		'tag': 'category_' || (k % 5)::VARCHAR,
+		'const_col': 42::INT,
+		'nested': {'v': k::INT, 'label': 'item_' || (k % 3)::VARCHAR}
+	}
+FROM range(10000) t(k);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+# Filter pushdown on compressed struct fields (RLE, DictFSST, IS NULL / IS NOT NULL, nested struct, cast)
+query II
+SELECT COUNT(*), SUM(k) FROM tbl WHERE s.rle_col = 2;
+----
+1979	12367353
+
+query III
+SELECT COUNT(*), MIN(k), MAX(k) FROM tbl WHERE s.tag = 'category_3';
+----
+1846	3	9998
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col IS NULL;
+----
+2089
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col IS NOT NULL AND s.tag = 'category_1';
+----
+1582
+
+query ITT
+SELECT k, s.tag, s.nested.label FROM tbl WHERE s.nested.v = 5000;
+----
+5000	category_0	item_2
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.nested.label = 'item_2' AND s.rle_col = 3;
+----
+598
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col::VARCHAR = '1';
+----
+1978
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.nested.v::VARCHAR = '5000';
+----
+1
+
+query IT
+SELECT k, s.rle_col::VARCHAR FROM tbl WHERE k = 5001 AND s.rle_col::VARCHAR = '2';
+----
+5001	2
+
+# Sparse Select pushdown on struct fields (including NULL structs, NULL children, nested structs, and pushed-down casts)
+query IITIT
+SELECT k, s.rle_col, s.tag, s.nested.v, s.nested.label
+FROM tbl
+WHERE k IN (0, 1, 7, 11, 13, 2500, 5001, 7502, 9999)
+ORDER BY k;
+----
+0	NULL	NULL	NULL	NULL
+1	0	category_1	1	item_1
+7	NULL	category_2	7	item_1
+11	0	category_1	NULL	NULL
+13	NULL	NULL	NULL	NULL
+2500	1	category_0	2500	item_1
+5001	2	category_1	5001	item_0
+7502	3	category_2	NULL	NULL
+9999	3	category_4	NULL	NULL
+
+query IIT
+SELECT k, s.rle_col::BIGINT, s.nested.v::VARCHAR
+FROM tbl
+WHERE k IN (0, 1, 7, 11, 13, 5001)
+ORDER BY k;
+----
+0	NULL	NULL
+1	0	1
+7	NULL	7
+11	0	NULL
+13	NULL	NULL
+5001	2	5001
+
+query IT
+SELECT k, s.const_col::VARCHAR
+FROM tbl
+WHERE k IN (0, 1, 7, 13, 5001)
+ORDER BY k;
+----
+0	NULL
+1	42
+7	42
+13	NULL
+5001	42
+
+query ITT
+SELECT k, s.nested, s.nested::VARCHAR
+FROM tbl
+WHERE k IN (0, 1, 11, 13, 5001)
+ORDER BY k;
+----
+0	NULL	NULL
+1	{'v': 1, 'label': item_1}	{'v': 1, 'label': item_1}
+11	NULL	NULL
+13	NULL	NULL
+5001	{'v': 5001, 'label': item_0}	{'v': 5001, 'label': item_0}
+
+# Skip across multiple vectors before matching a late row
+query IITI
+SELECT k, s.rle_col, s.tag, s.nested.v FROM tbl WHERE k = 8500;
+----
+8500	3	category_0	8500
+
+# Zero-NULL table exercising Constant, RLE, and DictFSST Filter and Select
+query I
+SELECT COUNT(*) FROM tbl WHERE s.const_col = 42;
+----
+9230
+
+query I
+SELECT COUNT(*) FROM tbl_no_null WHERE s.const_col = 42;
+----
+10000
+
+query I
+SELECT COUNT(*) FROM tbl_no_null WHERE s.const_col = 99;
+----
+0
+
+query I
+SELECT COUNT(*) FROM tbl_no_null WHERE s.rle_col = 2;
+----
+2500
+
+query I
+SELECT COUNT(*) FROM tbl_no_null WHERE s.tag = 'category_4';
+----
+2000
+
+query IITITI
+SELECT k, s.rle_col, s.tag, s.const_col, s.const_col::VARCHAR, s.nested.v
+FROM tbl_no_null
+WHERE k IN (1, 5000, 9998)
+ORDER BY k;
+----
+1	0	category_1	42	42	1
+5000	2	category_0	42	42	5000
+9998	3	category_3	42	42	9998
+
+query IT
+SELECT k, s.const_col::VARCHAR
+FROM tbl_no_null
+WHERE k IN (1, 5000, 9998)
+ORDER BY k;
+----
+1	42
+5000	42
+9998	42
+
+# Late materialization with pushdown extract
+statement ok
+SET late_materialization_max_rows = 100;
+
+query ITI
+SELECT k, s.tag, s.nested.v FROM tbl WHERE k >= 9995 ORDER BY k LIMIT 5;
+----
+9995	category_0	9995
+9996	category_1	9996
+9997	NULL	NULL
+9998	category_3	9998
+9999	category_4	NULL
+
+# Index scan exercising StructColumnData::FetchRows with pushdown extract (NULL struct, NULL child, valid row, cast)
+statement ok
+CREATE INDEX idx_tbl_k ON tbl(k);
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.rle_col::VARCHAR FROM tbl WHERE k = 0;
+----
+NULL	NULL	NULL	NULL
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.rle_col::VARCHAR FROM tbl WHERE k = 7;
+----
+NULL	category_2	7	NULL
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.rle_col::VARCHAR FROM tbl WHERE k = 11;
+----
+0	category_1	NULL	0
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.rle_col::VARCHAR FROM tbl WHERE k = 5001;
+----
+2	category_1	5001	2
+
+query T
+SELECT s.rle_col::VARCHAR FROM tbl WHERE k = 0;
+----
+NULL
+
+query T
+SELECT s.rle_col::VARCHAR FROM tbl WHERE k = 5001;
+----
+2
+
+query IITIT
+SELECT k, s.rle_col, s.tag, s.nested.v, s.rle_col::VARCHAR
+FROM tbl
+WHERE k IN (0, 7, 11, 5001)
+ORDER BY k;
+----
+0	NULL	NULL	NULL	NULL
+7	NULL	category_2	7	NULL
+11	0	category_1	NULL	0
+5001	2	category_1	5001	2
+
+# Updates toggling struct NULL-ness (valid -> NULL and NULL -> valid)
+statement ok
+UPDATE tbl SET s = NULL WHERE k = 5001;
+
+statement ok
+UPDATE tbl SET s = {'rle_col': 9, 'tag': 'updated', 'const_col': 42, 'nested': {'v': -1, 'label': 'new'}} WHERE k = 13;
+
+query ITIT
+SELECT k, s.tag, s.nested.v, s.nested.label FROM tbl WHERE s.rle_col = 9;
+----
+13	updated	-1	new
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col = 2;
+----
+1978
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.nested.label FROM tbl WHERE k = 13;
+----
+9	updated	-1	new
+
+query ITIT
+SELECT s.rle_col, s.tag, s.nested.v, s.nested.label FROM tbl WHERE k = 5001;
+----
+NULL	NULL	NULL	NULL
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query ITIT
+SELECT k, s.tag, s.nested.v, s.nested.label FROM tbl WHERE s.rle_col = 9;
+----
+13	updated	-1	new
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col = 2;
+----
+1978
+
+query IITIT
+SELECT k, s.rle_col, s.tag, s.nested.v, s.nested.label
+FROM tbl
+WHERE k IN (13, 5001)
+ORDER BY k;
+----
+13	9	updated	-1	new
+5001	NULL	NULL	NULL	NULL
+
+# Filter and Select with pre-populated delete selection vector
+statement ok
+DROP INDEX idx_tbl_k;
+
+statement ok
+DELETE FROM tbl WHERE k % 2 = 0;
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.rle_col = 2;
+----
+988
+
+query I
+SELECT COUNT(*) FROM tbl WHERE s.tag = 'category_3';
+----
+923
+
+query IIT
+SELECT k, s.rle_col, s.tag
+FROM tbl
+WHERE k IN (1, 7, 13, 5001, 5003)
+ORDER BY k;
+----
+1	0	category_1
+7	NULL	category_2
+13	9	updated
+5001	NULL	NULL
+5003	2	category_3
+
+# Verify debug_force_fetch_row fallback path
+statement ok
+SET debug_force_fetch_row = true;
+
+query II
+SELECT COUNT(*), SUM(k) FROM tbl WHERE s.rle_col = 2;
+----
+988	6176162
+
+query IIT
+SELECT k, s.rle_col::BIGINT, s.nested.v::VARCHAR
+FROM tbl
+WHERE k IN (1, 7, 11, 13, 5001, 5003)
+ORDER BY k;
+----
+1	0	1
+7	NULL	7
+11	0	NULL
+13	9	-1
+5001	NULL	NULL
+5003	2	5003
+
+query I
+SELECT COUNT(*) FROM tbl_no_null WHERE s.rle_col = 2;
+----
+2500
