@@ -146,8 +146,8 @@ void StructColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t ro
 	}
 }
 
-template <class CALLBACK>
-static idx_t ScanChild(ColumnScanState &state, Vector &result, CALLBACK &&callback) {
+template <class FUNC>
+static idx_t ScanChild(ColumnScanState &state, Vector &result, FUNC &&callback) {
 	if (state.expression_state) {
 		auto &expression_state = *state.expression_state;
 		auto &executor = expression_state.executor;
