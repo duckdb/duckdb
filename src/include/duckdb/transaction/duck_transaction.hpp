@@ -38,9 +38,11 @@ struct CommitInfo {
 };
 
 class DuckTransaction : public Transaction {
+	friend class DuckTransactionManager;
+
 public:
-	DuckTransaction(DuckTransactionManager &manager, Context &context, transaction_t start_time, SnapshotView view,
-	                idx_t catalog_version);
+	//! Constructs a transaction without a snapshot; DuckTransactionManager::StartTransaction initializes it under lock.
+	DuckTransaction(DuckTransactionManager &manager, Context &context);
 	~DuckTransaction() override;
 
 	//! The start timestamp of this transaction
@@ -124,6 +126,9 @@ public:
 	bool IsCheckpointTransaction() const {
 		return is_checkpoint_transaction;
 	}
+
+private:
+	void InitializeSnapshot(transaction_t start_time, SnapshotView view, idx_t catalog_version) noexcept;
 
 private:
 	//! The undo buffer is used to store old versions of rows that are updated

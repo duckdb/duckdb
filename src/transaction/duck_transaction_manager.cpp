@@ -83,6 +83,9 @@ DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 }
 
 Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTransaction &meta_transaction) {
+	// Allocate and construct the transaction before acquiring locks.
+	auto transaction = make_uniq<DuckTransaction>(*this, context);
+
 	// obtain the transaction lock during this function
 	unique_lock<mutex> start_lock(start_transaction_lock, std::defer_lock);
 	if (!meta_transaction.IsReadOnly()) {
@@ -103,16 +106,15 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	SnapshotView view(transaction_id,
 	                  VisibilityBound::Min(VisibilityBound::Before(start_time), durable.visibility_bound));
 	auto catalog_version = MinValue<idx_t>(last_committed_version, durable.catalog_version);
-	if (active_transactions.empty()) {
-		lowest_visibility_bound = view.visibility_bound;
-	}
 
-	// create the actual transaction
-	auto transaction = make_uniq<DuckTransaction>(*this, context, start_time, view, catalog_version);
+	transaction->InitializeSnapshot(start_time, view, catalog_version);
 	auto &transaction_ref = *transaction;
 
 	// store it in the set of active transactions
 	active_transactions.push_back(std::move(transaction));
+	if (active_transactions.size() == 1) {
+		lowest_visibility_bound = view.visibility_bound;
+	}
 	return transaction_ref;
 }
 
