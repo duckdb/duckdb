@@ -35,6 +35,7 @@ namespace duckdb {
 //   "C:\foo" (win)                ""            ""             "C:\"    "foo"         true
 //   "C:relpath" (win)             ""            ""             "C:"     "relpath"     false
 //   "\\server\share\p" (win)      "\\"          "server\share" "\"      "p"           true
+//   "//server/share/p" (win)      "\\"          "server\share" "\"      "p"           true
 //   "\\?\UNC\server\share" (win)  "\\?\UNC\"    "server\share" "\"      ""            true
 //   "\\?\C:\foo" (win)            "\\?"         ""             "C:\"    "foo"         true
 //
