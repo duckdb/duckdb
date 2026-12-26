@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/common/vector.hpp"
@@ -26,6 +27,7 @@ public:
 	//! `behavior.sql`, so Source() is always the string their offsets index into. That string has to outlive the
 	//! iterator and its children, the behavior itself does not.
 	DUCKDB_API explicit TokenIterator(TokenizerBehavior &behavior);
+	//! Borrows the tokens: the vector must not change size while the iterator or a copy of it is used
 	DUCKDB_API explicit TokenIterator(vector<MatcherToken> &tokens);
 	DUCKDB_API TokenIterator(const TokenIterator &other)
 	    : tokens(other.tokens), source(other.source), position(other.position) {
@@ -46,6 +48,10 @@ public:
 		return tokens.size();
 	}
 	DUCKDB_API idx_t EndOffset() const;
+	//! Whether the tokens end at an autocomplete cursor, which is always the last token
+	bool EndsAtAutocompleteCursor() const {
+		return !tokens.empty() && tokens[tokens.size() - 1].type == TokenType::END_OF_INPUT_AUTOCOMPLETE;
+	}
 	//! Byte offset just past the last consumed token, or 0 if no token has been consumed yet
 	DUCKDB_API idx_t ConsumedEndOffset() const;
 	//! The text the tokens were cut from (token offsets index into it), when built from a TokenizerBehavior
@@ -98,10 +104,11 @@ public:
 		position = position_p;
 	}
 	void SetPosition(const TokenIterator &other) {
-		if (&tokens != &other.tokens) {
+		if (tokens.data() != other.tokens.data()) {
 			ThrowCollectionError();
 		}
-		SetPosition(other.position);
+		D_ASSERT(tokens.size() == other.tokens.size());
+		position = other.position;
 	}
 	void SetPreviousTokenType(TokenType type) {
 		if (position == 0) {
@@ -120,7 +127,8 @@ public:
 
 private:
 	unique_ptr<vector<MatcherToken>> owned_tokens;
-	vector<MatcherToken> &tokens;
+	//! The token collection, which does not change size while it is iterated
+	unsafe_array_ptr<MatcherToken> tokens;
 	optional_ptr<const string> source;
 	idx_t position = 0;
 };

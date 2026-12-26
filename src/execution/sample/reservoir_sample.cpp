@@ -161,6 +161,8 @@ unique_ptr<ReservoirChunk> ReservoirSample::CreateNewSampleChunk(vector<LogicalT
 			ConstantVector::SetNull(new_sample_chunk->chunk.data[col_idx], count_t(size));
 		}
 	}
+	// a new sample chunk starts empty
+	new_sample_chunk->chunk.SetChildCardinality(0);
 	return new_sample_chunk;
 }
 
