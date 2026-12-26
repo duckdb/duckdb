@@ -1177,7 +1177,13 @@ TEST_CASE("Path parses and correctly structures fields", "[file_system]") {
 		CHECK(output.GetAuthority() == R"(foo\bar)");
 		CHECK(output.GetAnchor() == R"(\)");
 		CHECK(output.GetPath().empty());
-
+		// forward-slash form is the same UNC path
+		output = Path::FromString("//foo/bar/baz");
+		CHECK(output.GetScheme() == R"(\\)");
+		CHECK(output.GetAuthority() == R"(foo\bar)");
+		CHECK(output.GetAnchor() == R"(\)");
+		CHECK(output.GetPath() == R"(baz)");
+		CHECK(output.ToString() == R"(\\foo\bar\baz)");
 		CHECK_THROWS(Path::FromString(R"(\\\\ab)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\)"));
 		CHECK_THROWS(Path::FromString(R"(\\foo\\)"));
