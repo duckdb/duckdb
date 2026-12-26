@@ -232,6 +232,9 @@ struct HTTPResponse {
 	HTTPRequestError request_error;
 	//! Set by core when the request's retry loop returns. Outer loops have their own stop reason.
 	HTTPRetryStopReason retry_stop_reason = HTTPRetryStopReason::NONE;
+	//! Formatted diagnostic suffix supplied by the retry-loop owner during finalization.
+	string retry_note;
+	//! Server reason phrase or a provider-supplied HTTP status description.
 	string reason;
 	HTTPHeaders headers;
 
@@ -245,7 +248,8 @@ public:
 
 	bool HasRequestError() const;
 	const HTTPRequestError &GetRequestError() const;
-	string GetError() const;
+	//! Format the request error or status message, falling back to the HTTP status description.
+	string GetDiagnostic() const;
 
 	bool ShouldRetry() const;
 };
@@ -574,7 +578,7 @@ private:
 	static unique_ptr<HTTPResponse> ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
 	                                                        BaseRequest &request,
 	                                                        const std::function<void()> &retry_cb);
-	static void ApplyErrorPolicy(const BaseRequest &request, HTTPResponse &response);
+	static void ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response);
 
 	unique_ptr<HTTPClient> InitializeClientWithPolicy(BaseRequest &request, HTTPClientCachePolicy cache_policy);
 	unique_ptr<HTTPResponse> SendRequestOnce(BaseRequest &request, HTTPClient &client);
