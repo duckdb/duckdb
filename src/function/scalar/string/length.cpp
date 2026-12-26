@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/types/bit.hpp"
