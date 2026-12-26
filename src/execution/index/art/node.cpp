@@ -155,32 +155,50 @@ void NodePtr::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const
 	}
 }
 
+void NodePtr::InsertChild(ART &art, NodePtrHandle &node_ptr_handle, const uint8_t byte, const NodePtr child_ptr) {
+	auto node_ptr = node_ptr_handle.GetConst();
+	InsertChild(art, node_ptr, byte, child_ptr);
+	if (node_ptr.Get() != node_ptr_handle.GetConst().Get()) {
+		node_ptr_handle.Get() = node_ptr;
+	}
+}
+
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//
 
-void NodePtr::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+void NodePtr::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtrHandle &parent_handle, const uint8_t byte,
                           const GateStatus status, const ARTKey &row_id) {
-	D_ASSERT(node_ptr_handle.Get().HasMetadata());
+	auto node_ptr = node_ptr_handle.GetConst();
+	D_ASSERT(node_ptr.HasMetadata());
 
-	auto type = node_ptr_handle.Get().GetType();
+	auto type = node_ptr.GetType();
 	switch (type) {
 	case NType::NODE_4:
-		return Node4::DeleteChild(art, std::move(node_ptr_handle), parent_ptr, byte, status);
-	case NType::NODE_16:
-		return Node16::DeleteChild(art, node_ptr_handle.Get(), byte);
-	case NType::NODE_48:
-		return Node48::DeleteChild(art, node_ptr_handle.Get(), byte);
-	case NType::NODE_256:
-		return Node256::DeleteChild(art, node_ptr_handle.Get(), byte);
+		return Node4::DeleteChild(art, std::move(node_ptr_handle), parent_handle, byte, status);
 	case NType::NODE_7_LEAF:
-		return Node7Leaf::DeleteByte(art, std::move(node_ptr_handle), parent_ptr, byte, row_id);
+		return Node7Leaf::DeleteByte(art, std::move(node_ptr_handle), parent_handle, byte, row_id);
+	case NType::NODE_16:
+		Node16::DeleteChild(art, node_ptr, byte);
+		break;
+	case NType::NODE_48:
+		Node48::DeleteChild(art, node_ptr, byte);
+		break;
+	case NType::NODE_256:
+		Node256::DeleteChild(art, node_ptr, byte);
+		break;
 	case NType::NODE_15_LEAF:
-		return Node15Leaf::DeleteByte(art, node_ptr_handle.Get(), byte);
+		Node15Leaf::DeleteByte(art, node_ptr, byte);
+		break;
 	case NType::NODE_256_LEAF:
-		return Node256Leaf::DeleteByte(art, node_ptr_handle.Get(), byte);
+		Node256Leaf::DeleteByte(art, node_ptr, byte);
+		break;
 	default:
 		throw InternalException("Invalid node type for DeleteChild: %d.", type);
+	}
+
+	if (node_ptr.Get() != node_ptr_handle.GetConst().Get()) {
+		node_ptr_handle.Get() = node_ptr;
 	}
 }
 
@@ -206,23 +224,25 @@ OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const 
 	}
 }
 
-unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
-	unsafe_optional_ptr<NodePtr> child;
+unsafe_optional_ptr<NodePtr> NodePtr::GetChildSlot(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
 	switch (handle.GetType()) {
 	case NType::NODE_4:
-		child = Node4::GetChild(handle.Get<Node4>(), byte, unsafe);
-		break;
+		return Node4::GetChild(handle.handle.GetRef<Node4>(), byte, unsafe);
 	case NType::NODE_16:
-		child = Node16::GetChild(handle.Get<Node16>(), byte, unsafe);
-		break;
+		return Node16::GetChild(handle.handle.GetRef<Node16>(), byte, unsafe);
 	case NType::NODE_48:
-		child = Node48::GetChild(handle.Get<Node48>(), byte, unsafe);
-		break;
+		return Node48::GetChild(handle.handle.GetRef<Node48>(), byte, unsafe);
 	case NType::NODE_256:
-		child = Node256::GetChild(handle.Get<Node256>(), byte, unsafe);
-		break;
+		return Node256::GetChild(handle.handle.GetRef<Node256>(), byte, unsafe);
 	default:
-		throw InternalException("Invalid node type for GetChildMutable: %d.", handle.GetType());
+		throw InternalException("Invalid node type for GetChildSlot: %d.", handle.GetType());
+	}
+}
+
+unsafe_optional_ptr<NodePtr> NodePtr::GetChildMutable(NodeHandle &handle, const uint8_t byte, const bool unsafe) {
+	auto child = GetChildSlot(handle, byte, unsafe);
+	if (child) {
+		handle.MarkModified();
 	}
 	return child;
 }

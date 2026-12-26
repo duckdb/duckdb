@@ -22,9 +22,12 @@ class NodePtr;
 enum class NType : uint8_t;
 
 //! NodeHandle is a mutable wrapper to access and modify a node.
-//! A segment handle is used for memory management and marks memory as modified.
+//! A segment handle is used for memory management and marks memory as modified lazily on mutable access.
 //! For read-only access, use ConstNodeHandle instead.
 class NodeHandle {
+	friend class NodePtr;
+	friend class NodePtrHandle;
+
 public:
 	NodeHandle(ART &art, const NodePtr node_ptr);
 	NodeHandle(FixedSizeAllocator &allocator, const NodePtr node_ptr, NType type);
@@ -38,11 +41,17 @@ public:
 	template <class T>
 	T &Get() {
 		D_ASSERT(T::TYPE == type);
+		MarkModified();
 		return handle.GetRef<T>();
 	}
 
 	data_ptr_t GetPtr() {
+		MarkModified();
 		return handle.GetPtr();
+	}
+
+	const_data_ptr_t GetConstPtr() const {
+		return handle.GetPtr<const data_t>();
 	}
 
 	NType GetType() const {
@@ -50,8 +59,17 @@ public:
 	}
 
 private:
+	void MarkModified() {
+		if (!modified) {
+			handle.MarkModified();
+			modified = true;
+		}
+	}
+
+private:
 	SegmentHandle handle;
 	NType type;
+	bool modified = false;
 };
 
 //! ConstNodeHandle is a read-only wrapper to access a node.
@@ -86,11 +104,11 @@ private:
 	NType type;
 };
 
-//! NodePtrHandle refers to a mutable NodePtr and owns the pin on the node storing it.
+//! NodePtrHandle refers to a NodePtr and owns the pin on the node storing it.
 //! NodeHandle pins the node that a NodePtr points to; NodePtrHandle pins the node that contains the NodePtr.
+//! The containing buffer is marked as modified lazily on mutable access via Get(), keeping read-only traversal clean.
 //! Use it to pass a NodePtr to a callee that may free the node storing it, as in Delete: the callee releases
 //! the pin before that free. ARTMerger uses it to pin the node that contains the left NodePtr of a merge step.
-//! Otherwise, keep a NodeHandle in scope and use a NodePtr reference, as Insert does.
 //! Only ARTOperator and ARTMerger can create an unpinned NodePtrHandle, for a NodePtr that no node stores,
 //! e.g., the ART root.
 class NodePtrHandle {
@@ -109,6 +127,14 @@ public:
 	//! Refers to the NodePtr of the child at byte in the pinned inner node, if it exists.
 	static optional<NodePtrHandle> Child(NodeHandle &&node_handle, const uint8_t byte);
 
+	//! Replaces this handle in place with the child at byte in the pinned inner node, if it exists.
+	bool Descend(NodeHandle &&node_handle, const uint8_t byte);
+	//! Replaces this handle in place with the child of the pinned prefix.
+	void DescendPrefix(const ART &art, NodeHandle &&prefix_handle);
+
+	//! Read-only access to the NodePtr; does not mark the containing buffer as modified.
+	const NodePtr &GetConst() const;
+	//! Mutable access to the NodePtr; marks the containing buffer as modified if pinned.
 	//! The reference is valid until the handle is released, moved from, or destroyed.
 	NodePtr &Get();
 	//! Releases the pin. Afterwards, the handle no longer refers to a NodePtr.
