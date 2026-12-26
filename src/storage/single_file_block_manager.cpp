@@ -1395,6 +1395,11 @@ void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header
 		lock.unlock();
 		auto reserved_count = free_list_blocks.size();
 		ReserveFreeListBlocks(free_list_blocks);
+		// add twice as many again, so that an insert that keeps taking blocks cannot keep this loop going
+		auto missing_count = free_list_blocks.size() - reserved_count;
+		for (idx_t i = 0; i < 2 * missing_count; i++) {
+			free_list_blocks.push_back(metadata_manager.AllocateHandle());
+		}
 		for (idx_t i = reserved_count; i < free_list_blocks.size(); i++) {
 			metadata_manager.MarkHandleAsModified(free_list_blocks[i]);
 		}
