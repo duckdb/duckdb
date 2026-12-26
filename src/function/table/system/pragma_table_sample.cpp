@@ -48,14 +48,9 @@ static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, Ta
 		throw NotImplementedException("Invalid Catalog type passed to table_sample()");
 	}
 	auto &table_entry = entry.Cast<TableCatalogEntry>();
-	auto types = table_entry.GetTypes();
-	for (auto &type : types) {
-		return_types.push_back(type);
-	}
-	for (idx_t i = 0; i < types.size(); i++) {
-		auto logical_index = LogicalIndex(i);
-		auto &col = table_entry.GetColumn(logical_index);
-		names.push_back(col.GetName());
+	for (auto &col : table_entry.GetColumns().Physical()) {
+		return_types.push_back(col.Type());
+		names.push_back(col.Name());
 	}
 
 	Binder::RegisterEntryRead(input.binder, context, entry);
