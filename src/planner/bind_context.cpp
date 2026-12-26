@@ -204,6 +204,7 @@ unique_ptr<ParsedExpression> BindContext::ExpandGeneratedColumn(TableBinding &ta
 		Binder::MarkCatalogOwned(*result);
 	}
 	result->SetAlias(column_name);
+	result->SetGeneratedColumn(true);
 	return result;
 }
 

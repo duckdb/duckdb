@@ -376,6 +376,7 @@ ChildrenView ParsedExpression::ChildrenMutable() {
 void ParsedExpression::CopyBase(const ParsedExpression &other) {
 	expression_class = other.expression_class;
 	type = other.type;
+	is_generated_column = other.is_generated_column;
 	alias = other.alias;
 	query_location = other.query_location;
 	query_location.length = other.query_location.length;

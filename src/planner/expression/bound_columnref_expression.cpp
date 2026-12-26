@@ -22,11 +22,15 @@ unique_ptr<Expression> BoundColumnRefExpression::WithBinding(ColumnBinding new_b
 }
 
 unique_ptr<Expression> BoundColumnRefExpression::WithBinding(ColumnBinding new_binding, idx_t new_depth) const {
-	return make_uniq<BoundColumnRefExpression>(alias, return_type, new_binding, new_depth, query_location);
+	auto result = make_uniq<BoundColumnRefExpression>(alias, return_type, new_binding, new_depth, query_location);
+	result->SetGeneratedColumn(is_generated_column);
+	return std::move(result);
 }
 
 unique_ptr<Expression> BoundColumnRefExpression::WithBinding(ColumnBinding new_binding, LogicalType new_type) const {
-	return make_uniq<BoundColumnRefExpression>(alias, std::move(new_type), new_binding, depth, query_location);
+	auto result = make_uniq<BoundColumnRefExpression>(alias, std::move(new_type), new_binding, depth, query_location);
+	result->SetGeneratedColumn(is_generated_column);
+	return std::move(result);
 }
 
 unique_ptr<Expression> BoundColumnRefExpression::WithReturnType(LogicalType new_type) const {
@@ -38,7 +42,9 @@ unique_ptr<Expression> BoundColumnRefExpression::WithDepth(idx_t new_depth) cons
 }
 
 unique_ptr<Expression> BoundColumnRefExpression::Copy() const {
-	return make_uniq<BoundColumnRefExpression>(alias, return_type, binding, depth);
+	auto result = make_uniq<BoundColumnRefExpression>(alias, return_type, binding, depth);
+	result->SetGeneratedColumn(is_generated_column);
+	return std::move(result);
 }
 
 hash_t BoundColumnRefExpression::Hash() const {

@@ -83,12 +83,25 @@ public:
 		alias.clear();
 	}
 
+	//! Returns true if this expression was expanded from a generated column
+	bool IsGeneratedColumn() const {
+		return is_generated_column;
+	}
+
+	//! Marks whether this expression was expanded from a generated column
+	void SetGeneratedColumn(bool is_generated) {
+		is_generated_column = is_generated;
+	}
+
 protected:
 	//! Type of the expression
 	ExpressionType type;
 
 	//! The expression class of the node
 	ExpressionClass expression_class;
+
+	//! Whether this expression was expanded from a table's generated column
+	bool is_generated_column = false;
 
 	//! The alias of the expression (unset if the expression has no alias)
 	Identifier alias;

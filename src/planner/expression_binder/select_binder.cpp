@@ -37,6 +37,9 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 	}
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
 	result = BindExpression(*copied_unbound, depth, false);
+	if (!result.HasError() && copied_unbound->IsGeneratedColumn()) {
+		result.expression->SetGeneratedColumn(true);
+	}
 	return true;
 }
 

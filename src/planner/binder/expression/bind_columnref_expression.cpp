@@ -111,6 +111,9 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 		auto result = BindExpression(*expr, depth);
 		if (!result.HasError()) {
 			result.expression->SetAlias(std::move(alias));
+			if (expr->IsGeneratedColumn()) {
+				result.expression->SetGeneratedColumn(true);
+			}
 			return result;
 		}
 		// this scope reads the name as something other than a column, e.g a struct extract of one of its own columns,
@@ -146,6 +149,9 @@ BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p
 	ref.name = col_ref.ColumnNames().back();
 	ref.query_location = col_ref.GetQueryLocation();
 	bound_columns.push_back(std::move(ref));
+	if (expr->IsGeneratedColumn()) {
+		result.expression->SetGeneratedColumn(true);
+	}
 	return result;
 }
 
