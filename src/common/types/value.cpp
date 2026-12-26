@@ -97,6 +97,9 @@ public:
 	explicit StringValueInfo(string str_p)
 	    : ExtraValueInfo(ExtraValueInfoType::STRING_VALUE_INFO), str(std::move(str_p)) {
 	}
+	StringValueInfo(const char *data, idx_t len)
+	    : ExtraValueInfo(ExtraValueInfoType::STRING_VALUE_INFO), str(data, len) {
+	}
 
 	const string &GetString() {
 		return str;
@@ -198,7 +201,11 @@ static void VerifyStringValue(const Value &value) {
 Value::Value(std::nullptr_t val) : Value(LogicalType::VARCHAR) {
 }
 
-Value::Value(string_t val) : Value(val.GetString()) {
+Value::Value(string_t val) : type_(LogicalType::VARCHAR), is_null(false) {
+	if (!StringIsValid(val.GetData(), val.GetSize())) {
+		throw ErrorManager::InvalidUnicodeError(val.GetString(), "value construction");
+	}
+	value_info_ = make_shared_ptr<StringValueInfo>(val.GetData(), val.GetSize());
 }
 
 Value::Value(string val) : type_(LogicalType::VARCHAR), is_null(false) {
