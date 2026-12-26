@@ -15,10 +15,12 @@ namespace duckdb {
 template <uint8_t CAPACITY, NType NODE_TYPE>
 void BaseLeaf<CAPACITY, NODE_TYPE>::InsertByteInternal(BaseLeaf &n, const uint8_t byte) {
 	// Still space. Insert the child.
+	D_ASSERT(n.count < CAPACITY);
 	uint8_t child_pos = 0;
 	while (child_pos < n.count && n.key[child_pos] < byte) {
 		child_pos++;
 	}
+	D_ASSERT(child_pos == n.count || n.key[child_pos] != byte);
 
 	// Move children backwards to make space.
 	for (uint8_t i = n.count; i > child_pos; i--) {
@@ -27,6 +29,14 @@ void BaseLeaf<CAPACITY, NODE_TYPE>::InsertByteInternal(BaseLeaf &n, const uint8_
 
 	n.key[child_pos] = byte;
 	n.count++;
+}
+
+template <uint8_t CAPACITY, NType NODE_TYPE>
+void BaseLeaf<CAPACITY, NODE_TYPE>::InsertBytesInternal(BaseLeaf &n, const array_ptr<const uint8_t> bytes) {
+	D_ASSERT(n.count + bytes.size() <= CAPACITY);
+	for (idx_t i = 0; i < bytes.size(); i++) {
+		InsertByteInternal(n, bytes[i]);
+	}
 }
 
 template <uint8_t CAPACITY, NType NODE_TYPE>
@@ -65,8 +75,23 @@ void Node7Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	}
 	// The node is full. Grow to Node15.
 	auto node7_leaf_ptr = node_ptr;
-	Node15Leaf::GrowNode7Leaf(art, node_ptr, node7_leaf_ptr);
-	Node15Leaf::InsertByte(art, node_ptr, byte);
+	Node15Leaf::GrowNode7Leaf(art, node_ptr, node7_leaf_ptr, array_ptr<const uint8_t>(&byte, 1));
+}
+
+void Node7Leaf::InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes) {
+	if (bytes.empty()) {
+		return;
+	}
+	{
+		NodeHandle n7_handle(art, node_ptr);
+		auto &n7 = n7_handle.Get<Node7Leaf>();
+		if (n7.count + bytes.size() <= CAPACITY) {
+			InsertBytesInternal(n7, bytes);
+			return;
+		}
+	}
+	auto node7_leaf_ptr = node_ptr;
+	Node15Leaf::GrowNode7Leaf(art, node_ptr, node7_leaf_ptr, bytes);
 }
 
 void Node7Leaf::DeleteByte(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
@@ -132,8 +157,23 @@ void Node15Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 		}
 	}
 	auto node15_leaf_ptr = node_ptr;
-	Node256Leaf::GrowNode15Leaf(art, node_ptr, node15_leaf_ptr);
-	Node256Leaf::InsertByte(art, node_ptr, byte);
+	Node256Leaf::GrowNode15Leaf(art, node_ptr, node15_leaf_ptr, array_ptr<const uint8_t>(&byte, 1));
+}
+
+void Node15Leaf::InsertBytes(ART &art, NodePtr &node_ptr, const array_ptr<const uint8_t> bytes) {
+	if (bytes.empty()) {
+		return;
+	}
+	{
+		NodeHandle n15_handle(art, node_ptr);
+		auto &n15 = n15_handle.Get<Node15Leaf>();
+		if (n15.count + bytes.size() <= CAPACITY) {
+			InsertBytesInternal(n15, bytes);
+			return;
+		}
+	}
+	auto node15_leaf_ptr = node_ptr;
+	Node256Leaf::GrowNode15Leaf(art, node_ptr, node15_leaf_ptr, bytes);
 }
 
 void Node15Leaf::DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
@@ -148,10 +188,12 @@ void Node15Leaf::DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	Node7Leaf::ShrinkNode15Leaf(art, node_ptr, node15_leaf_ptr);
 }
 
-void Node15Leaf::GrowNode7Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node7_leaf_ptr) {
+void Node15Leaf::GrowNode7Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node7_leaf_ptr,
+                               const array_ptr<const uint8_t> bytes) {
 	{
 		NodeHandle n7_handle(art, node7_leaf_ptr);
 		auto &n7 = n7_handle.Get<Node7Leaf>();
+		D_ASSERT(n7.count + bytes.size() <= CAPACITY);
 
 		auto n15_handle = New(art, node15_leaf_ptr);
 		auto &n15 = n15_handle.Get<Node15Leaf>();
@@ -161,6 +203,7 @@ void Node15Leaf::GrowNode7Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &node
 		for (uint8_t i = 0; i < n7.count; i++) {
 			n15.key[i] = n7.key[i];
 		}
+		InsertBytesInternal(n15, bytes);
 	}
 	NodePtr::FreeNode(art, node7_leaf_ptr);
 }

@@ -42,14 +42,14 @@ private:
 		NodeEntry() = delete;
 		NodeEntry(const NodePtr left_parent_ptr, const uint8_t left_byte, const NodePtr right_ptr,
 		          const GateStatus status, const idx_t depth)
-		    : left_parent_ptr(left_parent_ptr), left_byte(left_byte), right_ptr(right_ptr), status(status),
-		      depth(depth) {};
+		    : left_parent_ptr(left_parent_ptr), right_ptr(right_ptr), depth(depth), left_byte(left_byte),
+		      status(status) {};
 
 		NodePtr left_parent_ptr;
-		uint8_t left_byte;
 		NodePtr right_ptr;
-		GateStatus status;
 		idx_t depth;
+		uint8_t left_byte;
+		GateStatus status;
 	};
 
 	//! The arena holds any temporary memory allocated during the Merge phase.
