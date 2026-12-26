@@ -266,13 +266,6 @@ idx_t ColumnData::ScanVector(ColumnScanState &state, Vector &result, idx_t remai
 void ColumnData::SelectVector(ColumnScanState &state, Vector &result, idx_t target_count, const SelectionVector &sel,
                               idx_t sel_count, ScanVectorType scan_type, idx_t result_offset) {
 	state.previous_states.clear();
-	if (sel_count == 0) {
-		state.NextInternal(target_count);
-		if (scan_type == ScanVectorType::SCAN_FLAT_VECTOR) {
-			FlatVector::SetSize(result, count_t(result_offset));
-		}
-		return;
-	}
 	static constexpr idx_t STACK_REBASE_SIZE = 32;
 	sel_t stack_rebased[STACK_REBASE_SIZE];
 	// Heap fallback for larger cross-segment batches or when SCAN_ENTIRE_VECTOR retains the selection vector.
