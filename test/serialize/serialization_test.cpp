@@ -615,27 +615,26 @@ TEST_CASE("Test BinaryDeserializer VarInt and ReadString across buffered, chunke
 }
 
 TEST_CASE("Test BinaryDeserializer rejects corrupt and truncated VarInts", "[serialization]") {
-	auto make_field_stream = [](const vector<uint8_t> &payload_bytes) {
+	auto make_field_bytes = [](const vector<uint8_t> &payload_bytes) {
 		MemoryStream stream;
 		stream.Write<field_id_t>(1);
 		stream.WriteData(payload_bytes.data(), payload_bytes.size());
-		auto len = stream.GetPosition();
-		stream.Rewind();
-		return pair<MemoryStream, idx_t>(std::move(stream), len);
+		auto data = stream.GetData();
+		return vector<uint8_t>(data, data + stream.GetPosition());
 	};
 
-	// 11 continuation bytes exceed the 64-bit LEB128 limit
+	// 10 continuation bytes and a terminator exceed the 64-bit LEB128 limit
 	{
-		auto [stream, len] = make_field_stream({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
-		MemoryStream bounded(stream.GetData(), len);
+		auto bytes = make_field_bytes({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
+		MemoryStream bounded(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(bounded);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"),
 		                    Catch::Contains("Failed to decode LEB128 integer"));
 	}
 	{
-		auto [stream, len] = make_field_stream({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
-		UnbufferedReadStream unbuffered(stream.GetData(), len);
+		auto bytes = make_field_bytes({0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00});
+		UnbufferedReadStream unbuffered(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(unbuffered);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"),
@@ -644,8 +643,18 @@ TEST_CASE("Test BinaryDeserializer rejects corrupt and truncated VarInts", "[ser
 
 	// 3 bytes exceed the 8-bit LEB128 limit
 	{
-		auto [stream, len] = make_field_stream({0x80, 0x80, 0x00});
-		MemoryStream bounded(stream.GetData(), len);
+		auto bytes = make_field_bytes({0x80, 0x80, 0x00});
+		MemoryStream bounded(bytes.data(), bytes.size());
+		BinaryDeserializer deserializer(bounded);
+		deserializer.Begin();
+		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint8_t>(1, "val"),
+		                    Catch::Contains("Failed to decode LEB128 integer"));
+	}
+
+	// Truncated over-long varint for 8-bit type fails as corrupt LEB128 before reading past the stream
+	{
+		auto bytes = make_field_bytes({0x80, 0x80});
+		MemoryStream bounded(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(bounded);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint8_t>(1, "val"),
@@ -654,8 +663,8 @@ TEST_CASE("Test BinaryDeserializer rejects corrupt and truncated VarInts", "[ser
 
 	// Truncated stream mid-varint
 	{
-		auto [stream, len] = make_field_stream({0x80, 0x80});
-		MemoryStream bounded(stream.GetData(), len);
+		auto bytes = make_field_bytes({0x80, 0x80});
+		MemoryStream bounded(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(bounded);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<uint64_t>(1, "val"), Catch::Contains("not enough data"));
@@ -663,27 +672,45 @@ TEST_CASE("Test BinaryDeserializer rejects corrupt and truncated VarInts", "[ser
 
 	// Truncated stream mid-string (length = 10, only 3 bytes follow)
 	{
-		auto [stream, len] = make_field_stream({10, 'a', 'b', 'c'});
-		MemoryStream bounded(stream.GetData(), len);
+		auto bytes = make_field_bytes({10, 'a', 'b', 'c'});
+		MemoryStream bounded(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(bounded);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
 	}
 
-	// Corrupt huge string length (length = 0x7FFFFFFF, only 3 bytes follow) must fail without allocating gigabytes
+	// Corrupt huge string length (length = 0x7FFFFFFF, only 3 bytes follow) must fail with bounded read chunks
 	{
-		auto [stream, len] = make_field_stream({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
-		MemoryStream bounded(stream.GetData(), len);
+		auto bytes = make_field_bytes({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
+		MemoryStream bounded(bytes.data(), bytes.size());
 		BinaryDeserializer deserializer(bounded);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
 	}
 	{
-		auto [stream, len] = make_field_stream({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
-		UnbufferedReadStream unbuffered(stream.GetData(), len);
-		BinaryDeserializer deserializer(unbuffered);
+		class MaxReadTrackingStream : public UnbufferedReadStream {
+		public:
+			using UnbufferedReadStream::UnbufferedReadStream;
+			idx_t max_read_size = 0;
+
+			void ReadData(data_ptr_t buffer, idx_t read_size) override {
+				max_read_size = MaxValue<idx_t>(max_read_size, read_size);
+				UnbufferedReadStream::ReadData(buffer, read_size);
+			}
+		};
+
+		auto bytes = make_field_bytes({0xFF, 0xFF, 0xFF, 0xFF, 0x07, 'a', 'b', 'c'});
+		MaxReadTrackingStream tracking(bytes.data(), bytes.size());
+		BinaryDeserializer deserializer(tracking);
 		deserializer.Begin();
 		REQUIRE_THROWS_WITH(deserializer.ReadProperty<string>(1, "val"), Catch::Contains("not enough data"));
+		REQUIRE(tracking.max_read_size <= 4096);
+	}
+
+	// MemoryStream::SetPosition past capacity throws instead of advancing past buffer_end
+	{
+		MemoryStream stream(64);
+		REQUIRE_THROWS_WITH(stream.SetPosition(100), Catch::Contains("exceeds capacity"));
 	}
 }
 

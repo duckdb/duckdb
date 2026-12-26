@@ -119,7 +119,10 @@ idx_t MemoryStream::GetCapacity() const {
 }
 
 void MemoryStream::SetPosition(idx_t position_p) {
-	D_ASSERT(position_p <= capacity);
+	if (position_p > capacity) {
+		throw SerializationException("Failed to set position in MemoryStream: position %llu exceeds capacity %llu",
+		                             position_p, capacity);
+	}
 	buffer_ptr = data ? data + position_p : nullptr;
 }
 
