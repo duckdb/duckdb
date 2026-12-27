@@ -621,6 +621,11 @@ static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersio
 }
 
 //! Whether the keys of a column are generated from a converted column rather than from the column itself.
+bool ART::KeyColumnNeedsConversion(const LogicalType &type, StorageVersion storage_version) {
+	return type.id() == LogicalTypeId::VARIANT ||
+	       (HasLegacyGeometryEncoding(storage_version) && type.id() == LogicalTypeId::GEOMETRY);
+}
+
 static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
 	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
 }

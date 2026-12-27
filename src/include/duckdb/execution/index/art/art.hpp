@@ -142,6 +142,9 @@ public:
 	void VerifyAppend(DataChunk &chunk, IndexAppendInfo &info, optional_ptr<ConflictManager> manager) override
 	    DUCKDB_EXCLUDES(lock);
 
+	//! Whether ART keys for a column are generated from a converted representation.
+	static bool KeyColumnNeedsConversion(const LogicalType &type, StorageVersion storage_version);
+
 	//! Delete a chunk from the ART.
 	idx_t TryDelete(IndexLock &state, DataChunk &entries, Vector &row_identifiers,
 	                optional_ptr<SelectionVector> deleted_sel, optional_ptr<SelectionVector> non_deleted_sel) override

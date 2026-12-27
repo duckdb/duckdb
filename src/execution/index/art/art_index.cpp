@@ -38,11 +38,9 @@ unique_ptr<IndexBuildBindData> ARTBuildBind(IndexBuildBindInput &input) {
 	// The new sorting implementation handles these cases much better and sorting improves performance now
 	bind_data->sorted = true;
 	const auto storage_version = input.table.GetStorage().db.GetStorageManager().GetStorageVersion();
-	const auto legacy_geometry = storage_version == StorageVersion::INVALID || storage_version < StorageVersion::V1_5_0;
 	for (auto &expr : input.expressions) {
-		const auto type_id = expr->GetReturnType().id();
-		// The sort orders VARIANT by its physical layout and legacy GEOMETRY by WKB, neither matching ART key order.
-		if (type_id == LogicalTypeId::VARIANT || (legacy_geometry && type_id == LogicalTypeId::GEOMETRY)) {
+		// The sort orders the column, not the keys that are generated from its converted values.
+		if (ART::KeyColumnNeedsConversion(expr->GetReturnType(), storage_version)) {
 			bind_data->sorted = false;
 		}
 	}

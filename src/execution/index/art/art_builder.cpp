@@ -109,7 +109,9 @@ ARTConflictType ARTBuilder::Build() {
 		for (idx_t i = entry.start + 1; i <= entry.end; i++) {
 			auto byte = keys[i].data[entry.depth];
 			if (byte != last_byte) {
-				D_ASSERT(byte > last_byte);
+				if (byte < last_byte) {
+					throw InternalException("ARTBuilder::Build received unsorted keys");
+				}
 				D_ASSERT(child_count < Node256::CAPACITY);
 				child_starts[child_count] = i;
 				bytes[child_count] = byte;
