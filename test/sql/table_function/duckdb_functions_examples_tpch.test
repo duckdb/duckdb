@@ -6,8 +6,10 @@ require json
 
 require tpch
 
+# the test reads only metadata (duckdb_functions(), duckdb_columns(), test_all_types()); the smallest scale factor
+# that still gives every table some rows is enough
 statement ok
-CALL dbgen(sf = 0.01);
+CALL dbgen(sf = 0.0001);
 
 # Lists every example that refers to a column that is no TPC-H column, to columns of more than one table,
 # or whose own function call has a column argument without an implicit cast to the parameter type of any
