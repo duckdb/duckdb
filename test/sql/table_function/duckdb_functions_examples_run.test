@@ -2,7 +2,7 @@
 # description: Runs every example in duckdb_functions() of the functions whose examples were corrected for #30887
 # group: [table_function]
 
-# arg_min_nulls_last and arg_max_nulls_last are not listed: their examples use parameter names, which are not columns here
+# arg_min_nulls_last and arg_max_nulls_last are not listed: their examples refer to TPC-H columns, which this test does not create
 foreach fn variant_extract variant_extract_string variant_normalize variant_typeof switch st_geomfromwkb st_geogfromwkb st_astext st_aswkb create_sort_key invoke
 
 # every distinct example of the function, each in a subquery of its own

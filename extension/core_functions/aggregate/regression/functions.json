@@ -19,7 +19,7 @@
         "name": "regr_count",
         "parameters": "y,x",
         "description": "Returns the number of non-NULL number pairs in a group.",
-        "example": "regr_count(y, x)",
+        "example": "regr_count(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrCountFun"
     },
@@ -27,7 +27,7 @@
         "name": "regr_intercept",
         "parameters": "y,x",
         "description": "Returns the intercept of the univariate linear regression line for non-NULL pairs in a group.",
-        "example": "regr_intercept(y, x)",
+        "example": "regr_intercept(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrInterceptFun"
     },
@@ -43,7 +43,7 @@
         "name": "regr_slope",
         "parameters": "y,x",
         "description": "Returns the slope of the linear regression line for non-NULL pairs in a group.",
-        "example": "regr_slope(y, x)",
+        "example": "regr_slope(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSlopeFun"
     },
@@ -59,7 +59,7 @@
         "name": "regr_sxy",
         "parameters": "y,x",
         "description": "Returns the population covariance of input values",
-        "example": "regr_sxy(y, x)",
+        "example": "regr_sxy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXYFun"
     },
