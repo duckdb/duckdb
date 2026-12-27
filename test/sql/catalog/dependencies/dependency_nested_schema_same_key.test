@@ -1,0 +1,80 @@
+# name: test/sql/catalog/dependencies/dependency_nested_schema_same_key.test
+# description: Dependencies of entries in nested schemas whose names contain a catalog type name stay apart
+# group: [dependencies]
+
+statement ok
+CREATE SCHEMA a;
+
+statement ok
+CREATE SCHEMA a.s;
+
+statement ok
+CREATE SCHEMA q;
+
+statement ok
+CREATE SCHEMA "Table";
+
+statement ok
+CREATE SCHEMA "Table".q;
+
+# the sequence a.s is used by the table "Table".q.t
+statement ok
+CREATE SEQUENCE a.s START 100;
+
+statement ok
+CREATE TABLE "Table".q.t(i INTEGER DEFAULT nextval('a.s'), j INTEGER);
+
+# the sequence a.s."Table" is used by the table q.t
+statement ok
+CREATE SEQUENCE a.s."Table" START 200;
+
+statement ok
+CREATE TABLE q.t(i INTEGER DEFAULT nextval('a.s."Table"'), j INTEGER);
+
+# both sequences are still in use
+statement error
+DROP SEQUENCE a.s;
+----
+table "t" depends on sequence "s"
+
+statement error
+DROP SEQUENCE a.s."Table";
+----
+table "t" depends on sequence "Table"
+
+statement ok
+INSERT INTO "Table".q.t(j) VALUES (1);
+
+statement ok
+INSERT INTO q.t(j) VALUES (1);
+
+query II
+SELECT * FROM "Table".q.t;
+----
+100	1
+
+query II
+SELECT * FROM q.t;
+----
+200	1
+
+# dropping one table releases its sequence only
+statement ok
+DROP TABLE "Table".q.t;
+
+statement ok
+DROP SEQUENCE a.s;
+
+statement error
+DROP SEQUENCE a.s."Table";
+----
+table "t" depends on sequence "Table"
+
+statement ok
+INSERT INTO q.t(j) VALUES (2);
+
+statement ok
+DROP TABLE q.t;
+
+statement ok
+DROP SEQUENCE a.s."Table";

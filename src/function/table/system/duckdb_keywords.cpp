@@ -1,7 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -56,8 +58,9 @@ void DuckDBKeywordsFunction(ClientContext &context, TableFunctionInput &data_p, 
 }
 
 void DuckDBKeywordsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(
-	    TableFunction("duckdb_keywords", {}, DuckDBKeywordsFunction, DuckDBKeywordsBind, DuckDBKeywordsInit));
+	TableFunction duckdb_keywords("duckdb_keywords", {}, DuckDBKeywordsFunction, DuckDBKeywordsBind,
+	                              DuckDBKeywordsInit);
+	set.AddFunction(duckdb_keywords);
 }
 
 } // namespace duckdb

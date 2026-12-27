@@ -7,11 +7,15 @@
 //===----------------------------------------------------------------------===//
 
 #include "duckdb/planner/filter/table_filter_functions.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
 
@@ -38,10 +42,12 @@ void GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType type, float &se
 	static constexpr float MIN_MAX_THRESHOLD = 0.9f;
 	static constexpr float BF_THRESHOLD = 0.5f;
 	static constexpr float PRF_THRESHOLD = 0.5f;
+	static constexpr float IN_THRESHOLD = 0.5f;
 
 	static constexpr idx_t MIN_MAX_CHECK_N = 6;
 	static constexpr idx_t BF_CHECK_N = 6;
 	static constexpr idx_t PRF_CHECK_N = 6;
+	static constexpr idx_t IN_CHECK_N = 6;
 
 	switch (type) {
 	case SelectivityOptionalFilterType::MIN_MAX:
@@ -55,6 +61,10 @@ void GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType type, float &se
 	case SelectivityOptionalFilterType::PRF:
 		selectivity_threshold = PRF_THRESHOLD;
 		n_vectors_to_check = PRF_CHECK_N;
+		return;
+	case SelectivityOptionalFilterType::IN_FILTER:
+		selectivity_threshold = IN_THRESHOLD;
+		n_vectors_to_check = IN_CHECK_N;
 		return;
 	default:
 		throw NotImplementedException("GetThresholdAndVectorsToCheck");
@@ -80,11 +90,35 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
 }
 
+unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression) {
+	D_ASSERT(expression.Function().GetName() == OptionalFilterScalarFun::NAME ||
+	         expression.Function().GetName() == SelectivityOptionalFilterScalarFun::NAME);
+	auto predicate = ExpressionFilter::GetOptionalFilterChild(expression);
+	if (!predicate) {
+		return make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+	}
+	auto result = predicate->Copy();
+	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+	    result, [&](BoundReferenceExpression &ref, unique_ptr<Expression> &slot) {
+		    if (ref.Index() >= expression.GetChildren().size() ||
+		        ref.GetReturnType() != expression.GetChildren()[ref.Index()]->GetReturnType()) {
+			    throw InternalException("Optional filter reference does not match its input");
+		    }
+		    slot = expression.GetChildren()[ref.Index()]->Copy();
+	    });
+	return result;
+}
+
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold,
                                                                  idx_t n_vectors_to_check) {
 	auto function = SelectivityOptionalFilterScalarFun::GetFunction(target_type);
+	function.SetErrorMode(child_expr && child_expr->CanThrow() ? FunctionErrors::CAN_THROW_RUNTIME_ERROR
+	                                                           : FunctionErrors::CANNOT_ERROR);
+	if (child_expr && child_expr->IsVolatile()) {
+		function.SetVolatile();
+	}
 	auto bind_data = make_uniq<SelectivityOptionalFilterFunctionData>(std::move(child_expr), selectivity_threshold,
 	                                                                  n_vectors_to_check);
 	return CreateSingleArgumentFunctionExpression(function, target_type, std::move(bind_data));
@@ -110,7 +144,7 @@ unique_ptr<Expression> CreateDynamicFilterExpression(shared_ptr<DynamicFilterDat
 	                                          std::move(bind_data));
 }
 
-void TableFilterFunctionSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void TableFilterFunctionSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                                   const BoundScalarFunction &function) {
 	// Runtime state cannot be serialized - write nothing
 }
@@ -118,7 +152,8 @@ void TableFilterFunctionSerialize(Serializer &serializer, const optional_ptr<Fun
 unique_ptr<FunctionData> TableFilterFunctionDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
 	auto key_type = function.GetArguments().empty() ? LogicalType::ANY : function.GetArguments()[0];
 	if (function.GetName() == BloomFilterScalarFun::NAME) {
-		return make_uniq<BloomFilterFunctionData>(nullptr, false, string(), key_type, 0.0f, idx_t(0));
+		return make_uniq<BloomFilterFunctionData>(shared_ptr<const BloomFilter>(), false, string(), key_type, 0.0f,
+		                                          idx_t(0));
 	}
 	if (function.GetName() == PrefixRangeScalarFun::NAME) {
 		return make_uniq<PrefixRangeFunctionData>(nullptr, true, string(), key_type, 0.0f, idx_t(0));
@@ -126,7 +161,7 @@ unique_ptr<FunctionData> TableFilterFunctionDeserialize(Deserializer &deserializ
 	if (function.GetName() == DynamicFilterScalarFun::NAME) {
 		return make_uniq<DynamicFilterFunctionData>(nullptr);
 	}
-	throw InternalException("Unsupported table filter function \"%s\" during deserialization", function.GetName());
+	throw InternalException("Unsupported table filter function %s during deserialization", function.GetName());
 }
 
 } // namespace duckdb

@@ -1,3 +1,4 @@
+#include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -36,7 +37,7 @@ public:
 	static bool HasParquetScan(LogicalOperator &op) {
 		if (op.type == LogicalOperatorType::LOGICAL_GET) {
 			auto &get = op.Cast<LogicalGet>();
-			return get.function.name == "parquet_scan";
+			return get.function.GetName() == "parquet_scan";
 		}
 		for (auto &child : op.children) {
 			if (HasParquetScan(*child)) {

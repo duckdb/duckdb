@@ -16,11 +16,28 @@ public:
 	      identifier_mask(keyword_helper_p.GetIdentifierMask(suggestion_type)) {
 	}
 
+	static bool IsQuoteDelimiter(char c) {
+		return c == '"' || c == '`';
+	}
+
 	bool IsQuoted(const string &text) const {
-		if (text.front() == '"' && text.back() == '"') {
-			return true;
+		if (text.size() < 2) {
+			return false;
 		}
-		return false;
+		return IsQuoteDelimiter(text.front()) && text.front() == text.back();
+	}
+
+	//! Strip the surrounding delimiters of a quoted identifier and un-double any escaped delimiters
+	static void UnquoteIdentifier(string &text) {
+		const char delimiter = text.front();
+		text.pop_back();
+		text.erase(0, 1);
+		// escaped delimiters are rare, so only then rewrite the text
+		if (text.find(delimiter) == string::npos) {
+			return;
+		}
+		const string doubled(2, delimiter);
+		text = StringUtil::Replace(text, doubled, string(1, delimiter));
 	}
 
 	bool IsSingleQuoted(const string &text) const {
@@ -41,6 +58,10 @@ public:
 			return true;
 		}
 		if (Tokenizer::CharacterIsInitialNumber(text[0])) {
+			return false;
+		}
+		if (text.back() == '\'') {
+			// a prefixed string literal such as x'41' or e'ab'
 			return false;
 		}
 		return Tokenizer::CharacterIsKeyword(text[0]);
@@ -64,8 +85,7 @@ public:
 
 		string result_text = token_text;
 		if (IsQuoted(result_text)) {
-			result_text = result_text.substr(1, result_text.size() - 2);
-			result_text = StringUtil::Replace(result_text, "\"\"", "\"");
+			UnquoteIdentifier(result_text);
 		} else if (IsSingleQuoted(result_text) && SupportsStringLiteral()) {
 			// a single-quoted token in a table or file-name position is a path, so it is unwrapped but never folded
 			result_text = result_text.substr(1, result_text.size() - 2);
@@ -73,7 +93,7 @@ public:
 		} else {
 			state.FoldIdentifier(result_text);
 		}
-		return state.AllocateParseResult<IdentifierParseResult>(result_text, start_offset, token_length);
+		return state.AllocateParseResult<IdentifierParseResult>(std::move(result_text), start_offset, token_length);
 	}
 
 	TokenType GetTokenType() const {
@@ -147,6 +167,20 @@ public:
 		}
 	}
 
+	//! Non-keyword words, string literals where those stand for names, and the keywords the mask allows
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
+		first_set.class_mask = MatcherTokenClass::IDENTIFIER;
+		if (SupportsStringLiteral()) {
+			first_set.class_mask |= MatcherTokenClass::STRING;
+		}
+		table.ForEachLiteral([&](const LiteralInfo &info) {
+			if (info.IsKeyword() && info.HasAnyFlags(identifier_mask)) {
+				first_set.AddLiteral(info.LiteralId());
+			}
+		});
+		first_set.SetSingleToken();
+	}
+
 private:
 	bool IsAllowedKeyword(TokenIterator &tokens) const {
 		auto info = tokens.CurrentLiteralInfo(literal_table);
@@ -197,15 +231,17 @@ public:
 			return MatcherResult::Success();
 		}
 		string result_text = token_text;
-		// unlike IdentifierMatcher this rule does not unwrap path literals, it only has to avoid folding them
-		const bool is_path_literal = IsSingleQuoted(result_text) && SupportsStringLiteral();
 		if (IsQuoted(result_text)) {
-			result_text = result_text.substr(1, result_text.size() - 2);
-			result_text = StringUtil::Replace(result_text, "\"\"", "\"");
-		} else if (!is_path_literal) {
+			UnquoteIdentifier(result_text);
+		} else {
 			state.FoldIdentifier(result_text);
 		}
-		return state.AllocateParseResult<IdentifierParseResult>(result_text, start_offset, token_length);
+		return state.AllocateParseResult<IdentifierParseResult>(std::move(result_text), start_offset, token_length);
+	}
+
+	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
+		first_set.class_mask = MatcherTokenClass::WORD;
+		first_set.SetSingleToken();
 	}
 
 private:
@@ -215,7 +251,8 @@ private:
 			return false;
 		}
 		auto &token_text = token->text;
-		if (!IsIdentifier(token_text)) {
+		// a string literal is only a name where it stands alone, it cannot follow a qualification
+		if (!IsIdentifier(token_text) || IsSingleQuoted(token_text)) {
 			return false;
 		}
 		state.token_iterator.Advance();

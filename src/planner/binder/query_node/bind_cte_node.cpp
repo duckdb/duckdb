@@ -33,8 +33,12 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 }
 
 BoundStatement Binder::BindNode(QueryNode &node) {
+	if (global_binder_state->scoped_macro_barriers.find(node) != global_binder_state->scoped_macro_barriers.end()) {
+		HideEnclosingScopedMacros();
+	}
+	AddScopedMacros(node.cte_map);
 	reference<Binder> current_binder(*this);
-	vector<BoundCTEData> bound_ctes;
+	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());
 	idx_t dml_cte_count = 0;
 	for (auto &cte : node.cte_map.map) {
 		auto cte_type = cte.second->query_node->type;
@@ -50,6 +54,10 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 			++dml_cte_count;
 		}
 		bound_ctes.push_back(current_binder.get().PrepareCTE(cte.first, *cte.second));
+		if (current_binder.get().IsBindingTrySubquery()) {
+			// the child binder binds the same query node, so TRY lowering follows it
+			bound_ctes.back().child_binder->SetBindingTrySubquery();
+		}
 		current_binder = *bound_ctes.back().child_binder;
 	}
 	BoundStatement result;
@@ -85,6 +93,10 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 	default:
 		throw InternalException("Unsupported query node type");
 	}
+	if (!bound_ctes.empty() && IsBindingTrySubquery()) {
+		// carry the plan indexes of the TRY select node back across the CTE binder handoff
+		GetTrySubqueryPlanIndexesMutable() = current_binder.get().GetTrySubqueryPlanIndexes();
+	}
 	for (idx_t i = bound_ctes.size(); i > 0; i--) {
 		auto &finish_binder = i == 1 ? *this : *bound_ctes[i - 2].child_binder;
 		result = finish_binder.FinishCTE(bound_ctes[i - 1], std::move(result));
@@ -96,7 +108,7 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 			auto db = manager.GetDatabase(context, entry.first);
 			if (db && !db->GetCatalog().SupportsMultipleDMLCTEs()) {
 				throw BinderException("Multiple DML statements in a single WITH clause are not supported for "
-				                      "database \"%s\"",
+				                      "database %s",
 				                      entry.first);
 			}
 		}
@@ -128,8 +140,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 
 	// add this CTE to the query binder on the RHS with "CANNOT_BE_REFERENCED" to detect recursive references to
 	// ourselves
+	auto self_type = cte_def.type == QueryNodeType::RECURSIVE_CTE_NODE ? CTEType::CANNOT_BE_REFERENCED_RECURSIVE
+	                                                                   : CTEType::CANNOT_BE_REFERENCED;
 	query_binder->bind_context.AddCTEBinding(binding.GetIndex(), binding.GetBindingAlias(), vector<Identifier>(),
-	                                         vector<LogicalType>(), CTEType::CANNOT_BE_REFERENCED);
+	                                         vector<LogicalType>(), self_type);
 
 	// bind the actual CTE
 	query = query_binder->Bind(cte_def);
@@ -150,6 +164,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement) {
+	if (ctename.empty()) {
+		// the parser refuses this name, a deserialized statement can still hold it
+		throw BinderException("Empty CTE name not supported");
+	}
 	BoundCTEData result;
 
 	// first recursively visit the materialized CTE operations
@@ -196,8 +214,8 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 
 	BoundStatement result;
 	// the result types of the CTE are the types of the LHS
-	result.types = child.types;
-	result.names = child.names;
+	result.types = std::move(child.types);
+	result.names = std::move(child.names);
 
 	MoveCorrelatedExpressions(*bound_cte.child_binder);
 	MoveCorrelatedExpressions(*bind_state.query_binder);
@@ -205,8 +223,9 @@ BoundStatement Binder::FinishCTE(BoundCTEData &bound_cte, BoundStatement child) 
 	auto cte_query = std::move(bind_state.query.plan);
 	auto cte_child = std::move(child.plan);
 
-	auto root = make_uniq<LogicalMaterializedCTE>(bound_cte.ctename, bound_cte.setop_index, result.types.size(),
-	                                              std::move(cte_query), std::move(cte_child), bound_cte.materialized);
+	auto root =
+	    make_uniq<LogicalMaterializedCTE>(bound_cte.ctename, bound_cte.setop_index, bind_state.query.types.size(),
+	                                      std::move(cte_query), std::move(cte_child), bound_cte.materialized);
 
 	result.plan = std::move(root);
 	return result;

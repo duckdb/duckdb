@@ -170,10 +170,10 @@ public:
 	void EraseBlockIndex(block_id_t block_index);
 
 	//! Read/Write temporary buffers at given positions in this file (potentially compressed)
-	unique_ptr<FileBuffer> ReadTemporaryBuffer(QueryContext context, const TemporaryFileIndex &index_in_file,
-	                                           unique_ptr<FileBuffer> buffer) const;
-	void WriteTemporaryBuffer(QueryContext context, FileBuffer &buffer, idx_t block_index,
-	                          AllocatedData &compressed_buffer) const;
+	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, const TemporaryFileIndex &index_in_file,
+	                                           unique_ptr<FileBuffer> buffer);
+	void WriteTemporaryBuffer(Context &context, FileBuffer &buffer, idx_t block_index,
+	                          AllocatedData &compressed_buffer);
 
 	//! Deletes the file if there are no more blocks
 	bool DeleteIfEmpty();
@@ -184,6 +184,8 @@ public:
 private:
 	//! Create temporary file if it did not exist yet
 	void CreateFileIfNotExists(TemporaryFileLock &);
+	//! Select buffered I/O when the buffer, size or offset is not sector-aligned
+	FileHandle &GetIOHandle(data_ptr_t buffer, idx_t size, idx_t offset);
 	//! Remove block index from this file
 	void RemoveTempBlockIndex(TemporaryFileLock &, idx_t index);
 	//! Get the position of a block in the file
@@ -199,6 +201,8 @@ private:
 	//! File path/handle
 	const string path;
 	unique_ptr<FileHandle> handle;
+	//! Opened lazily under file_lock for unaligned I/O
+	unique_ptr<FileHandle> buffered_handle;
 	//! Lock for concurrent access and block index manager
 	mutex file_lock;
 	BlockIndexManager index_manager;
@@ -310,10 +314,10 @@ public:
 	};
 
 	//! Create/Read/Update/Delete operations for temporary buffers
-	idx_t WriteTemporaryBuffer(QueryContext context, block_id_t block_id, FileBuffer &buffer);
+	idx_t WriteTemporaryBuffer(Context &context, block_id_t block_id, FileBuffer &buffer);
 	bool HasTemporaryBuffer(block_id_t block_id);
-	unique_ptr<FileBuffer> ReadTemporaryBuffer(QueryContext context, block_id_t id,
-	                                           unique_ptr<FileBuffer> reusable_buffer, idx_t *eviction_size = nullptr);
+	unique_ptr<FileBuffer> ReadTemporaryBuffer(Context &context, block_id_t id, unique_ptr<FileBuffer> reusable_buffer,
+	                                           idx_t *eviction_size = nullptr);
 	idx_t DeleteTemporaryBuffer(block_id_t id);
 	bool IsEncrypted() const;
 

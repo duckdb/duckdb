@@ -257,3 +257,202 @@ TEST_CASE("Test Custom Type Function", "[capi]") {
 	REQUIRE(result->row_count() == 1);
 	REQUIRE(result->Fetch<bool>(0, 0) == true);
 }
+
+static bool TimestampToDatePlusOneDay(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                      duckdb_vector output) {
+	auto input_data = static_cast<duckdb_timestamp *>(duckdb_vector_get_data(input));
+	auto output_data = static_cast<duckdb_date *>(duckdb_vector_get_data(output));
+	const int64_t micros_per_day = 86400000000LL;
+	for (idx_t i = 0; i < count; i++) {
+		auto micros = input_data[i].micros;
+		auto days = micros / micros_per_day - (micros % micros_per_day < 0 ? 1 : 0);
+		output_data[i].days = static_cast<int32_t>(days + 1);
+	}
+	return true;
+}
+
+static bool CastToNull(duckdb_function_info info, idx_t count, duckdb_vector input, duckdb_vector output) {
+	duckdb_vector_ensure_validity_writable(output);
+	auto validity = duckdb_vector_get_validity(output);
+	for (idx_t i = 0; i < count; i++) {
+		duckdb_validity_set_row_invalid(validity, i);
+	}
+	return true;
+}
+
+static void RegisterCast(duckdb_connection connection, duckdb_logical_type source, duckdb_logical_type target,
+                         duckdb_cast_function_t function) {
+	auto cast = duckdb_create_cast_function();
+	duckdb_cast_function_set_source_type(cast, source);
+	duckdb_cast_function_set_target_type(cast, target);
+	duckdb_cast_function_set_function(cast, function);
+	REQUIRE(duckdb_register_cast_function(connection, cast) == DuckDBSuccess);
+	duckdb_destroy_cast_function(&cast);
+}
+
+TEST_CASE("Test optimizer rewrites with registered casts", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// date_trunc simplification builds TIMESTAMP -> DATE casts that only invert date_trunc as built-in casts
+	auto timestamp_type = duckdb_create_logical_type(DUCKDB_TYPE_TIMESTAMP);
+	auto date_type = duckdb_create_logical_type(DUCKDB_TYPE_DATE);
+	RegisterCast(tester.connection, timestamp_type, date_type, TimestampToDatePlusOneDay);
+	duckdb_destroy_logical_type(&timestamp_type);
+	duckdb_destroy_logical_type(&date_type);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE days(day_value DATE)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO days VALUES (DATE '2024-01-01'), (DATE '2024-01-02')"));
+	result = tester.Query(
+	    "SELECT day_value::VARCHAR FROM days WHERE date_trunc('day', day_value) = TIMESTAMP '2024-01-01 00:00:00'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<string>(0, 0) == "2024-01-01");
+
+	// the enum comparison rewrite replaces a comparison of VARCHAR casts with an enum -> enum cast
+	const char *left_values[] = {"a", "b"};
+	const char *right_values[] = {"b", "a", "c"};
+	auto left_enum = duckdb_create_enum_type(left_values, 2);
+	auto right_enum = duckdb_create_enum_type(right_values, 3);
+	duckdb_logical_type_set_alias(left_enum, "left_enum");
+	duckdb_logical_type_set_alias(right_enum, "right_enum");
+	REQUIRE(duckdb_register_logical_type(tester.connection, left_enum, nullptr) == DuckDBSuccess);
+	REQUIRE(duckdb_register_logical_type(tester.connection, right_enum, nullptr) == DuckDBSuccess);
+	RegisterCast(tester.connection, left_enum, right_enum, CastToNull);
+	duckdb_destroy_logical_type(&left_enum);
+	duckdb_destroy_logical_type(&right_enum);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE enums(l left_enum, r right_enum)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO enums VALUES ('a', 'a'), ('b', 'b'), ('a', 'c')"));
+	result = tester.Query("SELECT count(*) FROM enums WHERE l::VARCHAR = r::VARCHAR");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 2);
+}
+
+// Converts INTEGER to BIGINT and refuses negative values with an error for the row
+static bool IntegerToBigintRefuseNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                          duckdb_vector output) {
+	const auto cast_mode = duckdb_cast_function_get_cast_mode(info);
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	auto output_data = static_cast<int64_t *>(duckdb_vector_get_data(output));
+	bool success = true;
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] >= 0) {
+			output_data[i] = input_data[i];
+			continue;
+		}
+		duckdb_cast_function_set_row_error(info, "the registered cast refuses a negative value", i, output);
+		if (cast_mode != DUCKDB_CAST_TRY) {
+			return false;
+		}
+		success = false;
+	}
+	return success;
+}
+
+// Converts INTEGER to VARCHAR and refuses negative values with an error for the whole chunk
+static bool IntegerToVarcharRefuseNegative(duckdb_function_info info, idx_t count, duckdb_vector input,
+                                           duckdb_vector output) {
+	auto input_data = static_cast<int32_t *>(duckdb_vector_get_data(input));
+	for (idx_t i = 0; i < count; i++) {
+		if (input_data[i] < 0) {
+			duckdb_cast_function_set_error(info, "the registered cast refuses a negative value");
+			return false;
+		}
+		const auto text = std::to_string(input_data[i]);
+		duckdb_vector_assign_string_element_len(output, i, text.c_str(), text.size());
+	}
+	return true;
+}
+
+static void RequireRefusedConversion(duckdb::unique_ptr<CAPIResult> result) {
+	REQUIRE_FAIL(result);
+	REQUIRE(result->ErrorType() == DUCKDB_ERROR_CONVERSION);
+	REQUIRE_THAT(result->ErrorMessage(),
+	             Catch::Matchers::StartsWith("Conversion Error: the registered cast refuses a negative value"));
+}
+
+TEST_CASE("Test the error of a registered cast between plain types", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	// the built-in casts between these types cannot fail, the registered ones can
+	auto integer_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	auto bigint_type = duckdb_create_logical_type(DUCKDB_TYPE_BIGINT);
+	auto varchar_type = duckdb_create_logical_type(DUCKDB_TYPE_VARCHAR);
+	auto to_bigint = duckdb_create_cast_function();
+	duckdb_cast_function_set_implicit_cast_cost(to_bigint, 1);
+	duckdb_cast_function_set_source_type(to_bigint, integer_type);
+	duckdb_cast_function_set_target_type(to_bigint, bigint_type);
+	duckdb_cast_function_set_function(to_bigint, IntegerToBigintRefuseNegative);
+	REQUIRE(duckdb_register_cast_function(tester.connection, to_bigint) == DuckDBSuccess);
+	duckdb_destroy_cast_function(&to_bigint);
+	RegisterCast(tester.connection, integer_type, varchar_type, IntegerToVarcharRefuseNegative);
+	duckdb_destroy_logical_type(&integer_type);
+	duckdb_destroy_logical_type(&bigint_type);
+	duckdb_destroy_logical_type(&varchar_type);
+
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE input(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO input VALUES (1), (-2), (3)"));
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE target(value BIGINT)"));
+
+	RequireRefusedConversion(tester.Query("SELECT CAST(value AS BIGINT) FROM input"));
+	RequireRefusedConversion(tester.Query("SELECT CAST(value AS VARCHAR) FROM input"));
+	// as the cast of the elements of a list, and as the implicit cast of an insert and of a function argument
+	RequireRefusedConversion(tester.Query("SELECT CAST([value] AS BIGINT[]) FROM input"));
+	RequireRefusedConversion(tester.Query("INSERT INTO target SELECT value FROM input"));
+	RequireRefusedConversion(tester.Query("SELECT make_timestamp(value) FROM input"));
+
+	// the database stays usable, and the values that the casts accept are converted
+	result =
+	    tester.Query("SELECT CAST(value AS BIGINT), CAST(value AS VARCHAR) FROM input WHERE value > 0 ORDER BY value");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int64_t>(0, 1) == 3);
+	REQUIRE(result->Fetch<string>(1, 0) == "1");
+	REQUIRE(result->Fetch<string>(1, 1) == "3");
+	result = tester.Query("SELECT count(*) FROM target");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 0);
+
+	// TRY_CAST gives NULL for the value that the cast refuses
+	result = tester.Query("SELECT TRY_CAST(value AS BIGINT) FROM input ORDER BY rowid");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	REQUIRE(result->IsNull(0, 1));
+	REQUIRE(result->Fetch<int64_t>(0, 2) == 3);
+
+	// TRY gives NULL for the refused value too, and has_error marks its row
+	result = tester.Query("SELECT TRY(CAST(value AS BIGINT)), TRY(CAST(value AS VARCHAR)) FROM input ORDER BY rowid");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<string>(1, 0) == "1");
+	REQUIRE(result->IsNull(0, 1));
+	REQUIRE(result->IsNull(1, 1));
+	REQUIRE(result->Fetch<int64_t>(0, 2) == 3);
+	REQUIRE(result->Fetch<string>(1, 2) == "3");
+	result = tester.Query(
+	    "SELECT has_error(CAST(value AS BIGINT)), has_error(CAST(value AS VARCHAR)) FROM input ORDER BY rowid");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(!result->Fetch<bool>(0, 0));
+	REQUIRE(!result->Fetch<bool>(1, 0));
+	REQUIRE(result->Fetch<bool>(0, 1));
+	REQUIRE(result->Fetch<bool>(1, 1));
+	REQUIRE(!result->Fetch<bool>(0, 2));
+	REQUIRE(!result->Fetch<bool>(1, 2));
+
+	// the casts can throw, so a filter with one of them stays above the join that removes the refused value
+	REQUIRE_NO_FAIL(tester.Query("CREATE TABLE keep(value INTEGER)"));
+	REQUIRE_NO_FAIL(tester.Query("INSERT INTO keep VALUES (3)"));
+	result = tester.Query("SELECT * FROM (SELECT a.value FROM input a JOIN keep b ON a.value = b.value) t "
+	                      "WHERE CAST(value AS VARCHAR) LIKE '%3%'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 1);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 3);
+}

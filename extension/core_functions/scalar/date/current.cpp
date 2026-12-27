@@ -1,3 +1,4 @@
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "core_functions/scalar/date_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -6,7 +7,7 @@
 namespace duckdb {
 
 static timestamp_t GetTransactionTimestamp(ExpressionState &state) {
-	return MetaTransaction::Get(state.GetContext()).start_timestamp;
+	return MetaTransaction::Get(state.GetClientContext()).start_timestamp;
 }
 
 static void CurrentTimestampFunction(DataChunk &input, ExpressionState &state, Vector &result) {

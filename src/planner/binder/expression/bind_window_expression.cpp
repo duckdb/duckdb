@@ -5,9 +5,13 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -17,11 +21,12 @@
 
 namespace duckdb {
 
-static unique_ptr<Expression> CastWindowExpression(unique_ptr<Expression> bound, const LogicalType &type) {
+static unique_ptr<Expression> CastWindowExpression(ClientContext &context, unique_ptr<Expression> bound,
+                                                   const LogicalType &type) {
 	if (!bound) {
 		return nullptr;
 	}
-	return BoundCastExpression::AddDefaultCastToType(std::move(bound), type);
+	return BoundCastExpression::AddCastToType(context, std::move(bound), type);
 }
 
 static bool IsRangeType(const LogicalType &type) {
@@ -40,14 +45,18 @@ static bool IsRangeType(const LogicalType &type) {
 	case PhysicalType::DOUBLE:
 	case PhysicalType::INTERVAL:
 		return true;
+	case PhysicalType::VARCHAR:
+		// wide decimals are BIGNUM blobs whose byte order is their numeric order
+		return type.id() == LogicalTypeId::DECIMAL;
 	default:
 		return false;
 	}
 }
 
 static LogicalType BindRangeExpression(ClientContext &context, const string &name, unique_ptr<Expression> &bound,
-                                       unique_ptr<Expression> &bound_order) {
-	vector<unique_ptr<Expression>> children;
+                                       unique_ptr<Expression> &bound_order,
+                                       optional_ptr<unique_ptr<WindowRangeBoundary>> origin = nullptr) {
+	auto children = vector<unique_ptr<Expression>>::WithCapacity(2);
 
 	D_ASSERT(bound_order);
 	children.emplace_back(bound_order->Copy());
@@ -57,35 +66,83 @@ static LogicalType BindRangeExpression(ClientContext &context, const string &nam
 	if (bound->GetReturnType() == LogicalType::SQLNULL) {
 		throw BinderException(error_context, "Window RANGE expressions cannot be NULL");
 	}
+	// the function binder casts the operands and folds a constant offset to its value. The origin recognizes a
+	// constant offset in the bound call by value, so keep a copy of it - any other offset stays in place
+	unique_ptr<Expression> offset_copy = origin && bound->IsFoldable() ? bound->Copy() : nullptr;
+	optional_ptr<const Expression> offset = offset_copy ? offset_copy.get() : bound.get();
 	children.emplace_back(std::move(bound));
 
-	ErrorData error;
 	FunctionBinder function_binder(context);
-	auto function = function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name),
-	                                                   std::move(children), error, true);
-	if (!function) {
-		error.Throw();
-	}
+	auto function =
+	    function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(name), std::move(children), true);
 	// +/- can be applied to non-scalar types,
 	// so we can't rely on function binding to catch all problems.
 	if (!IsRangeType(function->GetReturnType())) {
 		throw BinderException(error_context, "Invalid type for Window RANGE expression");
 	}
+	if (origin) {
+		*origin = WindowRangeBoundary::Capture(*function, *bound_order, *offset);
+	}
 	bound = std::move(function);
 	return bound->GetReturnType();
 }
 
-BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_t depth) {
+//! COUNT(*) FILTER (WHERE p) counts the rows where p holds, which is what COUNT(v) counts for a v
+//! that is null exactly where p does not. Spelled that way the frame is answered by a segment tree;
+//! COUNT(*) has no argument for one to be built over, so it counts the rows a filter leaves in one at
+//! a time - a pass over the partition per row, where the frame grows a row at a time.
+static unique_ptr<ParsedExpression> RewriteFilteredCountStar(const WindowExpression &window) {
+	if (!window.Filter() || !window.GetArguments().empty() || window.Distinct() || !window.ArgOrders().empty()) {
+		return nullptr;
+	}
+	auto &qualified = window.GetQualifiedName();
+	// COUNT(*) reaches here as COUNT with no argument; the star is what the parser drops
+	const auto &spelled = qualified.Name().GetIdentifierName();
+	if (!qualified.Catalog().empty() || !qualified.Schema().empty() ||
+	    (!StringUtil::CIEquals(spelled, CountFun::Name) && !StringUtil::CIEquals(spelled, CountStarFun::Name))) {
+		return nullptr;
+	}
+
+	auto result = window.Copy();
+	auto &rewritten = result->Cast<WindowExpression>();
+	auto kept = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = std::move(rewritten.FilterMutable());
+	check.then_expr = ConstantExpression::FromValue(Value::BOOLEAN(true));
+	kept->CaseChecksMutable().push_back(std::move(check));
+	kept->ElseMutable() = ConstantExpression::FromValue(Value(LogicalType::BOOLEAN));
+
+	rewritten.GetArgumentsMutable().emplace_back(std::move(kept));
+	rewritten.FilterMutable() = nullptr;
+	rewritten.SetFunctionName(CountFun::Name);
+	return result;
+}
+
+BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window, idx_t depth) {
 	QueryErrorContext error_context(window.GetQueryLocation());
+
+	auto filtered_count_star = RewriteFilteredCountStar(window);
+	if (filtered_count_star) {
+		return BindWindowExpression(filtered_count_star->Cast<WindowExpression>(), depth);
+	}
 
 	//	Check for macros pretending to be aggregates
 	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
 	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
-		auto macro_expr = window.Copy();
-		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(window.GetArgumentsMutable()),
-		                                           std::move(window.FilterMutable()), nullptr, window.Distinct());
-		return BindMacro(*macro, entry->Cast<ScalarMacroCatalogEntry>(), depth, macro_expr);
+		vector<FunctionArgument> arguments;
+		for (auto &argument : window.GetArguments()) {
+			arguments.push_back(argument.Copy());
+		}
+		auto macro = make_uniq<FunctionExpression>(window.GetQualifiedName(), std::move(arguments),
+		                                           window.Filter() ? window.Filter()->Copy() : nullptr, nullptr,
+		                                           window.Distinct());
+		return BindMacro(*macro, entry->Cast<ScalarMacroCatalogEntry>(), depth, window);
+	}
+	unique_ptr<Expression> presence;
+	auto count_star = TryRewriteQualifiedCountStar(window, presence);
+	if (count_star) {
+		return BindWindowExpression(count_star->Cast<WindowExpression>(), depth);
 	}
 
 	auto name = window.GetAlias();
@@ -107,11 +164,8 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
+		// the lookup takes the whole name, so it fails for the name the first lookup did not find
+		entry = &Catalog::GetEntry<AggregateFunctionCatalogEntry>(context, window.GetQualifiedName(), error_context);
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.
@@ -125,18 +179,35 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	// bind inside the children of the window function
 	// we set the inside_window flag to true to prevent binding nested window functions
 	inside_window = true;
+	// like an aggregate, a window function can not read the parameters of the lambdas around it
+	InaccessibleLambdaBindings inaccessible_lambdas(*this, true);
+	// window arguments are evaluated by the window operator, where a transported error flag has no
+	// consumer; nested subqueries in them bind as plain subqueries
+	const auto save_transport_try_errors = transport_try_errors;
+	transport_try_errors = false;
 	ErrorData error;
-	vector<unique_ptr<Expression>> bound_args;
-	for (auto &child : window.GetArgumentsMutable()) {
-		bound_args.push_back(BindChild(child.GetExpressionMutable(), depth, error));
+	auto bound_args = vector<unique_ptr<Expression>>::WithCapacity(window.GetArguments().size());
+	if (presence) {
+		D_ASSERT(window.GetArguments().size() == 1);
+		const auto &star = window.GetArguments()[0].GetExpression().Cast<StarExpression>();
+		if (presence->Cast<BoundColumnRefExpression>().Binding().table_index != node.aggregate_index) {
+			// a column of the FROM clause, which a grouped node has to group by
+			bound_columns.push_back({Identifier(star.ToString()), star.GetQueryLocation()});
+		}
+		bound_args.push_back(std::move(presence));
+	} else {
+		for (auto &child : window.GetArguments()) {
+			// arguments are aliased by their name, if any (see BindFunction for the rationale)
+			bound_args.push_back(BindChild(child.GetExpression(), depth, error, child.GetName()));
+		}
 	}
-	vector<unique_ptr<Expression>> bound_partitions;
-	for (auto &child : window.PartitionsMutable()) {
-		bound_partitions.push_back(BindChild(child, depth, error));
+	auto bound_partitions = vector<unique_ptr<Expression>>::WithCapacity(window.Partitions().size());
+	for (auto &child : window.Partitions()) {
+		bound_partitions.push_back(BindChild(*child, depth, error));
 	}
-	vector<unique_ptr<Expression>> bound_orders;
-	for (auto &order : window.OrderByMutable()) {
-		auto bound_order = BindChild(order.expression, depth, error);
+	auto bound_orders = vector<unique_ptr<Expression>>::WithCapacity(window.OrderBy().size());
+	for (auto &order : window.OrderBy()) {
+		auto bound_order = BindChild(*order.expression, depth, error);
 
 		//	If the frame is a RANGE frame and the type is a time,
 		//	then we have to convert the time to a timestamp to avoid wrapping.
@@ -147,22 +218,23 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		const auto type_id = bound_order->GetReturnType().id();
 		if (type_id == LogicalTypeId::TIME || type_id == LogicalTypeId::TIME_TZ) {
 			//	Convert to time + epoch and rebind
-			unique_ptr<ParsedExpression> epoch = ConstantExpression::FromValue(Value::DATE(date_t::epoch()));
-			auto bound_epoch = BindChild(epoch, depth, error);
+			auto epoch = ConstantExpression::FromValue(Value::DATE(date_t::epoch()));
+			auto bound_epoch = BindChild(*epoch, depth, error);
 			BindRangeExpression(context, "+", bound_order, bound_epoch);
 		}
 		bound_orders.push_back(std::move(bound_order));
 	}
-	auto bound_filter = BindChild(window.FilterMutable(), depth, error);
-	auto bound_start = BindChild(window.StartExprMutable(), depth, error);
-	auto bound_end = BindChild(window.EndExprMutable(), depth, error);
+	auto bound_filter = BindChild(window.Filter().get(), depth, error);
+	auto bound_start = BindChild(window.StartExpr().get(), depth, error);
+	auto bound_end = BindChild(window.EndExpr().get(), depth, error);
 
-	vector<unique_ptr<Expression>> bound_arg_orders;
-	for (auto &order : window.ArgOrdersMutable()) {
-		bound_arg_orders.push_back(BindChild(order.expression, depth, error));
+	auto bound_arg_orders = vector<unique_ptr<Expression>>::WithCapacity(window.ArgOrders().size());
+	for (auto &order : window.ArgOrders()) {
+		bound_arg_orders.push_back(BindChild(*order.expression, depth, error));
 	}
 
 	inside_window = false;
+	transport_try_errors = save_transport_try_errors;
 	if (error.HasError()) {
 		// failed to bind children of window function
 		return BindResult(std::move(error));
@@ -179,20 +251,10 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		ExpressionBinder::PushCollation(context, bound_order, bound_order->GetReturnType());
 	}
 
-	vector<pair<Identifier, unique_ptr<Expression>>> arguments;
-	arguments.reserve(window.GetArguments().size());
-	for (idx_t arg_idx = 0; arg_idx < window.GetArgumentsMutable().size(); arg_idx++) {
-		auto &arg = window.GetArgumentsMutable()[arg_idx];
+	auto arguments = vector<pair<Identifier, unique_ptr<Expression>>>::WithCapacity(window.GetArguments().size());
+	for (idx_t arg_idx = 0; arg_idx < window.GetArguments().size(); arg_idx++) {
+		auto &arg = window.GetArguments()[arg_idx];
 		auto bound_arg = std::move(bound_args[arg_idx]);
-
-		// legacy function calls cannot have named arguments, so we ignore the names of the arguments during binding
-		// and pass them all positionally. We do alias them by their name though, so that alias-capturing functions
-		// (e.g. struct_pack) still work and so that re-serializing to the old format can match arguments by name.
-		// Only override the alias when the argument actually carries a name, otherwise we would clobber the
-		// display alias the binding assigned (e.g. clearing a column reference's name to its raw binding).
-		if (!arg.GetName().empty()) {
-			bound_arg->SetAlias(arg.GetName());
-		}
 
 		if (window.IsLegacyFunctionCall()) {
 			arguments.emplace_back(Identifier(), std::move(bound_arg));
@@ -205,7 +267,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	LogicalType sql_type;
 	unique_ptr<BoundAggregateFunction> aggregate;
 	unique_ptr<BoundWindowFunction> window_func;
-	unique_ptr<FunctionData> bind_info;
+	cow_ptr<FunctionData> bind_info;
 	vector<unique_ptr<Expression>> children;
 
 	if (entry->type == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
@@ -217,7 +279,9 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 		// bind the aggregate
 		FunctionBinder function_binder(binder);
-		auto window_bound_aggregate = function_binder.BindAggregateFunction(func, std::move(arguments), error, nullptr);
+		auto window_bound_aggregate = function_binder.BindAggregateFunction(
+		    func, std::move(arguments), error, nullptr,
+		    window.Distinct() ? AggregateType::DISTINCT : AggregateType::NON_DISTINCT);
 		// No function found, throw an error
 		if (!window_bound_aggregate) {
 			error.AddQueryLocation(window);
@@ -235,11 +299,11 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 
 		FunctionBinder function_binder(binder);
 		// resolve the types of the ORDER BY expressions for the function's bind callback
-		vector<LogicalType> order_types;
+		auto order_types = vector<LogicalType>::WithCapacity(bound_orders.size());
 		for (auto &bound_order : bound_orders) {
 			order_types.push_back(bound_order->GetReturnType());
 		}
-		vector<LogicalType> arg_order_types;
+		auto arg_order_types = vector<LogicalType>::WithCapacity(bound_arg_orders.size());
 		for (auto &bound_order : bound_arg_orders) {
 			arg_order_types.push_back(bound_order->GetReturnType());
 		}
@@ -254,20 +318,20 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		// TODO: Move this into the binder
 		auto &bound_function = *window_bound_function->WindowFunction();
 		if (window.Distinct() && !bound_function.CanDistinct()) {
-			throw BinderException(error_context, "DISTINCT is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "DISTINCT is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.Filter() && !bound_function.CanFilter()) {
-			throw BinderException(error_context, "FILTER is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "FILTER is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (!window.ArgOrders().empty() && !bound_function.CanOrderBy()) {
-			throw BinderException(error_context, "ORDER BY is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "ORDER BY is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.WindowExclude() != WindowExcludeMode::NO_OTHER && !window.ArgOrders().empty() &&
 		    !bound_function.CanExclude()) {
-			throw BinderException(error_context, "EXCLUDE is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "EXCLUDE is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.HasIgnoreNulls() && !bound_function.CanIgnoreNulls()) {
@@ -281,12 +345,10 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		sql_type = window_bound_function->GetReturnType();
 	}
 
-	auto result =
-	    make_uniq<BoundWindowExpression>(sql_type, std::move(aggregate), std::move(window_func), std::move(bind_info));
+	auto result = make_uniq<BoundWindowExpression>(std::move(sql_type), std::move(aggregate), std::move(window_func),
+	                                               std::move(bind_info));
 	result->GetChildrenMutable() = std::move(children);
-	for (auto &bound_partition : bound_partitions) {
-		result->PartitionsMutable().push_back(std::move(bound_partition));
-	}
+	result->PartitionsMutable() = std::move(bound_partitions);
 	result->IgnoreNullsMutable() = window.IgnoreNulls();
 	result->DistinctMutable() = window.Distinct();
 
@@ -295,8 +357,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	const bool range_end = window.WindowEnd() == WindowBoundary::EXPR_PRECEDING_RANGE ||
 	                       window.WindowEnd() == WindowBoundary::EXPR_FOLLOWING_RANGE;
 	if ((range_start || range_end) && bound_orders.size() == 1) {
-		result->RetainSQLRange(range_start ? bound_start.get() : nullptr, range_end ? bound_end.get() : nullptr,
-		                       bound_orders[0]->GetReturnType());
+		result->RetainSQLRange(bound_orders[0]->GetReturnType());
 	}
 
 	// Convert RANGE boundary expressions to ORDER +/- expressions.
@@ -308,29 +369,42 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	LogicalType start_type = LogicalType::BIGINT;
 	if (window.WindowStart() == WindowBoundary::EXPR_PRECEDING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
-		range_sense = config.ResolveOrder(context, window.OrderByMutable()[0].type);
+		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "-" : "+";
-		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0]);
+		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0],
+		                                 &result->SQLRangeStartBoundaryMutable());
 
 	} else if (window.WindowStart() == WindowBoundary::EXPR_FOLLOWING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
-		range_sense = config.ResolveOrder(context, window.OrderByMutable()[0].type);
+		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "+" : "-";
-		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0]);
+		start_type = BindRangeExpression(context, range_name, bound_start, bound_orders[0],
+		                                 &result->SQLRangeStartBoundaryMutable());
 	}
 
 	LogicalType end_type = LogicalType::BIGINT;
 	if (window.WindowEnd() == WindowBoundary::EXPR_PRECEDING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
-		range_sense = config.ResolveOrder(context, window.OrderByMutable()[0].type);
+		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "-" : "+";
-		end_type = BindRangeExpression(context, range_name, bound_end, bound_orders[0]);
+		end_type =
+		    BindRangeExpression(context, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
 
 	} else if (window.WindowEnd() == WindowBoundary::EXPR_FOLLOWING_RANGE) {
 		D_ASSERT(window.OrderBy().size() == 1);
-		range_sense = config.ResolveOrder(context, window.OrderByMutable()[0].type);
+		range_sense = config.ResolveOrder(context, window.OrderBy()[0].type);
 		const auto range_name = (range_sense == OrderType::ASCENDING) ? "+" : "-";
-		end_type = BindRangeExpression(context, range_name, bound_end, bound_orders[0]);
+		end_type =
+		    BindRangeExpression(context, range_name, bound_end, bound_orders[0], &result->SQLRangeEndBoundaryMutable());
+	}
+
+	if (result->SQLRangeStartBoundary()) {
+		result->SQLRangeStartBoundaryMutable()->boundary = window.WindowStart();
+		result->SQLRangeStartBoundaryMutable()->direction = range_sense;
+	}
+	if (result->SQLRangeEndBoundary()) {
+		result->SQLRangeEndBoundaryMutable()->boundary = window.WindowEnd();
+		result->SQLRangeEndBoundaryMutable()->direction = range_sense;
 	}
 
 	// Cast ORDER and boundary expressions to the same type
@@ -348,28 +422,47 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		}
 
 		// Cast all three to match
+		auto &original_order = *bound_order;
 		bound_order = BoundCastExpression::AddCastToType(context, std::move(bound_order), order_type);
+		if (!WindowRangeCast::Capture(*bound_order, original_order, result->SQLRangeOrderCastsMutable())) {
+			result->SQLRangeStartBoundaryMutable().reset();
+			result->SQLRangeEndBoundaryMutable().reset();
+		}
 		start_type = end_type = order_type;
 	}
 
-	for (idx_t order_idx = 0; order_idx < window.OrderByMutable().size(); order_idx++) {
-		auto &order = window.OrderByMutable()[order_idx];
+	result->OrderByMutable().reserve(window.OrderBy().size());
+	for (idx_t order_idx = 0; order_idx < window.OrderBy().size(); order_idx++) {
+		auto &order = window.OrderBy()[order_idx];
 		auto type = config.ResolveOrder(context, order.type);
 		auto null_order = config.ResolveNullOrder(context, type, order.null_order);
 		result->OrderByMutable().emplace_back(type, null_order, std::move(bound_orders[order_idx]));
 	}
 
 	// Argument orders are just like arguments, not frames
-	for (idx_t order_idx = 0; order_idx < window.ArgOrdersMutable().size(); order_idx++) {
-		auto &order = window.ArgOrdersMutable()[order_idx];
+	result->ArgOrdersMutable().reserve(window.ArgOrders().size());
+	for (idx_t order_idx = 0; order_idx < window.ArgOrders().size(); order_idx++) {
+		auto &order = window.ArgOrders()[order_idx];
 		auto type = config.ResolveOrder(context, order.type);
 		auto null_order = config.ResolveNullOrder(context, type, order.null_order);
 		result->ArgOrdersMutable().emplace_back(type, null_order, std::move(bound_arg_orders[order_idx]));
 	}
 
-	result->FilterMutable() = CastWindowExpression(std::move(bound_filter), LogicalType::BOOLEAN);
-	result->StartExprMutable() = CastWindowExpression(std::move(bound_start), start_type);
-	result->EndExprMutable() = CastWindowExpression(std::move(bound_end), end_type);
+	result->FilterMutable() = CastWindowExpression(context, std::move(bound_filter), LogicalType::BOOLEAN);
+	optional_ptr<const Expression> original_start = bound_start.get();
+	optional_ptr<const Expression> original_end = bound_end.get();
+	result->StartExprMutable() = CastWindowExpression(context, std::move(bound_start), start_type);
+	result->EndExprMutable() = CastWindowExpression(context, std::move(bound_end), end_type);
+	if (result->SQLRangeStartBoundary() &&
+	    !WindowRangeCast::Capture(*result->StartExpr(), *original_start,
+	                              result->SQLRangeStartBoundaryMutable()->result_casts)) {
+		result->SQLRangeStartBoundaryMutable().reset();
+	}
+	if (result->SQLRangeEndBoundary() &&
+	    !WindowRangeCast::Capture(*result->EndExpr(), *original_end,
+	                              result->SQLRangeEndBoundaryMutable()->result_casts)) {
+		result->SQLRangeEndBoundaryMutable().reset();
+	}
 	result->WindowStartMutable() = window.WindowStart();
 	result->WindowEndMutable() = window.WindowEnd();
 	result->WindowExcludeMutable() = window.WindowExclude();
@@ -377,8 +470,8 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	// move the WINDOW expression into the set of bound windows
 	auto &window_type = result->GetReturnType();
 	auto window_idx = ColumnBinding::PushExpression(node.windows, std::move(result));
-	auto colref =
-	    make_uniq<BoundColumnRefExpression>(name, window_type, ColumnBinding(node.window_index, window_idx), depth);
+	auto colref = make_uniq<BoundColumnRefExpression>(std::move(name), window_type,
+	                                                  ColumnBinding(node.window_index, window_idx), depth);
 	return BindResult(std::move(colref));
 }
 

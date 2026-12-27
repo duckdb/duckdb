@@ -13,6 +13,7 @@
 
 namespace duckdb {
 class BoundSelectNode;
+class GroupByNode;
 class ConstantExpression;
 class ColumnRefExpression;
 struct SelectBindState;
@@ -23,18 +24,26 @@ public:
 	GroupBinder(Binder &binder, ClientContext &context, BoundSelectNode &node, SelectBindState &bind_state);
 
 public:
-	static void ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state, ProjectionIndex index,
-	                             unique_ptr<ParsedExpression> &expr_ptr);
+	//! Swaps a GROUP BY term that refers to a select list entry with that entry. Returns the earlier group that
+	//! already took over the same select list entry, if any
+	static ProjectionIndex ReplaceSelectRef(SelectNode &node, SelectBindState &bind_state, ProjectionIndex index,
+	                                        unique_ptr<ParsedExpression> &expr_ptr);
+	//! Returns the earlier group that has the same expression as the group at the given index, if any
+	static ProjectionIndex FindDuplicateGroup(SelectBindState &bind_state, ProjectionIndex index,
+	                                          const ParsedExpression &expr);
+	//! Removes the group at the given index and points everything that referred to it at the earlier group
+	static void FoldDuplicateGroup(GroupByNode &groups, SelectBindState &bind_state, ProjectionIndex index,
+	                               ProjectionIndex earlier);
 
 protected:
-	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) override;
-	BindResult BindUnnest(FunctionExpression &function, idx_t depth, bool root_expression) override;
+	BindResult BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) override;
+	BindResult BindUnnest(const FunctionExpression &function, idx_t depth, bool root_expression) override;
 	void ThrowIfUnnestInLambda(const ColumnBinding &column_binding) override;
 
 	string UnsupportedAggregateMessage() override;
 
-	bool TryResolveAliasReference(ColumnRefExpression &colref, idx_t depth, bool root_expression, BindResult &result,
-	                              unique_ptr<ParsedExpression> &expr_ptr) override;
+	bool TryResolveAliasReference(const ColumnRefExpression &colref, idx_t depth, bool root_expression,
+	                              BindResult &result) override;
 
 private:
 	BoundSelectNode &node;

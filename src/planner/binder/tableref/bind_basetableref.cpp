@@ -1,4 +1,6 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -10,6 +12,8 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
@@ -46,14 +50,14 @@ static bool TryLoadExtensionForReplacementScan(ClientContext &context, const str
 }
 
 BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTableRef &ref) {
-	if (!context.config.use_replacement_scans) {
+	if (!ClientConfig::GetConfig(context).use_replacement_scans) {
 		return BoundStatement();
 	}
 	ReplacementScanInput input(ref.GetQualifiedName());
 	unique_ptr<TableRef> replacement_function;
 
 	// Connection-scoped replacement scans are consulted first
-	for (const auto &scan : context.config.replacement_scans) {
+	for (const auto &scan : ClientConfig::GetConfig(context).replacement_scans) {
 		if (auto result = scan->function(context, input, scan->data.get())) {
 			replacement_function = std::move(result);
 			break;
@@ -62,8 +66,8 @@ BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTable
 
 	// Then the database-wide ones, including the built-in file scans
 	if (!replacement_function) {
-		for (const auto &scan : DBConfig::GetConfig(context).replacement_scans) {
-			if (auto result = scan.function(context, input, scan.data.get())) {
+		for (const auto &scan : DBConfig::GetConfig(context).replacement_scans.Snapshot()) {
+			if (auto result = scan->function(context, input, scan->data.get())) {
 				replacement_function = std::move(result);
 				break;
 			}
@@ -113,20 +117,20 @@ unique_ptr<BoundAtClause> Binder::BindAtClause(optional_ptr<AtClause> at_clause)
 		return nullptr;
 	}
 	ConstantBinder binder(*this, context, "AT clause");
-	auto expr = binder.Bind(at_clause->ExpressionMutable());
+	auto expr = binder.Bind(*at_clause->Expression());
 	auto val = ExpressionExecutor::EvaluateScalar(context, *expr);
 	return make_uniq<BoundAtClause>(at_clause->Unit(), std::move(val));
 }
 
-vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identifier &schema_name,
+vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path,
                                                  bool default_schema_precedence) {
 	vector<CatalogSearchEntry> view_search_path;
 	auto &catalog_name = catalog.GetName();
-	if (!schema_name.empty()) {
-		view_search_path.emplace_back(catalog_name, schema_name);
+	if (!schema_path.empty()) {
+		view_search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema_path));
 	}
 	auto default_schema = catalog.GetDefaultSchema();
-	if (default_schema && schema_name.empty() && schema_name != *default_schema) {
+	if (default_schema && schema_path.empty() && !default_schema->empty()) {
 		view_search_path.emplace_back(catalog_name, *default_schema);
 	}
 	//! Signal that this catalog should be checked, regardless of the schema in the reference
@@ -135,7 +139,11 @@ vector<CatalogSearchEntry> Binder::GetSearchPath(Catalog &catalog, const Identif
 }
 
 void Binder::SetSearchPath(Catalog &catalog, const Identifier &schema) {
-	auto search_path = GetSearchPath(catalog, schema);
+	SetSearchPath(catalog, vector<Identifier> {schema});
+}
+
+void Binder::SetSearchPath(Catalog &catalog, const vector<Identifier> &schema_path) {
+	auto search_path = GetSearchPath(catalog, schema_path);
 	entry_retriever.SetSearchPath(std::move(search_path));
 }
 
@@ -149,6 +157,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 	BindingAlias binding_alias(ref.GetQualifiedName().Schema(), ref.Table());
 	auto ctebinding = GetCTEBinding(binding_alias);
 	if (ctebinding && ctebinding->CanBeReferenced()) {
+		if (ref.at_clause) {
+			// a CTE is bound once for all its references, so one reference cannot read another snapshot
+			throw BinderException(error_context,
+			                      "AT clause cannot be applied to the CTE %s, apply it to the tables inside the CTE",
+			                      ref.Table());
+		}
 		ctebinding->Reference();
 
 		// There is a CTE binding in the BindContext.
@@ -166,7 +180,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		BoundStatement result;
 		result.types = ctebinding->GetColumnTypes();
 		result.names = names;
-		result.plan = make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, names, is_recurring);
+		result.plan =
+		    make_uniq<LogicalCTERef>(index, ctebinding->GetIndex(), result.types, std::move(names), is_recurring);
 		return result;
 	}
 
@@ -213,9 +228,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		}
 
 		// Try autoloading an extension, then retry the replacement scan bind
-		auto full_path = ReplacementScan::GetFullPath(ref.GetQualifiedName().Catalog().GetIdentifierName(),
-		                                              ref.GetQualifiedName().Schema().GetIdentifierName(),
-		                                              ref.Table().GetIdentifierName());
+		auto full_path = ReplacementScan::GetFullPath(ref.GetQualifiedName());
 		auto extension_loaded = TryLoadExtensionForReplacementScan(context, full_path);
 		if (extension_loaded) {
 			replacement_scan_bind_result = BindWithReplacementScan(context, ref);
@@ -224,10 +237,10 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			}
 		}
 		auto &config = DBConfig::GetConfig(context);
-		if (context.config.use_replacement_scans && Settings::Get<EnableExternalAccessSetting>(config) &&
-		    ExtensionHelper::IsFullPath(full_path)) {
+		if (ClientConfig::GetConfig(context).use_replacement_scans &&
+		    Settings::Get<EnableExternalAccessSetting>(config) && ExtensionHelper::IsFullPath(full_path)) {
 			auto &fs = FileSystem::GetFileSystem(context);
-			if (!fs.IsDisabledForPath(full_path) && fs.FileExists(full_path)) {
+			if (!VirtualFileSystem::Get(context).IsDisabledForPath(full_path) && fs.FileExists(full_path)) {
 				throw BinderException(
 				    "No extension found that is capable of reading the file \"%s\"\n* If this file is a supported file "
 				    "format you can explicitly use the reader functions, such as read_csv, read_json or read_parquet",
@@ -238,9 +251,14 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// if we found a CTE that cannot be referenced that means that there is a circular reference
 		if (ctebinding) {
 			D_ASSERT(!ctebinding->CanBeReferenced());
+			if (ctebinding->IsRecursiveSelfReference()) {
+				throw BinderException(error_context,
+				                      "Recursive reference to CTE %s must not appear in its non-recursive term",
+				                      ref.Table());
+			}
 			throw BinderException(error_context,
-			                      "Circular reference to CTE %s, use WITH RECURSIVE to "
-			                      "use recursive CTEs.",
+			                      "Circular reference to CTE %s, recursive CTEs must use WITH RECURSIVE and have the "
+			                      "form <non-recursive term> UNION [ALL] <recursive term>",
 			                      ref.Table());
 		}
 		// could not find an alternative: bind again to get the error
@@ -266,17 +284,20 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		// TODO: bundle the type and name vector in a struct (e.g PackedColumnMetadata)
 		vector<LogicalType> table_types;
 		vector<Identifier> table_names;
-		vector<TableColumnType> table_categories;
 
-		vector<LogicalType> return_types;
-		vector<Identifier> return_names;
-		for (auto &col : table.GetColumns().Logical()) {
+		auto &columns = table.GetColumns();
+		table_types.reserve(columns.LogicalColumnCount());
+		table_names.reserve(columns.LogicalColumnCount());
+		for (auto &col : columns.Logical()) {
 			table_types.push_back(col.Type());
 			table_names.emplace_back(col.Name());
-			return_types.push_back(col.Type());
-			return_names.emplace_back(col.Name());
 		}
-		table_names = BindContext::AliasColumnNames(ref.Table(), table_names, ref.column_name_alias);
+		auto return_types = table_types;
+		auto return_names = table_names;
+		// the ColumnList of a table already deduplicates its column names
+		if (!ref.column_name_alias.empty()) {
+			table_names = BindContext::AliasColumnNames(ref.Table(), table_names, ref.column_name_alias);
+		}
 
 		virtual_column_map_t virtual_columns;
 		if (scan_function.get_virtual_columns) {
@@ -285,8 +306,11 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			virtual_columns = table.GetVirtualColumns();
 		}
 		auto logical_get =
-		    make_uniq<LogicalGet>(table_index, scan_function, std::move(bind_data), std::move(return_types),
-		                          std::move(return_names), std::move(virtual_columns));
+		    make_uniq<LogicalGet>(table_index, BoundTableFunction(scan_function), std::move(bind_data),
+		                          std::move(return_types), std::move(return_names), std::move(virtual_columns));
+		if (entry_at_clause) {
+			logical_get->at_clause = make_uniq<BoundAtClause>(entry_at_clause->Unit(), entry_at_clause->GetValue());
+		}
 		auto table_entry = logical_get->GetTable();
 		auto &col_ids = logical_get->GetMutableColumnIds();
 		if (!table_entry) {
@@ -295,14 +319,19 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
 		}
 		BoundStatement result;
-		result.types = table_types;
-		result.names = table_names;
+		result.types = std::move(table_types);
+		result.names = std::move(table_names);
 		result.plan = std::move(logical_get);
 		return result;
 	}
 	case CatalogType::VIEW_ENTRY: {
 		// the node is a view: get the query that the view represents
 		auto &view_catalog_entry = table_or_view->Cast<ViewCatalogEntry>();
+		if (!view_catalog_entry.ParentCatalog().IsSystemCatalog()) {
+			GetStatementProperties().RegisterDBRead(view_catalog_entry.ParentCatalog(), context);
+		}
+		// expanding nested views can take a long time, allow the query to be interrupted
+		context.InterruptCheck();
 		// We need to use a new binder for the view that doesn't reference any CTEs
 		// defined for this binder so there are no collisions between the CTEs defined
 		// for the view and for the current query
@@ -328,7 +357,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 
 		// when binding a view, we always look into the catalog/schema where the view is stored first
 		auto view_search_path =
-		    GetSearchPath(view_catalog_entry.ParentCatalog(), view_catalog_entry.ParentSchema().name, true);
+		    GetSearchPath(view_catalog_entry.ParentCatalog(), view_catalog_entry.ParentSchema().GetSchemaPath(), true);
 		view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 		// propagate the AT clause through the view
 		view_binder->entry_retriever.SetAtClause(entry_at_clause);
@@ -339,8 +368,12 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		if (!view_binder->correlated_columns.empty()) {
 			throw BinderException("Contents of view were altered - view bound correlated columns");
 		}
-		// update the view binding with the bound view information
-		view_catalog_entry.UpdateBinding(bound_child.types, bound_child.names);
+		if (GetBindingMode() == BindingMode::STANDARD_BINDING) {
+			// update the view binding with the bound view information
+			// skipped in other binding modes - e.g. in EXTRACT_NAMES mode tables bind as dummy columns,
+			// and storing those would corrupt the view's cached column information
+			view_catalog_entry.UpdateBinding(bound_child.types, bound_child.names);
+		}
 		auto root_index = bound_child.plan->GetRootIndex();
 		if (view_catalog_entry.security_type == ViewSecurityType::SECURE_VIEW) {
 			// wrap the plan of a secure view - this prevents the optimizer from pushing into the view

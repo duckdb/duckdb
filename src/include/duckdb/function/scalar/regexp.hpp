@@ -22,11 +22,14 @@ void ParseRegexOptions(const string &options, duckdb_re2::RE2::Options &result, 
                        bool *no_match_returns_input = nullptr);
 void ParseRegexOptions(const Value &options_str, RE2::Options &target, bool *global_replace = nullptr,
                        bool *no_match_returns_input = nullptr);
-void ParseGroupNameList(const string &function_name, const Value &list_val, const string &pattern_string,
-                        RE2::Options &options, bool require_constant_pattern, vector<string> &out_names,
-                        child_list_t<LogicalType> &out_struct_children);
+//! Whether the constant pattern is valid and preserves UTF-8 match boundaries.
+bool CanExtractUTF8(optional_ptr<const RE2> pattern);
+void ParseGroupNameList(const string &function_name, const Value &list_val, const RE2 &pattern,
+                        vector<string> &out_names, child_list_t<LogicalType> &out_struct_children);
 
 idx_t AdvanceOneUTF8Basic(const duckdb_re2::StringPiece &input, idx_t base);
+//! Throws if a regex result is not valid UTF-8
+void VerifyUTF8Result(const char *data, idx_t size);
 
 inline duckdb_re2::StringPiece CreateStringPiece(const string_t &input) {
 	return duckdb_re2::StringPiece(input.GetData(), input.GetSize());
@@ -38,7 +41,7 @@ struct RegexpExtractAll {
 	static void Execute(DataChunk &args, ExpressionState &state, Vector &result);
 	static unique_ptr<FunctionData> Bind(BindScalarFunctionInput &input);
 	static unique_ptr<FunctionLocalState> InitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-	                                                     FunctionData *bind_data);
+	                                                     optional_ptr<const FunctionData> bind_data);
 };
 
 struct RegexpBaseBindData : public FunctionData {
@@ -50,6 +53,9 @@ struct RegexpBaseBindData : public FunctionData {
 	string constant_string;
 	bool constant_pattern;
 
+	//! Returns nullptr for a nonconstant pattern; invalid patterns are returned without throwing.
+	unique_ptr<RE2> CompileConstantPattern() const;
+	unique_ptr<FunctionData> Copy() const override;
 	bool Equals(const FunctionData &other_p) const override;
 };
 
@@ -76,11 +82,10 @@ struct RegexpExtractAllStruct {
 	static void Execute(DataChunk &args, ExpressionState &state, Vector &result);
 	static unique_ptr<FunctionData> Bind(BindScalarFunctionInput &input);
 	static unique_ptr<FunctionLocalState> InitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-	                                                     FunctionData *bind_data);
+	                                                     optional_ptr<const FunctionData> bind_data);
 };
 
 struct RegexpMatchesBindData : public RegexpBaseBindData {
-	RegexpMatchesBindData(duckdb_re2::RE2::Options options, string constant_string, bool constant_pattern);
 	RegexpMatchesBindData(duckdb_re2::RE2::Options options, string constant_string, bool constant_pattern,
 	                      string range_min, string range_max, bool range_success);
 
@@ -167,7 +172,7 @@ public:
 };
 
 struct RegexLocalState : public FunctionLocalState {
-	explicit RegexLocalState(RegexpBaseBindData &info, bool extract_all = false)
+	explicit RegexLocalState(const RegexpBaseBindData &info, bool extract_all = false)
 	    : constant_pattern(duckdb_re2::StringPiece(info.constant_string.c_str(), info.constant_string.size()),
 	                       info.options) {
 		if (!constant_pattern.ok()) {
@@ -188,7 +193,7 @@ struct RegexLocalState : public FunctionLocalState {
 };
 
 unique_ptr<FunctionLocalState> RegexInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-                                                   FunctionData *bind_data);
+                                                   optional_ptr<const FunctionData> bind_data);
 unique_ptr<FunctionData> RegexpMatchesBind(BindScalarFunctionInput &input);
 
 } // namespace duckdb

@@ -1,0 +1,58 @@
+# name: test/sql/storage/checkpoint/skip_wal_append_failure.test
+# description: A WAL-skipping commit that fails its key check while appending releases its locks and reverts
+# group: [checkpoint]
+
+require skip_reload
+
+load {TEST_DIR}/skip_wal_append_failure.db
+
+statement ok
+SET checkpoint_on_shutdown = false;
+
+statement ok
+CREATE TABLE t(k BIGINT PRIMARY KEY, v VARCHAR);
+
+statement ok
+CHECKPOINT;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO t SELECT i, repeat('x', 50) || i FROM range(2000) r(i);
+
+statement ok con2
+INSERT INTO t VALUES (1999, 'winner');
+
+statement ok
+SET checkpoint_threshold = '1KB';
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 1024;
+
+statement error con1
+COMMIT;
+----
+PRIMARY KEY or UNIQUE constraint violation
+
+query II
+SELECT count(*), string_agg(v) FROM t;
+----
+1	winner
+
+# the next commit gets the locks and checkpoints instead of writing the WAL
+statement ok
+SET debug_checkpoint_abort = 'before_wal_flush';
+
+statement ok con1
+INSERT INTO t SELECT i, repeat('y', 50) || i FROM range(1999) r(i);
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+restart
+
+query II
+SELECT count(*), count(DISTINCT k) FROM t;
+----
+2000	2000

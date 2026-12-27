@@ -20,11 +20,15 @@ enum class ParserWorkload : uint8_t {
 	TPCH,
 	TPCDS,
 	FLUMMI,
-	AOC
+	AOC,
+	STRESS,
+	VALUES_LIST,
+	SET_OPERATION_CHAIN,
+	CTE_CHAIN
 };
 
 struct ParserBenchmarkState : public BenchmarkState {
-	ParserOptions options;
+	ParserOptions options = ParserOptions::Builtin();
 	vector<string> queries;
 	idx_t statements_parsed = 0;
 	idx_t parser_errors = 0;
@@ -42,7 +46,6 @@ public:
 	unique_ptr<BenchmarkState> Initialize(BenchmarkConfiguration &config) override {
 		auto state = make_uniq<ParserBenchmarkState>();
 		state->queries = LoadQueries();
-		state->options.compiled_grammar = CompiledGrammar::Create();
 		// Keep malformed-input backtracking under the runner's timeout in Run.
 		if (workload == ParserWorkload::MALFORMED_SELECT) {
 			return std::move(state);
@@ -156,10 +159,36 @@ public:
 			}
 			return query;
 		}
+		case ParserWorkload::SET_OPERATION_CHAIN: {
+			// one generated statement of about 100 KB: a UNION ALL of 2000 small selects
+			string query = "SELECT * FROM (";
+			for (idx_t i = 0; i < 2000; i++) {
+				if (i > 0) {
+					query += " UNION ALL ";
+				}
+				auto number = to_string(i);
+				query += "SELECT " + number + " AS a, 's" + number + "' AS b, " + number + ".5 AS c";
+			}
+			return query + ")";
+		}
+		case ParserWorkload::CTE_CHAIN: {
+			// one generated statement of about 30 KB: 300 CTEs, each with a list literal and a lambda
+			string query = "WITH ";
+			for (idx_t i = 0; i < 300; i++) {
+				if (i > 0) {
+					query += ", ";
+				}
+				query += "c" + to_string(i) + " AS (SELECT i AS k, i*" + to_string(i + 1) +
+				         " AS v, list_transform([1,2,3], lambda x: x+" + to_string(i) + ") AS l FROM range(10) t(i))";
+			}
+			return query + " SELECT count(*) FROM c299";
+		}
 		case ParserWorkload::TPCH:
 		case ParserWorkload::TPCDS:
 		case ParserWorkload::FLUMMI:
 		case ParserWorkload::AOC:
+		case ParserWorkload::STRESS:
+		case ParserWorkload::VALUES_LIST:
 			return StringUtil::Join(LoadQueries(), "\n");
 		default:
 			throw InternalException("Unknown parser benchmark workload");
@@ -213,6 +242,10 @@ private:
 		switch (workload) {
 		case ParserWorkload::FLUMMI:
 			return {ReadQuery("benchmark/recursive_cte/queries/performance/flummi_ray.sql")};
+		case ParserWorkload::STRESS:
+			return {ReadQuery("benchmark/micro/parser/parser_stress.sql")};
+		case ParserWorkload::VALUES_LIST:
+			return {ReadQuery("benchmark/micro/parser/parser_values_list.sql")};
 		case ParserWorkload::TPCH:
 			prefix = "extension/tpch/dbgen/queries/q";
 			break;
@@ -238,15 +271,19 @@ private:
 	idx_t statement_count;
 };
 
-ParserMicroBenchmark parser_keyword_identifiers("ParserKeywordIdentifiers", ParserWorkload::KEYWORD_IDENTIFIERS, 2000);
-ParserMicroBenchmark parser_wide_select("ParserWideSelect", ParserWorkload::WIDE_SELECT, 500);
-ParserMicroBenchmark parser_nested_expressions("ParserNestedExpressions", ParserWorkload::NESTED_EXPRESSIONS, 1000);
-ParserMicroBenchmark parser_malformed_select("ParserMalformedSelect", ParserWorkload::MALFORMED_SELECT, 1000, 0);
-ParserMicroBenchmark parser_statements("ParserStatements", ParserWorkload::STATEMENTS, 1000, 32);
-ParserMicroBenchmark parser_tpch("ParserTPCH", ParserWorkload::TPCH, 50);
-ParserMicroBenchmark parser_tpcds("ParserTPCDS", ParserWorkload::TPCDS, 10);
-ParserMicroBenchmark parser_flummi("ParserFlummi", ParserWorkload::FLUMMI, 5);
-ParserMicroBenchmark parser_aoc("ParserAoC", ParserWorkload::AOC, 10);
+ParserMicroBenchmark parser_keyword_identifiers("ParserKeywordIdentifiers", ParserWorkload::KEYWORD_IDENTIFIERS, 650);
+ParserMicroBenchmark parser_wide_select("ParserWideSelect", ParserWorkload::WIDE_SELECT, 55);
+ParserMicroBenchmark parser_nested_expressions("ParserNestedExpressions", ParserWorkload::NESTED_EXPRESSIONS, 250);
+ParserMicroBenchmark parser_malformed_select("ParserMalformedSelect", ParserWorkload::MALFORMED_SELECT, 400, 0);
+ParserMicroBenchmark parser_statements("ParserStatements", ParserWorkload::STATEMENTS, 700, 32);
+ParserMicroBenchmark parser_tpch("ParserTPCH", ParserWorkload::TPCH, 12);
+ParserMicroBenchmark parser_tpcds("ParserTPCDS", ParserWorkload::TPCDS, 1);
+ParserMicroBenchmark parser_flummi("ParserFlummi", ParserWorkload::FLUMMI, 1);
+ParserMicroBenchmark parser_aoc("ParserAoC", ParserWorkload::AOC, 2);
+ParserMicroBenchmark parser_stress("ParserStress", ParserWorkload::STRESS, 7);
+ParserMicroBenchmark parser_values_list("ParserValuesList", ParserWorkload::VALUES_LIST, 8);
+ParserMicroBenchmark parser_set_operation_chain("ParserSetOperationChain", ParserWorkload::SET_OPERATION_CHAIN, 13);
+ParserMicroBenchmark parser_cte_chain("ParserCTEChain", ParserWorkload::CTE_CHAIN, 24);
 
 struct ParserGrammarConstructionState : public BenchmarkState {
 	idx_t grammars_constructed = 0;
@@ -303,7 +340,7 @@ public:
 	}
 
 private:
-	static constexpr idx_t ITERATIONS = 500;
+	static constexpr idx_t ITERATIONS = 250;
 };
 
 ParserGrammarConstructionBenchmark parser_grammar_construction;

@@ -1,0 +1,78 @@
+# name: test/sql/function/timestamp/test_icu_strftime_specifiers.test
+# description: ICU strftime writes every specifier as the built-in strftime of TIMESTAMP does
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'UTC';
+
+# year, ISO week and leap year boundaries, and years beyond 9999, at hours around noon and midnight
+statement ok
+CREATE TABLE stamps AS
+SELECT (d + INTERVAL (h) HOUR + INTERVAL 123456 MICROSECOND)::TIMESTAMP AS ts
+FROM (
+	SELECT unnest([
+		DATE '1700-02-27', DATE '1899-12-30', DATE '1999-12-26', DATE '2004-12-26', DATE '2008-12-27',
+		DATE '2020-12-27', DATE '2024-02-27', DATE '2026-11-27', DATE '9999-12-28', DATE '12345-12-28',
+		DATE '290000-12-27'
+	]) AS start
+) s, range(0, 10) r(i), (VALUES (0), (1), (11), (12), (13), (23)) hours(h), LATERAL (SELECT start + i::INTEGER AS d);
+
+query I
+SELECT count(*) FROM stamps
+----
+660
+
+# the built-in strftime takes a constant format
+foreach fmt %a %A %w %u %d %-d %b %h %B %m %-m %y %-y %Y %G %H %-H %I %-I %p %M %-M %S %-S %n %f %g %j %-j %U %W %V %c %x %X %T %% 100%%
+
+query II
+SELECT ts, strftime(ts::TIMESTAMPTZ, '{fmt}') FROM stamps
+WHERE strftime(ts::TIMESTAMPTZ, '{fmt}') IS DISTINCT FROM strftime(ts, '{fmt}')
+ORDER BY ALL
+LIMIT 10
+----
+
+endloop
+
+query II
+SELECT ts, strftime(ts::TIMESTAMPTZ, 'week %V of %G, %-j/%j') FROM stamps
+WHERE strftime(ts::TIMESTAMPTZ, 'week %V of %G, %-j/%j') IS DISTINCT FROM strftime(ts, 'week %V of %G, %-j/%j')
+ORDER BY ALL
+LIMIT 10
+----
+
+query II
+SELECT ts, strftime(ts::TIMESTAMPTZ, '%A, %-d %B %Y %I:%M:%S.%g %p') FROM stamps
+WHERE strftime(ts::TIMESTAMPTZ, '%A, %-d %B %Y %I:%M:%S.%g %p') IS DISTINCT FROM strftime(ts, '%A, %-d %B %Y %I:%M:%S.%g %p')
+ORDER BY ALL
+LIMIT 10
+----
+
+# the offset and zone name come from the time zone
+statement ok
+SET TimeZone = 'Asia/Kolkata';
+
+query I
+SELECT strftime(TIMESTAMPTZ '2026-11-27 10:30:00+00', '%Y-%m-%d %H:%M %z %Z')
+----
+2026-11-27 16:00 +05:30 Asia/Kolkata
+
+statement error
+SELECT strftime(TIMESTAMPTZ '2026-11-27 10:30:00+00', '%Q')
+----
+Failed to parse format specifier %Q: Unrecognized format for strftime/strptime: %Q
+
+statement error
+SELECT strftime(TIMESTAMPTZ '2026-11-27 10:30:00+00', '%')
+----
+Failed to parse format specifier %: Trailing format character %
+
+statement error
+SELECT strftime(TIMESTAMPTZ '2026-11-27 10:30:00+00', '%-q')
+----
+Unrecognized format for strftime/strptime: %-q

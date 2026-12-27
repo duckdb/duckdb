@@ -35,26 +35,21 @@ private:
 
 public:
 	//! Get a new Node256Leaf handle and initialize the leaf.
-	static NodeHandle New(ART &art, NodePtr &node);
+	static NodeHandle New(ART &art, NodePtr &node_ptr);
 
 	//! Insert a byte.
-	static void InsertByte(ART &art, NodePtr &node, const uint8_t byte);
+	static void InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 	//! Delete a byte.
-	static void DeleteByte(ART &art, NodePtr &node, const uint8_t byte);
+	static void DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte);
 
 	//! Returns true, if the byte exists, else false.
 	bool HasByte(const uint8_t byte) const;
 
-	//! Returns a pointer to the bytes in the leaf.
-	//! The pointer data is valid as long as the arena is valid.
-	array_ptr<uint8_t> GetBytes(ArenaAllocator &arena);
-
-	//! Get the first byte greater or equal to the byte.
-	//! Returns true, if such a byte exists, else false.
-	bool GetNextByte(uint8_t &byte) const;
+	//! Copies the bytes of the leaf into bytes in ascending order, and returns their count.
+	idx_t GetBytes(array_ptr<uint8_t> bytes) const;
 
 private:
-	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf, NodePtr &node15_leaf);
+	static void GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr);
 };
 
 } // namespace duckdb

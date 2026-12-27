@@ -1,0 +1,99 @@
+# name: test/optimizer/statistics/finite_filter_cardinality.test
+# description: Estimate finite same-column filters using the current value domain
+# group: [statistics]
+
+statement ok
+CREATE TABLE finite_values AS
+SELECT (i % 4)::INTEGER k, ((i // 4) % 4)::INTEGER m FROM range(256) t(i);
+
+statement ok
+ANALYZE finite_values;
+
+query I
+SELECT count(*) FROM finite_values WHERE k IN (1,3);
+----
+128
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM finite_values WHERE k IN (1,3);
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "128".*
+
+# Reversed comparisons and repeated literals describe the same two values.
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM finite_values WHERE 1=k OR 3=k OR k=1;
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "128".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM finite_values WHERE k IN (1,3,NULL);
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "128".*
+
+# A row-count bound is not observed distinct-value evidence.
+# Keep the fallback when range supplies only a cardinality-derived domain.
+query I
+SELECT count(*) FROM range(4) t(k) WHERE k IN (1,3);
+----
+2
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM range(4) t(k) WHERE k IN (1,3);
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "1".*
+
+# A consumer of an already-filtered CTE uses its current two-value domain.
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k FROM finite_values)
+SELECT k FROM a WHERE k IN (1,3);
+----
+physical_plan	<REGEX>:(?s).*"CTE_SCAN"[^}]*"Estimated Cardinality": "128".*"CTE Name": "a"[^}]*"Estimated Cardinality": "128".*
+
+query II
+EXPLAIN (FORMAT JSON)
+WITH a AS MATERIALIZED (SELECT k FROM finite_values)
+SELECT k,count(*) FROM a WHERE k IN (1,3) GROUP BY k;
+----
+physical_plan	<REGEX>:(?s).*"Groups": "#0"[^}]*"Estimated Cardinality": "2".*
+
+# Independent columns must not be treated as alternatives from one finite domain.
+query I
+SELECT count(*) FROM finite_values WHERE k=1 OR m=3;
+----
+112
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k,m FROM finite_values WHERE k=1 OR m=3;
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "51".*
+
+query I
+WITH a AS MATERIALIZED (SELECT k,m FROM finite_values WHERE k IN (1,3))
+SELECT count(*) FROM a WHERE m IN (1,3);
+----
+64
+
+query I
+SELECT count(*) FROM finite_values WHERE k IN (NULL,NULL);
+----
+0
+
+# A large distinct count does not show how frequent the selected literals are.
+# Retain the existing row fallback when the uniform estimate would be smaller.
+statement ok
+CREATE TABLE finite_skew AS
+SELECT (CASE WHEN i < 512 THEN 0 ELSE i END)::INTEGER k FROM range(1024) t(i);
+
+statement ok
+ANALYZE finite_skew;
+
+query I
+SELECT count(*) FROM finite_skew WHERE k IN (0,512);
+----
+513
+
+query II
+EXPLAIN (FORMAT JSON) SELECT k FROM finite_skew WHERE k IN (0,512);
+----
+physical_plan	<REGEX>:(?s).*"Estimated Cardinality": "204".*

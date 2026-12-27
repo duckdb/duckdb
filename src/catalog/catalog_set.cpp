@@ -1,4 +1,6 @@
 #include "duckdb/catalog/catalog_set.hpp"
+#include "duckdb/catalog/default/default_generator.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -13,6 +15,7 @@
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/catalog/catalog_entry/dependency/dependency_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -24,11 +27,18 @@
 
 namespace duckdb {
 
+//! Counts the write with the statement of the client that performs it, if any
+static void CountWrite(CatalogTransaction &transaction) {
+	if (transaction.context) {
+		transaction.context->CountWrite();
+	}
+}
+
 void CatalogEntryMap::AddEntry(unique_ptr<CatalogEntry> entry) {
 	auto name = entry->name;
 
 	if (entries.find(name) != entries.end()) {
-		throw InternalException("Entry with name \"%s\" already exists", name);
+		throw InternalException("Entry with name %s already exists", name);
 	}
 	entries.insert(make_pair(name, std::move(entry)));
 }
@@ -38,7 +48,7 @@ void CatalogEntryMap::UpdateEntry(unique_ptr<CatalogEntry> catalog_entry) {
 
 	auto entry = entries.find(name);
 	if (entry == entries.end()) {
-		throw InternalException("Entry with name \"%s\" does not exist", name);
+		throw InternalException("Entry with name %s does not exist", name);
 	}
 
 	auto existing = std::move(entry->second);
@@ -54,7 +64,7 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	auto &name = entry.name;
 	auto chain = GetEntry(name);
 	if (!chain) {
-		throw InternalException("Attempting to drop entry with name \"%s\" but no chain with that name exists", name);
+		throw InternalException("Attempting to drop entry with name %s but no chain with that name exists", name);
 	}
 	auto child = entry.TakeChild();
 	if (!entry.HasParent()) {
@@ -84,6 +94,9 @@ optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
 		return nullptr;
 	}
 	return entry->second.get();
+}
+
+CatalogSet::CatalogSet(Catalog &catalog_p) : CatalogSet(catalog_p, nullptr) {
 }
 
 CatalogSet::CatalogSet(Catalog &catalog_p, unique_ptr<DefaultGenerator> defaults)
@@ -118,7 +131,7 @@ bool CatalogSet::VerifyVacancy(CatalogTransaction transaction, CatalogEntry &ent
 		// A transaction that is not visible to our snapshot has already made a change to this entry.
 		// Because of Catalog limitations we can't push our change on this, even if the change was made by another
 		// active transaction that might end up being aborted. So we have to cancel this transaction.
-		throw TransactionException("Catalog write-write conflict on create with \"%s\"", entry.name);
+		throw TransactionException("Catalog write-write conflict on create with %s", entry.name);
 	}
 	// The entry is visible to our snapshot
 	if (!entry.deleted) {
@@ -132,17 +145,20 @@ static bool IsDependencyEntry(CatalogEntry &entry) {
 }
 
 void CatalogSet::CheckCatalogEntryInvariants(CatalogEntry &value, const Identifier &name) {
+	if (name.empty()) {
+		// only columns can have an empty name
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(value.type));
+	}
 	if (value.internal && !catalog.IsSystemCatalog() && name != DEFAULT_SCHEMA) {
-		throw InternalException("Attempting to create internal entry \"%s\" in non-system catalog - internal entries "
+		throw InternalException("Attempting to create internal entry %s in non-system catalog - internal entries "
 		                        "can only be created in the system catalog",
 		                        name);
 	}
 	if (!value.internal) {
 		if (!value.temporary && catalog.IsSystemCatalog() && !IsDependencyEntry(value)) {
-			throw InternalException(
-			    "Attempting to create non-internal entry \"%s\" in system catalog - the system catalog "
-			    "can only contain internal entries",
-			    name);
+			throw InternalException("Attempting to create non-internal entry %s in system catalog - the system catalog "
+			                        "can only contain internal entries",
+			                        name);
 		}
 		if (value.temporary && !catalog.IsTemporaryCatalog()) {
 			throw InternalException("Attempting to create temporary entry %s in non-temporary catalog", name);
@@ -193,6 +209,7 @@ bool CatalogSet::CreateEntryInternal(CatalogTransaction transaction, const Ident
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -201,6 +218,10 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
                              const LogicalDependencyList &dependencies) {
 	CheckCatalogEntryInvariants(*value, name);
 
+	if (GetEntry(transaction, name)) {
+		// a taken name leaves the entry and its dependencies unwritten
+		return false;
+	}
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
@@ -275,6 +296,10 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	auto &original_name = old.name;
 
 	auto &context = *transaction.context;
+	if (new_name.empty()) {
+		old.UndoAlter(context, alter_info);
+		throw CatalogException("Empty %s name not supported", CatalogTypeToString(old.type));
+	}
 	auto entry_value = map.GetEntry(new_name);
 	if (entry_value) {
 		auto &existing_entry = GetEntryForTransaction(transaction, *entry_value);
@@ -339,13 +364,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// If this ALTER produced a new DuckTableEntry, refresh the LocalTableStorage's table_entry
 	// pointer so that commit-time Flush pushes an AppendInfo referencing the current DuckTableEntry.
 	if (transaction.context && value->type == CatalogType::TABLE_ENTRY) {
-		auto &tce = value->Cast<TableCatalogEntry>();
-		if (tce.IsDuckTable()) {
-			auto &new_entry = tce.Cast<DuckTableEntry>();
-			auto &new_storage = new_entry.GetStorage();
+		auto new_entry = value->Cast<TableCatalogEntry>().TryGetDuckTableEntry();
+		if (new_entry) {
+			auto &new_storage = new_entry->GetStorage();
 			auto lstorage = LocalStorage::Get(*transaction.context, new_storage.db).GetStorage(new_storage);
 			if (lstorage) {
-				lstorage->table_entry = &new_entry;
+				lstorage->table_entry = new_entry;
 			}
 		}
 	}
@@ -357,7 +381,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 
 	// fetch the entry again before doing the modification
 	// this will catch any write-write conflicts between transactions
+	auto original_entry = entry.get();
 	entry = GetEntryInternal(transaction, name);
+	if (!entry || entry.get() != original_entry) {
+		// a connection that shares the transaction changed the entry in the meantime
+		throw TransactionException("Catalog write-write conflict on alter with %s", name);
+	}
 
 	// Mark this entry as being created by this transaction
 	value->timestamp = transaction.GetTransactionId();
@@ -376,16 +405,20 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// push the old entry in the undo buffer for this transaction
 	unique_ptr<CatalogEntry> entry_to_destroy;
 	if (transaction.transaction) {
-		// serialize the AlterInfo into a temporary buffer
-		MemoryStream stream(Allocator::Get(*transaction.db));
-		BinarySerializer serializer(stream);
+		// serialize the AlterInfo into a temporary buffer: it is read back in memory and written to the WAL with the
+		// database's own options, so it must round-trip everything an alter can carry. This copy no longer rejects
+		// content the database's storage version cannot represent: such feature gates belong in AlterEntry
+		MemoryStream stream(Allocator::Get(transaction.db));
+		SerializationOptions options;
+		options.storage_compatibility = StorageCompatibility::Latest();
+		BinarySerializer serializer(stream, options);
 		serializer.Begin();
-		serializer.WriteProperty(100, "column_name", alter_info.GetColumnName());
 		serializer.WriteProperty(101, "alter_info", &alter_info);
 		serializer.End();
 
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
+		CountWrite(transaction);
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -446,6 +479,7 @@ bool CatalogSet::DropEntryInternal(CatalogTransaction transaction, const Identif
 	if (transaction.transaction) {
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, value_ptr->Child());
+		CountWrite(transaction);
 	}
 	return true;
 }
@@ -465,7 +499,8 @@ bool CatalogSet::DropEntry(ClientContext &context, const Identifier &name, bool 
 }
 
 //! Verify that the object referenced by the dependency still exists when we commit the dependency
-void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, CatalogEntry &entry) {
+void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, VisibilityBound visibility_bound,
+                                             CatalogEntry &entry) {
 	auto &duck_catalog = GetCatalog();
 
 	// Make sure that we don't see any uncommitted changes
@@ -474,18 +509,19 @@ void CatalogSet::VerifyExistenceOfDependency(transaction_t commit_id, CatalogEnt
 	// This will allow us to see all committed changes made before this COMMIT happened
 	CatalogTransaction commit_transaction(duck_catalog.GetDatabase(), transaction_id,
 	                                      VisibilityBound::Through(commit_id));
+	// Earlier writes in this transaction have already received their commit timestamp.
+	CatalogTransaction snapshot_transaction(duck_catalog.GetDatabase(), commit_id, visibility_bound);
 
 	D_ASSERT(entry.type == CatalogType::DEPENDENCY_ENTRY);
 	auto &dep = entry.Cast<DependencyEntry>();
-	duck_catalog.GetDependencyManager()->VerifyExistence(commit_transaction, dep);
+	duck_catalog.GetDependencyManager()->VerifyExistence(commit_transaction, snapshot_transaction, dep);
 }
 
 //! Verify that no dependencies creations were committed since our transaction started, that reference the entry we're
 //! dropping
-void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
+void CatalogSet::VerifyCommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
 	auto &duck_catalog = GetCatalog();
 
-	entry.OnDrop();
 	// Make sure that we don't see any uncommitted changes
 	auto transaction_id = MAX_TRANSACTION_ID;
 	D_ASSERT(IsCommitted(commit_id));
@@ -494,6 +530,11 @@ void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_
 	                                      VisibilityBound::Before(commit_id));
 
 	duck_catalog.GetDependencyManager()->VerifyCommitDrop(commit_transaction, visibility_bound, entry);
+}
+
+void CatalogSet::CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry) {
+	entry.OnDrop();
+	VerifyCommitDrop(commit_id, visibility_bound, entry);
 }
 
 DuckCatalog &CatalogSet::GetCatalog() {
@@ -553,28 +594,43 @@ CatalogEntry &CatalogSet::GetEntryForTransaction(CatalogTransaction transaction,
 	return entry.get();
 }
 
-CatalogEntry &CatalogSet::GetCommittedEntry(CatalogEntry &current) {
-	reference<CatalogEntry> entry(current);
-	while (entry.get().HasChild()) {
-		if (IsCommitted(entry.get().timestamp.load())) {
-			// this entry is committed: use it
-			break;
-		}
-		entry = entry.get().Child();
-	}
-	return entry.get();
-}
-
 SimilarCatalogEntry CatalogSet::SimilarEntry(CatalogTransaction transaction, const Identifier &name) {
-	unique_lock<mutex> lock(catalog_lock);
-	CreateDefaultEntries(transaction, lock);
+	// Snapshot candidate names under the lock so similarity scoring (and container cleanup) runs without holding it.
+	// Include uncreated default entries without creating them (creating a default view parses and binds its SQL).
+	vector<Identifier> candidates;
+	vector<Identifier> default_entries;
+	{
+		lock_guard<mutex> lock(catalog_lock);
+		auto &entries = map.Entries();
+		if (defaults && !defaults->created_all_entries) {
+			default_entries = defaults->GetDefaultEntries();
+		}
+		if (entries.empty()) {
+			candidates = std::move(default_entries);
+		} else {
+			candidates.reserve(entries.size() + default_entries.size());
+			for (auto &kv : entries) {
+				candidates.push_back(kv.first);
+			}
+			for (auto &default_entry : default_entries) {
+				if (!map.GetEntry(default_entry)) {
+					candidates.push_back(std::move(default_entry));
+				}
+			}
+		}
+	}
+	if (candidates.empty()) {
+		return SimilarCatalogEntry();
+	}
 
+	// Break score ties in map order so results match having created the defaults.
 	SimilarCatalogEntry result;
-	for (auto &kv : map.Entries()) {
-		auto entry_score = StringUtil::SimilarityRating(kv.first.GetIdentifierName(), name.GetIdentifierName());
-		if (entry_score > result.score) {
+	auto &target = name.GetIdentifierName();
+	for (auto &candidate : candidates) {
+		auto entry_score = StringUtil::SimilarityRating(candidate.GetIdentifierName(), target);
+		if (entry_score > result.score || (entry_score == result.score && result.Found() && candidate < result.name)) {
 			result.score = entry_score;
-			result.name = Identifier(kv.first.GetIdentifierName());
+			result.name = std::move(candidate);
 		}
 	}
 	return result;
@@ -776,9 +832,8 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	CreateDefaultEntries(transaction, lock);
 
 	auto &entries = map.Entries();
-	auto it = entries.lower_bound(prefix);
-	auto end = entries.upper_bound(Identifier(prefix.GetIdentifierName() + char(255)));
-	for (; it != end; it++) {
+	auto &prefix_str = prefix.GetIdentifierName();
+	for (auto it = entries.lower_bound(prefix); it != entries.end() && it->first.StartsWith(prefix_str); ++it) {
 		auto &entry = *it->second;
 		auto &entry_for_transaction = GetEntryForTransaction(transaction, entry);
 		if (!entry_for_transaction.deleted) {
@@ -787,27 +842,43 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	}
 }
 
-void CatalogSet::Scan(const std::function<void(CatalogEntry &)> &callback) {
+void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEntry &)> &callback) {
 	// lock the catalog set
 	lock_guard<mutex> lock(catalog_lock);
+	CatalogTransaction transaction(catalog.GetDatabase(), MAX_TRANSACTION_ID, bound);
 	for (auto &kv : map.Entries()) {
-		auto &entry = *kv.second;
-		auto &committed_entry = GetCommittedEntry(entry);
-		if (!committed_entry.deleted) {
-			callback(committed_entry);
+		auto &entry = GetEntryForTransaction(transaction, *kv.second);
+		if (!entry.deleted) {
+			callback(entry);
 		}
 	}
 }
 
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
+	if (defaults && !defaults->created_all_entries) {
+		// Materialize the current generator's entries before replacing it, so that built-in default entries
+		// (e.g. the default coordinate systems) remain resolvable regardless of extension load order
+		auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+		for (auto &default_entry : defaults->GetDefaultEntries()) {
+			if (map.GetEntry(default_entry)) {
+				continue;
+			}
+			auto entry = defaults->CreateDefaultEntry(transaction, default_entry);
+			if (!entry) {
+				// this generator requires a client context to create its entries - we cannot materialize them here
+				continue;
+			}
+			CreateCommittedEntry(std::move(entry));
+		}
+	}
 	defaults = std::move(defaults_p);
 }
 
 void CatalogSet::Verify(Catalog &catalog_p) {
 	D_ASSERT(&catalog_p == &catalog);
 	vector<reference<CatalogEntry>> entries;
-	Scan([&](CatalogEntry &entry) { entries.push_back(entry); });
+	Scan(VisibilityBound::AllCommitted(), [&](CatalogEntry &entry) { entries.push_back(entry); });
 	for (auto &entry : entries) {
 		entry.get().Verify(catalog_p);
 	}

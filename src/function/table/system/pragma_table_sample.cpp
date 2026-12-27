@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
@@ -11,6 +12,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 
@@ -33,7 +35,11 @@ struct DuckDBTableSampleOperatorData : public GlobalTableFunctionState {
 static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, TableFunctionBindInput &input,
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	// look up the table name in the catalog
-	auto qname = QualifiedName::Parse(input.inputs[0].GetValue<string>());
+	QualifiedName qname;
+	string error;
+	if (!QualifiedName::TryParse(input.inputs[0].GetValue<string>(), qname, error)) {
+		throw ParserException(error);
+	}
 	CatalogEntryRetriever retriever(context);
 	qname = Binder::BindTableName(retriever, qname);
 
@@ -42,14 +48,9 @@ static unique_ptr<FunctionData> DuckDBTableSampleBind(ClientContext &context, Ta
 		throw NotImplementedException("Invalid Catalog type passed to table_sample()");
 	}
 	auto &table_entry = entry.Cast<TableCatalogEntry>();
-	auto types = table_entry.GetTypes();
-	for (auto &type : types) {
-		return_types.push_back(type);
-	}
-	for (idx_t i = 0; i < types.size(); i++) {
-		auto logical_index = LogicalIndex(i);
-		auto &col = table_entry.GetColumn(logical_index);
-		names.push_back(col.GetName());
+	for (auto &col : table_entry.GetColumns().Physical()) {
+		return_types.push_back(col.Type());
+		names.push_back(col.Name());
 	}
 
 	Binder::RegisterEntryRead(input.binder, context, entry);
@@ -89,8 +90,12 @@ static void DuckDBTableSampleFunction(ClientContext &context, TableFunctionInput
 }
 
 void DuckDBTableSample::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_table_sample", {LogicalType::VARCHAR}, DuckDBTableSampleFunction,
-	                              DuckDBTableSampleBind, DuckDBTableSampleInit));
+	TableFunction table_sample_fun("duckdb_table_sample",
+	                               FunctionSignature().AddPositionalOnly("table_name", LogicalType::VARCHAR),
+	                               DuckDBTableSampleFunction, DuckDBTableSampleBind, DuckDBTableSampleInit);
+	// returns a random sample per execution
+	table_sample_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(table_sample_fun));
 }
 
 } // namespace duckdb

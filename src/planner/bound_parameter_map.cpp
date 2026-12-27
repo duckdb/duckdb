@@ -8,13 +8,24 @@ BoundParameterMap::BoundParameterMap(identifier_map_t<BoundParameterData> &param
     : parameter_data(parameter_data) {
 }
 
+BoundParameterMap::BoundParameterMap(identifier_map_t<BoundParameterData> &parameter_data,
+                                     const identifier_map_t<LogicalType> &parameter_types)
+    : parameter_data(parameter_data), parameter_types(&parameter_types) {
+}
+
 LogicalType BoundParameterMap::GetReturnType(const Identifier &identifier) {
 	D_ASSERT(!identifier.empty());
 	auto it = parameter_data.find(identifier);
-	if (it == parameter_data.end()) {
-		return LogicalTypeId::UNKNOWN;
+	if (it != parameter_data.end()) {
+		return it->second.return_type;
 	}
-	return it->second.return_type;
+	if (parameter_types) {
+		auto type = parameter_types->find(identifier);
+		if (type != parameter_types->end()) {
+			return type->second;
+		}
+	}
+	return LogicalTypeId::UNKNOWN;
 }
 
 bound_parameter_map_t *BoundParameterMap::GetParametersPtr() {
@@ -42,7 +53,7 @@ shared_ptr<BoundParameterData> BoundParameterMap::CreateOrGetData(const Identifi
 	return entry->second;
 }
 
-unique_ptr<BoundParameterExpression> BoundParameterMap::BindParameterExpression(ParameterExpression &expr) {
+unique_ptr<BoundParameterExpression> BoundParameterMap::BindParameterExpression(const ParameterExpression &expr) {
 	auto &identifier = expr.Identifier();
 	D_ASSERT(!parameter_data.count(identifier));
 
@@ -50,10 +61,9 @@ unique_ptr<BoundParameterExpression> BoundParameterMap::BindParameterExpression(
 	// We return a shared pointer to an object that will get populated with a Value later
 	// When the BoundParameterExpression gets executed, this will be used to get the corresponding value
 	auto param_data = CreateOrGetData(identifier);
-	auto bound_expr = make_uniq<BoundParameterExpression>(identifier);
+	auto bound_expr = make_uniq<BoundParameterExpression>(identifier, expr.GetAlias());
 
 	bound_expr->ParameterDataMutable() = param_data;
-	bound_expr->SetAlias(expr.GetAlias());
 
 	auto param_type = param_data->return_type;
 	auto identifier_type = GetReturnType(identifier);

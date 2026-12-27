@@ -1,4 +1,6 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -7,6 +9,7 @@
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -21,7 +24,7 @@ struct TestVectorTypesData : public GlobalTableFunctionState {
 	}
 
 	vector<unique_ptr<DataChunk>> entries;
-	idx_t offset;
+	atomic<idx_t> offset;
 };
 
 struct TestVectorInfo {
@@ -329,14 +332,26 @@ void TestVectorTypesFunction(ClientContext &context, TableFunctionInput &data_p,
 		return;
 	}
 	output.Reference(*data.entries[data.offset]);
-	data.offset++;
+	data.offset.fetch_add(1, std::memory_order_relaxed);
+}
+
+static double TestVectorTypesProgress(ClientContext &context, const FunctionData *bind_data,
+                                      const GlobalTableFunctionState *global_state) {
+	auto &data = global_state->Cast<TestVectorTypesData>();
+	if (data.entries.empty()) {
+		return 100.0;
+	}
+	return 100.0 * static_cast<double>(data.offset) / static_cast<double>(data.entries.size());
 }
 
 void TestVectorTypesFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction test_vector_types("test_vector_types", {LogicalType::ANY}, TestVectorTypesFunction,
-	                                TestVectorTypesBind, TestVectorTypesInit);
-	test_vector_types.SetVarArgs(LogicalType::ANY);
-	test_vector_types.named_parameters["all_flat"] = LogicalType::BOOLEAN;
+	TableFunction test_vector_types("test_vector_types",
+	                                FunctionSignature().AddPositionalOnly("column", LogicalType::ANY),
+	                                TestVectorTypesFunction, TestVectorTypesBind, TestVectorTypesInit);
+	test_vector_types.GetSignature()
+	    .AddArgs("args", LogicalType::ANY)
+	    .WithTypedKwargs("options", [](TypedKwargs &options) { options.Add("all_flat", LogicalType::BOOLEAN); });
+	test_vector_types.table_scan_progress = TestVectorTypesProgress;
 
 	set.AddFunction(std::move(test_vector_types));
 }

@@ -392,22 +392,17 @@ template <class T>
 struct AlpDecompression {
 	static void Decompress(const_data_ptr_t for_encoded, T *output, idx_t count,
 	                       AlpConstants::FACTOR_TYPE vector_factor, AlpConstants::EXPONENT_TYPE vector_exponent,
-	                       AlpConstants::EXCEPTIONS_COUNT_TYPE exceptions_count, T *exceptions,
-	                       const AlpConstants::EXCEPTION_POSITION_TYPE *exceptions_positions,
+	                       AlpConstants::EXCEPTIONS_COUNT_TYPE exceptions_count, const_data_ptr_t exceptions,
+	                       const_data_ptr_t exceptions_positions,
 	                       AlpConstants::FRAME_OF_REFERENCE_TYPE frame_of_reference,
 	                       AlpConstants::BIT_WIDTH_TYPE bit_width) {
 		AlpEncodingIndices encoding_indices = {vector_exponent, vector_factor};
 
 		// Bit Unpacking
-		uint64_t for_decoded[AlpConstants::ALP_VECTOR_SIZE] = {0};
-		if (bit_width > 0) {
-			BitpackingPrimitives::UnPackBuffer<uint64_t>(data_ptr_cast(for_decoded), for_encoded, count, bit_width);
-		}
-
-		// unFOR
-		for (idx_t i = 0; i < count; i++) {
-			for_decoded[i] += frame_of_reference;
-		}
+		uint64_t for_decoded[AlpConstants::ALP_VECTOR_SIZE];
+		BitpackingPrimitives::UnPackBufferWithFrame<uint64_t>(data_ptr_cast(for_decoded), for_encoded,
+		                                                      BitpackingPrimitives::RoundUpToAlgorithmGroupSize(count),
+		                                                      bit_width, frame_of_reference);
 
 		// Decoding
 		for (idx_t i = 0; i < count; i++) {
@@ -417,7 +412,9 @@ struct AlpDecompression {
 
 		// Exceptions Patching
 		for (idx_t i = 0; i < exceptions_count; i++) {
-			output[exceptions_positions[i]] = static_cast<T>(exceptions[i]);
+			auto pos = Load<AlpConstants::EXCEPTION_POSITION_TYPE>(exceptions_positions +
+			                                                       i * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE));
+			output[pos] = Load<T>(exceptions + i * sizeof(T));
 		}
 	}
 };

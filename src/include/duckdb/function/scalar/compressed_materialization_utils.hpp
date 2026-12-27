@@ -23,6 +23,12 @@ struct CMUtils {
 
 	static unique_ptr<FunctionData> Bind(BindScalarFunctionInput &input);
 	static CMExpressionType GetExpressionType(const BoundFunctionExpression &expression);
+	//! The input wrapped by a compressed materialization expression, or nullptr for any other expression
+	static optional_ptr<const Expression> GetWrappedInput(const Expression &expression);
+	//! Whether the expression compresses its input, which only the statistics of the input where it was placed allow
+	static bool CompressesInput(const Expression &expression);
+	//! Replace matching integral and string decompress(compress(input)) pairs by their original input.
+	static void FoldCompressionRoundTrips(unique_ptr<Expression> &expr);
 	static void MarkCast(BoundFunctionExpression &expression);
 
 private:

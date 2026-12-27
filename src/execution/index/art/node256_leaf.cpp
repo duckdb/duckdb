@@ -1,15 +1,16 @@
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/execution/index/art/base_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
 
 namespace duckdb {
 
-NodeHandle Node256Leaf::New(ART &art, NodePtr &node) {
-	node = NodePtr::GetAllocator(art, NODE_256_LEAF).New();
-	node.SetMetadata(static_cast<uint8_t>(NODE_256_LEAF));
+NodeHandle Node256Leaf::New(ART &art, NodePtr &node_ptr) {
+	node_ptr = NodePtr::GetAllocator(art, NODE_256_LEAF).New();
+	node_ptr.SetMetadata(static_cast<uint8_t>(NODE_256_LEAF));
 
-	NodeHandle handle(art, node);
+	NodeHandle handle(art, node_ptr);
 	auto &n = handle.Get<Node256Leaf>();
 
 	n.count = 0;
@@ -19,8 +20,8 @@ NodeHandle Node256Leaf::New(ART &art, NodePtr &node) {
 	return handle;
 }
 
-void Node256Leaf::InsertByte(ART &art, NodePtr &node, const uint8_t byte) {
-	NodeHandle handle(art, node);
+void Node256Leaf::InsertByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
+	NodeHandle handle(art, node_ptr);
 	auto &n = handle.Get<Node256Leaf>();
 
 	n.count++;
@@ -28,9 +29,9 @@ void Node256Leaf::InsertByte(ART &art, NodePtr &node, const uint8_t byte) {
 	mask.SetValid(byte);
 }
 
-void Node256Leaf::DeleteByte(ART &art, NodePtr &node, const uint8_t byte) {
+void Node256Leaf::DeleteByte(ART &art, NodePtr &node_ptr, const uint8_t byte) {
 	{
-		NodeHandle handle(art, node);
+		NodeHandle handle(art, node_ptr);
 		auto &n = handle.Get<Node256Leaf>();
 
 		n.count--;
@@ -42,8 +43,8 @@ void Node256Leaf::DeleteByte(ART &art, NodePtr &node, const uint8_t byte) {
 		}
 	}
 	// Shrink node to Node15.
-	auto node256 = node;
-	Node15Leaf::ShrinkNode256Leaf(art, node, node256);
+	auto node256_leaf_ptr = node_ptr;
+	Node15Leaf::ShrinkNode256Leaf(art, node_ptr, node256_leaf_ptr);
 }
 
 bool Node256Leaf::HasByte(const uint8_t byte) const {
@@ -53,43 +54,37 @@ bool Node256Leaf::HasByte(const uint8_t byte) const {
 	return ValidityMask::RowIsValid(mask[entry_idx], idx_in_entry);
 }
 
-array_ptr<uint8_t> Node256Leaf::GetBytes(ArenaAllocator &arena) {
-	auto mem = arena.AllocateAligned(sizeof(uint8_t) * count);
-	array_ptr<uint8_t> bytes(mem, count);
-
-	ValidityMask v_mask(&mask[0], Node256::CAPACITY);
-	uint16_t ptr_idx = 0;
-	for (uint16_t i = 0; i < CAPACITY; i++) {
-		if (v_mask.RowIsValid(i)) {
-			bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(i);
+idx_t Node256Leaf::GetBytes(array_ptr<uint8_t> bytes) const {
+	D_ASSERT(bytes.size() >= count);
+	constexpr idx_t ENTRY_COUNT = CAPACITY / ValidityMask::BITS_PER_VALUE;
+	idx_t ptr_idx = 0;
+	for (idx_t entry_idx = 0; entry_idx < ENTRY_COUNT; entry_idx++) {
+		auto bits = mask[entry_idx];
+		const auto base = entry_idx * ValidityMask::BITS_PER_VALUE;
+		if (bits == ValidityMask::ValidityBuffer::MAX_ENTRY) {
+			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; j++) {
+				bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(base + j);
+			}
+			continue;
+		}
+		while (bits != 0) {
+			const auto bit = CountZeros<validity_t>::Trailing(bits);
+			bytes[ptr_idx++] = UnsafeNumericCast<uint8_t>(base + bit);
+			bits &= bits - 1;
 		}
 	}
-
-	return bytes;
+	D_ASSERT(ptr_idx == count);
+	return ptr_idx;
 }
 
-bool Node256Leaf::GetNextByte(uint8_t &byte) const {
-	for (uint16_t i = byte; i < CAPACITY; i++) {
-		idx_t entry_idx = 0;
-		idx_t idx_in_entry = 0;
-		ValidityMask::GetEntryIndex(i, entry_idx, idx_in_entry);
-		if (ValidityMask::RowIsValid(mask[entry_idx], idx_in_entry)) {
-			byte = UnsafeNumericCast<uint8_t>(i);
-			return true;
-		}
-	}
-
-	return false;
-}
-
-void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf, NodePtr &node15_leaf) {
+void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf_ptr, NodePtr &node15_leaf_ptr) {
 	{
-		NodeHandle n15_handle(art, node15_leaf);
+		NodeHandle n15_handle(art, node15_leaf_ptr);
 		auto &n15 = n15_handle.Get<Node15Leaf>();
 
-		auto n256_handle = New(art, node256_leaf);
+		auto n256_handle = New(art, node256_leaf_ptr);
 		auto &n256 = n256_handle.Get<Node256Leaf>();
-		node256_leaf.SetGateStatus(node15_leaf.GetGateStatus());
+		node256_leaf_ptr.SetGateStatus(node15_leaf_ptr.GetGateStatus());
 
 		n256.count = n15.count;
 		ValidityMask mask(&n256.mask[0], Node256::CAPACITY);
@@ -97,7 +92,7 @@ void Node256Leaf::GrowNode15Leaf(ART &art, NodePtr &node256_leaf, NodePtr &node1
 			mask.SetValid(n15.key[i]);
 		}
 	}
-	NodePtr::FreeNode(art, node15_leaf);
+	NodePtr::FreeNode(art, node15_leaf_ptr);
 }
 
 } // namespace duckdb

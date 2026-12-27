@@ -24,7 +24,9 @@ INSERT INTO variants VALUES
 	-- root with different type than shredded schema
 	(4, 42::VARIANT),
 	-- SQL-NULL
-	(5, NULL::VARIANT);
+	(5, NULL::VARIANT),
+	-- leftover keys that sort before and between the shredded ones
+	(6, {'c': 1, 'a': 2, '0': 3, 'aa': 4, 'b': 5}::VARIANT);
 
 statement ok
 CHECKPOINT;
@@ -44,12 +46,14 @@ SELECT variant_keys(v) FROM variants ORDER BY id;
 [a]
 []
 NULL
+[0, a, aa, b, c]
 
 query I
 SELECT variant_keys(v, 'obj') FROM variants ORDER BY id;
 ----
 [x, y]
 []
+NULL
 NULL
 NULL
 NULL
@@ -62,6 +66,7 @@ SELECT variant_keys(v, ['', 'obj', 'missing']) FROM variants ORDER BY id;
 [[a], NULL, NULL]
 [[], NULL, NULL]
 NULL
+[[0, a, aa, b, c], NULL, NULL]
 
 # --- Fully consistent object VARIANT ---
 

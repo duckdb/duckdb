@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/string_type.hpp"
@@ -67,6 +68,7 @@ ScalarFunction PrefixFun::GetFunction() {
 	function.GetSignature()
 	    .AddParameter("string", LogicalType::VARCHAR)
 	    .AddParameter("search_string", LogicalType::VARCHAR);
+	function.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
 	function.SetFilterPruneCallback(PrefixFilterPrune);
 	return function;
 }

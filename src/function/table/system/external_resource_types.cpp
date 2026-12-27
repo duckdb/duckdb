@@ -1,9 +1,11 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/external_resource_type_registry.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -153,14 +155,21 @@ static void ExternalResourceTypesFunction(ClientContext &context, TableFunctionI
 //===--------------------------------------------------------------------===//
 
 void RegisterExternalResourceTypeFun::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction fn("register_external_resource_type", {LogicalType::VARCHAR}, RegisterExternalResourceTypeFunction,
-	                 RegisterExternalResourceTypeBind, RegisterExternalResourceTypeInit);
-	fn.named_parameters["kind"] = LogicalType::VARCHAR;
-	fn.named_parameters["create_function"] = LogicalType::VARCHAR;
-	fn.named_parameters["status_function"] = LogicalType::VARCHAR;
-	fn.named_parameters["destroy_function"] = LogicalType::VARCHAR;
-	fn.named_parameters["resolve_function"] = LogicalType::VARCHAR;
-	fn.named_parameters["list_function"] = LogicalType::VARCHAR;
+	TableFunction fn(
+	    "register_external_resource_type", FunctionSignature().AddPositionalOnly("name", LogicalType::VARCHAR),
+	    RegisterExternalResourceTypeFunction, RegisterExternalResourceTypeBind, RegisterExternalResourceTypeInit);
+	fn.GetSignature()
+	    .AddKeywordOnly("kind", LogicalType::VARCHAR)
+	    .AddKeywordOnly("create_function", LogicalType::VARCHAR)
+	    .WithTypedKwargs("options", [](TypedKwargs &kwargs) {
+		    kwargs.Add("status_function", LogicalType::VARCHAR)
+		        .Add("destroy_function", LogicalType::VARCHAR)
+		        .Add("resolve_function", LogicalType::VARCHAR)
+		        .Add("list_function", LogicalType::VARCHAR);
+	    });
+	// writes the external resource type registry per execution
+	fn.stability = FunctionStability::VOLATILE;
+
 	set.AddFunction(fn);
 }
 

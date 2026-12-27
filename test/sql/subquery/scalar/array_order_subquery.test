@@ -93,6 +93,33 @@ select array(select * from unnest(['a', 'b']) as _t(u) order by if(u='a',100, 1)
 ----
 [a, b]
 
+# a position is a column of the subquery, not a sort key that the array keeps for its order
+statement error
+SELECT ARRAY(SELECT i FROM t ORDER BY -i, 2)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT ARRAY(SELECT i FROM t ORDER BY -i, #2 DESC)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+statement error
+SELECT ARRAY(SELECT DISTINCT ON (2) i FROM t ORDER BY -i)
+----
+<REGEX>:Binder Error:.*ORDER term out of range - should be between 1 and 1.*
+
+query I
+SELECT ARRAY(SELECT DISTINCT ON (1) i FROM t ORDER BY -i, 1)
+----
+[4, 3, 2, 1]
+
+# the number of columns of a star is not known when the subquery is parsed
+query I
+SELECT ARRAY(SELECT * FROM (SELECT i, -i AS j FROM t) ORDER BY i % 2, 2)
+----
+[4, 4, 2, 3, 1]
+
 statement error
 SELECT ARRAY
   (SELECT 1 UNION ALL

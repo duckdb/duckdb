@@ -11,12 +11,14 @@ add_library_unity(
   glob.cpp
   query_function.cpp
   range.cpp
+  simple_table_function.cpp
   repeat.cpp
   repeat_row.cpp
   copy_csv.cpp
   read_csv.cpp
   read_duckdb.cpp
   sniff_csv.cpp
+  sql_autocomplete.cpp
   read_file.cpp
   system_functions.cpp
   summary.cpp

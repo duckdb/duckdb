@@ -1,0 +1,101 @@
+# name: test/sql/table_function/read_text_and_blob_parallel.test
+# description: read_blob/read_text over many files: one row per file, correct contents, file-list order without ORDER BY
+# group: [table_function]
+
+statement ok
+SET threads=8;
+
+# write 64 small files with per-file content of varying length
+loop i 100 164
+
+statement ok
+COPY (SELECT 'content-{i}' || repeat('x', {i} % 5)) TO '{TEST_DIR}/rb_par_f{i}.txt' (FORMAT csv, HEADER false);
+
+endloop
+
+# one row per file
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt');
+----
+64
+
+query I
+SELECT count(DISTINCT filename) FROM read_blob('{TEST_DIR}/rb_par_f*.txt');
+----
+64
+
+# every row holds the content of the file its filename column names
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt')
+WHERE trim(content, chr(10)) != 'content-' || regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)
+                                || repeat('x', regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)::INT % 5);
+----
+0
+
+query I
+SELECT count(*) FROM read_blob('{TEST_DIR}/rb_par_f*.txt')
+WHERE trim(decode(content), chr(10)) != 'content-' || regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)
+                                        || repeat('x', regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)::INT % 5);
+----
+0
+
+# rows come back in file-list order without an explicit ORDER BY
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt') POSITIONAL JOIN glob('{TEST_DIR}/rb_par_f*.txt')
+WHERE filename != file;
+----
+0
+
+query I
+SELECT count(*) FROM read_blob('{TEST_DIR}/rb_par_f*.txt') POSITIONAL JOIN glob('{TEST_DIR}/rb_par_f*.txt')
+WHERE filename != file;
+----
+0
+
+# an explicit file list is returned in list order, not sorted order, without an explicit ORDER BY
+query II
+SELECT parse_path(filename)[-1], trim(content, chr(10))
+FROM read_text(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+----
+rb_par_f148.txt	content-148xxx
+rb_par_f101.txt	content-101x
+rb_par_f163.txt	content-163xxx
+rb_par_f100.txt	content-100
+rb_par_f120.txt	content-120
+
+query II
+SELECT parse_path(filename)[-1], trim(decode(content), chr(10))
+FROM read_blob(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+----
+rb_par_f148.txt	content-148xxx
+rb_par_f101.txt	content-101x
+rb_par_f163.txt	content-163xxx
+rb_par_f100.txt	content-100
+rb_par_f120.txt	content-120
+
+# the same queries are deterministic with a single thread
+statement ok
+SET threads=1;
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt') POSITIONAL JOIN glob('{TEST_DIR}/rb_par_f*.txt')
+WHERE filename != file;
+----
+0
+
+query II
+SELECT parse_path(filename)[-1], trim(content, chr(10))
+FROM read_text(['{TEST_DIR}/rb_par_f148.txt', '{TEST_DIR}/rb_par_f101.txt', '{TEST_DIR}/rb_par_f163.txt', '{TEST_DIR}/rb_par_f100.txt', '{TEST_DIR}/rb_par_f120.txt']);
+----
+rb_par_f148.txt	content-148xxx
+rb_par_f101.txt	content-101x
+rb_par_f163.txt	content-163xxx
+rb_par_f100.txt	content-100
+rb_par_f120.txt	content-120
+
+query I
+SELECT count(*) FROM read_text('{TEST_DIR}/rb_par_f*.txt')
+WHERE trim(content, chr(10)) != 'content-' || regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)
+                                || repeat('x', regexp_extract(filename, 'rb_par_f([0-9]+)[.]txt$', 1)::INT % 5);
+----
+0

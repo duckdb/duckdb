@@ -1,3 +1,4 @@
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 
 #include "duckdb/common/array.hpp"
@@ -22,12 +23,16 @@ BoundIndex::BoundIndex(const Identifier &name, const string &index_type, IndexCo
                        const vector<column_t> &column_ids, TableIOManager &table_io_manager,
                        const vector<unique_ptr<Expression>> &unbound_expressions_p, AttachedDatabase &db)
     : Index(column_ids, table_io_manager, db), name(name), index_type(index_type),
-      index_constraint_type(index_constraint_type) {
+      index_constraint_type(index_constraint_type), executor(db.GetDatabase()) {
+	initialize_expr_chunk.reserve(unbound_expressions_p.size());
 	for (auto &expr : unbound_expressions_p) {
 		types.push_back(expr->GetReturnType().InternalType());
 		logical_types.push_back(expr->GetReturnType());
 		unbound_expressions.emplace_back(expr->Copy());
 		bound_expressions.push_back(BindExpression(expr->Copy()));
+		const bool computed = bound_expressions.back()->GetExpressionClass() != ExpressionClass::BOUND_REF;
+		initialize_expr_chunk.push_back(computed);
+		has_computed_expressions = has_computed_expressions || computed;
 		executor.AddExpression(*bound_expressions.back());
 	}
 }
@@ -59,6 +64,15 @@ void BoundIndex::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, Confl
 void BoundIndex::ResetStorage() {
 	IndexLock index_lock(*this);
 	ResetStorage(index_lock);
+}
+
+void BoundIndex::DisownStorage(IndexLock &index_lock) {
+	// Indexes that do not reference on-disk blocks of their storage information have nothing to disown.
+}
+
+void BoundIndex::DisownStorage() {
+	IndexLock index_lock(*this);
+	DisownStorage(index_lock);
 }
 
 idx_t BoundIndex::TryDelete(DataChunk &entries, Vector &row_identifiers, optional_ptr<SelectionVector> deleted_sel,
@@ -132,6 +146,14 @@ idx_t BoundIndex::GetInMemorySize() const {
 	return GetInMemorySize(state);
 }
 
+void BoundIndex::InitializeExpressionChunk(DataChunk &result, idx_t capacity) const {
+	if (!has_computed_expressions || capacity == 0) {
+		result.InitializeEmpty(logical_types);
+		return;
+	}
+	result.Initialize(Allocator::DefaultAllocator(), logical_types, initialize_expr_chunk, capacity);
+}
+
 void BoundIndex::ExecuteExpressions(DataChunk &input, DataChunk &result) const {
 	executor.Execute(input, result);
 }
@@ -173,15 +195,11 @@ unique_ptr<BoundIndex> BoundIndex::CreateEmptyCopy(IndexConstraintType) const {
 	throw InternalException("BoundIndex::CreateEmptyCopy is not supported for this index type");
 }
 
-ErrorData BoundIndex::MergeCheckpointDelta(IndexDeltaType, BoundIndex &) {
-	throw InternalException("BoundIndex::MergeCheckpointDelta is not supported for this index type");
+ErrorData BoundIndex::MergeDelta(IndexDeltaType, BoundIndex &, IndexAppendMode) {
+	throw InternalException("BoundIndex::MergeDelta is not supported for this index type");
 }
 
-IndexStorageInfo BoundIndex::SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) {
-	throw NotImplementedException("The implementation of this index disk serialization does not exist.");
-}
-
-IndexStorageInfo BoundIndex::SerializeToWAL(const case_insensitive_map_t<Value> &options) {
+IndexStorageInfo BoundIndex::SerializeToWAL(const StorageVersion) {
 	throw NotImplementedException("The implementation of this index WAL serialization does not exist.");
 }
 
@@ -264,6 +282,9 @@ void BoundIndex::ApplyBufferedReplays(const vector<LogicalType> &table_types, Bu
 				IndexAppendInfo append_info(IndexAppendMode::INSERT_DUPLICATES, nullptr);
 				const auto error = Append(table_chunk, row_ids, append_info);
 				if (error.HasError()) {
+					if (error.Type() != ExceptionType::CONSTRAINT) {
+						error.Throw();
+					}
 					throw InternalException("error while applying buffered appends: " + error.Message());
 				}
 				current_row += rows_to_process;

@@ -28,6 +28,7 @@ DROP TABLE db.numeric_values;
 
 endloop
 
+# Project a row value so the query exercises scan pruning even when COUNT(*) can use partition statistics.
 foreach type date timestamp
 
 statement ok
@@ -37,7 +38,7 @@ SELECT ('2000-01-01'::{type} + (CASE range // 2048 WHEN 0 THEN 1 WHEN 1 THEN 1 E
 FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.temporal_values WHERE a != b;
+EXPLAIN ANALYZE SELECT a FROM db.temporal_values WHERE a != b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
@@ -58,7 +59,7 @@ SELECT (CASE range // 2048 WHEN 0 THEN false WHEN 1 THEN false ELSE true END) AS
 FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.boolean_values WHERE a != b;
+EXPLAIN ANALYZE SELECT a FROM db.boolean_values WHERE a != b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
@@ -75,7 +76,7 @@ SELECT CASE range // 2048 WHEN 0 THEN 'a' WHEN 1 THEN 'a' ELSE 'b' END AS a,
 FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.string_values WHERE a != b;
+EXPLAIN ANALYZE SELECT a FROM db.string_values WHERE a != b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
@@ -85,7 +86,7 @@ SELECT count(*) FROM db.string_values WHERE a != b;
 2048
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.string_values WHERE a = b;
+EXPLAIN ANALYZE SELECT a FROM db.string_values WHERE a = b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 2 / 3.*
 
@@ -105,7 +106,7 @@ statement ok
 CHECKPOINT;
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.string_different_prefix WHERE a = b;
+EXPLAIN ANALYZE SELECT a FROM db.string_different_prefix WHERE a = b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
@@ -125,7 +126,7 @@ statement ok
 CHECKPOINT;
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.string_same_prefix WHERE a = b;
+EXPLAIN ANALYZE SELECT a FROM db.string_same_prefix WHERE a = b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 3 / 3.*
 
@@ -142,7 +143,7 @@ SELECT (CASE range // 2048 WHEN 0 THEN '00000000-0000-0000-0000-000000000001' WH
 FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.uuid_values WHERE a != b;
+EXPLAIN ANALYZE SELECT a FROM db.uuid_values WHERE a != b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 
@@ -161,7 +162,7 @@ SELECT (CASE range // 2048 WHEN 0 THEN 'a' WHEN 1 THEN 'a' ELSE 'b' END)::db.ab 
 FROM range(6144);
 
 query II
-EXPLAIN ANALYZE SELECT count(*) FROM db.enum_values WHERE a != b;
+EXPLAIN ANALYZE SELECT a FROM db.enum_values WHERE a != b;
 ----
 analyzed_plan	<REGEX>:.*Row Groups Scanned: 1 / 3.*
 

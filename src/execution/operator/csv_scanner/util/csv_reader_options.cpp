@@ -1,10 +1,15 @@
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/bind_helpers.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/file_compression_function.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -42,9 +47,9 @@ CSVReaderOptions::CSVReaderOptions(const CSVOption<char> single_byte_delimiter,
 		dialect_options.state_machine_options.delimiter = multi_byte_delimiter;
 	}
 }
-static bool ParseBoolean(const Value &value, const Identifier &loption);
+static bool ParseBoolean(Context &context, const Value &value, const Identifier &loption);
 
-static bool ParseBoolean(const vector<Value> &set, const Identifier &loption) {
+static bool ParseBoolean(Context &context, const vector<Value> &set, const Identifier &loption) {
 	if (set.empty()) {
 		// no option specified: default to true
 		return true;
@@ -52,22 +57,22 @@ static bool ParseBoolean(const vector<Value> &set, const Identifier &loption) {
 	if (set.size() > 1) {
 		throw BinderException("%s expects a single argument as a boolean value (e.g. TRUE or 1)", loption);
 	}
-	return ParseBoolean(set[0], loption);
+	return ParseBoolean(context, set[0], loption);
 }
 
-static bool ParseBoolean(const Value &value, const Identifier &loption) {
+static bool ParseBoolean(Context &context, const Value &value, const Identifier &loption) {
 	if (value.IsNull()) {
 		throw BinderException("%s expects a non-null boolean value (e.g. TRUE or 1)", loption);
 	}
 	if (value.type().id() == LogicalTypeId::LIST) {
 		auto &children = ListValue::GetChildren(value);
-		return ParseBoolean(children, loption);
+		return ParseBoolean(context, children, loption);
 	}
 	if (value.type() == LogicalType::FLOAT || value.type() == LogicalType::DOUBLE ||
 	    value.type().id() == LogicalTypeId::DECIMAL) {
 		throw BinderException("%s expects a boolean value (e.g. TRUE or 1)", loption);
 	}
-	return BooleanValue::Get(value.DefaultCastAs(LogicalType::BOOLEAN));
+	return BooleanValue::Get(value.CastAs(context, LogicalType::BOOLEAN));
 }
 
 static string ParseString(const Value &value, const Identifier &loption) {
@@ -110,12 +115,8 @@ void CSVReaderOptions::SetHeader(bool input) {
 	this->dialect_options.header.Set(input);
 }
 
-void CSVReaderOptions::SetCompression(const string &compression_p) {
-	this->compression = FileCompressionType(compression_p);
-}
-
-string CSVReaderOptions::GetEscape() const {
-	return std::string(1, this->dialect_options.state_machine_options.escape.GetValue());
+void CSVReaderOptions::SetCompression(Context &context, const string &compression_p) {
+	this->compression = FileCompressionFunction::ParseCompression(context.TryGetClientContext(), compression_p);
 }
 
 void CSVReaderOptions::SetEscape(const string &input) {
@@ -140,10 +141,6 @@ void CSVReaderOptions::SetSkipRows(int64_t skip_rows) {
 	dialect_options.skip_rows.Set(NumericCast<idx_t>(skip_rows));
 }
 
-string CSVReaderOptions::GetDelimiter() const {
-	return this->dialect_options.state_machine_options.delimiter.GetValue();
-}
-
 void CSVReaderOptions::SetDelimiter(const string &input) {
 	auto delim_str = StringUtil::Replace(input, "\\t", "\t");
 	if (delim_str.size() > 4) {
@@ -154,10 +151,6 @@ void CSVReaderOptions::SetDelimiter(const string &input) {
 		throw BinderException("CSV Reader function option delim and sep are aliases, only one can be supplied");
 	}
 	this->dialect_options.state_machine_options.delimiter.Set(delim_str);
-}
-
-string CSVReaderOptions::GetQuote() const {
-	return std::string(1, this->dialect_options.state_machine_options.quote.GetValue());
 }
 
 void CSVReaderOptions::SetQuote(const string &quote_p) {
@@ -171,10 +164,6 @@ void CSVReaderOptions::SetQuote(const string &quote_p) {
 	this->dialect_options.state_machine_options.quote.Set(quote_str[0]);
 }
 
-string CSVReaderOptions::GetComment() const {
-	return std::string(1, this->dialect_options.state_machine_options.comment.GetValue());
-}
-
 void CSVReaderOptions::SetComment(const string &comment_p) {
 	auto comment_str = comment_p;
 	if (comment_str.size() > 1) {
@@ -184,21 +173,6 @@ void CSVReaderOptions::SetComment(const string &comment_p) {
 		comment_str = string("\0", 1);
 	}
 	this->dialect_options.state_machine_options.comment.Set(comment_str[0]);
-}
-
-string CSVReaderOptions::GetNewline() const {
-	switch (dialect_options.state_machine_options.new_line.GetValue()) {
-	case NewLineIdentifier::CARRY_ON:
-		return "\\r\\n";
-	case NewLineIdentifier::SINGLE_R:
-		return "\\r";
-	case NewLineIdentifier::SINGLE_N:
-		return "\\n";
-	case NewLineIdentifier::NOT_SET:
-		return "";
-	default:
-		throw NotImplementedException("New line type not supported");
-	}
 }
 
 void CSVReaderOptions::SetNewline(const string &input) {
@@ -213,12 +187,23 @@ void CSVReaderOptions::SetNewline(const string &input) {
 	}
 }
 
-bool CSVReaderOptions::GetRFC4180() const {
-	return this->dialect_options.state_machine_options.strict_mode.GetValue();
-}
-
-void CSVReaderOptions::SetRFC4180(bool input) {
-	this->dialect_options.state_machine_options.strict_mode.Set(input);
+void CSVReaderOptions::SetNewlineTerminators(const vector<string> &terminators) {
+	idx_t terminator_bits = 0;
+	for (auto &terminator : terminators) {
+		if (terminator == "\\n") {
+			terminator_bits |= 1;
+		} else if (terminator == "\\r") {
+			terminator_bits |= 2;
+		} else if (terminator == "\\r\\n") {
+			terminator_bits |= 4;
+		} else {
+			throw InvalidInputException("This is not accepted as a newline: " + terminator);
+		}
+	}
+	if (terminator_bits == 0) {
+		throw InvalidInputException("NEW_LINE requires at least one line break in its list");
+	}
+	dialect_options.state_machine_options.new_line_terminators.Set(terminator_bits);
 }
 
 bool CSVReaderOptions::IgnoreErrors() const {
@@ -251,13 +236,13 @@ void CSVReaderOptions::SetDateFormat(LogicalTypeId type, const string &format, b
 	}
 }
 
-void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &value,
+void CSVReaderOptions::SetReadOption(Context &context, const Identifier &loption, const Value &value,
                                      const vector<Identifier> &expected_names) {
-	if (SetBaseOption(loption, value)) {
+	if (SetBaseOption(context, loption, value)) {
 		return;
 	}
 	if (loption == "auto_detect") {
-		auto_detect = ParseBoolean(value, loption);
+		auto_detect = ParseBoolean(context, value, loption);
 	} else if (loption == "sample_size") {
 		const auto sample_size_option = ParseInteger(value, loption);
 		if (sample_size_option < 1 && sample_size_option != -1) {
@@ -292,9 +277,13 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 		string format = ParseString(value, loption);
 		SetDateFormat(LogicalTypeId::TIMESTAMP, format, true);
 	} else if (loption == "ignore_errors") {
-		ignore_errors.Set(ParseBoolean(value, loption));
+		ignore_errors.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "buffer_size") {
-		buffer_size_option.Set(NumericCast<idx_t>(ParseInteger(value, loption)));
+		auto buffer_size = ParseInteger(value, loption);
+		if (buffer_size < 0) {
+			throw InvalidInputException("Buffer Size option must be higher than 0");
+		}
+		buffer_size_option.Set(NumericCast<idx_t>(buffer_size));
 		if (buffer_size_option == 0) {
 			throw InvalidInputException("Buffer Size option must be higher than 0");
 		}
@@ -310,13 +299,13 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 			throw BinderException("Unsupported parameter for DECIMAL_SEPARATOR: should be '.' or ','");
 		}
 	} else if (loption == "null_padding") {
-		null_padding = ParseBoolean(value, loption);
+		null_padding.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "parallel") {
-		parallel = ParseBoolean(value, loption);
+		parallel = ParseBoolean(context, value, loption);
 	} else if (loption == "allow_quoted_nulls") {
-		allow_quoted_nulls = ParseBoolean(value, loption);
+		allow_quoted_nulls = ParseBoolean(context, value, loption);
 	} else if (loption == "store_rejects") {
-		store_rejects.Set(ParseBoolean(value, loption));
+		store_rejects.Set(ParseBoolean(context, value, loption));
 	} else if (loption == "force_not_null") {
 		if (!expected_names.empty()) {
 			force_not_null = ParseColumnList(value, expected_names, loption);
@@ -366,6 +355,63 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 		rejects_line_size_limit = NumericCast<idx_t>(limit);
 	} else if (loption == "encoding") {
 		encoding = ParseString(value, loption);
+	} else if (loption == "escape_mode") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "quoted") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::QUOTED);
+		} else if (mode == "anywhere") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::ANYWHERE);
+		} else if (mode == "quotes_only") {
+			dialect_options.state_machine_options.escape_mode.Set(CSVEscapeMode::QUOTES_ONLY);
+		} else {
+			throw BinderException("ESCAPE_MODE must be quoted, anywhere or quotes_only");
+		}
+	} else if (loption == "embedded_quotes") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "none") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::NONE);
+		} else if (mode == "doubled") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::DOUBLED);
+		} else if (mode == "toggle") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::TOGGLE);
+		} else if (mode == "doubled_toggle") {
+			dialect_options.state_machine_options.embedded_quotes.Set(CSVEmbeddedQuotes::DOUBLED_TOGGLE);
+		} else {
+			throw BinderException("EMBEDDED_QUOTES must be none, doubled, toggle or doubled_toggle");
+		}
+	} else if (loption == "unterminated_quote") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::THROW);
+		} else if (mode == "value") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::VALUE);
+		} else if (mode == "null_at_line_end") {
+			dialect_options.state_machine_options.unterminated_quote.Set(CSVUnterminatedQuote::NULL_AT_LINE_END);
+		} else {
+			throw BinderException("UNTERMINATED_QUOTE must be error, value or null_at_line_end");
+		}
+	} else if (loption == "column_count_mismatch") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::THROW);
+		} else if (mode == "pad") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD);
+		} else if (mode == "truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::TRUNCATE);
+		} else if (mode == "pad_and_truncate") {
+			column_count_mismatch.Set(CSVColumnCountMismatch::PAD_AND_TRUNCATE);
+		} else {
+			throw BinderException("COLUMN_COUNT_MISMATCH must be error, pad, truncate or pad_and_truncate");
+		}
+	} else if (loption == "unescaped_quote") {
+		const auto mode = StringUtil::Lower(ParseString(value, loption));
+		if (mode == "error") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(false);
+		} else if (mode == "ignore") {
+			dialect_options.state_machine_options.allow_unescaped_quotes.Set(true);
+		} else {
+			throw BinderException("UNESCAPED_QUOTE must be error or ignore");
+		}
 	} else if (loption == "thousands") {
 		if (!value.IsNull()) {
 			auto thousands_separator_string = ParseString(value, loption);
@@ -381,14 +427,14 @@ void CSVReaderOptions::SetReadOption(const Identifier &loption, const Value &val
 	}
 }
 
-void CSVReaderOptions::SetWriteOption(const Identifier &loption, const Value &value) {
+void CSVReaderOptions::SetWriteOption(Context &context, const Identifier &loption, const Value &value) {
 	if (loption == "new_line") {
 		// Steal this from SetBaseOption so we can write different newlines (e.g., format JSON ARRAY)
 		write_newline = ParseString(value, loption);
 		return;
 	}
 
-	if (SetBaseOption(loption, value, true)) {
+	if (SetBaseOption(context, loption, value, true)) {
 		return;
 	}
 
@@ -399,7 +445,7 @@ void CSVReaderOptions::SetWriteOption(const Identifier &loption, const Value &va
 		SetDateFormat(LogicalTypeId::DATE, format, false);
 	} else if (loption == "timestamp_format" || loption == "timestampformat") {
 		string format = ParseString(value, loption);
-		if (StringUtil::Lower(format) == "iso") {
+		if (StringUtil::CIEquals(format, "iso")) {
 			format = "%Y-%m-%dT%H:%M:%S.%fZ";
 		}
 		SetDateFormat(LogicalTypeId::TIMESTAMP, format, false);
@@ -413,7 +459,8 @@ void CSVReaderOptions::SetWriteOption(const Identifier &loption, const Value &va
 	}
 }
 
-bool CSVReaderOptions::SetBaseOption(const Identifier &loption, const Value &value, bool write_option) {
+bool CSVReaderOptions::SetBaseOption(Context &context, const Identifier &loption, const Value &value,
+                                     bool write_option) {
 	if (loption.StartsWith("delim") || loption.StartsWith("sep")) {
 		SetDelimiter(ParseString(value, loption));
 	} else if (loption == "quote") {
@@ -421,11 +468,19 @@ bool CSVReaderOptions::SetBaseOption(const Identifier &loption, const Value &val
 	} else if (loption == "comment") {
 		SetComment(ParseString(value, loption));
 	} else if (loption == "new_line") {
-		SetNewline(ParseString(value, loption));
+		if (!write_option && value.type().id() == LogicalTypeId::LIST && !value.IsNull()) {
+			vector<string> terminators;
+			for (auto &child : ListValue::GetChildren(value)) {
+				terminators.push_back(ParseString(child, loption));
+			}
+			SetNewlineTerminators(terminators);
+		} else {
+			SetNewline(ParseString(value, loption));
+		}
 	} else if (loption == "escape") {
 		SetEscape(ParseString(value, loption));
 	} else if (loption == "header") {
-		SetHeader(ParseBoolean(value, loption));
+		SetHeader(ParseBoolean(context, value, loption));
 	} else if (loption == "nullstr" || loption == "null") {
 		auto &child_type = value.type();
 		null_str.clear();
@@ -443,24 +498,20 @@ bool CSVReaderOptions::SetBaseOption(const Identifier &loption, const Value &val
 				auto &list_grandchild = ListType::GetChildType(list_child);
 				auto &children_ref = ListValue::GetChildren(value);
 				if (list_grandchild.id() != LogicalTypeId::VARCHAR || children_ref.size() != 1) {
-					throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
+					throw BinderException("CSV Reader function option %s requires a list of possible null "
 					                      "strings (varchar) as input",
 					                      loption);
 				}
 				children = &ListValue::GetChildren(children_ref.back());
-			} else if (list_child.id() != LogicalTypeId::VARCHAR) {
-				throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
+			} else if (list_child.id() != LogicalTypeId::VARCHAR && !ListValue::GetChildren(value).empty()) {
+				throw BinderException("CSV Reader function option %s requires a list of possible null "
 				                      "strings (varchar) as input",
 				                      loption);
 			}
 			if (!children) {
 				children = &ListValue::GetChildren(value);
 			}
-			if (children->empty()) {
-				throw BinderException("CSV Reader function option %s requires a non-empty list of possible null "
-				                      "strings (varchar) as input",
-				                      loption);
-			}
+			// an empty list means no string reads as NULL, so an empty field is an empty string
 			for (auto &child : *children) {
 				if (child.IsNull()) {
 					throw BinderException(
@@ -471,14 +522,12 @@ bool CSVReaderOptions::SetBaseOption(const Identifier &loption, const Value &val
 		} else {
 			null_str.push_back(StringValue::Get(ParseString(value, loption)));
 		}
-		if (null_str.size() > 1 && write_option) {
-			throw BinderException("CSV Writer function option %s only accepts one nullstr value.", loption);
+		if (null_str.size() != 1 && write_option) {
+			throw BinderException("CSV Writer function option %s accepts exactly one nullstr value.", loption);
 		}
 
 	} else if (loption == "compression") {
-		SetCompression(ParseString(value, loption));
-	} else if (loption == "strict_mode") {
-		SetRFC4180(ParseBoolean(value, loption));
+		SetCompression(context, ParseString(value, loption));
 	} else {
 		// unrecognized option in base CSV
 		return false;
@@ -492,10 +541,76 @@ string FormatOptionLine(const string &name, const CSVOption<T> &option) {
 }
 
 bool CSVReaderOptions::WasTypeManuallySet(idx_t i) const {
+	if (columns_set) {
+		// every column was given with its type, whether or not the sniffer ran
+		return true;
+	}
 	if (i >= was_type_manually_set.size()) {
 		return false;
 	}
 	return was_type_manually_set[i];
+}
+
+static string EscapeModeValue(CSVEscapeMode mode) {
+	switch (mode) {
+	case CSVEscapeMode::ANYWHERE:
+		return "anywhere";
+	case CSVEscapeMode::QUOTES_ONLY:
+		return "quotes_only";
+	default:
+		return "quoted";
+	}
+}
+
+static string EmbeddedQuotesValue(CSVEmbeddedQuotes mode) {
+	switch (mode) {
+	case CSVEmbeddedQuotes::DOUBLED:
+		return "doubled";
+	case CSVEmbeddedQuotes::TOGGLE:
+		return "toggle";
+	case CSVEmbeddedQuotes::DOUBLED_TOGGLE:
+		return "doubled_toggle";
+	default:
+		return "none";
+	}
+}
+
+static string UnterminatedQuoteValue(CSVUnterminatedQuote mode) {
+	switch (mode) {
+	case CSVUnterminatedQuote::VALUE:
+		return "value";
+	case CSVUnterminatedQuote::NULL_AT_LINE_END:
+		return "null_at_line_end";
+	default:
+		return "error";
+	}
+}
+
+static string ColumnCountMismatchValue(CSVColumnCountMismatch mode) {
+	switch (mode) {
+	case CSVColumnCountMismatch::PAD:
+		return "pad";
+	case CSVColumnCountMismatch::TRUNCATE:
+		return "truncate";
+	case CSVColumnCountMismatch::PAD_AND_TRUNCATE:
+		return "pad_and_truncate";
+	default:
+		return "error";
+	}
+}
+
+static string NewLineTerminatorsValue(idx_t terminators) {
+	vector<string> breaks;
+	if (terminators & 1) {
+		breaks.push_back("'\\n'");
+	}
+	if (terminators & 2) {
+		breaks.push_back("'\\r'");
+	}
+	if (terminators & 4) {
+		breaks.push_back("'\\r\\n'");
+	}
+	return "[" + StringUtil::Join(breaks, ", ") + "]";
 }
 
 string CSVReaderOptions::ToString(const String &current_file_path) const {
@@ -504,7 +619,6 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 	auto &escape = dialect_options.state_machine_options.escape;
 	auto &comment = dialect_options.state_machine_options.comment;
 	auto &new_line = dialect_options.state_machine_options.new_line;
-	auto &strict_mode = dialect_options.state_machine_options.strict_mode;
 	auto &skip_rows = dialect_options.skip_rows;
 
 	auto &header = dialect_options.header;
@@ -524,8 +638,6 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 	error += FormatOptionLine("skip_rows", skip_rows);
 	// comment
 	error += FormatOptionLine("comment", comment);
-	// strict_mode
-	error += FormatOptionLine("strict_mode", strict_mode);
 	// date format
 	error += FormatOptionLine("date_format", dialect_options.date_format.at(LogicalType::DATE));
 	// timestamp format
@@ -533,26 +645,38 @@ string CSVReaderOptions::ToString(const String &current_file_path) const {
 
 	// Now we do options that can only be set by the user, that might hold some general significance
 	// null padding
-	error += "null_padding = " + std::to_string(null_padding) + "\n  ";
+	error += "null_padding = " + std::to_string(null_padding.GetValue()) + "\n  ";
 	// sample_size
 	error += "sample_size = " + std::to_string(sample_size_chunks * STANDARD_VECTOR_SIZE) + "\n  ";
 	// ignore_errors
 	error += "ignore_errors = " + ignore_errors.FormatValue() + "\n  ";
+	// the parsing rule options print when the user set them
+	auto &sm_options = dialect_options.state_machine_options;
+	if (sm_options.escape_mode.IsSetByUser()) {
+		error += "escape_mode = '" + EscapeModeValue(sm_options.escape_mode.GetValue()) + "'\n  ";
+	}
+	if (sm_options.embedded_quotes.IsSetByUser()) {
+		error += "embedded_quotes = '" + EmbeddedQuotesValue(sm_options.embedded_quotes.GetValue()) + "'\n  ";
+	}
+	if (sm_options.unterminated_quote.IsSetByUser()) {
+		error += "unterminated_quote = '" + UnterminatedQuoteValue(sm_options.unterminated_quote.GetValue()) + "'\n  ";
+	}
+	if (sm_options.new_line_terminators.IsSetByUser()) {
+		error += "new_line = " + NewLineTerminatorsValue(sm_options.new_line_terminators.GetValue()) + "\n  ";
+	}
+	if (sm_options.allow_unescaped_quotes.IsSetByUser()) {
+		error +=
+		    "unescaped_quote = '" + string(sm_options.allow_unescaped_quotes.GetValue() ? "ignore" : "error") + "'\n  ";
+	}
+	if (column_count_mismatch.IsSetByUser()) {
+		error += "column_count_mismatch = '" + ColumnCountMismatchValue(column_count_mismatch.GetValue()) + "'\n  ";
+	}
 	// all_varchar
 	error += "all_varchar = " + std::to_string(all_varchar) + "\n";
 
 	// Add information regarding sniffer mismatches (if any)
 	error += sniffer_user_mismatch_error;
 	return error;
-}
-
-static Value StringVectorToValue(const vector<Identifier> &vec) {
-	vector<Value> content;
-	content.reserve(vec.size());
-	for (auto &item : vec) {
-		content.push_back(Value(item));
-	}
-	return Value::LIST(LogicalType::VARCHAR, std::move(content));
 }
 
 static uint8_t GetCandidateSpecificity(const LogicalType &candidate_type) {
@@ -585,6 +709,9 @@ bool StoreUserDefinedParameter(const Identifier &option) {
 	return true;
 }
 
+//! A buffer sized by a user maximum line size holds this many lines of that size
+static constexpr idx_t LINES_PER_BUFFER = 16;
+
 void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	if (rejects_table_name.IsSetByUser() && !store_rejects.GetValue() && store_rejects.IsSetByUser()) {
 		throw BinderException("REJECTS_TABLE option is only supported when store_rejects is not manually set to false");
@@ -611,6 +738,26 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	if (rejects_limit != 0 && !store_rejects.GetValue()) {
 		throw BinderException("REJECTS_LIMIT option is only supported when REJECTS_TABLE is set to a table name");
 	}
+	{
+		// the rules a user set directly need the characters they act on
+		const auto &state_machine_options = dialect_options.state_machine_options;
+		const auto error = state_machine_options.QuoteEscapeError(state_machine_options.quote.GetValue(),
+		                                                          state_machine_options.escape.GetValue());
+		if (!error.empty()) {
+			throw BinderException(error);
+		}
+	}
+	// null_padding spells the padding half of column_count_mismatch, the two always agree
+	if (column_count_mismatch.IsSetByUser()) {
+		if (null_padding.IsSetByUser() && null_padding.GetValue() != PadsMissingColumns()) {
+			throw BinderException("NULL_PADDING = %s contradicts COLUMN_COUNT_MISMATCH '%s'",
+			                      null_padding.GetValue() ? "true" : "false",
+			                      ColumnCountMismatchValue(column_count_mismatch.GetValue()));
+		}
+		null_padding.Set(PadsMissingColumns(), false);
+	} else if (null_padding.GetValue()) {
+		column_count_mismatch.Set(CSVColumnCountMismatch::PAD, false);
+	}
 	// Validate CSV Buffer and max_line_size do not conflict.
 	if (buffer_size_option.IsSetByUser() && maximum_line_size.IsSetByUser()) {
 		if (buffer_size_option.GetValue() < maximum_line_size.GetValue()) {
@@ -618,10 +765,17 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 			                      "must have always be set to value bigger than MAX_LINE_SIZE",
 			                      buffer_size_option.GetValue(), maximum_line_size.GetValue());
 		}
-	} else if (maximum_line_size.IsSetByUser() && maximum_line_size.GetValue() > max_line_size_default) {
-		// If the max line size is set by the user and bigger than we have by default, we make it part of our buffer
-		// size decision.
-		buffer_size_option.Set(CSVBuffer::ROWS_PER_BUFFER * maximum_line_size.GetValue(), false);
+	} else if (maximum_line_size.IsSetByUser()) {
+		// a buffer holds LINES_PER_BUFFER lines of a user maximum line size, but never shrinks below the default buffer
+		idx_t buffer_size;
+		if (!TryMultiplyOperator::Operation<idx_t, idx_t, idx_t>(LINES_PER_BUFFER, maximum_line_size.GetValue(),
+		                                                         buffer_size)) {
+			throw BinderException("MAX_LINE_SIZE option was set to %d, which is too large",
+			                      maximum_line_size.GetValue());
+		}
+		if (buffer_size > CSVBuffer::CSV_BUFFER_SIZE) {
+			buffer_size_option.Set(buffer_size, false);
+		}
 	}
 }
 
@@ -643,10 +797,16 @@ string CSVReaderOptions::GetUserDefinedParameters() const {
 	return result;
 }
 
-void CSVReaderOptions::FromNamedParameters(const named_parameter_map_t &in, ClientContext &context,
+void CSVReaderOptions::FromNamedParameters(const named_argument_map_t &in, ClientContext &context,
                                            MultiFileOptions &file_options) {
+	MultiFileReader::VerifySampleFilesOptions(in);
 	for (auto &kv : in) {
 		if (MultiFileReader().ParseOption(kv.first, kv.second, file_options, context)) {
+			if (kv.first == "maximum_sample_files" || kv.first == "files_to_sniff") {
+				// kept in the user arguments, so that the generated read_csv call samples the same files
+				user_defined_parameters[Identifier(StringUtil::Lower(kv.first.GetIdentifierName()))] =
+				    kv.second.ToSQLString();
+			}
 			continue;
 		}
 		ParseOption(context, kv.first, kv.second);
@@ -669,6 +829,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		if (child_type.id() != LogicalTypeId::STRUCT) {
 			throw BinderException("read_csv columns requires a struct as input");
 		}
+		if (val.IsNull()) {
+			throw BinderException("read_csv columns cannot be NULL");
+		}
 		auto &struct_children = StructValue::GetChildren(val);
 		D_ASSERT(StructType::GetChildCount(child_type) == struct_children.size());
 
@@ -682,6 +845,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 			parsed_names.emplace_back(name);
 			if (val.type().id() != LogicalTypeId::VARCHAR) {
 				throw BinderException("read_csv requires a type specification as string");
+			}
+			if (val.IsNull()) {
+				throw BinderException("read_csv columns cannot have a NULL type");
 			}
 			parsed_types_per_column[name] = i;
 			parsed_types.emplace_back(TransformStringToLogicalType(StringValue::Get(val), context));
@@ -708,6 +874,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		if (child_type.id() != LogicalTypeId::LIST) {
 			throw BinderException("read_csv auto_types requires a list as input");
 		}
+		if (val.IsNull()) {
+			throw BinderException("auto_type_candidates cannot be NULL");
+		}
 		auto &list_children = ListValue::GetChildren(val);
 		if (list_children.empty()) {
 			throw BinderException("auto_type_candidates requires at least one type");
@@ -715,6 +884,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		for (auto &child : list_children) {
 			if (child.type().id() != LogicalTypeId::VARCHAR) {
 				throw BinderException("auto_type_candidates requires a type specification as string");
+			}
+			if (child.IsNull()) {
+				throw BinderException("auto_type_candidates cannot contain NULL types");
 			}
 			auto candidate_type = TransformStringToLogicalType(StringValue::Get(child), context);
 			candidate_types[GetCandidateSpecificity(candidate_type)] = candidate_type;
@@ -761,6 +933,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		if (!columns_set && !sql_type_list.empty()) {
 			throw BinderException("read_csv column_types/types/dtypes can only be supplied once");
 		}
+		if (val.IsNull()) {
+			throw BinderException("read_csv %s cannot be NULL", key);
+		}
 
 		// Parse into temporary lists first
 		vector<string> sql_type_names;
@@ -774,6 +949,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 				if (val.type().id() != LogicalTypeId::VARCHAR) {
 					throw BinderException("read_csv %s requires a type specification as string", key);
 				}
+				if (val.IsNull()) {
+					throw BinderException("read_csv %s cannot have a NULL type", key);
+				}
 				sql_type_names.push_back(StringValue::Get(val));
 				parsed_types_per_column[name] = i;
 			}
@@ -784,6 +962,9 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 			}
 			auto &children = ListValue::GetChildren(val);
 			for (auto &child : children) {
+				if (child.IsNull()) {
+					throw BinderException("read_csv %s cannot have a NULL type", key);
+				}
 				sql_type_names.push_back(StringValue::Get(child));
 			}
 		}
@@ -808,68 +989,11 @@ void CSVReaderOptions::ParseOption(ClientContext &context, const Identifier &key
 		}
 	} else if (key == "all_varchar") {
 		all_varchar = GetBooleanValue(key, val);
-	} else if (key == "files_to_sniff") {
-		files_to_sniff = ParseInteger(val, key);
-		if (files_to_sniff < 1 && files_to_sniff != -1) {
-			throw BinderException(
-			    "Unsupported parameter for files_to_sniff: value must be -1 for all files or higher than one.");
-		}
 	} else if (key == "normalize_names") {
 		normalize_names = GetBooleanValue(key, val);
 	} else {
-		SetReadOption(key, val, name_list);
+		SetReadOption(context.GetContext(), key, val, name_list);
 	}
-}
-//! This function is used to remember options set by the sniffer, for use in ReadCSVRelation
-void CSVReaderOptions::ToNamedParameters(named_parameter_map_t &named_params) const {
-	auto &delimiter = dialect_options.state_machine_options.delimiter;
-	auto &quote = dialect_options.state_machine_options.quote;
-	auto &escape = dialect_options.state_machine_options.escape;
-	auto &comment = dialect_options.state_machine_options.comment;
-	auto &strict_mode = dialect_options.state_machine_options.strict_mode;
-	auto &header = dialect_options.header;
-	if (delimiter.IsSetByUser()) {
-		named_params["delim"] = Value(GetDelimiter());
-	}
-	if (dialect_options.state_machine_options.new_line.IsSetByUser()) {
-		named_params["new_line"] = Value(GetNewline());
-	}
-	if (quote.IsSetByUser()) {
-		named_params["quote"] = Value(GetQuote());
-	}
-	if (escape.IsSetByUser()) {
-		named_params["escape"] = Value(GetEscape());
-	}
-	if (comment.IsSetByUser()) {
-		named_params["comment"] = Value(GetComment());
-	}
-	if (header.IsSetByUser()) {
-		named_params["header"] = Value(GetHeader());
-	}
-	if (strict_mode.IsSetByUser()) {
-		named_params["strict_mode"] = Value(GetRFC4180());
-	}
-	named_params["max_line_size"] = Value::BIGINT(NumericCast<int64_t>(maximum_line_size.GetValue()));
-	if (dialect_options.skip_rows.IsSetByUser()) {
-		named_params["skip"] = Value::UBIGINT(GetSkipRows());
-	}
-	named_params["null_padding"] = Value::BOOLEAN(null_padding);
-	named_params["parallel"] = Value::BOOLEAN(parallel);
-	if (!dialect_options.date_format.at(LogicalType::DATE).GetValue().format_specifier.empty()) {
-		named_params["dateformat"] =
-		    Value(dialect_options.date_format.at(LogicalType::DATE).GetValue().format_specifier);
-	}
-	if (!dialect_options.date_format.at(LogicalType::TIMESTAMP).GetValue().format_specifier.empty()) {
-		named_params["timestampformat"] =
-		    Value(dialect_options.date_format.at(LogicalType::TIMESTAMP).GetValue().format_specifier);
-	}
-
-	named_params["normalize_names"] = Value::BOOLEAN(normalize_names);
-	if (!name_list.empty() && !named_params.count("columns") && !named_params.count("column_names") &&
-	    !named_params.count("names")) {
-		named_params["column_names"] = StringVectorToValue(name_list);
-	}
-	named_params["all_varchar"] = Value::BOOLEAN(all_varchar);
 }
 
 } // namespace duckdb

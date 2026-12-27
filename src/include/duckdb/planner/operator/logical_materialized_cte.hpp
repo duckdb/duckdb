@@ -13,11 +13,17 @@
 
 namespace duckdb {
 
+class LogicalCTERef;
+
 //! Retaining outer rows preserves every domain partition needed for their results.
 //! The domain scan has no consumers independent of the outer-row scan.
 struct CTEFilterDependency {
 	CTEFilterDependency(TableIndex row_scan, TableIndex domain_scan) : row_scan(row_scan), domain_scan(domain_scan) {
 	}
+
+	bool MatchesConsumers(const vector<reference<LogicalCTERef>> &references) const;
+	//! Discard guarantees before transformations that do not preserve consumer identity.
+	static void Clear(LogicalOperator &op);
 
 	TableIndex row_scan;
 	TableIndex domain_scan;
@@ -28,6 +34,9 @@ class LogicalMaterializedCTE : public LogicalCTE {
 	}
 
 public:
+	LogicalPlanSQLExportResult ToSQL(LogicalPlanSQLExportContext &context,
+	                                 const LogicalPlanVerificationPath &path) override;
+
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 
 public:

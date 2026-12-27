@@ -1,4 +1,5 @@
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/vector.hpp"
@@ -37,8 +38,8 @@ unique_ptr<CatalogEntry> ScalarFunctionCatalogEntry::AlterEntry(CatalogTransacti
 
 	ScalarFunctionSet new_set = functions;
 	if (!new_set.MergeFunctionSet(add_overloads.new_overloads->functions, true)) {
-		throw BinderException(
-		    "Failed to add new function overloads to function \"%s\": function overload already exists", name);
+		throw BinderException("Failed to add new function overloads to function %s: function overload already exists",
+		                      name);
 	}
 	CreateScalarFunctionInfo new_info(std::move(new_set));
 	new_info.internal = internal;

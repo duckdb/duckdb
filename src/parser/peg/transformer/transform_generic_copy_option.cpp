@@ -11,6 +11,13 @@ namespace duckdb {
 vector<GenericCopyOption>
 PEGTransformerFactory::TransformGenericCopyOptionList(PEGTransformer &transformer,
                                                       const vector<GenericCopyOption> &generic_copy_option) {
+	identifier_set_t option_names;
+	for (const auto &option : generic_copy_option) {
+		if (option_names.find(option.name) != option_names.end()) {
+			throw ParserException("Unexpected duplicate option %s", option.name);
+		}
+		option_names.insert(option.name);
+	}
 	return generic_copy_option;
 }
 
@@ -37,8 +44,6 @@ static void SetGenericCopyOptionExpression(GenericCopyOption &copy_option, uniqu
 				                        ExpressionClassToString(child->GetExpressionClass()));
 			}
 		}
-	} else if (expression->GetExpressionType() == ExpressionType::FUNCTION) {
-		copy_option.expression = std::move(expression);
 	} else if (expression->GetExpressionType() == ExpressionType::STAR) {
 		copy_option.children.push_back(Value("*"));
 	} else if (expression->GetExpressionType() == ExpressionType::OPERATOR_CAST) {
@@ -56,8 +61,7 @@ static void SetGenericCopyOptionExpression(GenericCopyOption &copy_option, uniqu
 			copy_option.expression = std::move(expression);
 		}
 	} else {
-		throw NotImplementedException("Unrecognized expression type %s",
-		                              ExpressionTypeToString(expression->GetExpressionType()));
+		copy_option.expression = std::move(expression);
 	}
 }
 
@@ -172,6 +176,16 @@ PEGTransformerFactory::TransformGenericCopyOptionExpression(PEGTransformer &tran
 	return result;
 }
 
+// A keyword that does not parse as an expression, such as BINARY in FORMAT BINARY, is read like a bare column name in
+// the same place, e.g. the csv in FORMAT csv.
+GenericCopyOptionValue PEGTransformerFactory::TransformGenericCopyOptionKeyword(PEGTransformer &transformer,
+                                                                                const string &col_label) {
+	GenericCopyOptionValue result;
+	result.has_value = true;
+	result.expression = make_uniq<ColumnRefExpression>(Identifier(col_label));
+	return result;
+}
+
 vector<OrderByNode> PEGTransformerFactory::TransformGenericCopyOptionParenthesizedExpressionList(
     PEGTransformer &transformer, vector<OrderByNode> order_by_expression_list) {
 	return order_by_expression_list;
@@ -189,7 +203,7 @@ void PEGTransformerFactory::SplitGenericOptions(const vector<GenericCopyOption> 
 			options[option.name.GetIdentifierName()] = Value(true);
 		} else if (option.children.size() == 1) {
 			if (option.children[0].IsNull()) {
-				throw BinderException("NULL is not supported as a valid option for %s option \"%s\"", statement_name,
+				throw BinderException("NULL is not supported as a valid option for %s option %s", statement_name,
 				                      option.name);
 			}
 			options[option.name.GetIdentifierName()] = option.children[0];

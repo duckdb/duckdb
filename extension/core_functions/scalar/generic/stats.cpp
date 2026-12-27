@@ -1,3 +1,6 @@
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
@@ -33,8 +36,7 @@ unique_ptr<FunctionData> StatsBind(BindScalarFunctionInput &input) {
 
 unique_ptr<BaseStatistics> StatsPropagateStats(ClientContext &context, FunctionStatisticsInput &input) {
 	auto &child_stats = input.child_stats;
-	auto &bind_data = input.bind_data;
-	auto &info = bind_data->Cast<StatsBindData>();
+	auto &info = input.bind_data.write().Cast<StatsBindData>();
 	info.stats = child_stats[0].ToStruct().CastAs(context, LogicalType::VARIANT());
 	return nullptr;
 }

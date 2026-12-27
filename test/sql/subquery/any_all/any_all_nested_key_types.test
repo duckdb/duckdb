@@ -1,0 +1,254 @@
+# name: test/sql/subquery/any_all/any_all_nested_key_types.test
+# description: x < ALL / > ANY (subquery) over a nested value with an INTERVAL or collated field whose other fields differ in type from the subquery column
+# group: [any_all]
+
+# 45 days is 1 month 15 days, 30 days is 1 month
+statement ok
+CREATE TABLE narrow AS SELECT * FROM (VALUES ({'k': 7, 'i': INTERVAL '45 days'}), ({'k': 7, 'i': INTERVAL '1 month'})) t(v)
+
+statement ok
+CREATE TABLE narrow_null AS SELECT v FROM narrow UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE wide AS SELECT {'k': v.k::BIGINT, 'i': v.i} AS v FROM narrow
+
+statement ok
+CREATE TABLE wide_null AS SELECT v FROM wide UNION ALL SELECT NULL
+
+statement ok
+CREATE TABLE narrow_many AS SELECT {'k': (range + 7)::INTEGER, 'i': INTERVAL '1 month'} AS v FROM range(5000)
+
+statement ok
+CREATE TABLE outer_rows AS SELECT range::INTEGER AS x FROM range(1, 4)
+
+statement ok
+CREATE TYPE zebra AS ENUM ('z', 'a')
+
+# the field names stand in another order than those of the compared type; the second row has no TIMESTAMP_NS
+statement ok
+CREATE TABLE reordered AS SELECT * FROM (VALUES ({'a': TIMESTAMP '2019-01-01 00:00:00', 'b': TIMESTAMP '2018-01-01 00:00:00', 'i': INTERVAL '45 days'}), ({'a': TIMESTAMP '2300-01-01 00:00:00', 'b': TIMESTAMP '2018-01-01 00:00:00', 'i': INTERVAL '1 month'})) t(v)
+
+query II
+SELECT typeof(v), count(*) FROM narrow GROUP BY ALL
+----
+STRUCT(k INTEGER, i INTERVAL)	2
+
+# the comparison operators, row by row
+query IIII
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < v, {'k': 7::BIGINT, 'i': INTERVAL '31 days'} < v, {'k': 7::BIGINT, 'i': INTERVAL '31 days'} > v, {'k': 7::BIGINT, 'i': INTERVAL '30 days'} <= v FROM narrow ORDER BY v.i
+----
+true	false	true	true
+true	true	false	true
+
+# the column has the compared type: every row decides, the INTERVAL field compares normalized
+query IIIIII
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM wide), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} < ALL (SELECT v FROM wide), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} > ANY (SELECT v FROM wide), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} <= ALL (SELECT v FROM wide), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} < ANY (SELECT v FROM wide), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} > ANY (SELECT v FROM wide)
+----
+true	false	true	true	true	false
+
+query IIII
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM wide_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} >= ANY (SELECT v FROM wide_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ANY (SELECT v FROM wide_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} >= ALL (SELECT v FROM wide_null)
+----
+NULL	NULL	true	false
+
+# no field takes a collation: the types may differ
+query III
+SELECT {'k': 5::BIGINT} < ALL (SELECT {'k': v.k} FROM narrow), {'k': 7::BIGINT} <= ALL (SELECT {'k': v.k} FROM narrow), {'k': 7::BIGINT} > ANY (SELECT {'k': v.k} FROM narrow)
+----
+true	true	false
+
+# equality and inequality do not take the extremum
+query IIII
+SELECT {'k': 7::BIGINT, 'i': INTERVAL '30 days'} = ANY (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} = ANY (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} <> ALL (SELECT v FROM narrow), {'k': 5::BIGINT, 'i': INTERVAL '30 days'} <> ALL (SELECT v FROM narrow)
+----
+true	false	false	true
+
+# an empty subquery
+query II
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow WHERE false), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} > ANY (SELECT v FROM narrow WHERE false)
+----
+true	false
+
+# a VARIANT compared value keeps the extremum over the uncast column: 9007199254740992 is not below both rows,
+# and 9007199254740993 is not above one of them
+statement ok
+CREATE TABLE big AS SELECT * FROM (VALUES (9007199254740992::BIGINT), (9007199254740993::BIGINT)) t(c)
+
+query IIIIII
+SELECT 9007199254740992::VARIANT < ALL (SELECT c FROM big), 9007199254740992::VARIANT <= ALL (SELECT c FROM big), 9007199254740992::VARIANT > ANY (SELECT c FROM big), 9007199254740992::VARIANT >= ANY (SELECT c FROM big), 9007199254740992::VARIANT = ANY (SELECT c FROM big), 9007199254740992::VARIANT <> ALL (SELECT c FROM big)
+----
+false	true	false	true	true	false
+
+query IIIIII
+SELECT 9007199254740993::VARIANT < ALL (SELECT c FROM big), 9007199254740993::VARIANT <= ALL (SELECT c FROM big), 9007199254740993::VARIANT > ANY (SELECT c FROM big), 9007199254740993::VARIANT >= ANY (SELECT c FROM big), 9007199254740993::VARIANT >= ALL (SELECT c FROM big), 9007199254740993::VARIANT < ANY (SELECT c FROM big)
+----
+false	false	true	true	true	false
+
+# the comparison operators, row by row
+query IIIIII
+SELECT bool_and(9007199254740992::VARIANT < c), bool_and(9007199254740992::VARIANT <= c), bool_or(9007199254740992::VARIANT > c), bool_or(9007199254740992::VARIANT >= c), bool_or(9007199254740992::VARIANT = c), bool_and(9007199254740992::VARIANT <> c) FROM big
+----
+false	true	false	true	true	false
+
+query IIIIII
+SELECT bool_and(9007199254740993::VARIANT < c), bool_and(9007199254740993::VARIANT <= c), bool_or(9007199254740993::VARIANT > c), bool_or(9007199254740993::VARIANT >= c), bool_and(9007199254740993::VARIANT >= c), bool_or(9007199254740993::VARIANT < c) FROM big
+----
+false	false	true	true	true	false
+
+# the VARIANT on the side of the subquery
+query IIII
+SELECT 9007199254740993 < ALL (SELECT c::VARIANT FROM big), 9007199254740993 >= ANY (SELECT c::VARIANT FROM big), 9007199254740992 <= ALL (SELECT c::VARIANT FROM big), 9007199254740992 > ANY (SELECT c::VARIANT FROM big)
+----
+false	true	true	false
+
+# the field names of the column are in another order than those of the compared type, which holds a field that
+# takes a collation: the column is cast by name, and the second row decides
+query II
+SELECT {'b': 1, 'a': 5, 'i': INTERVAL '1 month'} > ANY (SELECT v FROM (VALUES ({'a': 1, 'b': 9, 'i': INTERVAL '45 days'}), ({'a': 2, 'b': 0, 'i': INTERVAL '1 month'})) t(v)), {'b': 1, 'a': 5, 'i': INTERVAL '1 month'} > {'a': 2, 'b': 0, 'i': INTERVAL '1 month'}
+----
+true	true
+
+# the same one level deeper, where the struct that is reordered holds no field that takes a collation
+query II
+SELECT {'s': {'b': 1, 'a': 5}, 'i': INTERVAL '1 month'} > ANY (SELECT v FROM (VALUES ({'s': {'a': 1, 'b': 9}, 'i': INTERVAL '45 days'}), ({'s': {'a': 2, 'b': 0}, 'i': INTERVAL '1 month'})) t(v)), {'s': {'b': 1, 'a': 5}, 'i': INTERVAL '1 month'} > {'s': {'a': 2, 'b': 0}, 'i': INTERVAL '1 month'}
+----
+true	true
+
+# the comparison operators over the column whose second row cannot be cast to the compared type
+statement error
+SELECT {'b': TIMESTAMP_NS '2020-01-01 00:00:00', 'a': TIMESTAMP_NS '2021-01-01 00:00:00', 'i': INTERVAL '1 month'} > v FROM reordered
+----
+Conversion Error
+
+# the tables are in place
+query I
+SELECT count(*) FROM narrow
+----
+2
+
+# from here on the compared type is not the type of the column and holds a field that takes a collation
+
+query I
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM (VALUES ({'k': 7, 'i': INTERVAL '45 days'}), ({'k': 7, 'i': INTERVAL '1 month'})) t(v))
+----
+true
+
+query IIIIII
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} < ALL (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} > ANY (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} <= ALL (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} < ANY (SELECT v FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} > ANY (SELECT v FROM narrow)
+----
+true	false	true	true	true	false
+
+# a NULL row: NULL where no row decides
+query IIII
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} >= ANY (SELECT v FROM narrow_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ANY (SELECT v FROM narrow_null), {'k': 5::BIGINT, 'i': INTERVAL '1 month'} >= ALL (SELECT v FROM narrow_null)
+----
+NULL	NULL	true	false
+
+query IIII
+SELECT {'k': 9::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow_null), {'k': 9::BIGINT, 'i': INTERVAL '1 month'} >= ANY (SELECT v FROM narrow_null), {'k': 9::BIGINT, 'i': INTERVAL '1 month'} < ANY (SELECT v FROM narrow_null), {'k': 9::BIGINT, 'i': INTERVAL '1 month'} >= ALL (SELECT v FROM narrow_null)
+----
+false	true	NULL	NULL
+
+# more rows than a vector holds
+query III
+SELECT {'k': 5::BIGINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow_many), {'k': 7::BIGINT, 'i': INTERVAL '30 days'} <= ALL (SELECT v FROM narrow_many), {'k': 5006::BIGINT, 'i': INTERVAL '31 days'} >= ALL (SELECT v FROM narrow_many)
+----
+true	true	true
+
+# a LIST of the struct, and the difference at a deeper level
+query IIII
+SELECT [{'k': 5::BIGINT, 'i': INTERVAL '1 month'}] < ALL (SELECT [v] FROM narrow), [{'k': 7::BIGINT, 'i': INTERVAL '31 days'}] > ANY (SELECT [v] FROM narrow), [{'k': 7::BIGINT, 'i': INTERVAL '31 days'}] < ALL (SELECT CASE WHEN v IS NOT NULL THEN [v] END FROM narrow_null), [{'k': 5::BIGINT, 'i': INTERVAL '1 month'}] < ALL (SELECT CASE WHEN v IS NOT NULL THEN [v] END FROM narrow_null)
+----
+true	true	false	NULL
+
+query IIII
+SELECT {'s': {'k': 5::BIGINT, 'i': INTERVAL '1 month'}} < ALL (SELECT {'s': v} FROM narrow), {'s': [{'k': 7::BIGINT, 'i': INTERVAL '31 days'}]} > ANY (SELECT {'s': [v]} FROM narrow), [[{'k': 7::BIGINT, 'i': INTERVAL '31 days'}]] < ALL (SELECT [[v]] FROM narrow), {'s': {'k': 7::BIGINT}, 'i': INTERVAL '31 days'} > ANY (SELECT {'s': {'k': v.k}, 'i': v.i} FROM narrow)
+----
+true	true	false	true
+
+# a collated VARCHAR beside the field that differs
+query IIII
+SELECT {'s': 'B' COLLATE NOCASE, 'n': 5::BIGINT} < ALL (SELECT v FROM (VALUES ({'s': 'a', 'n': 1}), ({'s': 'c', 'n': 2})) t(v)), {'s': 'B' COLLATE NOCASE, 'n': 5::BIGINT} > ANY (SELECT v FROM (VALUES ({'s': 'a', 'n': 1}), ({'s': 'c', 'n': 2})) t(v)), {'s': 'B' COLLATE NOCASE, 'n': 5::BIGINT} > ANY (SELECT v FROM (VALUES ({'s': 'b', 'n': 9}), ({'s': 'C', 'n': 2})) t(v)), {'s': 'B' COLLATE NOCASE, 'n': 5::BIGINT} <= ALL (SELECT v FROM (VALUES ({'s': 'b', 'n': 9}), ({'s': 'C', 'n': 2})) t(v))
+----
+false	true	false	true
+
+# other widths
+query III
+SELECT {'k': 5::HUGEINT, 'i': INTERVAL '1 month'} < ALL (SELECT v FROM narrow), {'k': 7.5::DOUBLE, 'i': INTERVAL '1 month'} > ANY (SELECT v FROM narrow), {'k': 7::UBIGINT, 'i': INTERVAL '31 days'} > ALL (SELECT {'k': v.k::UINTEGER, 'i': v.i} FROM narrow)
+----
+true	true	false
+
+# the column is cast before the extremum is taken, so a row that has no value in the compared type raises its
+# conversion error, as the comparison operators do: the second row has no TIMESTAMP
+statement error
+SELECT {'d': TIMESTAMP '2020-01-01 00:00:00', 'i': INTERVAL '31 days'} > ANY (SELECT v FROM (VALUES ({'d': DATE '2019-01-01', 'i': INTERVAL '45 days'}), ({'d': DATE '5881580-07-10', 'i': INTERVAL '1 month'})) t(v))
+----
+Conversion Error
+
+statement error
+SELECT {'d': TIMESTAMP '2020-01-01 00:00:00', 'i': INTERVAL '31 days'} > v FROM (VALUES ({'d': DATE '2019-01-01', 'i': INTERVAL '45 days'}), ({'d': DATE '5881580-07-10', 'i': INTERVAL '1 month'})) t(v)
+----
+Conversion Error
+
+# other leaf casts beside the INTERVAL: INTEGER -> DECIMAL(12,2), SMALLINT -> FLOAT, TIMESTAMP_S -> TIMESTAMP
+query IIII
+SELECT {'k': 7.50::DECIMAL(12,2), 'i': INTERVAL '31 days'} > ANY (SELECT v FROM narrow), {'k': 7.00::DECIMAL(12,2), 'i': INTERVAL '31 days'} < ALL (SELECT v FROM narrow), {'k': 7.5::FLOAT, 'i': INTERVAL '31 days'} > ALL (SELECT {'k': v.k::SMALLINT, 'i': v.i} FROM narrow), {'k': TIMESTAMP '2020-01-01 00:00:07', 'i': INTERVAL '31 days'} <= ANY (SELECT {'k': make_timestamp(2020, 1, 1, 0, 0, v.k)::TIMESTAMP_S, 'i': v.i} FROM narrow)
+----
+true	false	true	true
+
+# 9007199254740993 and 9007199254740992 are one DOUBLE, so the INTERVAL decides
+query IIII
+SELECT {'k': 9007199254740992::DOUBLE, 'i': INTERVAL 3 DAY} < ALL (SELECT v FROM (VALUES ({'k': 9007199254740993::BIGINT, 'i': INTERVAL 1 DAY}), ({'k': 9007199254740992::BIGINT, 'i': INTERVAL 5 DAY})) t(v)), {'k': 9007199254740992::DOUBLE, 'i': INTERVAL 3 DAY} > ANY (SELECT v FROM (VALUES ({'k': 9007199254740993::BIGINT, 'i': INTERVAL 1 DAY}), ({'k': 9007199254740992::BIGINT, 'i': INTERVAL 5 DAY})) t(v)), {'k': 9007199254740992::DOUBLE, 'i': INTERVAL 3 DAY} < {'k': 9007199254740993::BIGINT, 'i': INTERVAL 1 DAY}, {'k': 9007199254740992::DOUBLE, 'i': INTERVAL 3 DAY} < {'k': 9007199254740992::BIGINT, 'i': INTERVAL 5 DAY}
+----
+false	true	false	true
+
+# the same for INTEGER -> FLOAT (16777217 and 16777216), in a LIST and as a LIST element
+query III
+SELECT {'k': 16777216::FLOAT, 'i': INTERVAL 3 DAY} < ALL (SELECT v FROM (VALUES ({'k': 16777217, 'i': INTERVAL 1 DAY}), ({'k': 16777216, 'i': INTERVAL 5 DAY})) t(v)), [{'k': 9007199254740992::DOUBLE, 'i': INTERVAL 3 DAY}] < ALL (SELECT [v] FROM (VALUES ({'k': 9007199254740993::BIGINT, 'i': INTERVAL 1 DAY}), ({'k': 9007199254740992::BIGINT, 'i': INTERVAL 5 DAY})) t(v)), {'k': [9007199254740992::DOUBLE], 'i': INTERVAL 3 DAY} < ALL (SELECT v FROM (VALUES ({'k': [9007199254740993::BIGINT], 'i': INTERVAL 1 DAY}), ({'k': [9007199254740992::BIGINT], 'i': INTERVAL 5 DAY})) t(v))
+----
+false	false	false
+
+# an ENUM is ordered by its positions and its VARCHAR by the text; a DECIMAL to a wider DECIMAL
+query IIII
+SELECT {'k': 'm'::VARCHAR, 'i': INTERVAL 1 DAY} < ALL (SELECT v FROM (VALUES ({'k': 'z'::zebra, 'i': INTERVAL 1 DAY}), ({'k': 'a'::zebra, 'i': INTERVAL 1 DAY})) t(v)), {'k': 'm'::VARCHAR, 'i': INTERVAL 1 DAY} > ANY (SELECT v FROM (VALUES ({'k': 'z'::zebra, 'i': INTERVAL 1 DAY}), ({'k': 'a'::zebra, 'i': INTERVAL 1 DAY})) t(v)), {'k': 'm'::VARCHAR, 'i': INTERVAL 1 DAY} >= ALL (SELECT v FROM (VALUES ({'k': 'z'::zebra, 'i': INTERVAL 1 DAY}), ({'k': 'a'::zebra, 'i': INTERVAL 1 DAY})) t(v)), {'k': 7.50::DECIMAL(12,2), 'i': INTERVAL '31 days'} > ANY (SELECT {'k': v.k::DECIMAL(10,0), 'i': v.i} FROM narrow)
+----
+false	true	false	true
+
+# the correlated form
+query IIII
+SELECT x, {'k': 9::BIGINT, 'i': INTERVAL '31 days'} < ALL (SELECT {'k': v.k + o.x, 'i': v.i} FROM narrow), {'k': 9::BIGINT, 'i': INTERVAL '31 days'} >= ANY (SELECT {'k': v.k + o.x, 'i': v.i} FROM narrow), {'k': 9::BIGINT, 'i': INTERVAL '31 days'} > ALL (SELECT CASE WHEN v IS NOT NULL THEN {'k': v.k + o.x, 'i': v.i} END FROM narrow_null) FROM outer_rows o ORDER BY x
+----
+1	false	true	NULL
+2	false	true	false
+3	true	false	false
+
+# the shape of the column differs from the compared type (the field names are in another order, a field is
+# missing)
+query II
+SELECT {'i': INTERVAL '31 days', 'k': 7::BIGINT} > ANY (SELECT v FROM narrow), {'i': INTERVAL '31 days', 'k': 7::BIGINT} > ALL (SELECT v FROM narrow)
+----
+true	false
+
+query II
+SELECT {'k': 7, 'i': INTERVAL '31 days', 'z': NULL} > ANY (SELECT v FROM narrow), {'k': 7, 'i': INTERVAL '31 days', 'z': NULL} > ALL (SELECT v FROM narrow)
+----
+true	false
+
+# a row the cast cannot take, in a column whose fields stand in another order: the cast raises its error, as the
+# comparison operators do
+statement error
+SELECT {'b': TIMESTAMP_NS '2020-01-01 00:00:00', 'a': TIMESTAMP_NS '2021-01-01 00:00:00', 'i': INTERVAL '1 month'} > ANY (SELECT v FROM reordered)
+----
+Conversion Error
+
+# without that row
+query II
+SELECT {'b': TIMESTAMP_NS '2020-01-01 00:00:00', 'a': TIMESTAMP_NS '2021-01-01 00:00:00', 'i': INTERVAL '1 month'} > ANY (SELECT v FROM reordered WHERE v.i = INTERVAL '45 days'), {'b': TIMESTAMP_NS '2017-01-01 00:00:00', 'a': TIMESTAMP_NS '2021-01-01 00:00:00', 'i': INTERVAL '1 month'} > ANY (SELECT v FROM reordered WHERE v.i = INTERVAL '45 days')
+----
+true	false
+
+# a TUPLE column against a STRUCT is cast by position
+query II
+SELECT {'k': 7::BIGINT, 'i': INTERVAL '31 days'} > ANY (SELECT (v.k, v.i) FROM narrow), {'k': 7::BIGINT, 'i': INTERVAL '31 days'} > ALL (SELECT (v.k, v.i) FROM narrow)
+----
+true	false

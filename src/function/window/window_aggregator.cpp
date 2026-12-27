@@ -1,4 +1,5 @@
 #include "duckdb/function/window/window_aggregator.hpp"
+#include "duckdb/function/aggregate_function_input.hpp"
 
 #include "duckdb/function/window/window_collection.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
@@ -33,7 +34,9 @@ WindowAggregatorGlobalState::WindowAggregatorGlobalState(ClientContext &client, 
       locals(0), finalized(0) {
 	if (aggr.filter) {
 		// 	Start with all invalid and set the ones that pass
-		filter_mask.Initialize(group_count, false);
+		filter_mask_data = BufferAllocator::Get(client).Allocate(group_count * sizeof(bool));
+		memset(filter_mask_data.get(), 0, filter_mask_data.GetSize());
+		filter_mask.Initialize(reinterpret_cast<bool *>(filter_mask_data.get()), group_count);
 	} else {
 		filter_mask.InitializeEmpty(group_count);
 	}

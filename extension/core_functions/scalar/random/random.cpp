@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "core_functions/scalar/random_functions.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -10,13 +12,15 @@ namespace duckdb {
 
 namespace {
 
+uint8_t ExtractUuidVersion(const hugeint_t &input) {
+	// The version is stored in the high nibble of the 7th byte.
+	return static_cast<uint8_t>((input.upper >> 12) & 0xf);
+}
+
 struct ExtractVersionUuidOperator {
 	template <typename INPUT_TYPE, typename RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input) {
-		char uuid[36]; // Intentionally no initialize.
-		BaseUUID::ToString(input, uuid);
-		// UUIDv4 and UUIDv7 stores version as the 15-th uint8_t.
-		return uuid[14] - '0';
+		return ExtractUuidVersion(input);
 	}
 };
 
@@ -24,7 +28,7 @@ struct ExtractTimestampUuidOperator {
 	template <typename INPUT_TYPE, typename RESULT_TYPE>
 	static RESULT_TYPE Operation(INPUT_TYPE input) {
 		// Validate whether the given UUID is v7.
-		const uint8_t version = (static_cast<uint8_t>((input.upper) >> 8) & 0xf0) >> 4;
+		const uint8_t version = ExtractUuidVersion(input);
 		if (version != 7) {
 			throw InvalidInputException("Given UUID is with version %u, not version 7.", version);
 		}
@@ -76,10 +80,10 @@ void RandomFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 }
 
 unique_ptr<FunctionLocalState> RandomInitLocalState(ExpressionState &state, const BoundFunctionExpression &expr,
-                                                    FunctionData *bind_data) {
-	auto &random_engine = RandomEngine::Get(state.GetContext());
+                                                    optional_ptr<const FunctionData> bind_data) {
+	auto &random_engine = RandomEngine::Get(state.GetClientContext());
 	lock_guard<mutex> guard(random_engine.lock);
-	return make_uniq<RandomLocalState>(random_engine.NextRandomInteger64());
+	return make_uniq<RandomLocalState>(random_engine.NextSeed());
 }
 
 void GenerateUUIDv4Function(DataChunk &args, ExpressionState &state, Vector &result) {

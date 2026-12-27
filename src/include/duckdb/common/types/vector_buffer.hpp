@@ -26,6 +26,8 @@ class VectorBuffer;
 class Vector;
 struct ValidityMask;
 struct SelCache;
+class Serializer;
+class Deserializer;
 
 enum class VectorBufferType : uint8_t {
 	STANDARD_BUFFER,   // VectorType::FLAT/CONSTANT - Fixed-Size Type - Holds a single array of data
@@ -36,17 +38,26 @@ enum class VectorBufferType : uint8_t {
 	DICTIONARY_BUFFER, // VectorType::DICTIONARY    - Any             - Holds SelectionVector and dict child vector
 	FSST_BUFFER,       // VectorType::FSST          - String          - Holds string_t array, StringHeap and FSST table
 	SHREDDED_BUFFER,   // VectorType::SHREDDED      - Variant         - Holds shredded variant
-	SEQUENCE_BUFFER    // VectorType::SEQUENCE      - Any             - Holds linear numeric sequence (start, increment)
+	SEQUENCE_BUFFER,   // VectorType::SEQUENCE      - Any             - Holds linear numeric sequence (start, increment)
+	SHARED_DATA_BUFFER // VectorType::FLAT          - Fixed-Size Type - Holds immutable data shared between owners
 };
 
 enum class VectorAppendMode { ALLOW_RESIZE, ERROR_ON_NO_SPACE };
 
+//! Identifies the holders that are looked up again in the auxiliary data of a buffer
+enum class AuxiliaryDataType : uint8_t { GENERIC, VARIANT_WRITER_STATE };
+
 struct AuxiliaryDataHolder {
+	AuxiliaryDataHolder() = default;
+	explicit AuxiliaryDataHolder(AuxiliaryDataType type) : type(type) {
+	}
 	virtual ~AuxiliaryDataHolder() = default;
 
 	virtual idx_t GetAllocationSize() const {
 		return 0;
 	}
+
+	AuxiliaryDataType type = AuxiliaryDataType::GENERIC;
 };
 
 struct AuxiliaryDataSet {
@@ -81,7 +92,7 @@ private:
 };
 
 //! The VectorBuffer is a class used by the vector to hold its data
-class VectorBuffer : public enable_shared_from_this<VectorBuffer> {
+class VectorBuffer : public enable_buffer_from_this<VectorBuffer> {
 public:
 	explicit VectorBuffer(VectorType vector_type, VectorBufferType type, count_t count_p)
 	    : vector_type(vector_type), buffer_type(type), v_size(count_p) {
@@ -92,6 +103,9 @@ public:
 public:
 	virtual data_ptr_t GetData() {
 		return nullptr;
+	}
+	virtual data_ptr_t GetDataMutable() {
+		return GetData();
 	}
 	virtual idx_t Capacity() const {
 		throw InternalException("VectorBuffer does not have a capacity");
@@ -188,14 +202,26 @@ public:
 	//! Slice the buffer with a selection vector, returning a new buffer
 	virtual buffer_ptr<VectorBuffer> SliceWithCache(SelCache &cache, const LogicalType &type,
 	                                                const SelectionVector &sel, idx_t count);
+	//! Create a constant buffer of "count" rows holding the entry at "index" of "source". A string or a list shares
+	//! the heap or the child of the source, which has to stay valid while the result is used, as for a slice. A
+	//! shredded source is flattened in place first, so that its constants share the unshredded data
+	static buffer_ptr<VectorBuffer> ConstantReference(const Vector &source, idx_t index, count_t count);
 	//! Create a UnifiedVectorFormat from the buffer's data
 	virtual void ToUnifiedFormat(UnifiedVectorFormat &format) const;
+	//! Serialize the buffer as-is (including the vector_type), returns false if the vector must be serialized flat
+	virtual bool TrySerialize(Serializer &serializer, const LogicalType &type, bool compressed_serialization) const;
+	//! Deserialize a buffer written by TrySerialize
+	static buffer_ptr<VectorBuffer> Deserialize(Deserializer &deserializer, VectorType vector_type,
+	                                            const LogicalType &type, idx_t count);
 
 protected:
 	//! Slice a constant vector with a specific count
 	buffer_ptr<VectorBuffer> ConstantSlice(const LogicalType &type, count_t count);
 	//! Slice a constant vector with a specific count
 	virtual buffer_ptr<VectorBuffer> ConstantSliceInternal(const LogicalType &type, count_t count);
+	//! Create a constant buffer of "count" rows holding the entry at "index", by default by copying its value
+	virtual buffer_ptr<VectorBuffer> ConstantReferenceInternal(const LogicalType &type, idx_t index,
+	                                                           count_t count) const;
 	//! Slice the buffer with a selection vector, returning a new buffer
 	virtual buffer_ptr<VectorBuffer> SliceInternal(const LogicalType &type, const SelectionVector &sel, idx_t count);
 	//! Slice the buffer with an offset range, returning a new buffer

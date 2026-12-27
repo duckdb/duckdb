@@ -1,4 +1,5 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -21,17 +22,20 @@ static optional_ptr<const Expression> GetLambdaExpression(const BoundFunctionExp
 
 BoundFunctionExpression::BoundFunctionExpression(BoundScalarFunction bound_function,
                                                  vector<unique_ptr<Expression>> arguments,
-                                                 unique_ptr<FunctionData> bind_info_p, bool is_operator)
+                                                 cow_ptr<FunctionData> bind_info_p, bool is_operator,
+                                                 Identifier alias_p, QueryLocation location)
     : Expression(GetFunctionExpressionType(bound_function, arguments, bind_info_p.get()),
                  ExpressionClass::BOUND_FUNCTION, bound_function.GetReturnType()),
       function(std::move(bound_function)), children(std::move(arguments)), bind_info(std::move(bind_info_p)),
       is_operator(is_operator) {
 	D_ASSERT(!function.GetName().empty());
+	alias = std::move(alias_p);
+	query_location = location;
 }
 
 ExpressionType BoundFunctionExpression::GetFunctionExpressionType(const BoundScalarFunction &bound_function,
                                                                   const vector<unique_ptr<Expression>> &arguments,
-                                                                  optional_ptr<FunctionData> bind_info_p) {
+                                                                  optional_ptr<const FunctionData> bind_info_p) {
 	FunctionToStringInput input(bound_function, bind_info_p.get(), arguments);
 	return bound_function.GetExpressionType(input);
 }
@@ -42,11 +46,8 @@ bool BoundFunctionExpression::RequiresOrderedExecution() const {
 	}
 	bool has_value = false;
 	ExpressionIterator::EnumerateChildren(*this, [&](const Expression &child) {
-		if (child.GetExpressionType() != ExpressionType::BOUND_FUNCTION) {
-			return;
-		}
-		auto &child_function = child.Cast<BoundFunctionExpression>().Function();
-		has_value |= child_function.RequiresOrderedExecution();
+		ExpressionIterator::VisitExpression<BoundFunctionExpression>(
+		    child, [&](const auto &child_function) { has_value |= child_function.RequiresOrderedExecution(); });
 	});
 	return has_value;
 }
@@ -59,7 +60,7 @@ bool BoundFunctionExpression::IsVolatile() const {
 
 bool BoundFunctionExpression::IsConsistent() const {
 	auto lambda_expr = GetLambdaExpression(*this);
-	return function.GetStability() == FunctionStability::CONSISTENT && (!lambda_expr || lambda_expr->IsConsistent()) &&
+	return function.GetStability() != FunctionStability::VOLATILE && (!lambda_expr || lambda_expr->IsConsistent()) &&
 	       Expression::IsConsistent();
 }
 
@@ -76,6 +77,12 @@ bool BoundFunctionExpression::CanThrow() const {
 	auto lambda_expr = GetLambdaExpression(*this);
 	return function.GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR ||
 	       (lambda_expr && lambda_expr->CanThrow()) || Expression::CanThrow();
+}
+
+bool BoundFunctionExpression::RequiresRebind() const {
+	auto lambda_expr = GetLambdaExpression(*this);
+	return function.GetStability() == FunctionStability::CONSISTENT_WITHIN_QUERY ||
+	       (lambda_expr && lambda_expr->RequiresRebind()) || Expression::RequiresRebind();
 }
 
 string BoundFunctionExpression::ToString() const {
@@ -156,6 +163,28 @@ void BoundFunctionExpression::Verify() const {
 	D_ASSERT(function.GetDefinition());
 }
 
+namespace {
+
+//! Versions before v2.1.0 expect the captures of a lambda as the trailing children of its function
+void WriteChildrenWithTrailingCaptures(Serializer &serializer, const vector<unique_ptr<Expression>> &children) {
+	vector<const_reference<unique_ptr<Expression>>> legacy_children;
+	for (auto &child : children) {
+		legacy_children.push_back(child);
+	}
+	for (auto &child : children) {
+		if (child->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		for (auto &capture : child->Cast<BoundLambdaExpression>().Captures()) {
+			legacy_children.push_back(capture);
+		}
+	}
+	serializer.WriteList(201, "children", legacy_children.size(),
+	                     [&](Serializer::List &list, idx_t i) { list.WriteElement(legacy_children[i].get()); });
+}
+
+} // namespace
+
 void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0) && function.HasLegacySerializeCallback()) {
 		// serialize legacy expression for backwards compatibility
@@ -170,7 +199,11 @@ void BoundFunctionExpression::Serialize(Serializer &serializer) const {
 
 	Expression::Serialize(serializer);
 	serializer.WriteProperty(200, "return_type", return_type);
-	serializer.WriteProperty(201, "children", children);
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0) && function.HasBindLambdaCallback()) {
+		WriteChildrenWithTrailingCaptures(serializer, children);
+	} else {
+		serializer.WriteProperty(201, "children", children);
+	}
 	FunctionSerializer::Serialize(serializer, function, bind_info.get());
 	serializer.WriteProperty(202, "is_operator", is_operator);
 }
@@ -179,7 +212,7 @@ namespace {
 
 //! Plans serialized before the lambda expression was kept in the children do not contain it. Recover it from
 //! the bind data, so that the children line up with the function's arguments either way.
-void RestoreErasedLambdaChild(const BoundScalarFunction &function, optional_ptr<FunctionData> bind_info,
+void RestoreErasedLambdaChild(const BoundScalarFunction &function, optional_ptr<const FunctionData> bind_info,
                               vector<unique_ptr<Expression>> &children) {
 	if (!function.HasBindLambdaCallback() || !bind_info) {
 		return;
@@ -201,6 +234,26 @@ void RestoreErasedLambdaChild(const BoundScalarFunction &function, optional_ptr<
 	}
 }
 
+//! Plans serialized for a version before v2.1.0 hold the captures of a lambda as the trailing children of its
+//! function. Move them back into the lambda, so that the children line up with the function's arguments
+void RestoreTrailingCaptures(const BoundScalarFunction &function, vector<unique_ptr<Expression>> &children) {
+	const auto argument_count = function.GetArguments().size();
+	if (!function.HasBindLambdaCallback() || children.size() <= argument_count) {
+		return;
+	}
+	for (idx_t i = 0; i < argument_count; i++) {
+		if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_LAMBDA) {
+			continue;
+		}
+		auto &captures = children[i]->Cast<BoundLambdaExpression>().CapturesMutable();
+		for (idx_t capture_idx = argument_count; capture_idx < children.size(); capture_idx++) {
+			captures.push_back(std::move(children[capture_idx]));
+		}
+		children.erase(children.begin() + NumericCast<int64_t>(argument_count), children.end());
+		return;
+	}
+}
+
 } // namespace
 
 unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deserializer) {
@@ -213,11 +266,12 @@ unique_ptr<Expression> BoundFunctionExpression::Deserialize(Deserializer &deseri
 	auto is_operator = deserializer.ReadProperty<bool>(202, "is_operator");
 
 	RestoreErasedLambdaChild(entry.first, entry.second.get(), children);
+	RestoreTrailingCaptures(entry.first, children);
 
 	if (entry.first.HasBindExpressionCallback()) {
 		// bind the function expression
 		auto &context = deserializer.Get<ClientContext &>();
-		auto bind_input = FunctionBindExpressionInput(context, entry.first, entry.second, children);
+		auto bind_input = FunctionBindExpressionInput(context, entry.first, entry.second.get(), children);
 		// replace the function expression with the bound expression
 		auto bound_expression = entry.first.GetBindExpressionCallback()(bind_input);
 		if (bound_expression) {

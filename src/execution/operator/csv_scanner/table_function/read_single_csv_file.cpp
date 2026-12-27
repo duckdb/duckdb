@@ -1,3 +1,6 @@
+#include "duckdb/common/compression/compressed_file_reader.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
@@ -5,7 +8,11 @@
 #include "duckdb/execution/operator/csv_scanner/global_csv_state.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/execution/operator/persistent/csv_rejects_table.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/function/table/read_csv.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/parallel/interrupt.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -15,13 +22,32 @@ struct ReadSingleCSVFileData : public ReadCSVData {
 	//! The names/types this file is read with
 	vector<Identifier> csv_names;
 	vector<LogicalType> csv_types;
+
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
+
+	//! The file and the read options identify the scan within a query
+	bool IsIdentifiedByCall() const override {
+		return true;
+	}
 };
+
+static idx_t GetCSVFileCount(ClientContext &context, const TableFunctionInitInput &input) {
+	auto &file_input = TableFunctionFileInitInput::Get(input);
+	if (!file_input.file_list) {
+		return 1;
+	}
+	// Parallelism only needs to know whether there are more than twice as many files as threads.
+	return file_input.file_list->GetFileCount(context.db->NumberOfThreads() * 2 + 1).count;
+}
 
 struct ReadSingleCSVFileGlobalState : public GlobalTableFunctionState {
 public:
 	ReadSingleCSVFileGlobalState(ClientContext &context, ReadSingleCSVFileData &csv_data,
 	                             const TableFunctionInitInput &input)
-	    : state(context, csv_data, csv_data.csv_names, input.file_count, input.op) {
+	    : state(context, csv_data, csv_data.csv_names, GetCSVFileCount(context, input), input.op) {
 	}
 
 public:
@@ -93,7 +119,7 @@ static void SniffCSVFile(ClientContext &context, ReadSingleCSVFileData &result, 
                          const MultiFileOptions &file_options, vector<LogicalType> &return_types,
                          vector<Identifier> &names) {
 	auto &options = result.options;
-	result.buffer_manager = CSVBufferManager::Open(context, options, options.file_path, false);
+	result.buffer_manager = CSVBufferManager::Open(context, options, result.file, false);
 	auto &state_machine_cache = CSVStateMachineCache::Get(context);
 	if (file_schema.Empty()) {
 		// the columns of this file are fixed - only its dialect is sniffed
@@ -113,6 +139,7 @@ static void SniffCSVFile(ClientContext &context, ReadSingleCSVFileData &result, 
 
 static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, TableFunctionBindInput &input,
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
+	auto &file_input = TableFunctionFileBindInput::Get(input);
 	auto result = make_uniq<ReadSingleCSVFileData>();
 	auto &options = result->options;
 	for (auto &kv : input.named_parameters) {
@@ -121,12 +148,15 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	if (input.inputs[0].IsNull()) {
 		throw BinderException("read_single_csv_file requires a non-NULL file name");
 	}
-	result->file = OpenFileInfo(StringValue::Get(input.inputs[0]));
+	result->file = TableFunctionFileBindInput::GetFile(input);
+	if (result->file.path.empty()) {
+		throw BinderException("read_single_csv_file requires a non-empty file name");
+	}
 
 	// the options of the scan this file is part of steer the sniffer - the file list is this single file
 	MultiFileOptions file_options;
-	if (input.multi_file_options) {
-		file_options = *input.multi_file_options;
+	if (file_input.multi_file_options) {
+		file_options = *file_input.multi_file_options;
 	}
 	SimpleMultiFileList file_list(vector<OpenFileInfo> {result->file});
 
@@ -134,20 +164,20 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	//! the scan only when this file is the whole scan
 	bool verify_against_file = false;
 	optional_ptr<const ReadSingleCSVFileData> schema_source;
-	if (input.HasExpectedSchema()) {
-		if (input.expected_bind_data) {
+	if (file_input.HasExpectedSchema()) {
+		if (file_input.expected_bind_data) {
 			// the schema of the scan was determined on (other) files of this scan - start from the options it was
 			// determined with, so that this file is read with the same dialect
-			schema_source = input.expected_bind_data->Cast<ReadSingleCSVFileData>();
+			schema_source = file_input.expected_bind_data->Cast<ReadSingleCSVFileData>();
 			options = schema_source->options;
 			options.force_not_null.clear();
-			names = *input.expected_names;
-			return_types = *input.expected_types;
+			names = *file_input.expected_names;
+			return_types = *file_input.expected_types;
 		} else {
 			// the columns are known but the dialect of this file is not - this is the case for COPY, which takes
 			// its columns from the target table
-			options.name_list = *input.expected_names;
-			options.sql_type_list = *input.expected_types;
+			options.name_list = *file_input.expected_names;
+			options.sql_type_list = *file_input.expected_types;
 			options.columns_set = true;
 			options.sql_types_per_column.clear();
 			for (idx_t i = 0; i < options.name_list.size(); i++) {
@@ -160,14 +190,14 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 	options.file_path = result->file.path;
 	// when several files are read, options like "names" describe the scan and not this file - the sniffer is then
 	// lenient about a file whose columns do not line up with them exactly
-	options.multi_file_reader = input.multi_file_scan;
+	options.multi_file_reader = file_input.multi_file_scan;
 	options.Verify(file_options);
 
 	// when the schema of the scan is known upfront the options are verified against it before this file is
 	// sniffed, so that an option that does not match it is reported before any error in the file itself
-	if (input.HasExpectedSchema()) {
-		VerifyForceNotNull(options, *input.expected_names);
-	} else if (!input.multi_file_scan) {
+	if (file_input.HasExpectedSchema()) {
+		VerifyForceNotNull(options, *file_input.expected_names);
+	} else if (!file_input.multi_file_scan) {
 		// this file is the whole scan, so its own columns are the schema the options are verified against
 		verify_against_file = true;
 	}
@@ -177,7 +207,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileBind(ClientContext &context, Ta
 		if (options.auto_detect) {
 			SniffCSVFile(context, *result, result->csv_schema, file_options, return_types, names);
 		}
-	} else if (input.HasExpectedSchema()) {
+	} else if (file_input.HasExpectedSchema()) {
 		if (options.auto_detect) {
 			SniffCSVFile(context, *result, CSVSchema(), file_options, return_types, names);
 		}
@@ -269,7 +299,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 			// a schema is better than no schema, and any schema beats one without data rows
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
-			best_schema.MergeSchemas(schema, first_file->options.null_padding);
+			best_schema.MergeSchemas(schema, first_file->options.null_padding.GetValue());
 		}
 	}
 	if (!first_file) {
@@ -301,6 +331,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 
 static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
+	auto &file_input = TableFunctionFileInitInput::Get(input);
 	auto &csv_data = input.bind_data->CastNoConst<ReadSingleCSVFileData>();
 
 	// create the temporary rejects table
@@ -331,15 +362,17 @@ static unique_ptr<GlobalTableFunctionState> ReadSingleCSVFileInitGlobal(ClientCo
 		file_scan.column_ids.push_back(MultiFileLocalColumnId(col_id));
 	}
 	// the index of this file in the scan it is part of - it identifies the file in the rejects tables
-	file_scan.file_list_idx = input.file_index.IsValid() ? input.file_index.GetIndex() : 0;
-	if (input.cast_map) {
+	file_scan.file_list_idx = file_input.file_index.IsValid() ? file_input.file_index.GetIndex() : 0;
+	if (file_input.cast_map) {
 		// our caller needs some columns as a different type than this file has them - the scanner converts to those
 		// types while parsing, so that "ignore_errors" applies to the conversions that fail
-		for (auto &entry : *input.cast_map) {
+		for (auto &entry : *file_input.cast_map) {
 			file_scan.cast_map[entry.first] = entry.second;
 		}
 	}
 	file_scan.InitializeFileNamesTypes();
+	// the scan starts with the rows it skips, the sniffer before it returned to the buffers it had read
+	file_scan.buffer_manager->SetSingleScanner(result->state.FileSingleThreaded(file_scan));
 	file_scan.SetStart();
 
 	if (!result->state.SingleThreadedRead()) {
@@ -381,10 +414,26 @@ static bool ReadSingleCSVFileClaimBatch(ClientContext &context, TableFunctionInp
 }
 
 //! The CSV scanner can be read ahead when the buffers of the file can be addressed individually
-static bool ReadSingleCSVFileSupportsReadAhead(const FunctionData &bind_data) {
-	auto &csv_data = bind_data.Cast<ReadSingleCSVFileData>();
+static bool ReadSingleCSVFileSupportsReadAhead(optional_ptr<const FunctionData> bind_data) {
+	if (!bind_data) {
+		return false;
+	}
+	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
 	return csv_data.buffer_manager && csv_data.buffer_manager->file_handle &&
-	       csv_data.buffer_manager->file_handle->HasKnownBufferRanges();
+	       (csv_data.buffer_manager->file_handle->HasKnownBufferRanges() ||
+	        csv_data.buffer_manager->HasPredictableBufferRanges());
+}
+
+//! A compressed file holds its decompressed buffers and its decoder while it is open: a plain one is read again instead
+static idx_t ReadSingleCSVFileOpenFileMemory(ClientContext &context, const FunctionData &bind_data,
+                                             const OpenFileInfo &file) {
+	auto &options = bind_data.Cast<ReadSingleCSVFileData>().options;
+	// as in CSVFileHandle::OpenFile, which reads such a file through a CompressedFileReader
+	if (StringUtil::Lower(options.encoding) != "utf-8" ||
+	    FileCompressionFunction::FindCodec(context, options.compression, file.path).empty()) {
+		return 0;
+	}
+	return CompressedFileReader::OpenFileMemory(options.buffer_size_option.GetValue());
 }
 
 //! Load the buffers of the claimed part of the file that are not in memory yet
@@ -404,6 +453,21 @@ static void ReadSingleCSVFileFinishBatch(ClientContext &context, TableFunctionIn
 	gstate.state.FinishScan(std::move(lstate.state.csv_reader));
 }
 
+//! Load a buffer the scan needs - if the load waits for other threads, the calling task is parked if it can be.
+//! Returns false if it was parked: the scan loads the buffer again once it is woken
+static bool LoadBuffer(CSVBufferManager &buffer_manager, idx_t buffer_idx, TableFunctionInput &input) {
+	if (input.results_execution_mode != AsyncResultsExecutionMode::TASK_EXECUTOR || !input.interrupt_state ||
+	    !input.interrupt_state->CanCallback()) {
+		buffer_manager.GetBuffer(buffer_idx);
+		return true;
+	}
+	if (buffer_manager.TryLoadBuffer(buffer_idx, *input.interrupt_state)) {
+		return true;
+	}
+	input.async_result = AsyncResultType::BLOCKED;
+	return false;
+}
+
 static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
 	auto &lstate = input.local_state->Cast<ReadSingleCSVFileLocalState>();
@@ -420,14 +484,22 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 			}
 		}
 		if (lstate.state.claim_state == CSVLocalState::ClaimState::PENDING) {
+			// the scanner starts by pinning the buffer of the start of the part
+			if (!LoadBuffer(*lstate.state.file_scan->buffer_manager, lstate.state.iterator.GetBufferIdx(), input)) {
+				return;
+			}
 			lstate.state.Materialize();
 		}
 		auto &csv_reader = *lstate.state.csv_reader;
 		if (csv_reader.IsSuspended() || !csv_reader.FinishedIterator()) {
 			csv_reader.Flush(output);
+			// through the scanner's own reference to the buffer manager, which the file scan drops once it finishes
+			gstate.file_scan->CountBytesScanned(*csv_reader.buffer_manager);
 			if (csv_reader.IsSuspended()) {
 				// the scanner needs a buffer that is not in memory - load it and resume
-				csv_reader.buffer_manager->GetBuffer(csv_reader.PendingBufferIdx());
+				if (!LoadBuffer(*csv_reader.buffer_manager, csv_reader.PendingBufferIdx(), input)) {
+					return;
+				}
 				continue;
 			}
 			if (output.size() != 0) {
@@ -456,30 +528,42 @@ static double ReadSingleCSVFileProgress(ClientContext &context, const FunctionDa
 	return gstate.file_scan->GetProgressInFile(context);
 }
 
+//! The bytes scanned are drained, so each is reported once - the profiler sums what every thread reports
+static void ReadSingleCSVFileGetMetrics(TableFunctionGetMetricsInput &input) {
+	if (!input.global_state) {
+		return;
+	}
+	auto &gstate = input.global_state->Cast<ReadSingleCSVFileGlobalState>();
+	if (gstate.file_scan) {
+		input.operator_metrics.bytes_scanned += gstate.file_scan->bytes_scanned_unreported.exchange(0);
+	}
+}
+
 static unique_ptr<NodeStatistics> ReadSingleCSVFileCardinality(ClientContext &context, const FunctionData *bind_data) {
 	auto &csv_data = bind_data->Cast<ReadSingleCSVFileData>();
 	// determined through the scientific method as the average amount of rows in a CSV file
 	idx_t per_file_cardinality = 42;
 	if (csv_data.buffer_manager && csv_data.buffer_manager->file_handle) {
+		auto &file_handle = *csv_data.buffer_manager->file_handle;
 		auto estimated_row_width = csv_data.csv_types.size() * 5;
-		per_file_cardinality = csv_data.buffer_manager->file_handle->FileSize() / estimated_row_width;
+		auto file_size = file_handle.FileSize();
+		if (file_handle.IsPipe()) {
+			// a pipe has no size, the bytes the sniffer read are a lower bound for it
+			file_size = MaxValue<idx_t>(file_size, file_handle.UncompressedBytesRead());
+		}
+		per_file_cardinality = file_size / estimated_row_width;
 	}
 	return make_uniq<NodeStatistics>(per_file_cardinality);
 }
 
 TableFunction ReadCSVTableFunction::GetSingleFileFunction() {
-	TableFunction read_csv("read_single_csv_file", {LogicalType::VARCHAR}, ReadSingleCSVFileFunction,
-	                       ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal, ReadSingleCSVFileInitLocal);
-	read_csv.combine_schema = ReadSingleCSVFileCombineSchema;
-	read_csv.claim_batch = ReadSingleCSVFileClaimBatch;
-	read_csv.finish_batch = ReadSingleCSVFileFinishBatch;
-	read_csv.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
-	read_csv.schedule_io = ReadSingleCSVFileScheduleIO;
+	TableFunction read_csv("read_single_csv_file", FunctionSignature().AddPositionalOnly("file", LogicalType::ANY),
+	                       ReadSingleCSVFileFunction, ReadSingleCSVFileBind, ReadSingleCSVFileInitGlobal,
+	                       ReadSingleCSVFileInitLocal);
 	read_csv.table_scan_progress = ReadSingleCSVFileProgress;
 	read_csv.cardinality = ReadSingleCSVFileCardinality;
+	read_csv.get_metrics = ReadSingleCSVFileGetMetrics;
 	read_csv.projection_pushdown = true;
-	// the scanner converts to the types the caller asks for while parsing, rather than casting its output
-	read_csv.supports_cast_map = true;
 	ReadCSVAddNamedParameters(read_csv);
 	return read_csv;
 }
@@ -489,12 +573,25 @@ TableFunction ReadCSVTableFunction::GetMultiFileFunction(Identifier name) {
 	TableFunctionMultiFileSettings settings;
 	settings.glob_input = FileGlobInput(FileGlobOptions::FALLBACK_GLOB, "csv");
 	settings.reader_type = "CSV";
-	// like read_csv, the schema is determined by combining the schemas of up to "files_to_sniff" files
-	settings.maximum_sample_files = 10;
-	settings.sample_files_parameter = "files_to_sniff";
+	// the schema is determined by combining the schemas of up to "maximum_sample_files" files
+	settings.maximum_sample_files = 32;
 	// the schemas of the sampled files are reconciled with one another - every file must have every column
 	settings.sampled_schema_is_union = false;
-	return TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	settings.combine_schema = ReadSingleCSVFileCombineSchema;
+	settings.claim_batch = ReadSingleCSVFileClaimBatch;
+	settings.finish_batch = ReadSingleCSVFileFinishBatch;
+	settings.supports_read_ahead = ReadSingleCSVFileSupportsReadAhead;
+	settings.open_file_memory = ReadSingleCSVFileOpenFileMemory;
+	settings.schedule_io = ReadSingleCSVFileScheduleIO;
+	// the scanner converts to the types the scan asks for while parsing, rather than casting its output
+	settings.supports_cast_map = true;
+	settings.reports_bytes_scanned = true;
+	auto result =
+	    TableFunctionMultiFileWrapper::CreateFunction(GetSingleFileFunction(), std::move(name), std::move(settings));
+	// deprecated alias of "maximum_sample_files", only accepted by the CSV reader
+	result.GetSignature().ExtendTypedKwargs(
+	    [](TypedKwargs &options) { options.Add("files_to_sniff", LogicalType::BIGINT); });
+	return result;
 }
 
 } // namespace duckdb

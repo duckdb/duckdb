@@ -4,6 +4,7 @@
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/exception/list.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/tableref.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/planner/expression.hpp"
@@ -25,6 +26,8 @@ Exception::Exception(const unordered_map<string, string> &extra_info, ExceptionT
                      const string &message)
     : std::runtime_error(ToJSON(extra_info, exception_type, message)) {
 }
+
+Exception::~Exception() = default;
 
 string Exception::ToJSON(ExceptionType type, const string &message) {
 	unordered_map<string, string> extra_info;
@@ -72,9 +75,10 @@ bool Exception::InvalidatesTransaction(ExceptionType exception_type) {
 	}
 }
 
+constexpr const char *Exception::INVALIDATED_DATABASE_KEY;
+
 bool Exception::InvalidatesDatabase(ExceptionType exception_type) {
 	switch (exception_type) {
-	case ExceptionType::DATA_CORRUPTION:
 	case ExceptionType::FATAL:
 		return true;
 	default:
@@ -158,7 +162,8 @@ static constexpr ExceptionEntry EXCEPTION_MAP[] = {{ExceptionType::INVALID, "Inv
                                                    {ExceptionType::SEQUENCE, "Sequence"},
                                                    {ExceptionType::INVALID_CONFIGURATION, "Invalid Configuration"},
                                                    {ExceptionType::DATA_CORRUPTION, "Data Corruption"},
-                                                   {ExceptionType::RESOURCE_IN_USE, "Resource In Use"}};
+                                                   {ExceptionType::RESOURCE_IN_USE, "Resource In Use"},
+                                                   {ExceptionType::FILE_NOT_FOUND, "File Not Found"}};
 
 string Exception::ExceptionTypeToString(ExceptionType type) {
 	for (auto &e : EXCEPTION_MAP) {
@@ -205,6 +210,7 @@ bool Exception::IsExecutionError(ExceptionType type) {
 	case ExceptionType::INVALID_INPUT:
 	case ExceptionType::OUT_OF_RANGE:
 	case ExceptionType::CONVERSION:
+	case ExceptionType::PARAMETER_NOT_ALLOWED:
 		return true;
 	default:
 		return false;
@@ -274,7 +280,8 @@ OutOfRangeException::OutOfRangeException(const int64_t value, const PhysicalType
 }
 
 OutOfRangeException::OutOfRangeException(const double value, const PhysicalType orig_type, const PhysicalType new_type)
-    : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " + to_string(value) +
+    : Exception(ExceptionType::OUT_OF_RANGE, "Type " + TypeIdToString(orig_type) + " with value " +
+                                                 StringUtil::ToString(value) +
                                                  " can't be cast because the value is out of range "
                                                  "for the destination type " +
                                                  TypeIdToString(new_type)) {
@@ -318,6 +325,9 @@ IOException::IOException(const unordered_map<string, string> &extra_info, const 
     : Exception(extra_info, ExceptionType::IO, msg) {
 }
 
+FileNotFoundException::FileNotFoundException(const string &msg) : IOException(ExceptionType::FILE_NOT_FOUND, msg) {
+}
+
 DataCorruptionException::DataCorruptionException(const string &msg) : Exception(ExceptionType::DATA_CORRUPTION, msg) {
 }
 
@@ -355,6 +365,34 @@ FatalException::FatalException(ExceptionType type, const string &msg) : Exceptio
 	// FIXME: Make any log context available to add error logging.
 }
 
+void InternalException::Throw(const char *message) {
+	throw InternalException(message);
+}
+
+void NotImplementedException::Throw(const char *message) {
+	throw NotImplementedException(message);
+}
+
+void NotImplementedException::Throw(const char *message, PhysicalType type) {
+	throw NotImplementedException(message, EnumUtil::ToString(type));
+}
+
+void InvalidInputException::Throw(const char *message) {
+	throw InvalidInputException(message);
+}
+
+void OutOfRangeException::Throw(const char *message) {
+	throw OutOfRangeException(message);
+}
+
+void OutOfRangeException::ThrowConversion(double value, PhysicalType orig_type, PhysicalType new_type) {
+	throw OutOfRangeException(value, orig_type, new_type);
+}
+
+void DataCorruptionException::Throw(const char *message) {
+	throw DataCorruptionException(message);
+}
+
 InternalException::InternalException(const string &msg) : Exception(ExceptionType::INTERNAL, msg) {
 	// FIXME: Make any log context available to add error logging.
 #ifdef DUCKDB_CRASH_ON_ASSERT
@@ -386,6 +424,8 @@ InvalidConfigurationException::InvalidConfigurationException(const unordered_map
 OutOfMemoryException::OutOfMemoryException(const string &msg)
     : Exception(ExceptionType::OUT_OF_MEMORY, ExtendOutOfMemoryError(msg)) {
 }
+
+OutOfMemoryException::~OutOfMemoryException() = default;
 
 string OutOfMemoryException::ExtendOutOfMemoryError(const string &msg) {
 	string link = "https://duckdb.org/docs/current/guides/performance/how_to_tune_workloads";

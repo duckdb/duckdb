@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/window_expression.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 
@@ -12,11 +13,13 @@ vector<unique_ptr<ParsedExpression>> WindowExpression::SerializedChildren(Serial
 	idx_t nargs = arguments.size();
 	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0) &&
 	    (qualified_name.Name() == "lead" || qualified_name.Name() == "lag")) {
-		nargs = 1;
+		nargs = MinValue<idx_t>(nargs, 1);
 	}
 
 	for (idx_t i = 0; i < nargs; ++i) {
-		result.emplace_back(arguments[i].GetExpression().Copy());
+		auto copy = arguments[i].GetExpression().Copy();
+		copy->SetAlias(arguments[i].GetName());
+		result.emplace_back(std::move(copy));
 	}
 
 	return result;
@@ -43,6 +46,12 @@ unique_ptr<ParsedExpression> WindowExpression::SerializedDefault(Serializer &ser
 WindowExpression::WindowExpression(const string &catalog_name, const string &schema, const string &function_name)
     : ParsedExpression(WindowToExpressionType(function_name), ExpressionClass::WINDOW),
       qualified_name {Identifier(catalog_name), Identifier(schema), Identifier(StringUtil::Lower(function_name))},
+      ignore_nulls(false), distinct(false) {
+}
+
+WindowExpression::WindowExpression(const QualifiedName &name)
+    : ParsedExpression(WindowToExpressionType(name.Name().GetIdentifierName()), ExpressionClass::WINDOW),
+      qualified_name {name.Catalog(), name.Schema(), Identifier(StringUtil::Lower(name.Name().GetIdentifierName()))},
       ignore_nulls(false), distinct(false) {
 }
 
@@ -94,8 +103,9 @@ void WindowExpression::SetFunctionName(const string &function_name_p) {
 }
 
 string WindowExpression::ToString() const {
+	// the name of the function can be a keyword, which only reads back as a name if it is quoted
 	return ToString<WindowExpression, ParsedExpression, OrderByNode>(*this, qualified_name.QualificationToString(),
-	                                                                 qualified_name.Name().GetIdentifierName());
+	                                                                 SQLIdentifier::ToString(qualified_name.Name()));
 }
 
 void WindowExpression::Serialize(Serializer &serializer) const {
@@ -105,14 +115,9 @@ void WindowExpression::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<Identifier>(202, "catalog", qualified_name.Catalog());
 
 	if (!serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
-		// Legacy serialization.
-		vector<unique_ptr<ParsedExpression>> children;
-		for (auto &arg : arguments) {
-			auto copy = arg.GetExpression().Copy();
-			copy->SetAlias(arg.GetName());
-			children.push_back(std::move(copy));
-		}
-		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "children", children);
+		// Legacy serialization: the offset and default of lead and lag go into properties 210 and 211 instead
+		serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(203, "children",
+		                                                                          SerializedChildren(serializer));
 	}
 
 	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(204, "partitions", partitions);
@@ -142,6 +147,10 @@ void WindowExpression::Serialize(Serializer &serializer) const {
 		// the catalog/schema properties above cannot represent a nested schema path
 		serializer.WriteProperty<QualifiedName>(219, "qualified_name", qualified_name);
 	}
+
+	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+		serializer.WritePropertyWithDefault<bool>(220, "is_legacy_function_call", is_legacy_function_call);
+	}
 }
 
 unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deserializer) {
@@ -149,7 +158,6 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	auto function_name = deserializer.ReadPropertyWithDefault<Identifier>(200, "function_name");
 	auto schema = deserializer.ReadPropertyWithDefault<Identifier>(201, "schema");
 	auto catalog = deserializer.ReadPropertyWithDefault<Identifier>(202, "catalog");
-	result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(function_name));
 
 	// Legacy children deserialization
 	vector<unique_ptr<ParsedExpression>> children;
@@ -157,8 +165,8 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	if (!children.empty()) {
 		result->arguments.reserve(children.size());
 		for (auto &child : children) {
-			auto alias = child->GetAlias();
-			result->arguments.emplace_back(std::move(alias), std::move(child));
+			auto name = child->GetAlias();
+			result->arguments.emplace_back(std::move(name), std::move(child));
 		}
 		// Mark this function expression as a legacy function call, so that the binder can handle it accordingly.
 		result->is_legacy_function_call = true;
@@ -170,8 +178,16 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	deserializer.ReadProperty<WindowBoundary>(207, "end", result->end);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(208, "start_expr", result->start_expr);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(209, "end_expr", result->end_expr);
-	deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(210, "offset_expr");
-	deserializer.ReadDeletedProperty<unique_ptr<ParsedExpression>>(211, "default_expr");
+	// v1.x stores the offset and default of lead and lag here, 2.0 stores them as arguments
+	unique_ptr<ParsedExpression> legacy_expr;
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(210, "offset_expr", legacy_expr);
+	if (legacy_expr) {
+		result->arguments.emplace_back(std::move(legacy_expr));
+	}
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(211, "default_expr", legacy_expr);
+	if (legacy_expr) {
+		result->arguments.emplace_back(std::move(legacy_expr));
+	}
 	deserializer.ReadPropertyWithDefault<bool>(212, "ignore_nulls", result->ignore_nulls);
 	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(213, "filter_expr", result->filter_expr);
 	deserializer.ReadPropertyWithExplicitDefault<WindowExcludeMode>(214, "exclude_clause", result->exclude_clause,
@@ -189,6 +205,17 @@ unique_ptr<ParsedExpression> WindowExpression::Deserialize(Deserializer &deseria
 	    deserializer.ReadPropertyWithExplicitDefault<QualifiedName>(219, "qualified_name", QualifiedName());
 	if (!qualified_name.Path().empty()) {
 		result->SetQualifiedName(std::move(qualified_name));
+	} else if (function_name.IsSet()) {
+		// the legacy name, written below v2.0.0 or for names without a nested schema path
+		result->SetQualifiedName(std::move(catalog), std::move(schema), std::move(function_name));
+	} else {
+		throw SerializationException("Failed to deserialize WINDOW expression: missing function name");
+	}
+
+	bool is_legacy_function_call = false;
+	deserializer.ReadPropertyWithDefault<bool>(220, "is_legacy_function_call", is_legacy_function_call);
+	if (is_legacy_function_call) {
+		result->is_legacy_function_call = true;
 	}
 
 	return std::move(result);

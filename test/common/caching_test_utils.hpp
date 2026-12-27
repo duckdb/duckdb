@@ -9,7 +9,10 @@
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/file_range.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/vector.hpp"
 #include "test_helpers.hpp"
 
 namespace duckdb {
@@ -25,12 +28,21 @@ private:
 	string file_path;
 };
 
+const string CACHING_TEST_REMOTE_PREFIX = "s3://efc-test/";
+
 class SimpleTrackingFileSystem : public LocalFileSystem {
 public:
 	string GetName() const override;
 	bool CanHandleFile(const string &path) override;
 	bool CanSeek() override;
 	FileMetadata Stats(FileHandle &handle) override;
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override;
+	void Read(FileHandle &handle, void *buffer, int64_t nr_bytes, idx_t location) override;
+	vector<FileRange> TakeReads();
+
+private:
+	annotated_mutex reads_lock;
+	vector<FileRange> reads DUCKDB_GUARDED_BY(reads_lock);
 };
 
 //! A file system that returns no ETag and timestamp_t(0) for Last-Modified, simulating servers that do not

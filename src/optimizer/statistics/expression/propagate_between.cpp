@@ -15,7 +15,19 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateBetween(BoundFunctionE
 	auto input_stats = PropagateExpression(input);
 	auto lower_stats = PropagateExpression(lower_bound);
 	auto upper_stats = PropagateExpression(upper_bound);
+	if (HasNoValidValue(input_stats.get()) && IsRemovable(*input) && IsRemovable(*lower_bound) &&
+	    IsRemovable(*upper_bound)) {
+		// an input that holds only NULLs: the BETWEEN is NULL for every row
+		// (a bound that holds only NULLs leaves FALSE or NULL, which is not a constant)
+		expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
+		removed_expressions = true;
+		return PropagateExpression(expr_ptr);
+	}
 	if (!input_stats) {
+		return nullptr;
+	}
+	if (input->IsVolatile() || lower_bound->IsVolatile() || upper_bound->IsVolatile()) {
+		// the rewrites below would remove the side effects of an operand
 		return nullptr;
 	}
 	auto lower_comparison = BoundBetweenExpression::LowerComparisonType(between);

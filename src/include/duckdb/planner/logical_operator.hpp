@@ -23,6 +23,12 @@
 namespace duckdb {
 
 class LogicalPlanVerifier;
+struct LogicalPlanSQLExportRelation;
+struct LogicalPlanVerificationPath;
+template <class T>
+class LogicalPlanVerificationResult;
+class LogicalPlanSQLExportContext;
+using LogicalPlanSQLExportResult = LogicalPlanVerificationResult<LogicalPlanSQLExportRelation>;
 
 //! LogicalOperator is the base class of the logical operators present in the
 //! logical query tree
@@ -47,6 +53,8 @@ public:
 	bool has_estimated_cardinality;
 
 public:
+	virtual LogicalPlanSQLExportResult ToSQL(LogicalPlanSQLExportContext &context,
+	                                         const LogicalPlanVerificationPath &path);
 	virtual vector<ColumnBinding> GetColumnBindings();
 	virtual TableIndex GetRootIndex();
 	static string ColumnBindingsToString(const vector<ColumnBinding> &bindings);
@@ -59,10 +67,19 @@ public:
 
 	//! Resolve the types of the logical operator and its children
 	void ResolveOperatorTypes();
+	//! Resolve this operator's types using its children's already resolved types.
+	//! Bottom-up callers must refresh any children they replace before calling this.
+	void ResolveOperatorTypesFromChildren();
+	//! Verify the maintained types against bottom-up resolution, restoring the original type vectors even on failure.
+	void VerifyOperatorTypes();
 
+	//! Returns true if this operator itself has side effects.
+	bool HasLocalSideEffects() const;
 	//! Returns true if this operator or any of its descendants has side effects
 	//! Used to prevent inlining or elimination of side-effecting CTEs.
 	bool HasSideEffects() const;
+	//! Returns true if a CTE body contains a data-modifying operator.
+	bool CTEContainsDML() const;
 	//! Returns true if this operator or any of its descendants contains a volatile expression
 	bool HasVolatileExpressions() const;
 
@@ -108,7 +125,7 @@ public:
 	template <class TARGET>
 	TARGET &Cast() {
 		if (TARGET::TYPE != LogicalOperatorType::LOGICAL_INVALID && type != TARGET::TYPE) {
-			throw InternalException("Failed to cast logical operator to type - logical operator type mismatch");
+			InternalException::Throw("Failed to cast logical operator to type - logical operator type mismatch");
 		}
 		return reinterpret_cast<TARGET &>(*this);
 	}
@@ -116,7 +133,7 @@ public:
 	template <class TARGET>
 	const TARGET &Cast() const {
 		if (TARGET::TYPE != LogicalOperatorType::LOGICAL_INVALID && type != TARGET::TYPE) {
-			throw InternalException("Failed to cast logical operator to type - logical operator type mismatch");
+			InternalException::Throw("Failed to cast logical operator to type - logical operator type mismatch");
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}

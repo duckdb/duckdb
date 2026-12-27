@@ -8,3 +8,7 @@ ParserTPCDS
 ParserFlummi
 ParserAoC
 ParserGrammarConstruction
+ParserStress
+ParserValuesList
+ParserSetOperationChain
+ParserCTEChain

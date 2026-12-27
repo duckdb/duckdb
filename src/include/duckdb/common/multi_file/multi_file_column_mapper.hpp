@@ -30,6 +30,7 @@ public:
 	void ThrowColumnNotFoundError(const string &global_column_name) const;
 
 private:
+	void MapMultiColumnFilters(const ResultColumnMapping &mapping);
 	ResultColumnMapping CreateColumnMapping(MultiFileColumnMappingMode mapping_mode);
 	ResultColumnMapping CreateColumnMappingByMapper(const ColumnMapper &mapper);
 

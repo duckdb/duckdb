@@ -1,13 +1,19 @@
 #include "shell_extension.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "shell_grammar_extension.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/os_util.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "shell_state.hpp"
 #include "duckdb/parser/tableref/column_data_ref.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "shell_renderer.hpp"
 #ifdef HAVE_LINENOISE
 #include "history.hpp"
@@ -24,14 +30,9 @@ namespace duckdb {
 
 static void GetEnvFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &heap = StringVector::GetStringHeap(result);
-	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, [&](string_t input) {
-		string env_name = input.GetString();
-		auto env_value = getenv(env_name.c_str());
-		if (!env_value) {
-			return heap.AddString(string());
-		}
-		return heap.AddString(env_value);
-	});
+	auto &os_util = OSUtil::Get(state.GetContext().GetDatabase());
+	UnaryExecutor::Execute<string_t, string_t>(
+	    args.data[0], result, [&](string_t input) { return heap.AddString(os_util.GetEnv(input.GetString())); });
 }
 
 static unique_ptr<FunctionData> GetEnvBind(BindScalarFunctionInput &input) {
@@ -130,11 +131,14 @@ void ShellExtension::Load(ExtensionLoader &loader) {
 
 	auto &config = duckdb::DBConfig::GetConfig(loader.GetDatabaseInstance());
 	config.SetOptionByName("duckdb_api", DUCKDB_API_CLI);
-	config.replacement_scans.push_back(duckdb::ReplacementScan(duckdb::ShellScanLastResult));
+	loader.RegisterReplacementScan(duckdb::ReplacementScan("shell_last_result", duckdb::ShellScanLastResult));
 
 	PlannerExtension planner_ext;
 	planner_ext.post_bind_function = duckdb::ShellPostBind;
 	PlannerExtension::Register(config, planner_ext);
+
+	// opt-in grammar: the CLI enables it via CALL add_grammar_extension('shell') when it opens a database
+	GrammarExtension::Register(loader.GetDatabaseInstance(), make_shared_ptr<ShellGrammarExtension>());
 
 	// highlight the CLI profiler "query_tree" output
 	duckdb_shell::RegisterProfilerHighlighting(config);

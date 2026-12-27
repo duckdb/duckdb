@@ -233,7 +233,7 @@ SELECT 1 FROM (SELECT sum(missing_column) OVER () FROM window_input) t;
 ----
 Referenced column "missing_column" not found
 
-# Volatility in order must keep the unused window and its inputs alive.
+# Unused windows with volatile ordering must still evaluate their keys.
 statement ok
 CREATE SEQUENCE window_order_sequence;
 
@@ -247,7 +247,7 @@ SELECT currval('window_order_sequence');
 ----
 3
 
-# Volatility in partition must keep the unused window and its inputs alive.
+# Volatile partitioning is evaluated as well.
 statement ok
 CREATE SEQUENCE window_partition_sequence;
 
@@ -256,11 +256,10 @@ SELECT count(*) FROM (SELECT row_number() OVER (PARTITION BY nextval('window_par
 ----
 3
 
-# Match the existing live-window behavior: partition keys are evaluated twice.
 query I
 SELECT currval('window_partition_sequence');
 ----
-6
+3
 
 # Volatility in filter must keep the unused window and its inputs alive.
 statement ok

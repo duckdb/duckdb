@@ -8,22 +8,44 @@
 
 #pragma once
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 #include "duckdb/execution/index/art/node.hpp"
-#include "duckdb/common/array.hpp"
 
 namespace duckdb {
 
 enum class VerifyExistenceType : uint8_t { APPEND = 0, APPEND_FK = 1, DELETE_FK = 2 };
 enum class ARTConflictType : uint8_t { NO_CONFLICT = 0, CONSTRAINT = 1 };
+enum class ARTSerializationFormat : uint8_t { V1_0_0 = 0, CURRENT = 1 };
+
+//! Result of collecting row IDs; capacity exhaustion cannot be resumed.
+enum class ARTSearchResult : uint8_t { COMPLETED, CAPACITY_EXCEEDED };
 
 class ConflictManager;
 class ARTKey;
 class ARTKeySection;
+class RowIdVectorOutput;
 class FixedSizeAllocator;
 
-struct ARTIndexScanState;
+enum class ARTScanType : uint8_t {
+	//! Equality lookup for one key.
+	EQUALITY,
+	//! Range lookup with one or two bounds.
+	RANGE,
+	//! Equality lookups for multiple keys.
+	BATCH_EQUALITY
+};
+
+//! The scan an ART does for a set of scan keys.
+struct ARTScanData {
+	ARTScanType scan_type;
+	unique_ptr<DataChunk> batch_equality_keys;
+	//! The values to scan: one for point lookups, one or two for range scans.
+	Value values[2];
+	//! The comparisons of the key with the values.
+	ExpressionType expressions[2] = {ExpressionType::INVALID, ExpressionType::INVALID};
+};
 
 struct DeleteIndexInfo {
 	DeleteIndexInfo() : delete_indexes(nullptr) {
@@ -41,16 +63,20 @@ public:
 public:
 	//! Index type name for the ART.
 	static constexpr const char *TYPE_NAME = "ART";
+	//! The storage option recording the variant_comparator encoding version of stored VARIANT keys
+	static constexpr const char *VARIANT_KEY_ENCODING_OPTION = "variant_key_encoding";
 	//! FixedSizeAllocator count of the ART.
 	static constexpr uint8_t ALLOCATOR_COUNT = 9;
 	//! FixedSizeAllocator count of deprecated ARTs.
 	static constexpr uint8_t DEPRECATED_ALLOCATOR_COUNT = ALLOCATOR_COUNT - 3;
 
 public:
+	using AllocatorArray = array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT>;
+
+public:
 	ART(const Identifier &name, const IndexConstraintType index_constraint_type, const vector<column_t> &column_ids,
 	    TableIOManager &table_io_manager, const vector<unique_ptr<Expression>> &unbound_expressions,
-	    AttachedDatabase &db,
-	    const shared_ptr<array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT>> &allocators_ptr = nullptr,
+	    AttachedDatabase &db, const shared_ptr<AllocatorArray> &allocators_ptr = nullptr,
 	    const IndexStorageInfo &info = IndexStorageInfo());
 
 	//! Create a index instance of this type.
@@ -63,21 +89,23 @@ public:
 	static IndexType GetARTIndexType();
 
 	//! Root of the tree.
-	NodePtr tree = NodePtr();
+	NodePtr root_ptr = NodePtr();
 	//! Fixed-size allocators holding the ART nodes.
-	shared_ptr<array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT>> allocators;
+	shared_ptr<AllocatorArray> allocators;
 	//! True, if the ART owns its data.
 	bool owns_data;
 	//! Storage version that the ART was created in, used for backwards compatible key generation
 	StorageVersion storage_version;
 
 public:
-	//! Try to initialize a scan on the ART with the given expression and filter.
-	unique_ptr<IndexScanState> TryInitializeScan(const Expression &expr, const Expression &filter_expr) const;
-	unique_ptr<IndexScanState> InitializeFullScan();
-	//! Perform a lookup on the ART, fetching up to max_count row IDs.
-	//! If all row IDs were fetched, it return true, else false.
-	bool Scan(IndexScanState &state, idx_t max_count, set<row_t> &row_ids) const DUCKDB_EXCLUDES(lock);
+	//! Declares the filters an ART can scan for.
+	static void AddFilterStrategies(IndexType &index_type);
+	//! Try to initialize a scan on the ART for scan keys of its filter strategies, or return nullptr.
+	//! The scan can return a superset of the rows matching the scan keys.
+	unique_ptr<ARTScanData> TryInitializeScan(const vector<IndexScanKey> &scan_keys) const;
+	//! Scans the ART and appends matching row IDs to the output collection.
+	//! Returns true on completion, or false if the capacity of the collection is exceeded.
+	bool Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const DUCKDB_EXCLUDES(lock);
 
 	//! Simple merge: scan source ART and delete each (key, rowid) from this ART.
 	// FIXME: replace with structural tree delete merge.
@@ -86,7 +114,7 @@ public:
 	void RemovalMerge(BoundIndex &source_index) DUCKDB_EXCLUDES(lock);
 	//! Simple merge: scan source ART and insert each (key, rowid) into this ART.
 	//! Returns error data if constraint violation.
-	// FIXME: This is only used in MergeCheckpointDeltas, and even then it is used in lieu of the existing
+	// FIXME: This is only used to merge deltas, and even then it is used in lieu of the existing
 	// MergeIndexes which don't support deprecated leaf chains. Once support for that is added, this simpler insert
 	// merge may be removed.
 	ErrorData InsertMerge(IndexLock &state, BoundIndex &source_index, IndexAppendMode append_mode)
@@ -125,6 +153,8 @@ public:
 
 	//! Reset all ART storage.
 	void ResetStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
+	//! Reset all ART storage without freeing its on-disk blocks.
+	void DisownStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
 
 	//! Build an ART from a vector of sorted keys and their row IDs.
 	ARTConflictType Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count);
@@ -136,11 +166,13 @@ public:
 	//! Vacuums the ART storage.
 	void Vacuum(IndexLock &state) override DUCKDB_REQUIRES(state);
 
-	//! Serializes ART memory to disk and returns the ART storage information.
-	IndexStorageInfo SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) override
-	    DUCKDB_EXCLUDES(lock);
 	//! Serializes ART memory to the WAL and returns the ART storage information.
-	IndexStorageInfo SerializeToWAL(const case_insensitive_map_t<Value> &options) override;
+	IndexStorageInfo SerializeToWAL(StorageVersion target_version) override;
+	//! ART checkpoints are deferred so mutations can be routed through checkpoint deltas.
+	IndexCheckpointMode GetCheckpointMode() const override {
+		return IndexCheckpointMode::DEFERRED;
+	}
+	IndexCheckpointResult Checkpoint(PartialBlockManager &partial_block_manager, const StorageVersion version) override;
 
 	//! Returns the in-memory usage of the ART.
 	idx_t GetInMemorySize(IndexLock &index_lock) const override DUCKDB_REQUIRES(index_lock);
@@ -149,7 +181,7 @@ public:
 
 protected:
 	unique_ptr<BoundIndex> CreateEmptyCopy(IndexConstraintType constraint_type) const override;
-	ErrorData MergeCheckpointDelta(IndexDeltaType type, BoundIndex &delta_index) override;
+	ErrorData MergeDelta(IndexDeltaType type, BoundIndex &delta_index, IndexAppendMode append_mode) override;
 
 public:
 	//! ART key generation.
@@ -160,6 +192,10 @@ public:
 	//! Returns true if this ART may hold GEOMETRY keys in the legacy pre-v1.5.0 encoding,
 	//! which key generation cannot reproduce byte-identically.
 	bool HasLegacyGeometryKeys() const;
+	//! Why the stored VARIANT keys of an ART with these key types cannot be matched by the variant_comparator keys
+	//! this engine computes, empty when they can
+	static string DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types,
+	                                                   const IndexStorageInfo &info);
 
 	//! Verifies the nodes.
 	void Verify(IndexLock &l) override DUCKDB_REQUIRES(l);
@@ -177,36 +213,46 @@ public:
 	}
 
 private:
+	//! Constructor for creating a shadow index based on the source index.
+	ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr);
 	//! The number of bytes fitting in the prefix.
 	uint8_t prefix_count;
 
-	bool FullScan(idx_t max_count, set<row_t> &row_ids) const;
-	bool SearchEqual(const ARTKey &key, idx_t max_count, set<row_t> &row_ids) const;
-	bool SearchGreater(const ARTKey &key, bool equal, idx_t max_count, set<row_t> &row_ids) const;
-	bool SearchLess(const ARTKey &upper_bound, bool equal, idx_t max_count, set<row_t> &row_ids) const;
-	bool SearchCloseRange(const ARTKey &lower_bound, const ARTKey &upper_bound, bool left_equal, bool right_equal,
-	                      idx_t max_count, set<row_t> &row_ids) const;
+	//! Returns how many allocators are used based on the target serialization format.
+	static uint8_t GetAllocatorCount(ARTSerializationFormat format);
+
+	ARTSearchResult ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult SearchLess(const ARTKey &upper_bound, bool equal, RowIdVectorOutput &row_ids) const;
+	ARTSearchResult SearchCloseRange(const ARTKey &lower_bound, const ARTKey &upper_bound, bool left_equal,
+	                                 bool right_equal, RowIdVectorOutput &row_ids) const;
 
 	string GenerateErrorKeyName(DataChunk &input, idx_t row) const;
 	string GenerateConstraintErrorMessage(VerifyExistenceType verify_type, const string &key_name) const;
-	void VerifyLeaf(const NodePtr &leaf, const ARTKey &key, DeleteIndexInfo delete_index_info, ConflictManager &manager,
-	                optional_idx &conflict_idx, idx_t i) const;
+	void VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
+	                ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const;
 	void VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictManager &manager) override
 	    DUCKDB_EXCLUDES(lock);
 	string GetConstraintViolationMessage(VerifyExistenceType verify_type, idx_t failed_index,
 	                                     DataChunk &input) const override DUCKDB_EXCLUDES(lock);
 
 	void InitializeMergeUpperBounds(unsafe_vector<idx_t> &upper_bounds);
-	void InitializeMerge(NodePtr &other_tree, unsafe_vector<idx_t> &upper_bounds);
+	void InitializeMerge(NodePtr &other_root_ptr, unsafe_vector<idx_t> &upper_bounds);
 
 	void InitializeVacuum(unordered_set<uint8_t> &indexes);
 	void FinalizeVacuum(const unordered_set<uint8_t> &indexes);
 
 	void InitAllocators(const IndexStorageInfo &info);
 	void TransformToDeprecated();
-	IndexStorageInfo PrepareSerialize(const case_insensitive_map_t<Value> &options, const bool v1_0_0_storage);
+	//! Gathers metadata used at serialization, optionally transforms the in-memory ART to a deprecated representation
+	//! based on the target serialization format.
+	IndexStorageInfo PrepareSerialize(ARTSerializationFormat target_format);
+	//! Get the serialization format of the ART based on the active storage version.
+	static ARTSerializationFormat GetSerializationFormat(StorageVersion storage_version);
 	void Deserialize(const BlockPointer &pointer);
-	void WritePartialBlocks(QueryContext context, const bool v1_0_0_storage);
 	void SetPrefixCount(const IndexStorageInfo &info);
 
 	string ToStringInternal(bool display_ascii);

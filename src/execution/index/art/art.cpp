@@ -1,9 +1,11 @@
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/common/types/variant_comparison.hpp"
+#include "duckdb/common/helper.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 #include "duckdb/common/types/conflict_manager.hpp"
-#include "duckdb/common/unordered_map.hpp"
-#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/art/art_builder.hpp"
 #include "duckdb/execution/index/art/art_key.hpp"
@@ -17,35 +19,39 @@
 #include "duckdb/execution/index/art/node256.hpp"
 #include "duckdb/execution/index/art/node256_leaf.hpp"
 #include "duckdb/execution/index/art/node48.hpp"
-#include "duckdb/execution/index/art/prefix.hpp"
-#include "duckdb/optimizer/matcher/expression_matcher.hpp"
-#include "duckdb/planner/expression/bound_between_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/execution/index/art/prefix_handle.hpp"
+#include "duckdb/function/scalar/comparison_functions.hpp"
+#include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/common/types/value_map.hpp"
+#include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
+#include "duckdb/storage/index_storage_info.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/storage/checkpoint/table_index_writer.hpp"
+#include "duckdb/storage/partial_block_manager.hpp"
+#include "duckdb/storage/table/table_index_list.hpp"
+#include <utility>
 
 namespace duckdb {
-
-struct ARTIndexScanState : public IndexScanState {
-	//! The predicates to scan.
-	//! A single predicate for point lookups, and two predicates for range scans.
-	Value values[2];
-	//! The expressions over the scan predicates.
-	ExpressionType expressions[2];
-	bool checked = false;
-	//! All scanned row IDs.
-	set<row_t> row_ids;
-};
 
 //===--------------------------------------------------------------------===//
 // ART
 //===--------------------------------------------------------------------===//
+
+//! The physical type the keys of a column are generated from: VARIANT keys are variant_comparator BLOBs.
+static PhysicalType GetKeyPhysicalType(const LogicalType &type) {
+	if (type.id() == LogicalTypeId::VARIANT) {
+		return PhysicalType::VARCHAR;
+	}
+	return type.InternalType();
+}
 
 static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVersion storage_version) {
 	// Preserve the oversized mask and padding of the persisted legacy layout.
@@ -71,14 +77,12 @@ static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVers
 
 ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type, const vector<column_t> &column_ids,
          TableIOManager &table_io_manager, const vector<unique_ptr<Expression>> &unbound_expressions,
-         AttachedDatabase &db,
-         const shared_ptr<array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT>> &allocators_ptr,
-         const IndexStorageInfo &info)
+         AttachedDatabase &db, const shared_ptr<AllocatorArray> &allocators_ptr, const IndexStorageInfo &info)
     : BoundIndex(name, ART::TYPE_NAME, index_constraint_type, column_ids, table_io_manager, unbound_expressions, db),
       allocators(allocators_ptr), owns_data(false) {
 	// FIXME: Use the new byte representation function to support nested types.
 	for (idx_t i = 0; i < types.size(); i++) {
-		switch (types[i]) {
+		switch (GetKeyPhysicalType(logical_types[i])) {
 		case PhysicalType::BOOL:
 		case PhysicalType::INT8:
 		case PhysicalType::INT16:
@@ -103,11 +107,11 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	SetPrefixCount(info);
 	if (!allocators) {
 		owns_data = true;
-		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+		auto prefix_size = NumericCast<idx_t>(prefix_count) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		auto &block_manager = table_io_manager.GetIndexBlockManager();
 		const auto leaf256_size = GetNode256LeafSegmentSize(info, db.GetStorageManager().GetStorageVersion());
 
-		array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT> allocator_array = {
+		AllocatorArray allocator_array = {
 		    make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager),
 		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Leaf), block_manager),
 		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node4), block_manager),
@@ -118,14 +122,18 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 		    make_unsafe_uniq<FixedSizeAllocator>(sizeof(Node15Leaf), block_manager),
 		    make_unsafe_uniq<FixedSizeAllocator>(leaf256_size, block_manager),
 		};
-		allocators =
-		    make_shared_ptr<array<unsafe_unique_ptr<FixedSizeAllocator>, ALLOCATOR_COUNT>>(std::move(allocator_array));
+		allocators = make_shared_ptr<AllocatorArray>(std::move(allocator_array));
 	}
 
 	if (!info.IsValid()) {
 		// We create a new ART.
 		storage_version = db.GetStorageManager().GetStorageVersion();
 		return;
+	}
+	// The keys of a bound ART are the keys this engine computes: it checkpoints them with its encoding version.
+	auto encoding_difference = DescribeVariantKeyEncodingDifference(logical_types, info);
+	if (!encoding_difference.empty()) {
+		throw InternalException("Cannot load index %s as an ART: %s", name, encoding_difference);
 	}
 
 	if (info.root_block_ptr.IsValid()) {
@@ -135,7 +143,7 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	}
 
 	// Set the root node and initialize the allocators.
-	tree.Set(info.root);
+	root_ptr.Set(info.root);
 	InitAllocators(info);
 
 	// Set the storage version of the ART
@@ -151,121 +159,275 @@ ART::ART(const Identifier &name, const IndexConstraintType index_constraint_type
 	}
 }
 
+ART::ART(const ART &src, shared_ptr<AllocatorArray> allocators_ptr)
+    : BoundIndex(src.name, ART::TYPE_NAME, src.index_constraint_type, src.column_ids, src.table_io_manager,
+                 src.unbound_expressions, src.db),
+      root_ptr(src.root_ptr), allocators(std::move(allocators_ptr)), owns_data(true),
+      storage_version(src.storage_version), prefix_count(src.prefix_count) {
+	D_ASSERT(allocators);
+}
+
+uint8_t ART::GetAllocatorCount(const ARTSerializationFormat format) {
+	if (format == ARTSerializationFormat::V1_0_0) {
+		return DEPRECATED_ALLOCATOR_COUNT;
+	}
+
+	return ALLOCATOR_COUNT;
+}
+
 //===--------------------------------------------------------------------===//
 // Initialize Scans
 //===--------------------------------------------------------------------===//
 
-static unique_ptr<IndexScanState> InitializeScanSinglePredicate(const Value &value,
-                                                                const ExpressionType expression_type) {
-	auto result = make_uniq<ARTIndexScanState>();
-	result->values[0] = value;
-	result->expressions[0] = expression_type;
-	return std::move(result);
+//! The filter strategies of an ART: the comparison of the key with the argument of the scan key.
+enum class ARTStrategy : idx_t { EQUAL, NOT_EQUAL, LESS, LESS_EQUAL, GREATER, GREATER_EQUAL, IN_LIST };
+
+void ART::AddFilterStrategies(IndexType &index_type) {
+	auto add = [&](const char *function_name, idx_t key_argument, ARTStrategy strategy) {
+		index_type.AddFilterStrategy(function_name, key_argument, static_cast<idx_t>(strategy));
+	};
+	// "constant < key" is "key > constant"
+	add(OperatorEqualFun::Name, 0, ARTStrategy::EQUAL);
+	add(OperatorEqualFun::Name, 1, ARTStrategy::EQUAL);
+	// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a non-NULL constant is an equality.
+	add(IsNotDistinctFromFun::Name, 0, ARTStrategy::EQUAL);
+	add(IsNotDistinctFromFun::Name, 1, ARTStrategy::EQUAL);
+	add(OperatorNotEqualFun::Name, 0, ARTStrategy::NOT_EQUAL);
+	add(OperatorNotEqualFun::Name, 1, ARTStrategy::NOT_EQUAL);
+	add(OperatorLessThanFun::Name, 0, ARTStrategy::LESS);
+	add(OperatorLessThanFun::Name, 1, ARTStrategy::GREATER);
+	add(OperatorLessThanEqualsFun::Name, 0, ARTStrategy::LESS_EQUAL);
+	add(OperatorLessThanEqualsFun::Name, 1, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanFun::Name, 0, ARTStrategy::GREATER);
+	add(OperatorGreaterThanFun::Name, 1, ARTStrategy::LESS);
+	add(OperatorGreaterThanEqualsFun::Name, 0, ARTStrategy::GREATER_EQUAL);
+	add(OperatorGreaterThanEqualsFun::Name, 1, ARTStrategy::LESS_EQUAL);
+	add(ListContainsFun::Name, 1, ARTStrategy::IN_LIST);
 }
 
-static unique_ptr<IndexScanState> InitializeScanTwoPredicates(const Value &low_value,
-                                                              const ExpressionType low_expression_type,
-                                                              const Value &high_value,
-                                                              const ExpressionType high_expression_type) {
-	auto result = make_uniq<ARTIndexScanState>();
+static ExpressionType GetComparisonType(const ARTStrategy strategy) {
+	switch (strategy) {
+	case ARTStrategy::EQUAL:
+		return ExpressionType::COMPARE_EQUAL;
+	case ARTStrategy::NOT_EQUAL:
+		return ExpressionType::COMPARE_NOTEQUAL;
+	case ARTStrategy::LESS:
+		return ExpressionType::COMPARE_LESSTHAN;
+	case ARTStrategy::LESS_EQUAL:
+		return ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	case ARTStrategy::GREATER:
+		return ExpressionType::COMPARE_GREATERTHAN;
+	case ARTStrategy::GREATER_EQUAL:
+		return ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	default:
+		throw InternalException("ART filter strategy is not a comparison");
+	}
+}
+
+static unique_ptr<ARTScanData> InitializeScanSinglePredicate(const Value &value, const ExpressionType expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = expression_type == ExpressionType::COMPARE_EQUAL ? ARTScanType::EQUALITY : ARTScanType::RANGE;
+	result->values[0] = value;
+	result->expressions[0] = expression_type;
+	return result;
+}
+
+static unique_ptr<ARTScanData> InitializeScanTwoPredicates(const Value &low_value,
+                                                           const ExpressionType low_expression_type,
+                                                           const Value &high_value,
+                                                           const ExpressionType high_expression_type) {
+	auto result = make_uniq<ARTScanData>();
+	result->scan_type = ARTScanType::RANGE;
 	result->values[0] = low_value;
 	result->expressions[0] = low_expression_type;
 	result->values[1] = high_value;
 	result->expressions[1] = high_expression_type;
-	return std::move(result);
+	return result;
 }
 
-unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const Expression &filter_expr) const {
-	Value low_value, high_value, equal_value;
-	ExpressionType low_comparison_type = ExpressionType::INVALID, high_comparison_type = ExpressionType::INVALID;
+static bool IsLowerBound(const ExpressionType comparison_type) {
+	return comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
+	       comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+}
 
-	// Try to find a matching index for any of the filter expressions.
-	ComparisonExpressionMatcher matcher;
+struct ComparisonCondition {
+	ExpressionType type;
+	Value constant;
+};
 
-	// Match on a comparison type.
-	matcher.expr_type = make_uniq<ComparisonExpressionTypeMatcher>();
-
-	// Match on a constant comparison with the indexed expression.
-	matcher.matchers.push_back(make_uniq<ExpressionEqualityMatcher>(expr));
-	matcher.matchers.push_back(make_uniq<ConstantExpressionMatcher>());
-	matcher.policy = SetMatcher::Policy::UNORDERED;
-
-	vector<reference<Expression>> bindings;
-	auto filter_match =
-	    matcher.Match(const_cast<Expression &>(filter_expr), bindings); // NOLINT: Match does not alter the expr.
-	if (filter_match) {
-		// This is a range or equality comparison with a constant value, so we can use the index.
-		// 		bindings[0] = the expression
-		// 		bindings[1] = the index expression
-		// 		bindings[2] = the constant
-		auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
-		auto constant_value = bindings[2].get().Cast<BoundConstantExpression>().GetValue();
-		auto comparison_type = comparison.GetExpressionType();
-
-		auto &left = BoundComparisonExpression::Left(comparison);
-		if (left.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-			// The expression is on the right side, we flip the comparison expression.
-			comparison_type = FlipComparisonExpression(comparison_type);
-		}
-
-		if (comparison_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-			// Table filters discard NULL and false alike, so IS NOT DISTINCT FROM a
-			// non-NULL constant selects the same rows as equality. NULL is not indexed.
-			if (constant_value.IsNull()) {
-				return nullptr;
-			}
-			equal_value = constant_value;
-		} else if (comparison_type == ExpressionType::COMPARE_EQUAL) {
-			// An equality value overrides any other bounds.
-			equal_value = constant_value;
-		} else if (comparison_type == ExpressionType::COMPARE_GREATERTHANOREQUALTO ||
-		           comparison_type == ExpressionType::COMPARE_GREATERTHAN) {
-			// This is a lower bound.
-			low_value = constant_value;
-			low_comparison_type = comparison_type;
-		} else {
-			// This is an upper bound.
-			high_value = constant_value;
-			high_comparison_type = comparison_type;
-		}
-	} else if (filter_expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN) {
-		auto &between = filter_expr.Cast<BoundFunctionExpression>();
-		auto &input = BoundBetweenExpression::Input(between);
-		if (!input.Equals(expr)) {
-			// The expression does not match the index expression.
-			return nullptr;
-		}
-		auto &lower_bound = BoundBetweenExpression::LowerBound(between);
-		auto &upper_bound = BoundBetweenExpression::UpperBound(between);
-
-		if (lower_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT ||
-		    upper_bound.GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-			// Not a constant expression.
-			return nullptr;
-		}
-
-		auto lower_inclusive = BoundBetweenExpression::LowerInclusive(between);
-		auto upper_inclusive = BoundBetweenExpression::UpperInclusive(between);
-		low_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
-		low_comparison_type =
-		    lower_inclusive ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHAN;
-		high_value = (upper_bound.Cast<BoundConstantExpression>()).GetValue();
-		high_comparison_type =
-		    upper_inclusive ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_LESSTHAN;
+//! Collects the values of IN lists and equalities, and the comparisons with a constant.
+//! Returns false for any other scan key.
+static bool CollectValuesAndComparisons(const IndexScanKey &scan_key, const LogicalType &key_type,
+                                        value_set_t &in_values, vector<ComparisonCondition> &comparisons) {
+	const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+	if (scan_key.arguments.size() != 1) {
+		return false;
 	}
-	// FIXME: add another if...else... to match rewritten BETWEEN,
-	// i.e., WHERE i BETWEEN 50 AND 1502 is rewritten to CONJUNCTION_AND.
+	auto &value = scan_key.arguments[0];
+	if (value.IsNull()) {
+		return false;
+	}
+	if (strategy == ARTStrategy::IN_LIST) {
+		if (value.type() != LogicalType::LIST(key_type)) {
+			return false;
+		}
+		for (auto &element : ListValue::GetChildren(value)) {
+			if (!element.IsNull()) {
+				in_values.insert(element);
+			}
+		}
+		return true;
+	}
+	if (strategy == ARTStrategy::EQUAL) {
+		in_values.insert(value);
+	}
+	comparisons.push_back({GetComparisonType(strategy), value});
+	return true;
+}
+
+//! Check if a value qualifies against all extracted comparison conditions.
+static bool ValueQualifies(const Value &value, const vector<ComparisonCondition> &comparisons) {
+	for (auto &comp : comparisons) {
+		bool passes;
+		switch (comp.type) {
+		case ExpressionType::COMPARE_EQUAL:
+			passes = ValueOperations::Equals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_NOTEQUAL:
+			passes = ValueOperations::NotEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHAN:
+			passes = ValueOperations::GreaterThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			passes = ValueOperations::GreaterThanEquals(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHAN:
+			passes = ValueOperations::LessThan(value, comp.constant);
+			break;
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+			passes = ValueOperations::LessThanEquals(value, comp.constant);
+			break;
+		default:
+			return true;
+		}
+		if (!passes) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Extracts the keys to look up, if every scan key is an IN list or a comparison with a constant.
+static unique_ptr<DataChunk> ExtractLookupKeys(const vector<IndexScanKey> &scan_keys, const LogicalType &key_type) {
+	value_set_t in_values;
+	vector<ComparisonCondition> comparisons;
+	for (auto &scan_key : scan_keys) {
+		if (!CollectValuesAndComparisons(scan_key, key_type, in_values, comparisons)) {
+			return nullptr;
+		}
+	}
+	if (in_values.empty()) {
+		return nullptr;
+	}
+	auto key_columns = make_uniq<DataChunk>();
+	key_columns->Initialize(Allocator::DefaultAllocator(), {key_type}, in_values.size());
+	for (const auto &value : in_values) {
+		if (!ValueQualifies(value, comparisons)) {
+			continue;
+		}
+		if (value.type() != key_type) {
+			return nullptr;
+		}
+		key_columns->data[0].Append(value);
+	}
+	if (key_columns->size() == 0) {
+		return nullptr;
+	}
+	return key_columns;
+}
+
+static bool HasVariantKey(const vector<LogicalType> &logical_types) {
+	// Constants are not converted to variant_comparator keys, so VARIANT indexes are not used for scans.
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			return true;
+		}
+	}
+	return false;
+}
+
+unique_ptr<ARTScanData> ART::TryInitializeScan(const vector<IndexScanKey> &scan_keys) const {
+	// FIXME: No support for index scans on compound ARTs.
+	if (logical_types.size() != 1 || column_ids.size() != 1) {
+		return nullptr;
+	}
+
+	auto key_columns = ExtractLookupKeys(scan_keys, logical_types[0]);
+	if (key_columns) {
+		if (key_columns->size() > 1) {
+			auto result = make_uniq<ARTScanData>();
+			result->scan_type = ARTScanType::BATCH_EQUALITY;
+			result->batch_equality_keys = std::move(key_columns);
+			return result;
+		}
+		if (HasVariantKey(logical_types)) {
+			return nullptr;
+		}
+		return InitializeScanSinglePredicate(key_columns->GetValue(0, 0), ExpressionType::COMPARE_EQUAL);
+	}
+
+	if (HasVariantKey(logical_types)) {
+		return nullptr;
+	}
+
+	Value low_value, high_value;
+	ExpressionType low_comparison_type = ExpressionType::INVALID;
+	ExpressionType high_comparison_type = ExpressionType::INVALID;
+
+	// Keeps the first bound on each side.
+	auto add_bound = [&](const Value &value, const ExpressionType comparison_type) {
+		auto is_lower = IsLowerBound(comparison_type);
+		auto &bound_value = is_lower ? low_value : high_value;
+		if (bound_value.IsNull()) {
+			bound_value = value;
+			(is_lower ? low_comparison_type : high_comparison_type) = comparison_type;
+		}
+	};
+
+	// Use the required scan keys that form a key range, the caller applies all filters to the fetched rows.
+	for (auto &scan_key : scan_keys) {
+		if (scan_key.optional) {
+			continue;
+		}
+		const auto strategy = static_cast<ARTStrategy>(scan_key.strategy_id);
+		if (strategy == ARTStrategy::IN_LIST || strategy == ARTStrategy::NOT_EQUAL || scan_key.arguments.size() != 1) {
+			continue;
+		}
+		auto &constant_value = scan_key.arguments[0];
+		if (constant_value.IsNull()) {
+			if (strategy == ARTStrategy::EQUAL) {
+				// NULL is not indexed.
+				continue;
+			}
+			// A NULL bound matches no rows.
+			return nullptr;
+		}
+		if (constant_value.type() != logical_types[0]) {
+			continue;
+		}
+		if (strategy == ARTStrategy::EQUAL) {
+			return InitializeScanSinglePredicate(constant_value, ExpressionType::COMPARE_EQUAL);
+		}
+		add_bound(constant_value, GetComparisonType(strategy));
+	}
 
 	// We cannot use an index scan.
-	if (equal_value.IsNull() && low_value.IsNull() && high_value.IsNull()) {
+	if (low_value.IsNull() && high_value.IsNull()) {
 		return nullptr;
 	}
 
 	// Initialize the index scan state and return it.
-	if (!equal_value.IsNull()) {
-		// Equality predicate.
-		return InitializeScanSinglePredicate(equal_value, ExpressionType::COMPARE_EQUAL);
-	}
 	if (!low_value.IsNull() && !high_value.IsNull()) {
 		// Two-sided predicate.
 		return InitializeScanTwoPredicates(low_value, low_comparison_type, high_value, high_comparison_type);
@@ -278,9 +440,6 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 	return InitializeScanSinglePredicate(high_value, high_comparison_type);
 }
 
-unique_ptr<IndexScanState> ART::InitializeFullScan() {
-	return make_uniq<ARTIndexScanState>();
-}
 //===--------------------------------------------------------------------===//
 // ART Keys
 //===--------------------------------------------------------------------===//
@@ -341,6 +500,9 @@ static void ConcatenateKeys(ArenaAllocator &allocator, const Vector &input, unsa
 
 template <bool IS_NOT_NULL>
 void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) {
+	if (input.size() == 0) {
+		return;
+	}
 	switch (input.data[0].GetType().InternalType()) {
 	case PhysicalType::BOOL:
 		TemplatedGenerateKeys<bool, IS_NOT_NULL>(allocator, input.data[0], keys);
@@ -439,73 +601,82 @@ void GenerateKeysInternal(ArenaAllocator &allocator, DataChunk &input, unsafe_ve
 	}
 }
 
+//! Whether the GEOMETRY keys of an index of the storage version are in the legacy (pre-v1.5.0) encoding.
+static bool HasLegacyGeometryEncoding(StorageVersion storage_version) {
+	// We only started tracking the storage version of the index in v1.5.0.
+	return storage_version == StorageVersion::INVALID || storage_version < StorageVersion::V1_5_0;
+}
+
+static bool HasLegacyGeometryKey(const vector<LogicalType> &types, StorageVersion storage_version) {
+	if (!HasLegacyGeometryEncoding(storage_version)) {
+		return false;
+	}
+	for (auto &type : types) {
+		// ART does not support nested types, so we only need to check the top-level type.
+		if (type.id() == LogicalTypeId::GEOMETRY) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether the keys of a column are generated from a converted column rather than from the column itself.
+static bool KeyColumnNeedsConversion(const LogicalType &type, bool legacy_geometry) {
+	return type.id() == LogicalTypeId::VARIANT || (legacy_geometry && type.id() == LogicalTypeId::GEOMETRY);
+}
+
+template <bool IS_NOT_NULL>
+static void GenerateConvertedKeys(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys,
+                                  StorageVersion storage_version) {
+	const auto legacy_geometry = HasLegacyGeometryEncoding(storage_version);
+	bool needs_conversion = false;
+	for (auto &type : input.GetTypes()) {
+		needs_conversion = needs_conversion || KeyColumnNeedsConversion(type, legacy_geometry);
+	}
+	if (!needs_conversion) {
+		GenerateKeysInternal<IS_NOT_NULL>(allocator, input, keys);
+		return;
+	}
+
+	vector<LogicalType> new_types;
+	for (auto &type : input.GetTypes()) {
+		new_types.push_back(KeyColumnNeedsConversion(type, legacy_geometry) ? LogicalType::BLOB : type);
+	}
+	DataChunk converted;
+	converted.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
+	for (idx_t i = 0; i < input.ColumnCount(); i++) {
+		auto &type = input.data[i].GetType();
+		if (!KeyColumnNeedsConversion(type, legacy_geometry)) {
+			converted.data[i].Reference(input.data[i]);
+		} else if (type.id() == LogicalTypeId::VARIANT) {
+			CreateVariantComparatorKeys(input.data[i], input.size(), converted.data[i]);
+		} else {
+			Geometry::ToSpatialGeometry(input.data[i], converted.data[i], input.size());
+		}
+	}
+	// The keys are copied into the allocator, so they outlive the converted chunk.
+	GenerateKeysInternal<IS_NOT_NULL>(allocator, converted, keys);
+}
+
 template <>
 void ART::GenerateKeys<>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<false>(allocator, input, keys);
+	GenerateConvertedKeys<false>(allocator, input, keys, storage_version);
 }
 
 template <>
 void ART::GenerateKeys<true>(ArenaAllocator &allocator, DataChunk &input, unsafe_vector<ARTKey> &keys) const {
-	GenerateKeysInternal<true>(allocator, input, keys);
-}
-
-static bool KeyInputNeedConversion(const vector<LogicalType> &types, StorageVersion storage_version) {
-	// We only started tracking the storage version of the index in v1.5.0.
-	// Old GEOMETRY columns (pre v1.5.0) had a different internal representation.
-	if (storage_version == StorageVersion::INVALID || (storage_version < StorageVersion::V1_5_0)) {
-		for (auto &type : types) {
-			// ART does not support nested types, so we only need to check the top-level type.
-			if (type.id() == LogicalTypeId::GEOMETRY) {
-				return true;
-			}
-		}
-	}
-
-	return false;
-}
-
-static void ConvertKeyInput(DataChunk &input, DataChunk &result) {
-	vector<LogicalType> new_types;
-
-	for (auto &type : input.GetTypes()) {
-		if (type.id() == LogicalTypeId::GEOMETRY) {
-			new_types.push_back(LogicalType::BLOB);
-		} else {
-			new_types.push_back(type);
-		}
-	}
-
-	// Initialize the result chunk with the new types
-	result.Initialize(Allocator::DefaultAllocator(), new_types, input.size());
-
-	// Reference or convert the input data into the result chunk
-	for (idx_t i = 0; i < input.ColumnCount(); i++) {
-		if (input.data[i].GetType().id() == LogicalTypeId::GEOMETRY) {
-			Geometry::ToSpatialGeometry(input.data[i], result.data[i], input.size());
-		} else {
-			result.data[i].Reference(input.data[i]);
-		}
-	}
+	GenerateConvertedKeys<true>(allocator, input, keys, storage_version);
 }
 
 void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const Vector &row_ids,
                              unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id_keys) {
-	auto key_input = &input;
-
-	DataChunk converted_chunk;
-	// Do we need to convert the input first before generating keys?
-	if (KeyInputNeedConversion(input.GetTypes(), storage_version)) {
-		ConvertKeyInput(input, converted_chunk);
-		key_input = &converted_chunk;
+	if (input.size() == 0) {
+		return;
 	}
+	GenerateKeys<>(allocator, input, keys);
 
-	GenerateKeys<>(allocator, *key_input, keys);
-
-	DataChunk row_id_chunk;
-	row_id_chunk.Initialize(Allocator::DefaultAllocator(), vector<LogicalType> {LogicalType::ROW_TYPE},
-	                        key_input->size());
-	row_id_chunk.data[0].Reference(row_ids);
-	GenerateKeys<>(allocator, row_id_chunk, row_id_keys);
+	D_ASSERT(row_ids.GetType().InternalType() == ROW_TYPE);
+	TemplatedGenerateKeys<row_t, false>(allocator, row_ids, row_id_keys);
 }
 
 //===--------------------------------------------------------------------===//
@@ -515,7 +686,7 @@ void ART::GenerateKeyVectors(ArenaAllocator &allocator, DataChunk &input, const 
 ARTConflictType ART::Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count) {
 	ArenaAllocator arena(BufferAllocator::Get(db));
 	ARTBuilder builder(arena, *this, keys, row_ids);
-	builder.Init(tree, row_count - 1);
+	builder.Init(root_ptr, row_count - 1);
 
 	auto result = builder.Build();
 	if (result != ARTConflictType::NO_CONFLICT) {
@@ -525,7 +696,7 @@ ARTConflictType ART::Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &r
 #ifdef DEBUG
 	set<row_t> row_ids_debug;
 	Iterator it(*this);
-	it.FindMinimum(tree);
+	it.FindMinimum(root_ptr);
 	ARTKey empty_key = ARTKey();
 	RowIdSetOutput output(row_ids_debug, NumericLimits<idx_t>().Maximum());
 	it.Scan(empty_key, output, false);
@@ -564,15 +735,15 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
                           optional_ptr<DataChunk> chunk) {
 	auto conflict_type = ARTConflictType::NO_CONFLICT;
 	optional_idx conflict_idx;
-	auto was_empty = !tree.HasMetadata();
+	auto was_empty = !root_ptr.HasMetadata();
 
 	// Insert the entries into the index.
 	for (idx_t i = 0; i < row_count; i++) {
 		if (keys[i].Empty()) {
 			continue;
 		}
-		conflict_type = ARTOperator::Insert(arena, *this, tree, keys[i], 0, row_id_keys[i], GateStatus::GATE_NOT_SET,
-		                                    delete_info, append_mode);
+		conflict_type = ARTOperator::Insert(arena, *this, root_ptr, keys[i], 0, row_id_keys[i],
+		                                    GateStatus::GATE_NOT_SET, delete_info, append_mode);
 		if (conflict_type != ARTConflictType::NO_CONFLICT) {
 			conflict_idx = i;
 			break;
@@ -586,8 +757,8 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 			if (keys[i].Empty()) {
 				continue;
 			}
-			D_ASSERT(tree.GetGateStatus() == GateStatus::GATE_NOT_SET);
-			ARTOperator::Delete(*this, tree, keys[i], row_id_keys[i]);
+			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
+			ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
 		}
 	}
 
@@ -597,7 +768,7 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 	}
 
 	if (conflict_type == ARTConflictType::CONSTRAINT) {
-		// chunk is only null when called from MergeCheckpointDeltas.
+		// chunk is only null when merging a delta.
 		auto msg = chunk ? AppendRowError(*chunk, conflict_idx.GetIndex()) : string("???");
 		return ErrorData(ConstraintException("PRIMARY KEY or UNIQUE constraint violation: duplicate key \"%s\"", msg));
 	}
@@ -607,9 +778,9 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 		if (keys[i].Empty()) {
 			continue;
 		}
-		auto leaf = ARTOperator::Lookup(*this, tree, keys[i], 0);
-		D_ASSERT(leaf);
-		D_ASSERT(ARTOperator::LookupInLeaf(*this, leaf.Get(), row_id_keys[i]));
+		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
+		D_ASSERT(leaf_ptr);
+		D_ASSERT(ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i]));
 	}
 #endif
 	return ErrorData();
@@ -617,22 +788,21 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 
 ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids) {
 	l.AssertHeld(*this);
-	// Execute all column expressions before inserting the data chunk.
-	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
-	ExecuteExpressions(chunk, expr_chunk);
-
-	// Now insert the data chunk.
 	IndexAppendInfo info;
-	return Insert(l, expr_chunk, row_ids, info);
+	return Append(l, chunk, row_ids, info);
 }
 
 ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppendInfo &info) {
 	l.AssertHeld(*this);
 	// Execute all column expressions before inserting the data chunk.
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
-	ExecuteExpressions(chunk, expr_chunk);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
+	try {
+		ExecuteExpressions(chunk, expr_chunk);
+	} catch (std::exception &ex) {
+		// nothing was inserted yet: return the error instead of throwing
+		return ErrorData(ex);
+	}
 
 	// Now insert the data chunk.
 	return Insert(l, expr_chunk, row_ids, info);
@@ -656,7 +826,16 @@ void ART::ResetStorage(IndexLock &index_lock) {
 	for (auto &allocator : *allocators) {
 		allocator->Reset();
 	}
-	tree.Clear();
+	root_ptr.Clear();
+}
+
+void ART::DisownStorage(IndexLock &index_lock) {
+	index_lock.AssertHeld(*this);
+	D_ASSERT(owns_data);
+	for (auto &allocator : *allocators) {
+		allocator->DisownBuffers();
+	}
+	root_ptr.Clear();
 }
 
 idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
@@ -667,7 +846,7 @@ idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, opti
 	auto row_count = entries.size();
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, row_count);
 	ExecuteExpressions(entries, expr_chunk);
 
 	ArenaAllocator allocator(BufferAllocator::Get(db));
@@ -684,8 +863,8 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 	for (idx_t i = 0; i < row_count; i++) {
 		bool deleted = true;
 		if (!keys[i].Empty()) {
-			D_ASSERT(tree.GetGateStatus() == GateStatus::GATE_NOT_SET);
-			deleted = ARTOperator::Delete(*this, tree, keys[i], row_id_keys[i]);
+			D_ASSERT(root_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET);
+			deleted = ARTOperator::Delete(*this, root_ptr, keys[i], row_id_keys[i]);
 		}
 		if (deleted) {
 			if (deleted_sel) {
@@ -698,7 +877,7 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 		}
 	}
 
-	if (!tree.HasMetadata()) {
+	if (!root_ptr.HasMetadata()) {
 		// No more allocations.
 		VerifyAllocationsInternal();
 	}
@@ -708,9 +887,9 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 		if (keys[i].Empty()) {
 			continue;
 		}
-		auto leaf = ARTOperator::Lookup(*this, tree, keys[i], 0);
-		if (leaf) {
-			auto contains_row_id = ARTOperator::LookupInLeaf(*this, leaf.Get(), row_id_keys[i]);
+		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
+		if (leaf_ptr) {
+			auto contains_row_id = ARTOperator::LookupInLeaf(*this, leaf_ptr.Get(), row_id_keys[i]);
 			D_ASSERT(!contains_row_id);
 		}
 	}
@@ -718,121 +897,172 @@ idx_t ART::DeleteKeys(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_id
 	return delete_count;
 }
 
+string ART::DescribeVariantKeyEncodingDifference(const vector<LogicalType> &key_types, const IndexStorageInfo &info) {
+	bool has_variant_key = false;
+	for (auto &type : key_types) {
+		has_variant_key = has_variant_key || type.id() == LogicalTypeId::VARIANT;
+	}
+	if (!has_variant_key) {
+		return string();
+	}
+	auto entry = info.options.find(VARIANT_KEY_ENCODING_OPTION);
+	if (entry == info.options.end()) {
+		return "the index does not record the encoding version of its stored VARIANT keys";
+	}
+	auto version = entry->second.GetValue<uint64_t>();
+	if (version != VARIANT_COMPARATOR_ENCODING_VERSION) {
+		return StringUtil::Format(
+		    "the stored VARIANT keys have encoding version %llu, this engine computes version %llu", version,
+		    VARIANT_COMPARATOR_ENCODING_VERSION);
+	}
+	return string();
+}
+
 bool ART::HasLegacyGeometryKeys() const {
 	// Equivalent to asking whether key generation applies the legacy GEOMETRY conversion for this index.
-	return KeyInputNeedConversion(logical_types, storage_version);
+	return HasLegacyGeometryKey(logical_types, storage_version);
 }
 
 //===--------------------------------------------------------------------===//
 // Point and range lookups
 //===--------------------------------------------------------------------===//
-bool ART::FullScan(idx_t max_count, set<row_t> &row_ids) const {
-	if (!tree.HasMetadata()) {
-		return true;
-	}
-	Iterator it(*this);
-	it.FindMinimum(tree);
-	const auto empty_key = ARTKey();
-	RowIdSetOutput output(row_ids, max_count);
-	return it.Scan(empty_key, output, false) == ARTScanResult::COMPLETED;
-}
-
-bool ART::SearchEqual(const ARTKey &key, idx_t max_count, set<row_t> &row_ids) const {
-	auto leaf = ARTOperator::Lookup(*this, tree, key, 0);
-	if (!leaf) {
-		return true;
+ARTSearchResult ART::SearchEqual(const ARTKey &key, RowIdVectorOutput &row_ids) const {
+	auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, key, 0);
+	if (!leaf_ptr) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	Iterator it(*this);
-	it.FindMinimum(leaf.Get());
+	it.FindMinimum(leaf_ptr.Get());
 	const auto empty_key = ARTKey();
-	RowIdSetOutput output(row_ids, max_count);
-	return it.Scan(empty_key, output, false) == ARTScanResult::COMPLETED;
+	return it.Scan(empty_key, row_ids, false) == ARTScanProgress::COMPLETED ? ARTSearchResult::COMPLETED
+	                                                                        : ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-bool ART::SearchGreater(const ARTKey &key, bool equal, idx_t max_count, set<row_t> &row_ids) const {
-	if (!tree.HasMetadata()) {
-		return true;
+ARTSearchResult ART::SearchGreater(const ARTKey &key, bool equal, RowIdVectorOutput &row_ids) const {
+	if (!root_ptr.HasMetadata()) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// Find the lowest value that satisfies the predicate.
 	Iterator it(*this);
 
 	// Early-out, if the maximum value in the ART is lower than the lower bound.
-	if (!it.LowerBound(tree, key, equal)) {
-		return true;
+	if (!it.LowerBound(root_ptr, key, equal)) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// We continue the scan. We do not check the bounds as any value following this value is
 	// greater and satisfies our predicate.
-	RowIdSetOutput output(row_ids, max_count);
-	return it.Scan(ARTKey(), output, false) == ARTScanResult::COMPLETED;
+	return it.Scan(ARTKey(), row_ids, false) == ARTScanProgress::COMPLETED ? ARTSearchResult::COMPLETED
+	                                                                       : ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-bool ART::SearchLess(const ARTKey &upper_bound, bool equal, idx_t max_count, set<row_t> &row_ids) const {
-	if (!tree.HasMetadata()) {
-		return true;
+ARTSearchResult ART::SearchLess(const ARTKey &upper_bound, bool equal, RowIdVectorOutput &row_ids) const {
+	if (!root_ptr.HasMetadata()) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// Find the minimum value in the ART: we start scanning from this value.
 	Iterator it(*this);
-	it.FindMinimum(tree);
+	it.FindMinimum(root_ptr);
 
 	// Early-out, if the minimum value is higher than the upper bound.
 	if (it.current_key.GreaterThan(upper_bound, equal, it.GetNestedDepth())) {
-		return true;
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// Continue the scan until we reach the upper bound.
-	RowIdSetOutput output(row_ids, max_count);
-	return it.Scan(upper_bound, output, equal) == ARTScanResult::COMPLETED;
+	return it.Scan(upper_bound, row_ids, equal) == ARTScanProgress::COMPLETED ? ARTSearchResult::COMPLETED
+	                                                                          : ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-bool ART::SearchCloseRange(const ARTKey &lower_bound, const ARTKey &upper_bound, bool left_equal, bool right_equal,
-                           idx_t max_count, set<row_t> &row_ids) const {
-	if (!tree.HasMetadata()) {
-		return true;
+ARTSearchResult ART::SearchCloseRange(const ARTKey &lower_bound, const ARTKey &upper_bound, bool left_equal,
+                                      bool right_equal, RowIdVectorOutput &row_ids) const {
+	if (!root_ptr.HasMetadata()) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// Find the first node that satisfies the left predicate.
 	Iterator it(*this);
 
 	// Early-out, if the maximum value in the ART is lower than the lower bound.
-	if (!it.LowerBound(tree, lower_bound, left_equal)) {
-		return true;
+	if (!it.LowerBound(root_ptr, lower_bound, left_equal)) {
+		return ARTSearchResult::COMPLETED;
 	}
 
 	// Continue the scan until we reach the upper bound.
-	RowIdSetOutput output(row_ids, max_count);
-	return it.Scan(upper_bound, output, right_equal) == ARTScanResult::COMPLETED;
+	return it.Scan(upper_bound, row_ids, right_equal) == ARTScanProgress::COMPLETED
+	           ? ARTSearchResult::COMPLETED
+	           : ARTSearchResult::CAPACITY_EXCEEDED;
 }
 
-bool ART::Scan(IndexScanState &state, const idx_t max_count, set<row_t> &row_ids) const {
-	auto &scan_state = state.Cast<ARTIndexScanState>();
-	if (scan_state.values[0].IsNull()) {
-		// full scan
-		IndexLock l(*this);
-		return FullScan(max_count, row_ids);
+ARTSearchResult ART::ScanBatch(DataChunk &input, RowIdVectorOutput &row_ids) const {
+	D_ASSERT(input.GetTypes() == logical_types);
+	if (input.size() == 0) {
+		return ARTSearchResult::COMPLETED;
 	}
+	ArenaAllocator arena(Allocator::Get(db));
+	unsafe_vector<ARTKey> keys(input.size());
+	GenerateKeys<>(arena, input, keys);
+	IndexLock guard(*this);
+	for (const auto &key : keys) {
+		D_ASSERT(!key.Empty());
+		if (SearchEqual(key, row_ids) == ARTSearchResult::CAPACITY_EXCEEDED) {
+			return ARTSearchResult::CAPACITY_EXCEEDED;
+		}
+	}
+	return ARTSearchResult::COMPLETED;
+}
+
+bool ART::Scan(ARTScanData &scan_data, RowIdVectorOutput &row_ids) const {
+	return ScanInternal(scan_data, row_ids) != ARTSearchResult::CAPACITY_EXCEEDED;
+}
+
+ARTSearchResult ART::ScanInternal(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
+	switch (scan_state.scan_type) {
+	case ARTScanType::EQUALITY: {
+		D_ASSERT(!scan_state.batch_equality_keys);
+		D_ASSERT(!scan_state.values[0].IsNull());
+		D_ASSERT(scan_state.values[1].IsNull());
+		D_ASSERT(scan_state.expressions[0] == ExpressionType::COMPARE_EQUAL);
+		D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
+		OwnedARTKey key(Allocator::Get(db), scan_state.values[0], storage_version);
+		IndexLock l(*this);
+		return SearchEqual(key.GetKey(), row_ids);
+	}
+	case ARTScanType::RANGE:
+		D_ASSERT(!scan_state.batch_equality_keys);
+		D_ASSERT(!scan_state.values[0].IsNull());
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/true);
+		return ScanRange(scan_state, row_ids);
+	case ARTScanType::BATCH_EQUALITY:
+		D_ASSERT(scan_state.batch_equality_keys);
+		row_ids.BeginScan(/*guarantees_unique_row_ids=*/false);
+		return ScanBatch(*scan_state.batch_equality_keys, row_ids);
+	default:
+		throw InternalException("Invalid ART scan type");
+	}
+}
+
+ARTSearchResult ART::ScanRange(ARTScanData &scan_state, RowIdVectorOutput &row_ids) const {
 	D_ASSERT(scan_state.values[0].type().InternalType() == types[0]);
-	ArenaAllocator arena_allocator(Allocator::Get(db));
+	auto &allocator = Allocator::Get(db);
+	OwnedARTKey key(allocator, scan_state.values[0], storage_version);
 
-	auto key = ARTKey::CreateKey(arena_allocator, scan_state.values[0], storage_version);
-
-	IndexLock l(*this);
 	if (scan_state.values[1].IsNull()) {
 		// Single predicate.
+		IndexLock l(*this);
 		switch (scan_state.expressions[0]) {
-		case ExpressionType::COMPARE_EQUAL:
-			return SearchEqual(key, max_count, row_ids);
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			return SearchGreater(key, true, max_count, row_ids);
+			return SearchGreater(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_GREATERTHAN:
-			return SearchGreater(key, false, max_count, row_ids);
+			return SearchGreater(key.GetKey(), false, row_ids);
 		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-			return SearchLess(key, true, max_count, row_ids);
+			return SearchLess(key.GetKey(), true, row_ids);
 		case ExpressionType::COMPARE_LESSTHAN:
-			return SearchLess(key, false, max_count, row_ids);
+			return SearchLess(key.GetKey(), false, row_ids);
 		default:
 			throw InternalException("Index scan type not implemented");
 		}
@@ -841,11 +1071,12 @@ bool ART::Scan(IndexScanState &state, const idx_t max_count, set<row_t> &row_ids
 	// Two predicates.
 	D_ASSERT(scan_state.values[1].type().InternalType() == types[0]);
 
-	auto upper_bound = ARTKey::CreateKey(arena_allocator, scan_state.values[1], storage_version);
+	OwnedARTKey upper_bound(allocator, scan_state.values[1], storage_version);
 
-	bool left_equal = scan_state.expressions[0] == ExpressionType ::COMPARE_GREATERTHANOREQUALTO;
-	bool right_equal = scan_state.expressions[1] == ExpressionType ::COMPARE_LESSTHANOREQUALTO;
-	return SearchCloseRange(key, upper_bound, left_equal, right_equal, max_count, row_ids);
+	bool left_equal = scan_state.expressions[0] == ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	bool right_equal = scan_state.expressions[1] == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	IndexLock l(*this);
+	return SearchCloseRange(key.GetKey(), upper_bound.GetKey(), left_equal, right_equal, row_ids);
 }
 
 //===--------------------------------------------------------------------===//
@@ -854,7 +1085,7 @@ bool ART::Scan(IndexScanState &state, const idx_t max_count, set<row_t> &row_ids
 
 string ART::GenerateErrorKeyName(DataChunk &input, idx_t row_idx) const {
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, input.size());
 	ExecuteExpressions(input, expr_chunk);
 
 	string key_name;
@@ -892,28 +1123,28 @@ string ART::GenerateConstraintErrorMessage(VerifyExistenceType verify_type, cons
 	}
 }
 
-void ART::VerifyLeaf(const NodePtr &leaf, const ARTKey &key, DeleteIndexInfo delete_index_info,
+void ART::VerifyLeaf(const NodePtr &leaf_ptr, const ARTKey &key, DeleteIndexInfo delete_index_info,
                      ConflictManager &manager, optional_idx &conflict_idx, idx_t i) const {
 	// Get the set of deleted row ids for this value if we have any delete indexes
 	vector<row_t> deleted_row_ids;
 	if (delete_index_info.delete_indexes) {
 		for (auto &index : *delete_index_info.delete_indexes) {
 			auto &delete_art = index.get().Cast<ART>();
-			auto deleted_leaf = ARTOperator::Lookup(delete_art, delete_art.tree, key, 0);
-			if (!deleted_leaf) {
+			auto deleted_leaf_ptr = ARTOperator::Lookup(delete_art, delete_art.root_ptr, key, 0);
+			if (!deleted_leaf_ptr) {
 				continue;
 			}
 			// All leaves in the delete ART are inlined.
-			if (deleted_leaf.Get().GetType() != NType::LEAF_INLINED) {
+			if (deleted_leaf_ptr.Get().GetType() != NType::LEAF_INLINED) {
 				throw InternalException("Non-inlined leaf?");
 			}
-			auto deleted_row_id = deleted_leaf.Get().GetRowId();
+			auto deleted_row_id = deleted_leaf_ptr.Get().GetRowId();
 			deleted_row_ids.push_back(deleted_row_id);
 		}
 	}
 
-	if (leaf.GetType() == NType::LEAF_INLINED) {
-		auto this_row_id = leaf.GetRowId();
+	if (leaf_ptr.GetType() == NType::LEAF_INLINED) {
+		auto this_row_id = leaf_ptr.GetRowId();
 		if (!deleted_row_ids.empty()) {
 			// The leaf is inlined, and the same key exists in the delete ART.
 			// check if the row-id matches - if it does there is no conflict
@@ -944,12 +1175,12 @@ void ART::VerifyLeaf(const NodePtr &leaf, const ARTKey &key, DeleteIndexInfo del
 
 	// Scan the two row IDs in the leaf.
 	Iterator it(*this);
-	it.FindMinimum(leaf);
+	it.FindMinimum(leaf_ptr);
 	ARTKey empty_key = ARTKey();
 	set<row_t> row_ids;
 	RowIdSetOutput output(row_ids, 2);
 	auto result = it.Scan(empty_key, output, false);
-	if (result != ARTScanResult::COMPLETED || row_ids.size() != 2) {
+	if (result != ARTScanProgress::COMPLETED || row_ids.size() != 2) {
 		throw InternalException("VerifyLeaf expects exactly two row IDs to be scanned");
 	}
 
@@ -976,7 +1207,7 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 	IndexLock l(*this);
 
 	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
+	InitializeExpressionChunk(expr_chunk, chunk.size());
 	ExecuteExpressions(chunk, expr_chunk);
 
 	ArenaAllocator arena_allocator(BufferAllocator::Get(db));
@@ -992,11 +1223,11 @@ void ART::VerifyConstraint(DataChunk &chunk, IndexAppendInfo &info, ConflictMana
 			continue;
 		}
 
-		auto leaf = ARTOperator::Lookup(*this, tree, keys[i], 0);
-		if (!leaf) {
+		auto leaf_ptr = ARTOperator::Lookup(*this, root_ptr, keys[i], 0);
+		if (!leaf_ptr) {
 			continue;
 		}
-		VerifyLeaf(leaf.Get(), keys[i], DeleteIndexInfo(info.delete_indexes), manager, conflict_idx, i);
+		VerifyLeaf(leaf_ptr.Get(), keys[i], DeleteIndexInfo(info.delete_indexes), manager, conflict_idx, i);
 	}
 
 	manager.FinishLookup();
@@ -1024,8 +1255,9 @@ void ART::TransformToDeprecated() {
 	auto idx = NodePtr::GetAllocatorIdx(NType::PREFIX);
 	auto &block_manager = (*allocators)[idx]->block_manager;
 	unsafe_unique_ptr<FixedSizeAllocator> deprecated_allocator = nullptr;
-	if (prefix_count != Prefix::DEPRECATED_COUNT) {
-		auto prefix_size = NumericCast<idx_t>(Prefix::DEPRECATED_COUNT) + NumericCast<idx_t>(Prefix::METADATA_SIZE);
+	if (prefix_count != PrefixHandle::DEPRECATED_COUNT) {
+		auto prefix_size =
+		    NumericCast<idx_t>(PrefixHandle::DEPRECATED_COUNT) + NumericCast<idx_t>(PrefixHandle::METADATA_SIZE);
 		deprecated_allocator = make_unsafe_uniq<FixedSizeAllocator>(prefix_size, block_manager);
 	}
 
@@ -1033,14 +1265,14 @@ void ART::TransformToDeprecated() {
 	    make_uniq<TransformToDeprecatedState>(std::move(deprecated_allocator));
 
 	// Transform all leaves, and possibly the prefixes.
-	if (tree.HasMetadata()) {
-		NodePtr::TransformToDeprecated(*this, tree, *state);
+	if (root_ptr.HasMetadata()) {
+		NodePtr::TransformToDeprecated(*this, root_ptr, *state);
 	}
 
 	// Replace the prefix allocator with the deprecated allocator.
 	if (state->HasAllocator()) {
 		deprecated_allocator = state->TakeAllocator();
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 
 		D_ASSERT((*allocators)[idx]->Empty());
 		(*allocators)[idx]->Reset();
@@ -1048,64 +1280,91 @@ void ART::TransformToDeprecated() {
 	}
 }
 
-IndexStorageInfo ART::PrepareSerialize(const case_insensitive_map_t<Value> &options, const bool v1_0_0_storage) {
-	if (v1_0_0_storage) {
+IndexStorageInfo ART::PrepareSerialize(const ARTSerializationFormat target_format) {
+	if (target_format == ARTSerializationFormat::V1_0_0) {
 		TransformToDeprecated();
 	}
 
 	IndexStorageInfo info(name);
-	info.root = tree.Get();
-	info.options = options;
+	info.root = root_ptr.Get();
 
 	// It never hurts to serialize the storage version, even to older formats
 	if (storage_version != StorageVersion::INVALID) {
 		info.options["storage_version"] = Value::UBIGINT(static_cast<uint64_t>(storage_version));
 	}
-
-	for (auto &allocator : *allocators) {
-		allocator->RemoveEmptyBuffers();
+	// From the storage version of wide decimals on, the types of the keys are recorded: the stored keys are encoded
+	// from them, so an index whose expressions bind to other types when it is loaded (the result type of a key
+	// expression is decided by the engine that binds it) is not used with keys it cannot match
+	if (storage_version != StorageVersion::INVALID &&
+	    !StorageManager::IsPriorToVersion(Decimal::WIDE_VERSION_ADDED, storage_version)) {
+		vector<Value> key_types;
+		for (auto &type : logical_types) {
+			key_types.push_back(Value::TYPE(type));
+		}
+		info.options["key_types"] = Value::LIST(LogicalType::TYPE(), std::move(key_types));
+	}
+	for (auto &type : logical_types) {
+		if (type.id() == LogicalTypeId::VARIANT) {
+			// a test can record another version, as if another engine had computed the keys
+			auto version = Settings::Get<DebugVariantKeyEncodingVersionSetting>(db.GetDatabase());
+			if (version == 0) {
+				version = VARIANT_COMPARATOR_ENCODING_VERSION;
+			}
+			info.options[VARIANT_KEY_ENCODING_OPTION] = Value::UBIGINT(version);
+			break;
+		}
 	}
 
 #ifdef DEBUG
-	if (v1_0_0_storage) {
+	if (target_format == ARTSerializationFormat::V1_0_0) {
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_7_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_15_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::NODE_256_LEAF)]->Empty());
 		D_ASSERT((*allocators)[NodePtr::GetAllocatorIdx(NType::PREFIX)]->GetSegmentSize() ==
-		         Prefix::DEPRECATED_COUNT + Prefix::METADATA_SIZE);
+		         PrefixHandle::DEPRECATED_COUNT + PrefixHandle::METADATA_SIZE);
 	}
 #endif
 
 	return info;
 }
 
-IndexStorageInfo ART::SerializeToDisk(QueryContext context, const case_insensitive_map_t<Value> &options) {
-	IndexLock guard(*this);
-
-	// If the storage format uses deprecated leaf storage,
-	// then we need to transform all nested leaves before serialization.
-	auto v1_0_0_option = options.find("v1_0_0_storage");
-	bool v1_0_0_storage = v1_0_0_option == options.end() || v1_0_0_option->second != Value(false);
-	auto info = PrepareSerialize(options, v1_0_0_storage);
-	auto allocator_count = v1_0_0_storage ? DEPRECATED_ALLOCATOR_COUNT : ALLOCATOR_COUNT;
-
-	// Store the data on disk as partial blocks and set the block ids.
-	WritePartialBlocks(context, v1_0_0_storage);
-
-	for (idx_t i = 0; i < allocator_count; i++) {
-		info.allocator_infos.push_back((*allocators)[i]->GetInfo());
+ARTSerializationFormat ART::GetSerializationFormat(const StorageVersion storage_version) {
+	if (StorageManager::IsPriorToVersion(StorageVersion::V1_2_0, storage_version)) {
+		return ARTSerializationFormat::V1_0_0;
 	}
 
-	return info;
+	return ARTSerializationFormat::CURRENT;
 }
 
-IndexStorageInfo ART::SerializeToWAL(const case_insensitive_map_t<Value> &options) {
+IndexCheckpointResult ART::Checkpoint(PartialBlockManager &partial_block_manager, const StorageVersion version) {
+	const auto target_format = GetSerializationFormat(version);
+	// This may mutate the live ART into a deprecated representation, but we accept this to prevent double copying.
+	auto storage_info = PrepareSerialize(target_format);
+
+	const auto new_allocators = make_shared_ptr<AllocatorArray>();
+	const auto allocator_count = GetAllocatorCount(target_format);
+
+	// We allocate all allocators, but serialize in accordance with the target format.
+	for (idx_t i = 0; i < ALLOCATOR_COUNT; i++) {
+		auto &new_allocator = (*new_allocators)[i];
+
+		new_allocator = (*allocators)[i]->Persist(partial_block_manager);
+
+		if (i < allocator_count) {
+			storage_info.allocator_infos.push_back(new_allocator->GetInfo());
+		}
+	}
+
+	auto shadow = unique_ptr<ART>(new ART(*this, new_allocators));
+	return {make_shared_ptr<IndexStorageInfo>(std::move(storage_info)), std::move(shadow)};
+}
+
+IndexStorageInfo ART::SerializeToWAL(const StorageVersion target_version) {
 	// If the storage format uses deprecated leaf storage,
 	// then we need to transform all nested leaves before serialization.
-	auto v1_0_0_option = options.find("v1_0_0_storage");
-	bool v1_0_0_storage = v1_0_0_option == options.end() || v1_0_0_option->second != Value(false);
-	auto info = PrepareSerialize(options, v1_0_0_storage);
-	auto allocator_count = v1_0_0_storage ? DEPRECATED_ALLOCATOR_COUNT : ALLOCATOR_COUNT;
+	const auto target_format = GetSerializationFormat(target_version);
+	auto info = PrepareSerialize(target_format);
+	const auto allocator_count = GetAllocatorCount(target_format);
 
 	// Set the correct allocation sizes and get the map containing all buffers.
 	for (idx_t i = 0; i < allocator_count; i++) {
@@ -1114,20 +1373,10 @@ IndexStorageInfo ART::SerializeToWAL(const case_insensitive_map_t<Value> &option
 
 	for (idx_t i = 0; i < allocator_count; i++) {
 		info.allocator_infos.push_back((*allocators)[i]->GetInfo());
+		D_ASSERT(info.buffers[i].size() == info.allocator_infos[i].buffer_ids.size());
 	}
 
 	return info;
-}
-
-void ART::WritePartialBlocks(QueryContext context, const bool v1_0_0_storage) {
-	auto &block_manager = table_io_manager.GetIndexBlockManager();
-	PartialBlockManager partial_block_manager(context, block_manager, PartialBlockType::FULL_CHECKPOINT);
-
-	idx_t allocator_count = v1_0_0_storage ? DEPRECATED_ALLOCATOR_COUNT : ALLOCATOR_COUNT;
-	for (idx_t i = 0; i < allocator_count; i++) {
-		(*allocators)[i]->SerializeBuffers(partial_block_manager);
-	}
-	partial_block_manager.FlushPartialBlocks();
 }
 
 void ART::InitAllocators(const IndexStorageInfo &info) {
@@ -1141,7 +1390,7 @@ void ART::Deserialize(const BlockPointer &pointer) {
 
 	auto &metadata_manager = table_io_manager.GetMetadataManager();
 	MetadataReader reader(metadata_manager, pointer);
-	tree = reader.Read<NodePtr>();
+	root_ptr = reader.Read<NodePtr>();
 
 	for (idx_t i = 0; i < DEPRECATED_ALLOCATOR_COUNT; i++) {
 		(*allocators)[i]->Deserialize(metadata_manager, reader.Read<BlockPointer>());
@@ -1150,25 +1399,25 @@ void ART::Deserialize(const BlockPointer &pointer) {
 
 void ART::SetPrefixCount(const IndexStorageInfo &info) {
 	if (info.IsValid() && info.root_block_ptr.IsValid()) {
-		prefix_count = Prefix::DEPRECATED_COUNT;
+		prefix_count = PrefixHandle::DEPRECATED_COUNT;
 		return;
 	}
 
 	if (info.IsValid()) {
-		auto serialized_count = info.allocator_infos[0].segment_size - Prefix::METADATA_SIZE;
+		auto serialized_count = info.allocator_infos[0].segment_size - PrefixHandle::METADATA_SIZE;
 		prefix_count = NumericCast<uint8_t>(serialized_count);
 		return;
 	}
 
 	idx_t compound_size = 0;
-	for (const auto &type : types) {
-		compound_size += GetTypeIdSize(type);
+	for (const auto &type : logical_types) {
+		compound_size += GetTypeIdSize(GetKeyPhysicalType(type));
 	}
 
 	// Get the maximum possible prefix size.
 	// Minus one to index the prefix count (last byte).
 	auto numeric_max = NumericLimits<uint8_t>().Maximum();
-	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - Prefix::METADATA_SIZE) - 1;
+	uint8_t max_aligned = AlignValueFloor<uint8_t>(numeric_max - PrefixHandle::METADATA_SIZE) - 1;
 
 	// Ceiling of compound size,
 	// minus one to index the prefix count (last byte).
@@ -1216,30 +1465,32 @@ void ART::FinalizeVacuum(const unordered_set<uint8_t> &indexes) {
 	}
 }
 
-static void VacuumPointerIfNeeded(ART &art, const unordered_set<uint8_t> &indexes, NodePtr &node) {
-	const auto type = node.GetType();
+static bool PointerNeedsVacuum(const ART &art, const unordered_set<uint8_t> &indexes, const NodePtr &node_ptr) {
+	const auto type = node_ptr.GetType();
 	if (type == NType::LEAF_INLINED) {
-		return;
+		return false;
 	}
 	const auto idx = NodePtr::GetAllocatorIdx(type);
 	if (indexes.find(idx) == indexes.end()) {
-		return;
+		return false;
 	}
+	return NodePtr::GetAllocator(art, type).NeedsVacuum(node_ptr);
+}
+
+static void VacuumPointer(ART &art, NodePtr &node_ptr) {
+	const auto type = node_ptr.GetType();
 	auto &allocator = NodePtr::GetAllocator(art, type);
-	if (!allocator.NeedsVacuum(node)) {
-		return;
-	}
-	const auto status = node.GetGateStatus();
-	node = allocator.VacuumPointer(node);
-	node.SetMetadata(static_cast<uint8_t>(type));
-	node.SetGateStatus(status);
+	const auto status = node_ptr.GetGateStatus();
+	node_ptr = allocator.VacuumPointer(node_ptr);
+	node_ptr.SetMetadata(static_cast<uint8_t>(type));
+	node_ptr.SetGateStatus(status);
 }
 
 void ART::Vacuum(IndexLock &state) {
 	state.AssertHeld(*this);
 	D_ASSERT(owns_data);
 
-	if (!tree.HasMetadata()) {
+	if (!root_ptr.HasMetadata()) {
 		for (auto &allocator : *allocators) {
 			allocator->Reset();
 		}
@@ -1257,27 +1508,30 @@ void ART::Vacuum(IndexLock &state) {
 	auto &art = *this;
 	const auto vacuum_deprecated_leaves = indexes.find(NodePtr::GetAllocatorIdx(NType::LEAF)) != indexes.end();
 
-	auto child_handler = [&](NodePtr &child) -> OptionalNodePtr {
-		// Vacuums the pointer if needed and updates in place within the parent.
-		VacuumPointerIfNeeded(art, indexes, child);
-		if (child.GetType() == NType::LEAF_INLINED) {
+	auto needs_update = [&](const NodePtr &child_ptr) -> bool {
+		return PointerNeedsVacuum(art, indexes, child_ptr);
+	};
+	auto update_child = [&](NodePtr &child_ptr) {
+		VacuumPointer(art, child_ptr);
+	};
+	auto on_child = [](const NodePtr &child_ptr) -> OptionalNodePtr {
+		if (child_ptr.GetType() == NType::LEAF_INLINED || child_ptr.IsNestedLeaf()) {
 			return OptionalNodePtr();
 		}
-		// Push the updated pointer onto the stack to continue vacuum traversal on the subtree.
-		return child;
+		return child_ptr;
 	};
-	auto on_pop = [&](NodePtr current) -> ARTScanNodeResult {
-		D_ASSERT(current.HasMetadata());
-		if (current.GetType() == NType::LEAF) {
+	auto on_pop = [&](NodePtr current_ptr) -> ARTScanNodeResult {
+		D_ASSERT(current_ptr.HasMetadata());
+		if (current_ptr.GetType() == NType::LEAF) {
 			if (vacuum_deprecated_leaves) {
 				// Vacuum the internal pointers in the deprecated leaf chain.
-				Leaf::DeprecatedVacuum(art, current);
+				Leaf::DeprecatedVacuum(art, current_ptr);
 			}
 			return ARTScanNodeResult::SKIP;
 		}
 		return ARTScanNodeResult::SCAN_CHILDREN;
 	};
-	ARTScanPreorder(art, tree, child_handler, on_pop);
+	ARTScanPreorderLazy(art, root_ptr, needs_update, update_child, on_child, on_pop);
 
 	// Finalize the vacuum operation.
 	FinalizeVacuum(indexes);
@@ -1294,12 +1548,12 @@ void ART::InitializeMergeUpperBounds(unsafe_vector<idx_t> &upper_bounds) {
 	}
 }
 
-void ART::InitializeMerge(NodePtr &other_tree, unsafe_vector<idx_t> &upper_bounds) {
-	D_ASSERT(other_tree.HasMetadata());
+void ART::InitializeMerge(NodePtr &other_root_ptr, unsafe_vector<idx_t> &upper_bounds) {
+	D_ASSERT(other_root_ptr.HasMetadata());
 
-	auto child_handler = [&](NodePtr &child) -> OptionalNodePtr {
-		D_ASSERT(child.HasMetadata());
-		auto type = child.GetType();
+	auto child_handler = [&](NodePtr &child_ptr) -> OptionalNodePtr {
+		D_ASSERT(child_ptr.HasMetadata());
+		auto type = child_ptr.GetType();
 		// no-op
 		if (type == NType::LEAF_INLINED) {
 			return OptionalNodePtr();
@@ -1308,10 +1562,10 @@ void ART::InitializeMerge(NodePtr &other_tree, unsafe_vector<idx_t> &upper_bound
 		if (type == NType::LEAF) {
 			throw InternalException("deprecated ART storage in InitializeMerge");
 		}
-		auto original = child;
+		auto original_ptr = child_ptr;
 		// remap BufferId in-place within the parent.
 		auto idx = NodePtr::GetAllocatorIdx(type);
-		child.IncreaseBufferId(upper_bounds[idx]);
+		child_ptr.IncreaseBufferId(upper_bounds[idx]);
 
 		switch (type) {
 		case NType::NODE_7_LEAF:
@@ -1325,24 +1579,24 @@ void ART::InitializeMerge(NodePtr &other_tree, unsafe_vector<idx_t> &upper_bound
 		case NType::NODE_48:
 		case NType::NODE_256:
 			// Original pointer is pushed onto the stack.
-			return original;
+			return original_ptr;
 		default:
 			throw InternalException("invalid node type for InitializeMerge: %d", type);
 		}
 	};
 
-	auto on_pop = [](NodePtr node) -> ARTScanNodeResult {
-		D_ASSERT(node.HasMetadata());
+	auto on_pop = [](NodePtr node_ptr) -> ARTScanNodeResult {
+		D_ASSERT(node_ptr.HasMetadata());
 		return ARTScanNodeResult::SCAN_CHILDREN;
 	};
 
-	ARTScanPreorder(*this, other_tree, child_handler, on_pop);
+	ARTScanPreorder(*this, other_root_ptr, child_handler, on_pop);
 }
 
 bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 	state.AssertHeld(*this);
 	auto &other_art = source_index.Cast<ART>();
-	if (!other_art.tree.HasMetadata()) {
+	if (!other_art.root_ptr.HasMetadata()) {
 		return true;
 	}
 
@@ -1357,11 +1611,11 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 			    "Failed to merge ARTs - Node256Leaf segment sizes do not match (target %llu, source %llu)", target_size,
 			    source_size);
 		}
-		if (tree.HasMetadata()) {
+		if (root_ptr.HasMetadata()) {
 			// Fully deserialize other_index, and traverse it to increment its buffer IDs.
 			unsafe_vector<idx_t> upper_bounds;
 			InitializeMergeUpperBounds(upper_bounds);
-			other_art.InitializeMerge(other_art.tree, upper_bounds);
+			other_art.InitializeMerge(other_art.root_ptr, upper_bounds);
 		}
 
 		// Merge the node storage.
@@ -1371,25 +1625,27 @@ bool ART::MergeIndexes(IndexLock &state, BoundIndex &source_index) {
 	}
 
 	// Merge the ARTs.
-	D_ASSERT(tree.GetGateStatus() == other_art.tree.GetGateStatus());
-	if (tree.HasMetadata()) {
+	D_ASSERT(root_ptr.GetGateStatus() == other_art.root_ptr.GetGateStatus());
+	if (root_ptr.HasMetadata()) {
 		ArenaAllocator arena(Allocator::Get(db));
 		ARTMerger merger(arena, *this);
-		merger.Init(tree, other_art.tree);
-		return merger.Merge() == ARTConflictType::NO_CONFLICT;
+		merger.Init(root_ptr, other_art.root_ptr);
+		const auto conflict_type = merger.Merge();
+		other_art.root_ptr.Clear();
+		return conflict_type == ARTConflictType::NO_CONFLICT;
 	}
 
-	tree = other_art.tree;
-	other_art.tree.Clear();
+	root_ptr = other_art.root_ptr;
+	other_art.root_ptr.Clear();
 	return true;
 }
 
 // FIXME : Make this a more efficient structural tree removal merge
-//		   Right now this is only used in MergeCheckpointDeltas to avoid having to do a table scan.
+//		   Right now this is only used to merge deltas, to avoid having to do a table scan.
 void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 	state.AssertHeld(*this);
 	auto &source = source_index.Cast<ART>();
-	if (!source.tree.HasMetadata()) {
+	if (!source.root_ptr.HasMetadata()) {
 		return;
 	}
 
@@ -1398,14 +1654,14 @@ void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 	idx_t delete_count = 0;
 
 	Iterator it(source);
-	it.FindMinimum(source.tree);
+	it.FindMinimum(source.root_ptr);
 
 	unsafe_vector<ARTKey> keys(STANDARD_VECTOR_SIZE);
 	unsafe_vector<ARTKey> row_id_keys(STANDARD_VECTOR_SIZE);
 	ARTKey empty_key = ARTKey();
 
 	KeyRowIdOutput output(arena, keys, row_id_keys, STANDARD_VECTOR_SIZE);
-	ARTScanResult result;
+	ARTScanProgress result;
 	do {
 		output.Reset();
 		result = it.Scan(empty_key, output, false);
@@ -1413,7 +1669,7 @@ void ART::RemovalMerge(IndexLock &state, BoundIndex &source_index) {
 			scan_count += output.Count();
 			delete_count += DeleteKeys(keys, row_id_keys, output.Count());
 		}
-	} while (result == ARTScanResult::PAUSED);
+	} while (result == ARTScanProgress::PAUSED);
 
 	if (delete_count != scan_count) {
 		throw InternalException("Failed to remove all rows while merging checkpoint deltas - "
@@ -1432,21 +1688,21 @@ void ART::RemovalMerge(BoundIndex &source_index) {
 ErrorData ART::InsertMerge(IndexLock &state, BoundIndex &source_index, IndexAppendMode append_mode) {
 	state.AssertHeld(*this);
 	auto &source = source_index.Cast<ART>();
-	if (!source.tree.HasMetadata()) {
+	if (!source.root_ptr.HasMetadata()) {
 		return ErrorData();
 	}
 
 	ArenaAllocator arena(BufferAllocator::Get(db));
 
 	Iterator it(source);
-	it.FindMinimum(source.tree);
+	it.FindMinimum(source.root_ptr);
 
 	unsafe_vector<ARTKey> keys(STANDARD_VECTOR_SIZE);
 	unsafe_vector<ARTKey> row_id_keys(STANDARD_VECTOR_SIZE);
 	ARTKey empty_key = ARTKey();
 
 	KeyRowIdOutput output(arena, keys, row_id_keys, STANDARD_VECTOR_SIZE);
-	ARTScanResult result;
+	ARTScanProgress result;
 	do {
 		output.Reset();
 		result = it.Scan(empty_key, output, false);
@@ -1456,7 +1712,7 @@ ErrorData ART::InsertMerge(IndexLock &state, BoundIndex &source_index, IndexAppe
 				return error;
 			}
 		}
-	} while (result == ARTScanResult::PAUSED);
+	} while (result == ARTScanProgress::PAUSED);
 
 	return ErrorData();
 }
@@ -1466,16 +1722,15 @@ ErrorData ART::InsertMerge(BoundIndex &source_index, IndexAppendMode append_mode
 	return InsertMerge(state, source_index, append_mode);
 }
 
-ErrorData ART::MergeCheckpointDelta(const IndexDeltaType type, BoundIndex &delta_index) {
+ErrorData ART::MergeDelta(const IndexDeltaType type, BoundIndex &delta_index, const IndexAppendMode append_mode) {
 	switch (type) {
-	case IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT:
+	case IndexDeltaType::REMOVED_DATA:
 		RemovalMerge(delta_index);
 		return ErrorData();
-	case IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT:
-		// Inserts happen before deletes during commit, so duplicates must be accepted while merging the added rows.
-		return InsertMerge(delta_index, IndexAppendMode::INSERT_DUPLICATES);
+	case IndexDeltaType::ADDED_DATA:
+		return InsertMerge(delta_index, append_mode);
 	default:
-		throw InternalException("Unsupported ART checkpoint delta type");
+		throw InternalException("Unsupported ART delta type");
 	}
 }
 
@@ -1489,8 +1744,9 @@ string ART::ToString(IndexLock &l, bool display_ascii) {
 }
 
 string ART::ToStringInternal(bool display_ascii) {
-	if (tree.HasMetadata()) {
-		return "\nART: \n" + tree.ToString(*this, ToStringOptions(false, display_ascii, nullptr, 0, 0, true, false));
+	if (root_ptr.HasMetadata()) {
+		return "\nART: \n" +
+		       root_ptr.ToString(*this, ToStringOptions(false, display_ascii, nullptr, 0, 0, true, false));
 	}
 	return "[empty]";
 }
@@ -1501,9 +1757,11 @@ void ART::Verify(IndexLock &l) {
 }
 
 void ART::VerifyInternal() {
-	if (tree.HasMetadata()) {
-		tree.Verify(*this);
+#ifdef D_ASSERT_IS_ENABLED
+	if (root_ptr.HasMetadata()) {
+		root_ptr.Verify(*this);
 	}
+#endif
 }
 
 void ART::VerifyAllocations(IndexLock &l) {
@@ -1518,8 +1776,8 @@ void ART::VerifyAllocationsInternal() {
 		node_counts[NumericCast<uint8_t>(i)] = 0;
 	}
 
-	if (tree.HasMetadata()) {
-		tree.VerifyAllocations(*this, node_counts);
+	if (root_ptr.HasMetadata()) {
+		root_ptr.VerifyAllocations(*this, node_counts);
 	}
 
 	for (idx_t i = 0; i < allocators->size(); i++) {

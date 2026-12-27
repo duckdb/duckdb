@@ -1,8 +1,10 @@
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/external_resources_manager.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -62,7 +64,7 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &conte
 	lock_guard<mutex> guard(databases_lock);
 	shared_ptr<AttachedDatabase> db;
 	if (name == TEMP_CATALOG) {
-		db = context.client_data->temporary_objects;
+		db = meta_transaction.GetTemporaryObjectsPtr();
 	} else {
 		db = GetDatabaseInternal(guard, name);
 	}
@@ -106,7 +108,10 @@ bool RequiresTrackingAttaches(const string &path, const string &db_type) {
 shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &context, AttachInfo &info,
                                                              AttachOptions &options) {
 	string extension = "";
-	if (FileSystem::IsRemoteFile(info.path, extension)) {
+	// a storage extension named by an explicit TYPE interprets the path itself (e.g. as a connection URI)
+	// so a remote-looking path only implies a remote file (read-only, requiring e.g. httpfs) otherwise
+	bool explicit_storage_type = !options.db_type.empty() && !StringUtil::CIEquals(options.db_type, "duckdb");
+	if (!explicit_storage_type && FileSystem::IsRemoteFile(info.path, extension)) {
 		if (options.access_mode == AccessMode::AUTOMATIC) {
 			// Attaching of remote files gets bumped to READ_ONLY
 			// This is due to the fact that on most (all?) remote files writes to DB are not available
@@ -132,7 +137,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				auto existing_mode = existing_db->IsReadOnly() ? AccessMode::READ_ONLY : AccessMode::READ_WRITE;
 				auto existing_mode_str = EnumUtil::ToString(existing_mode);
 				auto attached_mode = EnumUtil::ToString(options.access_mode);
-				throw BinderException("Database \"%s\" is already attached in %s mode, cannot re-attach in %s mode",
+				throw BinderException("Database %s is already attached in %s mode, cannot re-attach in %s mode",
 				                      info.name, existing_mode_str, attached_mode);
 			}
 			if (!options.default_table.Name().empty()) {
@@ -161,7 +166,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 
 	if (requires_tracking_attaches) {
 		// Start timing the ATTACH-delay step.
-		auto timer = context.client_data->profiler->StartTimer<MetricStorageWaitingToAttachLatency>();
+		auto timer = QueryProfiler::Get(context.GetContext()).StartTimer<MetricStorageWaitingToAttachLatency>();
 		// Start trying to attach.
 		while (InsertDatabasePath(info, options) == InsertDatabasePathResult::ALREADY_EXISTS) {
 			// database with this name and path already exists
@@ -180,7 +185,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				// The database ACTUALLY exists, so we return it.
 				return entry->second;
 			}
-			context.InterruptCheck();
+			context.FastInterruptCheck();
 		}
 		// Returning in the loop above will also end the timer, otherwise, do it explicitly here.
 		timer.EndTimer();
@@ -236,7 +241,7 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 				detached_db = std::move(entry.first->second);
 				databases[name] = attached_db;
 			} else {
-				throw BinderException("Failed to attach database: database with name \"%s\" already exists", name);
+				throw BinderException("Failed to attach database: database with name %s already exists", name);
 			}
 		}
 	}
@@ -248,7 +253,8 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 		auto deleter = detached_db->ExtractDeleter();
 		meta_transaction.DetachDatabase(*detached_db);
 		detached_db->OnDetach(context);
-		detached_db.reset();
+		detached_db->MarkDetached(AttachedDatabase::GetDetachCloseAction(context));
+		AttachedDatabase::InvokeCloseIfLastReference(detached_db, context);
 		// Best-effort teardown: the replacement is already in effect, so a deleter failure must not
 		// abort the statement mid-swap; TryDelete logs it as a warning instead.
 		if (deleter) {
@@ -258,11 +264,20 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 	if (attached_db->GetCatalog().Supports(RemoteCapability::IS_REMOTE)) {
 		++remote_catalog_count;
 	}
-	auto &db_ref = meta_transaction.UseDatabase(attached_db);
-	auto &transaction = DuckTransaction::Get(context, *system);
-	auto &transaction_manager = DuckTransactionManager::Get(*system);
-	transaction_manager.PushAttach(transaction, db_ref);
-	return db_ref;
+	try {
+		auto &db_ref = meta_transaction.UseDatabase(attached_db);
+		auto &transaction = DuckTransaction::Get(context, *system);
+		auto &transaction_manager = DuckTransactionManager::Get(*system);
+		transaction_manager.PushAttach(transaction, db_ref);
+		context.CountWrite();
+		return db_ref;
+	} catch (...) {
+		// The attach is refused after the database was added to the list of databases, e.g. because the transaction
+		// already used the name for another database. The transaction has no record of it, so a rollback would not
+		// detach it. Take it out of the list again.
+		DetachInternal(name, attached_db.get());
+		throw;
+	}
 }
 
 void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
@@ -282,7 +297,9 @@ void DatabaseManager::DetachDatabase(ClientContext &context, const Identifier &n
 	}
 
 	auto deleter = attached_db->ExtractDeleter();
+	MetaTransaction::Get(context).DetachDatabase(*attached_db);
 	attached_db->OnDetach(context);
+	attached_db->MarkDetached(AttachedDatabase::GetDetachCloseAction(context));
 
 	// DetachInternal removes the AttachedDatabase from the list of databases that can be referenced.
 	AttachedDatabase::InvokeCloseIfLastReference(attached_db, context);
@@ -352,6 +369,9 @@ void DatabaseManager::Alter(ClientContext &context, AlterInfo &info) {
 
 void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &old_name, const Identifier &new_name,
                                      OnEntryNotFound if_not_found) {
+	if (new_name.empty()) {
+		throw BinderException("Empty database name not supported");
+	}
 	if (AttachedDatabase::NameIsReserved(new_name)) {
 		throw BinderException("Database name %s cannot be used because it is a reserved name", new_name);
 	}
@@ -383,12 +403,13 @@ void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &o
 	}
 }
 
-shared_ptr<AttachedDatabase> DatabaseManager::DetachInternal(const Identifier &name) {
+shared_ptr<AttachedDatabase> DatabaseManager::DetachInternal(const Identifier &name,
+                                                             optional_ptr<AttachedDatabase> database) {
 	shared_ptr<AttachedDatabase> attached_db;
 	{
 		lock_guard<mutex> guard(databases_lock);
 		auto entry = databases.find(name);
-		if (entry == databases.end()) {
+		if (entry == databases.end() || (database && entry->second.get() != database.get())) {
 			return nullptr;
 		}
 		attached_db = std::move(entry->second);
@@ -421,6 +442,25 @@ idx_t DatabaseManager::ApproxDatabaseCount() {
 
 InsertDatabasePathResult DatabaseManager::InsertDatabasePath(const AttachInfo &info, AttachOptions &options) {
 	return path_manager->InsertDatabasePath(*this, info.path, info.name, info.on_conflict, options);
+}
+
+bool DatabaseManager::IsAttachedDatabaseFile(ClientContext &context, const string &path) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	// attached database paths are canonicalized when the database is attached
+	auto canonical_path = fs.CanonicalizePath(path);
+	if (path_manager->IsDatabasePath(canonical_path)) {
+		return true;
+	}
+	// the WAL files of the database
+	for (auto &wal_suffix : {".wal", ".wal.checkpoint", ".wal.recovery"}) {
+		if (StringUtil::EndsWith(canonical_path, wal_suffix)) {
+			auto database_path = canonical_path.substr(0, canonical_path.size() - strlen(wal_suffix));
+			if (path_manager->IsDatabasePath(database_path)) {
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 vector<string> DatabaseManager::GetAttachedDatabasePaths() {
@@ -553,7 +593,11 @@ vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabases(ClientContext
 		result.push_back(system);
 	}
 	if (!max_db_count.IsValid() || max_db_count.GetIndex() >= 2) {
-		result.push_back(context.client_data->temporary_objects);
+		if (context.transaction.HasActiveTransaction()) {
+			result.push_back(context.transaction.ActiveTransaction().GetTemporaryObjectsPtr());
+		} else {
+			result.push_back(context.client_data->temporary_objects);
+		}
 	}
 
 	return result;
@@ -571,11 +615,17 @@ vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabases() {
 }
 
 void DatabaseManager::ResetDatabases() {
-	auto shared_db_pointers = GetDatabases();
-	for (auto &entry : shared_db_pointers) {
-		entry->Close(DatabaseCloseAction::TRY_CHECKPOINT);
-		entry.reset();
+	// the instance destructor runs this, so take the map instead of allocating a copy
+	identifier_map_t<shared_ptr<AttachedDatabase>> attached;
+	{
+		lock_guard<mutex> guard(databases_lock);
+		attached = std::move(databases);
 	}
+	for (auto &entry : attached) {
+		entry.second->Close(DatabaseCloseAction::TRY_CHECKPOINT);
+		entry.second.reset();
+	}
+	system->Close(DatabaseCloseAction::TRY_CHECKPOINT);
 }
 
 Catalog &DatabaseManager::GetSystemCatalog() {

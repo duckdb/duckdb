@@ -19,7 +19,7 @@ namespace duckdb {
 //! Class to wrap the state machine matrix
 class StateMachine {
 public:
-	static constexpr uint32_t NUM_STATES = 19;
+	static constexpr uint32_t NUM_STATES = 26;
 	static constexpr uint32_t NUM_TRANSITIONS = 256;
 	CSVState state_machine[NUM_TRANSITIONS][NUM_STATES];
 	//! Transitions where we might skip processing
@@ -31,6 +31,8 @@ public:
 	bool skip_comment[256];
 	//! The byte patterns that cover every byte the skip tables stop at, for the byte skipper
 	vector<SwarBlock::BytePattern> stop_patterns;
+	//! Whether BaseScanner::ProcessBlocks may drive this state machine, see BlockScanEligible
+	bool block_scan = false;
 
 	const CSVState *operator[](const idx_t i) const {
 		return state_machine[i];
@@ -49,7 +51,14 @@ struct HashCSVStateMachineConfig {
 		auto h_escape = Hash(config.escape.GetValue());
 		auto h_newline = Hash(static_cast<uint8_t>(config.new_line.GetValue()));
 		auto h_comment = Hash(static_cast<uint8_t>(config.comment.GetValue()));
-		return CombineHash(h_delimiter, CombineHash(h_quote, CombineHash(h_escape, CombineHash(h_newline, h_comment))));
+		auto h_rules = Hash(static_cast<uint16_t>(static_cast<uint16_t>(config.escape_mode.GetValue()) +
+		                                          (static_cast<uint16_t>(config.embedded_quotes.GetValue()) << 2) +
+		                                          (static_cast<uint16_t>(config.unterminated_quote.GetValue()) << 4) +
+		                                          (config.allow_unescaped_quotes.GetValue() ? 64 : 0) +
+		                                          ((config.new_line_terminators.GetValue() & 7) << 7)));
+		return CombineHash(
+		    h_delimiter,
+		    CombineHash(h_quote, CombineHash(h_escape, CombineHash(h_newline, CombineHash(h_comment, h_rules)))));
 	}
 };
 

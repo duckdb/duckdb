@@ -9,24 +9,23 @@
 #pragma once
 
 #include "duckdb/catalog/catalog_entry.hpp"
-#include "duckdb/catalog/default/default_generator.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/mutex.hpp"
-#include "duckdb/parser/column_definition.hpp"
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
-#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include <functional>
 #include <memory>
 
 namespace duckdb {
 struct AlterInfo;
 struct ChangeOwnershipInfo;
+struct SimilarCatalogEntry;
 
 class ClientContext;
+class DefaultGenerator;
 class LogicalDependencyList;
 
 class DuckCatalog;
@@ -60,7 +59,8 @@ public:
 	};
 
 public:
-	DUCKDB_API explicit CatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults = nullptr);
+	DUCKDB_API explicit CatalogSet(Catalog &catalog);
+	DUCKDB_API CatalogSet(Catalog &catalog, unique_ptr<DefaultGenerator> defaults);
 	~CatalogSet();
 
 	//! Create an entry in the catalog set. Returns whether or not it was
@@ -77,7 +77,10 @@ public:
 	DUCKDB_API bool DropEntry(ClientContext &context, const Identifier &name, bool cascade,
 	                          bool allow_drop_internal = false);
 	//! Verify that the entry referenced by the dependency is still alive
-	DUCKDB_API void VerifyExistenceOfDependency(transaction_t commit_id, CatalogEntry &entry);
+	DUCKDB_API void VerifyExistenceOfDependency(transaction_t commit_id, VisibilityBound visibility_bound,
+	                                            CatalogEntry &entry);
+	//! Verify that no concurrent dependency creation prevents dropping an entry or one of its members
+	void VerifyCommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
 	//! Verify we can still drop the entry while committing
 	DUCKDB_API void CommitDrop(transaction_t commit_id, VisibilityBound visibility_bound, CatalogEntry &entry);
 
@@ -100,8 +103,8 @@ public:
 	//! entry
 	void Undo(CatalogEntry &entry);
 
-	//! Scan the catalog set, invoking the callback method for every committed entry
-	DUCKDB_API void Scan(const std::function<void(CatalogEntry &)> &callback);
+	//! Scan the catalog set, invoking the callback method for every entry committed below the bound
+	DUCKDB_API void Scan(VisibilityBound bound, const std::function<void(CatalogEntry &)> &callback);
 	//! Scan the catalog set, invoking the callback method for every entry
 	DUCKDB_API void ScanWithPrefix(CatalogTransaction transaction, const std::function<void(CatalogEntry &)> &callback,
 	                               const Identifier &prefix);
@@ -149,7 +152,6 @@ private:
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current, bool &visible);
 	//! Given a root entry, gets the entry valid for this transaction
 	CatalogEntry &GetEntryForTransaction(CatalogTransaction transaction, CatalogEntry &current);
-	CatalogEntry &GetCommittedEntry(CatalogEntry &current);
 	optional_ptr<CatalogEntry> GetEntryInternal(CatalogTransaction transaction, const Identifier &name);
 	optional_ptr<CatalogEntry> CreateCommittedEntry(unique_ptr<CatalogEntry> entry);
 

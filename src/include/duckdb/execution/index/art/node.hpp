@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/common/array_ptr.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/unique_ptr.hpp"
 #include "duckdb/execution/index/fixed_size_allocator.hpp"
@@ -38,7 +40,6 @@ enum class GateStatus : uint8_t {
 };
 
 class ART;
-class Prefix;
 class ARTKey;
 class FixedSizeAllocator;
 class OptionalNodePtr;
@@ -112,8 +113,6 @@ struct ToStringOptions {
 //! The NodePtr is the pointer class of the ART index.
 //! It inherits from the IndexPointer, and adds ART-specific functionality.
 class NodePtr : public IndexPointer {
-	friend class Prefix;
-
 public:
 	//! A gate sets the leftmost bit of the metadata, binary: 1000-0000.
 	static constexpr uint8_t AND_GATE = 0x80;
@@ -121,46 +120,40 @@ public:
 
 public:
 	//! Get a new pointer to a node and initialize it.
-	static void New(ART &art, NodePtr &node, const NType type);
+	static void New(ART &art, NodePtr &node_ptr, const NType type);
 	//! Free the node.
-	static void FreeNode(ART &art, NodePtr &node);
+	static void FreeNode(ART &art, NodePtr &node_ptr);
 	//! Free the node and its children.
-	static void FreeTree(ART &art, NodePtr &node);
+	static void FreeTree(ART &art, NodePtr &subtree_root_ptr);
 
 	//! Get a reference to the allocator.
 	static FixedSizeAllocator &GetAllocator(const ART &art, const NType type);
 	//! Get the index of a node type's allocator.
 	static uint8_t GetAllocatorIdx(const NType type);
 
-	//! Get a reference to a node.
-	template <class NODE>
-	static inline NODE &Ref(const ART &art, const NodePtr node, const NType type) {
-		D_ASSERT(node.GetType() != NType::PREFIX);
-		return *(GetAllocator(art, type).Get<NODE>(node, !std::is_const<NODE>::value));
-	}
-
-	//! Replace the child at byte.
-	void ReplaceChild(const ART &art, const uint8_t byte, const NodePtr child = NodePtr()) const;
 	//! Insert the child at byte.
-	static void InsertChild(ART &art, NodePtr &node, const uint8_t byte, const NodePtr child = NodePtr());
-	//! Delete the child at byte.
-	static void DeleteChild(ART &art, NodePtr &node, NodePtr &prefix, const uint8_t byte, const GateStatus status,
-	                        const ARTKey &row_id);
+	static void InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr = NodePtr());
+	//! Delete the child at byte of the node that node_ptr_handle's NodePtr points to.
+	//! Takes over node_ptr_handle's pin and releases it before freeing the node that stores its NodePtr.
+	//! The caller must keep the storage containing parent_ptr valid for the duration of the call,
+	//! and must hold no other pins on nodes below parent_ptr, which this call may free.
+	//! At the root, parent_ptr is node_ptr_handle's NodePtr itself.
+	static void DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &parent_ptr, const uint8_t byte,
+	                        const GateStatus status, const ARTKey &row_id);
 
 	//! Get the child node at byte, if it exists.
 	OptionalNodePtr GetChildNode(const ART &art, const uint8_t byte) const;
+	//! Get the child at byte, if it exists. The caller must retain handle while using the reference.
+	//! If unsafe, also returns empty children (for a Node256, any byte).
+	static unsafe_optional_ptr<NodePtr> GetChildMutable(NodeHandle &handle, const uint8_t byte,
+	                                                    const bool unsafe = false);
 	//! Get the first child node >= byte, if it exists, and update byte.
 	OptionalNodePtr GetNextChildNode(const ART &art, uint8_t &byte) const;
-	//! Get the immutable child at byte.
-	const unsafe_optional_ptr<NodePtr> GetChild(ART &art, const uint8_t byte) const;
-	//! Get the child at byte.
-	unsafe_optional_ptr<NodePtr> GetChildMutable(ART &art, const uint8_t byte, const bool unsafe = false) const;
-	//! Get the first immutable child greater than or equal to the byte.
-	const unsafe_optional_ptr<NodePtr> GetNextChild(ART &art, uint8_t &byte) const;
 	//! Returns true, if the byte exists, else false.
 	bool HasByte(const ART &art, const uint8_t byte) const;
-	//! Get the first byte greater than or equal to the byte.
-	bool GetNextByte(const ART &art, uint8_t &byte) const;
+	//! Copies the bytes of the nested leaf into bytes in ascending order, and returns their count.
+	//! bytes must hold at least Node256Leaf::CAPACITY bytes.
+	idx_t GetBytes(const ART &art, array_ptr<uint8_t> bytes) const;
 
 	//! Traverses and verifies the node.
 	void Verify(ART &art) const;
@@ -171,7 +164,7 @@ public:
 	static NType GetInternalNodeType(const idx_t count);
 
 	//! Transform the node storage to deprecated storage.
-	static void TransformToDeprecated(ART &art, NodePtr &node, TransformToDeprecatedState &state);
+	static void TransformToDeprecated(ART &art, NodePtr &node_ptr, TransformToDeprecatedState &state);
 
 	//! Returns the string representation of the node at indentation level.
 	//!
@@ -205,6 +198,19 @@ public:
 	inline GateStatus GetGateStatus() const {
 		return (GetMetadata() & AND_GATE) == 0 ? GateStatus::GATE_NOT_SET : GateStatus::GATE_SET;
 	}
+	//! True, if the node is a gate to a nested leaf.
+	//! v1.1 could write inlined leaves with a gate. These are not gates. Only indexes created before v1.5, which do not
+	//! record their storage version, can contain them.
+	inline bool IsGate(const ART &art) const {
+		if (GetGateStatus() == GateStatus::GATE_NOT_SET) {
+			return false;
+		}
+		if (GetType() != NType::LEAF_INLINED) {
+			return true;
+		}
+		D_ASSERT(HasNoStorageVersion(art));
+		return false;
+	}
 	//! Sets the gate status of a node.
 	inline void SetGateStatus(const GateStatus status) {
 		switch (status) {
@@ -224,6 +230,8 @@ public:
 	}
 
 private:
+	//! True, if the ART does not record the storage version it was created in.
+	static bool HasNoStorageVersion(const ART &art);
 	//! Prints only the children of an internal node (used for tree-style printing).
 	string ToStringChildren(ART &art, const ToStringOptions &options) const;
 };
@@ -244,22 +252,22 @@ struct NodeChildren {
 class OptionalNodePtr {
 public:
 	OptionalNodePtr() = default;
-	OptionalNodePtr(const NodePtr node) : node(node) { // NOLINT: allow implicit conversion from NodePtr
+	OptionalNodePtr(const NodePtr node_ptr) : node_ptr(node_ptr) { // NOLINT: allow implicit conversion from NodePtr
 	}
 
 	//! Returns true if the OptionalNodePtr holds a valid NodePtr.
 	explicit operator bool() const {
-		return node.HasMetadata();
+		return node_ptr.HasMetadata();
 	}
 
 	//! Returns the copied NodePtr. Must only be called if it is valid.
 	NodePtr Get() const {
-		D_ASSERT(node.HasMetadata());
-		return node;
+		D_ASSERT(node_ptr.HasMetadata());
+		return node_ptr;
 	}
 
 private:
-	NodePtr node;
+	NodePtr node_ptr;
 };
 
 } // namespace duckdb

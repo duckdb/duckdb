@@ -1,32 +1,27 @@
+#include "duckdb/main/context.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
-#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/hash_functions.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/client_context_file_opener.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/main/http/http_util.hpp"
+#include "duckdb/common/file_lookup_info.hpp"
 #include "duckdb/main/http/http_retry_budget.hpp"
-#include "duckdb/main/settings.hpp"
-
-#ifdef DISABLE_DUCKDB_REMOTE_INSTALL
-#define DUCKDB_DISABLE_BUILTIN_HTTPLIB
-#endif
-#ifdef DUCKDB_DISABLE_EXTENSION_LOAD
-#define DUCKDB_DISABLE_BUILTIN_HTTPLIB
-#endif
-
-#ifndef DUCKDB_DISABLE_BUILTIN_HTTPLIB
-#include "httplib.hpp"
-#endif
+#include "duckdb/main/settings/http.hpp"
 
 namespace duckdb {
 
+static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 65536;
+
 HTTPParams::~HTTPParams() {
+}
+
+bool HTTPParams::ShouldRedactLogs() const {
+	return !db || Settings::Get<RedactHttpLogsSetting>(*db);
 }
 
 idx_t HTTPParams::GetTransportReuseDomain() const {
@@ -37,28 +32,40 @@ void HTTPParams::SetTransportReuseDomain(idx_t transport_reuse_domain_p) {
 	transport_reuse_domain = transport_reuse_domain_p;
 }
 
+void HTTPParams::RequireServerCertificateVerification() {
+	override_verify_ssl = true;
+	verify_ssl = true;
+	// the domain captured at initialization described the unforced parameters; a provider recaptures a cleared one
+	transport_reuse_domain = 0;
+}
+
 HTTPHeaders::HTTPHeaders(DatabaseInstance &db) {
-	headers.insert({"User-Agent", StringUtil::Format("%s %s", db.config.UserAgent(), DuckDB::SourceID())});
+	Append("User-Agent", StringUtil::Format("%s %s", db.config.UserAgent(), DuckDB::SourceID()));
 }
 
 HTTPHeaders::~HTTPHeaders() = default;
 
 void HTTPHeaders::Insert(string key, string value) {
-	headers.insert(make_pair(std::move(key), std::move(value)));
+	InsertIfAbsent(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::InsertIfAbsent(string key, string value) {
+	if (!HasHeader(key)) {
+		Append(std::move(key), std::move(value));
+	}
 }
 
 void HTTPHeaders::Append(string key, string value) {
-	auto entry = headers.find(key);
-	if (entry == headers.end()) {
-		headers.insert(make_pair(std::move(key), std::move(value)));
-		return;
-	}
-	auto repeated_entry = repeated_headers.find(key);
-	if (repeated_entry == repeated_headers.end()) {
-		repeated_headers.insert(make_pair(std::move(key), header_values_t {entry->second, std::move(value)}));
-	} else {
-		repeated_entry->second.push_back(std::move(value));
-	}
+	headers.emplace(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::Set(string key, string value) {
+	RemoveAll(key);
+	Append(std::move(key), std::move(value));
+}
+
+void HTTPHeaders::RemoveAll(const string &key) {
+	headers.erase(key);
 }
 
 bool HTTPHeaders::HasHeader(const string &key) const {
@@ -66,38 +73,39 @@ bool HTTPHeaders::HasHeader(const string &key) const {
 }
 
 string HTTPHeaders::GetHeaderValue(const string &key) const {
-	auto entry = headers.find(key);
-	if (entry == headers.end()) {
+	auto range = headers.equal_range(key);
+	if (range.first == range.second) {
 		throw InternalException("Header value not found");
 	}
-	return entry->second;
+	return range.first->second;
 }
 
 HTTPHeaders::header_values_t HTTPHeaders::GetHeaderValues(const string &key) const {
-	auto repeated_entry = repeated_headers.find(key);
-	if (repeated_entry != repeated_headers.end()) {
-		return repeated_entry->second;
+	auto range = headers.equal_range(key);
+	if (range.first == range.second) {
+		throw InternalException("Header value not found");
 	}
-	return {GetHeaderValue(key)};
+	header_values_t values;
+	for (auto it = range.first; it != range.second; ++it) {
+		values.push_back(it->second);
+	}
+	return values;
 }
 
-#ifndef DUCKDB_DISABLE_BUILTIN_HTTPLIB
-unique_ptr<HTTPResponse> TransformResponse(duckdb_httplib::Result &res) {
-	auto status_code = HTTPUtil::ToStatusCode(res ? res->status : 0);
-	auto result = make_uniq<HTTPResponse>(status_code);
-	if (res.error() == duckdb_httplib::Error::Success) {
-		auto &response = res.value();
-		result->body = response.body;
-		result->reason = response.reason;
-		for (auto &entry : response.headers) {
-			result->headers.Append(entry.first, entry.second);
-		}
-	} else {
-		result->request_error = to_string(res.error());
+HTTPRequestError::HTTPRequestError(HTTPRequestErrorType type_p, string message_p)
+    : type(type_p), message(std::move(message_p)) {
+	if (type == HTTPRequestErrorType::NONE) {
+		throw InternalException("HTTP request errors require a non-NONE error type");
 	}
-	return result;
 }
-#endif
+
+string HTTPRequestError::ToString() const {
+	if (type == HTTPRequestErrorType::NONE) {
+		return string();
+	}
+	auto name = EnumUtil::ToString(type);
+	return message.empty() ? name : name + ": " + message;
+}
 
 HTTPResponse::HTTPResponse(HTTPStatusCode code) : status(code) {
 }
@@ -113,19 +121,23 @@ string HTTPResponse::GetHeaderValue(const string &key) const {
 }
 
 bool HTTPResponse::Success() const {
-	return success;
+	const auto code = static_cast<uint16_t>(status);
+	return !HasRequestError() && ((code >= 200 && code < 300) || status == HTTPStatusCode::NotModified_304);
 }
 
 bool HTTPResponse::HasRequestError() const {
-	return !request_error.empty();
+	return request_error.GetType() != HTTPRequestErrorType::NONE;
 }
 
-const string &HTTPResponse::GetRequestError() const {
+const HTTPRequestError &HTTPResponse::GetRequestError() const {
 	return request_error;
 }
 
-const string &HTTPResponse::GetError() const {
-	return request_error.empty() ? reason : request_error;
+string HTTPResponse::GetDiagnostic() const {
+	if (HasRequestError()) {
+		return request_error.ToString() + retry_note;
+	}
+	return (reason.empty() ? HTTPUtil::GetStatusMessage(status) : reason) + retry_note;
 }
 
 HTTPUtil::HTTPUtil() {
@@ -136,7 +148,7 @@ HTTPUtil &HTTPUtil::Get(DatabaseInstance &db) {
 }
 
 string HTTPUtil::GetName() const {
-	return "Built-In";
+	return "none";
 }
 
 HTTPTransportReusePolicy HTTPUtil::GetTransportReusePolicy() const {
@@ -148,26 +160,57 @@ bool HTTPResponse::ShouldRetry() const {
 		// request errors are eligible for retry
 		return true;
 	}
+	// Service-specific response bodies belong to the consumer's retry policy.
+	return HTTPUtil::IsRetryableStatus(status);
+}
+
+bool HTTPUtil::IsRetryableStatus(HTTPStatusCode status) {
 	switch (status) {
 	case HTTPStatusCode::RequestTimeout_408:
 	case HTTPStatusCode::ImATeapot_418:
 	case HTTPStatusCode::TooManyRequests_429:
-	case HTTPStatusCode::InternalServerError_500:
-	case HTTPStatusCode::BadGateway_502:
-	case HTTPStatusCode::ServiceUnavailable_503:
-	case HTTPStatusCode::GatewayTimeout_504:
 		return true;
-	default:
+	// Server errors that describe the request or the server's abilities, not a passing condition.
+	case HTTPStatusCode::NotImplemented_501:
+	case HTTPStatusCode::HttpVersionNotSupported_505:
+	case HTTPStatusCode::NetworkAuthenticationRequired_511:
 		return false;
+	default: {
+		// Any other server error is eligible, as in the AWS SDKs.
+		const auto code = static_cast<uint16_t>(status);
+		return code >= 500 && code < 600;
+	}
 	}
 }
 
 bool HTTPUtil::IsIdempotent(RequestType type) {
-	return type != RequestType::POST_REQUEST;
+	return type != RequestType::POST_REQUEST && type != RequestType::PATCH_REQUEST;
 }
 
-bool HTTPUtil::ShouldRetry(const BaseRequest &request, const HTTPResponse &response) {
-	return response.ShouldRetry();
+void HTTPUtil::PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts) {
+	// default: requests are sent as-is
+}
+
+shared_ptr<HTTPRetryQuota> HTTPUtil::GetRetryQuota(const string &proto_host_port) {
+	lock_guard<mutex> guard(retry_quota_lock);
+	auto entry = retry_quotas.find(proto_host_port);
+	if (entry != retry_quotas.end()) {
+		return entry->second;
+	}
+	if (retry_quotas.size() >= MAX_RETRY_QUOTAS) {
+		// Forget the host that has been quiet for longest; an idle quota would have been reset anyway.
+		const auto now_ms = TimePoint::GetTickMs();
+		auto victim = retry_quotas.begin();
+		for (auto it = retry_quotas.begin(); it != retry_quotas.end(); ++it) {
+			if (it->second->IdleMs(now_ms) > victim->second->IdleMs(now_ms)) {
+				victim = it;
+			}
+		}
+		retry_quotas.erase(victim);
+	}
+	auto quota = make_shared_ptr<HTTPRetryQuota>();
+	retry_quotas.emplace(proto_host_port, quota);
+	return quota;
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
@@ -176,17 +219,155 @@ unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request) {
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::Request(BaseRequest &request, unique_ptr<HTTPClient> &client) {
-	auto response = SendRequest(request, client);
-	if (!response) {
-		auto method = EnumUtil::ToString(request.type);
-		throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
-	}
+	auto response = ExecuteRequest(request, client);
+	ApplyErrorPolicy(request, *response);
 	return response;
 }
 
-BaseRequest::BaseRequest(RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params)
-    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params) {
+unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) {
+	if (request.params.db && !request.params.skip_external_access_check) {
+		// HTTP requests access an external resource - check this is allowed by the file access settings. This is the
+		// central check for requests that do not go through the file system (e.g. the REST catalog calls of iceberg).
+		auto &config = request.params.db->config;
+		auto &access_path = request.params.access_path.empty() ? request.url : request.params.access_path;
+		auto &services = request.params.db->GetContext();
+		if (!config.CanAccessFile(services, access_path, FileType::FILE_TYPE_REGULAR)) {
+			throw PermissionException("Cannot access \"%s\" - file system operations are disabled by configuration",
+			                          access_path);
+		}
+	}
+	const auto initial_cache_policy =
+	    request.params.transport_manager ? HTTPClientCachePolicy::BYPASS_CACHE : HTTPClientCachePolicy::DEFAULT;
+	auto retry_cache_policy = initial_cache_policy;
+	auto send_attempt = [&]() {
+		auto response = SendRequest(request, client);
+		retry_cache_policy =
+		    response && !response->HasRequestError() ? initial_cache_policy : HTTPClientCachePolicy::BYPASS_CACHE;
+		return response;
+	};
+	auto prepare_retry = [&]() {
+		if (!client) {
+			// Client-free providers manage their own attempt state.
+			return;
+		}
+		client.reset();
+		client = InitializeClientWithPolicy(request, retry_cache_policy);
+		if (!client) {
+			throw InvalidConfigurationException("HTTP provider returned a null client during retry");
+		}
+	};
+	return ExecuteRequestWithRetry(send_attempt, request, prepare_retry);
+}
+
+BaseRequest::BaseRequest(
+    RequestType type, const string &url, const HTTPHeaders &headers, HTTPParams &params,
+    std::function<HTTPResponseAction(const HTTPResponse &response)> response_headers_handler,
+    std::function<HTTPResponseAction(const_data_ptr_t data, idx_t data_length)> response_content_handler)
+    : type(type), url(url), headers(MergeHeaders(headers, params)), params(params),
+      response_headers_handler(std::move(response_headers_handler)),
+      response_content_handler(std::move(response_content_handler)) {
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
+}
+
+bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
+	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
+}
+
+bool BaseRequest::OnResponseContent(const_data_ptr_t data, idx_t data_length) noexcept {
+	return response_delivery.OnContent(data, data_length, response_content_handler);
+}
+
+unique_ptr<HTTPResponse> BaseRequest::FinalizeResponse(HTTPRequestError error) {
+	return response_delivery.Finalize(std::move(error), url);
+}
+
+void BaseRequest::ResponseDelivery::ApplyAction(HTTPResponseAction action) {
+	switch (action) {
+	case HTTPResponseAction::CONTINUE:
+		break;
+	case HTTPResponseAction::BUFFER:
+	case HTTPResponseAction::BUFFER_BOUNDED:
+		buffer_action = action;
+		break;
+	case HTTPResponseAction::STOP:
+		callback_stopped = true;
+		break;
+	}
+}
+
+bool BaseRequest::ResponseDelivery::OnHeaders(
+    unique_ptr<HTTPResponse> response, const string &url,
+    const std::function<HTTPResponseAction(const HTTPResponse &)> &response_headers_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(response);
+		D_ASSERT(!delivery_response);
+		delivery_response = std::move(response);
+		delivery_response->url = url;
+		if (response_headers_handler) {
+			ApplyAction(response_headers_handler(*delivery_response));
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+bool BaseRequest::ResponseDelivery::OnContent(
+    const_data_ptr_t data, idx_t data_length,
+    const std::function<HTTPResponseAction(const_data_ptr_t, idx_t)> &response_content_handler) noexcept {
+	if (callback_stopped || callback_exception) {
+		return false;
+	}
+	try {
+		D_ASSERT(delivery_response);
+		if (buffer_action == HTTPResponseAction::CONTINUE && response_content_handler) {
+			auto action = response_content_handler(data, data_length);
+			ApplyAction(action);
+			if (callback_stopped) {
+				return false;
+			}
+			if (action == HTTPResponseAction::CONTINUE) {
+				return true;
+			}
+		}
+		auto &body = delivery_response->body;
+		if (buffer_action == HTTPResponseAction::BUFFER_BOUNDED) {
+			const auto remaining = MAX_BOUNDED_BODY_SIZE > body.size() ? MAX_BOUNDED_BODY_SIZE - body.size() : 0;
+			if (data_length > remaining) {
+				delivery_response->body_truncated = true;
+			}
+			data_length = MinValue<idx_t>(data_length, remaining);
+		}
+		if (data_length > 0) {
+			body.append(const_char_ptr_cast(data), data_length);
+		}
+	} catch (...) {
+		callback_exception = std::current_exception();
+	}
+	return !callback_stopped && !callback_exception;
+}
+
+void BaseRequest::ResponseDelivery::Reset() {
+	delivery_response.reset();
+	buffer_action = HTTPResponseAction::CONTINUE;
+	callback_stopped = false;
+	callback_exception = nullptr;
+}
+
+unique_ptr<HTTPResponse> BaseRequest::ResponseDelivery::Finalize(HTTPRequestError error, const string &url) {
+	if (callback_exception) {
+		std::rethrow_exception(callback_exception);
+	}
+	if (!delivery_response) {
+		delivery_response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
+		delivery_response->url = url;
+	}
+	delivery_response->request_error = std::move(error);
+	delivery_response->stopped_by_callback = callback_stopped;
+	return std::move(delivery_response);
 }
 
 // Out-of-line destructors: force the symbols to be emitted and exported from the main WASM module so
@@ -197,109 +378,10 @@ PutRequestInfo::~PutRequestInfo() = default;
 HeadRequestInfo::~HeadRequestInfo() = default;
 DeleteRequestInfo::~DeleteRequestInfo() = default;
 PostRequestInfo::~PostRequestInfo() = default;
-
-#ifndef DUCKDB_DISABLE_BUILTIN_HTTPLIB
-class HTTPLibClient : public HTTPClient {
-public:
-	HTTPLibClient(HTTPParams &http_params, const string &proto_host_port) : HTTPClient(proto_host_port) {
-		client = make_uniq<duckdb_httplib::Client>(proto_host_port);
-		Initialize(http_params);
-	}
-	void Initialize(HTTPParams &http_params) override {
-		auto sec = static_cast<time_t>(http_params.timeout);
-		auto usec = static_cast<time_t>(http_params.timeout_usec);
-		client->set_follow_location(http_params.follow_location);
-		client->set_keep_alive(http_params.keep_alive);
-		client->set_write_timeout(sec, usec);
-		client->set_read_timeout(sec, usec);
-		client->set_connection_timeout(sec, usec);
-		client->set_decompress(false);
-
-		if (!http_params.http_proxy.empty()) {
-			client->set_proxy(http_params.http_proxy, static_cast<int>(http_params.http_proxy_port));
-
-			if (!http_params.http_proxy_username.empty()) {
-				client->set_proxy_basic_auth(http_params.http_proxy_username, http_params.http_proxy_password);
-			}
-		}
-	}
-	unique_ptr<HTTPResponse> Get(GetRequestInfo &info) override {
-		auto headers = TransformHeaders(info.headers, info.params);
-		if (!info.response_handler && !info.content_handler) {
-			return TransformResult(client->Get(info.path, headers));
-		} else {
-			return TransformResult(client->Get(
-			    info.path, headers,
-			    [&](const duckdb_httplib::Response &response) {
-				    auto http_response = TransformResponse(response);
-				    return info.response_handler(*http_response);
-			    },
-			    [&](const char *data, size_t data_length) {
-				    return info.content_handler(const_data_ptr_cast(data), data_length);
-			    }));
-		}
-	}
-	unique_ptr<HTTPResponse> Put(PutRequestInfo &info) override {
-		throw NotImplementedException("PUT request not implemented");
-	}
-
-	unique_ptr<HTTPResponse> Head(HeadRequestInfo &info) override {
-		throw NotImplementedException("HEAD request not implemented");
-	}
-
-	unique_ptr<HTTPResponse> Delete(DeleteRequestInfo &info) override {
-		throw NotImplementedException("DELETE request not implemented");
-	}
-
-	unique_ptr<HTTPResponse> Post(PostRequestInfo &info) override {
-		throw NotImplementedException("POST request not implemented");
-	}
-
-	unique_ptr<HTTPResponse> Options(OptionsRequestInfo &info) override {
-		throw NotImplementedException("OPTIONS request not implemented");
-	}
-
-	unique_ptr<duckdb_httplib::Client> client;
-
-private:
-	duckdb_httplib::Headers TransformHeaders(const HTTPHeaders &header_map, const HTTPParams &params) {
-		duckdb_httplib::Headers headers;
-		for (auto &entry : header_map) {
-			headers.insert(entry);
-		}
-		return headers;
-	}
-
-	unique_ptr<HTTPResponse> TransformResponse(const duckdb_httplib::Response &response) {
-		auto status_code = HTTPUtil::ToStatusCode(response.status);
-		auto result = make_uniq<HTTPResponse>(status_code);
-		result->body = response.body;
-		result->reason = response.reason;
-		for (auto &entry : response.headers) {
-			result->headers.Append(entry.first, entry.second);
-		}
-		return result;
-	}
-
-	unique_ptr<HTTPResponse> TransformResult(const duckdb_httplib::Result &res) {
-		if (res.error() == duckdb_httplib::Error::Success) {
-			auto &response = res.value();
-			return TransformResponse(response);
-		} else {
-			auto result = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			result->request_error = to_string(res.error());
-			return result;
-		}
-	}
-};
-#endif
+PatchRequestInfo::~PatchRequestInfo() = default;
 
 unique_ptr<HTTPClient> HTTPUtil::InitializeClient(HTTPParams &http_params, const string &proto_host_port) {
-#ifndef DUCKDB_DISABLE_BUILTIN_HTTPLIB
-	return make_uniq<HTTPLibClient>(http_params, proto_host_port);
-#else
 	return nullptr;
-#endif
 }
 
 unique_ptr<HTTPClient> HTTPUtil::InitializeClientExtended(HTTPParams &http_params, const string &proto_host_port,
@@ -317,11 +399,7 @@ unique_ptr<HTTPClient> HTTPUtil::InitializeClientWithPolicy(BaseRequest &request
 	return InitializeClientExtended(request.params, request.proto_host_port, options);
 }
 
-unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client,
-                                                   HTTPClientCachePolicy initial_cache_policy,
-                                                   HTTPClientCachePolicy &retry_cache_policy) {
-	retry_cache_policy = initial_cache_policy;
-
+unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client) {
 	// When logging is enabled, we collect request timings
 	if (request.params.logger) {
 		request.have_request_timing = request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL);
@@ -333,13 +411,9 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPCli
 		request.request_monotonic_start = TimePoint::Tick();
 		response = client.Request(request);
 	} catch (...) {
-		retry_cache_policy = HTTPClientCachePolicy::BYPASS_CACHE;
 		request.request_monotonic_end = TimePoint::Tick();
 		LogRequest(request, nullptr);
 		throw;
-	}
-	if (!response || response->HasRequestError()) {
-		retry_cache_policy = HTTPClientCachePolicy::BYPASS_CACHE;
 	}
 	request.request_monotonic_end = TimePoint::Tick();
 	LogRequest(request, response ? response.get() : nullptr);
@@ -357,27 +431,20 @@ unique_ptr<HTTPResponse> HTTPUtil::SendRequest(BaseRequest &request, unique_ptr<
 		}
 		if (!client) {
 			throw InvalidConfigurationException(
-			    "HTTPClient is not been setup yet (possibly due to configuration), no HTTP request can be performed");
+			    "HTTP provider '%s' has no HTTP client for '%s', no HTTP request can be performed. Load an extension "
+			    "that provides one (such as httpfs), or build with ENABLE_BUILTIN_HTTPLIB=ON",
+			    GetName(), request.url);
 		}
 	}
 
-	auto retry_cache_policy = initial_cache_policy;
-	return RunRequestWithRetry(
-	    [&]() { return SendRequestOnce(request, *client, initial_cache_policy, retry_cache_policy); }, request,
-	    [&]() {
-		    client.reset();
-		    client = InitializeClientWithPolicy(request, retry_cache_policy);
-		    if (!client) {
-			    throw InvalidConfigurationException("HTTP provider returned a null client during retry");
-		    }
-	    });
+	return SendRequestOnce(request, *client);
 }
 
 void HTTPUtil::LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response) {
 	if (!request.params.logger || !request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL)) {
 		return;
 	}
-	auto log_string = HTTPLogType::ConstructLogMessage(request, response);
+	auto log_string = HTTPLogType::ConstructLogMessage(request, response, request.params.ShouldRedactLogs());
 	request.params.logger->WriteLog(HTTPLogType::NAME, HTTPLogType::LEVEL, log_string);
 }
 
@@ -482,141 +549,157 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
-// Retry eligible requests using an operation-local budget and the existing transport retry hook.
-duckdb::unique_ptr<HTTPResponse>
-HTTPUtil::RunRequestWithRetry(const std::function<unique_ptr<HTTPResponse>(void)> &on_request,
-                              const BaseRequest &request, const std::function<void(void)> &retry_cb) {
+static void ResetAttemptState(BaseRequest &request) {
+	request.have_time_to_fst_byte = false;
+	request.time_to_fst_byte_sec = 0;
+	request.bytes_received = 0;
+}
+
+static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
+	if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
+		return HTTPRetryDecision::Finish();
+	}
+	if (response.HasRequestError()) {
+		return HTTPRetryDecision::Transient();
+	}
+	if (response.status == HTTPStatusCode::TooManyRequests_429 ||
+	    response.status == HTTPStatusCode::ServiceUnavailable_503) {
+		return HTTPRetryDecision::Throttled(response.HasHeader("Retry-After") ? response.GetHeaderValue("Retry-After")
+		                                                                      : string());
+	}
+	return HTTPRetryDecision::Retry();
+}
+
+static string GetRetryNote(const BaseRequest &request, HTTPRetryStopReason stop_reason, bool retried) {
+	switch (stop_reason) {
+	case HTTPRetryStopReason::NONE:
+		return string();
+	case HTTPRetryStopReason::RETRY_LIMIT:
+		return retried ? " (retry limit reached)" : string();
+	case HTTPRetryStopReason::HOST_QUOTA:
+		return StringUtil::Format(" (retry quota for '%s' exhausted: requests to this host keep failing)",
+		                          request.proto_host_port);
+	case HTTPRetryStopReason::CORRECTION_LIMIT:
+		return " (request correction limit reached)";
+	default:
+		throw InternalException("Invalid HTTP retry stop reason");
+	}
+}
+
+// Core retries eligible methods and responses within the shared budget.
+// A coordinator-owned budget waits for the consumer's final outcome report.
+unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<unique_ptr<HTTPResponse>()> &on_request,
+                                                           BaseRequest &request,
+                                                           const std::function<void()> &retry_cb) {
 	auto &params = request.params;
 	HTTPRetryBudget local_retry_budget(params);
 	auto retry_budget = request.retry_budget;
 	if (!retry_budget) {
 		retry_budget = local_retry_budget;
 	}
+	// Charge this request's host, even when a shared budget was bound to another host before.
+	retry_budget->BindQuota(params.http_util.GetRetryQuota(request.proto_host_port));
 
 	unique_ptr<HTTPResponse> response;
-	std::exception_ptr caught_e;
-	string exception_error;
-	bool should_retry = false;
-	retry_budget->Run(
+	const auto retries_before = retry_budget->RetriesUsed();
+	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
-		    caught_e = nullptr;
-		    exception_error.clear();
-		    string caught_status;
-		    string caught_retry_after;
-		    try {
-			    response = on_request();
-			    if (response) {
-				    response->url = request.url;
-			    }
-		    } catch (IOException &e) {
-			    exception_error = e.what();
-			    caught_e = std::current_exception();
-		    } catch (HTTPException &e) {
-			    exception_error = e.what();
-			    caught_e = std::current_exception();
-			    // Handlers turn error statuses into exceptions; recover the throttle information.
-			    ErrorData error_data(e);
-			    auto entry = error_data.ExtraInfo().find("status_code");
-			    if (entry != error_data.ExtraInfo().end()) {
-				    caught_status = entry->second;
-			    }
-			    auto retry_entry = error_data.ExtraInfo().find("header_Retry-After");
-			    if (retry_entry != error_data.ExtraInfo().end()) {
-				    caught_retry_after = retry_entry->second;
-			    }
+		    ResetAttemptState(request);
+		    request.response_delivery.Reset();
+		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
+		    // bound grows with such re-sends, which do not consume retries.
+		    const auto attempt = retry_budget->BeginAttempt();
+		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
+		    response = on_request();
+		    if (!response) {
+			    auto method = EnumUtil::ToString(request.type);
+			    throw IOException("HTTP provider returned no response for HTTP %s to '%s'", method, request.url);
 		    }
-
-		    // Request errors and caught exceptions are eligible without a response status.
-		    should_retry = !response || params.http_util.ShouldRetry(request, *response);
-		    if (!should_retry) {
-			    auto response_code = static_cast<uint16_t>(response->status);
-			    response->success = (response_code >= 200 && response_code < 300) ||
-			                        response->status == HTTPStatusCode::NotModified_304;
-			    return HTTPRetryDecision::Finish();
-		    }
-		    if (!HTTPUtil::IsIdempotent(request.type)) {
-			    return HTTPRetryDecision::Finish();
-		    }
-		    const bool throttled = (response && (response->status == HTTPStatusCode::TooManyRequests_429 ||
-		                                         response->status == HTTPStatusCode::ServiceUnavailable_503)) ||
-		                           caught_status == "429" || caught_status == "503";
-		    if (throttled) {
-			    if (response && response->headers.HasHeader("Retry-After")) {
-				    caught_retry_after = response->headers.GetHeaderValue("Retry-After");
-			    }
-			    return HTTPRetryDecision::Throttled(caught_retry_after);
-		    }
-		    return HTTPRetryDecision::Retry();
+		    response->url = request.url;
+		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
+		                                                       : GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 
-	if (!should_retry) {
-		return response;
-	}
-	if (request.try_request) {
-		if (!response) {
-			response = make_uniq<HTTPResponse>(HTTPStatusCode::INVALID);
-			response->request_error = exception_error.empty() ? "Unknown error" : std::move(exception_error);
-		}
-		response->success = false;
-		return response;
-	}
-	auto method = EnumUtil::ToString(request.type);
-	if (caught_e) {
-		std::rethrow_exception(caught_e);
-	}
-	if (response && !response->HasRequestError()) {
-		throw HTTPException(*response, "Request returned HTTP %d for HTTP %s to '%s'",
-		                    static_cast<int>(response->status), method, request.url);
-	}
-	string error = response ? response->GetError() : "Unknown error";
-	throw IOException("%s error for HTTP %s to '%s'", error, method, request.url);
+	// With a coordinator-owned budget the outcome is settled by the coordinator once it has validated the response:
+	// an error document behind HTTP 200 is a failure or a retry there and must not refund the retry it consumed.
+	response->retry_stop_reason = stop_reason;
+	retry_budget->RecordStatusOutcome(stop_reason == HTTPRetryStopReason::NONE && response->Success());
+	response->retry_note = GetRetryNote(request, stop_reason, retry_budget->RetriesUsed() > retries_before);
+	return response;
 }
 
-void HTTPParams::Initialize(optional_ptr<FileOpener> opener) {
-	auto db = FileOpener::TryGetDatabase(opener);
-	if (db) {
-		auto &http_proxy_setting = db->config.options.http_proxy;
-		if (!http_proxy_setting.empty()) {
-			idx_t port;
-			string host;
-			HTTPUtil::ParseHTTPProxyHost(http_proxy_setting, host, port);
-			http_proxy = host;
-			http_proxy_port = port;
-		}
-		http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
-		http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
+void HTTPUtil::ApplyErrorPolicy(const BaseRequest &request, const HTTPResponse &response) {
+	if (response.Success() && response.retry_stop_reason == HTTPRetryStopReason::NONE) {
+		return;
 	}
+	// Failed responses use the same reporting path, whether or not they were eligible for retry.
+	bool return_error;
+	switch (request.error_policy) {
+	case HTTPErrorPolicy::RETURN_ERRORS:
+		return_error = true;
+		break;
+	case HTTPErrorPolicy::THROW_REQUEST_ERRORS:
+		return_error = !response.HasRequestError();
+		break;
+	case HTTPErrorPolicy::THROW_ALL_ERRORS:
+		return_error = false;
+		break;
+	default:
+		throw InternalException("Invalid HTTP error policy");
+	}
+	if (return_error) {
+		return;
+	}
+	auto method = EnumUtil::ToString(request.type);
+	if (!response.HasRequestError()) {
+		throw HTTPException(response, "Request returned HTTP %d for HTTP %s to '%s'%s",
+		                    static_cast<int>(response.status), method, request.url, response.retry_note);
+	}
+	throw IOException("%s error for HTTP %s to '%s'", response.GetDiagnostic(), method, request.url);
+}
 
-	auto client_context = FileOpener::TryGetClientContext(opener);
-	if (client_context) {
-		logger = client_context->logger;
+void HTTPParams::Initialize(Context &context) {
+	db = &context.GetDatabase();
+	auto http_proxy_setting = Settings::Get<HTTPProxySetting>(db->config);
+	if (!http_proxy_setting.empty()) {
+		idx_t port;
+		string host;
+		HTTPUtil::ParseHTTPProxyHost(http_proxy_setting, host, port);
+		http_proxy = host;
+		http_proxy_port = port;
 	}
+	http_proxy_username = Settings::Get<HTTPProxyUsernameSetting>(*db);
+	http_proxy_password = Settings::Get<HTTPProxyPasswordSetting>(*db);
+
+	if (context.IsClient()) {
+		logger = context.GetLoggerPtr();
+	}
+	// a session's own value wins over the database's
+	retry_quota_throttled = Settings::Get<HTTPRetryQuotaThrottledSetting>(context);
+	retry_throttled_wait_ms = Settings::Get<HTTPRetryThrottledWaitMsSetting>(context);
 }
 
 unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(DatabaseInstance &db, const string &url) {
-	DatabaseFileOpener opener(db);
-	FileOpenerInfo info;
-	info.file_path = url;
-	return InitializeParameters(&opener, &info);
+	FileLookupInfo info(url);
+	return InitializeParameters(db.GetContext(), &info);
 }
 
 unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(ClientContext &context, const string &url) {
-	ClientContextFileOpener opener(context);
-	FileOpenerInfo info;
-	info.file_path = url;
-	return InitializeParameters(&opener, &info);
+	FileLookupInfo info(url);
+	return InitializeParameters(context.GetContext(), &info);
 }
 
-unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(optional_ptr<FileOpener> opener,
-                                                      optional_ptr<FileOpenerInfo> info) {
+unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional_ptr<FileLookupInfo> info) {
 	auto result = make_uniq<HTTPParams>(*this);
-	result->Initialize(opener);
+	result->Initialize(context);
 	return result;
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
+	// Direct sends can reuse a request without entering the retry loop.
+	request.response_delivery.Reset();
 	switch (request.type) {
 	case RequestType::GET_REQUEST:
 		return Get(request.Cast<GetRequestInfo>());
@@ -630,9 +713,15 @@ unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
 		return Post(request.Cast<PostRequestInfo>());
 	case RequestType::OPTIONS_REQUEST:
 		return Options(request.Cast<OptionsRequestInfo>());
+	case RequestType::PATCH_REQUEST:
+		return Patch(request.Cast<PatchRequestInfo>());
 	default:
 		throw InternalException("Unsupported request type");
 	}
+}
+
+unique_ptr<HTTPResponse> HTTPClient::Patch(PatchRequestInfo &info) {
+	throw NotImplementedException("PATCH request not implemented by this HTTP client");
 }
 
 bool HTTPClient::CanReuse(const HTTPParams &) const {

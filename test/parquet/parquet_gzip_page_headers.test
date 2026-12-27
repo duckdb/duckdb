@@ -1,0 +1,20 @@
+# name: test/parquet/parquet_gzip_page_headers.test
+# description: GZIP Parquet pages are plain gzip members, without the extra field of BGZF members
+# group: [parquet]
+
+require parquet
+
+statement ok
+COPY (SELECT i, i % 10 AS k, md5(i::VARCHAR) AS h FROM range(200000) t(i)) TO '{TEMP_DIR}/gzip_pages.parquet' (COMPRESSION gzip, ROW_GROUP_SIZE 50000)
+
+# all members (at byte boundaries of the file) have a header without flags
+query II
+SELECT regexp_matches(hex(content), '^(?:..)*?1F8B0800'), regexp_matches(hex(content), '^(?:..)*?1F8B08(?:0[1-9A-F]|[1-9A-F].)')
+FROM read_blob('{TEMP_DIR}/gzip_pages.parquet')
+----
+true	false
+
+query III
+SELECT sum(i), sum(k), count(DISTINCT h) FROM '{TEMP_DIR}/gzip_pages.parquet'
+----
+19999900000	900000	200000

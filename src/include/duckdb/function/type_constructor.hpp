@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/query_location.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -21,27 +22,33 @@ class ClientContext;
 //! A single argument passed to a type constructor - an optionally named constant value
 class TypeArgument {
 public:
-	TypeArgument(string name_p, Value value_p) : name(std::move(name_p)), value(std::move(value_p)) {
-	}
+	//! An unset name makes the argument positional; a set (possibly empty) name makes it named.
 	//! Arguments that come from source text carry their location, so errors about them can point at it. Arguments
 	//! synthesized elsewhere - the C API, the catalog-free default bind - leave it invalid.
-	TypeArgument(string name_p, Value value_p, QueryLocation query_location_p)
+	TypeArgument(Identifier name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
 	    : name(std::move(name_p)), value(std::move(value_p)), query_location(query_location_p) {
+	}
+	//! A string name, where an empty string makes the argument positional
+	TypeArgument(const string &name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
+	    : TypeArgument(name_p.empty() ? Identifier() : Identifier(name_p), std::move(value_p), query_location_p) {
+	}
+	TypeArgument(const char *name_p, Value value_p, QueryLocation query_location_p = QueryLocation())
+	    : TypeArgument(string(name_p), std::move(value_p), query_location_p) {
 	}
 	QueryLocation GetQueryLocation() const {
 		return query_location;
 	}
-	const string &GetName() const {
+	const Identifier &GetName() const {
 		return name;
 	}
 	const Value &GetValue() const {
 		return value;
 	}
 	bool HasName() const {
-		return !name.empty();
+		return name.IsSet();
 	}
 	bool IsNamed(const char *name_to_check) const {
-		return StringUtil::CIEquals(name, name_to_check);
+		return name == name_to_check;
 	}
 	bool IsNotNull() const {
 		return !value.IsNull();
@@ -51,7 +58,7 @@ public:
 	}
 
 private:
-	string name;
+	Identifier name;
 	Value value;
 	QueryLocation query_location;
 };
@@ -62,6 +69,12 @@ struct BindLogicalTypeInput {
 	const vector<TypeArgument> &modifiers;
 	//! Location of the type expression as a whole, for errors that are not about one particular modifier
 	QueryLocation query_location;
+	//! The limit of the DECIMAL widths the binder constructs, the max_decimal_width setting without one
+	optional_ptr<const DecimalWidthLimit> decimal_width_limit;
+
+	DecimalWidthLimit GetDecimalWidthLimit() const {
+		return decimal_width_limit ? *decimal_width_limit : DecimalWidthLimit::FromSetting(context);
+	}
 
 	//! Location of the given modifier, falling back to the type itself - a modifier filled in from a parameter
 	//! default has no source text of its own.
@@ -83,6 +96,10 @@ typedef LogicalType (*bind_logical_type_function_t)(BindLogicalTypeInput &input)
 //! turns them into a LogicalType. The arguments handed to the callback are already matched against the signature.
 class TypeConstructor : public SimpleFunction {
 public:
+	static constexpr const FunctionKind KIND = FunctionKind::TYPE;
+	FunctionKind GetKind() const override {
+		return KIND;
+	}
 	DUCKDB_API TypeConstructor(Identifier name, FunctionSignature signature, bind_logical_type_function_t bind);
 	DUCKDB_API explicit TypeConstructor(FunctionSignature signature, bind_logical_type_function_t bind);
 
@@ -104,6 +121,9 @@ public:
 		return bind_function;
 	}
 
+	//! As MAP(key TYPE, value TYPE)
+	DUCKDB_API string ToString() const override;
+
 private:
 	bind_logical_type_function_t bind_function;
 };
@@ -115,10 +135,10 @@ public:
 
 	//! Select the constructor matching the given arguments and invoke it. The context may be null, in which case only
 	//! the built-in implicit cast rules are available. The location is that of the type expression as a whole, and is
-	//! only available when the type came from source text.
+	//! only available when the type came from source text. Decimals are bound within the limit, if one is given
 	DUCKDB_API LogicalType Bind(optional_ptr<ClientContext> context, const LogicalType &base_type,
-	                            const vector<TypeArgument> &arguments,
-	                            QueryLocation query_location = QueryLocation()) const;
+	                            const vector<TypeArgument> &arguments, QueryLocation query_location = QueryLocation(),
+	                            optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr) const;
 };
 
 } // namespace duckdb

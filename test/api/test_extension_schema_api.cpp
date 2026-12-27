@@ -10,7 +10,17 @@
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_trigger_info.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
@@ -40,7 +50,7 @@ static optional_ptr<LogicalGet> FindQualifiedTableFunction(LogicalOperator &op) 
 
 static void CheckTableFunctionQualification(Connection &connection, const string &sql, const QualifiedName &name,
                                             int64_t first_value) {
-	Parser parser(connection.context->GetParserOptions());
+	Parser parser(*connection.context);
 	parser.ParseQuery(sql);
 	Planner planner(*connection.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
@@ -55,7 +65,7 @@ static void CheckTableFunctionQualification(Connection &connection, const string
 	REQUIRE(get->function.GetSchemaName() == name.Schema());
 	auto definition = get->function;
 	REQUIRE(definition.GetQualifiedName() == name);
-	definition.name = Identifier("renamed_function");
+	definition.SetName(Identifier("renamed_function"));
 	REQUIRE(definition.GetQualifiedName() == name.WithName("renamed_function"));
 	auto copy = planner.plan->Copy(*connection.context);
 	copy->ResolveOperatorTypes();
@@ -69,8 +79,8 @@ static void CheckTableFunctionQualification(Connection &connection, const string
 		REQUIRE_NO_FAIL(result);
 		REQUIRE(result.GetTypes() == vector<LogicalType> {LogicalType::BIGINT});
 		REQUIRE(result.RowCount() == 2);
-		REQUIRE(result.GetValue(0, 0) == Value::BIGINT(first_value));
-		REQUIRE(result.GetValue(0, 1) == Value::BIGINT(first_value + 1));
+		REQUIRE(result.Collection().GetValue(0, 0) == Value::BIGINT(first_value));
+		REQUIRE(result.Collection().GetValue(0, 1) == Value::BIGINT(first_value + 1));
 	}
 }
 
@@ -91,7 +101,7 @@ TEST_CASE("Table function registration retains canonical qualification", "[api][
 	REQUIRE_NO_FAIL(connection.Query("SET search_path='shadow,main'"));
 	auto shadow = connection.Query("SELECT * FROM qualified_range(2)");
 	REQUIRE_NO_FAIL(*shadow);
-	REQUIRE(shadow->GetValue(0, 0) == Value::INTEGER(99));
+	REQUIRE(shadow->Collection().GetValue(0, 0) == Value::INTEGER(99));
 	connection.BeginTransaction();
 	auto &range =
 	    Catalog::GetEntry<TableFunctionCatalogEntry>(*connection.context, QualifiedName("system", "main", "range"));
@@ -140,7 +150,7 @@ TEST_CASE("Aliased table function overloads retain catalog identity", "[api][tab
 		QualifiedName name(std::move(path), "qualified_range");
 		auto &catalog = Catalog::GetCatalog(*connection.context, Identifier(catalog_name));
 		MetaTransaction::Get(*connection.context)
-		    .ModifyDatabase(catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
+		    .ModifyDatabase(*connection.context, catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
 		for (auto &function : vector<reference<TableFunction>> {one, two}) {
 			CreateTableFunctionInfo info(function.get());
 			info.internal = false;
@@ -284,5 +294,174 @@ TEST_CASE("Test ExtensionLoader schema API", "[api]") {
 
 		REQUIRE_NO_FAIL(conn.Query("SELECT combined_schema.fn_combined()"));
 		REQUIRE_NO_FAIL(conn.Query("SELECT fn_combined()"));
+	}
+}
+
+TEST_CASE("Test that Catalog::CreateSchema rejects unsupported options", "[api]") {
+	DuckDB db(nullptr);
+	Connection conn(db);
+	conn.BeginTransaction();
+
+	auto &catalog = Catalog::GetCatalog(*conn.context, "memory");
+	MetaTransaction::Get(*conn.context)
+	    .ModifyDatabase(*conn.context, catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
+
+	CreateSchemaInfo info;
+	info.SetQualifiedName(QualifiedName(vector<Identifier> {"memory", "s1"}, Identifier()));
+	info.options.emplace("location", ConstantExpression::String("s3://bucket/folder"));
+
+	// the options are not supported by the DuckDB catalog - they must be rejected instead of discarded
+	REQUIRE_THROWS(catalog.CreateSchema(*conn.context, info));
+
+	info.options.clear();
+	REQUIRE_NOTHROW(catalog.CreateSchema(*conn.context, info));
+	conn.Commit();
+
+	auto result = conn.Query("SELECT schema_name FROM information_schema.schemata WHERE schema_name = 's1'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+}
+
+TEST_CASE("Stored CASE views use the destination format at creation and after reopening", "[api][view]") {
+	for (string version : {"v2.0.0", "v2.1.0"}) {
+		auto path = TestCreatePath("case_views_" + version + ".db");
+		DeleteDatabase(path);
+		for (bool reopen : {false, true}) {
+			DuckDB db;
+			Connection con(db);
+			auto attach = "ATTACH '" + path + "' AS probe";
+			REQUIRE_NO_FAIL(con.Query(reopen ? attach : attach + " (STORAGE_VERSION '" + version + "')"));
+			for (string route : {"sql_view", "factory_view", "raw_view"}) {
+				CAPTURE(version, reopen, route);
+				auto seq = "probe." + route + "_seq";
+				if (!reopen) {
+					REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE " + seq));
+					auto sql = "CREATE VIEW probe.main." + route + " AS SELECT CASE nextval('" + seq +
+					           "') WHEN 0, 2 THEN 'hit' ELSE 'miss' END AS x";
+					if (route == "sql_view") {
+						REQUIRE_NO_FAIL(con.Query(sql));
+					} else {
+						con.context->RunFunctionInTransaction([&] {
+							auto &catalog = Catalog::GetCatalog(*con.context, "probe");
+							auto &schema = catalog.GetSchema(*con.context, "main");
+							unique_ptr<CreateViewInfo> info;
+							if (route == "factory_view") {
+								info = CreateViewInfo::FromCreateView(*con.context, schema, sql);
+								// Check the factory's preparation independently of the catalog installation below.
+								auto &select = info->query->node->Cast<SelectNode>();
+								REQUIRE(bool(select.select_list[0]->Cast<CaseExpression>().CaseOperand()) ==
+								        (version == "v2.1.0"));
+							} else {
+								Parser parser(*con.context);
+								parser.ParseQuery(sql);
+								info = unique_ptr_cast<CreateInfo, CreateViewInfo>(
+								    std::move(parser.statements[0]->Cast<CreateStatement>().info));
+							}
+							MetaTransaction::Get(*con.context)
+							    .ModifyDatabase(*con.context, catalog.GetAttached(),
+							                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+							catalog.CreateView(*con.context, *info);
+						});
+					}
+				}
+				auto value = con.Query("SELECT x FROM probe." + route);
+				bool legacy = version == "v2.0.0";
+				REQUIRE(CHECK_COLUMN(value, 0, {Value(legacy != reopen ? "hit" : "miss")}));
+				auto count = con.Query("SELECT currval('" + seq + "')");
+				REQUIRE(CHECK_COLUMN(count, 0, {Value::BIGINT((legacy ? 2 : 1) * (reopen ? 2 : 1))}));
+			}
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT probe"));
+		}
+		DeleteDatabase(path);
+	}
+}
+
+TEST_CASE("The catalog API checks the storage version of a stored LIMIT BY", "[api][view]") {
+	const string limit_by = "SELECT i FROM probe.main.tbl ORDER BY i LIMIT 1 BY i % 2";
+	const vector<string> definitions {
+	    "CREATE VIEW probe.main.limit_by_view AS " + limit_by,
+	    "CREATE MACRO probe.main.limit_by_macro() AS (" + limit_by + " LIMIT 1)",
+	    "CREATE MACRO probe.main.limit_by_table_macro() AS TABLE " + limit_by,
+	    "CREATE TRIGGER limit_by_trigger AFTER INSERT ON probe.main.tbl FOR EACH STATEMENT INSERT INTO "
+	    "probe.main.log " +
+	        limit_by,
+	};
+	for (string version : {"v2.0.0", "v2.1.0"}) {
+		auto path = TestCreatePath("limit_by_catalog_api_" + version + ".db");
+		DeleteDatabase(path);
+		{
+			DuckDB db;
+			Connection con(db);
+			REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS probe (STORAGE_VERSION '" + version + "')"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE probe.main.tbl AS SELECT range AS i FROM range(4)"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE probe.main.log (i BIGINT)"));
+			for (auto &sql : definitions) {
+				CAPTURE(version, sql);
+				// install the parsed definition without the CREATE binder
+				string error;
+				try {
+					con.context->RunFunctionInTransaction([&] {
+						Parser parser(*con.context);
+						parser.ParseQuery(sql);
+						auto &info = *parser.statements[0]->Cast<CreateStatement>().info;
+						auto &catalog = Catalog::GetCatalog(*con.context, "probe");
+						MetaTransaction::Get(*con.context)
+						    .ModifyDatabase(*con.context, catalog.GetAttached(),
+						                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+						switch (info.type) {
+						case CatalogType::VIEW_ENTRY:
+							catalog.CreateView(*con.context, info.Cast<CreateViewInfo>());
+							break;
+						case CatalogType::TRIGGER_ENTRY: {
+							auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context,
+							                                                   QualifiedName("probe", "main", "tbl"));
+							info.SetQualifiedName(table.schema.GetQualifiedName(info.GetQualifiedName().Name()));
+							table.CreateTrigger(catalog.GetCatalogTransaction(*con.context),
+							                    info.Cast<CreateTriggerInfo>());
+							break;
+						}
+						default:
+							catalog.CreateFunction(*con.context, info.Cast<CreateMacroInfo>());
+							break;
+						}
+					});
+				} catch (std::exception &ex) {
+					error = ErrorData(ex).Message();
+				}
+				if (version == "v2.0.0") {
+					REQUIRE(StringUtil::Contains(error, "LIMIT BY clauses in stored queries are not supported in "
+					                                    "storage versions prior to v2.1.0"));
+				} else {
+					REQUIRE(error.empty());
+				}
+			}
+			// a temporary view is not stored
+			REQUIRE_NO_FAIL(con.Query("CREATE TEMP VIEW limit_by_temp_view AS " + limit_by));
+			REQUIRE_NO_FAIL(con.Query("INSERT INTO probe.main.tbl VALUES (-1)"));
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT probe"));
+		}
+		// what was installed is read back, what was rejected is not there
+		DuckDB db;
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS probe"));
+		auto rows = con.Query("SELECT count(*) FROM probe.main.tbl");
+		REQUIRE(CHECK_COLUMN(rows, 0, {5}));
+		bool stored = version == "v2.1.0";
+		auto view = con.Query("FROM probe.main.limit_by_view");
+		auto macro = con.Query("SELECT probe.main.limit_by_macro()");
+		auto table_macro = con.Query("FROM probe.main.limit_by_table_macro()");
+		auto log = con.Query("SELECT count(*) FROM probe.main.log");
+		REQUIRE(view->HasError() != stored);
+		REQUIRE(macro->HasError() != stored);
+		REQUIRE(table_macro->HasError() != stored);
+		if (stored) {
+			REQUIRE(CHECK_COLUMN(view, 0, {-1, 0, 1}));
+			REQUIRE(CHECK_COLUMN(macro, 0, {-1}));
+			REQUIRE(CHECK_COLUMN(table_macro, 0, {-1, 0, 1}));
+		}
+		// the trigger ran for the insert
+		REQUIRE(CHECK_COLUMN(log, 0, {stored ? 3 : 0}));
+		REQUIRE_NO_FAIL(con.Query("DETACH probe"));
+		DeleteDatabase(path);
 	}
 }

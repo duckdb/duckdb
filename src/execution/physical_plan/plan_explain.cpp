@@ -4,7 +4,7 @@
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/profiling.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 
 namespace duckdb {
@@ -20,7 +20,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExplain &op) {
 	if (!analyze && !single_plan) {
 		logical_plan_opt = op.children[0]->ToString(context, op.format);
 	}
-	auto &plan = CreatePlan(*op.children[0]);
+	auto &plan = CreatePlanRecursive(*op.children[0]);
 	if (analyze) {
 		auto &explain = Make<PhysicalExplainAnalyze>(op.types, op.format);
 		explain.children.push_back(plan);

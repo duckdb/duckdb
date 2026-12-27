@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/index_map.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/winapi.hpp"
 #include "duckdb/main/table_description.hpp"
@@ -37,8 +38,8 @@ public:
 	static unique_ptr<TableRef> GetColumnDataTableRef(ColumnDataCollection &collection, const Identifier &table_name,
 	                                                  const vector<Identifier> &expected_names);
 	//! Parses the statement to append data.
-	static unique_ptr<SQLStatement> ParseStatement(unique_ptr<TableRef> table_ref, const string &query,
-	                                               const string &table_name);
+	static unique_ptr<SQLStatement> ParseStatement(ClientContext &context, unique_ptr<TableRef> table_ref,
+	                                               const string &query, const Identifier &table_name);
 
 protected:
 	//! The allocator for the column data collection.
@@ -168,8 +169,10 @@ private:
 	weak_ptr<ClientContext> context;
 	//! The table description including the column names.
 	unique_ptr<TableDescription> description;
-	//! All table default values.
-	unordered_map<column_t, Value> default_values;
+	//! All table default values, keyed by logical column index.
+	logical_index_map_t<Value> default_values;
+	//! Logical column IDs of all non-generated columns in table order.
+	vector<LogicalIndex> physical_to_logical;
 
 	//! If not empty, then this holds all logical column IDs of columns provided by the appender.
 	//! Any other columns default to NULL, or their default values.

@@ -22,7 +22,7 @@ bool CSVSequentialBufferManager::ReadNextAndCacheIt() {
 	D_ASSERT(last_buffer);
 	for (idx_t i = 0; i < 2; i++) {
 		if (!last_buffer->IsCSVFileLastBuffer()) {
-			auto maybe_last_buffer = last_buffer->Next(*file_handle, buffer_size, has_seeked);
+			auto maybe_last_buffer = last_buffer->Next(*file_handle, buffer_size);
 			if (!maybe_last_buffer) {
 				last_buffer->last_buffer = true;
 				return false;
@@ -36,26 +36,31 @@ bool CSVSequentialBufferManager::ReadNextAndCacheIt() {
 }
 
 shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t pos) {
-	lock_guard<mutex> parallel_lock(main_mutex);
-	if (pos == 0 && done && cached_buffers.empty()) {
-		if (is_pipe) {
-			throw InvalidInputException("Recursive CTEs are not allowed when using piped csv files");
+	shared_ptr<CSVBufferHandle> handle;
+	{
+		lock_guard<mutex> parallel_lock(main_mutex);
+		if (pos == 0 && done && cached_buffers.empty()) {
+			if (is_pipe) {
+				throw InvalidInputException("Recursive CTEs are not allowed when using piped csv files");
+			}
+			// This is a recursive CTE, we have to reset out whole buffer
+			done = false;
+			file_handle->Reset();
+			Initialize();
 		}
-		// This is a recursive CTE, we have to reset out whole buffer
-		done = false;
-		file_handle->Reset();
-		Initialize();
+		while (pos >= cached_buffers.size()) {
+			if (done) {
+				return nullptr;
+			}
+			if (!ReadNextAndCacheIt()) {
+				done = true;
+			}
+		}
+		UnpinPrevious(pos);
+		handle = cached_buffers[pos]->Pin(*file_handle);
 	}
-	while (pos >= cached_buffers.size()) {
-		if (done) {
-			return nullptr;
-		}
-		if (!ReadNextAndCacheIt()) {
-			done = true;
-		}
-	}
-	UnpinPrevious(pos);
-	return cached_buffers[pos]->Pin(*file_handle, has_seeked);
+	RememberBufferEnd(pos, *handle);
+	return handle;
 }
 
 void CSVSequentialBufferManager::UnpinPrevious(const idx_t pos) {
@@ -77,7 +82,7 @@ CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t po
 			return CSVBufferResidency::NEEDS_LOAD;
 		}
 		UnpinPrevious(pos);
-		handle = cached_buffers[pos]->Pin(*file_handle, has_seeked);
+		handle = cached_buffers[pos]->Pin(*file_handle);
 		return CSVBufferResidency::IN_MEMORY;
 	}
 	if (!cached_buffers.empty() && cached_buffers.back() && cached_buffers.back()->last_buffer) {
@@ -127,6 +132,7 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
 }
 
 bool CSVSequentialBufferManager::Done() const {
+	lock_guard<mutex> parallel_lock(main_mutex);
 	return done;
 }
 

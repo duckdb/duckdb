@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
@@ -121,15 +122,17 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 
 	// Possibly Gather Header
 	vector<HeaderValue> potential_header;
-	for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
-		auto &cur_vector = data_chunk.data[col_idx];
-		const auto vector_data = FlatVector::GetData<string_t>(cur_vector);
-		auto &validity = FlatVector::ValidityMutable(cur_vector);
-		HeaderValue val;
-		if (validity.RowIsValid(0)) {
-			val = HeaderValue(vector_data[0]);
+	if (data_chunk.size() > 0) {
+		for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
+			auto &cur_vector = data_chunk.data[col_idx];
+			const auto vector_data = FlatVector::GetData<string_t>(cur_vector);
+			auto &validity = FlatVector::ValidityMutable(cur_vector);
+			HeaderValue val;
+			if (validity.RowIsValid(0)) {
+				val = HeaderValue(vector_data[0]);
+			}
+			potential_header.emplace_back(val);
 		}
-		potential_header.emplace_back(val);
 	}
 
 	auto names = DetectHeaderInternal(buffer_manager->context, potential_header, *state_machine, set_columns,
@@ -195,8 +198,7 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 		buffer_manager->ResetBufferManager();
 	}
 	buffer_manager->sniffing = false;
-	if (best_candidate->error_handler->AnyErrors() && !options.ignore_errors.GetValue() &&
-	    best_candidate->state_machine->dialect_options.state_machine_options.strict_mode.GetValue()) {
+	if (best_candidate->error_handler->AnyErrors() && !options.ignore_errors.GetValue()) {
 		best_candidate->error_handler->ErrorIfTypeExists(MAXIMUM_LINE_SIZE);
 	}
 	D_ASSERT(best_sql_types_candidates_per_column_idx.size() == names.size());

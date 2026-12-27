@@ -25,11 +25,11 @@ void LateralBinder::ExtractCorrelatedColumns(Expression &expr) {
 	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { ExtractCorrelatedColumns(child); });
 }
 
-BindResult LateralBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
+BindResult LateralBinder::BindColumnRef(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	if (depth == 0) {
 		throw InternalException("Lateral binder can only bind correlated columns");
 	}
-	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = ExpressionBinder::BindExpression(expr, depth);
 	if (result.HasError()) {
 		return result;
 	}
@@ -37,17 +37,16 @@ BindResult LateralBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, 
 	return result;
 }
 
-BindResult LateralBinder::BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	auto &expr = *expr_ptr;
+BindResult LateralBinder::BindExpression(const ParsedExpression &expr, idx_t depth, bool root_expression) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::DEFAULT:
 		return BindUnsupportedExpression(expr, depth, "LATERAL join cannot contain DEFAULT clause!");
 	case ExpressionClass::WINDOW:
 		return BindResult("LATERAL join cannot contain window functions!");
 	case ExpressionClass::COLUMN_REF:
-		return BindColumnRef(expr_ptr, depth, root_expression);
+		return BindColumnRef(expr, depth, root_expression);
 	default:
-		return ExpressionBinder::BindExpression(expr_ptr, depth);
+		return ExpressionBinder::BindExpression(expr, depth);
 	}
 }
 
@@ -55,18 +54,19 @@ string LateralBinder::UnsupportedAggregateMessage() {
 	return "LATERAL join cannot contain aggregates!";
 }
 
-static void ReduceColumnRefDepth(BoundColumnRefExpression &expr, const CorrelatedColumns &correlated_columns) {
-	// don't need to reduce this
+//! Returns the column reference with a reduced depth, or nullptr if the depth does not need to be reduced
+static unique_ptr<Expression> ReduceColumnRefDepth(const BoundColumnRefExpression &expr,
+                                                   const CorrelatedColumns &correlated_columns) {
 	if (expr.Depth() == 0) {
-		return;
+		return nullptr;
 	}
 	for (auto &correlated : correlated_columns) {
 		if (correlated.binding == expr.Binding()) {
 			D_ASSERT(expr.Depth() > 1);
-			expr.DepthMutable()--;
-			break;
+			return expr.WithDepth(expr.Depth() - 1);
 		}
 	}
+	return nullptr;
 }
 
 static void ReduceColumnDepth(CorrelatedColumns &columns, const CorrelatedColumns &affected_columns) {
@@ -88,7 +88,10 @@ public:
 	void VisitExpression(unique_ptr<Expression> *expression) override {
 		auto &expr = **expression;
 		if (expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-			ReduceColumnRefDepth(expr.Cast<BoundColumnRefExpression>(), correlated_columns);
+			auto reduced = ReduceColumnRefDepth(expr.Cast<BoundColumnRefExpression>(), correlated_columns);
+			if (reduced) {
+				*expression = std::move(reduced);
+			}
 		} else if (expr.GetExpressionType() == ExpressionType::SUBQUERY) {
 			ReduceExpressionSubquery(expr.Cast<BoundSubqueryExpression>(), correlated_columns);
 		}
@@ -107,9 +110,9 @@ public:
 
 	static void ReduceExpressionSubquery(BoundSubqueryExpression &expr, const CorrelatedColumns &correlated_columns) {
 		ReduceColumnDepth(expr.GetBinder()->correlated_columns, correlated_columns);
-		if (expr.SubqueryMutable().plan) {
+		if (expr.Subquery().plan) {
 			ExpressionDepthReducerRecursive recursive(correlated_columns);
-			recursive.VisitOperator(*expr.SubqueryMutable().plan);
+			recursive.VisitOperator(*expr.Subquery().plan);
 		}
 	}
 
@@ -124,8 +127,7 @@ public:
 
 protected:
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override {
-		ReduceColumnRefDepth(expr, correlated_columns);
-		return nullptr;
+		return ReduceColumnRefDepth(expr, correlated_columns);
 	}
 
 	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *expr_ptr) override {
@@ -179,17 +181,17 @@ protected:
 		if (!NeedsRebase(expr.Binding(), expr.Depth(), scope_depth)) {
 			return nullptr;
 		}
-		expr.DepthMutable()++;
-		AddCorrelation(correlated_columns, CorrelatedColumnInfo(expr));
-		return nullptr;
+		auto rebased = expr.WithDepth(expr.Depth() + 1);
+		AddCorrelation(correlated_columns, CorrelatedColumnInfo(rebased->Cast<BoundColumnRefExpression>()));
+		return rebased;
 	}
 
 	unique_ptr<Expression> VisitReplace(BoundSubqueryExpression &expr, unique_ptr<Expression> *expr_ptr) override {
 		AdjustCorrelatedColumns(expr.GetBinder()->correlated_columns, scope_depth + 1);
-		if (expr.SubqueryMutable().plan) {
-			CollectLocalBindings(*expr.SubqueryMutable().plan);
+		if (expr.Subquery().plan) {
+			CollectLocalBindings(*expr.Subquery().plan);
 			scope_depth++;
-			VisitOperator(*expr.SubqueryMutable().plan);
+			VisitOperator(*expr.Subquery().plan);
 			scope_depth--;
 		}
 		return nullptr;

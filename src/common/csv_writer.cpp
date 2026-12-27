@@ -18,19 +18,14 @@ CSVWriterState::CSVWriterState()
 }
 
 CSVWriterState::CSVWriterState(ClientContext &context, idx_t flush_size_p)
-    : flush_size(flush_size_p), stream(make_uniq<MemoryStream>(Allocator::Get(context), flush_size)) {
+    : flush_size(flush_size_p), stream(make_uniq<MemoryStream>(BufferAllocator::Get(context), flush_size)) {
 }
 
 CSVWriterState::CSVWriterState(DatabaseInstance &db, idx_t flush_size_p)
     : flush_size(flush_size_p), stream(make_uniq<MemoryStream>(BufferAllocator::Get(db), flush_size)) {
 }
 
-CSVWriterState::~CSVWriterState() {
-	if (stream && !Exception::UncaughtException()) {
-		// Ensure we don't accidentally destroy unflushed data
-		D_ASSERT(stream->GetPosition() == 0);
-	}
-}
+CSVWriterState::~CSVWriterState() = default;
 
 CSVWriterOptions::CSVWriterOptions(const string &delim, const char &quote, const string &write_newline,
                                    char comment_char) {
@@ -39,13 +34,15 @@ CSVWriterOptions::CSVWriterOptions(const string &delim, const char &quote, const
 	requires_quotes['\r'] = true;
 	// quote values containing the comment char so they are not read back as comments (see #17744)
 	if (comment_char != '\0') {
-		requires_quotes[NumericCast<idx_t>(comment_char)] = true;
+		requires_quotes[static_cast<uint8_t>(comment_char)] = true;
 	}
-	requires_quotes[NumericCast<idx_t>(delim[0])] = true;
-	requires_quotes[NumericCast<idx_t>(quote)] = true;
+	// values containing the (first byte of the) delimiter are quoted
+	requires_quotes[static_cast<uint8_t>(delim[0])] = true;
+	requires_quotes[static_cast<uint8_t>(quote)] = true;
 
 	if (!write_newline.empty()) {
 		newline = TransformNewLine(write_newline);
+		requires_quotes[static_cast<uint8_t>(newline[0])] = true;
 	}
 }
 
@@ -74,25 +71,30 @@ CSVWriter::CSVWriter(WriteStream &stream, vector<Identifier> name_list, bool sha
 	}
 }
 
-CSVWriter::CSVWriter(CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, bool shared)
+CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, bool shared)
+    : CSVWriter(options_p, file_writer_p, file_writer_p, shared) {
+}
+
+CSVWriter::CSVWriter(const CSVReaderOptions &options_p, AsyncFileWriter &file_writer_p, WriteStream &stream,
+                     bool shared)
     : options(options_p), writer_options(options.dialect_options.state_machine_options.delimiter.GetValue(),
                                          options.dialect_options.state_machine_options.quote.GetValue(),
                                          options.write_newline, GetWriteCommentChar(options)),
-      async_file_writer(file_writer_p), write_stream(file_writer_p), should_initialize(true), shared(shared) {
+      async_file_writer(file_writer_p), write_stream(stream), should_initialize(true), shared(shared) {
 	if (!shared) {
 		global_write_state = make_uniq<CSVWriterState>();
 	}
 }
 
-CSVWriter::CSVWriter(CSVReaderOptions &options_p, FileSystem &fs, const string &file_path,
-                     FileCompressionType compression, QueryContext context, bool shared)
+CSVWriter::CSVWriter(const CSVReaderOptions &options_p, FileSystem &fs, const string &file_path,
+                     FileCompressionType compression, Context &context, bool shared)
+
     : options(options_p), writer_options(options.dialect_options.state_machine_options.delimiter.GetValue(),
                                          options.dialect_options.state_machine_options.quote.GetValue(),
                                          options.write_newline, GetWriteCommentChar(options)),
-      file_writer(make_uniq<BufferedFileWriter>(fs, file_path,
+      file_writer(make_uniq<BufferedFileWriter>(fs, context, file_path,
                                                 FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
-                                                    FileLockType::WRITE_LOCK | std::move(compression),
-                                                context)),
+                                                    FileLockType::WRITE_LOCK | compression)),
       write_stream(*file_writer), should_initialize(true), shared(shared) {
 	if (!shared) {
 		global_write_state = make_uniq<CSVWriterState>();
@@ -119,6 +121,7 @@ void CSVWriter::Initialize(bool force) {
 
 void CSVWriter::WriteChunk(DataChunk &input, CSVWriterState &local_state) {
 	WriteChunk(input, *local_state.stream, options, local_state.written_anything, writer_options);
+	local_state.rows_buffered += input.size();
 
 	if (!local_state.require_manual_flush && local_state.stream->GetPosition() >= local_state.flush_size) {
 		Flush(local_state);
@@ -213,6 +216,7 @@ void CSVWriter::FlushInternal(CSVWriterState &local_state) {
 
 	written_anything = true;
 	bytes_written += local_state.stream->GetPosition();
+	rows_written += local_state.rows_buffered;
 	write_stream.WriteData(local_state.stream->GetData(), local_state.stream->GetPosition());
 
 	local_state.Reset();
@@ -225,6 +229,7 @@ void CSVWriter::ResetInternal(optional_ptr<CSVWriterState> local_state) {
 
 	written_anything = false;
 	bytes_written = 0;
+	rows_written = 0;
 }
 
 idx_t CSVWriter::BytesWritten() {
@@ -233,6 +238,14 @@ idx_t CSVWriter::BytesWritten() {
 		return bytes_written;
 	}
 	return bytes_written;
+}
+
+idx_t CSVWriter::RowsWritten() {
+	if (shared) {
+		lock_guard<mutex> flock(lock);
+		return rows_written;
+	}
+	return rows_written;
 }
 
 static idx_t GetFileSize(unique_ptr<BufferedFileWriter> &file_writer, idx_t &bytes_written) {
@@ -371,8 +384,9 @@ void CSVWriter::WriteChunk(DataChunk &input, MemoryStream &writer, CSVReaderOpti
 		D_ASSERT(options.null_str.size() == 1);
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
 			if (col_idx != 0) {
-				CSVWriter::WriteQuoteOrEscape(writer,
-				                              options.dialect_options.state_machine_options.delimiter.GetValue()[0]);
+				// the delimiter can consist of multiple bytes
+				auto &delimiter = options.dialect_options.state_machine_options.delimiter.GetValue();
+				writer.WriteData(const_data_ptr_cast(delimiter.c_str()), delimiter.size());
 			}
 			auto input_val = input_iterators[col_idx][row_idx];
 			if (!input_val.IsValid()) {
@@ -398,7 +412,8 @@ void CSVWriter::WriteChunk(DataChunk &input, MemoryStream &writer, CSVReaderOpti
 void CSVWriter::WriteHeader(MemoryStream &stream, CSVReaderOptions &options, CSVWriterOptions &writer_options) {
 	for (idx_t i = 0; i < options.name_list.size(); i++) {
 		if (i != 0) {
-			WriteQuoteOrEscape(stream, options.dialect_options.state_machine_options.delimiter.GetValue()[0]);
+			auto &delimiter = options.dialect_options.state_machine_options.delimiter.GetValue();
+			stream.WriteData(const_data_ptr_cast(delimiter.c_str()), delimiter.size());
 		}
 
 		WriteQuotedString(stream, options.name_list[i].c_str(), options.name_list[i].size(), i, options,

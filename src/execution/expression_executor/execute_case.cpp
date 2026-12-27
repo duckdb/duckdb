@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -14,6 +15,8 @@ struct CaseExpressionState : public ExpressionState {
 	    : ExpressionState(expr, root), true_sel(STANDARD_VECTOR_SIZE), false_sel(STANDARD_VECTOR_SIZE) {
 	}
 
+	//! Indices for the existing WHEN/THEN/ELSE children stay the same with the operand appended last.
+	unique_ptr<DataChunk> selected_input;
 	SelectionVector true_sel;
 	SelectionVector false_sel;
 };
@@ -27,6 +30,9 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundCaseE
 	}
 	result->AddChild(expr.Else());
 
+	if (expr.Operand()) {
+		result->AddChild(*expr.Operand());
+	}
 	result->Finalize();
 	return std::move(result);
 }
@@ -36,6 +42,42 @@ void ExpressionExecutor::Execute(const BoundCaseExpression &expr, ExpressionStat
 	auto &state = state_p->Cast<CaseExpressionState>();
 
 	state.intermediate_chunk.Reset();
+
+	if (!expr.Operand()) {
+		ExecuteCaseChecks(expr, state, sel, count, result);
+		return;
+	}
+
+	// A selected input can contain the same source row more than once. Number the selected
+	// occurrences densely so subsequent WHEN selections index the corresponding saved values.
+	struct OperandScope {
+		ExpressionExecutor &executor;
+		DataChunk *input;
+		ExpressionExecutorState &root;
+		optional_ptr<Vector> previous_operand;
+		~OperandScope() {
+			executor.chunk = input;
+			root.case_operand = previous_operand;
+		}
+	};
+	OperandScope scope {*this, chunk, state.root, state.root.case_operand};
+	auto &saved = state.intermediate_chunk.data.back();
+	if (sel && chunk && chunk->ColumnCount()) {
+		if (!state.selected_input) {
+			state.selected_input = make_uniq<DataChunk>();
+			state.selected_input->InitializeEmpty(chunk->GetTypes());
+		}
+		state.selected_input->Slice(*chunk, *sel, count);
+		chunk = state.selected_input.get();
+	}
+	Execute(*expr.Operand(), state.child_states.back().get(), nullptr, count, saved);
+	state.root.case_operand = &saved;
+	ExecuteCaseChecks(expr, state, nullptr, count, result);
+}
+
+void ExpressionExecutor::ExecuteCaseChecks(const BoundCaseExpression &expr, ExpressionState &state_p,
+                                           const SelectionVector *sel, idx_t count, Vector &result) {
+	auto &state = state_p.Cast<CaseExpressionState>();
 
 	// first execute the check expression
 	auto current_true_sel = &state.true_sel;
@@ -74,7 +116,7 @@ void ExpressionExecutor::Execute(const BoundCaseExpression &expr, ExpressionStat
 		}
 	}
 	if (current_count > 0) {
-		auto else_state = state.child_states.back().get();
+		auto else_state = state.child_states[expr.CaseChecks().size() * 2].get();
 		if (current_count == count) {
 			// everything was false, we can just evaluate the else expression directly
 			Execute(expr.Else(), else_state, sel, count, result);
@@ -92,6 +134,27 @@ void ExpressionExecutor::Execute(const BoundCaseExpression &expr, ExpressionStat
 	}
 }
 
+static void FillNulls(ValidityMask &validity, const SelectionVector &sel, idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	validity.EnsureWritable();
+	idx_t current_entry = sel.get_index(0) / ValidityMask::BITS_PER_VALUE;
+	validity_t invalid_bits = 0;
+	for (idx_t i = 0; i < count; i++) {
+		auto row_idx = sel.get_index(i);
+		D_ASSERT(row_idx < validity.Capacity());
+		auto entry_idx = row_idx / ValidityMask::BITS_PER_VALUE;
+		if (entry_idx != current_entry) {
+			validity.GetValidityEntryUnsafe(current_entry) &= ~invalid_bits;
+			current_entry = entry_idx;
+			invalid_bits = 0;
+		}
+		invalid_bits |= validity_t(1) << (row_idx % ValidityMask::BITS_PER_VALUE);
+	}
+	validity.GetValidityEntryUnsafe(current_entry) &= ~invalid_bits;
+}
+
 template <class T>
 void TemplatedFillLoop(const Vector &vector, Vector &result, const SelectionVector &sel, sel_t count) {
 	result.SetVectorType(VectorType::FLAT_VECTOR);
@@ -100,9 +163,7 @@ void TemplatedFillLoop(const Vector &vector, Vector &result, const SelectionVect
 	if (vector.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		auto data = ConstantVector::GetData<T>(vector);
 		if (ConstantVector::IsNull(vector)) {
-			for (idx_t i = 0; i < count; i++) {
-				result_mask.SetInvalid(sel.get_index(i));
-			}
+			FillNulls(result_mask, sel, count);
 		} else {
 			for (idx_t i = 0; i < count; i++) {
 				res[sel.get_index(i)] = *data;
@@ -127,9 +188,7 @@ void ValidityFillLoop(const Vector &vector, Vector &result, const SelectionVecto
 	auto &result_mask = FlatVector::ValidityMutable(result);
 	if (vector.GetVectorType() == VectorType::CONSTANT_VECTOR) {
 		if (ConstantVector::IsNull(vector)) {
-			for (idx_t i = 0; i < count; i++) {
-				result_mask.SetInvalid(sel.get_index(i));
-			}
+			FillNulls(result_mask, sel, count);
 		}
 	} else {
 		auto entries = vector.Validity();
@@ -222,6 +281,30 @@ void ExpressionExecutor::FillSwitch(const Vector &vector, Vector &result, const 
 		}
 
 		result.Verify();
+		break;
+	}
+	case PhysicalType::ARRAY: {
+		const bool is_constant = vector.GetVectorType() == VectorType::CONSTANT_VECTOR;
+		if (!is_constant) {
+			// below code needs constant or flat arrays
+			vector.Flatten();
+		}
+		ValidityFillLoop(vector, result, sel, count);
+		auto array_size = ArrayType::GetSize(result.GetType());
+		auto child_count = count * array_size;
+		SelectionVector source_sel(child_count);
+		SelectionVector result_sel(child_count);
+		for (idx_t i = 0; i < count; i++) {
+			auto source_idx = is_constant ? 0 : i;
+			auto result_idx = sel.get_index(i);
+			for (idx_t k = 0; k < array_size; k++) {
+				source_sel.set_index(i * array_size + k, source_idx * array_size + k);
+				result_sel.set_index(i * array_size + k, result_idx * array_size + k);
+			}
+		}
+		Vector source_child(ArrayVector::GetChild(vector), source_sel, child_count);
+		source_child.Flatten();
+		FillSwitch(source_child, ArrayVector::GetChildMutable(result), result_sel, NumericCast<sel_t>(child_count));
 		break;
 	}
 	default:

@@ -23,7 +23,7 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 	idx_t current_file = 0;
 	options.file_path = file_paths[current_file].path;
 
-	buffer_manager = CSVBufferManager::Open(context, options, options.file_path, false);
+	buffer_manager = CSVBufferManager::Open(context, options, file_paths[current_file], false);
 	idx_t only_header_or_empty_files = 0;
 
 	{
@@ -42,14 +42,10 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 	}
 
 	// We do a copy of the options to not pollute the options of the first file.
-	idx_t max_files_to_sniff = static_cast<idx_t>(options.files_to_sniff == -1)
-	                               ? NumericLimits<idx_t>::Maximum()
-	                               : static_cast<idx_t>(options.files_to_sniff);
-	idx_t files_to_sniff = file_paths.size() > max_files_to_sniff ? max_files_to_sniff : file_paths.size();
-	while (total_number_of_rows < required_number_of_lines && current_file < files_to_sniff) {
+	while (total_number_of_rows < required_number_of_lines && current_file < file_paths.size()) {
 		auto option_copy = option_og;
 		option_copy.file_path = file_paths[current_file].path;
-		auto file_buffer_manager = CSVBufferManager::Open(context, option_copy, option_copy.file_path, false);
+		auto file_buffer_manager = CSVBufferManager::Open(context, option_copy, file_paths[current_file], false);
 		// TODO: We could cache the sniffer to be reused during scanning. Currently that's an exercise left to the
 		// reader
 		CSVSniffer sniffer(option_copy, file_options, file_buffer_manager, CSVStateMachineCache::Get(context));
@@ -79,7 +75,7 @@ CSVSchema CSVSchemaDiscovery::SchemaDiscovery(ClientContext &context, shared_ptr
 			best_schema = schema;
 		} else if (schema.GetRowsRead() != 0) {
 			// We might have conflicting-schemas, we must merge them
-			best_schema.MergeSchemas(schema, options.null_padding);
+			best_schema.MergeSchemas(schema, options.null_padding.GetValue());
 		}
 	}
 

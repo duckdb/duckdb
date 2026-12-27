@@ -1,0 +1,94 @@
+# name: test/sql/join/semianti/nested_loop_semi_anti_interval.test
+# description: SEMI, ANTI and MARK nested loop joins on an INTERVAL comparison
+# group: [semianti]
+
+statement ok
+CREATE TABLE lhs AS SELECT i AS id, to_days(i::INTEGER) AS iv FROM range(3) t(i);
+
+statement ok
+CREATE TABLE rhs AS SELECT i AS id, to_days(i::INTEGER) AS iv FROM range(2) t(i);
+
+query II
+SELECT lhs.id, rhs.id FROM lhs JOIN rhs ON lhs.iv > rhs.iv ORDER BY ALL;
+----
+1	0
+2	0
+2	1
+
+query I
+SELECT id FROM lhs SEMI JOIN rhs ON lhs.iv > rhs.iv ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM lhs ANTI JOIN rhs ON lhs.iv > rhs.iv ORDER BY id;
+----
+0
+
+query I
+SELECT id FROM lhs SEMI JOIN rhs ON lhs.iv >= rhs.iv ORDER BY id;
+----
+0
+1
+2
+
+query I
+SELECT id FROM lhs ANTI JOIN rhs ON lhs.iv < rhs.iv ORDER BY id;
+----
+1
+2
+
+query II
+SELECT id, __mark_join_marker FROM lhs JOIN BY(TYPE MARK) rhs ON lhs.iv > rhs.iv ORDER BY id;
+----
+0	false
+1	true
+2	true
+
+query I
+SELECT id FROM lhs WHERE EXISTS (SELECT 1 FROM rhs WHERE lhs.iv > rhs.iv) ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM lhs WHERE NOT EXISTS (SELECT 1 FROM rhs WHERE lhs.iv >= rhs.iv) ORDER BY id;
+----
+
+# the smaller left side becomes the build side
+query I
+SELECT id FROM rhs SEMI JOIN lhs ON rhs.iv < lhs.iv ORDER BY id;
+----
+0
+1
+
+# NULL keys, and keys that are equal as intervals without being identical (1 month and 30 days)
+statement ok
+CREATE TABLE lhs_nulls AS
+SELECT i AS id,
+	CASE i % 6 WHEN 0 THEN NULL WHEN 1 THEN INTERVAL 1 MONTH WHEN 2 THEN INTERVAL 30 DAY ELSE to_days(i % 10) END AS k
+FROM range(24) r(i);
+
+statement ok
+CREATE TABLE rhs_nulls AS
+SELECT i AS id, CASE i % 5 WHEN 0 THEN NULL WHEN 1 THEN INTERVAL 1 MONTH ELSE to_days(i % 8) END AS k
+FROM range(20) r(i);
+
+query II
+SELECT count(*), sum(l.id) FROM lhs_nulls l SEMI JOIN rhs_nulls r ON l.k <> r.k;
+----
+20	240
+
+query II
+SELECT count(*), sum(l.id) FROM lhs_nulls l WHERE EXISTS (SELECT 1 FROM rhs_nulls r WHERE l.k <> r.k);
+----
+20	240
+
+# 30 days and 1 month compare equal
+query I
+SELECT id FROM (VALUES (1, INTERVAL 30 DAY), (2, INTERVAL 31 DAY)) l(id, k)
+ANTI JOIN (VALUES (INTERVAL 1 MONTH)) r(k) ON l.k <> r.k
+ORDER BY id;
+----
+1

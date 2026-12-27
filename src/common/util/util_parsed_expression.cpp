@@ -56,6 +56,15 @@ ConstChildrenView ParsedExpression::Children() const {
 			result.Append(*check.then_expr);
 		}
 		result.Append(cast_expr.Else());
+		if (cast_expr.CaseOperand()) {
+			result.Append(*cast_expr.CaseOperand());
+		}
+		for (auto &check : cast_expr.SimpleChecks()) {
+			for (auto &alternative : check.when) {
+				result.Append(*alternative.expression);
+			}
+			result.Append(*check.then_expr);
+		}
 		break;
 	}
 	case ExpressionClass::CAST: {
@@ -158,6 +167,31 @@ ConstChildrenView ParsedExpression::Children() const {
 		}
 		break;
 	}
+	case ExpressionClass::PATTERN: {
+		switch (GetExpressionType()) {
+		case ExpressionType::ALTERNATION: {
+			auto &cast_expr = Cast<AlternationExpression>();
+			result.Append(*cast_expr.child_left);
+			result.Append(*cast_expr.child_right);
+			break;
+		}
+		case ExpressionType::CONCATENATION:
+			for (auto &child : Cast<ConcatenationExpression>().children) {
+				result.Append(*child);
+			}
+			break;
+		case ExpressionType::QUANTIFIER:
+			result.Append(*Cast<QuantifiedExpression>().child);
+			break;
+		case ExpressionType::ANCHOR:
+			// an anchor takes no row and has nothing under it
+			break;
+		default:
+			throw NotImplementedException("Unimplemented pattern expression type %s",
+			                              ExpressionTypeToString(GetExpressionType()));
+		}
+		break;
+	}
 	case ExpressionClass::COLUMN_REF:
 	case ExpressionClass::LAMBDA_REF:
 	case ExpressionClass::CONSTANT:
@@ -189,6 +223,15 @@ ChildrenView ParsedExpression::ChildrenMutable() {
 			result.Append(check.then_expr);
 		}
 		result.Append(cast_expr.ElseMutable());
+		if (cast_expr.CaseOperandMutable()) {
+			result.Append(cast_expr.CaseOperandMutable());
+		}
+		for (auto &check : cast_expr.SimpleChecksMutable()) {
+			for (auto &alternative : check.when) {
+				result.Append(alternative.expression);
+			}
+			result.Append(check.then_expr);
+		}
 		break;
 	}
 	case ExpressionClass::CAST: {
@@ -291,6 +334,31 @@ ChildrenView ParsedExpression::ChildrenMutable() {
 		}
 		break;
 	}
+	case ExpressionClass::PATTERN: {
+		switch (GetExpressionType()) {
+		case ExpressionType::ALTERNATION: {
+			auto &cast_expr = Cast<AlternationExpression>();
+			result.Append(cast_expr.child_left);
+			result.Append(cast_expr.child_right);
+			break;
+		}
+		case ExpressionType::CONCATENATION:
+			for (auto &child : Cast<ConcatenationExpression>().children) {
+				result.Append(child);
+			}
+			break;
+		case ExpressionType::QUANTIFIER:
+			result.Append(Cast<QuantifiedExpression>().child);
+			break;
+		case ExpressionType::ANCHOR:
+			// an anchor takes no row and has nothing under it
+			break;
+		default:
+			throw NotImplementedException("Unimplemented pattern expression type %s",
+			                              ExpressionTypeToString(GetExpressionType()));
+		}
+		break;
+	}
 	case ExpressionClass::COLUMN_REF:
 	case ExpressionClass::LAMBDA_REF:
 	case ExpressionClass::CONSTANT:
@@ -359,9 +427,29 @@ bool CaseExpression::Equals(const ParsedExpression &other) const {
 	if (!ParsedExpression::Equals(else_expr, other_p.else_expr)) {
 		return false;
 	}
+	if (!ParsedExpression::Equals(case_operand, other_p.case_operand)) {
+		return false;
+	}
+	if (simple_checks.size() != other_p.simple_checks.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < simple_checks.size(); i++) {
+		if (!simple_checks[i].Equals(other_p.simple_checks[i])) {
+			return false;
+		}
+	}
 	return true;
 }
 
+hash_t CaseExpression::Hash() const {
+	hash_t hash = ParsedExpression::Hash();
+	for (auto &arm : simple_checks) {
+		for (auto &alternative : arm.when) {
+			hash = CombineHash(hash, duckdb::Hash<uint32_t>(static_cast<uint32_t>(alternative.comparison_type)));
+		}
+	}
+	return hash;
+}
 
 unique_ptr<ParsedExpression> CaseExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<CaseExpression>(new CaseExpression());
@@ -372,6 +460,10 @@ unique_ptr<ParsedExpression> CaseExpression::Copy() const {
 		copy->case_checks.push_back(std::move(new_check));
 	}
 	copy->else_expr = else_expr ? else_expr->Copy() : nullptr;
+	copy->case_operand = case_operand ? case_operand->Copy() : nullptr;
+	for (auto &arg : simple_checks) {
+		copy->simple_checks.emplace_back(arg.Copy());
+	}
 	copy->CopyBase(*this);
 	return std::move(copy);
 }
@@ -479,7 +571,7 @@ bool LambdaRefExpression::Equals(const ParsedExpression &other) const {
 	if (lambda_idx != other_p.lambda_idx) {
 		return false;
 	}
-	if (column_name != other_p.column_name) {
+	if (column_name != other_p.column_name || column_name.IsSet() != other_p.column_name.IsSet()) {
 		return false;
 	}
 	return true;
@@ -606,6 +698,9 @@ bool FunctionExpression::Equals(const ParsedExpression &other) const {
 			return false;
 		}
 	}
+	if (catalog_owned != other_p.catalog_owned) {
+		return false;
+	}
 	return true;
 }
 
@@ -620,6 +715,7 @@ hash_t FunctionExpression::Hash() const {
 unique_ptr<ParsedExpression> FunctionExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<FunctionExpression>(new FunctionExpression());
 	copy->is_legacy_function_call = is_legacy_function_call;
+	copy->catalog_owned = catalog_owned;
 	copy->qualified_name = qualified_name;
 	copy->filter = filter ? filter->Copy() : nullptr;
 	copy->order_bys = order_bys ? unique_ptr_cast<ResultModifier, OrderModifier>(order_bys->Copy()) : nullptr;
@@ -683,7 +779,7 @@ bool ParameterExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<ParameterExpression>();
-	if (identifier != other_p.identifier) {
+	if (identifier != other_p.identifier || identifier.IsSet() != other_p.identifier.IsSet()) {
 		return false;
 	}
 	return true;
@@ -731,7 +827,7 @@ bool StarExpression::Equals(const ParsedExpression &other) const {
 		return false;
 	}
 	auto &other_p = other.Cast<StarExpression>();
-	if (relation_name != other_p.relation_name) {
+	if (relation_name != other_p.relation_name || relation_name.IsSet() != other_p.relation_name.IsSet()) {
 		return false;
 	}
 	if (exclude_list != other_p.exclude_list) {

@@ -1,6 +1,8 @@
 #include "duckdb/common/operator/convert_to_string.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/types/string_heap.hpp"
+#include "duckdb/common/types/bignum.hpp"
 
 namespace duckdb {
 
@@ -83,6 +85,11 @@ string ConvertToString::Operation(timestamp_ns_t input) {
 	return StandardStringCast(input);
 }
 template <>
+string ConvertToString::Operation(timestamp_ms_t input) {
+	StringHeap heap;
+	return CastFromTimestampMS::Operation(input, heap).GetString();
+}
+template <>
 string ConvertToString::Operation(timestamp_tz_t input) {
 	return StandardStringCast(input);
 }
@@ -93,6 +100,11 @@ string ConvertToString::Operation(timestamp_tz_ns_t input) {
 template <>
 string ConvertToString::Operation(string_t input) {
 	return input.GetString();
+}
+
+template <>
+string ConvertToString::Operation(bignum_t input) {
+	return Bignum::BignumToVarchar(input);
 }
 
 } // namespace duckdb

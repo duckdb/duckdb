@@ -59,8 +59,7 @@ public:
 	//! without one; a host closing a database it opened passes `allow_default_database` to detach it regardless.
 	void DetachDatabase(ClientContext &context, const Identifier &name, OnEntryNotFound if_not_found,
 	                    bool allow_default_database = false);
-	//! Queue the teardown of an external resource from a context that cannot run SQL (e.g. transaction
-	//! rollback, under the transaction lock).
+	//! Queue the teardown of an external resource from a context that cannot run SQL (e.g. transaction rollback).
 	void AddPendingTeardown(unique_ptr<ResourceDeleter> deleter);
 	//! Run queued teardowns, best-effort. Called once no transaction locks are held.
 	void DrainPendingTeardowns();
@@ -70,8 +69,9 @@ public:
 	void DetachResourceBorrowers(ClientContext &context, const string &resource_name);
 	//! Alter operation dispatcher
 	void Alter(ClientContext &context, AlterInfo &info);
-	//! Rollback the attach of a database
-	shared_ptr<AttachedDatabase> DetachInternal(const Identifier &name);
+	//! Rollback the attach of a database, given the database only when its name still refers to it
+	shared_ptr<AttachedDatabase> DetachInternal(const Identifier &name,
+	                                            optional_ptr<AttachedDatabase> database = nullptr);
 	//! Returns a reference to the system catalog
 	Catalog &GetSystemCatalog();
 
@@ -131,6 +131,8 @@ public:
 	}
 	//! Gets a list of all attached database paths
 	vector<string> GetAttachedDatabasePaths();
+	//! Whether the file at the path (or its WAL) belongs to an attached database
+	bool IsAttachedDatabaseFile(ClientContext &context, const string &path);
 
 	shared_ptr<AttachedDatabase> GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name);
 

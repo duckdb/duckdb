@@ -27,4 +27,4 @@ statement ok
 INSERT INTO t40(c0) VALUES ('duckdb');
 
 statement ok
-SELECT * FROM t0, (SELECT 0) as subQuery0 LEFT JOIN (SELECT t0.c0 AS col_1, t1.c0 AS col_2, t2.c1 AS col_3 FROM t1 RIGHT JOIN t2 ON true) as subQuery1 ON true;
+SELECT * FROM t0, (SELECT 0) as subQuery0 LEFT JOIN LATERAL (SELECT t0.c0 AS col_1, t1.c0 AS col_2, t2.c1 AS col_3 FROM t1 RIGHT JOIN t2 ON true) as subQuery1 ON true;

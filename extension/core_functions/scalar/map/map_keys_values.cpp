@@ -1,3 +1,5 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "core_functions/scalar/map_functions.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -52,6 +54,7 @@ static unique_ptr<BaseStatistics> MapValuesStats(ClientContext &, FunctionStatis
 	}
 	auto result = ListStats::CreateEmpty(input.expr.GetReturnType());
 	result.CopyValidity(input.child_stats[0]);
+	ListStats::SetLengthData(result, ListStats::GetLengthData(input.child_stats[0]));
 	ListStats::GetChildStats(result).Copy(StructStats::GetChildStats(entry_stats, 1));
 	return result.ToUnique();
 }

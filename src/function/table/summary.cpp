@@ -1,7 +1,9 @@
 #include "duckdb/function/table/summary.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 // this function makes not that much sense on its own but is a demo for table-parameter table-producing functions
 
@@ -42,7 +44,8 @@ static OperatorResultType SummaryFunction(ExecutionContext &context, TableFuncti
 }
 
 void SummaryTableFunction::RegisterFunction(BuiltinFunctions &set) {
-	TableFunction summary_function("summary", {LogicalType::TABLE}, nullptr, SummaryFunctionBind);
+	TableFunction summary_function("summary", FunctionSignature().AddPositionalOnly("input", LogicalType::TABLE),
+	                               nullptr, SummaryFunctionBind);
 	summary_function.in_out_function = SummaryFunction;
 	set.AddFunction(summary_function);
 }

@@ -86,9 +86,13 @@ unique_ptr<Expression> StringPrefixRule::Apply(LogicalOperator &op, vector<refer
 			return RewriteAsNull(comparison);
 		}
 		num_characters = count.GetValue<int64_t>();
-		// Left counts from the end for negative values. Larger values must preserve the error.
-		if (num_characters < 0 || num_characters > NumericLimits<uint32_t>::Maximum()) {
+		// left counts from the end for negative values
+		if (num_characters < 0) {
 			return nullptr;
+		}
+		// a count above the maximum string size covers any string, so this compares the entire string
+		if (num_characters > NumericLimits<uint32_t>::Maximum()) {
+			return RewriteAsEquality(std::move(children[0]), constant.GetValue());
 		}
 	} else if (function_name == "substring" || function_name == "substr") {
 		D_ASSERT(children.size() == 2 || children.size() == 3);
@@ -176,6 +180,10 @@ unique_ptr<Expression> InstrPrefixRule::Apply(LogicalOperator &op, vector<refere
 
 	// If requested position is 1, rewrite as prefix comparison.
 	if (position.GetValue().IsNull() || position.GetValue().GetValue<int64_t>() != 1) {
+		return nullptr;
+	}
+	// prefix with a NULL needle binds to a NULL constant, not to a function
+	if (needle.GetValue().IsNull()) {
 		return nullptr;
 	}
 

@@ -63,9 +63,9 @@ public:
 		return query_location.IsValid();
 	}
 
-	//! Returns true if the expression has a non-empty alias
+	//! Returns true if the expression has an alias (which can be the empty identifier)
 	bool HasAlias() const {
-		return !alias.empty();
+		return alias.IsSet();
 	}
 
 	//! Returns the alias of the expression
@@ -90,7 +90,7 @@ protected:
 	//! The expression class of the node
 	ExpressionClass expression_class;
 
-	//! The alias of the expression,
+	//! The alias of the expression (unset if the expression has no alias)
 	Identifier alias;
 
 	//! The source location in the query (if any)
@@ -148,7 +148,7 @@ public:
 	template <class TARGET>
 	TARGET &Cast() {
 		if (expression_class != TARGET::TYPE) {
-			throw InternalException("Failed to cast expression to type - expression type mismatch");
+			InternalException::Throw("Failed to cast expression to type - expression type mismatch");
 		}
 		return reinterpret_cast<TARGET &>(*this);
 	}
@@ -156,7 +156,7 @@ public:
 	template <class TARGET>
 	const TARGET &Cast() const {
 		if (expression_class != TARGET::TYPE) {
-			throw InternalException("Failed to cast expression to type - expression type mismatch");
+			InternalException::Throw("Failed to cast expression to type - expression type mismatch");
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}

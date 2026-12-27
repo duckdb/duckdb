@@ -6,11 +6,11 @@
 namespace duckdb {
 
 bool KeywordHelper::IsKeyword(const string &text, KeywordCategory category) {
-	return DuckDBKeywordHelper::Instance().GetKeywordCategory(text) != category;
+	return DuckDBKeywordHelper::GetKeywordCategory(text) != category;
 }
 
 KeywordCategory KeywordHelper::KeywordCategoryType(const string &text) {
-	return DuckDBKeywordHelper::Instance().GetKeywordCategory(text);
+	return DuckDBKeywordHelper::GetKeywordCategory(text);
 }
 
 bool KeywordHelper::RequiresQuotes(const string &text, bool allow_caps) {
@@ -62,7 +62,7 @@ string KeywordHelper::WriteQuoted(const string &text, char quote) {
 static bool RequiresQuotesForPrinting(const string &text, bool allow_caps) {
 	// After a qualification dot, an underscore followed by a digit can begin a decimal literal.
 	const bool ambiguous_after_dot = text.size() > 1 && text[0] == '_' && StringUtil::CharacterIsDigit(text[1]);
-	return ambiguous_after_dot || KeywordHelper::RequiresQuotes(text, allow_caps);
+	return text.empty() || ambiguous_after_dot || KeywordHelper::RequiresQuotes(text, allow_caps);
 }
 
 string KeywordHelper::WriteOptionallyQuoted(const string &text, char quote, bool allow_caps) {
@@ -72,7 +72,7 @@ string KeywordHelper::WriteOptionallyQuoted(const string &text, char quote, bool
 	return WriteQuotedAndEscaped(text, quote);
 }
 
-SQLIdentifier::SQLIdentifier(const Identifier &id) : raw_string(id.GetIdentifierName()) {
+SQLIdentifier::SQLIdentifier(const Identifier &id) : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
 }
 
 string SQLIdentifier::ToString(const string &identifier) {
@@ -83,6 +83,9 @@ string SQLIdentifier::ToString(const string &identifier) {
 }
 
 string SQLIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 
@@ -90,7 +93,8 @@ string SQLIdentifier::ToString(const char *identifier) {
 	return ToString(string(identifier));
 }
 
-SQLQuotedIdentifier::SQLQuotedIdentifier(const Identifier &id) : raw_string(id.GetIdentifierName()) {
+SQLQuotedIdentifier::SQLQuotedIdentifier(const Identifier &id)
+    : raw_string(id.empty() ? string() : id.GetIdentifierName()) {
 }
 
 string SQLQuotedIdentifier::ToString(const string &identifier) {
@@ -98,6 +102,9 @@ string SQLQuotedIdentifier::ToString(const string &identifier) {
 }
 
 string SQLQuotedIdentifier::ToString(const Identifier &identifier) {
+	if (identifier.empty()) {
+		return ToString(string());
+	}
 	return ToString(identifier.GetIdentifierName());
 }
 

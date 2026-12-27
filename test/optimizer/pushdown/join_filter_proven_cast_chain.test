@@ -1,0 +1,88 @@
+# name: test/optimizer/pushdown/join_filter_proven_cast_chain.test
+# description: Proven probe casts still simplify redundant integral cast chains in runtime filters
+# group: [pushdown]
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,compressed_materialization';
+
+statement ok
+SET dynamic_or_filter_threshold=0;
+
+statement ok
+CREATE TABLE probe AS SELECT i::BIGINT k, (i % 97)::BIGINT m FROM range(200000) t(i);
+
+statement ok
+CREATE TABLE keys AS SELECT (i * 17)::INTEGER k, ((i * 17) % 97)::INTEGER m FROM range(2048) t(i);
+
+statement ok
+INSERT INTO probe VALUES (NULL,0),(0,NULL),(NULL,NULL);
+
+statement ok
+INSERT INTO keys VALUES (NULL,0),(0,NULL),(NULL,NULL);
+
+# Both keys have narrow runtime ranges, and the raw scan values fit INTEGER.
+statement ok
+BEGIN;
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+statement ok
+CALL truncate_duckdb_logs();
+
+query II
+SELECT count(*),sum(p.k)
+FROM probe p JOIN keys b ON p.k::INTEGER::BIGINT=b.k::BIGINT AND p.m::INTEGER::BIGINT=b.m::BIGINT;
+----
+2048	35634176
+
+statement ok
+CALL disable_logging();
+
+# The proof must not leave a narrowing/widening round trip in the filter.
+query II
+SELECT count(*) = CASE WHEN current_setting('debug_disable_optimizer') OR current_setting('debug_verify_serializer')
+                      THEN 0 ELSE 2 END,
+       coalesce(bool_and(info.input_expression = '#0'), count(*) = 0)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='PublishRuntimeFilter' AND info.kind='PREFIX_RANGE';
+----
+true	true
+
+statement ok
+COMMIT;
+
+# Null-safe joins preserve the matching NULL keys.
+query II
+SELECT count(*),sum(p.k)
+FROM probe p JOIN keys b
+ON p.k::INTEGER IS NOT DISTINCT FROM b.k AND p.m::INTEGER IS NOT DISTINCT FROM b.m;
+----
+2051	35634176
+
+# A selective first key does not establish that the other key matches.
+query I
+SELECT count(*) FROM probe p JOIN keys b ON p.k::INTEGER=b.k AND p.m::INTEGER=b.m+1;
+----
+0
+
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO probe VALUES (1099511627776,0);
+
+# A runtime range must not hide the original narrowing-cast error.
+statement error
+SELECT count(*) FROM probe p JOIN keys b ON p.k::INTEGER=b.k AND p.m::INTEGER=b.m;
+----
+<REGEX>:Conversion Error:.*out of range.*
+
+statement ok
+ROLLBACK;
+
+statement ok
+RESET disabled_optimizers;
+
+statement ok
+RESET dynamic_or_filter_threshold;

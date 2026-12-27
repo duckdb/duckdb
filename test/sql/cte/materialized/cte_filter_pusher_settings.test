@@ -1,0 +1,71 @@
+# name: test/sql/cte/materialized/cte_filter_pusher_settings.test
+# description: CTE producer restrictions require both cte_filter_pusher and filter_pushdown
+# group: [materialized]
+
+statement ok
+CREATE TABLE cte_settings_source AS SELECT i FROM range(100) t(i);
+
+statement ok
+SET explain_output='optimized_only';
+
+# With both optimizers enabled, combine the consumers' predicates at the producer.
+query II
+EXPLAIN WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
+SELECT count(*) FROM (
+    SELECT i FROM cte WHERE i=3
+    UNION ALL
+    SELECT i FROM cte WHERE i=7
+);
+----
+logical_opt	<REGEX>:.*Expressions: \(i = 3\) OR \(i = 7\).*
+
+query I
+WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
+SELECT count(*) FROM (
+    SELECT i FROM cte WHERE i=3
+    UNION ALL
+    SELECT i FROM cte WHERE i=7
+);
+----
+2
+
+# Producer restriction is part of ordinary filter pushdown. Either switch disables
+# the combined producer predicate, while the consumers still return the same rows.
+foreach disabled cte_filter_pusher filter_pushdown cte_filter_pusher,filter_pushdown
+
+statement ok
+SET disabled_optimizers='{disabled}';
+
+query II
+EXPLAIN WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
+SELECT count(*) FROM (
+    SELECT i FROM cte WHERE i=3
+    UNION ALL
+    SELECT i FROM cte WHERE i=7
+);
+----
+logical_opt	<!REGEX>:.* OR .*
+
+query I
+WITH cte AS MATERIALIZED (SELECT * FROM cte_settings_source)
+SELECT count(*) FROM (
+    SELECT i FROM cte WHERE i=3
+    UNION ALL
+    SELECT i FROM cte WHERE i=7
+);
+----
+2
+
+endloop
+
+# Disabling only CTE coordination leaves ordinary scan filter pushdown enabled.
+statement ok
+SET disabled_optimizers='cte_filter_pusher';
+
+query II
+EXPLAIN SELECT i FROM cte_settings_source WHERE i=3;
+----
+logical_opt	<REGEX>:.*Filters: i = 3.*
+
+statement ok
+RESET disabled_optimizers;

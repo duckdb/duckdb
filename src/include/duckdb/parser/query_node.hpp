@@ -38,12 +38,23 @@ struct CommonTableExpressionInfo;
 class CommonTableExpressionMap {
 public:
 	CommonTableExpressionMap();
+	CommonTableExpressionMap(CommonTableExpressionMap &&other) noexcept;
+	CommonTableExpressionMap &operator=(CommonTableExpressionMap &&other) noexcept;
+	~CommonTableExpressionMap();
 
 	InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>> map;
+	//! Macros defined in the WITH clause (WITH MACRO f(x) AS ...)
+	vector<CommonTableExpressionMacro> macros;
 
 public:
+	//! Whether the WITH clause defines neither CTEs nor macros
+	bool Empty() const {
+		return map.empty() && macros.empty();
+	}
 	string ToString() const;
 	CommonTableExpressionMap Copy() const;
+	//! Throws when the target storage version cannot store the macros
+	const vector<CommonTableExpressionMacro> &GetMacrosForSerialization(Serializer &serializer) const;
 
 	void Serialize(Serializer &serializer) const;
 	static CommonTableExpressionMap Deserialize(Deserializer &deserializer);
@@ -72,13 +83,15 @@ public:
 	//! Create a copy of this QueryNode
 	virtual unique_ptr<QueryNode> Copy() const = 0;
 
-	string ResultModifiersToString() const;
-
-	//! Adds a distinct modifier to the query node
-	void AddDistinct();
+	//! Appends the result modifiers to the printed node. Modifiers that do not fit one ORDER BY / LIMIT BY / LIMIT /
+	//! OFFSET level were written behind a parenthesized select. The levels in front of them are printed in parentheses
+	//! again, so that the printed statement parses back to this node.
+	string ResultModifiersToString(const string &node) const;
 
 	virtual void Serialize(Serializer &serializer) const;
 	static unique_ptr<QueryNode> Deserialize(Deserializer &deserializer);
+	//! Throws a SerializationException if a deserialized query node does not have a valid shape
+	static void VerifyDeserialized(const unique_ptr<QueryNode> &node);
 
 protected:
 	//! Copy base QueryNode properties from another expression to this one,
@@ -89,7 +102,7 @@ public:
 	template <class TARGET>
 	TARGET &Cast() {
 		if (type != TARGET::TYPE) {
-			throw InternalException("Failed to cast query node to type - query node type mismatch");
+			InternalException::Throw("Failed to cast query node to type - query node type mismatch");
 		}
 		return reinterpret_cast<TARGET &>(*this);
 	}
@@ -97,7 +110,7 @@ public:
 	template <class TARGET>
 	const TARGET &Cast() const {
 		if (type != TARGET::TYPE) {
-			throw InternalException("Failed to cast query node to type - query node type mismatch");
+			InternalException::Throw("Failed to cast query node to type - query node type mismatch");
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}

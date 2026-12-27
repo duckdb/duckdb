@@ -30,7 +30,7 @@ string SetOperationNode::ToString() const {
 		}
 		result += " (" + children[i]->ToString() + ")";
 	}
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SetOperationNode::Equals(const QueryNode *other_p) const {
@@ -86,6 +86,12 @@ SetOperationNode::SetOperationNode(SetOperationType setop_type, unique_ptr<Query
 	}
 	if (children.size() < 2) {
 		throw SerializationException("SetOperationNode must have at least two children");
+	}
+	if (children.size() > 2 && setop_type != SetOperationType::UNION && setop_type != SetOperationType::UNION_BY_NAME) {
+		throw SerializationException("SetOperationNode must have exactly two children, except for UNION");
+	}
+	if (setop_type == SetOperationType::NONE) {
+		throw SerializationException("SetOperationNode must have a set operation type");
 	}
 	for (auto &child : children) {
 		if (!child) {

@@ -1,6 +1,8 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -68,8 +70,11 @@ void DuckDBEvictionQueuesFunction(ClientContext &context, TableFunctionInput &da
 }
 
 void DuckDBEvictionQueuesFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_eviction_queues", {}, DuckDBEvictionQueuesFunction, DuckDBEvictionQueuesBind,
-	                              DuckDBEvictionQueuesInit));
+	TableFunction eviction_queues_fun("duckdb_eviction_queues", {}, DuckDBEvictionQueuesFunction,
+	                                  DuckDBEvictionQueuesBind, DuckDBEvictionQueuesInit);
+	// reads live buffer manager state
+	eviction_queues_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(eviction_queues_fun));
 }
 
 } // namespace duckdb

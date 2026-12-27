@@ -1,0 +1,37 @@
+# name: test/sql/types/geo/geometry_shred_filter.test
+# description: Filter CRS-typed geometries stored in shredded list segments
+# group: [geo]
+
+load {TEST_DIR}/geometry_shred_filter.db readwrite v1.5.0
+
+statement ok
+SET geometry_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE geoms (g GEOMETRY('OGC:CRS84'));
+
+statement ok
+INSERT INTO geoms VALUES (NULL), ('MULTIPOINT (1 2, 3 4)');
+
+statement ok
+CHECKPOINT;
+
+query T
+SELECT segment_type FROM pragma_storage_info('geoms') WHERE column_path = '[0]';
+----
+STRUCT(x DOUBLE, y DOUBLE)[]
+
+query I
+SELECT rowid FROM geoms WHERE g IS NULL;
+----
+0
+
+query I
+SELECT rowid FROM geoms WHERE g IS NOT NULL;
+----
+1
+
+query I
+SELECT rowid FROM geoms WHERE ST_AsText(g) <> '';
+----
+1
