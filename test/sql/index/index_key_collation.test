@@ -87,8 +87,8 @@ restart
 statement ok
 RESET default_collation;
 
-# Under binary order: least('B', 'a') = 'B', least('a', 'b') = 'a' (distinct);
-# greatest('B', 'a') = 'a', greatest('a', 'b') = 'b' (distinct) -> insert succeeds
+# Under binary order, least('B', 'a') = 'B' and least('a', 'b') = 'a' are distinct.
+# Similarly greatest('B', 'a') = 'a' and greatest('a', 'b') = 'b' are distinct, so the insert succeeds.
 statement ok
 INSERT INTO lg VALUES ('a', 'b');
 
@@ -103,3 +103,16 @@ SELECT least(a, b) AS k, count(*) AS n FROM lg GROUP BY k ORDER BY k;
 ----
 B	1
 a	1
+
+# Index keys on least/greatest also ignore explicit column collations to match stored keys.
+statement ok
+CREATE TABLE names(a VARCHAR COLLATE NOCASE, b VARCHAR COLLATE NOCASE);
+
+statement ok
+CREATE UNIQUE INDEX u_names ON names(least(a, b));
+
+statement ok
+INSERT INTO names VALUES ('Bob', 'alice');
+
+statement ok
+INSERT INTO names VALUES ('alice', 'zoe');

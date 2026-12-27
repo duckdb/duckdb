@@ -5,6 +5,8 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/serializer/deserializer.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
@@ -384,8 +386,8 @@ unique_ptr<FunctionLocalState> LeastGreatestCollationInit(ExpressionState &state
 	                                              children.size());
 }
 
-//! Compares the collated arguments, but returns the original argument: a collation can map distinct values to the
-//! same key (e.g. 'a' and 'A' under NOCASE)
+//! Compares the collated arguments, but returns the original argument. A collation can map distinct values to the
+//! same key (e.g. 'a' and 'A' under NOCASE).
 template <class OP>
 void LeastGreatestCollationFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	if (args.ColumnCount() == 1) {
@@ -609,28 +611,42 @@ void LeastGreatestResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	bound_function.SetReturnType(child_type);
 }
 
+template <class LEAST_GREATER_OP>
+void SetLeastGreatestCollationKernel(BoundScalarFunction &function) {
+	function.SetFunctionCallback(LeastGreatestCollationFunction<typename LEAST_GREATER_OP::OP>);
+	function.SetInitStateCallback(LeastGreatestCollationInit);
+	// the child min/max do not follow the collation order
+	function.SetStatisticsCallback(nullptr);
+}
+
+void LeastGreatestCollationSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
+                                     const BoundScalarFunction &) {
+	serializer.WriteProperty(100, "collation", bind_data->Cast<LeastGreatestCollationData>().collation);
+}
+
+template <class LEAST_GREATER_OP>
+unique_ptr<FunctionData> LeastGreatestCollationDeserialize(Deserializer &deserializer, BoundScalarFunction &function) {
+	auto collation = deserializer.ReadProperty<unique_ptr<Expression>>(100, "collation");
+	SetLeastGreatestCollationKernel<LEAST_GREATER_OP>(function);
+	return make_uniq<LeastGreatestCollationData>(std::move(collation));
+}
+
 //! Types with a collation (e.g. collated VARCHAR) are compared through it, like comparisons and ORDER BY. INTERVAL
 //! and TIMETZ, also inside nested types, are already compared by their logical value (see LeastGreatestResolveTypes)
 template <class LEAST_GREATER_OP>
 unique_ptr<FunctionData> LeastGreatestBind(BindScalarFunctionInput &input) {
 	auto &bound_function = input.GetBoundFunction();
 	auto child_type = bound_function.GetReturnType();
-	if (SortKeyOrderDiffers(child_type)) {
-		return nullptr;
-	}
 	unique_ptr<Expression> collation = make_uniq<BoundReferenceExpression>(child_type, 0ULL);
-	auto collation_type = CollationType::ALL_COLLATIONS;
-	if (input.HasBinder() && input.GetBinder().IsBindingIndexKey()) {
-		// index keys only use explicit collations, the default collation would change them
-		collation_type = CollationType::EXPLICIT_COLLATIONS;
-	}
-	if (!ExpressionBinder::PushCollation(input.GetClientContext(), collation, child_type, collation_type)) {
+	// Index keys use neither collations nor comparison keys because stored keys were computed without them.
+	// A deserialized plan is bound without a binder and reads its collation from the plan.
+	if (SortKeyOrderDiffers(child_type) || !input.HasBinder() || input.GetBinder().IsBindingIndexKey() ||
+	    !ExpressionBinder::PushCollation(input.GetClientContext(), collation, child_type)) {
+		bound_function.SetSerializeCallback(nullptr);
+		bound_function.SetDeserializeCallback(nullptr);
 		return nullptr;
 	}
-	bound_function.SetFunctionCallback(LeastGreatestCollationFunction<typename LEAST_GREATER_OP::OP>);
-	bound_function.SetInitStateCallback(LeastGreatestCollationInit);
-	// the child min/max do not follow the collation order
-	bound_function.SetStatisticsCallback(nullptr);
+	SetLeastGreatestCollationKernel<LEAST_GREATER_OP>(bound_function);
 	return make_uniq<LeastGreatestCollationData>(std::move(collation));
 }
 
@@ -641,6 +657,8 @@ ScalarFunction GetLeastGreatestFunction() {
 	                   FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetResolveTypesCallback(LeastGreatestResolveTypes<OP>);
 	fun.SetBindCallback(LeastGreatestBind<OP>);
+	fun.SetSerializeCallback(LeastGreatestCollationSerialize);
+	fun.SetDeserializeCallback(LeastGreatestCollationDeserialize<OP>);
 	return fun;
 }
 

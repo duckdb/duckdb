@@ -111,3 +111,19 @@ query II
 SELECT least('10'::BIT, '1'::BIT), least(['10'::BIT], ['1'::BIT]);
 ----
 1	[1]
+
+# Collation bind data must survive plan serialization (e.g. view + window optimizer copies).
+statement ok
+CREATE TABLE people(name VARCHAR);
+
+statement ok
+INSERT INTO people VALUES ('Zoe'), ('nina'), ('adam');
+
+statement ok
+CREATE VIEW v_people AS SELECT name FROM people;
+
+query II rowsort
+SELECT name, count(*) OVER () AS n FROM v_people WHERE least(name COLLATE nocase, 'm') = 'm';
+----
+Zoe	2
+nina	2
