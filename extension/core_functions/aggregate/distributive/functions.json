@@ -60,21 +60,21 @@
         "name": "bit_and",
         "parameters": "arg",
         "description": "Returns the bitwise AND of all bits in a given expression.",
-        "example": "bit_and(arg)",
+        "example": "bit_and(1 << n_regionkey)",
         "type": "aggregate_function_set"
     },
     {
         "name": "bit_or",
         "parameters": "arg",
         "description": "Returns the bitwise OR of all bits in a given expression.",
-        "example": "bit_or(arg)",
+        "example": "bit_or(1 << n_regionkey)",
         "type": "aggregate_function_set"
     },
     {
         "name": "bit_xor",
         "parameters": "arg",
         "description": "Returns the bitwise XOR of all bits in a given expression.",
-        "example": "bit_xor(arg)",
+        "example": "bit_xor(o_orderkey)",
         "type": "aggregate_function_set"
     },
     {
@@ -139,7 +139,7 @@
         "name": "product",
         "parameters": "arg",
         "description": "Calculates the product of all tuples in arg.",
-        "example": "product(arg)",
+        "example": "product(r_regionkey + 1)",
         "type": "aggregate_function"
     },
     {

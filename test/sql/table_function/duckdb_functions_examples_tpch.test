@@ -53,8 +53,6 @@ examples AS (
     WHERE function_name NOT LIKE '\_\_%' ESCAPE '\'
       -- debug function: its example needs a table with an ART index
       AND function_name != 'index_key'
-      -- no TPC-H column fits: TPC-H has no bit mask column, and no column whose product is meaningful
-      AND function_name NOT IN ('bit_and', 'bit_or', 'bit_xor', 'product')
       -- takes the state of an aggregate exported with EXPORT_STATE, which is out of scope
       AND function_name NOT IN ('combine', 'combine_aggr', 'finalize')
 ),
@@ -101,7 +99,9 @@ argument_fits AS (
     SELECT a.function_name, a.example, a.pos, o.overload,
            coalesce(o.parameter_types[a.pos], o.varargs) AS param_type,
            CASE
-               WHEN coalesce(o.parameter_types[a.pos], o.varargs) IN ('ANY', 'T') THEN true
+               -- ANY and the template types (T, K, V, ...) take any type
+               WHEN coalesce(o.parameter_types[a.pos], o.varargs) = 'ANY'
+                 OR regexp_matches(coalesce(o.parameter_types[a.pos], o.varargs), '^[A-Z]$') THEN true
                WHEN a.cast_type IS NOT NULL THEN upper(a.cast_type) = coalesce(o.parameter_types[a.pos], o.varargs)
                ELSE coalesce((
                    SELECT bool_or(c.fits)
@@ -129,6 +129,13 @@ problems AS (
     UNION ALL
     SELECT function_name, example, 'column name in several tables: ' || column_name
     FROM column_refs JOIN tpch USING (column_name) WHERE n_tables > 1
+    UNION ALL
+    SELECT DISTINCT a.function_name, a.example, 'no overload takes ' || a.n_args || ' arguments'
+    FROM arguments a
+    WHERE NOT EXISTS (
+        SELECT 1 FROM overloads o
+        WHERE o.function_name = a.function_name
+          AND (len(o.parameter_types) = a.n_args OR (o.varargs IS NOT NULL AND a.n_args >= len(o.parameter_types))))
     UNION ALL
     SELECT function_name, example, 'no overload takes these column types'
     FROM (SELECT function_name, example, overload, bool_and(fits) AS all_fit FROM argument_fits GROUP BY ALL)

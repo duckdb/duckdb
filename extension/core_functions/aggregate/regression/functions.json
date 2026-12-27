@@ -58,7 +58,7 @@
     {
         "name": "regr_sxy",
         "parameters": "y,x",
-        "description": "Returns the population covariance of input values",
+        "description": "Returns the sum of products of the deviations from the mean of the independent and the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * covar_pop(y, x)`, where x is the independent variable and y is the dependent variable.",
         "example": "regr_sxy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXYFun"

@@ -113,7 +113,7 @@ struct BitAndFun {
 	static constexpr const char *Name = "bit_and";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise AND of all bits in a given expression.";
-	static constexpr const char *Example = "bit_and(arg)";
+	static constexpr const char *Example = "bit_and(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -123,7 +123,7 @@ struct BitOrFun {
 	static constexpr const char *Name = "bit_or";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise OR of all bits in a given expression.";
-	static constexpr const char *Example = "bit_or(arg)";
+	static constexpr const char *Example = "bit_or(1 << n_regionkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -133,7 +133,7 @@ struct BitXorFun {
 	static constexpr const char *Name = "bit_xor";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the bitwise XOR of all bits in a given expression.";
-	static constexpr const char *Example = "bit_xor(arg)";
+	static constexpr const char *Example = "bit_xor(o_orderkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -241,7 +241,7 @@ struct ProductFun {
 	static constexpr const char *Name = "product";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Calculates the product of all tuples in arg.";
-	static constexpr const char *Example = "product(arg)";
+	static constexpr const char *Example = "product(r_regionkey + 1)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
