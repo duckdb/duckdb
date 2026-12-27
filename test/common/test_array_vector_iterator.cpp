@@ -1,8 +1,13 @@
 #include "catch.hpp"
+#include "duckdb.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/function_binder.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 
 namespace duckdb {
 
@@ -100,6 +105,56 @@ TEST_CASE("Array vector iterator", "[vector_iterator]") {
 		REQUIRE(values[1].GetDataUnsafe() == values[0].GetDataUnsafe() + 3);
 		REQUIRE(values[1].GetDataUnsafe()[2] == 6);
 	}
+}
+
+TEST_CASE("Array vector iterator with dictionary elements", "[vector_iterator]") {
+	const auto type = LogicalType::ARRAY(LogicalType::FLOAT, 3);
+	Vector elements(LogicalType::FLOAT, 2);
+	elements.SetValue(0, Value::FLOAT(1));
+	elements.SetValue(1, Value::FLOAT(2));
+	FlatVector::SetSize(elements, count_t(2));
+	SelectionVector sel(6);
+	for (idx_t i = 0; i < 6; i++) {
+		sel.set_index(i, i % 2);
+	}
+
+	DuckDB db;
+	Connection con(db);
+	con.BeginTransaction();
+	DataChunk input;
+	input.Initialize(*con.context, {type});
+	ArrayVector::GetChildMutable(input.data[0]).Slice(elements, sel, 6);
+	input.SetCardinality(2);
+
+	SECTION("Iterator") {
+		auto values = input.data[0].Values<VectorArrayType<float>>();
+		REQUIRE(!values.CanReadAllInPlace());
+		REQUIRE(!values[0].TryGetData());
+		REQUIRE(values[0].GetChildValue(0).GetValue() == 1);
+		REQUIRE(values[0].GetChildValue(1).GetValue() == 2);
+		REQUIRE(values[1].GetChildValue(0).GetValue() == 2);
+		REQUIRE(values[1].GetChildValue(1).GetValue() == 1);
+	}
+	SECTION("Array functions") {
+		auto evaluate = [&](const char *name, const LogicalType &return_type) {
+			vector<unique_ptr<Expression>> children;
+			children.push_back(make_uniq<BoundReferenceExpression>(type, 0));
+			children.push_back(make_uniq<BoundReferenceExpression>(type, 0));
+			auto function = FunctionBinder(*con.context).BindScalarFunction(DEFAULT_SCHEMA, name, std::move(children));
+			REQUIRE(function->GetReturnType() == return_type);
+			ExpressionExecutor executor(*con.context, *function);
+			Vector result(return_type);
+			executor.ExecuteExpression(input, result);
+			return vector<Value> {result.GetValue(0), result.GetValue(1)};
+		};
+		// the arrays are [1, 2, 1] and [2, 1, 2]
+		REQUIRE(evaluate("array_inner_product", LogicalType::FLOAT) ==
+		        vector<Value> {Value::FLOAT(6), Value::FLOAT(9)});
+		REQUIRE(evaluate("array_distance", LogicalType::FLOAT) == vector<Value> {Value::FLOAT(0), Value::FLOAT(0)});
+		const auto zeros = Value::ARRAY(LogicalType::FLOAT, {Value::FLOAT(0), Value::FLOAT(0), Value::FLOAT(0)});
+		REQUIRE(evaluate("array_cross_product", type) == vector<Value> {zeros, zeros});
+	}
+	con.Rollback();
 }
 
 TEST_CASE("Array vector iterator with nested elements", "[vector_iterator]") {
