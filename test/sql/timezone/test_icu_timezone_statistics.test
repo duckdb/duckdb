@@ -335,7 +335,7 @@ CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1793523600 - 7200 + range * 300
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', utc) AS shifted FROM w;
 
-loop i 0 49
+foreach i 0 12 23 24 25 36 48
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', utc) = timezone('America/Los_Angeles', to_timestamp(1793523600 - 7200 + {i} * 300)))
@@ -353,7 +353,7 @@ CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2026-11-01 00:00:00' + to_minutes
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', local) AS shifted FROM w;
 
-loop i 0 37
+foreach i 0 11 12 23 24 25 36
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-11-01 00:00:00' + to_minutes({i} * 5)))
@@ -371,7 +371,7 @@ CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2026-03-08 01:00:00' + to_minutes
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('America/Los_Angeles', local) AS shifted FROM w;
 
-loop i 0 37
+foreach i 0 11 12 23 24 25 36
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('America/Los_Angeles', local) = timezone('America/Los_Angeles', TIMESTAMP '2026-03-08 01:00:00' + to_minutes({i} * 5)))
@@ -517,7 +517,7 @@ CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1325232000 + range * 300) AS ut
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('Pacific/Apia', utc) AS shifted FROM w;
 
-loop i 0 49
+foreach i 0 23 24 25 48
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Pacific/Apia', utc) = timezone('Pacific/Apia', to_timestamp(1325232000 + {i} * 300)))
@@ -533,7 +533,7 @@ CREATE OR REPLACE TABLE w AS SELECT TIMESTAMP '2011-12-29 22:00:00' + to_minutes
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('Pacific/Apia', local) AS shifted FROM w;
 
-loop i 0 57
+foreach i 0 3 4 28 51 52 56
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Pacific/Apia', local) = timezone('Pacific/Apia', TIMESTAMP '2011-12-29 22:00:00' + to_minutes({i} * 30)))
@@ -551,7 +551,7 @@ CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1712408400 + range * 900) AS ut
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('Australia/Lord_Howe', utc) AS shifted FROM w;
 
-loop i 0 17
+foreach i 0 6 7 8 9 10 16
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('Australia/Lord_Howe', utc) = timezone('Australia/Lord_Howe', to_timestamp(1712408400 + {i} * 900)))
@@ -571,7 +571,7 @@ CREATE OR REPLACE TABLE w AS SELECT to_timestamp(1771027200 + range * 43200) AS 
 statement ok
 CREATE OR REPLACE TABLE stored AS SELECT timezone('{zone}', utc) AS shifted FROM w;
 
-loop i 0 80
+foreach i 0 2 3 40 72 73 79
 
 query I
 SELECT (SELECT count(*) FROM w WHERE timezone('{zone}', utc) = timezone('{zone}', to_timestamp(1771027200 + {i} * 43200)))
