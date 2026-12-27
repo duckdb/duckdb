@@ -281,7 +281,7 @@ CALL truncate_duckdb_logs()
 
 # a device has no stable storage to sync to
 statement ok
-COPY (SELECT 42 AS i) TO '/dev/null' (FORMAT csv, FSYNC)
+COPY (SELECT 42 AS i) TO '/dev/zero' (FORMAT csv, FSYNC)
 
 query I
 SELECT count(*) FROM duckdb_logs_parsed('FileSystem') WHERE op = 'SYNC' AND path LIKE '/dev%'
