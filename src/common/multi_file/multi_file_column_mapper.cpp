@@ -25,7 +25,6 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/common/type_visitor.hpp"
 
 namespace duckdb {
 
@@ -264,33 +263,22 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                    const ColumnIndex &global_index);
 
-//! Whether a listed field is read without the fields the schema leaves out, which are then typed as untyped NULLs
-static bool MaskUnlistedFields(const MultiFileColumnDefinition &global_column, MultiFileColumnDefinition &local_column,
-                               const ColumnMapper &mapper) {
+//! Type the fields that the mapping of the listed fields does not read as untyped NULLs
+static void MaskUnlistedFields(MultiFileColumnDefinition &local_column, const vector<ColumnIndex> &listed_indexes) {
 	auto &children = local_column.children;
 	vector<bool> listed(children.size());
-	bool has_listed = false;
-	for (auto &global_child : global_column.children) {
-		auto local_idx = mapper.Find(global_child);
-		if (!local_idx.IsValid() || listed[local_idx.GetIndex()]) {
+	for (auto &index : listed_indexes) {
+		if (listed[index.GetPrimaryIndex()]) {
 			continue;
 		}
-		auto &child = children[local_idx.GetIndex()];
-		if (child.type.id() == LogicalTypeId::STRUCT) {
-			listed[local_idx.GetIndex()] = MaskUnlistedFields(global_child, child, *mapper.Create(child.children));
-		} else {
-			// a list or a map is read whole, with every field of the structs in it
-			listed[local_idx.GetIndex()] =
-			    child.type.id() != LogicalTypeId::SQLNULL && !TypeVisitor::Contains(child.type, LogicalTypeId::STRUCT);
-		}
-		has_listed = has_listed || listed[local_idx.GetIndex()];
+		listed[index.GetPrimaryIndex()] = true;
+		MaskUnlistedFields(children[index.GetPrimaryIndex()], index.GetChildIndexes());
 	}
-	for (idx_t i = 0; has_listed && i < children.size(); i++) {
+	for (idx_t i = 0; !listed_indexes.empty() && i < children.size(); i++) {
 		if (!listed[i]) {
 			children[i].type = LogicalType::SQLNULL;
 		}
 	}
-	return has_listed;
 }
 
 //! Whether a struct holds a scalar at any depth of its struct children
@@ -329,6 +317,13 @@ static ColumnIndex SelectValidityChild(const MultiFileColumnDefinition &local_co
 		}
 	}
 	for (idx_t i = 0; i < children.size(); i++) {
+		if ((children[i].type.id() == LogicalTypeId::LIST || children[i].type.id() == LogicalTypeId::MAP) &&
+		    !children[i].children.empty()) {
+			// of a list or a map one field is read as well, chosen by the same order
+			vector<ColumnIndex> nested_child;
+			nested_child.push_back(SelectValidityChild(children[i]));
+			return ColumnIndex(i, std::move(nested_child));
+		}
 		// the reader of an untyped NULL cannot skip rows, so it is the last choice
 		if (children[i].type.id() != LogicalTypeId::SQLNULL) {
 			return ColumnIndex(i);
@@ -562,6 +557,30 @@ static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColum
 	return result;
 }
 
+//! The fields of a struct of the file that the mapping of the fields the schema lists reads
+static vector<ColumnIndex> MapListedFields(ClientContext &context, const MultiFileColumnDefinition &global_column,
+                                           const MultiFileColumnDefinition &local_column, const ColumnMapper &mapper) {
+	vector<ColumnIndex> listed_indexes;
+	for (auto &global_child : global_column.children) {
+		auto local_idx = mapper.Find(global_child);
+		if (!local_idx.IsValid()) {
+			continue;
+		}
+		ColumnIndex global_index(0);
+		if (global_child.children.empty() && global_child.type.id() == LogicalTypeId::STRUCT) {
+			// the schema does not define the fields of this struct, so those of its type are mapped by name
+			for (idx_t i = 0; i < StructType::GetChildCount(global_child.type); i++) {
+				global_index.AddChildIndex(ColumnIndex(i));
+			}
+		}
+		auto mapped = MapColumnToLocal(context, global_child, global_index, local_column.children, mapper, local_idx);
+		if (mapped.column_index) {
+			listed_indexes.push_back(std::move(*mapped.column_index));
+		}
+	}
+	return listed_indexes;
+}
+
 static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                        const ColumnIndex &global_index, const MultiFileColumnDefinition &local_column,
                                        const MultiFileLocalIndex &local_id, const ColumnMapper &mapper,
@@ -585,7 +604,7 @@ static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileCo
 			// one child of the struct is read for its validity, the other fields are left alone
 			vector<ColumnIndex> validity_child;
 			auto listed_column = local_column;
-			MaskUnlistedFields(global_column, listed_column, *nested_mapper);
+			MaskUnlistedFields(listed_column, MapListedFields(context, global_column, local_column, *nested_mapper));
 			validity_child.push_back(SelectValidityChild(listed_column));
 			child_mapping.column_index = make_uniq<ColumnIndex>(local_id.GetIndex(), std::move(validity_child));
 			child_mapping.column_index->SetType(local_column.type);
