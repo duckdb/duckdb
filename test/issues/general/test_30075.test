@@ -3,6 +3,9 @@
 # group: [general]
 
 statement ok
+SET storage_compatibility_version = 'latest';
+
+statement ok
 SET debug_verify_serializer = true;
 
 query II
@@ -139,8 +142,21 @@ SELECT count(*) FROM words_view WHERE map_extract(MAP {'Apple': 1}, c COLLATE NO
 ----
 4
 
-# lookups without a collation are serialized as well
+# older versions can read a lookup without a collation, but not one with a collation
+statement ok
+SET storage_compatibility_version = 'v2.0.0';
+
 query II
 SELECT map_extract_value(MAP {'Apple': 1}, c), map_extract(MAP {'Apple': 1}, c) FROM words_view WHERE k = 4;
 ----
 1	[1]
+
+statement error
+SELECT map_extract_value(MAP {'Apple': 1}, c COLLATE NOCASE) FROM words_view;
+----
+A map lookup with a collation requires storage version v2.1.0 or newer
+
+statement error
+SELECT map_extract(MAP {'Apple': 1}, c COLLATE NOCASE) FROM words_view;
+----
+A map lookup with a collation requires storage version v2.1.0 or newer

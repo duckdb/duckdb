@@ -99,3 +99,22 @@ query I
 SELECT count(*) FROM (SELECT [n] AS l FROM plain UNION ALL SELECT l FROM nested) x JOIN nested y ON x.l = y.l;
 ----
 13
+
+# A map lookup keeps the collation of the keys, which the other branch of a union does not state.
+statement ok
+CREATE VIEW maps AS SELECT MAP {n: 1} AS m FROM plain UNION ALL SELECT map([c], [k]) FROM collated WHERE k < 3;
+
+query I
+SELECT count(*) FROM maps WHERE m['a'] IS NOT NULL;
+----
+3
+
+query I
+SELECT count(*) FROM maps WHERE map_extract(m, 'a') <> [];
+----
+3
+
+query I
+SELECT count(*) FROM (SELECT MAP {[n]: 1} AS m FROM plain UNION ALL SELECT map([l], [k]) FROM nested) WHERE m[['a']] IS NOT NULL;
+----
+3
