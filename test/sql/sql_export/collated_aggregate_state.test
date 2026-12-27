@@ -256,7 +256,7 @@ CREATE TEMP MACRO saved_pushed_states(x := getvariable('pushed_states')) AS x;
 query III
 SELECT finalize(saved_pushed_states().m), finalize(saved_pushed_states().b), finalize(saved_pushed_states().o);
 ----
-1	0	0
+0	0	0
 
 # keys whose collation is not visible in the plan are not written as SQL, and positional keys are written with COLLATE
 statement ok

@@ -194,6 +194,40 @@ static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, con
 	return function;
 }
 
+//! Looks up a scalar function that lives in the core_functions extension, returning NULL if it is not loaded
+static optional_ptr<ScalarFunctionCatalogEntry> LookupOptionalFunction(ClientContext &context, const char *name) {
+	auto &catalog = Catalog::GetSystemCatalog(context);
+	return catalog.GetEntry<ScalarFunctionCatalogEntry>(
+	    context, QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier(name)),
+	    OnEntryNotFound::RETURN_NULL);
+}
+
+//! Rebuilds a value from its collated fields inside an invoke with a lambda, evaluating the source once
+static void PushFieldCollation(ClientContext &context, unique_ptr<Expression> &source,
+                               const Identifier &lambda_parameter, const Expression &lambda_parameter_expr,
+                               vector<unique_ptr<Expression>> fields, bool is_tuple) {
+	FunctionBinder function_binder(context);
+	// Rebuild with the transformed field types, as the fields type can change
+	auto result = function_binder.BindScalarFunction(Identifier::DefaultSchema(),
+	                                                 Identifier(is_tuple ? "row" : "struct_pack"), std::move(fields));
+	// A NULL value must remain distinct from one containing only NULL fields.
+	auto is_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
+	                                                  lambda_parameter_expr.Copy());
+	auto null_result = make_uniq<BoundConstantExpression>(Value(result->GetReturnType()));
+	auto body = make_uniq<BoundCaseExpression>(std::move(is_null), std::move(null_result), std::move(result));
+	auto lambda =
+	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(1));
+	lambda->SetParameterNames({lambda_parameter});
+
+	// Invoke evaluates the source once, even when several fields need collations.
+	auto source_alias = source->GetAlias();
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(std::move(lambda));
+	arguments.push_back(std::move(source));
+	source = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments), false,
+	                                            nullptr, std::move(source_alias));
+}
+
 //! Pushes collations into STRUCT/TUPLE fields using invoke with a lambda that rebuilds the value and preserves NULLs.
 //! Evaluates the source once. Returns false if no fields require collation.
 static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
@@ -238,25 +272,7 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 		return false;
 	}
 
-	// Rebuild with the transformed field types, as the fields type can change
-	auto result = function_binder.BindScalarFunction(Identifier::DefaultSchema(),
-	                                                 Identifier(is_tuple ? "row" : "struct_pack"), std::move(fields));
-	// A NULL struct must remain distinct from a struct containing only NULL fields.
-	auto is_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN,
-	                                                  lambda_parameter_expr->Copy());
-	auto null_result = make_uniq<BoundConstantExpression>(Value(result->GetReturnType()));
-	auto body = make_uniq<BoundCaseExpression>(std::move(is_null), std::move(null_result), std::move(result));
-	auto lambda =
-	    make_uniq<BoundLambdaExpression>(ExpressionType::LAMBDA, LogicalType::LAMBDA, std::move(body), idx_t(1));
-	lambda->SetParameterNames({lambda_parameter});
-
-	// Invoke evaluates the source once, even when several fields need collations.
-	auto source_alias = source->GetAlias();
-	vector<unique_ptr<Expression>> arguments;
-	arguments.push_back(std::move(lambda));
-	arguments.push_back(std::move(source));
-	source = function_binder.BindScalarFunction(Identifier::DefaultSchema(), "invoke", std::move(arguments), false,
-	                                            nullptr, std::move(source_alias));
+	PushFieldCollation(context, source, lambda_parameter, *lambda_parameter_expr, std::move(fields), is_tuple);
 	return true;
 }
 
@@ -273,10 +289,7 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
 		return false;
 	}
 
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto list_transform = catalog.GetEntry<ScalarFunctionCatalogEntry>(
-	    context, QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), "list_transform"),
-	    OnEntryNotFound::RETURN_NULL);
+	auto list_transform = LookupOptionalFunction(context, "list_transform");
 	if (!list_transform) {
 		// list_transform is not available - cannot push the collation into the list
 		return false;
@@ -299,6 +312,98 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
 	return true;
 }
 
+//! Pushes a collation into a MAP by rewriting it into its entry list, which the LIST path then collates. Maps are
+//! already compared as their entries, so the rewrite preserves comparison semantics. Returns false if the entries do
+//! not require collation, or if the required functions are not available.
+static bool PushMapCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
+                             CollationType type, const CollationBinding &binding) {
+	auto &entry_type = ListType::GetChildType(sql_type);
+	// check whether the entries require a collation before rewriting the map, as the rewrite changes the type
+	unique_ptr<Expression> entry_ref = make_uniq<BoundReferenceExpression>(entry_type, idx_t(0));
+	if (!binding.PushCollation(context, entry_ref, entry_type, type)) {
+		return false;
+	}
+	auto map_entries = LookupOptionalFunction(context, "map_entries");
+	// the LIST path needs list_transform, so bail out before the rewrite when it is unavailable
+	if (!map_entries || !LookupOptionalFunction(context, "list_transform")) {
+		return false;
+	}
+
+	auto source_alias = source->GetAlias();
+	vector<unique_ptr<Expression>> arguments;
+	arguments.push_back(std::move(source));
+	FunctionBinder function_binder(context);
+	ErrorData error;
+	auto entries = function_binder.BindScalarFunction(*map_entries, std::move(arguments), error);
+	if (!entries) {
+		error.Throw();
+	}
+	entries->SetAlias(std::move(source_alias));
+	source = std::move(entries);
+	return PushNestedCollation(context, source, entry_type, type, binding);
+}
+
+//! Pushes collations into UNION members, rebuilding the value as a TUPLE of the tag and the collated members. The tag
+//! keeps the members apart, so unions only compare equal when they hold the same member. Returns false if no member
+//! requires collation, or if the union functions are not available.
+static bool PushUnionCollation(ClientContext &context, unique_ptr<Expression> &source, const LogicalType &sql_type,
+                               CollationType type, const CollationBinding &binding) {
+	const auto member_count = UnionType::GetMemberCount(sql_type);
+	// check whether any member requires a collation first: binding the member extracts is linear in the member count
+	bool any_member_requires_collation = false;
+	for (idx_t i = 0; i < member_count; i++) {
+		auto &member_type = UnionType::GetMemberType(sql_type, i);
+		unique_ptr<Expression> member_ref = make_uniq<BoundReferenceExpression>(member_type, idx_t(0));
+		if (binding.PushCollation(context, member_ref, member_type, type)) {
+			any_member_requires_collation = true;
+			break;
+		}
+	}
+	if (!any_member_requires_collation) {
+		return false;
+	}
+	auto union_tag = LookupOptionalFunction(context, "union_tag");
+	auto union_extract = LookupOptionalFunction(context, "union_extract");
+	if (!union_tag || !union_extract) {
+		return false;
+	}
+
+	const Identifier lambda_parameter("x");
+	auto lambda_parameter_expr = make_uniq<BoundReferenceExpression>(lambda_parameter, sql_type, idx_t(0));
+	FunctionBinder function_binder(context);
+	ErrorData error;
+	vector<unique_ptr<Expression>> fields;
+
+	vector<unique_ptr<Expression>> tag_arguments;
+	tag_arguments.push_back(lambda_parameter_expr->Copy());
+	auto tag = function_binder.BindScalarFunction(*union_tag, std::move(tag_arguments), error);
+	if (!tag) {
+		error.Throw();
+	}
+	tag->SetAlias(Identifier());
+	fields.push_back(std::move(tag));
+
+	for (idx_t i = 0; i < member_count; i++) {
+		auto &member_type = UnionType::GetMemberType(sql_type, i);
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(lambda_parameter_expr->Copy());
+		arguments.push_back(
+		    make_uniq<BoundConstantExpression>(Value(UnionType::GetMemberName(sql_type, i).GetIdentifierName())));
+		auto member = function_binder.BindScalarFunction(*union_extract, std::move(arguments), error);
+		if (!member) {
+			error.Throw();
+		}
+		// Wrap the extracted member in its collation functions, recursing into nested members.
+		binding.PushCollation(context, member, member_type, type);
+		// the members are rebuilt positionally, so a member named like the tag cannot collide
+		member->SetAlias(Identifier());
+		fields.push_back(std::move(member));
+	}
+
+	PushFieldCollation(context, source, lambda_parameter, *lambda_parameter_expr, std::move(fields), true);
+	return true;
+}
+
 //! Replaces the VARCHAR fields that PushCollation collates, it leaves aliased types to the registered callbacks
 template <class REPLACE>
 static LogicalType ReplaceCollatedFields(const LogicalType &sql_type, const REPLACE &replace) {
@@ -317,6 +422,18 @@ static LogicalType ReplaceCollatedFields(const LogicalType &sql_type, const REPL
 		if (sql_type.id() == LogicalTypeId::ARRAY) {
 			return LogicalType::ARRAY(ReplaceCollatedFields(ArrayType::GetChildType(sql_type), replace),
 			                          ArrayType::GetSize(sql_type));
+		}
+		if (sql_type.id() == LogicalTypeId::MAP) {
+			return LogicalType::MAP(ReplaceCollatedFields(MapType::KeyType(sql_type), replace),
+			                        ReplaceCollatedFields(MapType::ValueType(sql_type), replace));
+		}
+		if (sql_type.id() == LogicalTypeId::UNION) {
+			child_list_t<LogicalType> members;
+			for (idx_t i = 0; i < UnionType::GetMemberCount(sql_type); i++) {
+				members.emplace_back(UnionType::GetMemberName(sql_type, i),
+				                     ReplaceCollatedFields(UnionType::GetMemberType(sql_type, i), replace));
+			}
+			return LogicalType::UNION(std::move(members));
 		}
 	}
 	return sql_type.id() == LogicalTypeId::VARCHAR ? replace(sql_type) : sql_type;
@@ -357,6 +474,20 @@ LogicalType CollationBinding::AddCollations(const LogicalType &pushed_type, cons
 		return LogicalType::ARRAY(
 		    AddCollations(ArrayType::GetChildType(pushed_type), ArrayType::GetChildType(collated_type)),
 		    ArrayType::GetSize(pushed_type));
+	}
+	// map_entries collates the entries of a map into a list of entry structs
+	if (pushed_type.id() == LogicalTypeId::LIST && collated_type.id() == LogicalTypeId::MAP) {
+		return LogicalType::LIST(
+		    AddCollations(ListType::GetChildType(pushed_type), ListType::GetChildType(collated_type)));
+	}
+	// the union rebuild prepends the tag to the collated members
+	if (pushed_type.id() == LogicalTypeId::TUPLE && collated_type.id() == LogicalTypeId::UNION &&
+	    StructType::GetChildCount(pushed_type) == UnionType::GetMemberCount(collated_type) + 1) {
+		auto children = StructType::GetChildTypes(pushed_type);
+		for (idx_t i = 1; i < children.size(); i++) {
+			children[i].second = AddCollations(children[i].second, UnionType::GetMemberType(collated_type, i - 1));
+		}
+		return LogicalType::TUPLE(std::move(children));
 	}
 	return pushed_type;
 }
@@ -419,6 +550,12 @@ bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expressi
 		}
 		if (sql_type.id() == LogicalTypeId::ARRAY) {
 			return PushNestedCollation(context, source, ArrayType::GetChildType(sql_type), type, *this);
+		}
+		if (sql_type.id() == LogicalTypeId::MAP) {
+			return PushMapCollation(context, source, sql_type, type, *this);
+		}
+		if (sql_type.id() == LogicalTypeId::UNION) {
+			return PushUnionCollation(context, source, sql_type, type, *this);
 		}
 	}
 	for (auto &collation : collations) {
