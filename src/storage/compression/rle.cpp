@@ -306,6 +306,11 @@ struct RLEScanState : public SegmentScanState {
 		      unvalidated_row_count(segment_count) {
 		}
 
+		//! Return the same layout with no runs validated yet.
+		SegmentLayout Unvalidated(idx_t segment_count) const {
+			return SegmentLayout(values, run_counts, entry_capacity, segment_count);
+		}
+
 		//! Validate enough runs to cover every row in the segment.
 		idx_t ValidateAllRuns() {
 			ValidateUntil(0);
@@ -587,7 +592,7 @@ void RLESkip(ColumnSegment &segment, ColumnScanState &state, idx_t skip_count) {
 	auto &segment_state = segment.GetSegmentState()->Cast<RLESegmentState>();
 	segment_state.initialized.Call([&]() {
 		const auto segment_count = scan_state.segment_count;
-		auto layout = RLEScanState<T>::ReadSegmentLayout(scan_state.handle, segment, segment_count);
+		auto layout = scan_state.layout.Unvalidated(segment_count);
 		vector<idx_t> offsets;
 		const auto entry_capacity = layout.GetEntryCapacity();
 		if (entry_capacity > RLESegmentState::CHECKPOINT_STRIDE && segment_count > 0) {

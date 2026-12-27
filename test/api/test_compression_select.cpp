@@ -3,6 +3,7 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -23,6 +24,8 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
+
+#include <thread>
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -717,5 +720,69 @@ TEST_CASE("Constant selection preserves the surrounding flat result", "[storage]
 				REQUIRE(values[i].GetValue() == int32_t(i));
 			}
 		}
+	}
+}
+
+TEST_CASE("RLE skips read the block that the scan has pinned", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	auto segment = MakeRLETestSegment(db, function, vector<uint16_t>(128, 2), 256);
+	ColumnScanState state(nullptr, *con.context);
+	segment->InitializeScan(state);
+
+	// Flushing a merged partial block moves the segment while the scan is open
+	const uint32_t new_offset = 4096;
+	auto &buffers = BufferManager::GetBufferManager(*db.instance);
+	auto source = buffers.Pin(segment->GetBlockHandle());
+	auto target = buffers.Allocate(MemoryTag::BASE_TABLE, &buffers.GetTemporaryBlockManager(), false);
+	memcpy(target.GetDataMutable() + new_offset, source.Ptr(), *segment->GetDataSize());
+	segment->Finalize(target.GetBlockHandle(), new_offset);
+
+	state.offset_in_column = 200;
+	segment->Skip(state);
+	Vector result(LogicalType::INTEGER, 1);
+	segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+	REQUIRE(result.GetValue(0) == Value::INTEGER(101));
+}
+
+TEST_CASE("Concurrent first skips of an RLE segment find their rows", "[storage][compression][rle]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto function = RLEFun::GetFunction(PhysicalType::INT32);
+	constexpr idx_t THREAD_COUNT = 8;
+	const vector<uint16_t> counts(16384, 2);
+	const idx_t row_count = counts.size() * 2;
+
+	for (idx_t round = 0; round < 64; round++) {
+		auto segment = MakeRLETestSegment(db, function, counts, row_count);
+		atomic<idx_t> waiting {THREAD_COUNT};
+		atomic<idx_t> correct {0};
+		vector<std::thread> threads;
+		for (idx_t t = 0; t < THREAD_COUNT; t++) {
+			threads.emplace_back([&, t] {
+				ColumnScanState state(nullptr, *con.context);
+				segment->InitializeScan(state);
+				state.offset_in_column = row_count / THREAD_COUNT * (t + 1) - 1;
+				waiting--;
+				while (waiting > 0) {
+					std::this_thread::yield();
+				}
+				try {
+					segment->Skip(state);
+					Vector result(LogicalType::INTEGER, 1);
+					segment->Scan(state, 1, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
+					if (result.GetValue(0) == Value::INTEGER(NumericCast<int32_t>(state.offset_in_column / 2 + 1))) {
+						correct++;
+					}
+				} catch (...) {
+					// The skip or the scan failed, so this thread does not count as correct.
+				}
+			});
+		}
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		REQUIRE(correct == THREAD_COUNT);
 	}
 }
