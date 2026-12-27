@@ -20,3 +20,14 @@ query IIIIIIIIII
 SELECT unnest(parquet_file_metadata, recursive:=True) FROM parquet_full_metadata('data/parquet-testing/arrow/column_orders.parquet')
 ----
 data/parquet-testing/arrow/column_orders.parquet	DuckDB version v1.5.0-dev4781 (build 8a469a87b9)	2	1	1	NULL	NULL	293	215	['ColumnOrder(TYPE_ORDER=TypeDefinedOrder())', 'ColumnOrder(TYPE_ORDER=TypeDefinedOrder())']
+
+# the aad_file_unique of this file is not valid UTF-8: its bytes are escaped
+query III
+SELECT created_by, num_rows, encryption_algorithm FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/encrypted_column.parquet')
+----
+parquet-cpp-arrow version 11.0.0	3	EncryptionAlgorithm(AES_GCM_V1=AesGcmV1(aad_prefix=<null>, aad_file_unique=\x96\x95\x1D\xAD\x90\x92\xE8\xEE, supply_aad_prefix=0), AES_GCM_CTR_V1=<null>)
+
+query I
+SELECT footer_signing_key_metadata IS NOT NULL FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/encryption/encrypted_column.parquet')
+----
+true

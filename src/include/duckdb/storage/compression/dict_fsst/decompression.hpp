@@ -8,6 +8,7 @@
 
 namespace duckdb {
 
+class ArenaAllocator;
 class DictionaryEntry;
 
 namespace dict_fsst {
@@ -51,6 +52,8 @@ public:
 	                      StringScanType string_scan_type = StringScanType::STANDARD);
 	void ScanToDictionaryVector(ColumnSegment &segment, Vector &result, idx_t result_offset, idx_t start,
 	                            idx_t scan_count);
+	void SelectToDictionaryVector(Vector &result, idx_t start, idx_t vector_count, const SelectionVector &sel,
+	                              idx_t sel_count);
 	const SelectionVector &GetSelVec(idx_t start, idx_t scan_count);
 	void Select(Vector &result, idx_t result_offset, idx_t start, const SelectionVector &sel, idx_t sel_count,
 	            StringScanType string_scan_type = StringScanType::STANDARD);
@@ -61,6 +64,7 @@ private:
 	static SegmentLayout ReadLayout(const BufferHandle &handle, const ColumnSegment &segment);
 	//! With COPY_STRINGS the string is owned by the result instead of pointing into the block
 	string_t FetchStringFromDict(Vector &result, uint32_t dict_offset, idx_t dict_idx,
+	                             optional_ptr<ArenaAllocator> &str_allocator,
 	                             StringScanType string_scan_type = StringScanType::STANDARD);
 	//! Builds the dictionary on first use, returns false if this scan has no dictionary
 	bool EnsureDictionary();

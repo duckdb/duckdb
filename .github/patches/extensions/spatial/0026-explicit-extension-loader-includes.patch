@@ -1,0 +1,41 @@
+diff --git a/src/spatial/index/rtree/rtree_index.cpp b/src/spatial/index/rtree/rtree_index.cpp
+index 4d663b7..4d6273e 100644
+--- a/src/spatial/index/rtree/rtree_index.cpp
++++ b/src/spatial/index/rtree/rtree_index.cpp
+@@ -9,10 +9,12 @@
+ #include "duckdb/common/serializer/binary_deserializer.hpp"
+ #include "duckdb/common/serializer/binary_serializer.hpp"
+ #include "duckdb/execution/index/fixed_size_allocator.hpp"
++#include "duckdb/execution/index/index_type_set.hpp"
+ #include "duckdb/storage/checkpoint/table_index_writer.hpp"
+ #include "duckdb/storage/table/scan_state.hpp"
+ #include "duckdb/storage/table_io_manager.hpp"
+ #include "duckdb/main/database.hpp"
++#include "duckdb/main/extension/extension_loader.hpp"
+ #include "duckdb/transaction/duck_transaction.hpp"
+ #include "duckdb/transaction/duck_transaction_manager.hpp"
+ #include "spatial/spatial_types.hpp"
+diff --git a/src/spatial/index/rtree/rtree_index_plan_scan.cpp b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+index 86b4b87..9b19ace 100644
+--- a/src/spatial/index/rtree/rtree_index_plan_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_plan_scan.cpp
+@@ -30,6 +30,7 @@
+ #include "duckdb/planner/filter/expression_filter.hpp"
+ #include "duckdb/planner/filter/table_filter_functions.hpp"
+ #include "duckdb/main/database.hpp"
++#include "duckdb/main/extension/extension_loader.hpp"
+ #include "duckdb/planner/expression_iterator.hpp"
+ 
+ namespace duckdb {
+diff --git a/src/spatial/operators/spatial_join_optimizer.cpp b/src/spatial/operators/spatial_join_optimizer.cpp
+index 7c54695..90986a9 100644
+--- a/src/spatial/operators/spatial_join_optimizer.cpp
++++ b/src/spatial/operators/spatial_join_optimizer.cpp
+@@ -4,6 +4,7 @@
+ #include "spatial/spatial_types.hpp"
+ 
+ #include "duckdb/main/database.hpp"
++#include "duckdb/main/extension/extension_loader.hpp"
+ #include "duckdb/planner/expression/bound_function_expression.hpp"
+ #include "duckdb/planner/operator/logical_any_join.hpp"
+ #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"

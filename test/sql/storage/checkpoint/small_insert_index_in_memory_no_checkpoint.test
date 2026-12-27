@@ -1,0 +1,28 @@
+# name: test/sql/storage/checkpoint/small_insert_index_in_memory_no_checkpoint.test
+# description: Test that small inserts into indexed in-memory tables do not trigger spurious automatic checkpoints
+# group: [checkpoint]
+
+require no_force_storage
+
+require skip_reload
+
+statement ok
+SET checkpoint_threshold = '16 MiB'
+
+statement ok
+SET debug_checkpoint_abort = 'in_memory_checkpoint'
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY)
+
+loop i 0 100
+
+statement ok
+INSERT INTO t VALUES ({i})
+
+endloop
+
+query II
+SELECT COUNT(*), SUM(id) FROM t
+----
+100	4950

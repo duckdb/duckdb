@@ -15,6 +15,9 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 	// then propagate to each of the order expressions
 	for (auto &window_expr : window.expressions) {
 		auto &over_expr = window_expr->Cast<BoundWindowExpression>();
+		// statistics can be propagated more than once: replace the statistics of an earlier run
+		over_expr.PartitionsStatsMutable().clear();
+		over_expr.ExprStatsMutable().clear();
 		for (auto &expr : over_expr.PartitionsMutable()) {
 			over_expr.PartitionsStatsMutable().push_back(PropagateExpression(expr));
 		}
@@ -54,7 +57,7 @@ unique_ptr<NodeStatistics> StatisticsPropagator::PropagateStatistics(LogicalWind
 			}
 			auto &aggregate = *over_expr.AggregateFunctionMutable();
 			if (aggregate.GetCallbacks().HasStatisticsCallback()) {
-				AggregateStatisticsInput input(over_expr.BindInfo(), child_stats, node_stats.get());
+				AggregateStatisticsInput input(over_expr.BindInfoMutable(), child_stats, node_stats.get());
 				const idx_t child_count = agg_children.size();
 				// The callback takes a BoundAggregateExpression; a window aggregate has none, so
 				// synthesise one over the same function and children. Callbacks may rewrite both

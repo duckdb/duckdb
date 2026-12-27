@@ -1,0 +1,94 @@
+# name: test/sql/copy/parquet/parquet_compression_functions.test
+# description: The Parquet page codecs are functions in the compression schema, which the reader and writer call
+# group: [parquet]
+
+require parquet
+
+query I
+SELECT list(DISTINCT function_name ORDER BY function_name) FROM duckdb_functions()
+WHERE schema_name = 'compression' AND (function_name LIKE 'snappy%' OR function_name LIKE 'lz4%' OR function_name LIKE 'brotli%')
+----
+[brotli_compress, brotli_decompress, lz4_hadoop_decompress, lz4_raw_compress, lz4_raw_decompress, snappy_compress, snappy_decompress]
+
+foreach codec snappy lz4_raw brotli
+
+query I
+SELECT system.compression.{codec}_decompress(system.compression.{codec}_compress(repeat('hello', 1000)::BLOB), 5000) = repeat('hello', 1000)::BLOB
+----
+true
+
+query I
+SELECT system.compression.{codec}_decompress(system.compression.{codec}_compress(''::BLOB), 0)
+----
+(empty)
+
+query I
+SELECT system.compression.{codec}_decompress(NULL::BLOB, 0)
+----
+NULL
+
+statement error
+SELECT system.compression.{codec}_decompress(system.compression.{codec}_compress(repeat('hello', 1000)::BLOB), 4000)
+----
+<REGEX>:.*(decompression failure|Decompression failure|size mismatch).*
+
+statement error
+SELECT system.compression.{codec}_decompress('garbage'::BLOB, 100)
+----
+<REGEX>:.*(decompression failure|Decompression failure|size mismatch).*
+
+endloop
+
+# only a complete stream of known size is decompressed for these codecs
+statement error
+SELECT system.compression.snappy_decompress(system.compression.snappy_compress('x'::BLOB))
+----
+No function matches
+
+query I
+SELECT octet_length(system.compression.brotli_compress(repeat('abc', 10000)::BLOB, 1)) < 1000
+----
+true
+
+statement error
+SELECT system.compression.brotli_compress('x'::BLOB, 12)
+----
+the level must be between 0 and 11
+
+# Hadoop framing: the uncompressed block size, then the compressed size of each chunk, both big-endian
+query I
+SELECT system.compression.lz4_hadoop_decompress('\x00\x00\x00\x05\x00\x00\x00\x06'::BLOB || system.compression.lz4_raw_compress('hello'::BLOB), 5)
+----
+hello
+
+statement error
+SELECT system.compression.lz4_hadoop_decompress(system.compression.lz4_raw_compress('hello'::BLOB), 5)
+----
+LZ4 decompression failure
+
+# the writer and the reader go through the functions for every codec
+foreach codec uncompressed snappy gzip zstd brotli lz4_raw lz4
+
+statement ok
+COPY (SELECT i, i::VARCHAR || repeat('x', i % 100) s FROM range(100000) t(i))
+TO '{TEMP_DIR}/compression_functions_{codec}.parquet' (COMPRESSION {codec}, ROW_GROUP_SIZE 30000)
+
+query III
+SELECT count(*), sum(i), sum(strlen(s)) FROM '{TEMP_DIR}/compression_functions_{codec}.parquet'
+----
+100000	4999950000	5438890
+
+endloop
+
+query I
+SELECT DISTINCT compression FROM parquet_metadata('{TEMP_DIR}/compression_functions_lz4.parquet')
+----
+LZ4_RAW
+
+statement ok
+COPY (SELECT i FROM range(10000) t(i)) TO '{TEMP_DIR}/compression_functions_level.parquet' (COMPRESSION zstd, COMPRESSION_LEVEL 22)
+
+query I
+SELECT sum(i) FROM '{TEMP_DIR}/compression_functions_level.parquet'
+----
+49995000

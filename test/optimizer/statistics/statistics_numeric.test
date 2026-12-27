@@ -253,6 +253,15 @@ EXPLAIN SELECT count(*) FROM positives WHERE radians(x) > 2;
 ----
 logical_opt	<REGEX>:.*EMPTY_RESULT.*
 
+statement ok
+INSERT INTO positives VALUES (NULL);
+
+# An impossible comparison also rejects NULL inputs.
+query II
+EXPLAIN SELECT count(*) FROM positives WHERE ln(x) < -1;
+----
+logical_opt	<REGEX>:.*EMPTY_RESULT.*
+
 # statistics propagation for decimals backed by hugeints
 statement ok
 CREATE TABLE decimal_stats(a DECIMAL(18,2), b DECIMAL(18,2), c DECIMAL(19,2), d DECIMAL(2,0));

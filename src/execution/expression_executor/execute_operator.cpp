@@ -6,11 +6,34 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 
+#include <functional>
+
 namespace duckdb {
+
+struct CoalesceState : public ExpressionState {
+	CoalesceState(const Expression &expr, ExpressionExecutorState &root) : ExpressionState(expr, root) {
+	}
+
+	void Prepare(idx_t count) {
+		intermediate_chunk.Reset();
+		for (auto &selection : selections) {
+			if (selection.Capacity() < count) {
+				selection.Initialize(NextPowerOfTwo(count));
+			}
+		}
+	}
+
+	SelectionVector selections[4];
+};
 
 unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundOperatorExpression &expr,
                                                                 ExpressionExecutorState &root) {
-	auto result = make_uniq<ExpressionState>(expr, root);
+	unique_ptr<ExpressionState> result;
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+		result = make_uniq<CoalesceState>(expr, root);
+	} else {
+		result = make_uniq<ExpressionState>(expr, root);
+	}
 	const auto save_inside_try = root.inside_try;
 	const auto expression_type = expr.GetExpressionType();
 	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR) {
@@ -67,6 +90,13 @@ static idx_t SelectNullLoop(const VectorValidityIterator &entries, const Selecti
 	return HAS_VALID_SEL ? valid_count : count - null_count;
 }
 
+static bool SelectionOutputsOverlap(const SelectionVector &left, const SelectionVector &right, idx_t count) {
+	const auto left_end = left.data() + MinValue(left.Capacity(), count);
+	const auto right_end = right.data() + MinValue(right.Capacity(), count);
+	const std::less<const sel_t *> less;
+	return less(left.data(), right_end) && less(right.data(), left_end);
+}
+
 static idx_t SelectNulls(const Vector &input, const SelectionVector &sel, idx_t count,
                          optional_ptr<SelectionVector> valid_sel, optional_ptr<SelectionVector> null_sel) {
 	if (!valid_sel && null_sel && !sel.IsSet() && input.GetVectorType() == VectorType::FLAT_VECTOR) {
@@ -82,6 +112,22 @@ static idx_t SelectNulls(const Vector &input, const SelectionVector &sel, idx_t 
 			}
 		}
 		return valid ? count : 0;
+	}
+	if (count >= ValidityMask::BITS_PER_VALUE && valid_sel && !sel.IsSet() &&
+	    input.GetVectorType() == VectorType::FLAT_VECTOR &&
+	    (!null_sel || !SelectionOutputsOverlap(*valid_sel, *null_sel, count))) {
+		const auto &validity = FlatVector::Validity(input);
+		idx_t valid_count = 0;
+		idx_t null_count = 0;
+		for (idx_t offset = 0; offset < count; offset += ValidityMask::BITS_PER_VALUE) {
+			const auto rows = MinValue<idx_t>(ValidityMask::BITS_PER_VALUE, count - offset);
+			const auto word = validity.GetValidityEntryUnsafe(offset / ValidityMask::BITS_PER_VALUE);
+			valid_sel->AppendFromMask(valid_count, offset, word, rows);
+			if (null_sel) {
+				null_sel->AppendFromMask(null_count, offset, ~word, rows);
+			}
+		}
+		return valid_count;
 	}
 	if (valid_sel && null_sel) {
 		return SelectNullLoop<true, true>(entries, sel, count, valid_sel, null_sel);
@@ -138,8 +184,8 @@ bool ExpressionExecutor::ExecuteErrorCapture(const Expression &child, Expression
 		flag_writer = make_uniq<VectorWriter<bool>>(*error_flags, count, 0ULL);
 	}
 	for (idx_t i = 0; i < count; i++) {
+		// the reset vector is empty: a CASE/COALESCE result only covers the row it writes, not the rows below it
 		intermediate.Reset();
-		intermediate.SetChildCardinality(1);
 
 		// clear any dictionary states in the child expression, so that it is executed anew for every row
 		child_state.ResetDictionaryStates();
@@ -211,16 +257,18 @@ void ExpressionExecutor::Execute(const BoundOperatorExpression &expr, Expression
 			result.Reference(intermediate);
 		}
 	} else if (expression_type == ExpressionType::OPERATOR_COALESCE) {
-		SelectionVector sel_a(count);
-		SelectionVector sel_b(count);
-		SelectionVector slice_sel(count);
-		SelectionVector result_sel(count);
+		auto &coalesce = state->Cast<CoalesceState>();
+		coalesce.Prepare(count);
+		auto &sel_a = coalesce.selections[0];
+		auto &sel_b = coalesce.selections[1];
+		auto &slice_sel = coalesce.selections[2];
+		auto &result_sel = coalesce.selections[3];
 		SelectionVector *next_sel = &sel_a;
 		const SelectionVector *current_sel = sel;
 		idx_t remaining_count = count;
 		idx_t next_count;
 		for (idx_t child = 0; child < expr.GetChildren().size(); child++) {
-			Vector vector_to_check(expr.GetChildren()[child]->GetReturnType());
+			auto &vector_to_check = coalesce.intermediate_chunk.data[child];
 			Execute(*expr.GetChildren()[child], state->child_states[child].get(), current_sel, remaining_count,
 			        vector_to_check);
 

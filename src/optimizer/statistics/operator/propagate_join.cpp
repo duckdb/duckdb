@@ -9,6 +9,7 @@
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
@@ -34,13 +35,16 @@ bool StatisticsPropagator::HandleJoinNeverMatches(LogicalJoin &join, unique_ptr<
 		node_ptr = LogicalJoin::PromoteJoinSide(std::move(join.children[0]), std::move(join.left_projection_map));
 		return true;
 	case JoinType::LEFT:
-		// anti/left outer join: replace right side with empty node
-		ReplaceWithEmptyResult(join.children[1]);
+	case JoinType::RIGHT: {
+		auto &child = join.children[join.join_type == JoinType::LEFT ? 1 : 0];
+		ReplaceWithEmptyResult(child);
+		// Every output value from the pruned side is a typed NULL.
+		auto &empty = child->Cast<LogicalEmptyResult>();
+		for (idx_t i = 0; i < empty.bindings.size(); i++) {
+			statistics_map[empty.bindings[i]] = BaseStatistics::FromConstant(Value(empty.return_types[i])).ToUnique();
+		}
 		return true;
-	case JoinType::RIGHT:
-		// right outer join: replace left side with empty node
-		ReplaceWithEmptyResult(join.children[0]);
-		return true;
+	}
 	default:
 		// other join types: can't do much meaningful with this information
 		// full outer join requires both sides anyway; we can skip the execution of the actual join, but eh
@@ -121,8 +125,7 @@ static optional_ptr<const Expression> GetFilterColumn(ClientContext &context, co
 		    !BoundCastExpression::CastIsInvertibleForEquality(source_type, target_type)) {
 			return nullptr;
 		}
-		if (!BoundCastExpression::IsDefaultCast(cast) &&
-		    CastFunctionSet::Get(context).CanOverrideDefaultCast(source_type, target_type)) {
+		if (CastFunctionSet::Get(context).CanOverrideDefaultCast(source_type, target_type)) {
 			return nullptr;
 		}
 		column = BoundCastExpression::Child(cast);
@@ -151,6 +154,17 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 		auto &condition = join.conditions[i];
 		if (!condition.IsComparison()) {
 			PropagateExpression(condition.JoinExpressionReference());
+			switch (ClassifyFilter(condition.GetJoinExpression())) {
+			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
+			case FilterPropagateResult::FILTER_FALSE_OR_NULL:
+				// a residual predicate that never passes: none of the join conditions matter
+				if (HandleJoinNeverMatches(join, node_ptr)) {
+					return;
+				}
+				break;
+			default:
+				break;
+			}
 			continue;
 		}
 
@@ -161,15 +175,26 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 			condition.SetComparisonType(SimplifyDistinctComparison(condition.GetComparisonType(), stats_left.get(),
 			                                                       stats_right.get(), ComparisonContext::JOIN));
 		}
+		// a side that holds only NULLs never compares TRUE, whatever the statistics of the other side
+		const bool is_distinct = condition.GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM ||
+		                         condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+		const bool all_null = !is_distinct &&
+		                      (HasNoValidValue(stats_left.get()) || HasNoValidValue(stats_right.get())) &&
+		                      IsRemovable(condition.GetLHS()) && IsRemovable(condition.GetRHS());
+		if (all_null && !(stats_left && stats_right)) {
+			if (HandleJoinNeverMatches(join, node_ptr)) {
+				return;
+			}
+		}
 		if (stats_left && stats_right) {
-			if ((condition.GetComparisonType() == ExpressionType::COMPARE_DISTINCT_FROM ||
-			     condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM) &&
-			    stats_left->CanHaveNull() && stats_right->CanHaveNull()) {
+			if (is_distinct && stats_left->CanHaveNull() && stats_right->CanHaveNull()) {
 				// null values are equal in this join, and both sides can have null values
 				// nothing to do here
 				continue;
 			}
-			auto prune_result = PropagateComparison(*stats_left, *stats_right, condition.GetComparisonType());
+			auto prune_result = all_null
+			                        ? FilterPropagateResult::FILTER_FALSE_OR_NULL
+			                        : PropagateComparison(*stats_left, *stats_right, condition.GetComparisonType());
 			// Add stats to logical_join for perfect hash join
 			condition.SetLeftStats(stats_left->ToUnique());
 			condition.SetRightStats(stats_right->ToUnique());
@@ -533,10 +558,10 @@ void StatisticsPropagator::CreateFilterFromJoinStats(unique_ptr<LogicalOperator>
 		child->expressions.emplace_back(std::move(filter_expr));
 	}
 
-	// not allowed to let filter pushdown change mark joins to semi joins.
-	// semi joins are potentially slower AND the conversion can ruin column binding information
-	FilterPushdown filter_pushdown(optimizer, false);
+	FilterPushdown filter_pushdown(optimizer);
 	child = filter_pushdown.Rewrite(std::move(child));
+	// Filter pushdown can introduce operators below an already propagated child.
+	child->ResolveOperatorTypes();
 	PropagateExpression(expr);
 }
 

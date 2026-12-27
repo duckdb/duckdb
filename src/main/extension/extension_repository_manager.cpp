@@ -11,7 +11,8 @@
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
 #include "mbedtls_wrapper.hpp"
 #include "yyjson.hpp"
 
@@ -295,34 +296,48 @@ bool ExtensionRepositoryManager::TrustsRepository(DatabaseInstance &db, const Ex
 void ExtensionRepositoryManager::CheckNotLocked(DatabaseInstance &db) {
 	// modifying the trusted repositories changes the set of keys that are trusted to sign extensions, so it is gated
 	// by the configuration lock: a locked configuration freezes the trust store
+	if (Settings::Get<LockConfigurationSetting>(db)) {
+		throw InvalidInputException("Cannot add or drop extension repositories while the configuration is locked "
+		                            "(lock_configuration is true): they decide which signing keys are trusted, so they "
+		                            "are part of the configuration");
+	}
 	db.config.CheckLock(AllowExtensionRepositoriesSetting::Name);
 }
 
-void ExtensionRepositoryManager::CheckCanCreate(DatabaseInstance &db, bool from_host) {
+static constexpr const char *REPOSITORIES_DOCS = "https://duckdb.org/docs/stable/extensions/extension_repositories";
+
+void ExtensionRepositoryManager::CheckCanCreate(DatabaseInstance &db, const string &name, bool from_host) {
 	CheckNotLocked(db);
 	// adding a repository adds a new trusted signing key, so the user must explicitly opt in first - except for a
 	// repository resolved from its host: the name says who is trusted, and the host's own file says what, so the
 	// 'hosts' default lets it through
-	switch (GetAccess(db)) {
-	case ExtensionRepositoryAccess::ALLOWED:
+	auto access = GetAccess(db);
+	if (access == ExtensionRepositoryAccess::ALLOWED || (from_host && access != ExtensionRepositoryAccess::FORBIDDEN)) {
 		return;
-	case ExtensionRepositoryAccess::FORBIDDEN:
-		throw PermissionException("Adding extension repositories has been forbidden through configuration");
-	case ExtensionRepositoryAccess::HOSTS_ONLY:
-		if (from_host) {
-			return;
-		}
-		throw PermissionException("Adding extension repositories by prefix is not permitted while "
-		                          "allow_extension_repositories='hosts_only': use `CREATE EXTENSION REPOSITORY <host>` "
-		                          "without a prefix, so that the host names its repository");
-	default:
-		if (from_host) {
-			return;
-		}
-		throw PermissionException("Adding extension repositories is not enabled: set "
-		                          "allow_extension_repositories='allowed' to opt in, or use `CREATE EXTENSION "
-		                          "REPOSITORY <host>` without a prefix, so that the host names its repository");
 	}
+	string message;
+	if (access == ExtensionRepositoryAccess::FORBIDDEN) {
+		message = StringUtil::Format("Cannot create extension repository '%s': allow_extension_repositories is "
+		                             "'forbidden', which does not allow adding any repository.",
+		                             name);
+	} else {
+		// 'hosts' or 'hosts_only', and a prefix was given
+		message = StringUtil::Format("Cannot create extension repository '%s': allow_extension_repositories is '%s', "
+		                             "which does not allow adding arbitrary repositories, only repositories named by "
+		                             "their host.",
+		                             name, AccessToString(access));
+		auto host_form = IsHostName(name)
+		                     ? StringUtil::Format("`CREATE EXTENSION REPOSITORY %s` without a prefix", name)
+		                     : string("`CREATE EXTENSION REPOSITORY <host>` without a prefix");
+		if (access == ExtensionRepositoryAccess::HOSTS) {
+			// the default can still be opened up; 'hosts_only' cannot, the setting only tightens
+			message += "\nConsider changing the setting, or creating the repository by its host: " + host_form + ".";
+		} else {
+			message += "\nConsider creating the repository by its host: " + host_form + ".";
+		}
+	}
+	message += StringUtil::Format("\nCheck the docs: %s", REPOSITORIES_DOCS);
+	throw PermissionException(message);
 }
 
 bool ExtensionRepositoryManager::TryNormalizeRepositoryName(const string &name, string &result) {
@@ -352,10 +367,17 @@ static string RepositoryNameOfFile(const string &file_name) {
 string ExtensionRepositoryManager::NormalizeRepositoryName(const string &name) {
 	string result;
 	if (!TryNormalizeRepositoryName(name, result)) {
+		string hint;
+		for (auto c : name) {
+			if (static_cast<unsigned char>(c) >= 0x80) {
+				hint = "\nAn internationalised host is spelled in its punycode form, 'xn--...', in quotes";
+				break;
+			}
+		}
 		throw InvalidInputException("Invalid extension repository name '%s': names cannot be empty and can only "
 		                            "contain letters, digits, '_', '-' and '.' (not at the start or the end, and not "
-		                            "two in a row)",
-		                            name);
+		                            "two in a row)%s",
+		                            name, hint);
 	}
 	return result;
 }
@@ -376,29 +398,49 @@ static constexpr const idx_t METADATA_FORMAT_VERSION = 1;
 //! and not localhost. A single word is not a host: it would be resolved through search domains to a host the user did
 //! not name. There is no stricter test short of the public suffix list; this one keeps out what is certainly not a
 //! public host
-bool ExtensionRepositoryManager::IsHostName(const string &text) {
-	idx_t label_count = 0;
-	idx_t label_start = 0;
-	for (idx_t i = 0; i <= text.size(); i++) {
-		if (i < text.size() && text[i] != '.') {
-			auto c = text[i];
-			if (!StringUtil::CharacterIsAlpha(c) && !StringUtil::CharacterIsDigit(c) && c != '-') {
+//! A host label: one or more words of letters and digits joined by single dashes, so no leading or trailing dash and
+//! no two dashes touching - except the one place two dashes are legitimate, the 'xn--' that opens an internationalised
+//! label in its punycode (A-label) form: 'xn--mnchen-3ya' for 'münchen'
+static bool IsHostLabel(const string &label) {
+	idx_t start = 0;
+	if (label.size() > 4 && StringUtil::CIEquals(label.substr(0, 4), "xn--")) {
+		start = 4;
+	}
+	idx_t word_length = 0;
+	for (idx_t i = start; i <= label.size(); i++) {
+		auto c = i < label.size() ? label[i] : '-';
+		if (c == '-') {
+			if (word_length == 0) {
 				return false;
 			}
+			word_length = 0;
 			continue;
 		}
-		// end of a label
-		if (i == label_start || text[label_start] == '-' || text[i - 1] == '-') {
+		if (!StringUtil::CharacterIsAlpha(c) && !StringUtil::CharacterIsDigit(c)) {
 			return false;
 		}
-		label_count++;
-		label_start = i + 1;
+		word_length++;
 	}
-	if (label_count < 2) {
+	return true;
+}
+
+bool ExtensionRepositoryManager::IsHostName(const string &text) {
+	// two or more labels separated by single dots, the last one letters only (an IPv4 literal is not a host), and not
+	// localhost
+	if (text.empty() || text.front() == '.' || text.back() == '.' || text.find("..") != string::npos) {
 		return false;
 	}
-	for (idx_t i = text.rfind('.') + 1; i < text.size(); i++) {
-		if (!StringUtil::CharacterIsAlpha(text[i])) {
+	auto labels = StringUtil::Split(text, '.');
+	if (labels.size() < 2) {
+		return false;
+	}
+	for (auto &label : labels) {
+		if (!IsHostLabel(label)) {
+			return false;
+		}
+	}
+	for (auto c : labels.back()) {
+		if (!StringUtil::CharacterIsAlpha(c)) {
 			return false;
 		}
 	}
@@ -438,16 +480,16 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 	params.RequireServerCertificateVerification();
 	params.keep_alive = false;
 
-	// the body is received through a handler so that the transfer stops as soon as it exceeds the cap, or before it
-	// starts when the announced length does: the cap is on what is downloaded, not on what is kept afterwards
+	// successful metadata stops downloading at the cap, or before the body when its announced length exceeds it
+	// HTTP errors retain a bounded body prefix and drain the rest, preserving status diagnostics and retries
 	string body;
 	bool too_large = false;
-	auto response_handler = [&](const HTTPResponse &response) {
-		// called once per response (a redirect or a retry starts another one): begin afresh
+	auto response_headers_handler = [&](const HTTPResponse &response) {
+		// Reset consumer-owned state for this attempt.
 		body.clear();
-		if (too_large) {
-			// a previous attempt already received too much: do not download it again
-			return false;
+		too_large = false;
+		if (response.status < HTTPStatusCode::OK_200 || response.status >= HTTPStatusCode::MultipleChoices_300) {
+			return HTTPResponseAction::BUFFER_BOUNDED;
 		}
 		if (response.HasHeader("Content-Length")) {
 			idx_t content_length;
@@ -455,22 +497,22 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 			                                        false) &&
 			    content_length > MAX_METADATA_FILE_SIZE) {
 				too_large = true;
-				return false;
+				return HTTPResponseAction::STOP;
 			}
 		}
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
-	auto content_handler = [&](const_data_ptr_t data, idx_t data_length) {
+	auto response_content_handler = [&](const_data_ptr_t data, idx_t data_length) {
 		if (body.size() + data_length > MAX_METADATA_FILE_SIZE) {
 			too_large = true;
-			return false;
+			return HTTPResponseAction::STOP;
 		}
 		body.append(const_char_ptr_cast(data), data_length);
-		return true;
+		return HTTPResponseAction::CONTINUE;
 	};
 	HTTPHeaders headers(db);
-	GetRequestInfo get_request(url, headers, params, response_handler, content_handler);
-	get_request.try_request = true;
+	GetRequestInfo get_request(url, headers, params, response_headers_handler, response_content_handler);
+	get_request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
 	auto response = session.Request(get_request);
 	if (too_large) {
 		throw IOException("Failed to read the %s '%s': it is larger than the %llu bytes a repository metadata file can "
@@ -478,11 +520,11 @@ static string ReadAuthenticatedHTTPS(DatabaseInstance &db, optional_ptr<ClientCo
 		                  what, url, MAX_METADATA_FILE_SIZE);
 	}
 	if (response->HasRequestError()) {
-		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetRequestError());
+		throw IOException("Failed to read the %s '%s': %s", what, url, response->GetDiagnostic());
 	}
 	if (!response->Success()) {
 		throw IOException("Failed to read the %s '%s': HTTP %d %s", what, url, static_cast<int32_t>(response->status),
-		                  response->GetError());
+		                  response->GetDiagnostic());
 	}
 	return body;
 }
@@ -511,20 +553,45 @@ static yyjson_val *ReadVersionedObject(RepositoryJSONDocument &document, const s
 	return root;
 }
 
-ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db,
-                                                                                    optional_ptr<ClientContext> context,
-                                                                                    const string &name_p) {
-	// called by CreateRepository once the access check and the conflict check have passed
+//! How a failed resolution opens, naming what cannot be done: the statement creates a repository, the
+//! extension_repository_url function only looks one up
+static string ResolutionFailure(ExtensionRepositoryHostCaller caller, const string &name) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return StringUtil::Format("Cannot create extension repository '%s'", name);
+	}
+	return StringUtil::Format("Cannot resolve the extension repository of host '%s'", name);
+}
+
+//! What else the user can do, for the caller that has an alternative: the statement can name the location itself
+static string ResolutionHint(ExtensionRepositoryHostCaller caller, const char *hint) {
+	if (caller == ExtensionRepositoryHostCaller::CREATE_STATEMENT) {
+		return hint;
+	}
+	return string();
+}
+
+ExtensionRepositoryResolution
+ExtensionRepositoryManager::ResolveRepositoryFromHost(DatabaseInstance &db, optional_ptr<ClientContext> context,
+                                                      const string &name_p, ExtensionRepositoryHostCaller caller) {
+	// called by CreateRepository once the access check and the conflict check have passed, and by
+	// extension_repository_url, which reads the same public file without creating or trusting anything
 	auto name = NormalizeRepositoryName(name_p);
 	// only a name that is a host on the public internet is reached: a single word would resolve through search
 	// domains to a host the user did not name, an IP literal or localhost is nobody's statement
 	if (!IsHostName(name)) {
 		throw InvalidInputException(
-		    "Cannot create extension repository '%s': '%s' is not a host name. A host has two or "
-		    "more labels of letters, digits and '-' separated by dots, the last one letters "
-		    "only, and is not localhost\nUse `WITH PREFIX '<url>'` to name the repository's "
-		    "location directly",
-		    name_p, name);
+		    "%s: '%s' is not a host name. A host has two or more labels separated by "
+		    "dots, each label words of letters and digits joined by single dashes (or a "
+		    "punycode label, 'xn--...'), the last label letters only, and is not localhost%s",
+		    ResolutionFailure(caller, name_p), name,
+		    ResolutionHint(caller, "\nUse `WITH PREFIX '<url>'` to name the repository's location directly"));
+	}
+	// reading the host is an external access: refused up front, as LOAD refuses, rather than as a read error from
+	// the file system once the request is attempted
+	if (!Settings::Get<EnableExternalAccessSetting>(db)) {
+		throw PermissionException("%s: reading the host's metadata file is an external access, which is disabled "
+		                          "through configuration (enable_external_access)",
+		                          ResolutionFailure(caller, name));
 	}
 	ExtensionRepositoryResolution resolution;
 	resolution.host = name;
@@ -541,10 +608,14 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 		// a policy refusal (verification switched off for the url): not something the host did
 		throw;
 	} catch (std::exception &ex) {
+		// the inner message already names the file and the reason ("Failed to read the host's metadata file '<url>':
+		// HTTP 404 Not Found"); say what it means for the statement, and what else can be done
 		ErrorData error(ex);
-		throw IOException("Cannot create extension repository '%s': the host does not serve a metadata file (failed to "
-		                  "read '%s': %s)\nUse `WITH PREFIX '<url>'` to name the repository's location directly",
-		                  name, metadata_path, error.RawMessage());
+		throw IOException("%s: %s\nA repository is resolved from its host through "
+		                  "https://<host>/.well-known/duckdb-extension-repo.json%s",
+		                  ResolutionFailure(caller, name), error.RawMessage(),
+		                  ResolutionHint(caller, "; use `WITH PREFIX '<url>'` to name the repository's "
+		                                         "location directly"));
 	}
 	RepositoryJSONDocument document(yyjson_read(contents.c_str(), contents.size(), 0));
 	auto root = ReadVersionedObject(document, metadata_path);
@@ -558,10 +629,10 @@ ExtensionRepositoryResolution ExtensionRepositoryManager::ResolveRepositoryFromH
 	StringUtil::RTrim(resolution.url, "/");
 	// the keys are fetched from the prefix next: over anything but https they could be anyone's
 	if (!StringUtil::StartsWith(resolution.url, "https://")) {
-		throw InvalidInputException("Cannot create extension repository '%s': the host names the repository at '%s', "
+		throw InvalidInputException("%s: the host names the repository at '%s', "
 		                            "but a repository resolved from its host must be served over https, so that its "
 		                            "signing keys are fetched from where the host says they are",
-		                            name, resolution.url);
+		                            ResolutionFailure(caller, name), resolution.url);
 	}
 	return resolution;
 }
@@ -763,7 +834,7 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 		}
 	}
 	// from here on something is added: the opt-in applies
-	CheckCanCreate(db, from_host);
+	CheckCanCreate(db, name, from_host);
 
 	ExtensionRepository repository(name, requested.path, requested.public_keys);
 	vector<string> public_keys;
@@ -787,7 +858,7 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 		                            name);
 	}
 	// the fetches took time: the access may have been tightened meanwhile, so check again before persisting
-	CheckCanCreate(db, from_host);
+	CheckCanCreate(db, name, from_host);
 
 	if (!fs.DirectoryExists(directory)) {
 		fs.CreateDirectoriesRecursive(directory);
@@ -820,7 +891,7 @@ ExtensionRepository ExtensionRepositoryManager::CreateRepository(DatabaseInstanc
 	auto temp_path = file_path + ".tmp-" + UUID::ToString(UUID::GenerateRandomUUID());
 	fs.TryRemoveFile(temp_path);
 	{
-		auto file_writer = BufferedFileWriter(fs, temp_path,
+		auto file_writer = BufferedFileWriter(fs, db.GetContext(), temp_path,
 		                                      FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 		                                          FileFlags::FILE_FLAGS_ENABLE_EXTENSION_INSTALL);
 		file_writer.WriteData(const_data_ptr_cast(contents.c_str()), contents.size());
@@ -842,6 +913,10 @@ void ExtensionRepositoryManager::DropRepository(DatabaseInstance &db, FileSystem
 	CheckNotLocked(db);
 
 	auto name = NormalizeRepositoryName(name_p);
+	if (!ExtensionRepository::TryGetRepositoryUrl(name).empty()) {
+		// the built-in repositories are not stored files: there is nothing to remove, and no way to distrust them
+		throw NotImplementedException("Extension repository '%s' is built in and cannot be dropped", name);
+	}
 	auto file_path = GetRepositoryPath(db, fs, name);
 	if (!fs.FileExists(file_path)) {
 		if (on_entry_not_found == OnEntryNotFound::RETURN_NULL) {

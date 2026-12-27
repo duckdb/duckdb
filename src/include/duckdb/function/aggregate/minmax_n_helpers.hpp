@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/algorithm.hpp"
@@ -11,6 +12,9 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/create_sort_key.hpp"
@@ -110,6 +114,36 @@ struct HeapEntry<string_t> {
 	}
 };
 
+//! Grows a heap's slot array towards its capacity: doubling, then straight to the capacity once it exceeds
+//! capacity / grow_to_capacity_divisor. A larger divisor abandons fewer arrays in heaps that fill up, but
+//! over-allocates more in heaps that stay small.
+template <class ENTRY>
+ENTRY *GrowHeap(ArenaAllocator &allocator, ENTRY *heap, idx_t &allocated_capacity, const idx_t capacity,
+                const idx_t required, const idx_t grow_to_capacity_divisor) {
+	D_ASSERT(allocated_capacity < required && required <= capacity);
+	const auto old_allocated_capacity = allocated_capacity;
+	if (allocated_capacity == 0) {
+		allocated_capacity = 1;
+	} else if (allocated_capacity > capacity / grow_to_capacity_divisor) {
+		allocated_capacity = capacity;
+	} else {
+		if (!TryMultiplyOperator::Operation(allocated_capacity, static_cast<idx_t>(2), allocated_capacity)) {
+			throw OutOfRangeException("Overflow of 'allocated_capacity' in GrowHeap");
+		}
+	}
+	allocated_capacity = MaxValue(allocated_capacity, required);
+
+	const auto old_size = old_allocated_capacity * sizeof(ENTRY);
+	idx_t new_size;
+	if (!TryMultiplyOperator::Operation(allocated_capacity, static_cast<idx_t>(sizeof(ENTRY)), new_size)) {
+		throw OutOfRangeException("Overflow of 'new_size' in GrowHeap");
+	}
+	auto ptr = heap ? allocator.ReallocateAligned(reinterpret_cast<data_ptr_t>(heap), old_size, new_size)
+	                : allocator.AllocateAligned(new_size);
+	memset(ptr + old_size, 0, new_size - old_size);
+	return reinterpret_cast<ENTRY *>(ptr);
+}
+
 template <class T, class T_COMPARATOR>
 class UnaryAggregateHeap {
 public:
@@ -121,9 +155,8 @@ public:
 
 	void Initialize(ArenaAllocator &allocator, const idx_t capacity_p) {
 		capacity = capacity_p;
-		auto ptr = allocator.AllocateAligned(capacity * sizeof(HeapEntry<T>));
-		memset(ptr, 0, capacity * sizeof(HeapEntry<T>));
-		heap = reinterpret_cast<HeapEntry<T> *>(ptr);
+		allocated_capacity = 0;
+		heap = nullptr;
 		size = 0;
 	}
 
@@ -142,6 +175,9 @@ public:
 
 		// If the heap is not full, insert the value into a new slot
 		if (size < capacity) {
+			if (size == allocated_capacity) {
+				heap = GrowHeap(allocator, heap, allocated_capacity, capacity, size + 1, GROW_TO_CAPACITY_DIVISOR);
+			}
 			heap[size++].Assign(allocator, value);
 			std::push_heap(heap, heap + size, Compare);
 		}
@@ -158,6 +194,29 @@ public:
 	void Insert(ArenaAllocator &allocator, const UnaryAggregateHeap &other) {
 		for (idx_t slot = 0; slot < other.Size(); slot++) {
 			Insert(allocator, other.heap[slot].value);
+		}
+	}
+
+	//! Appends a slot without restoring the heap order
+	void AppendSlot(ArenaAllocator &allocator, const T &value) {
+		D_ASSERT(size < capacity);
+		if (size == allocated_capacity) {
+			heap = GrowHeap(allocator, heap, allocated_capacity, capacity, size + 1, GROW_TO_CAPACITY_DIVISOR);
+		}
+		heap[size++].Assign(allocator, value);
+	}
+
+	//! Pre-allocates exactly n slots (the state import knows the final size up front)
+	void Reserve(ArenaAllocator &allocator, idx_t n) {
+		if (n > allocated_capacity) {
+			heap = GrowHeap(allocator, heap, allocated_capacity, capacity, n, GROW_TO_CAPACITY_DIVISOR);
+		}
+	}
+
+	//! Restores the heap order after AppendSlot - a valid heap keeps its slot order
+	void RestoreHeap() {
+		if (!std::is_heap(heap, heap + size, Compare)) {
+			std::make_heap(heap, heap + size, Compare);
 		}
 	}
 
@@ -185,9 +244,13 @@ private:
 		return T_COMPARATOR::Operation(left.value, right.value);
 	}
 
-	idx_t capacity;
-	HeapEntry<T> *heap;
-	idx_t size;
+	//! Take all n slots once the heap holds more than n / 32: fewer abandoned arrays in heaps that fill up
+	static constexpr idx_t GROW_TO_CAPACITY_DIVISOR = 32;
+
+	idx_t capacity = 0;
+	idx_t allocated_capacity = 0;
+	HeapEntry<T> *heap = nullptr;
+	idx_t size = 0;
 };
 
 struct List {
@@ -230,7 +293,7 @@ public:
 		// If the heap is not full, insert the value into a new slot
 		if (size < capacity) {
 			if (size == allocated_capacity) {
-				Grow(allocator);
+				heap = GrowHeap(allocator, heap, allocated_capacity, capacity, size + 1, GROW_TO_CAPACITY_DIVISOR);
 			}
 			heap[size].first.Assign(allocator, key);
 			heap[size].second.Assign(allocator, value);
@@ -254,6 +317,31 @@ public:
 		}
 	}
 
+	//! Appends a slot without restoring the heap order
+	void AppendSlot(ArenaAllocator &allocator, const K &key, const V &value) {
+		D_ASSERT(size < capacity);
+		if (size == allocated_capacity) {
+			heap = GrowHeap(allocator, heap, allocated_capacity, capacity, size + 1, GROW_TO_CAPACITY_DIVISOR);
+		}
+		heap[size].first.Assign(allocator, key);
+		heap[size].second.Assign(allocator, value);
+		size++;
+	}
+
+	//! Pre-allocates exactly n slots (the state import knows the final size up front)
+	void Reserve(ArenaAllocator &allocator, idx_t n) {
+		if (n > allocated_capacity) {
+			heap = GrowHeap(allocator, heap, allocated_capacity, capacity, n, GROW_TO_CAPACITY_DIVISOR);
+		}
+	}
+
+	//! Restores the heap order after AppendSlot - a valid heap keeps its slot order
+	void RestoreHeap() {
+		if (!std::is_heap(heap, heap + size, Compare)) {
+			std::make_heap(heap, heap + size, Compare);
+		}
+	}
+
 	//! Slot indexes in the order the heap would sort to, leaving the heap intact for later reads and inserts. The
 	//! indexes in heap order form the same heap, so sorting them as a heap yields the same order, ties included.
 	void SortedSlots(vector<idx_t> &order) const {
@@ -274,33 +362,12 @@ public:
 	}
 
 private:
-	void Grow(ArenaAllocator &allocator) {
-		D_ASSERT(allocated_capacity < capacity);
-		const auto old_allocated_capacity = allocated_capacity;
-		if (allocated_capacity == 0) {
-			allocated_capacity = 1;
-		} else if (allocated_capacity > capacity / 2) {
-			allocated_capacity = capacity;
-		} else {
-			if (!TryMultiplyOperator::Operation(allocated_capacity, static_cast<idx_t>(2), allocated_capacity)) {
-				throw OutOfRangeException("Overflow of 'allocated_capacity' in BinaryAggregateHeap::Grow");
-			}
-		}
-
-		const auto old_size = old_allocated_capacity * sizeof(STORAGE_TYPE);
-		idx_t new_size;
-		if (!TryMultiplyOperator::Operation(allocated_capacity, static_cast<idx_t>(sizeof(STORAGE_TYPE)), new_size)) {
-			throw OutOfRangeException("Overflow of 'new_size' in BinaryAggregateHeap::Grow");
-		}
-		auto ptr = heap ? allocator.ReallocateAligned(reinterpret_cast<data_ptr_t>(heap), old_size, new_size)
-		                : allocator.AllocateAligned(new_size);
-		memset(ptr + old_size, 0, new_size - old_size);
-		heap = reinterpret_cast<STORAGE_TYPE *>(ptr);
-	}
-
 	static bool Compare(const STORAGE_TYPE &left, const STORAGE_TYPE &right) {
 		return K_COMPARATOR::Operation(left.first.value, right.first.value);
 	}
+
+	//! Take all n slots past n / 2; an earlier jump makes sparse arg_max heaps several times larger
+	static constexpr idx_t GROW_TO_CAPACITY_DIVISOR = 2;
 
 	idx_t capacity = 0;
 	idx_t allocated_capacity = 0;
@@ -349,7 +416,7 @@ struct MinMaxFixedValue {
 	}
 
 	// Nothing to do here
-	static EXTRA_STATE CreateExtraState() {
+	static EXTRA_STATE CreateExtraState(idx_t count) {
 		return false;
 	}
 
@@ -371,7 +438,7 @@ struct MinMaxStringValue {
 	}
 
 	// Nothing to do here
-	static EXTRA_STATE CreateExtraState() {
+	static EXTRA_STATE CreateExtraState(idx_t count) {
 		return false;
 	}
 
@@ -395,8 +462,8 @@ struct MinMaxFallbackValue {
 		CreateSortKeyHelpers::DecodeSortKey(value, vector, idx, modifiers);
 	}
 
-	static EXTRA_STATE CreateExtraState() {
-		return Vector(LogicalTypeId::BLOB);
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return Vector(LogicalType::BLOB, MaxValue<idx_t>(count, 1));
 	}
 
 	static void PrepareData(const Vector &input, EXTRA_STATE &extra_state, UnifiedVectorFormat &format,
@@ -404,7 +471,6 @@ struct MinMaxFallbackValue {
 		auto order_by_null_type = nulls_last ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
 		const OrderModifiers modifiers(OrderType::ASCENDING, order_by_null_type);
 		CreateSortKeyHelpers::CreateSortKeyWithValidity(input, extra_state, modifiers);
-		input.Flatten();
 		extra_state.ToUnifiedFormat(format);
 	}
 };
@@ -444,7 +510,7 @@ struct MinMaxFixedValueOrNull {
 		FlatVector::GetDataMutable<T>(vector)[idx] = value.value;
 	}
 
-	static EXTRA_STATE CreateExtraState() {
+	static EXTRA_STATE CreateExtraState(idx_t count) {
 		return false;
 	}
 
@@ -454,9 +520,173 @@ struct MinMaxFixedValueOrNull {
 	}
 };
 
+// Width-erased fixed-size payload for arg_min/arg_max (never compared, only stored and copied)
+template <class T>
+struct MinMaxFixedPayload {
+	static_assert(std::is_trivially_copyable_v<T>, "MinMaxFixedPayload requires a trivially copyable type");
+	using TYPE = T;
+	using EXTRA_STATE = bool;
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		D_ASSERT(TypeIsConstantSize(format.physical_type) && GetTypeIdSize(format.physical_type) == sizeof(T));
+		TYPE result;
+		memcpy(&result, format.data + idx * sizeof(T), sizeof(T));
+		return result;
+	}
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		D_ASSERT(TypeIsConstantSize(vector.GetType().InternalType()) &&
+		         GetTypeIdSize(vector.GetType().InternalType()) == sizeof(T));
+		memcpy(FlatVector::GetDataMutable(vector) + idx * sizeof(T), &value, sizeof(T));
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return false;
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &, UnifiedVectorFormat &format, const bool nulls_last) {
+		input.ToUnifiedFormat(format);
+	}
+};
+
+template <class T>
+struct PayloadOrNull {
+	T value;
+	bool is_valid;
+};
+
+template <class T>
+struct MinMaxFixedPayloadOrNull {
+	static_assert(std::is_trivially_copyable_v<T>, "MinMaxFixedPayloadOrNull requires a trivially copyable type");
+	using TYPE = PayloadOrNull<T>;
+	using EXTRA_STATE = bool;
+
+	static TYPE Create(const UnifiedVectorFormat &format, const idx_t idx) {
+		return TYPE {MinMaxFixedPayload<T>::Create(format, idx), format.validity.RowIsValid(idx)};
+	}
+
+	static void Assign(Vector &vector, const idx_t idx, const TYPE &value, const bool nulls_last) {
+		FlatVector::ValidityMutable(vector).Set(idx, value.is_valid);
+		if (value.is_valid) {
+			MinMaxFixedPayload<T>::Assign(vector, idx, value.value, nulls_last);
+		}
+	}
+
+	static EXTRA_STATE CreateExtraState(idx_t count) {
+		return false;
+	}
+
+	static void PrepareData(const Vector &input, EXTRA_STATE &, UnifiedVectorFormat &format, const bool nulls_last) {
+		input.ToUnifiedFormat(format);
+	}
+};
+
 //------------------------------------------------------------------------------
 // MinMaxN Operation (common for both ArgMinMaxN and MinMaxN)
 //------------------------------------------------------------------------------
+//! Per-state accessors for the shared (non-template) export driver
+struct MinMaxNSharedOps {
+	//! Number of entries in the state's heap; 0 when the state is uninitialized
+	idx_t (*heap_size)(const_data_ptr_t state);
+	//! Capacity (n) of the state's heap; only called on states with a non-empty heap
+	idx_t (*heap_capacity)(const_data_ptr_t state);
+	//! Exports the heap's slots in heap order into entries, advancing entry_idx
+	void (*export_slots)(const_data_ptr_t state, Vector &entries, idx_t &entry_idx, bool nulls_last);
+};
+
+enum class MinMaxNImportError { NULL_N_OR_ENTRIES, INVALID_N, MORE_ENTRIES_THAN_N };
+
+//! The shared part of a state import: the input rows, flattened, and their per-row validation
+class MinMaxNImportInput {
+public:
+	explicit MinMaxNImportInput(AggregateImportInputData &input);
+
+	//! Validates row i and returns its n and entry list. Returns false when the row imports as an empty state: a NULL
+	//! row, or an empty entry list (an empty heap exports as NULL). The checks run per row and stay inline; only the
+	//! throws are shared
+	bool ValidateRow(idx_t i, idx_t &n, list_entry_t &list) const {
+		const auto row = rows[i];
+		if (!row.IsValid()) {
+			return false;
+		}
+		const auto n_entry = row.GetChildValue<0>();
+		const auto list_entry = row.GetChildValue<1>();
+		if (!n_entry.IsValid() || !list_entry.IsValid()) {
+			ThrowInvalidRow(MinMaxNImportError::NULL_N_OR_ENTRIES);
+		}
+		const auto n_value = n_entry.GetValue();
+		if (n_value <= 0 || n_value >= MIN_MAX_N_MAX_VALUE) {
+			ThrowInvalidRow(MinMaxNImportError::INVALID_N);
+		}
+		list = list_entry.GetValue();
+		if (list.length > UnsafeNumericCast<idx_t>(n_value)) {
+			ThrowInvalidRow(MinMaxNImportError::MORE_ENTRIES_THAN_N);
+		}
+		n = UnsafeNumericCast<idx_t>(n_value);
+		// an empty heap exports as NULL, so it imports as an empty state too
+		return list.length != 0;
+	}
+
+	//! The entries of all rows
+	const Vector &Entries() const {
+		return *entries;
+	}
+	idx_t EntryCount() const {
+		return entry_count;
+	}
+
+public:
+	//! Number of rows
+	const idx_t count;
+	bool nulls_last = true;
+	bool reject_nulls = true;
+
+private:
+	[[noreturn]] static void ThrowInvalidRow(MinMaxNImportError error);
+
+private:
+	//! The input, flattened so the list children can be read by position
+	Vector input_vec;
+	//! Typed per-row access to the input's (n, entries) fields
+	VectorIterator<VectorStructType<int64_t, list_entry_t>> rows;
+	optional_ptr<const Vector> entries;
+	idx_t entry_count = 0;
+};
+
+//! The shared part of a finalize: the result list, reserved for the new entries, and its writers. The per-row loops
+//! stay with the heap type, so the slot reads inline
+class MinMaxNFinalizeOutput {
+public:
+	MinMaxNFinalizeOutput(AggregateFinalizeInputData &input_data, Vector &result, idx_t count, idx_t offset,
+	                      idx_t new_entries);
+
+	//! Writes a NULL result for a state without entries
+	void WriteNull() {
+		result_data.WriteNull();
+	}
+	//! Writes the list entry of a state with heap_size entries, which the caller then appends to child_data
+	void WriteList(idx_t heap_size) {
+		result_data.WriteValue(list_entry_t(current_offset, heap_size));
+	}
+	//! Sets the list size once all entries are written
+	void Finish(Vector &result);
+
+public:
+	const bool nulls_last;
+	Vector &child_data;
+	idx_t current_offset;
+	vector<idx_t> sorted_slots;
+
+private:
+	const idx_t new_entries;
+	const idx_t old_len;
+	VectorWriter<list_entry_t> result_data;
+};
+
+//! Shared driver: every heap/entry type runs the same scaffolding, only the slot accessors differ
+void MinMaxNExportStateShared(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
+                              idx_t offset, const MinMaxNSharedOps &ops);
+
 struct MinMaxNOperation {
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input) {
@@ -476,70 +706,119 @@ struct MinMaxNOperation {
 	}
 
 	template <class STATE>
+	static idx_t HeapSize(const STATE &state) {
+		return state.is_initialized ? state.heap.Size() : 0;
+	}
+
+	template <class STATE>
+	static void WriteSortedSlots(const STATE &state, Vector &child_data, idx_t &current_offset,
+	                             vector<idx_t> &sorted_slots, bool nulls_last) {
+		// Read the heap in sorted order without disturbing it: a state can be read again and updated afterwards
+		state.heap.SortedSlots(sorted_slots);
+		for (const auto slot : sorted_slots) {
+			STATE::VAL_TYPE::Assign(child_data, current_offset++, state.heap.GetValue(state.heap.GetSlot(slot)),
+			                        nulls_last);
+		}
+	}
+
+	//! Callbacks for the shared export driver, the only place that recovers STATE from a byte pointer
+	template <class STATE>
+	static idx_t SharedHeapSize(const_data_ptr_t state_p) {
+		return HeapSize(*reinterpret_cast<const STATE *>(state_p));
+	}
+
+	template <class STATE>
+	static idx_t SharedHeapCapacity(const_data_ptr_t state_p) {
+		return reinterpret_cast<const STATE *>(state_p)->heap.Capacity();
+	}
+
+	template <class STATE>
+	static void SharedExportSlots(const_data_ptr_t state_p, Vector &entries, idx_t &entry_idx, bool nulls_last) {
+		auto &state = *reinterpret_cast<const STATE *>(state_p);
+		for (idx_t slot = 0; slot < state.heap.Size(); slot++) {
+			state.ExportSlot(entries, entry_idx++, slot, nulls_last);
+		}
+	}
+
+	template <class STATE>
+	static const MinMaxNSharedOps &GetSharedOps() {
+		static constexpr MinMaxNSharedOps OPS = {SharedHeapSize<STATE>, SharedHeapCapacity<STATE>,
+		                                         SharedExportSlots<STATE>};
+		return OPS;
+	}
+
+	template <class STATE>
 	static void Finalize(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
 	                     idx_t offset) {
-		// We only expect bind data from arg_max, otherwise nulls last is the default
-		const bool nulls_last =
-		    input_data.bind_data ? input_data.bind_data->Cast<ArgMinMaxFunctionData>().nulls_last : true;
-
-		UnifiedVectorFormat state_format;
-		state_vector.ToUnifiedFormat(state_format);
-
-		const auto states = UnifiedVectorFormat::GetData<STATE *>(state_format);
-
-		const auto old_len = ListVector::GetListSize(result);
+		auto states = state_vector.Values<STATE *>();
 
 		// Count the number of new entries
 		idx_t new_entries = 0;
 		for (idx_t i = 0; i < count; i++) {
-			const auto state_idx = state_format.sel->get_index(i);
-			auto &state = *states[state_idx];
-			new_entries += state.heap.Size();
+			new_entries += HeapSize(*states[i].GetValue());
 		}
 
-		// Resize the list vector to fit the new entries
-		ListVector::Reserve(result, old_len + new_entries);
-
-		auto result_data = FlatVector::Writer<list_entry_t>(result, count, offset);
-		auto &child_data = ListVector::GetChildMutable(result);
-
-		idx_t current_offset = old_len;
-		vector<idx_t> sorted_slots;
+		MinMaxNFinalizeOutput output(input_data, result, count, offset, new_entries);
 		for (idx_t i = 0; i < count; i++) {
-			const auto state_idx = state_format.sel->get_index(i);
-			auto &state = *states[state_idx];
-
-			if (!state.is_initialized || state.heap.IsEmpty()) {
-				result_data.WriteNull();
+			const auto &state = *states[i].GetValue();
+			const auto heap_size = HeapSize(state);
+			if (heap_size == 0) {
+				output.WriteNull();
 				continue;
 			}
-
-			// Add the entries to the list vector
-			list_entry_t list_entry;
-			list_entry.offset = current_offset;
-			list_entry.length = state.heap.Size();
-			result_data.WriteValue(list_entry);
-
-			// Read the heap in sorted order without disturbing it: a state can be read again and updated afterwards
-			state.heap.SortedSlots(sorted_slots);
-			for (const auto slot : sorted_slots) {
-				STATE::VAL_TYPE::Assign(child_data, current_offset++, state.heap.GetValue(state.heap.GetSlot(slot)),
-				                        nulls_last);
-			}
+			output.WriteList(heap_size);
+			WriteSortedSlots(state, output.child_data, output.current_offset, output.sorted_slots, output.nulls_last);
 		}
-
-		D_ASSERT(current_offset == old_len + new_entries);
-		ListVector::SetListSize(result, current_offset);
-		result.Verify();
-	}
-
-	template <class STATE>
-	static void Destroy(STATE &state, AggregateInputData &aggr_input_data) {
-		state.~STATE();
+		output.Finish(result);
 	}
 
 	static bool IgnoreNull() {
 		return true;
+	}
+
+	//! Exported state: STRUCT(n, entries LIST(entry)) - the heap slots in heap order, NULL if no value was added
+	static AggregateStateLayout GetStateType(AggregateLayoutInput &input, const LogicalType &entry_type) {
+		child_list_t<LogicalType> children;
+		children.emplace_back("n", LogicalType::BIGINT);
+		children.emplace_back("entries", LogicalType::LIST(entry_type));
+		AggregateStateLayout layout;
+		layout.type = LogicalType::STRUCT(std::move(children));
+		layout.total_state_size = AlignValue(input.function.GetStateSize(input.bind_data.get()));
+		layout.spill_opaque_arena_memory = true;
+		return layout;
+	}
+
+	//! States with different n values cannot be combined, so a per-row n cannot export its states. It also cannot
+	//! stream: the streaming window (unlike WINDOW) would never check the n of later rows.
+	static void BindPerRowN(BoundAggregateFunction &function) {
+		function.GetCallbacks().get_state_type = nullptr;
+		function.SetCanStream(false);
+	}
+
+	template <class STATE>
+	static void ExportState(Vector &state_vector, AggregateFinalizeInputData &input_data, Vector &result, idx_t count,
+	                        idx_t offset) {
+		MinMaxNExportStateShared(state_vector, input_data, result, count, offset, GetSharedOps<STATE>());
+	}
+
+	template <class STATE>
+	static void ImportState(AggregateImportInputData &input) {
+		MinMaxNImportInput rows(input);
+		typename STATE::ImportData entries(rows.Entries(), rows.EntryCount(), rows.nulls_last);
+		for (idx_t i = 0; i < rows.count; i++) {
+			idx_t n;
+			list_entry_t list;
+			if (!rows.ValidateRow(i, n, list)) {
+				continue;
+			}
+			auto &state = *reinterpret_cast<STATE *>(input.dest_buffer + i * input.layout.total_state_size);
+			state.Initialize(input.allocator, n);
+			state.heap.Reserve(input.allocator, list.length);
+			for (idx_t entry_idx = list.offset; entry_idx < list.offset + list.length; entry_idx++) {
+				state.ImportSlot(input.allocator, entries, entry_idx, rows.reject_nulls);
+			}
+			state.heap.RestoreHeap();
+		}
 	}
 };
 

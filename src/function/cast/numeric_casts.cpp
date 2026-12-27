@@ -21,10 +21,10 @@ struct UncheckedNumericCast {
 
 template <class SRC, class DST>
 static unique_ptr<BaseStatistics> PropagateNumericCastStatistics(CastStatisticsInput &input) {
-	input.SetFunction(&VectorCastHelpers::TryCastLoop<SRC, DST, duckdb::NumericTryCast>);
+	input.cast.ReplaceFunction(&VectorCastHelpers::TryCastLoop<SRC, DST, duckdb::NumericTryCast>);
 	auto result = CastStatistics::TryPropagate(input.child_stats, input.source_type, input.target_type);
 	if (result) {
-		input.SetFunction(&VectorCastHelpers::TemplatedCastLoop<SRC, DST, UncheckedNumericCast>);
+		input.cast.ReplaceFunction(&VectorCastHelpers::TemplatedCastLoop<SRC, DST, UncheckedNumericCast>);
 	}
 	return result;
 }

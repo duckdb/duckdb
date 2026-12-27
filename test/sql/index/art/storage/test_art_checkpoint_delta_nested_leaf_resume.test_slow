@@ -1,0 +1,88 @@
+# name: test/sql/index/art/storage/test_art_checkpoint_delta_nested_leaf_resume.test_slow
+# description: Merging a checkpoint delta pauses its scan inside a nested leaf and resumes there
+# group: [storage]
+
+load {TEST_DIR}/art_checkpoint_delta_nested_leaf_resume.db
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+CREATE TABLE t (i INTEGER, k INTEGER);
+
+statement ok
+CREATE INDEX t_k ON t(k);
+
+statement ok
+INSERT INTO t SELECT i, 0 FROM range(100) t(i);
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET debug_checkpoint_sleep_ms=3000
+
+concurrentloop threadid 0 3
+
+onlyif threadid=2
+statement ok
+BEGIN TRANSACTION
+
+onlyif threadid=2
+query I
+SELECT COUNT(*) FROM t
+----
+100
+
+sleep 300 millisecond
+
+onlyif threadid=0
+statement ok
+INSERT INTO t VALUES (-1, 0)
+
+onlyif threadid=0
+statement ok
+CHECKPOINT
+
+sleep 700 millisecond
+
+onlyif threadid=1
+statement ok
+INSERT INTO t SELECT i, 1 FROM range(3000) t(i)
+
+sleep 4000 millisecond
+
+onlyif threadid=2
+statement ok
+COMMIT
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms=0
+
+statement ok
+SET index_scan_max_count=4000
+
+query II
+EXPLAIN ANALYZE SELECT i FROM t WHERE k = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query IIII
+SELECT COUNT(*), SUM(i), MIN(rowid), MAX(rowid) FROM t WHERE k = 1
+----
+3000	4498500	101	3100
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET index_scan_max_count=4000
+
+query II
+SELECT COUNT(*), SUM(i) FROM t WHERE k = 1
+----
+3000	4498500

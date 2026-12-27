@@ -17,6 +17,7 @@
 namespace duckdb {
 
 class TupleDataLayout;
+class PrefixRangeFilter;
 
 //! Direct integer lookup for JoinHashTable.
 class PerfectHashJoinTable {
@@ -38,11 +39,15 @@ public:
 	virtual void MergeBounds(const PerfectHashJoinTable &other) = 0;
 	//! Allocation size including match tracking, or zero for an unaffordable domain.
 	virtual idx_t EstimateSize(idx_t build_count, idx_t pointer_table_size) const = 0;
-	virtual bool Initialize(Allocator &allocator, idx_t build_count, idx_t pointer_table_size) = 0;
+	virtual bool Initialize(BufferAllocator &allocator, idx_t build_count, idx_t pointer_table_size) = 0;
 	//! Returns whether duplicate keys produced a chain.
 	virtual bool Insert(const Vector &rows, const TupleDataLayout &layout, idx_t pointer_offset, bool parallel) = 0;
 	virtual void GetRowPointers(const Vector &keys, optional_ptr<const SelectionVector> sel, idx_t &count,
 	                            Vector &pointers, SelectionVector &matches) const = 0;
+	//! Read the membership words after insertion.
+	virtual unique_ptr<PrefixRangeFilter> CreateMembershipFilter() const = 0;
+	//! Return the bounds only if every non-NULL key in the interval occurred in the build.
+	virtual bool TryGetDenseKeyRange(idx_t build_count, Value &lower, Value &upper) const = 0;
 	virtual idx_t ProbeMembership(const Vector &keys, unsafe_unique_array<bool> &found_match) const = 0;
 	virtual idx_t ProbeDictionary(const Vector &keys, SelectionVector &probe_sel, SelectionVector &build_sel) const = 0;
 	//! Select retained rows by their equality group's match state.
@@ -52,10 +57,10 @@ public:
 	void InitializeEntries(idx_t from, idx_t to);
 	void ConvertToDictionary(idx_t pointer_offset);
 	idx_t EntryCount() const {
-		return entries.GetSize() / sizeof(uint64_t);
+		return entries ? entries->GetSize() / sizeof(uint64_t) : 0;
 	}
 	idx_t SizeInBytes() const {
-		return entries.GetSize() + match_entries.GetSize();
+		return EntryCount() * sizeof(uint64_t) + match_entries.GetSize();
 	}
 	Type GetType() const {
 		return type;
@@ -69,22 +74,22 @@ protected:
 		return type == Type::BITMAP;
 	}
 	array_ptr<uint64_t> GetEntries() {
-		return {reinterpret_cast<uint64_t *>(entries.get()), EntryCount()};
+		return {reinterpret_cast<uint64_t *>(entries->get()), EntryCount()};
 	}
 	array_ptr<const uint64_t> GetEntries() const {
-		return {reinterpret_cast<const uint64_t *>(entries.get()), EntryCount()};
+		return {reinterpret_cast<const uint64_t *>(entries->get()), EntryCount()};
 	}
 	array_ptr<atomic<uint64_t>> GetAtomicEntries() {
-		return {reinterpret_cast<atomic<uint64_t> *>(entries.get()), EntryCount()};
+		return {reinterpret_cast<atomic<uint64_t> *>(entries->get()), EntryCount()};
 	}
 	array_ptr<atomic<uint64_t>> GetMatchEntries() const {
 		D_ASSERT(track_matches);
 		return {reinterpret_cast<atomic<uint64_t> *>(match_entries.get()), EntryCount()};
 	}
 
-	static constexpr idx_t MAX_BYTES = 8 * 1024 * 1024;
-	AllocatedData entries;
-	mutable AllocatedData match_entries;
+	static constexpr idx_t MAX_BYTES = 8ULL * 1024 * 1024;
+	shared_ptr<HugeAllocation> entries;
+	mutable HugeAllocation match_entries;
 	const bool nulls_equal;
 	const bool track_matches;
 

@@ -1,0 +1,343 @@
+# name: test/sql/cte/recursive_cte_filter_pushdown.test
+# description: Restrict a recursive UNION ALL seed on columns forwarded by its step
+# group: [cte]
+
+statement ok
+CREATE TABLE seeds(k INTEGER, n INTEGER);
+
+statement ok
+INSERT INTO seeds VALUES (1, 0), (1, 0), (2, 0), (NULL, 0);
+
+statement ok
+CREATE TABLE walls(n INTEGER);
+
+statement ok
+INSERT INTO walls VALUES (2);
+
+statement ok
+CREATE VIEW rays AS
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds
+    UNION ALL
+    (WITH frontier AS MATERIALIZED (SELECT n, k FROM r)
+     SELECT f.k, f.n + 1 FROM frontier f ANTI JOIN walls w ON f.n = w.n)
+)
+SELECT * FROM r;
+
+query I
+SELECT n FROM rays WHERE 1 = k ORDER BY n;
+----
+0
+0
+1
+1
+2
+2
+
+# Rows starting with a different key can produce a selected key.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL SELECT k - 1, n + 1 FROM r WHERE n = 0
+) SELECT n FROM r WHERE k = 1 ORDER BY n;
+----
+0
+0
+1
+
+# Restricting the input of a window would introduce an error for the retained key.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    SELECT k, CASE WHEN width = 2 THEN ('bad-' || k)::INTEGER ELSE n + 1 END
+    FROM (SELECT *, count(*) OVER () AS width FROM r) t WHERE n = 0
+) SELECT n FROM r WHERE k = 1 ORDER BY n;
+----
+0
+0
+1
+1
+
+# A second reader can supply a match from another key.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    (WITH frontier AS MATERIALIZED (SELECT * FROM r)
+     SELECT a.k, a.n + 1 FROM frontier a JOIN frontier b ON a.k + 1 = b.k WHERE a.n = 0)
+) SELECT n FROM r WHERE k = 1 ORDER BY n;
+----
+0
+0
+1
+1
+
+statement ok
+CREATE SEQUENCE calls;
+
+statement ok
+CREATE TEMP TABLE seen AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n::BIGINT FROM seeds UNION ALL SELECT k, nextval('calls') FROM r WHERE n = 0
+) SELECT n FROM r WHERE k = 1;
+
+query I
+SELECT currval('calls');
+----
+4
+
+statement ok
+CREATE SEQUENCE seed_calls;
+
+statement ok
+CREATE TEMP TABLE seen_seed AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, nextval('seed_calls') FROM seeds UNION ALL SELECT k, n + 1 FROM r WHERE n < 2
+) SELECT n FROM r WHERE k = 1;
+
+query I
+SELECT currval('seed_calls');
+----
+4
+
+# Paths from different roots meet at the same node. Only root and tenant stay invariant.
+statement ok
+CREATE TABLE roots(root INTEGER, tenant INTEGER, node INTEGER);
+
+statement ok
+INSERT INTO roots VALUES (1, 2, 10), (1, 2, 10), (2, 1, 20), (3, NULL, 20);
+
+statement ok
+CREATE TABLE edges(src INTEGER, dst INTEGER);
+
+statement ok
+INSERT INTO edges VALUES (10, 30), (20, 30), (30, 40);
+
+statement ok
+CREATE VIEW paths AS WITH RECURSIVE walk(root, tenant, node, depth) AS (
+    SELECT root, tenant, node, 0 FROM roots UNION ALL
+    SELECT w.root, w.tenant, e.dst, w.depth + 1 FROM walk w JOIN edges e ON w.node = e.src
+) SELECT * FROM walk;
+
+query III
+SELECT root, node, depth FROM paths WHERE (root < tenant OR tenant IS NULL) AND depth > 0 ORDER BY ALL;
+----
+1	30	1
+1	30	1
+1	40	2
+1	40	2
+3	30	1
+3	40	2
+
+# A predicate that mixes an evolving column with an invariant column stays above the recursion.
+query I
+SELECT count(*) FROM paths WHERE root = 3 OR node = 40;
+----
+6
+
+# Forwarding a different input position is insufficient, even when both outputs are column references.
+query II
+WITH RECURSIVE r(a, b, depth) AS (
+    SELECT root, tenant, 0 FROM roots UNION ALL SELECT b, a, depth + 1 FROM r WHERE depth = 0
+) SELECT b, depth FROM r WHERE a = 2 ORDER BY ALL;
+----
+1	0
+1	1
+1	1
+
+# A throwing predicate must stay behind the depth guard.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT CASE WHEN k = 2 THEN 'bad' ELSE '1' END, n FROM seeds UNION ALL
+    SELECT k, n + 1 FROM r WHERE n = 0 AND k <> 'bad'
+) SELECT count(*) FROM r WHERE n > 0 AND k::INTEGER = 1;
+----
+3
+
+# An arbitrary SEMI join predicate still examines each frontier row independently.
+statement ok
+CREATE VIEW reachable_roots AS WITH RECURSIVE r(root, node, depth) AS (
+    SELECT root, node, 0 FROM roots UNION ALL
+    SELECT w.root, w.node, w.depth + 1 FROM r w SEMI JOIN edges e ON list_contains([w.node, w.node + 1], e.src)
+    WHERE w.depth = 0
+) SELECT * FROM r;
+
+query I
+SELECT count(*) FROM reachable_roots WHERE root > 1;
+----
+4
+
+# Restricting a materialized seed consumer must still run a volatile scan in its producer.
+statement ok
+CREATE TABLE counter_keys AS SELECT 0::INTEGER AS k;
+
+statement ok
+SET enable_logging = true;
+
+query I
+WITH RECURSIVE m(k,n) AS MATERIALIZED (
+    SELECT a.k, 0 FROM counter_keys a CROSS JOIN disable_logging() WHERE a.k = 0 UNION ALL SELECT 1, 0
+), r(k,n) AS (
+    SELECT * FROM m UNION ALL SELECT k, n+1 FROM r WHERE n = 0
+) SELECT count(*) FROM r WHERE k = 1;
+----
+2
+
+query I
+SELECT current_setting('enable_logging')::INTEGER;
+----
+0
+
+# Eliminating a contradictory seed arm would remove the only reader of this sequence value.
+statement ok
+CREATE SEQUENCE external_calls;
+
+query I
+WITH RECURSIVE v(k, n) AS MATERIALIZED (SELECT 0, nextval('external_calls')), r(k, n) AS (
+    (SELECT k, n FROM v WHERE k = 0 UNION ALL SELECT 1, 0::BIGINT)
+    UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT count(*) FROM r WHERE k = 1;
+----
+2
+
+query I
+SELECT currval('external_calls');
+----
+1
+
+# A LEFT JOIN can emit a NULL key on the recursive reader's side.
+statement ok
+CREATE VIEW null_extended AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds WHERE k IS NOT NULL UNION ALL
+    SELECT w.k, coalesce(w.n, 0) + 1 FROM seeds t LEFT JOIN r w ON w.k IS NOT DISTINCT FROM t.k
+    WHERE t.k IS NULL AND (w.n IS NULL OR w.n < 1)
+) SELECT * FROM r;
+
+query I
+SELECT count(*) FROM null_extended WHERE k = 2;
+----
+1
+
+# Restricting the seed would change which key wins the step's LIMIT.
+statement ok
+CREATE VIEW limited AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    (SELECT k, n + 1 FROM r WHERE n = 0 ORDER BY k NULLS LAST LIMIT 1)
+) SELECT * FROM r;
+
+query I
+SELECT count(*) FROM limited WHERE k = 2;
+----
+1
+
+# The empty grouping set in the step emits a NULL key.
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL
+    SELECT k, max(n) + 1 FROM r WHERE n = 0 GROUP BY GROUPING SETS ((k), ()) HAVING count(*) > 0
+) SELECT count(*) FROM r WHERE k = 2;
+----
+2
+
+# For USING KEY the next iteration of k = 1 overwrites the seed row for k = 2.
+query I
+WITH RECURSIVE r(k, n) USING KEY (n) AS (
+    SELECT k, k - 1 FROM seeds WHERE k IS NOT NULL UNION SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT count(*) FROM r WHERE k = 2;
+----
+0
+
+# A volatile filter reads the sequence once per output row, including descendants.
+statement ok
+CREATE SEQUENCE outer_calls;
+
+statement ok
+CREATE TEMP TABLE outer_seen AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT n FROM r WHERE coalesce(k, 0) <= nextval('outer_calls') + 2;
+
+query I
+SELECT currval('outer_calls');
+----
+8
+
+statement ok
+CREATE VIEW crossed AS WITH RECURSIVE r(k, n) AS (
+    SELECT k, n FROM seeds UNION ALL SELECT r.k, r.n + w.n FROM r CROSS JOIN walls w WHERE r.n = 0
+) SELECT * FROM r;
+
+query I
+SELECT n FROM crossed WHERE k = 2 ORDER BY n;
+----
+0
+2
+
+# An invariant computed by the seed must only see rows surviving the seed's own filters.
+statement ok
+CREATE TABLE cast_input(s VARCHAR);
+
+statement ok
+INSERT INTO cast_input VALUES ('bad'), ('1'), ('2');
+
+query I
+WITH RECURSIVE r(k, n) AS (
+    SELECT s::INTEGER, 0 FROM cast_input WHERE s <> 'bad' UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT sum(k) FROM r WHERE k > 1;
+----
+4
+
+statement ok
+SET enable_optimizer = true;
+
+statement ok
+SET explain_output = 'optimized_only';
+
+query II
+EXPLAIN (FORMAT JSON) SELECT n FROM rays WHERE k = 1;
+----
+logical_opt	<REGEX>:.*"Filters":\s*"\(k = 1\)".*
+
+# The root range reaches the seed scan while the depth predicate still selects descendants.
+query II
+EXPLAIN (FORMAT JSON) SELECT node FROM paths WHERE root > 1 AND depth > 0;
+----
+logical_opt	<REGEX>:.*"Filters":\s*"\(root > 1\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT node FROM reachable_roots WHERE root > 1;
+----
+logical_opt	<REGEX>:.*"Filters":\s*"\(root > 1\)".*"name":\s*"ANY_JOIN".*
+
+# The two-column disjunction is evaluated in the seed, before the recursive step's join in this plan.
+query II
+EXPLAIN (FORMAT JSON) SELECT node FROM paths WHERE (root < tenant OR tenant IS NULL) AND depth > 0;
+----
+logical_opt	<REGEX>:.*root < tenant.*"name":\s*"COMPARISON_JOIN".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM null_extended WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"CTE Name":\s*"r".*"Expressions":\s*"\(k = 2\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM limited WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"CTE Name":\s*"r".*"Expressions":\s*"\(k = 2\)".*
+
+query II
+EXPLAIN (FORMAT JSON) SELECT * FROM crossed WHERE k = 2;
+----
+logical_opt	<REGEX>:.*"Filters":\s*"\(k = 2\)".*"name":\s*"CROSS_PRODUCT".*
+
+# The seed's existing predicate can still inline a computed column into its scan.
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(k, n) AS (
+    SELECT root, 0 FROM (SELECT root, node::BIGINT AS v FROM roots) s WHERE v = 20
+    UNION ALL SELECT k, n + 1 FROM r WHERE n = 0
+) SELECT * FROM r WHERE k <> 2;
+----
+logical_opt	<REGEX>:.*"Filters":\s*\[\s*"\(root != 2\)",\s*"\(CAST\(node AS BIGINT\) = 20\)"\s*\].*
+
+# Reuse the computed seed key when testing the transferred predicate.
+query II
+EXPLAIN (FORMAT JSON) WITH RECURSIVE r(h, n) AS (
+    SELECT md5(k::VARCHAR), n FROM seeds UNION ALL SELECT h, n + 1 FROM r WHERE n = 0
+) SELECT * FROM r WHERE h = md5('2');
+----
+logical_opt	<REGEX>:.*"Filters":\s*"".*"Expressions":\s*"\(h = '[^']+'\)".*"name":\s*"CTE_SCAN".*

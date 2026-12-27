@@ -26,6 +26,10 @@
 #if !defined(DUCKDB_CPP_API_LOADABLE) && !defined(DUCKDB_BUILD_STATIC_EXTENSION)
 #define DUCKDB_BUILD_STATIC_EXTENSION
 #endif
+// The C++ API wraps the unstable V2 surface, as duckdb_cpp.cpp does; package builds set no define for it.
+#ifndef DUCKDB_V2_API_ALLOW_UNSTABLE
+#define DUCKDB_V2_API_ALLOW_UNSTABLE 1
+#endif
 #include "duckdb_extension_v2.h"
 
 // The entrypoint macro below defines the vtable global that the C++ API archive references, so an extension must use it

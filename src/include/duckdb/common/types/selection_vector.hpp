@@ -22,11 +22,6 @@ class VectorBuffer;
 
 struct SelectionData {
 	DUCKDB_API explicit SelectionData(idx_t count);
-	// Out-of-line destructor: prevents GCC IPA-ICF from folding
-	// _Sp_counted_ptr_inplace<SelectionData>::_M_dispose with the
-	// corresponding instantiation for TemplatedValidityData, which produces
-	// a spurious -Warray-bounds with g++ >= 14.
-	DUCKDB_API ~SelectionData();
 
 	AllocatedData owned_data;
 };
@@ -104,7 +99,7 @@ public:
 		capacity = capacity_p;
 	}
 	void Initialize(idx_t count = STANDARD_VECTOR_SIZE) {
-		selection_data = make_shared_ptr<SelectionData>(count);
+		selection_data = make_buffer<SelectionData>(count);
 		sel_vector = reinterpret_cast<sel_t *>(selection_data->owned_data.get());
 		capacity = count;
 	}
@@ -128,6 +123,14 @@ public:
 		D_ASSERT(idx < capacity);
 		sel_vector[idx] = UnsafeNumericCast<sel_t>(loc);
 	}
+	//! Writes loc at position count and advances count only if keep is set, without a branch
+	inline void AppendIf(idx_t &count, idx_t loc, bool keep) {
+		set_index(count, loc);
+		count += keep;
+	}
+	//! Append offset + i for each set bit in the low count bits of mask (count <= 64).
+	//! Requires space for all selected rows and may use unused output slots as scratch.
+	DUCKDB_API void AppendFromMask(idx_t &result_count, idx_t offset, uint64_t mask, idx_t count);
 	//! Shift entries left by `offset`, i.e. sel[i] = sel[i + offset] for i in [0, count). No-op if offset == 0.
 	void ShiftLeft(const idx_t offset, const idx_t count);
 	inline void swap(idx_t i, idx_t j) { // NOLINT: allow casing for legacy reasons

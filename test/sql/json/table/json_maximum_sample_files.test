@@ -1,0 +1,63 @@
+# name: test/sql/json/table/json_maximum_sample_files.test
+# description: maximum_sample_files with JSON COPY, and JSON readers rejecting the CSV files_to_sniff alias
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/sample_files.json'
+
+statement ok
+CREATE TABLE t (a INTEGER)
+
+# COPY reads its files with the columns of the target table, so the option is only validated
+statement ok
+COPY t FROM '{TEST_DIR}/sample_files.json' (FORMAT json, MAXIMUM_SAMPLE_FILES 2)
+
+statement ok
+COPY t FROM '{TEST_DIR}/sample_files.json' (FORMAT json, MAXIMUM_SAMPLE_FILES -1)
+
+query I
+SELECT count(*) FROM t
+----
+2
+
+statement error
+COPY t FROM '{TEST_DIR}/sample_files.json' (FORMAT json, MAXIMUM_SAMPLE_FILES 0)
+----
+<REGEX>:Binder Error:.*parameter must be positive.*
+
+statement error
+COPY t FROM '{TEST_DIR}/sample_files.json' (FORMAT json, MAXIMUM_SAMPLE_FILES)
+----
+<REGEX>:Binder Error:.*expects a single argument.*
+
+statement ok
+COPY (SELECT 'Feature' AS type, NULL AS geometry, {'a': 3} AS properties) TO '{TEST_DIR}/sample_files.geojsonl' (FORMAT json)
+
+statement ok
+COPY t FROM '{TEST_DIR}/sample_files.geojsonl' (FORMAT geojsonl, MAXIMUM_SAMPLE_FILES 2)
+
+query I
+SELECT sum(a) FROM t
+----
+5
+
+statement ok
+SELECT * FROM read_json('{TEST_DIR}/sample_files.json', maximum_sample_files=2)
+
+# files_to_sniff is an alias of the CSV reader only
+statement error
+SELECT * FROM read_json('{TEST_DIR}/sample_files.json', files_to_sniff=2)
+----
+<REGEX>:Binder Error:.*files_to_sniff.*
+
+statement error
+SELECT * FROM read_ndjson('{TEST_DIR}/sample_files.json', files_to_sniff=2)
+----
+<REGEX>:Binder Error:.*files_to_sniff.*
+
+statement error
+COPY t FROM '{TEST_DIR}/sample_files.json' (FORMAT json, FILES_TO_SNIFF 2)
+----
+<REGEX>:.*Unsupported option for COPY FROM.*files_to_sniff.*

@@ -28,3 +28,23 @@ statement error
 COPY (SELECT 'abc'::BLOB AS b) TO '{TEST_DIR}/no_value.bin' (FORMAT BLOB, COMPRESSION);
 ----
 COPY (FORMAT BLOB) option "compression" requires a value
+
+# generic BOOLEAN options are cast to BOOLEAN for formats without an option list
+statement ok
+COPY (SELECT 'a'::BLOB AS b) TO '{TEST_DIR}/blob_tmp_false.bin' (FORMAT BLOB, USE_TMP_FILE 'false');
+
+query II
+WITH copied AS (
+    COPY (SELECT 'a'::BLOB AS b) TO '{TEST_DIR}/blob_return_128.bin' (FORMAT BLOB, RETURN_FILES 128)
+)
+SELECT Count, len(Files) FROM copied;
+----
+1	1
+
+query II
+WITH copied AS (
+    COPY (SELECT 'a'::BLOB AS b) TO '{TEST_DIR}/blob_return_half.bin' (FORMAT BLOB, RETURN_FILES 0.5)
+)
+SELECT Count, len(Files) FROM copied;
+----
+1	1

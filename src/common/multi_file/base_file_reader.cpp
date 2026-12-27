@@ -1,6 +1,8 @@
 #include "duckdb/common/multi_file/base_file_reader.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -24,6 +26,12 @@ AsyncResult BaseFileReader::ScheduleIO(ClientContext &, GlobalTableFunctionState
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
+AsyncResult BaseFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &global_state,
+                                       LocalTableFunctionState &local_state, DataChunk &chunk,
+                                       const TableFunctionInput &) {
+	return Scan(context, global_state, local_state, chunk);
+}
+
 void BaseFileReader::PrepareReader(ClientContext &context, GlobalTableFunctionState &) {
 }
 
@@ -31,6 +39,9 @@ void BaseFileReader::PrepareReadAhead(ClientContext &context, GlobalTableFunctio
 }
 
 void BaseFileReader::FinishFile(ClientContext &context, GlobalTableFunctionState &gstate) {
+}
+
+void BaseFileReader::CollectMetrics(ClientContext &context, GlobalTableFunctionState &gstate) {
 }
 
 double BaseFileReader::GetProgressInFile(ClientContext &context) {

@@ -1,3 +1,6 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -30,7 +33,7 @@ struct StructUpdateBindData : public FunctionData {
 		return stype == other.stype && field_indexes == other.field_indexes;
 	}
 
-	static void Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundScalarFunction &function) {
 		auto &info = bind_data->Cast<StructUpdateBindData>();
 		serializer.WriteProperty(100, "variable_return_type", info.stype);
@@ -60,8 +63,7 @@ struct StructUpdateBindData : public FunctionData {
 			auto &alias = children[arg_idx].get().GetAlias();
 			auto entry = result_fields.find(alias);
 			if (entry == result_fields.end()) {
-				throw SerializationException("struct_update argument \"%s\" does not name a field of the result",
-				                             alias.GetIdentifierName());
+				throw SerializationException("struct_update argument %s does not name a field of the result", alias);
 			}
 			field_indexes.push_back(entry->second);
 		}

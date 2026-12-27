@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -16,16 +17,30 @@ static bool ContainsThrowingVariantCast(const Expression &expr) {
 			return true;
 		}
 	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		// the body of a lambda is not a child of its function
+		auto &function = expr.Cast<BoundFunctionExpression>();
+		if (function.Function().HasBindLambdaCallback() && function.BindInfo()) {
+			auto body = function.BindInfo()->Cast<LambdaFunctionData>().GetLambdaExpression();
+			if (body && ContainsThrowingVariantCast(*body)) {
+				return true;
+			}
+		}
+	}
 	bool result = false;
 	ExpressionIterator::EnumerateChildren(
 	    expr, [&](const Expression &child) { result = result || ContainsThrowingVariantCast(child); });
 	return result;
 }
 
+//! Whether a child can be dropped from the plan based on its NULL statistics
+static bool CanDropChild(const Expression &child) {
+	return !child.IsVolatile() && !ContainsThrowingVariantCast(child);
+}
+
 //! Folding a NULL check removes its child from the plan
 static bool CanFoldNullCheck(const BoundOperatorExpression &expr) {
-	auto &child = *expr.GetChildren()[0];
-	return !child.IsVolatile() && !ContainsThrowingVariantCast(child);
+	return CanDropChild(*expr.GetChildren()[0]);
 }
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperatorExpression &expr,
@@ -40,6 +55,20 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 		}
 		child_stats.push_back(std::move(stats));
 	}
+	if ((expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
+	     expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) &&
+	    !child_stats.empty() && HasNoValidValue(child_stats[0].get())) {
+		bool removable = true;
+		for (auto &child : expr.GetChildren()) {
+			removable = removable && IsRemovable(*child);
+		}
+		if (removable) {
+			// x [NOT] IN (...) is NULL for every row when x holds only NULLs
+			expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::BOOLEAN));
+			removed_expressions = true;
+			return PropagateExpression(expr_ptr);
+		}
+	}
 	if (!all_have_stats) {
 		return nullptr;
 	}
@@ -50,8 +79,8 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundOperat
 			D_ASSERT(child_stats[i]);
 			if (!child_stats[i]->CanHaveNoNull()) {
 				// this child is always NULL, we can remove it from the coalesce
-				// UNLESS there is only one node remaining
-				if (expr.GetChildren().size() > 1) {
+				// UNLESS there is only one node remaining, or evaluating it has side effects or can throw
+				if (expr.GetChildren().size() > 1 && CanDropChild(*expr.GetChildren()[i])) {
 					expr.GetChildrenMutable().erase_at(i);
 					child_stats.erase_at(i);
 					i--;

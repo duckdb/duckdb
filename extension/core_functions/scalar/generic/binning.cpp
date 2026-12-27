@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/operator/subtract.hpp"
@@ -482,7 +485,7 @@ void UnsupportedEquiWidth(DataChunk &args, ExpressionState &state, Vector &) {
 	throw BinderException(state.expr, "Unsupported type \"%s\" for equi_width_bins", args.data[0].GetType());
 }
 
-void EquiWidthBinSerialize(Serializer &, const optional_ptr<FunctionData>, const BoundScalarFunction &) {
+void EquiWidthBinSerialize(Serializer &, const optional_ptr<const FunctionData>, const BoundScalarFunction &) {
 	return;
 }
 

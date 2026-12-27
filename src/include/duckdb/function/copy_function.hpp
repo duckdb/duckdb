@@ -25,6 +25,7 @@ class BaseStatistics;
 class Binder;
 class ColumnDataCollection;
 class ExecutionContext;
+class PhysicalOperator;
 class PhysicalOperatorLogger;
 
 struct CopyFunctionInfo {
@@ -97,13 +98,38 @@ struct CopyFunctionBindInput {
 	string file_extension;
 };
 
+//! A table function call that a COPY FROM reads through: the bound function, with the arguments it was bound with
+struct CopyFromTableFunctionCall {
+	BoundTableFunction function;
+	vector<Value> parameters;
+	named_argument_map_t named_parameters;
+};
+
 struct CopyFromFunctionBindInput {
 	explicit CopyFromFunctionBindInput(const CopyInfo &info_p, TableFunction &tf_p) : info(info_p), tf(tf_p) {
 	}
 
 	const CopyInfo &info;
 	TableFunction &tf;
+	//! (Optional) Set by a copy_from_bind that binds a call of its own: the scan runs that call rather than tf
+	unique_ptr<CopyFromTableFunctionCall> call;
 };
+
+//! Binds the table function of a COPY FROM as a call: the path is its first argument, and the options of the statement
+//! are its named parameters. The columns of the target table are passed to the bind as its expected columns, and the
+//! function has to bind exactly those. Sets the call of the input
+DUCKDB_API unique_ptr<FunctionData> CopyFromTableFunctionBind(ClientContext &context, CopyFromFunctionBindInput &input,
+                                                              vector<Identifier> &expected_names,
+                                                              vector<LogicalType> &expected_types);
+
+//! The named parameter of a signature that a COPY option refers to: its name and type, if it declares one
+optional<pair<Identifier, LogicalType>> GetCopyNamedParameter(const FunctionSignature &signature,
+                                                              const Identifier &option);
+
+//! The value a named parameter of the given type receives for a COPY option. COPY passes the elements of a list-valued
+//! option as separate values, and a bare option (e.g. "auto_detect") means "true"
+Value CopyOptionToParameterValue(ClientContext &context, const Identifier &option, const vector<Value> &values,
+                                 const LogicalType &type);
 
 struct CopyToSelectInput {
 	ClientContext &context;
@@ -129,7 +155,8 @@ struct CopyOptionsInput {
 
 struct CopyToPropagateStatsInput {
 	ClientContext &context;
-	FunctionData &bind_data;
+	//! The bind data of the copy - use write() to modify it
+	cow_ptr<FunctionData> &bind_data;
 	const vector<optional_ptr<BaseStatistics>> &column_stats;
 };
 
@@ -140,14 +167,16 @@ typedef void (*copy_options_t)(ClientContext &context, CopyOptionsInput &input);
 typedef unique_ptr<FunctionData> (*copy_to_bind_t)(ClientContext &context, CopyFunctionBindInput &input,
                                                    const vector<Identifier> &names,
                                                    const vector<LogicalType> &sql_types);
-typedef unique_ptr<LocalFunctionData> (*copy_to_initialize_local_t)(ExecutionContext &context, FunctionData &bind_data);
-typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(ClientContext &context, FunctionData &bind_data,
+typedef unique_ptr<LocalFunctionData> (*copy_to_initialize_local_t)(ExecutionContext &context,
+                                                                    const FunctionData &bind_data);
+typedef unique_ptr<GlobalFunctionData> (*copy_to_initialize_global_t)(ClientContext &context,
+                                                                      const FunctionData &bind_data,
                                                                       const string &file_path);
-typedef void (*copy_to_sink_t)(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_to_sink_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                LocalFunctionData &lstate, DataChunk &input);
-typedef void (*copy_to_combine_t)(ExecutionContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_to_combine_t)(ExecutionContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                   LocalFunctionData &lstate);
-typedef void (*copy_to_finalize_t)(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate);
+typedef void (*copy_to_finalize_t)(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate);
 
 typedef void (*copy_to_serialize_t)(Serializer &serializer, const FunctionData &bind_data,
                                     const CopyFunction &function);
@@ -159,19 +188,19 @@ typedef unique_ptr<FunctionData> (*copy_from_bind_t)(ClientContext &context, Cop
                                                      vector<LogicalType> &expected_types);
 typedef CopyFunctionExecutionMode (*copy_to_execution_mode_t)(bool preserve_insertion_order, bool supports_batch_index);
 
-typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, FunctionData &bind_data,
+typedef unique_ptr<PreparedBatchData> (*copy_prepare_batch_t)(ClientContext &context, const FunctionData &bind_data,
                                                               GlobalFunctionData &gstate,
                                                               unique_ptr<ColumnDataCollection> collection);
-typedef void (*copy_flush_batch_t)(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
+typedef void (*copy_flush_batch_t)(ClientContext &context, const FunctionData &bind_data, GlobalFunctionData &gstate,
                                    PreparedBatchData &batch);
 
 typedef optional_idx (*copy_default_batch_size_t)();
 typedef optional_idx (*copy_default_batch_size_bytes_t)();
 typedef idx_t (*copy_file_size_bytes_t)(GlobalFunctionData &gstate);
 
-typedef optional_idx (*copy_desired_batch_size_t)(ClientContext &context, FunctionData &bind_data);
+typedef optional_idx (*copy_desired_batch_size_t)(ClientContext &context, const FunctionData &bind_data);
 
-typedef void (*copy_to_get_written_statistics_t)(ClientContext &context, FunctionData &bind_data,
+typedef void (*copy_to_get_written_statistics_t)(ClientContext &context, const FunctionData &bind_data,
                                                  GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics);
 
 typedef vector<unique_ptr<Expression>> (*copy_to_select_t)(CopyToSelectInput &input);

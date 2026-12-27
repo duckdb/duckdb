@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 
 #include "duckdb/common/file_system.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/main/extension_install_info.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -130,7 +132,8 @@ unique_ptr<GlobalTableFunctionState> DuckDBExtensionsInit(ClientContext &context
 			auto info_file_path = fs.JoinPath(ext_directory, path + ".info");
 
 			// Read the info file
-			auto extension_install_info = ExtensionInstallInfo::TryReadInfoFile(fs, info_file_path, info.name);
+			auto extension_install_info =
+			    ExtensionInstallInfo::TryReadInfoFile(context.GetContext(), fs, info_file_path, info.name);
 			info.install_mode = extension_install_info->mode;
 			info.extension_version = extension_install_info->version;
 			info.signature_key_fingerprint = extension_install_info->signature_key_fingerprint;

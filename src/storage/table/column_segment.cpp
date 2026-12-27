@@ -31,7 +31,14 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 	shared_ptr<BlockHandle> block;
 
 	auto &type = statistics.GetType();
-	auto function = config.GetCompressionFunction(compression_type, type.InternalType());
+	// the compression type is read from the file - it might not exist (for the type of this column)
+	auto compression_function = config.TryGetCompressionFunction(compression_type, type.InternalType());
+	if (!compression_function) {
+		throw DataCorruptionException(
+		    "Persistent segment has compression type %llu, which does not exist for physical type %s",
+		    static_cast<idx_t>(compression_type), EnumUtil::ToString(type.InternalType()));
+	}
+	reference<const CompressionFunction> function(*compression_function);
 	if (block_id == INVALID_BLOCK && !function.get().supports_null_block) {
 		throw DataCorruptionException("Persistent %s segment is missing its data block",
 		                              CompressionTypeToString(compression_type));
@@ -430,7 +437,13 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 		return 0;
 	}
 	D_ASSERT(state.executor);
-	SelectionVector result_sel(approved_tuple_count);
+	SelectionVector large_selection;
+	auto &result_sel = scan_count > STANDARD_VECTOR_SIZE ? large_selection : state.result_selection;
+	// A previous result may still be referenced by a sliced vector.
+	if (result_sel.Capacity() < approved_tuple_count ||
+	    result_sel.sel_data().use_count(std::memory_order_acquire) != 1) {
+		result_sel.Initialize(approved_tuple_count);
+	}
 	if (scan_count > STANDARD_VECTOR_SIZE) {
 		// scan count is > vector size - split up the vector into multiple chunks
 		idx_t offset = 0;
@@ -478,12 +491,16 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 		chunk.data.emplace_back(Vector::Ref(vector));
 		chunk.SetChildCardinality(scan_count);
 		SelectionVector identity_sel;
-		optional_ptr<SelectionVector> current_sel = sel.IsSet() ? &sel : nullptr;
+		optional_ptr<const SelectionVector> current_sel = sel.IsSet() ? &sel : nullptr;
 		if (!sel.IsSet() && (vector.GetType().IsNested() || approved_tuple_count != scan_count)) {
 			identity_sel = SelectionVector::Incremental(approved_tuple_count);
 			current_sel = &identity_sel;
 		}
 		approved_tuple_count = state.executor->SelectExpression(chunk, result_sel, current_sel, approved_tuple_count);
+		// Keep the implicit selection when every row passes, so later columns can reference the full vector.
+		if (!sel.IsSet() && approved_tuple_count == scan_count) {
+			return approved_tuple_count;
+		}
 	}
 	sel.Initialize(result_sel);
 	return approved_tuple_count;
@@ -499,6 +516,9 @@ idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, Unifi
 idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, TableFilterState &filter_state,
                                      idx_t scan_count, idx_t &approved_tuple_count) {
 	auto &state = filter_state.Cast<ExpressionFilterState>();
+	if (state.TryFilterDictionary(sel, vector, approved_tuple_count)) {
+		return approved_tuple_count;
+	}
 	if (state.fast_executor &&
 	    (scan_count <= STANDARD_VECTOR_SIZE || (vector.GetVectorType() == VectorType::FLAT_VECTOR &&
 	                                            !vector.GetType().IsNested() && scan_count <= vector.size()))) {

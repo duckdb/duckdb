@@ -1,8 +1,9 @@
+#include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
-#include "duckdb/common/types/value.hpp"
 
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -46,7 +47,12 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // Extra Value Info
 //===--------------------------------------------------------------------===//
-enum class ExtraValueInfoType : uint8_t { INVALID_TYPE_INFO = 0, STRING_VALUE_INFO = 1, NESTED_VALUE_INFO = 2 };
+enum class ExtraValueInfoType : uint8_t {
+	INVALID_TYPE_INFO = 0,
+	STRING_VALUE_INFO = 1,
+	NESTED_VALUE_INFO = 2,
+	TYPE_VALUE_INFO = 3
+};
 
 struct ExtraValueInfo {
 	explicit ExtraValueInfo(ExtraValueInfoType type) : type(type) {
@@ -128,6 +134,29 @@ protected:
 
 	vector<Value> values;
 };
+//===--------------------------------------------------------------------===//
+// Type Value Info
+//===--------------------------------------------------------------------===//
+struct TypeValueInfo : public ExtraValueInfo {
+	static constexpr const ExtraValueInfoType TYPE = ExtraValueInfoType::TYPE_VALUE_INFO;
+
+public:
+	explicit TypeValueInfo(LogicalType type_p)
+	    : ExtraValueInfo(ExtraValueInfoType::TYPE_VALUE_INFO), type(std::move(type_p)) {
+	}
+
+	const LogicalType &GetType() {
+		return type;
+	}
+
+protected:
+	bool EqualsInternal(ExtraValueInfo *other_p) const override {
+		return other_p->Get<TypeValueInfo>().type.EqualsIncludingCollation(type);
+	}
+
+	LogicalType type;
+};
+
 //===--------------------------------------------------------------------===//
 // Value
 //===--------------------------------------------------------------------===//
@@ -218,6 +247,19 @@ Value &Value::operator=(Value &&other) noexcept {
 	return *this;
 }
 
+bool Value::FitsInIntegralType(const LogicalType &target) const {
+	D_ASSERT(!IsNull());
+	D_ASSERT(type_.IsIntegral());
+	if (!target.IsIntegral()) {
+		return false;
+	}
+	// GetValue cannot overflow: every integral minimum fits in a hugeint and every maximum in a uhugeint
+	if (type_.IsSigned() && GetValue<hugeint_t>() < hugeint_t(0)) {
+		return Value::MinimumValue(target).GetValue<hugeint_t>() <= GetValue<hugeint_t>();
+	}
+	return GetValue<uhugeint_t>() <= Value::MaximumValue(target).GetValue<uhugeint_t>();
+}
+
 Value Value::MinimumValue(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
@@ -246,49 +288,20 @@ Value Value::MinimumValue(const LogicalType &type) {
 	case LogicalTypeId::UBIGINT:
 		return Value::UBIGINT(NumericLimits<uint64_t>::Minimum());
 	case LogicalTypeId::DATE:
-		return Value::DATE(Date::FromDate(Date::DATE_MIN_YEAR, Date::DATE_MIN_MONTH, Date::DATE_MIN_DAY));
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return Value::NegativeInfinity(type);
 	case LogicalTypeId::TIME:
 		return Value::TIME(dtime_t(0));
 	case LogicalTypeId::TIME_NS:
 		return Value::TIME_NS(dtime_ns_t(0));
-	case LogicalTypeId::TIMESTAMP: {
-		const auto date = Date::FromDate(Timestamp::MIN_YEAR, Timestamp::MIN_MONTH, Timestamp::MIN_DAY);
-		return Value::TIMESTAMP(date, dtime_t(0));
-	}
-	case LogicalTypeId::TIMESTAMP_SEC: {
-		// Get the minimum timestamp and convert it to timestamp_sec_t.
-		const auto min_ts = MinimumValue(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
-		const timestamp_sec_t ts(min_ts.value / Interval::MICROS_PER_SEC);
-		return Value::TIMESTAMPSEC(ts);
-	}
-	case LogicalTypeId::TIMESTAMP_MS: {
-		// Get the minimum timestamp and convert it to timestamp_ms_t.
-		const auto min_ts = MinimumValue(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
-		const timestamp_ms_t ts(min_ts.value / Interval::MICROS_PER_MSEC);
-		return Value::TIMESTAMPMS(ts);
-	}
-	case LogicalTypeId::TIMESTAMP_NS: {
-		// Clear the fractional day.
-		auto min_ns = NumericLimits<int64_t>::Minimum();
-		min_ns /= Interval::NANOS_PER_DAY;
-		min_ns *= Interval::NANOS_PER_DAY;
-		return Value::TIMESTAMPNS(timestamp_ns_t(min_ns));
-	}
 	case LogicalTypeId::TIME_TZ:
 		//	"00:00:00+1559" from the PG docs, but actually 00:00:00+15:59:59
 		return Value::TIMETZ(dtime_tz_t(dtime_t(0), dtime_tz_t::MAX_OFFSET));
-	case LogicalTypeId::TIMESTAMP_TZ: {
-		const auto date = Date::FromDate(Timestamp::MIN_YEAR, Timestamp::MIN_MONTH, Timestamp::MIN_DAY);
-		const auto ts = Timestamp::FromDatetime(date, dtime_t(0));
-		return Value::TIMESTAMPTZ(timestamp_tz_t(ts));
-	}
-	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		// Clear the fractional day.
-		auto min_ns = NumericLimits<int64_t>::Minimum();
-		min_ns /= Interval::NANOS_PER_DAY;
-		min_ns *= Interval::NANOS_PER_DAY;
-		return Value::TIMESTAMPTZNS(timestamp_tz_ns_t(min_ns));
-	}
 	case LogicalTypeId::INTERVAL: {
 		const auto min_months = NumericLimits<int32_t>::Minimum();
 		const auto min_days = NumericLimits<int32_t>::Minimum();
@@ -360,35 +373,19 @@ Value Value::MaximumValue(const LogicalType &type) {
 	case LogicalTypeId::UBIGINT:
 		return Value::UBIGINT(NumericLimits<uint64_t>::Maximum());
 	case LogicalTypeId::DATE:
-		return Value::DATE(Date::FromDate(Date::DATE_MAX_YEAR, Date::DATE_MAX_MONTH, Date::DATE_MAX_DAY));
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIMESTAMP_TZ_NS:
+		return Value::Infinity(type);
 	case LogicalTypeId::TIME:
 		//	24:00:00 according to PG
 		return Value::TIME(dtime_t(Interval::MICROS_PER_DAY));
 	case LogicalTypeId::TIME_NS:
 		//	24:00:00 according to PG
 		return Value::TIME_NS(dtime_ns_t(Interval::NANOS_PER_DAY));
-	case LogicalTypeId::TIMESTAMP:
-		return Value::TIMESTAMP(timestamp_t(NumericLimits<int64_t>::Maximum() - 1));
-	case LogicalTypeId::TIMESTAMP_SEC: {
-		// Get the maximum timestamp and convert it to timestamp_s_t.
-		const auto max_ts = MaximumValue(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
-		const timestamp_sec_t ts(max_ts.value / Interval::MICROS_PER_SEC);
-		return Value::TIMESTAMPSEC(ts);
-	}
-	case LogicalTypeId::TIMESTAMP_MS: {
-		// Get the maximum timestamp and convert it to timestamp_ms_t.
-		const auto max_ts = MaximumValue(LogicalType::TIMESTAMP).GetValue<timestamp_t>();
-		const timestamp_ms_t ts(max_ts.value / Interval::MICROS_PER_MSEC);
-		return Value::TIMESTAMPMS(ts);
-	}
-	case LogicalTypeId::TIMESTAMP_NS: {
-		const auto ts = timestamp_ns_t(NumericLimits<int64_t>::Maximum() - 1);
-		return Value::TIMESTAMPNS(ts);
-	}
-	case LogicalTypeId::TIMESTAMP_TZ:
-		return Value::TIMESTAMPTZ(timestamp_tz_t(NumericLimits<int64_t>::Maximum() - 1));
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return Value::TIMESTAMPTZNS(timestamp_tz_ns_t(NumericLimits<int64_t>::Maximum() - 1));
 	case LogicalTypeId::TIME_TZ:
 		// "24:00:00-1559" from the PG docs but actually "24:00:00-15:59:59".
 		return Value::TIMETZ(dtime_tz_t(dtime_t(Interval::MICROS_PER_DAY), dtime_tz_t::MIN_OFFSET));
@@ -825,7 +822,7 @@ Value Value::TIMESTAMP(int32_t year, int32_t month, int32_t day, int32_t hour, i
 
 Value Value::STRUCT(const LogicalType &type, vector<Value> struct_values) {
 	Value result;
-	auto child_types = StructType::GetChildTypes(type);
+	auto &child_types = StructType::GetChildTypes(type);
 	for (size_t i = 0; i < struct_values.size(); i++) {
 		struct_values[i] = struct_values[i].DefaultCastAs(child_types[i].second);
 	}
@@ -876,29 +873,62 @@ void MapKeyCheck(value_set_t &unique_keys, const Value &key) {
 	unique_keys.insert(key);
 }
 
-Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
-	vector<Value> map_keys;
-	vector<Value> map_values;
-	value_set_t unique_keys;
+//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
+static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
+	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
+}
 
+Value Value::MAP(const LogicalType &child_type, vector<Value> values) { // NOLINT
+	value_set_t unique_keys;
 	for (auto &val : values) {
 		D_ASSERT(val.type().InternalType() == PhysicalType::STRUCT);
 		auto &children = StructValue::GetChildren(val);
 		D_ASSERT(children.size() == 2);
-
-		auto &key = children[0];
-		MapKeyCheck(unique_keys, key);
-
-		map_keys.push_back(key);
-		map_values.push_back(children[1]);
+		MapKeyCheck(unique_keys, children[0]);
 	}
 
 	auto &key_type = StructType::GetChildType(child_type, 0);
 	auto &value_type = StructType::GetChildType(child_type, 1);
-	return Value::MAP(key_type, value_type, std::move(map_keys), std::move(map_values));
+	// keep the entries when every key and value already has the map's types
+	bool keep_entries = true;
+	for (auto &val : values) {
+		auto &children = StructValue::GetChildren(val);
+		if (!ChildTypeMatches(children[0], key_type) || !ChildTypeMatches(children[1], value_type)) {
+			keep_entries = false;
+			break;
+		}
+	}
+	if (!keep_entries) {
+		// a key or a value of another type - cast them and check the keys from the first key of another type on
+		vector<Value> map_keys;
+		vector<Value> map_values;
+		for (auto &val : values) {
+			auto &children = StructValue::GetChildren(val);
+			map_keys.push_back(children[0]);
+			map_values.push_back(children[1]);
+		}
+		return MapInternal(key_type, value_type, std::move(map_keys), std::move(map_values), false);
+	}
+
+	// nothing is cast, so the keys checked above are the keys of the map
+	Value result;
+	result.type_ = LogicalType::MAP(key_type, value_type);
+	result.is_null = false;
+	auto &entry_type = ListType::GetChildType(result.type_);
+	for (auto &val : values) {
+		// the type a rebuilt entry has, with fields "key" and "value" and no alias
+		val.type_ = entry_type;
+	}
+	result.value_info_ = make_shared_ptr<NestedValueInfo>(std::move(values));
+	return result;
 }
 
 Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys, vector<Value> values) {
+	return MapInternal(key_type, value_type, std::move(keys), std::move(values), true);
+}
+
+Value Value::MapInternal(const LogicalType &key_type, const LogicalType &value_type, vector<Value> keys,
+                         vector<Value> values, bool check_cast_keys) {
 	D_ASSERT(keys.size() == values.size());
 	Value result;
 
@@ -915,8 +945,16 @@ Value Value::MAP(const LogicalType &key_type, const LogicalType &value_type, vec
 		struct_types.emplace_back(make_pair("key", key_type));
 		struct_types.emplace_back(make_pair("value", value_type));
 
-		auto key = keys[i].DefaultCastAs(key_type);
-		MapKeyCheck(unique_keys, key);
+		if (!check_cast_keys && keys[i].type() != key_type) {
+			// The keys before this one were checked as given and the cast copies them.
+			unique_keys.insert(keys.begin(), keys.begin() + NumericCast<int64_t>(i));
+			check_cast_keys = true;
+		}
+		// A key that is not checked has the key type, the cast would only copy it.
+		auto key = check_cast_keys ? keys[i].DefaultCastAs(key_type) : keys[i];
+		if (check_cast_keys) {
+			MapKeyCheck(unique_keys, key);
+		}
 
 		new_children.push_back(key);
 		new_children.push_back(values[i]);
@@ -1030,25 +1068,33 @@ Value Value::GEOMETRY(const_data_ptr_t data, idx_t len) {
 	return result;
 }
 
-Value Value::TYPE(const LogicalType &type) {
-	MemoryStream stream;
-	SerializationOptions options;
-	options.storage_compatibility = StorageCompatibility::Latest();
-	BinarySerializer::Serialize(type, stream, options);
-	auto data_ptr = const_char_ptr_cast(stream.GetData());
-	auto data_len = stream.GetPosition();
+Value Value::GEOGRAPHY(const_data_ptr_t data, idx_t len, const CoordinateReferenceSystem &crs) {
+	Value result;
+	result.type_ = LogicalType::GEOGRAPHY(crs); // construct type explicitly so that we get the ExtraTypeInfo
+	result.is_null = false;
+	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
+	return result;
+}
 
+Value Value::GEOGRAPHY(const_data_ptr_t data, idx_t len) {
+	Value result;
+	result.type_ = LogicalType::GEOGRAPHY(); // construct type explicitly so that we get the ExtraTypeInfo
+	result.is_null = false;
+	result.value_info_ = make_shared_ptr<StringValueInfo>(string(const_char_ptr_cast(data), len));
+	return result;
+}
+
+Value Value::TYPE(const LogicalType &type) {
 	Value result(LogicalType::TYPE());
 	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(string(data_ptr, data_len));
+	result.value_info_ = make_shared_ptr<TypeValueInfo>(type);
 	return result;
 }
 
 Value Value::TYPE(const string_t &serialized_type) {
-	Value result(LogicalType::TYPE());
-	result.is_null = false;
-	result.value_info_ = make_shared_ptr<StringValueInfo>(serialized_type.GetString());
-	return result;
+	MemoryStream stream(data_ptr_cast(serialized_type.GetDataWriteable()), serialized_type.GetSize());
+	BinaryDeserializer deserializer(stream);
+	return Value::TYPE(LogicalType::Deserialize(deserializer));
 }
 
 Value Value::BLOB(const string &data) {
@@ -1649,6 +1695,9 @@ uhugeint_t Value::GetValueUnsafe() const {
 
 template <>
 string Value::GetValueUnsafe() const {
+	if (type_.id() == LogicalTypeId::TYPE) {
+		return TypeValue::GetSerialized(*this);
+	}
 	return StringValue::Get(*this);
 }
 
@@ -1796,6 +1845,7 @@ string Value::ToSQLString() const {
 	case LogicalTypeId::BLOB:
 	case LogicalTypeId::BIT:
 	case LogicalTypeId::GEOMETRY:
+	case LogicalTypeId::GEOGRAPHY:
 		return "'" + ToString() + "'::" + type_.ToString();
 	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::ENUM: {
@@ -1994,6 +2044,9 @@ const string &StringValue::Get(const Value &value) {
 	}
 	D_ASSERT(value.type().InternalType() == PhysicalType::VARCHAR);
 	D_ASSERT(value.value_info_);
+	if (value.type().id() == LogicalTypeId::TYPE) {
+		throw InternalException("Calling StringValue::Get on a TYPE value, it holds a type and not its bytes");
+	}
 	return value.value_info_->Get<StringValueInfo>().GetString();
 }
 
@@ -2003,11 +2056,20 @@ LogicalType TypeValue::GetType(const Value &value) {
 	}
 	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
 	D_ASSERT(value.value_info_);
-	auto &type_str = value.value_info_->Get<StringValueInfo>().GetString();
-	auto str = string_t(type_str);
-	MemoryStream stream(data_ptr_cast(str.GetDataWriteable()), str.GetSize());
-	BinaryDeserializer deserializer(stream);
-	return LogicalType::Deserialize(deserializer);
+	return value.value_info_->Get<TypeValueInfo>().GetType();
+}
+
+string TypeValue::GetSerialized(const Value &value) {
+	if (value.is_null) {
+		throw InternalException("Calling TypeValue::GetSerialized on a NULL value");
+	}
+	D_ASSERT(value.type().id() == LogicalTypeId::TYPE);
+	D_ASSERT(value.value_info_);
+	MemoryStream stream;
+	SerializationOptions options;
+	options.storage_compatibility = StorageCompatibility::Latest();
+	BinarySerializer::Serialize(value.value_info_->Get<TypeValueInfo>().GetType(), stream, options);
+	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
 }
 
 date_t DateValue::Get(const Value &value) {
@@ -2131,7 +2193,7 @@ hugeint_t IntegralValue::Get(const Value &value) {
 	case PhysicalType::UINT32:
 		return UIntegerValue::Get(value);
 	case PhysicalType::UINT64:
-		return NumericCast<int64_t>(UBigIntValue::Get(value));
+		return Hugeint::Convert(UBigIntValue::Get(value));
 	case PhysicalType::UINT128:
 		return static_cast<hugeint_t>(UhugeIntValue::Get(value));
 	default:
@@ -2196,7 +2258,7 @@ optional<Value> Value::TryCastAs(CastFunctionSet &set, GetCastFunctionInput &get
 		return Copy();
 	}
 	Vector input(*this, count_t(1));
-	Vector result(target_type);
+	Vector result(target_type, 1);
 	// always pass an error string - VectorOperations::TryCast throws instead of returning false without one
 	string local_error;
 	if (!VectorOperations::TryCast(set, get_input, input, result, 1, error_message ? error_message : &local_error,
@@ -2219,6 +2281,10 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 }
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
+	if (type_ == target_type) {
+		// nothing to cast - return the copy TryCastAs returns without building a CastFunctionSet
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return TryCastAs(set, get_input, target_type, error_message, strict);
@@ -2248,6 +2314,10 @@ Value Value::CastAs(Context &context, const LogicalType &target_type, bool stric
 }
 
 Value Value::DefaultCastAs(const LogicalType &target_type, bool strict) const {
+	if (ChildTypeMatches(*this, target_type)) {
+		// nothing to cast - return the copy CastAs returns without building a CastFunctionSet
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return CastAs(set, get_input, target_type, strict);
@@ -2369,9 +2439,9 @@ void Value::SerializeInternal(Serializer &serializer, bool serialize_type) const
 		if (type_.id() == LogicalTypeId::BLOB) {
 			auto blob_str = Blob::ToString(StringValue::Get(*this));
 			serializer.WriteProperty(102, "value", blob_str);
-		} else if (type_.id() == LogicalTypeId::GEOMETRY) {
-			if (!serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
-				// Write as old-style SPATIAL format
+		} else if (type_.id() == LogicalTypeId::GEOMETRY || type_.id() == LogicalTypeId::GEOGRAPHY) {
+			if (type_.id() == LogicalTypeId::GEOMETRY && !serializer.ShouldSerialize(StorageVersion::V1_5_0)) {
+				// Write as old-style SPATIAL format (GEOMETRY only - GEOGRAPHY has no legacy form)
 				string blob;
 				Geometry::ToSpatialGeometry(StringValue::Get(*this), blob);
 				auto text = Blob::ToString(blob);
@@ -2406,11 +2476,6 @@ void Value::Serialize(Serializer &serializer) const {
 }
 
 //! Whether the value (excluding its children) is within the domain of its type
-//! Whether a child value has the type its parent expects - ANY accepts values of any type (e.g. in secrets)
-static bool ChildTypeMatches(const Value &child, const LogicalType &expected_type) {
-	return expected_type.id() == LogicalTypeId::ANY || child.type() == expected_type;
-}
-
 static bool ValueIsValidShallow(const Value &value) {
 	if (value.IsNull()) {
 		return true;
@@ -2632,10 +2697,13 @@ Value Value::Deserialize(Deserializer &deserializer) {
 		if (type.id() == LogicalTypeId::BLOB) {
 			auto str = deserializer.ReadProperty<string>(102, "value");
 			new_value.value_info_ = make_shared_ptr<StringValueInfo>(Blob::ToBlob(str));
-		} else if (type.id() == LogicalTypeId::GEOMETRY) {
+		} else if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
 			auto text = deserializer.ReadProperty<string>(102, "value");
+			// GEOGRAPHY is always WKB; GEOMETRY defaults to the legacy SPATIAL format when the property is absent.
+			const auto default_format =
+			    type.id() == LogicalTypeId::GEOGRAPHY ? GeometryStorageType::WKB : GeometryStorageType::SPATIAL;
 			auto type = deserializer.ReadPropertyWithExplicitDefault<GeometryStorageType>(103, "geometry_format",
-			                                                                              GeometryStorageType::SPATIAL);
+			                                                                              default_format);
 
 			auto blob = Blob::ToBlob(text);
 			if (type == GeometryStorageType::WKB) {

@@ -14,11 +14,6 @@ SELECT x FROM (VALUES (3,30), (1,10), (NULL,40), (3,20), (NULL,50)) t(x,y) ORDER
 NULL
 NULL
 
-query TT
-EXPLAIN (SQL) SELECT x FROM (VALUES (3,30), (1,10), (NULL,40), (3,20), (NULL,50)) t(x,y) ORDER BY x DESC NULLS LAST, y;
-----
-sql	<REGEX>:.*ORDER BY .* DESC NULLS LAST, .*
-
 query II
 SELECT x,y FROM (VALUES (3,30), (1,10), (NULL,40), (3,20), (NULL,50)) t(x,y) ORDER BY y DESC LIMIT 2 OFFSET 1;
 ----

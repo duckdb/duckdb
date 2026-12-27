@@ -5,7 +5,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
-#include "duckdb/catalog/catalog_entry/collate_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
 
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -101,7 +100,7 @@ bool BoundComparisonExpression::TryBindComparison(ClientContext &context, const 
 			uint32_t width, scale;
 			auto can_convert = argument_types[i].GetDecimalProperties(width, scale);
 			if (!can_convert) {
-				result_type = res;
+				result_type = std::move(res);
 				return true;
 			}
 			max_width = MaxValue<uint32_t>(width, max_width);
@@ -138,7 +137,7 @@ bool BoundComparisonExpression::TryBindComparison(ClientContext &context, const 
 	default:
 		break;
 	}
-	result_type = res;
+	result_type = std::move(res);
 	return true;
 }
 
@@ -180,11 +179,11 @@ unique_ptr<Expression> ExpressionBinder::CreateBoundComparison(ExpressionType co
 	}
 }
 
-BindResult ExpressionBinder::BindExpression(ComparisonExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const ComparisonExpression &expr, idx_t depth) {
 	// first try to bind the children of the case expression
 	ErrorData error;
-	auto left = BindChild(expr.LeftMutable(), depth, error);
-	auto right = BindChild(expr.RightMutable(), depth, error);
+	auto left = BindChild(expr.Left(), depth, error);
+	auto right = BindChild(expr.Right(), depth, error);
 	if (error.HasError()) {
 		return BindResult(std::move(error));
 	}

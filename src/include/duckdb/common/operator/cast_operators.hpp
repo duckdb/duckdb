@@ -526,20 +526,28 @@ static inline bool TryCastStringBool(const char *input_data, idx_t input_size, b
 		return false;
 	}
 	case 2: {
-		unsigned char n = static_cast<uint8_t>(std::tolower(input_data[0]));
-		unsigned char o = static_cast<uint8_t>(std::tolower(input_data[1]));
-		if (n == 'n' && o == 'o') {
+		unsigned char c0 = static_cast<uint8_t>(std::tolower(input_data[0]));
+		unsigned char c1 = static_cast<uint8_t>(std::tolower(input_data[1]));
+		if (c0 == 'n' && c1 == 'o') {
 			result = false;
+			return true;
+		}
+		if (!strict && c0 == 'o' && c1 == 'n') {
+			result = true;
 			return true;
 		}
 		return false;
 	}
 	case 3: {
-		unsigned char y = static_cast<uint8_t>(std::tolower(input_data[0]));
-		unsigned char e = static_cast<uint8_t>(std::tolower(input_data[1]));
-		unsigned char s = static_cast<uint8_t>(std::tolower(input_data[2]));
-		if (y == 'y' && e == 'e' && s == 's') {
+		unsigned char c0 = static_cast<uint8_t>(std::tolower(input_data[0]));
+		unsigned char c1 = static_cast<uint8_t>(std::tolower(input_data[1]));
+		unsigned char c2 = static_cast<uint8_t>(std::tolower(input_data[2]));
+		if (c0 == 'y' && c1 == 'e' && c2 == 's') {
 			result = true;
+			return true;
+		}
+		if (!strict && c0 == 'o' && c1 == 'f' && c2 == 'f') {
+			result = false;
 			return true;
 		}
 		return false;
@@ -713,6 +721,8 @@ template <>
 DUCKDB_API bool TryCast::Operation(timestamp_ms_t input, timestamp_ns_t &result, bool strict);
 template <>
 DUCKDB_API bool TryCast::Operation(timestamp_ns_t input, timestamp_ms_t &result, bool strict);
+template <>
+DUCKDB_API bool TryCast::Operation(timestamp_ns_t input, timestamp_sec_t &result, bool strict);
 template <>
 DUCKDB_API bool TryCast::Operation(timestamp_ns_t input, timestamp_t &result, bool strict);
 template <>
@@ -1075,6 +1085,19 @@ struct TryCastToGeometry {
 
 template <>
 bool TryCastToGeometry::Operation(string_t input, string_t &result, Vector &result_vector, CastParameters &parameters);
+
+//===--------------------------------------------------------------------===//
+// GEOGRAPHY
+//===--------------------------------------------------------------------===//
+struct TryCastToGeography {
+	template <class SRC, class DST>
+	static inline bool Operation(SRC input, DST &result, Vector &result_vector, CastParameters &parameters) {
+		throw InternalException("Unsupported type for try cast to geography");
+	}
+};
+
+template <>
+bool TryCastToGeography::Operation(string_t input, string_t &result, Vector &result_vector, CastParameters &parameters);
 
 //===--------------------------------------------------------------------===//
 // Pointers

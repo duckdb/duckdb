@@ -1,4 +1,4 @@
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings_base.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/context.hpp"
@@ -63,6 +63,22 @@ bool Settings::TryGetSettingInternal(const DBConfig &config, idx_t setting_index
 
 bool Settings::TryGetSettingInternal(const DatabaseInstance &db, idx_t setting_index, Value &result) {
 	return TryGetSettingInternal(DBConfig::GetConfig(db), setting_index, result);
+}
+
+const DBConfig &Settings::GetConfigInternal(const DatabaseInstance &db) {
+	return DBConfig::GetConfig(db);
+}
+
+const DBConfig &Settings::GetConfigInternal(const DBConfig &config) {
+	return config; // NOLINT(bugprone-return-const-ref-from-parameter)
+}
+
+const DBConfig &Settings::GetConfigInternal(const ClientContext &context) {
+	return DBConfig::GetConfig(context);
+}
+
+const DBConfig &Settings::GetConfigInternal(const Context &context) {
+	return DBConfig::GetConfig(context.GetDatabase());
 }
 
 void Settings::SetSettingInternal(DatabaseInstance &db, idx_t setting_index, SetScope scope, Value target_value) {

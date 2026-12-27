@@ -5,9 +5,9 @@
 
 namespace duckdb {
 
-BindResult ExpressionBinder::BindExpression(CollateExpression &expr, idx_t depth) {
+BindResult ExpressionBinder::BindExpression(const CollateExpression &expr, idx_t depth) {
 	// first try to bind the child of the cast expression
-	auto result = Bind(expr.ChildMutable(), depth);
+	auto result = Bind(expr.Child(), depth);
 	if (result.HasError()) {
 		return result;
 	}
@@ -22,7 +22,7 @@ BindResult ExpressionBinder::BindExpression(CollateExpression &expr, idx_t depth
 	auto collation_test = make_uniq_base<Expression, BoundConstantExpression>(Value(child->GetReturnType()));
 	auto collation_type = LogicalType::VARCHAR_COLLATION(expr.Collation());
 	PushCollation(context, collation_test, collation_type);
-	child->SetReturnType(collation_type);
+	child->SetReturnType(std::move(collation_type));
 	return BindResult(std::move(child));
 }
 

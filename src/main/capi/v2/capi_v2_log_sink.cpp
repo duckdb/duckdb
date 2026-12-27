@@ -2,6 +2,7 @@
 
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/logging/log_sink.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 
 namespace duckdb::capiv2 {
 
@@ -88,8 +89,8 @@ public:
 	explicit CV2LogSink(DatabaseInstance &db) : db(db) {
 	}
 
-	//! Validates the configuration and registers the sink on `target`.
-	void Register(DatabaseInstance &target) {
+	//! Validates the configuration and registers the sink on `target`, attributed to `extension_name` if non-empty.
+	void Register(DatabaseInstance &target, const string &extension_name = string()) {
 		CheckRegistrationTarget(db, target, "log sink");
 		if (name.empty()) {
 			throw InvalidInputException("Log sink name cannot be empty.");
@@ -104,7 +105,7 @@ public:
 			throw InvalidInputException("\"%s\" is the name of a log sink DuckDB provides.", name);
 		}
 		shared_ptr<LogSink> sink = make_shared_ptr<CV2CallbackLogSink>(sink_name, write_cb, flush_cb, user_data);
-		if (!target.GetLogManager().RegisterLogSink(sink_name, sink)) {
+		if (!target.GetLogManager().RegisterLogSink(sink_name, sink, extension_name)) {
 			throw InvalidInputException("A log sink named \"%s\" is already registered.", name);
 		}
 	}
@@ -226,8 +227,10 @@ DUCKDB_V2_ERROR duckdb_v2_extension_register_log_sink(duckdb_v2_extension_handle
                                                       duckdb_v2_error_info_handle *err) {
 	DUCKDB_CHECK_ARG(extension);
 	DUCKDB_CHECK_ARG(sink);
-	return WithErrorHandler(err,
-	                        [&]() { Convert(sink)->Register(GetExtensionLoader(extension).GetDatabaseInstance()); });
+	return WithErrorHandler(err, [&]() {
+		auto &loader = GetExtensionLoader(extension);
+		Convert(sink)->Register(loader.GetDatabaseInstance(), loader.GetRegisteredExtensionName().GetIdentifierName());
+	});
 }
 
 DUCKDB_V2_ERROR duckdb_v2_log_sink_destroy(duckdb_v2_log_sink_handle *sink) {

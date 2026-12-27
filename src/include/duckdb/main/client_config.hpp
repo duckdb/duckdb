@@ -22,6 +22,7 @@
 namespace duckdb {
 
 class ClientContext;
+class PhysicalOperator;
 class PhysicalResultCollector;
 class PreparedStatementData;
 struct CompiledGrammar;
@@ -56,9 +57,6 @@ struct ClientConfig {
 	//! Replacement scans visible only to this connection, consulted before the database-wide ones in DBConfig.
 	//! Held by pointer so that copying a ClientConfig stays possible; a ReplacementScan owns its data uniquely.
 	vector<shared_ptr<ReplacementScan>> replacement_scans;
-
-	//! The maximum amount of memory to keep buffered in a streaming query result. Default: 10mb.
-	idx_t max_streaming_buffer_size = idx_t(10) * 1024 * 1024;
 
 	//! The maximum memory for query intermediates (sorts, hash tables) per connection (in bytes). Default: Global
 	//! memory limit.
@@ -98,9 +96,6 @@ public:
 	bool GetUserVariable(const Identifier &name, Value &result);
 	bool GetUserVariable(const string &name, Value &result);
 	void ResetUserVariable(const String &name);
-
-public:
-	void SetDefaultStreamingBufferSize();
 };
 
 struct ScopedConfigSetting {

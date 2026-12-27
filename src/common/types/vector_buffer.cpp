@@ -63,7 +63,7 @@ idx_t VectorBuffer::GetDataSize(const LogicalType &type, idx_t count) const {
 	// uncompressed size of individual data entries
 	size += GetTypeIdSize(type.InternalType()) * count;
 	// size of validity mask
-	size += GetValidityMask().GetAllocationSize();
+	size += GetValidityMask().GetDataSize();
 	// size stored in aux buffers
 	if (auxiliary_data) {
 		for (auto &aux_data : auxiliary_data->data) {

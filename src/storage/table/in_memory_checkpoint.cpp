@@ -6,7 +6,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/partial_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
@@ -19,12 +19,12 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 // In-Memory Checkpoint Writer
 //===--------------------------------------------------------------------===//
-InMemoryCheckpointer::InMemoryCheckpointer(QueryContext context, AttachedDatabase &db, BlockManager &block_manager,
+InMemoryCheckpointer::InMemoryCheckpointer(Context &context, AttachedDatabase &db, BlockManager &block_manager,
                                            StorageManager &storage_manager, CheckpointOptions options_p,
                                            optional_ptr<ClientContext> checkpoint_context)
     : CheckpointWriter(db, context, checkpoint_context),
-      partial_block_manager(GetContext(), block_manager, PartialBlockType::IN_MEMORY_CHECKPOINT),
-      storage_manager(storage_manager), options(options_p) {
+      partial_block_manager(block_manager, PartialBlockType::IN_MEMORY_CHECKPOINT), storage_manager(storage_manager),
+      options(options_p) {
 }
 
 void InMemoryCheckpointer::CreateCheckpoint() {
@@ -145,7 +145,7 @@ unique_ptr<TableIndexWriter> InMemoryTableDataWriter::GetTableIndexWriter(Storag
 
 void InMemoryTableDataWriter::FlushPartialBlocks() {
 	// Finalize packed buffers before the checkpoint row groups become visible.
-	checkpoint_manager.GetPartialBlockManager().FlushPartialBlocks();
+	checkpoint_manager.GetPartialBlockManager().FlushPartialBlocks(checkpoint_manager.GetContext());
 }
 
 CheckpointOptions InMemoryTableDataWriter::GetCheckpointOptions() const {

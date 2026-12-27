@@ -1,4 +1,7 @@
 #include "duckdb/main/config.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/common/enums/optimizer_type.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 
 #include "duckdb/common/cgroups.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -8,7 +11,11 @@
 #include "duckdb/common/operator/multiply.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/http.hpp"
+#include "duckdb/main/settings/sql.hpp"
+#include "duckdb/main/settings/extensions.hpp"
+#include "duckdb/main/settings/security.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/storage/storage_extension.hpp"
@@ -29,291 +36,6 @@ namespace duckdb {
 bool DBConfigOptions::debug_print_bindings = false;
 #endif
 DebugVerificationMode DBConfigOptions::global_verification_mode = DebugVerificationMode::NONE;
-
-#define DUCKDB_SETTING(_PARAM)                                                                                         \
-	{                                                                                                                  \
-		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, nullptr, nullptr, nullptr, nullptr,             \
-		    _PARAM::Scope, _PARAM::DefaultValue, nullptr, _PARAM::SettingIndex, _PARAM::IsDebug, _PARAM::IsDeprecated, \
-		    Settings::GetDefaultValue<_PARAM>                                                                          \
-	}
-#define DUCKDB_SETTING_CALLBACK(_PARAM)                                                                                \
-	{                                                                                                                  \
-		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, nullptr, nullptr, nullptr, nullptr,             \
-		    _PARAM::Scope, _PARAM::DefaultValue, _PARAM::OnSet, _PARAM::SettingIndex, _PARAM::IsDebug,                 \
-		    _PARAM::IsDeprecated, Settings::GetDefaultValue<_PARAM>                                                    \
-	}
-#define DUCKDB_GLOBAL(_PARAM)                                                                                          \
-	{                                                                                                                  \
-		_PARAM::Name, _PARAM::Description, _PARAM::InputType, _PARAM::SetGlobal, nullptr, _PARAM::ResetGlobal,         \
-		    nullptr, _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr, nullptr, optional_idx(),                \
-		    _PARAM::IsDebug, _PARAM::IsDeprecated                                                                      \
-	}
-#define DUCKDB_LOCAL(_PARAM)                                                                                           \
-	{                                                                                                                  \
-		_PARAM::Name, _PARAM::Description, _PARAM::InputType, nullptr, _PARAM::SetLocal, nullptr, _PARAM::ResetLocal,  \
-		    _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr, nullptr, optional_idx(), _PARAM::IsDebug,        \
-		    _PARAM::IsDeprecated                                                                                       \
-	}
-#define DUCKDB_GLOBAL_LOCAL(_PARAM)                                                                                    \
-	{                                                                                                                  \
-		_PARAM::Name, _PARAM::Description, _PARAM::InputType, _PARAM::SetGlobal, _PARAM::SetLocal,                     \
-		    _PARAM::ResetGlobal, _PARAM::ResetLocal, _PARAM::GetSetting, SettingScopeTarget::INVALID, nullptr,         \
-		    nullptr, optional_idx(), _PARAM::IsDebug, _PARAM::IsDeprecated                                             \
-	}
-#define FINAL_SETTING                                                                                                  \
-	{                                                                                                                  \
-		nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, SettingScopeTarget::INVALID, nullptr,  \
-		    nullptr, optional_idx(), false, false                                                                      \
-	}
-
-#define DUCKDB_SETTING_ALIAS(_ALIAS, _PARAM)                                                                           \
-	{ _ALIAS, _PARAM::Name }
-#define FINAL_ALIAS                                                                                                    \
-	{ nullptr, nullptr }
-
-static const ConfigurationOption internal_options[] = {
-
-    DUCKDB_GLOBAL(AccessModeSetting),
-    DUCKDB_LOCAL(ActiveGrammarExtensionsSetting),
-    DUCKDB_SETTING_CALLBACK(AllocatorBackgroundThreadsSetting),
-    DUCKDB_SETTING_CALLBACK(AllocatorBulkDeallocationFlushThresholdSetting),
-    DUCKDB_SETTING_CALLBACK(AllocatorFlushThresholdSetting),
-    DUCKDB_SETTING_CALLBACK(AllowCommunityExtensionsSetting),
-    DUCKDB_SETTING_CALLBACK(AllowExtensionRepositoriesSetting),
-    DUCKDB_SETTING(AllowExtensionsMetadataMismatchSetting),
-    DUCKDB_SETTING_CALLBACK(AllowParserOverrideExtensionSetting),
-    DUCKDB_GLOBAL(AllowPersistentSecretsSetting),
-    DUCKDB_SETTING_CALLBACK(AllowUnredactedSecretsSetting),
-    DUCKDB_SETTING_CALLBACK(AllowUnsignedExtensionsSetting),
-    DUCKDB_GLOBAL(AllowedConfigsSetting),
-    DUCKDB_GLOBAL(AllowedDirectoriesSetting),
-    DUCKDB_GLOBAL(AllowedPathsSetting),
-    DUCKDB_SETTING(ApproximateJoinOrderThresholdSetting),
-    DUCKDB_SETTING(ArrowLargeBufferSizeSetting),
-    DUCKDB_SETTING(ArrowLosslessConversionSetting),
-    DUCKDB_SETTING(ArrowOutputListViewSetting),
-    DUCKDB_SETTING_CALLBACK(ArrowOutputVersionSetting),
-    DUCKDB_SETTING(AsofLoopJoinThresholdSetting),
-    DUCKDB_GLOBAL(AsyncThreadsSetting),
-    DUCKDB_SETTING(AutoCheckpointSkipWalThresholdSetting),
-    DUCKDB_SETTING(AutoinstallExtensionRepositorySetting),
-    DUCKDB_SETTING(AutoinstallKnownExtensionsSetting),
-    DUCKDB_SETTING(AutoloadKnownExtensionsSetting),
-    DUCKDB_SETTING_CALLBACK(BufferManagerTrackEvictionTimestampsSetting),
-    DUCKDB_SETTING(CacheLocalFilesSetting),
-    DUCKDB_SETTING(CatalogErrorMaxSchemasSetting),
-    DUCKDB_SETTING_CALLBACK(CheckpointOnDetachSetting),
-    DUCKDB_SETTING(CheckpointOnShutdownSetting),
-    DUCKDB_SETTING_CALLBACK(CheckpointThresholdSetting),
-    DUCKDB_LOCAL(CurrentDialectSetting),
-    DUCKDB_SETTING_CALLBACK(CurrentTransactionInvalidationPolicySetting),
-    DUCKDB_SETTING(CustomExtensionRepositorySetting),
-    DUCKDB_SETTING_CALLBACK(CustomUserAgentSetting),
-    DUCKDB_SETTING(DebugAbortOnWalFailureSetting),
-    DUCKDB_SETTING(DebugAsofIejoinSetting),
-    DUCKDB_SETTING_CALLBACK(DebugCheckpointAbortSetting),
-    DUCKDB_SETTING(DebugCheckpointScanSleepMsSetting),
-    DUCKDB_SETTING(DebugCheckpointSleepMsSetting),
-    DUCKDB_SETTING_CALLBACK(DebugDeltaOnlyVariantEncodingEnabledSetting),
-    DUCKDB_SETTING(DebugDisableOptimizerSetting),
-    DUCKDB_SETTING(EnableCachingOperatorsSetting),
-    DUCKDB_SETTING(DebugEvictionQueueSleepMicroSecondsSetting),
-    DUCKDB_SETTING(DebugFileDescriptorLimitSetting),
-    DUCKDB_SETTING_CALLBACK(ForceBitpackingModeSetting),
-    DUCKDB_SETTING(DebugForceCheckpointSetting),
-    DUCKDB_SETTING(DebugForceCommitFailureSetting),
-    DUCKDB_SETTING(DebugForceCommitRevertFailureSetting),
-    DUCKDB_SETTING(DebugForceExternalSetting),
-    DUCKDB_SETTING(DebugForceFetchRowSetting),
-    DUCKDB_SETTING(DebugForceFlushAppendFailureSetting),
-    DUCKDB_SETTING_CALLBACK(ForceMbedtlsUnsafeSetting),
-    DUCKDB_SETTING(DebugForceNoCrossProductSetting),
-    DUCKDB_SETTING(ForceUpdateToDelAndInsertSetting),
-    DUCKDB_SETTING_CALLBACK(ForceVariantShredding),
-    DUCKDB_SETTING(DebugForceWalFsyncFailureSetting),
-    DUCKDB_SETTING_CALLBACK(DebugInitializeSetting),
-    DUCKDB_SETTING(DebugLocalFileSystemDelayMsSetting),
-    DUCKDB_SETTING_CALLBACK(DebugOrderVerificationSetting),
-    DUCKDB_SETTING_CALLBACK(DebugPhysicalTableScanExecutionStrategySetting),
-    DUCKDB_SETTING(DebugSkipCheckpointOnCommitSetting),
-    DUCKDB_SETTING_CALLBACK(DebugVerificationModeSetting),
-    DUCKDB_SETTING(DebugVerificationProjectionSetting),
-    DUCKDB_SETTING(DebugVerifyAggregateStateExportSetting),
-    DUCKDB_SETTING(DebugVerifyBlocksSetting),
-    DUCKDB_SETTING(DebugVerifyColumnBindingsSetting),
-    DUCKDB_SETTING_CALLBACK(DebugVerifyProgressSetting),
-    DUCKDB_SETTING(DebugVerifyProgressIgnoreSetting),
-    DUCKDB_SETTING(DebugVerifySerializerSetting),
-    DUCKDB_SETTING_CALLBACK(DebugVerifyStatementSetting),
-    DUCKDB_SETTING(DebugVerifyStatsSetting),
-    DUCKDB_SETTING_CALLBACK(DebugVerifyVectorSetting),
-    DUCKDB_SETTING(DebugWalFsyncSleepMsSetting),
-    DUCKDB_SETTING_CALLBACK(DebugWindowModeSetting),
-    DUCKDB_SETTING_CALLBACK(DefaultBlockSizeSetting),
-    DUCKDB_SETTING_CALLBACK(DefaultCollationSetting),
-    DUCKDB_GLOBAL(DefaultGrammarExtensionsSetting),
-    DUCKDB_SETTING_CALLBACK(DefaultNullOrderSetting),
-    DUCKDB_SETTING_CALLBACK(DefaultOrderSetting),
-    DUCKDB_GLOBAL(DefaultSecretStorageSetting),
-    DUCKDB_SETTING_CALLBACK(DefaultTransactionInvalidationPolicySetting),
-    DUCKDB_SETTING(DelimJoinAsCteSetting),
-    DUCKDB_SETTING_CALLBACK(DialectCompatibilityModeSetting),
-    DUCKDB_SETTING_CALLBACK(DisableDatabaseInvalidationSetting),
-    DUCKDB_SETTING(DisableTimestamptzCastsSetting),
-    DUCKDB_SETTING_CALLBACK(DisabledCompressionMethodsSetting),
-    DUCKDB_GLOBAL(DisabledFilesystemsSetting),
-    DUCKDB_GLOBAL(DisabledLogTypes),
-    DUCKDB_SETTING_CALLBACK(DisabledOptimizersSetting),
-    DUCKDB_SETTING_CALLBACK(DuckDBAPISetting),
-    DUCKDB_SETTING(DynamicOrFilterThresholdSetting),
-    DUCKDB_GLOBAL(EnableBlockAllocatorSetting),
-    DUCKDB_SETTING_CALLBACK(EnableExternalAccessSetting),
-    DUCKDB_SETTING_CALLBACK(EnableExternalFileCacheSetting),
-    DUCKDB_SETTING(EnableFSSTVectorsSetting),
-    DUCKDB_SETTING(EnableHTTPMetadataCacheSetting),
-    DUCKDB_GLOBAL(EnableLogging),
-    DUCKDB_SETTING(EnableMacroDependenciesSetting),
-    DUCKDB_SETTING(EnableObjectCacheSetting),
-    DUCKDB_SETTING(EnableOptimisticWriteSetting),
-    DUCKDB_SETTING(EnableOptimizerSetting),
-    DUCKDB_LOCAL(EnableProfilingSetting),
-    DUCKDB_SETTING_CALLBACK(EnableProgressBarSetting),
-    DUCKDB_SETTING_CALLBACK(EnableProgressBarPrintSetting),
-    DUCKDB_SETTING(EnableViewDependenciesSetting),
-    DUCKDB_GLOBAL(EnabledLogTypes),
-    DUCKDB_SETTING(ErrorOnDivisionByZeroSetting),
-    DUCKDB_SETTING(ErrorsAsJSONSetting),
-    DUCKDB_SETTING(ExperimentalMetadataReuseSetting),
-    DUCKDB_SETTING_CALLBACK(ExplainOutputSetting),
-    DUCKDB_SETTING_CALLBACK(ExtensionDirectoriesSetting),
-    DUCKDB_SETTING(ExtensionDirectorySetting),
-    DUCKDB_SETTING_CALLBACK(ExtensionRepositoryDirectorySetting),
-    DUCKDB_SETTING_CALLBACK(ExternalFileCacheLocalMaxBlockSizeSetting),
-    DUCKDB_SETTING_CALLBACK(ExternalFileCacheRemoteMaxBlockSizeSetting),
-    DUCKDB_SETTING_CALLBACK(ExternalFileCacheRemoteMinBlockSizeSetting),
-    DUCKDB_SETTING_CALLBACK(ExternalFileCacheRequestSizingSetting),
-    DUCKDB_SETTING(ExternalFileCacheSpillSetting),
-    DUCKDB_SETTING_CALLBACK(ExternalThreadsSetting),
-    DUCKDB_SETTING(FileSearchPathSetting),
-    DUCKDB_SETTING(ForceColumnMetadataReuseSetting),
-    DUCKDB_SETTING_CALLBACK(ForceCompressionSetting),
-    DUCKDB_SETTING_CALLBACK(FsyncModeSetting),
-    DUCKDB_SETTING(GeometryMinimumShreddingSize),
-    DUCKDB_SETTING_CALLBACK(HomeDirectorySetting),
-    DUCKDB_GLOBAL(HTTPClientPoolCapacitySetting),
-    DUCKDB_GLOBAL(HTTPProxySetting),
-    DUCKDB_SETTING(HTTPProxyPasswordSetting),
-    DUCKDB_SETTING(HTTPProxyUsernameSetting),
-    DUCKDB_SETTING(HTTPRetryQuotaThrottledSetting),
-    DUCKDB_SETTING(HTTPRetryThrottledWaitMsSetting),
-    DUCKDB_SETTING(IeeeFloatingPointOpsSetting),
-    DUCKDB_SETTING(IgnoreUnknownCrsSetting),
-    DUCKDB_SETTING(ImmediateTransactionModeSetting),
-    DUCKDB_SETTING(IndexScanMaxCountSetting),
-    DUCKDB_SETTING_CALLBACK(IndexScanPercentageSetting),
-    DUCKDB_SETTING_CALLBACK(InitialColumnSegmentSizeSetting),
-    DUCKDB_SETTING(IntegerDivisionSetting),
-    DUCKDB_SETTING_CALLBACK(LambdaSyntaxSetting),
-    DUCKDB_SETTING(LateMaterializationMaxRowsSetting),
-    DUCKDB_SETTING(LegacyDisableNullTypeSetting),
-    DUCKDB_SETTING(LegacyMetricsFormatSetting),
-    DUCKDB_SETTING(LockConfigurationSetting),
-    DUCKDB_SETTING_CALLBACK(LogQueryPathSetting),
-    DUCKDB_GLOBAL(LoggingLevel),
-    DUCKDB_GLOBAL(LoggingMode),
-    DUCKDB_GLOBAL(LoggingSink),
-    DUCKDB_GLOBAL(LoggingStorage),
-    DUCKDB_SETTING(MatchRecognizeMaxStatesSetting),
-    DUCKDB_SETTING(MaxDecimalWidthSetting),
-    DUCKDB_SETTING(MaxExecutionTimeSetting),
-    DUCKDB_SETTING(MaxExpressionDepthSetting),
-    DUCKDB_GLOBAL(MaxMemorySetting),
-    DUCKDB_LOCAL(MaxStreamingBufferSizeSetting),
-    DUCKDB_GLOBAL(MaxTempDirectorySizeSetting),
-    DUCKDB_SETTING(MaxVacuumTasksSetting),
-    DUCKDB_SETTING(MergeJoinThresholdSetting),
-    DUCKDB_SETTING(NestedLoopJoinThresholdSetting),
-    DUCKDB_SETTING(OldImplicitCastingSetting),
-    DUCKDB_LOCAL(OperatorMemoryLimitSetting),
-    DUCKDB_SETTING(OrderByNonIntegerLiteralSetting),
-    DUCKDB_SETTING_CALLBACK(OrderedAggregateThresholdSetting),
-    DUCKDB_SETTING(PartitionedWriteFlushThresholdSetting),
-    DUCKDB_SETTING(PartitionedWriteMaxOpenFilesSetting),
-    DUCKDB_SETTING(PasswordSetting),
-    DUCKDB_SETTING_CALLBACK(PerfectHtThresholdSetting),
-    DUCKDB_SETTING_CALLBACK(PinThreadsSetting),
-    DUCKDB_SETTING(PivotFilterThresholdSetting),
-    DUCKDB_SETTING(PivotLimitSetting),
-    DUCKDB_SETTING(PreferRangeJoinsSetting),
-    DUCKDB_SETTING_CALLBACK(PreserveIdentifierCaseSetting),
-    DUCKDB_SETTING(PreserveInsertionOrderSetting),
-    DUCKDB_SETTING(ProduceArrowStringViewSetting),
-    DUCKDB_SETTING_CALLBACK(ProfilingCoverageSetting),
-    DUCKDB_LOCAL(ProfilingModeSetting),
-    DUCKDB_SETTING_CALLBACK(ProfilingOutputSetting),
-    DUCKDB_SETTING_CALLBACK(ProfilingRendererSettingsSetting),
-    DUCKDB_SETTING_CALLBACK(ProgressBarTimeSetting),
-    DUCKDB_SETTING_CALLBACK(ReadAheadDepthSetting),
-    DUCKDB_SETTING(RedactHttpLogsSetting),
-    DUCKDB_SETTING_CALLBACK(RegexMatchOperatorSemanticsSetting),
-    DUCKDB_SETTING(ScalarAggregateMergeThresholdSetting),
-    DUCKDB_SETTING(ScalarSubqueryErrorOnMultipleRowsSetting),
-    DUCKDB_SETTING(SchedulerProcessPartialSetting),
-    DUCKDB_LOCAL(SchemaSetting),
-    DUCKDB_LOCAL(SearchPathSetting),
-    DUCKDB_GLOBAL(SecretDirectorySetting),
-    DUCKDB_SETTING_CALLBACK(ShowBehaviorSetting),
-    DUCKDB_GLOBAL(StandardVectorSizeSetting),
-    DUCKDB_SETTING_CALLBACK(StorageBlockPrefetchSetting),
-    DUCKDB_GLOBAL(StorageCompatibilityVersionSetting),
-    DUCKDB_SETTING_CALLBACK(TableFunctionIdentifierConversionSetting),
-    DUCKDB_GLOBAL(TempDirectorySetting),
-    DUCKDB_SETTING_CALLBACK(TempFileEncryptionSetting),
-    DUCKDB_GLOBAL(ThreadsSetting),
-    DUCKDB_SETTING_CALLBACK(TrackedMetricsSetting),
-    DUCKDB_SETTING(TrimFreeBlocksSetting),
-    DUCKDB_SETTING(UsernameSetting),
-    DUCKDB_SETTING_CALLBACK(VacuumRebuildIndexesSetting),
-    DUCKDB_SETTING_CALLBACK(ValidateExternalFileCacheSetting),
-    DUCKDB_SETTING(VariantMinimumShreddingSizeSetting),
-    DUCKDB_SETTING(WalAutocheckpointEntriesSetting),
-    DUCKDB_SETTING_CALLBACK(WarningsAsErrorsSetting),
-    DUCKDB_SETTING(WriteBufferRowGroupCountSetting),
-    DUCKDB_GLOBAL(WriteBufferRowGroupMemoryLimitSetting),
-    DUCKDB_SETTING(ZstdMinStringLengthSetting),
-    FINAL_SETTING};
-
-static const ConfigurationAlias setting_aliases[] = {
-    DUCKDB_SETTING_ALIAS("__delta_only_variant_encoding_enabled", DebugDeltaOnlyVariantEncodingEnabledSetting),
-    DUCKDB_SETTING_ALIAS("enable_caching_operators", EnableCachingOperatorsSetting),
-    DUCKDB_SETTING_ALIAS("force_bitpacking_mode", ForceBitpackingModeSetting),
-    DUCKDB_SETTING_ALIAS("force_mbedtls_unsafe", ForceMbedtlsUnsafeSetting),
-    DUCKDB_SETTING_ALIAS("force_update_to_del_and_insert", ForceUpdateToDelAndInsertSetting),
-    DUCKDB_SETTING_ALIAS("force_variant_shredding", ForceVariantShredding),
-    DUCKDB_SETTING_ALIAS("memory_limit", MaxMemorySetting),
-    DUCKDB_SETTING_ALIAS("null_order", DefaultNullOrderSetting),
-    DUCKDB_SETTING_ALIAS("profile_output", ProfilingOutputSetting),
-    DUCKDB_SETTING_ALIAS("streaming_buffer_size", MaxStreamingBufferSizeSetting),
-    DUCKDB_SETTING_ALIAS("user", UsernameSetting),
-    DUCKDB_SETTING_ALIAS("wal_autocheckpoint", CheckpointThresholdSetting),
-    DUCKDB_SETTING_ALIAS("worker_threads", ThreadsSetting),
-    FINAL_ALIAS};
-
-vector<ConfigurationOption> DBConfig::GetOptions() {
-	vector<ConfigurationOption> options;
-	for (idx_t index = 0; internal_options[index].name; index++) {
-		options.push_back(internal_options[index]);
-	}
-	return options;
-}
-
-vector<ConfigurationAlias> DBConfig::GetAliases() {
-	vector<ConfigurationAlias> aliases;
-	for (idx_t index = 0; index < GetAliasCount(); index++) {
-		aliases.push_back(setting_aliases[index]);
-	}
-	return aliases;
-}
 
 SettingCallbackInfo::SettingCallbackInfo(ClientContext &context_p, SetScope scope)
     : config(DBConfig::GetConfig(context_p)), db(context_p.db.get()), context(context_p), scope(scope) {
@@ -336,67 +58,13 @@ void SettingCallbackInfo::WarnDeprecated(const string &name) const {
 	// a setting in the startup config has no database to log to yet
 }
 
-idx_t DBConfig::GetOptionCount() {
-	return sizeof(internal_options) / sizeof(ConfigurationOption) - 1;
-}
-
-idx_t DBConfig::GetAliasCount() {
-	return sizeof(setting_aliases) / sizeof(ConfigurationAlias) - 1;
-}
-
-vector<Identifier> DBConfig::GetOptionNames() {
-	vector<Identifier> names;
-	for (idx_t index = 0; internal_options[index].name; index++) {
-		names.emplace_back(internal_options[index].name);
-	}
-	for (idx_t index = 0; setting_aliases[index].alias; index++) {
-		names.emplace_back(setting_aliases[index].alias);
-	}
-	return names;
-}
-
-optional_ptr<const ConfigurationOption> DBConfig::GetOptionByIndex(idx_t target_index) {
-	if (target_index >= GetOptionCount()) {
-		return nullptr;
-	}
-	return internal_options + target_index;
-}
-
-optional_ptr<const ConfigurationAlias> DBConfig::GetAliasByIndex(idx_t target_index) {
-	if (target_index >= GetAliasCount()) {
-		return nullptr;
-	}
-	return setting_aliases + target_index;
-}
-
-static optional_ptr<const ConfigurationOption> FindOptionByName(const Identifier &name) {
-	for (idx_t index = 0; internal_options[index].name; index++) {
-		if (internal_options[index].name == name) {
-			return internal_options + index;
-		}
-	}
-	return nullptr;
-}
-
-optional_ptr<const ConfigurationOption> DBConfig::GetOptionByName(const Identifier &name) {
-	auto option = FindOptionByName(name);
-	if (option) {
-		return option;
-	}
-	for (idx_t index = 0; setting_aliases[index].alias; index++) {
-		if (setting_aliases[index].alias == name) {
-			return FindOptionByName(setting_aliases[index].setting_name);
-		}
-	}
-	return nullptr;
-}
-
 idx_t DBConfig::GetWriteBufferMemoryLimit() const {
 	std::lock_guard<std::recursive_mutex> guard(config_lock);
 	if (options.write_buffer_row_group_memory_limit.IsValid()) {
 		return options.write_buffer_row_group_memory_limit.GetIndex();
 	}
-	return options.maximum_memory / 5 / (options.maximum_threads + 1);
+	auto threads = NumericCast<idx_t>(Settings::Get<ThreadsSetting>(*this));
+	return options.maximum_memory / 5 / (threads + 1);
 }
 
 vector<string> DBConfig::GetExtensionDirectories() const {
@@ -437,7 +105,7 @@ void DBConfig::SetOptionsByName(const identifier_map_t<Value> &values) {
 
 void DBConfig::SetOption(optional_ptr<DatabaseInstance> db, const ConfigurationOption &option, const Value &value) {
 	Value input = value.DefaultCastAs(ParseLogicalType(option.parameter_type));
-	if (option.default_value) {
+	if (option.IsGeneric()) {
 		// generic option
 		SettingCallbackInfo info(*this, db);
 		if (option.set_callback) {
@@ -458,24 +126,51 @@ void DBConfig::SetOption(optional_ptr<DatabaseInstance> db, const ConfigurationO
 	option.set_global(db.get(), *this, input);
 }
 
+//! Erases the user options that match the predicate
+template <class PREDICATE>
+static void EraseUserOptions(identifier_map_t<Value> &user_options, PREDICATE &&is_reset) {
+	for (auto entry = user_options.begin(); entry != user_options.end();) {
+		if (is_reset(entry->first)) {
+			entry = user_options.erase(entry);
+		} else {
+			++entry;
+		}
+	}
+}
+
 void DBConfig::ResetOption(optional_ptr<DatabaseInstance> db, const ConfigurationOption &option) {
-	if (option.default_value) {
+	if (option.IsGeneric()) {
 		// generic option
 		if (option.set_callback) {
+			auto reset_value = option.GetDefaultValue(*this).DefaultCastAs(ParseLogicalType(option.parameter_type));
 			SettingCallbackInfo info(*this, db);
 			info.is_reset = true;
-			auto reset_value = Value(option.default_value).DefaultCastAs(ParseLogicalType(option.parameter_type));
 			option.set_callback(info, reset_value);
 		}
 		user_settings.ClearSetting(option.setting_idx.GetIndex());
-		return;
+	} else {
+		if (!option.reset_global) {
+			throw InternalException("Could not reset option \"%s\" as a global option", option.name);
+		}
+		std::lock_guard<std::recursive_mutex> guard(config_lock);
+		D_ASSERT(option.set_global);
+		option.reset_global(db.get(), *this);
 	}
-	if (!option.reset_global) {
-		throw InternalException("Could not reset option \"%s\" as a global option", option.name);
+	if (is_user_config) {
+		// forget the option under all its names, including aliases
+		EraseUserOptions(options.user_options, [&](const Identifier &name) {
+			auto user_option = GetOptionByName(name);
+			return user_option && StringUtil::Equals(user_option->name, option.name);
+		});
 	}
-	std::lock_guard<std::recursive_mutex> guard(config_lock);
-	D_ASSERT(option.set_global);
-	option.reset_global(db.get(), *this);
+}
+
+Value ConfigurationOption::GetDefaultValue(const DBConfig &config) const {
+	D_ASSERT(IsGeneric());
+	if (default_function) {
+		return default_function(config);
+	}
+	return Value(default_value);
 }
 
 void DBConfig::SetOption(idx_t setting_index, Value value) {
@@ -493,6 +188,14 @@ void DBConfig::SetOption(const Identifier &name, Value value) {
 
 void DBConfig::ResetOption(const ExtensionOption &extension_option) {
 	user_settings.ClearSetting(extension_option.setting_index.GetIndex());
+	if (is_user_config) {
+		EraseUserOptions(options.user_options, [&](const Identifier &name) {
+			// a name that is also a built-in option was recorded for the built-in option
+			ExtensionOption user_option;
+			return !GetOptionByName(name) && TryGetExtensionOption(name, user_option) &&
+			       user_option.setting_index == extension_option.setting_index;
+		});
+	}
 }
 
 void DBConfig::ResetGenericOption(idx_t setting_index) {
@@ -677,15 +380,25 @@ IndexTypeSet &DBConfig::GetIndexTypes() {
 	return *index_types;
 }
 
-void DBConfig::SetDefaultMaxMemory() {
-	auto memory = GetSystemAvailableMemory(*file_system);
+idx_t DBConfig::GetDefaultMaxMemory() const {
+	auto default_memory = default_max_memory.load();
+	if (default_memory != 0) {
+		return default_memory;
+	}
+	auto memory = GetSystemAvailableMemory();
 	if (memory == DBConfigOptions().maximum_memory) {
 		// If GetSystemAvailableMemory returned the default, use it as is
-		options.maximum_memory = memory;
+		default_memory = memory;
 	} else {
 		// Otherwise, use 80% of the available memory
-		options.maximum_memory = memory * 8 / 10;
+		default_memory = memory * 8 / 10;
 	}
+	default_max_memory = default_memory;
+	return default_memory;
+}
+
+void DBConfig::SetDefaultMaxMemory() {
+	options.maximum_memory = GetDefaultMaxMemory();
 }
 
 void DBConfig::SetDefaultTempDirectory() {
@@ -698,15 +411,15 @@ void DBConfig::SetDefaultTempDirectory() {
 	}
 }
 
-void DBConfig::CheckLock(const Identifier &name) {
+bool DBConfig::TryCheckLock(const Identifier &name) {
 	if (!Settings::Get<LockConfigurationSetting>(*this)) {
 		// not locked
-		return;
+		return true;
 	}
 	identifier_set_t allowed_settings {"schema", "search_path"};
 	if (allowed_settings.find(name) != allowed_settings.end()) {
 		// we are always allowed to change these settings
-		return;
+		return true;
 	}
 	auto allowed_configs = GetAllowedConfigs();
 	if (!allowed_configs.empty()) {
@@ -714,14 +427,20 @@ void DBConfig::CheckLock(const Identifier &name) {
 		auto canonical_name = option ? Identifier(option->name) : name;
 		if (allowed_configs.find(canonical_name) != allowed_configs.end()) {
 			// settings that are allowed through allowed_configs
-			return;
+			return true;
 		}
 	}
 	// not allowed!
-	throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	return false;
 }
 
-idx_t DBConfig::GetSystemMaxThreads(FileSystem &fs) {
+void DBConfig::CheckLock(const Identifier &name) {
+	if (!TryCheckLock(name)) {
+		throw InvalidInputException("Cannot change configuration option %s - the configuration has been locked", name);
+	}
+}
+
+idx_t DBConfig::GetSystemMaxThreads() {
 #ifdef DUCKDB_NO_THREADS
 	return 1;
 #else
@@ -733,22 +452,40 @@ idx_t DBConfig::GetSystemMaxThreads(FileSystem &fs) {
 			return MaxValue<idx_t>(slurm_threads, 1);
 		}
 	}
-	return MaxValue<idx_t>(CGroups::GetCPULimit(fs, physical_cores), 1);
+	return MaxValue<idx_t>(CGroups::GetCPULimit(physical_cores), 1);
 #else
 	return MaxValue<idx_t>(physical_cores, 1);
 #endif
 #endif
 }
 
-idx_t DBConfig::GetSystemMaxAsyncThreads(FileSystem &fs) {
+static idx_t AsyncThreadsForThreads(idx_t threads) {
 #ifdef DUCKDB_NO_THREADS
 	return 0;
 #else
-	return MinValue<idx_t>(4 * GetSystemMaxThreads(fs), 256);
+	return MinValue<idx_t>(4 * threads, 256);
 #endif
 }
 
-idx_t DBConfig::GetSystemAvailableMemory(FileSystem &fs) {
+idx_t DBConfig::GetSystemMaxAsyncThreads() {
+	return AsyncThreadsForThreads(GetSystemMaxThreads());
+}
+
+idx_t DBConfig::GetDefaultThreads() const {
+	auto threads = default_threads.load();
+	if (threads != 0) {
+		return threads;
+	}
+	threads = GetSystemMaxThreads();
+	default_threads = threads;
+	return threads;
+}
+
+idx_t DBConfig::GetDefaultAsyncThreads() const {
+	return AsyncThreadsForThreads(GetDefaultThreads());
+}
+
+idx_t DBConfig::GetSystemAvailableMemory() {
 	// System memory detection
 	auto memory = FileSystem::GetAvailableMemory();
 	auto available_memory = memory.IsValid() ? memory.GetIndex() : DBConfigOptions().maximum_memory;
@@ -766,13 +503,13 @@ idx_t DBConfig::GetSystemAvailableMemory(FileSystem &fs) {
 	} else if (slurm_mem_per_cpu) {
 		auto mem_per_cpu = ParseMemoryLimitSlurm(slurm_mem_per_cpu);
 		if (mem_per_cpu.IsValid()) {
-			idx_t num_threads = GetSystemMaxThreads(fs);
+			idx_t num_threads = GetSystemMaxThreads();
 			return mem_per_cpu.GetIndex() * num_threads;
 		}
 	}
 
 	// Check cgroup memory limit
-	auto cgroup_memory_limit = CGroups::GetMemoryLimit(fs);
+	auto cgroup_memory_limit = CGroups::GetMemoryLimit();
 	if (cgroup_memory_limit.IsValid()) {
 		auto cgroup_memory_limit_value = cgroup_memory_limit.GetIndex();
 		return std::min(cgroup_memory_limit_value, available_memory);
@@ -881,9 +618,13 @@ SettingLookupResult DBConfig::TryGetCurrentUserSetting(idx_t setting_index, Valu
 	return user_settings.TryGetSetting(setting_index, result);
 }
 
-SettingLookupResult DBConfig::TryGetDefaultValue(optional_ptr<const ConfigurationOption> option, Value &result) {
-	if (!option || !option->default_value) {
+SettingLookupResult DBConfig::TryGetDefaultValue(optional_ptr<const ConfigurationOption> option, Value &result) const {
+	if (!option || !option->IsGeneric()) {
 		return SettingLookupResult();
+	}
+	if (option->default_function) {
+		result = option->default_function(*this);
+		return SettingLookupResult(SettingScope::GLOBAL);
 	}
 	if (!option->get_default_value) {
 		throw InternalException("Generic setting \"%s\" has no typed default value", option->name);
@@ -980,10 +721,12 @@ const ExtensionCallbackManager &DBConfig::GetCallbackManager() const {
 	return *callback_manager;
 }
 
-string DBConfig::SanitizeAllowedPath(const string &path_p, optional_ptr<FileOpener> opener) const {
-	auto result = file_system->CanonicalizePath(FileSystem::ExpandPath(path_p, opener));
+string DBConfig::SanitizeAllowedPath(Context &context, const string &path_p) const {
+	// canonicalizing does not need the file system extension of the path, so it is not autoloaded
+	auto &fs = file_system->FindFileSystem(path_p);
+	auto result = fs.CanonicalizePath(context, FileSystem::ExpandPath(context, path_p));
 	// allowed_directories/allowed_path always uses forward slashes regardless of the OS
-	auto path_sep = file_system->PathSeparator(path_p);
+	auto path_sep = fs.PathSeparator(path_p);
 	if (path_sep != "/") {
 		result = StringUtil::Replace(result, path_sep, "/");
 	}
@@ -1021,8 +764,8 @@ void DBConfig::AddAllowedConfig(const Identifier &config_name) {
 	throw InvalidInputException("Unknown configuration option %s in allowed_configs", config_name);
 }
 
-void DBConfig::AddAllowedDirectory(const string &path) {
-	auto allowed_directory = SanitizeAllowedPath(path);
+void DBConfig::AddAllowedDirectory(Context &context, const string &path) {
+	auto allowed_directory = SanitizeAllowedPath(context, path);
 	if (allowed_directory.empty()) {
 		throw InvalidInputException("Cannot provide an empty string for allowed_directory");
 	}
@@ -1058,10 +801,10 @@ void DBConfig::SetDisabledOptimizers(set<OptimizerType> disabled_optimizers) {
 	has_disabled_optimizers.store(!options.disabled_optimizers.empty());
 }
 
-void DBConfig::SetAllowedDirectories(const vector<string> &paths) {
+void DBConfig::SetAllowedDirectories(Context &context, const vector<string> &paths) {
 	decltype(options.allowed_directories) new_directories;
 	for (auto &path : paths) {
-		auto allowed_directory = SanitizeAllowedPath(path);
+		auto allowed_directory = SanitizeAllowedPath(context, path);
 		if (allowed_directory.empty()) {
 			throw InvalidInputException("Cannot provide an empty string for allowed_directory");
 		}
@@ -1074,10 +817,10 @@ void DBConfig::SetAllowedDirectories(const vector<string> &paths) {
 	options.allowed_directories = std::move(new_directories);
 }
 
-void DBConfig::SetAllowedPaths(const vector<string> &paths) {
+void DBConfig::SetAllowedPaths(Context &context, const vector<string> &paths) {
 	decltype(options.allowed_paths) new_paths;
 	for (auto &path : paths) {
-		new_paths.insert(SanitizeAllowedPath(path));
+		new_paths.insert(SanitizeAllowedPath(context, path));
 	}
 	lock_guard<mutex> guard(allowed_paths_lock);
 	options.allowed_paths = std::move(new_paths);
@@ -1093,17 +836,17 @@ void DBConfig::ResetAllowedPaths() {
 	options.allowed_paths = DBConfigOptions().allowed_paths;
 }
 
-void DBConfig::AddAllowedPath(const string &path) {
-	auto allowed_path = SanitizeAllowedPath(path);
+void DBConfig::AddAllowedPath(Context &context, const string &path) {
+	auto allowed_path = SanitizeAllowedPath(context, path);
 	lock_guard<mutex> guard(allowed_paths_lock);
 	options.allowed_paths.insert(allowed_path);
 }
 
-void DBConfig::AddAllowedDatabasePath(const string &database_path) {
-	AddAllowedPath(database_path);
-	AddAllowedPath(database_path + ".wal");
-	AddAllowedPath(database_path + ".wal.checkpoint");
-	AddAllowedPath(database_path + ".wal.recovery");
+void DBConfig::AddAllowedDatabasePath(Context &context, const string &database_path) {
+	AddAllowedPath(context, database_path);
+	AddAllowedPath(context, database_path + ".wal");
+	AddAllowedPath(context, database_path + ".wal.checkpoint");
+	AddAllowedPath(context, database_path + ".wal.recovery");
 }
 
 vector<string> DBConfig::GetAllowedDirectories() const {
@@ -1148,7 +891,7 @@ static bool HasRemotePathTraversal(const string &path) {
 	return false;
 }
 
-bool DBConfig::CanAccessFile(const string &input_path, FileType type, optional_ptr<FileOpener> opener) {
+bool DBConfig::CanAccessFile(Context &context, const string &input_path, FileType type) {
 	if (Settings::Get<EnableExternalAccessSetting>(*this)) {
 		// all external access is allowed
 		return true;
@@ -1157,7 +900,7 @@ bool DBConfig::CanAccessFile(const string &input_path, FileType type, optional_p
 	if (HasRemotePathTraversal(input_path)) {
 		return false;
 	}
-	string path = SanitizeAllowedPath(input_path, opener);
+	string path = SanitizeAllowedPath(context, input_path);
 
 	lock_guard<mutex> guard(allowed_paths_lock);
 	if (options.allowed_paths.count(path) > 0) {

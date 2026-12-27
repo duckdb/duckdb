@@ -1,0 +1,151 @@
+# name: test/sql/table_function/range_lateral_parameters.test
+# description: Test range and generate_series with parameters that vary per input row
+# group: [table_function]
+
+# one argument, NULL and empty rows between valid rows
+query II
+SELECT x, r FROM (VALUES (3::BIGINT), (NULL), (0), (2)) t(x), range(x) s(r) ORDER BY x, r
+----
+2	0
+2	1
+3	0
+3	1
+3	2
+
+query II
+SELECT x, g FROM (VALUES (2::BIGINT), (NULL), (3)) t(x), generate_series(x) s(g) ORDER BY x, g
+----
+2	0
+2	1
+2	2
+3	0
+3	1
+3	2
+3	3
+
+# two arguments, NULL in each position
+query III
+SELECT a, b, r FROM (VALUES (1::BIGINT, 4::BIGINT), (NULL, 3), (2, NULL), (5, 7)) t(a, b), range(a, b) s(r) ORDER BY a, b, r
+----
+1	4	1
+1	4	2
+1	4	3
+5	7	5
+5	7	6
+
+# NULL directly after an empty range
+query II
+SELECT id, g FROM (VALUES (1, 5::BIGINT, 1::BIGINT), (2, NULL, 3), (3, 1, 3)) t(id, a, b), generate_series(a, b) s(g) ORDER BY id, g
+----
+3	1
+3	2
+3	3
+
+# three arguments, NULL in each position, negative step
+query II
+SELECT id, g FROM (VALUES (1, 1::BIGINT, 5::BIGINT, 2::BIGINT), (2, NULL, 5, 1), (3, 1, NULL, 1), (4, 1, 5, NULL), (5, 10, 1, -3)) t(id, a, b, c), generate_series(a, b, c) s(g) ORDER BY id, g
+----
+1	1
+1	3
+1	5
+5	1
+5	4
+5	7
+5	10
+
+query II
+SELECT id, r FROM (VALUES (1, 1::BIGINT, 5::BIGINT, 2::BIGINT), (2, NULL, 5, 1), (3, 1, NULL, 1), (4, 1, 5, NULL), (5, 10, 1, -3)) t(id, a, b, c), range(a, b, c) s(r) ORDER BY id, r
+----
+1	1
+1	3
+5	4
+5	7
+5	10
+
+# empty ranges: step pointing away from the end, and start equal to end
+query II
+SELECT id, r FROM (VALUES (1, 5::BIGINT, 1::BIGINT, 1::BIGINT), (2, 1, 3, -1), (3, 3, 1, -1), (4, 0, 0, 1)) t(id, a, b, c), range(a, b, c) s(r) ORDER BY id, r
+----
+3	2
+3	3
+
+statement error
+SELECT * FROM (VALUES (0::BIGINT)) t(x), generate_series(1, 5, x)
+----
+interval cannot be 0
+
+# the series stops at the limits of BIGINT
+query II
+SELECT x, r FROM (VALUES (9223372036854775800::BIGINT)) t(x), range(x, 9223372036854775807, 5) s(r) ORDER BY r
+----
+9223372036854775800	9223372036854775800
+9223372036854775800	9223372036854775805
+
+query II
+SELECT x, g FROM (VALUES (9223372036854775805::BIGINT)) t(x), generate_series(x, 9223372036854775807, 1) s(g) ORDER BY g
+----
+9223372036854775805	9223372036854775805
+9223372036854775805	9223372036854775806
+9223372036854775805	9223372036854775807
+
+query II
+SELECT x, g FROM (VALUES (-9223372036854775806::BIGINT)) t(x), generate_series(x, -9223372036854775808, -1) s(g) ORDER BY g
+----
+-9223372036854775806	-9223372036854775808
+-9223372036854775806	-9223372036854775807
+-9223372036854775806	-9223372036854775806
+
+query II
+SELECT x, g FROM (VALUES (1::BIGINT), (NULL), (0)) t(x) LEFT JOIN LATERAL generate_series(1, x) s(g) ON true ORDER BY x NULLS LAST, g
+----
+0	NULL
+1	1
+NULL	NULL
+
+query III
+SELECT x, g, o FROM (VALUES (2::BIGINT), (NULL), (3)) t(x), generate_series(1, x) WITH ORDINALITY s(g, o) ORDER BY x, g
+----
+2	1	1
+2	2	2
+3	1	1
+3	2	2
+3	3	3
+
+# parameters coming from a join
+query II
+SELECT k, r FROM range(4) t(i) JOIN (VALUES (1, 2::BIGINT), (2, NULL), (3, 3)) v(k, n) ON i = k, range(v.n) s(r) ORDER BY k, r
+----
+1	0
+1	1
+3	0
+3	1
+3	2
+
+# more input rows than fit in one vector
+query III
+SELECT count(*), sum(g), count(DISTINCT i) FROM range(5000) t(i), generate_series(CASE WHEN i % 7 = 0 THEN NULL ELSE i % 3 END, 4, CASE WHEN i % 11 = 0 THEN NULL ELSE 1 END) s(g)
+----
+15580	37652	3895
+
+# zero step coming from a later input row
+statement error
+SELECT * FROM (VALUES (1::BIGINT), (2), (0)) t(x), range(0, 10, x)
+----
+interval cannot be 0
+
+# range with LEFT LATERAL and with ordinality
+query II
+SELECT x, r FROM (VALUES (2::BIGINT), (NULL), (0)) t(x) LEFT JOIN LATERAL range(x) s(r) ON true ORDER BY x NULLS LAST, r
+----
+0	NULL
+2	0
+2	1
+NULL	NULL
+
+query III
+SELECT x, r, o FROM (VALUES (5::BIGINT), (NULL), (1)) t(x), range(x, 0, -2) WITH ORDINALITY s(r, o) ORDER BY x, r
+----
+1	1	1
+5	1	3
+5	3	2
+5	5	1

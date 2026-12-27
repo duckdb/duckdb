@@ -26,12 +26,12 @@ class BufferedData;
 class ClientContext;
 class DataChunk;
 class PhysicalOperator;
-class PipelineExecutor;
 class ProgressVerifier;
 class OperatorState;
 class QueryProfiler;
 class ThreadContext;
 class Task;
+class TaskExecutor;
 
 struct PipelineEventStack;
 struct ProducerToken;
@@ -43,6 +43,7 @@ enum class CallerParticipation { MAY_DETACH, DRIVES_TO_COMPLETION };
 
 class Executor {
 	friend class Pipeline;
+	friend class TaskExecutor;
 	friend class PipelineTask;
 	friend class PipelineBuildState;
 
@@ -73,6 +74,18 @@ public:
 	QueryResultState Poll();
 	void WaitForTask();
 	void SignalTaskRescheduled(lock_guard<mutex> &);
+
+	//! The executor whose task the calling thread runs, if any
+	static optional_ptr<Executor> GetCurrent();
+	//! Marks the calling thread as running a task of the given executor (none if null) while in scope
+	class TaskScope {
+	public:
+		explicit TaskScope(optional_ptr<Executor> executor);
+		~TaskScope();
+
+	private:
+		optional_ptr<Executor> previous;
+	};
 
 	void Reset();
 
@@ -154,6 +167,15 @@ public:
 	}
 
 private:
+	//! Lets the thread driving ExecuteTask run the queued tasks of a task executor while it has none of its own,
+	//! as it otherwise only takes tasks of the query's producer
+	void RegisterTaskExecutor(TaskExecutor &task_executor);
+	void UnregisterTaskExecutor(TaskExecutor &task_executor);
+	//! Wakes the waiting driver thread for a task that a registered task executor scheduled
+	void SignalTaskExecutorTask();
+	//! Runs a queued task of a registered task executor, false when none is queued
+	bool ExecuteTaskExecutorTask();
+	bool HasTaskExecutorTasks();
 	//! Whether the result sink waits on the consumer: a producer is parked for the retention
 	//! decision, or for space that only a pop frees
 	bool ResultCollectorIsBlocked();
@@ -173,7 +195,6 @@ private:
 	static void VerifyScheduledEventsInternal(const idx_t i, const vector<reference<Event>> &vertices,
 	                                          vector<bool> &visited, vector<bool> &recursion_stack);
 
-	bool NextExecutor();
 	//! Interrupt the execution of the pipelines of this executor after an error
 	void InterruptPipelines();
 	//! Interrupt them from a task, where an exception would end the process
@@ -182,7 +203,7 @@ private:
 	QueryResultState IdleState();
 	//! Cancel all tasks and throw the recorded error
 	void FailExecution();
-	//! Advance to the next executor, or record and return FINISHED
+	//! Finalize execution and record and return FINISHED
 	QueryResultState FinishExecution();
 	//! Whether the calling thread is the one that runs tasks until the query completes
 	bool OnCompletingThread() const;
@@ -197,16 +218,17 @@ private:
 	unique_ptr<PhysicalOperator> owned_plan;
 
 	mutex executor_lock;
+	//! Task executors whose queued tasks the driver thread runs when it has no task of its own. Declared before the
+	//! operator states, whose task executors unregister when they are destroyed.
+	//! Lock order: executor_lock, then task_executor_lock, then a producer lock
+	mutex task_executor_lock;
+	vector<reference<TaskExecutor>> task_executors;
 	//! All pipelines of the query plan
 	vector<shared_ptr<Pipeline>> pipelines;
-	//! The root pipelines of the query
-	vector<shared_ptr<Pipeline>> root_pipelines;
 	//! The recursive CTE's in this query plan
 	vector<reference<PhysicalOperator>> recursive_ctes;
-	//! The pipeline executor for the root pipeline
-	unique_ptr<PipelineExecutor> root_executor;
-	//! The current root pipeline index
-	idx_t root_pipeline_idx;
+	//! The operators of the pipelines of this query
+	vector<reference<PhysicalOperator>> stateful_operators;
 	//! The producer of this query
 	unique_ptr<ProducerToken> producer;
 	//! List of events

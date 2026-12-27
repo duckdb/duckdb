@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -57,15 +58,15 @@ public:
 class TupleDataAllocator {
 public:
 	TupleDataAllocator(BufferManager &buffer_manager, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
-	                   shared_ptr<ArenaAllocator> stl_allocator, QueryContext context = QueryContext());
+	                   shared_ptr<ArenaAllocator> stl_allocator, Context &context);
 	TupleDataAllocator(TupleDataAllocator &allocator);
 
 	~TupleDataAllocator();
 
 	//! Get the buffer manager
 	BufferManager &GetBufferManager();
-	//! Get the query context used to attribute eviction/spill I/O
-	QueryContext GetContext() const {
+	//! Get the context used to attribute eviction/spill I/O
+	Context &GetContext() const {
 		return context;
 	}
 	//! Get the buffer allocator
@@ -145,8 +146,8 @@ private:
 	shared_ptr<ArenaAllocator> stl_allocator;
 	//! The buffer manager
 	BufferManager &buffer_manager;
-	//! The query context, used to attribute eviction/spill I/O to the query
-	QueryContext context;
+	//! The context, used to attribute eviction/spill I/O to the query
+	Context &context;
 	//! The layout of the data
 	shared_ptr<TupleDataLayout> layout_ptr;
 	const TupleDataLayout &layout;

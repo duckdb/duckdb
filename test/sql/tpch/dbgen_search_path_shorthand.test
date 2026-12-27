@@ -1,0 +1,76 @@
+# name: test/sql/tpch/dbgen_search_path_shorthand.test
+# description: An unqualified search path entry names a schema of the default database, nested or not
+# group: [tpch]
+
+require tpch
+
+# an unqualified search path entry names a schema of the default database, nested or not
+statement ok
+CREATE SCHEMA a
+
+statement ok
+CREATE SCHEMA a.b
+
+statement ok
+CREATE SCHEMA b
+
+statement ok
+SET search_path='a.b'
+
+query I
+SELECT current_setting('search_path')
+----
+a.b
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_sp')
+
+query I
+SELECT count(*) FROM query_table(current_database() || '.a.b.region_sp')
+----
+5
+
+statement error
+SELECT count(*) FROM query_table(current_database() || '.b.region_sp')
+----
+<REGEX>:.*Catalog Error.*region_sp.*does not exist.*
+
+# foreign keys are found in the schema the tables go to
+statement ok
+SET threads=4
+
+statement ok
+CALL dbgen(sf=0, suffix='_spfk')
+
+statement ok
+ALTER TABLE customer_spfk ADD PRIMARY KEY (c_custkey)
+
+statement ok
+DROP TABLE orders_spfk
+
+statement ok
+CREATE TABLE orders_spfk (
+	o_orderkey BIGINT NOT NULL,
+	o_custkey BIGINT NOT NULL REFERENCES customer_spfk(c_custkey),
+	o_orderstatus VARCHAR NOT NULL,
+	o_totalprice DECIMAL(15,2) NOT NULL,
+	o_orderdate DATE NOT NULL,
+	o_orderpriority VARCHAR NOT NULL,
+	o_clerk VARCHAR NOT NULL,
+	o_shippriority INTEGER NOT NULL,
+	o_comment VARCHAR NOT NULL
+)
+
+statement ok
+CALL dbgen(sf=0.001, suffix='_spfk')
+
+query I
+SELECT count(*) FROM query_table(current_database() || '.a.b.orders_spfk')
+----
+1500
+
+statement ok
+RESET threads
+
+statement ok
+RESET search_path

@@ -18,6 +18,7 @@
 #include "json_enums.hpp"
 #include "json_transform.hpp"
 #include "json_reader_options.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 struct JSONStructureNode;
@@ -185,7 +186,7 @@ public:
 	                               vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
 	                               vector<Identifier> &names);
 
-	static void Serialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundTableFunction &function);
 	static unique_ptr<FunctionData> Deserialize(Deserializer &deserializer, BoundTableFunction &function);
 

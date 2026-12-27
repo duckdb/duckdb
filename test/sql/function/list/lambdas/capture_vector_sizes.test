@@ -1,0 +1,74 @@
+# name: test/sql/function/list/lambdas/capture_vector_sizes.test
+# description: The captures of a lambda have the size of the chunk they are evaluated for
+# group: [lambdas]
+
+statement ok
+SET debug_verification_mode='verify_vectors';
+
+statement ok
+CREATE TABLE t (i INT, j INT, s VARCHAR, l INT[]);
+
+statement ok
+INSERT INTO t VALUES (1, 10, 'a', [1, 2, 3]), (2, 20, 'b', [4, 5]), (3, 30, NULL, []), (4, 40, 'd', NULL);
+
+# a constant capture of a lambda that is nested in list_reduce, which evaluates its lambda for fewer rows
+query I
+SELECT list_reduce(l, lambda acc, x: acc + list_sum(list_transform([x], lambda y: y + c)), 0)
+FROM (SELECT 5 AS c, l FROM (VALUES ([1, 2]), (NULL)) v(l));
+----
+13
+NULL
+
+# a constant capture that an earlier expression has evaluated for fewer rows, next to a flat one
+query III
+SELECT list_reduce(l, lambda a, x: a + x + c, 0), list_transform(l, lambda x: x - c - i), c
+FROM t POSITIONAL JOIN repeat(5, 4) r(c);
+----
+21	[-5, -4, -3]	5
+19	[-3, -2]	5
+0	[]	5
+NULL	NULL	5
+
+query IIII
+SELECT list_filter(l, lambda x: x > c), list_filter(l, lambda x, idx: x + idx > c - i), invoke(lambda x: x + c, i),
+       invoke(lambda x, y: x + y + c + j, i, c)
+FROM t POSITIONAL JOIN repeat(2, 4) r(c);
+----
+[3]	[1, 2, 3]	3	15
+[4, 5]	[4, 5]	4	26
+[]	[]	5	37
+NULL	NULL	6	48
+
+# lambdas that are evaluated for a selection of the rows
+query II
+SELECT CASE WHEN i % 2 = 0 THEN list_transform(l, lambda x: x + c + i) ELSE list_filter(l, lambda x: x > c) END,
+       CASE WHEN i > 1 THEN list_reduce(l, lambda a, x: a + x + c + i, j) END
+FROM t POSITIONAL JOIN repeat(2, 4) r(c);
+----
+[3]	NULL
+[8, 9]	37
+[]	30
+NULL	NULL
+
+query II
+SELECT list_transform(l, lambda e: list_reduce([e, c], lambda a, x: a + x + e + c + i, c)),
+       list_reduce(l, lambda a, x: a + list_sum(list_filter([x, c, i], lambda y: y >= c)), c)
+FROM t POSITIONAL JOIN repeat(2, 4) r(c);
+----
+[13, 16, 19]	13
+[24, 27]	19
+[]	2
+NULL	NULL
+
+query II
+SELECT list_reduce(l, lambda a, x: a + list_reduce([x, i], lambda b, y: b + y + c, c), 0),
+       list_transform(l, lambda x: list_transform([x], lambda y: list_reduce([y, c], lambda a, z: a + z + i)))
+FROM t POSITIONAL JOIN repeat(2, 4) r(c);
+----
+27	[[4], [5], [6]]
+25	[[8], [9]]
+0	[]
+NULL	NULL
+
+statement ok
+RESET debug_verification_mode;

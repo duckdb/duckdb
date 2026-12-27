@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
@@ -82,7 +84,7 @@ void GeometryPointDecompressFunction(DataChunk &args, ExpressionState &state, Ve
 	}
 }
 
-void CMGeometryPointCompressSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void CMGeometryPointCompressSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                                       const BoundScalarFunction &function) {
 	serializer.WriteProperty(100, "arguments", function.GetArguments());
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());
@@ -95,7 +97,7 @@ unique_ptr<FunctionData> CMGeometryPointCompressDeserialize(Deserializer &deseri
 	return nullptr;
 }
 
-void CMGeometryPointDecompressSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void CMGeometryPointDecompressSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                                         const BoundScalarFunction &function) {
 	serializer.WriteProperty(100, "arguments", function.GetArguments());
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());

@@ -3,6 +3,7 @@
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
+#include "duckdb/function/scalar/generic_common.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,9 @@ static bool CombineNoAliasTypes(LogicalTypeResolver &logical_type_resolver, cons
 	// a plain value cannot implicitly become an aggregate state
 	if (left.IsAggregateState() != right.IsAggregateState()) {
 		return false;
+	}
+	if (left.IsAggregateState()) {
+		return ExportAggregateFunction::TryCombineStateTypes(left, right, result);
 	}
 	// we always prefer aliased types
 	if (!left.GetAlias().empty()) {
@@ -413,8 +417,8 @@ static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalTy
 }
 
 // Rules are matched in order, so the first matching rule wins
-const vector<CombineTypesRule> &DefaultCombineTypesRules() {
-	static const vector<CombineTypesRule> rules = {
+array_ptr<const CombineTypesRule> DefaultCombineTypesRules() {
+	static constexpr CombineTypesRule RULES[] = {
 	    {MatchesNoAlias, CombineNoAliasTypes},
 	    {UnequalMatchesVariant, CombineVariant},
 	    {UnequalMatchesNullOrUnknown, CombineNullOrUnknown},
@@ -433,7 +437,7 @@ const vector<CombineTypesRule> &DefaultCombineTypesRules() {
 	    {EqualMatchesStruct, CombineStructTypes},
 	    {EqualMatchesUnion, CombineEqualUnion},
 	};
-	return rules;
+	return array_ptr<const CombineTypesRule>(RULES, sizeof(RULES) / sizeof(RULES[0]));
 }
 
 } // namespace duckdb

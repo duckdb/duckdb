@@ -15,7 +15,7 @@
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 
 namespace duckdb {
 namespace crypto_hash_scalar {
@@ -33,7 +33,8 @@ struct LocalState : public FunctionLocalState {
 };
 
 template <CryptoHashFunction FUNCTION>
-unique_ptr<FunctionLocalState> InitLocalState(ExpressionState &state, const BoundFunctionExpression &, FunctionData *) {
+unique_ptr<FunctionLocalState> InitLocalState(ExpressionState &state, const BoundFunctionExpression &,
+                                              optional_ptr<const FunctionData>) {
 	auto &db = state.GetContext().GetDatabase();
 	auto &config = DBConfig::GetConfig(db);
 	auto force_mbedtls = Settings::Get<ForceMbedtlsUnsafeSetting>(config);

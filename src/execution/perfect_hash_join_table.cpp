@@ -1,10 +1,12 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include <new>
 
 #include "duckdb/execution/perfect_hash_join_table.hpp"
-
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/planner/filter/table_filter_functions.hpp"
 
 namespace duckdb {
 
@@ -12,7 +14,7 @@ PerfectHashJoinTable::~PerfectHashJoinTable() {
 }
 
 void PerfectHashJoinTable::InitializeEntries(idx_t from, idx_t to) {
-	memset(entries.get() + from * sizeof(uint64_t), 0, (to - from) * sizeof(uint64_t));
+	memset(entries->get() + from * sizeof(uint64_t), 0, (to - from) * sizeof(uint64_t));
 	if (track_matches) {
 		static_assert(sizeof(atomic<uint64_t>) == sizeof(uint64_t), "Bitmap words must hold atomic flags");
 		auto matches = GetMatchEntries();
@@ -99,24 +101,24 @@ public:
 		const auto slots = has_bounds ? KeyDistance(max, min).lower + 2 : 1;
 		const auto bytes = IsBitmap() ? ((slots + 63) / 64) * sizeof(uint64_t) : slots * sizeof(uint64_t);
 		const auto budget = IsBitmap() && !track_matches
-		                        ? MinValue<idx_t>(MAX_BYTES / sizeof(uint64_t), build_count) * sizeof(uint64_t)
-		                        : MinValue<idx_t>(MAX_BYTES, pointer_table_size);
+		                        ? MinValue<idx_t>(GetMaxBytes() / sizeof(uint64_t), build_count) * sizeof(uint64_t)
+		                        : MinValue<idx_t>(GetMaxBytes(), pointer_table_size);
 		if (bytes > budget / (track_matches ? 2 : 1)) {
 			return 0;
 		}
 		return bytes * (track_matches ? 2 : 1);
 	}
 
-	bool Initialize(Allocator &allocator, idx_t build_count, idx_t pointer_table_size) override {
+	bool Initialize(BufferAllocator &allocator, idx_t build_count, idx_t pointer_table_size) override {
 		const auto size = EstimateSize(build_count, pointer_table_size);
 		if (!size) {
 			return false;
 		}
 		domain_size = has_bounds ? KeyDistance(max, min).lower + 1 : 0;
 		const auto bytes = size / (track_matches ? 2 : 1);
-		entries = allocator.Allocate(bytes);
+		entries = make_shared_ptr<HugeAllocation>(allocator.AllocateHuge(bytes));
 		if (track_matches) {
-			match_entries = allocator.Allocate(bytes);
+			match_entries = allocator.AllocateHuge(bytes);
 		}
 		return true;
 	}
@@ -183,6 +185,21 @@ public:
 			}
 		}
 		count = match_count;
+	}
+
+	unique_ptr<PrefixRangeFilter> CreateMembershipFilter() const override {
+		D_ASSERT(IsBitmap() && has_bounds && domain_size > 0);
+		return PrefixRangeFilter::FromMembershipBitmap(Value::CreateValue(min), domain_size, entries);
+	}
+
+	bool TryGetDenseKeyRange(idx_t build_count, Value &lower, Value &upper) const override {
+		// The extra slot for NULL is outside the integer domain.
+		if (!IsBitmap() || !domain_size || domain_size > build_count || !AllBitsSet(GetEntries().data(), domain_size)) {
+			return false;
+		}
+		lower = Value::CreateValue(min);
+		upper = Value::CreateValue(max);
+		return true;
 	}
 
 	idx_t ProbeMembership(const Vector &keys, unsafe_unique_array<bool> &found_match) const override {
@@ -353,7 +370,8 @@ private:
 	}
 
 	void CheckRange() {
-		const auto max_slots = IsBitmap() ? MAX_BYTES * 8 / (track_matches ? 2 : 1) : MAX_BYTES / sizeof(uint64_t);
+		const auto max_slots =
+		    IsBitmap() ? GetMaxBytes() * 8 / (track_matches ? 2 : 1) : GetMaxBytes() / sizeof(uint64_t);
 		if (has_bounds && KeyDistance(max, min) >= static_cast<uhugeint_t>(max_slots - 1)) {
 			range_too_large = true;
 		}
@@ -373,10 +391,15 @@ private:
 	}
 
 private:
+	idx_t GetMaxBytes() const {
+		return IsBitmap() ? MAX_BITMAP_BYTES : MAX_BYTES;
+	}
+
+	static constexpr idx_t MAX_BITMAP_BYTES = 64ULL * 1024ULL * 1024ULL;
 	static constexpr idx_t PREFETCH_MIN_BYTES = 1024ULL * 1024ULL;
 	static constexpr idx_t PREFETCH_MIN_COUNT = 128;
 	static constexpr uint32_t MISS_BIT = static_cast<uint32_t>(1) << 31;
-	static_assert(MAX_BYTES * 8 < MISS_BIT, "Bitmap slots must leave the high bit available");
+	static_assert(MAX_BITMAP_BYTES * 8 < MISS_BIT, "Bitmap slots must leave the high bit available");
 
 	T min {};
 	T max {};

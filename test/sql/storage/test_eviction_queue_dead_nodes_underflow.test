@@ -24,13 +24,13 @@ Out of Memory
 
 # GROUP BY with many groups: builds a hash table.
 statement error
-SELECT i % 1000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
+SELECT i % 5000000 as g, COUNT(*) FROM range(10000000) t(i) GROUP BY 1;
 ----
 Out of Memory
 
 # DISTINCT with many values: builds a hash table.
 statement error
-SELECT DISTINCT i FROM range(10000000) t(i);
+SELECT DISTINCT i % 5000000 FROM range(10000000) t(i);
 ----
 Out of Memory
 

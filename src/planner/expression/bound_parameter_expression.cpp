@@ -34,7 +34,8 @@ void BoundParameterExpression::Invalidate(Expression &expr) {
 		throw InternalException("BoundParameterExpression::Invalidate requires a parameter as input");
 	}
 	auto &bound_parameter = expr.Cast<BoundParameterExpression>();
-	bound_parameter.return_type = LogicalTypeId::SQLNULL;
+	// the type of the value it holds, so a plan optimized with the values of its execution still runs it
+	bound_parameter.return_type = bound_parameter.parameter_data->GetValue().type();
 	bound_parameter.parameter_data->return_type = LogicalTypeId::INVALID;
 }
 

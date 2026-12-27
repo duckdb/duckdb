@@ -1,10 +1,10 @@
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
-#include "duckdb/common/gzip_file_system.hpp"
 #include "duckdb/main/http/http_transport_manager.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/common/local_file_system.hpp"
-#include "duckdb/main/database_file_opener.hpp"
+#include "duckdb/main/database_file_system.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/uuid.hpp"
@@ -15,7 +15,7 @@
 #include "duckdb/main/extension_repository_manager.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/extensions.hpp"
 #include "duckdb/common/windows_undefs.hpp"
 
 #include <fstream>
@@ -149,7 +149,7 @@ vector<InstalledExtensionDirectory> ExtensionHelper::GetInstalledExtensionDirect
 	auto extension_directories = GetExtensionDirectoryPath(db, fs);
 	vector<InstalledExtensionDirectory> result;
 	for (auto &directory : extension_directories) {
-		result.push_back({directory, string()});
+		result.push_back({directory, string(), directory});
 	}
 
 	// Per-repository install folders are discovered on disk, independent of whether their repository is trusted
@@ -169,7 +169,7 @@ vector<InstalledExtensionDirectory> ExtensionHelper::GetInstalledExtensionDirect
 		});
 		std::sort(repository_names.begin(), repository_names.end());
 		for (auto &name : repository_names) {
-			result.push_back({fs.JoinPath(repositories_directory, name), name});
+			result.push_back({fs.JoinPath(repositories_directory, name), name, directory});
 		}
 	}
 	return result;
@@ -232,6 +232,17 @@ bool ExtensionHelper::CreateSuggestions(const string &extension_name, string &me
 	return false;
 }
 
+//! Whether installing the extension is a no-op: user-provided repositories are installed from as usual
+static bool IsBuiltInInstall(const string &extension, const ExtensionInstallOptions &options) {
+	if (!options.repository) {
+		return ExtensionHelper::IsBuiltInExtension(extension);
+	}
+	if (options.repository->type == ExtensionRepositoryType::USER_PROVIDED) {
+		return false;
+	}
+	return ExtensionHelper::IsBuiltInExtension(extension, options.repository->path);
+}
+
 unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInstance &db, FileSystem &fs,
                                                                    const string &extension,
                                                                    ExtensionInstallOptions &options) {
@@ -239,7 +250,10 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(DatabaseInsta
 	// Install is currently a no-op
 	return nullptr;
 #endif
-	string local_path = ExtensionDirectory(db, fs);
+	if (IsBuiltInInstall(extension, options)) {
+		return nullptr;
+	}
+	string local_path = options.extension_directory.empty() ? ExtensionDirectory(db, fs) : options.extension_directory;
 	return InstallExtensionInternal(db, fs, local_path, extension, options);
 }
 
@@ -249,9 +263,12 @@ unique_ptr<ExtensionInstallInfo> ExtensionHelper::InstallExtension(ClientContext
 	// Install is currently a no-op
 	return nullptr;
 #endif
+	if (IsBuiltInInstall(extension, options)) {
+		return nullptr;
+	}
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto &fs = FileSystem::GetFileSystem(context);
-	string local_path = ExtensionDirectory(context);
+	string local_path = options.extension_directory.empty() ? ExtensionDirectory(context) : options.extension_directory;
 	return InstallExtensionInternal(db, fs, local_path, extension, options, context);
 }
 

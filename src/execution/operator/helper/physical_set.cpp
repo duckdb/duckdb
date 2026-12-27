@@ -4,7 +4,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings_base.hpp"
 
 namespace duckdb {
 
@@ -96,7 +96,7 @@ void PhysicalSet::SetVariable(ClientContext &context, const Identifier &name, Se
 	SetScope variable_scope = GetSettingScope(*option, scope);
 
 	Value input_val = value.CastAs(context, DBConfig::ParseLogicalType(option->parameter_type));
-	if (option->default_value) {
+	if (option->IsGeneric()) {
 		SettingCallbackInfo info(context, variable_scope);
 		if (option->set_callback) {
 			option->set_callback(info, input_val);

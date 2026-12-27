@@ -1,5 +1,6 @@
 #include "duckdb/planner/collation_binding.hpp"
-#include "duckdb/catalog/catalog_entry/collate_catalog_entry.hpp"
+#include "duckdb/common/type_visitor.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
@@ -8,93 +9,151 @@
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/main/config.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
+#include "duckdb/common/exception/catalog_exception.hpp"
+#include <algorithm>
 #include "duckdb/function/function_binder.hpp"
 
 namespace duckdb {
-constexpr const char *CollateCatalogEntry::Name;
+Identifier CollationFunctions::GetSchema() {
+	return Identifier(SCHEMA);
+}
 
-static vector<string> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
-                                                   CollationType type) {
+void CollationFunctions::SetCombinable(ScalarFunction &function) {
+	function.GetProperties().SetProperty(COMBINABLE_PROPERTY, Value::BOOLEAN(true));
+}
+
+CollationFunction CollationFunctions::Lookup(ClientContext &context, const string &collation) {
+	auto &catalog = Catalog::GetSystemCatalog(context);
+	QualifiedName qualified_name(catalog.GetName(), GetSchema(), Identifier(collation));
+	auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
+	if (!entry &&
+	    Catalog::AutoLoadExtensionByCatalogEntry(*context.db, CatalogType::COLLATION_ENTRY, Identifier(collation))) {
+		entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(context, qualified_name, OnEntryNotFound::RETURN_NULL);
+	}
+	if (!entry) {
+		auto candidates = StringUtil::TopNJaroWinkler(GetCollations(context), collation, 1);
+		throw CatalogException::MissingEntry(CatalogType::COLLATION_ENTRY, Identifier(collation),
+		                                     candidates.empty() ? string() : candidates[0]);
+	}
+	auto function = entry->functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});
+	if (!function) {
+		throw CatalogException("Collation function \"%s\" must take a single VARCHAR argument", collation);
+	}
+	return CollationFunction {CollationFunctionName(GetSchema(), entry->name),
+	                          function->GetProperties().GetBooleanProperty(COMBINABLE_PROPERTY)};
+}
+
+vector<string> CollationFunctions::GetCollations(ClientContext &context) {
+	// only list what Lookup resolves: scalar functions in the collation schema that take a single VARCHAR
 	vector<string> result;
-	if (sql_type.id() != LogicalTypeId::VARCHAR) {
-		// only VARCHAR columns require collation
+	auto schema = Catalog::GetSystemCatalog(context).GetSchema(context, GetSchema(), OnEntryNotFound::RETURN_NULL);
+	if (!schema) {
 		return result;
 	}
+	schema->Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+		if (entry.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			return;
+		}
+		auto &function_entry = entry.Cast<ScalarFunctionCatalogEntry>();
+		if (!FunctionBinder::SelectFunction(context, function_entry.functions, {LogicalType::VARCHAR}).IsSuccess()) {
+			return;
+		}
+		result.push_back(entry.name.GetIdentifierName());
+	});
+	return result;
+}
+
+//! The collation of a VARCHAR of the given type, or empty for the binary collation
+static string GetVarcharCollation(ClientContext &context, const LogicalType &sql_type, CollationType type) {
 	// replace default collation with system collation
 	auto str_collation = StringType::GetCollation(sql_type);
 	string collation;
-	if (str_collation.empty()) {
+	if (str_collation.empty() && type != CollationType::EXPLICIT_COLLATIONS) {
 		collation = Settings::Get<DefaultCollationSetting>(context);
 	} else {
 		collation = str_collation;
 	}
-	collation = StringUtil::Lower(collation);
-	// bind the collation
-	if (collation.empty() || collation == "binary" || collation == "c" || collation == "posix") {
-		// no collation or binary collation: skip
-		return result;
+	return CollationBinding::GetCanonicalCollation(collation);
+}
+
+static vector<CollationFunctionName> GetVarcharCollationFunctions(ClientContext &context, const LogicalType &sql_type,
+                                                                  CollationType type) {
+	if (sql_type.id() != LogicalTypeId::VARCHAR) {
+		// only VARCHAR columns require collation
+		return vector<CollationFunctionName>();
 	}
-	auto &catalog = Catalog::GetSystemCatalog(context);
-	auto splits = StringUtil::Split(StringUtil::Lower(collation), ".");
-	vector<reference<CollateCatalogEntry>> entries;
+	auto collation = GetVarcharCollation(context, sql_type, type);
+	// bind the collation
+	if (collation.empty()) {
+		// no collation or binary collation: skip
+		return vector<CollationFunctionName>();
+	}
+	vector<CollationFunctionName> functions;
+	string non_combinable_collation;
+	vector<CollationFunctionName> combinable_functions;
 	unordered_set<string> collations;
-	for (auto &collation_argument : splits) {
+	for (auto &collation_argument : StringUtil::Split(collation, ".")) {
 		if (collations.count(collation_argument)) {
 			// we already applied this collation
 			continue;
 		}
-		auto &collation_entry = catalog.GetEntry<CollateCatalogEntry>(
-		    context, QualifiedName(catalog.GetName(), Identifier::DefaultSchema(), Identifier(collation_argument)));
-		if (collation_entry.combinable) {
-			entries.insert(entries.begin(), collation_entry);
-		} else {
-			if (!entries.empty() && !entries.back().get().combinable) {
-				throw BinderException("Cannot combine collation types %s and %s", entries.back().get().name,
-				                      collation_entry.name);
-			}
-			entries.push_back(collation_entry);
-		}
 		collations.insert(collation_argument);
-	}
-	for (auto &entry : entries) {
-		auto &collation_entry = entry.get();
-		if (!collation_entry.combinable && type == CollationType::COMBINABLE_COLLATIONS) {
-			// not a combinable collation - only apply the (preceding) combinable collations
-			break;
+		auto function = CollationFunctions::Lookup(context, collation_argument);
+		if (function.combinable) {
+			combinable_functions.push_back(function.function);
+			continue;
 		}
-		result.push_back(collation_entry.function.GetName().GetIdentifierName());
+		if (!functions.empty()) {
+			throw BinderException("Cannot combine collation types %s and %s", Identifier(non_combinable_collation),
+			                      Identifier(collation_argument));
+		}
+		non_combinable_collation = collation_argument;
+		functions.push_back(function.function);
 	}
-	return result;
+	// combinable collations are applied first, in reverse order of specification
+	std::reverse(combinable_functions.begin(), combinable_functions.end());
+	if (type == CollationType::COMBINABLE_COLLATIONS) {
+		// only apply the combinable collations
+		return combinable_functions;
+	}
+	combinable_functions.insert(combinable_functions.end(), functions.begin(), functions.end());
+	return combinable_functions;
 }
 
-static vector<string> GetTimeTZCollationFunctions(ClientContext &, const LogicalType &sql_type, CollationType) {
+static vector<CollationFunctionName> GetTimeTZCollationFunctions(ClientContext &, const LogicalType &sql_type,
+                                                                 CollationType) {
 	if (sql_type.id() != LogicalTypeId::TIME_TZ) {
-		return vector<string>();
+		return vector<CollationFunctionName>();
 	}
-	return {"timetz_byte_comparable"};
+	return {CollationFunctionName(Identifier("timetz_byte_comparable"))};
 }
 
-static vector<string> GetBitStringCollationFunctions(ClientContext &, const LogicalType &sql_type, CollationType) {
+static vector<CollationFunctionName> GetBitStringCollationFunctions(ClientContext &, const LogicalType &sql_type,
+                                                                    CollationType) {
 	if (sql_type.id() != LogicalTypeId::BIT) {
-		return vector<string>();
+		return vector<CollationFunctionName>();
 	}
-	return {"bitstring_byte_comparable"};
+	return {CollationFunctionName(Identifier("bitstring_byte_comparable"))};
 }
 
-static vector<string> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type, CollationType) {
+static vector<CollationFunctionName> GetIntervalCollationFunctions(ClientContext &, const LogicalType &sql_type,
+                                                                   CollationType) {
 	if (sql_type.id() != LogicalTypeId::INTERVAL) {
-		return vector<string>();
+		return vector<CollationFunctionName>();
 	}
-	return {"normalized_interval"};
+	return {CollationFunctionName(Identifier("normalized_interval"))};
 }
 
-static vector<string> GetVariantCollationFunctions(ClientContext &, const LogicalType &sql_type, CollationType) {
+static vector<CollationFunctionName> GetVariantCollationFunctions(ClientContext &, const LogicalType &sql_type,
+                                                                  CollationType) {
 	if (sql_type.id() != LogicalTypeId::VARIANT) {
-		return vector<string>();
+		return vector<CollationFunctionName>();
 	}
-	return {"variant_comparator"};
+	return {CollationFunctionName(Identifier("variant_comparator"))};
 }
 
 CollationBinding::CollationBinding() {
@@ -109,15 +168,30 @@ void CollationBinding::RegisterCollation(CollationCallback callback) {
 	collations.push_back(callback);
 }
 
-//! Binds the scalar function with the given name (looked up from the system catalog) around "source".
-static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, const string &function_name,
+//! Binds the given collation function around "source"
+static unique_ptr<Expression> ApplyCollationFunction(ClientContext &context, const CollationFunctionName &function_name,
                                                      unique_ptr<Expression> source) {
 	auto source_alias = source->GetAlias();
 	vector<unique_ptr<Expression>> children;
 	children.push_back(std::move(source));
 	FunctionBinder function_binder(context);
-	return function_binder.BindScalarFunction(Identifier::DefaultSchema(), Identifier(function_name),
-	                                          std::move(children), false, nullptr, std::move(source_alias));
+	unique_ptr<Expression> function;
+	if (function_name.schema == Identifier::DefaultSchema()) {
+		function = function_binder.BindScalarFunction(function_name.schema, function_name.name, std::move(children));
+	} else {
+		// functions outside of the default schema, such as the collations, live in the system catalog
+		auto &catalog = Catalog::GetSystemCatalog(context);
+		auto entry = catalog.GetEntry<ScalarFunctionCatalogEntry>(
+		    context, QualifiedName(catalog.GetName(), function_name.schema, function_name.name),
+		    OnEntryNotFound::THROW_EXCEPTION);
+		ErrorData error;
+		function = function_binder.BindScalarFunction(*entry, std::move(children), error);
+		if (!function) {
+			error.Throw();
+		}
+	}
+	function->SetAlias(source_alias);
+	return function;
 }
 
 //! Pushes collations into STRUCT/TUPLE fields using invoke with a lambda that rebuilds the value and preserves NULLs.
@@ -155,7 +229,8 @@ static bool PushStructCollation(ClientContext &context, unique_ptr<Expression> &
 		                                                std::move(arguments));
 		// Wrap the extracted field in its collation functions, recursing into nested fields.
 		requires_collation |= binding.PushCollation(context, field, child_types[i].second, type);
-		field->SetAlias(Identifier(child_types[i].first));
+		// a STRUCT member is passed by name to struct_pack, also when that name is empty
+		field->SetAlias(is_tuple ? Identifier() : child_types[i].first.AsSet());
 		fields.push_back(std::move(field));
 	}
 
@@ -222,6 +297,114 @@ static bool PushNestedCollation(ClientContext &context, unique_ptr<Expression> &
 	}
 	source = std::move(function);
 	return true;
+}
+
+//! Replaces the VARCHAR fields that PushCollation collates, it leaves aliased types to the registered callbacks
+template <class REPLACE>
+static LogicalType ReplaceCollatedFields(const LogicalType &sql_type, const REPLACE &replace) {
+	if (!sql_type.HasAlias()) {
+		if (StructType::IsStruct(sql_type)) {
+			auto child_types = StructType::GetChildTypes(sql_type);
+			for (auto &child_type : child_types) {
+				child_type.second = ReplaceCollatedFields(child_type.second, replace);
+			}
+			return sql_type.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(child_types))
+			                                             : LogicalType::STRUCT(std::move(child_types));
+		}
+		if (sql_type.id() == LogicalTypeId::LIST) {
+			return LogicalType::LIST(ReplaceCollatedFields(ListType::GetChildType(sql_type), replace));
+		}
+		if (sql_type.id() == LogicalTypeId::ARRAY) {
+			return LogicalType::ARRAY(ReplaceCollatedFields(ArrayType::GetChildType(sql_type), replace),
+			                          ArrayType::GetSize(sql_type));
+		}
+	}
+	return sql_type.id() == LogicalTypeId::VARCHAR ? replace(sql_type) : sql_type;
+}
+
+LogicalType CollationBinding::GetCollatedType(ClientContext &context, const LogicalType &sql_type, CollationType type) {
+	// the collation that PushCollation applies to each field
+	return ReplaceCollatedFields(sql_type, [&](const LogicalType &varchar_type) {
+		auto collation = GetVarcharCollation(context, varchar_type, type);
+		return collation.empty() ? varchar_type : LogicalType::VARCHAR_COLLATION(std::move(collation));
+	});
+}
+
+LogicalType CollationBinding::AddCollations(const LogicalType &pushed_type, const LogicalType &collated_type) {
+	if (collated_type.id() == LogicalTypeId::VARCHAR) {
+		return HasCollation(collated_type) ? collated_type : pushed_type;
+	}
+	if (pushed_type.HasAlias()) {
+		return pushed_type;
+	}
+	if (StructType::IsStruct(pushed_type) && StructType::IsStruct(collated_type) &&
+	    StructType::GetChildCount(pushed_type) == StructType::GetChildCount(collated_type)) {
+		auto children = StructType::GetChildTypes(pushed_type);
+		for (idx_t i = 0; i < children.size(); i++) {
+			children[i].second = AddCollations(children[i].second, StructType::GetChildType(collated_type, i));
+		}
+		return pushed_type.id() == LogicalTypeId::TUPLE ? LogicalType::TUPLE(std::move(children))
+		                                                : LogicalType::STRUCT(std::move(children));
+	}
+	// list_transform collates the elements of an array into a list
+	if (pushed_type.id() == LogicalTypeId::LIST &&
+	    (collated_type.id() == LogicalTypeId::LIST || collated_type.id() == LogicalTypeId::ARRAY)) {
+		auto &collated_child = collated_type.id() == LogicalTypeId::LIST ? ListType::GetChildType(collated_type)
+		                                                                 : ArrayType::GetChildType(collated_type);
+		return LogicalType::LIST(AddCollations(ListType::GetChildType(pushed_type), collated_child));
+	}
+	if (pushed_type.id() == LogicalTypeId::ARRAY && collated_type.id() == LogicalTypeId::ARRAY) {
+		return LogicalType::ARRAY(
+		    AddCollations(ArrayType::GetChildType(pushed_type), ArrayType::GetChildType(collated_type)),
+		    ArrayType::GetSize(pushed_type));
+	}
+	return pushed_type;
+}
+
+bool CollationBinding::HasCollation(const LogicalType &type) {
+	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		return child.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(child).empty();
+	});
+}
+
+string CollationBinding::GetCanonicalCollation(const string &collation) {
+	auto lower = StringUtil::Lower(collation);
+	return lower == "binary" || lower == "c" || lower == "posix" ? string() : lower;
+}
+
+LogicalType CollationBinding::RemoveCollations(const LogicalType &type) {
+	return ReplaceCollatedFields(type, [](const LogicalType &varchar_type) {
+		return StringType::GetCollation(varchar_type).empty() ? varchar_type : LogicalType::VARCHAR;
+	});
+}
+
+LogicalType CollationBinding::NormalizeCollations(const LogicalType &type) {
+	return TypeVisitor::VisitReplace(type, [](const LogicalType &child) -> LogicalType {
+		auto collation = child.id() == LogicalTypeId::VARCHAR ? StringType::GetCollation(child) : string();
+		if (collation.empty()) {
+			return child;
+		}
+		auto canonical = GetCanonicalCollation(collation);
+		return canonical.empty() ? LogicalType::VARCHAR : LogicalType::VARCHAR_COLLATION(std::move(canonical));
+	});
+}
+
+optional_ptr<const Expression> CollationBinding::GetCollationSource(ClientContext &context, const Expression &collated,
+                                                                    const LogicalType &sql_type) const {
+	// the collation functions take the expression they collate as their first argument
+	reference<const Expression> candidate = collated;
+	while (candidate.get().GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &children = candidate.get().Cast<BoundFunctionExpression>().GetChildren();
+		if (children.empty()) {
+			break;
+		}
+		candidate = *children[0];
+		auto pushed = candidate.get().Copy();
+		if (PushCollation(context, pushed, sql_type, CollationType::EXPLICIT_COLLATIONS) && pushed->Equals(collated)) {
+			return &candidate.get();
+		}
+	}
+	return nullptr;
 }
 
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,

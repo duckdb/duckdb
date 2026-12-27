@@ -1,6 +1,7 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/function/window/window_aggregate_function.hpp"
 
+#include "duckdb/function/window/window_aggregate_function.hpp"
 #include "duckdb/common/enums/window_aggregation_mode.hpp"
 #include "duckdb/function/window/window_constant_aggregator.hpp"
 #include "duckdb/function/window/window_custom_aggregator.hpp"
@@ -8,7 +9,8 @@
 #include "duckdb/function/window/window_naive_aggregator.hpp"
 #include "duckdb/function/window/window_segment_tree.hpp"
 #include "duckdb/function/window/window_shared_expressions.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 
@@ -61,7 +63,7 @@ WindowAggregateExecutor::WindowAggregateExecutor(BoundWindowExpression &wexpr, C
 		if (!WindowNaiveAggregator::CanAggregate(wexpr)) {
 			throw InvalidInputException("Cannot use non-aggregate window function with naive window executor!");
 		}
-		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared);
+		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared, client);
 	} else if (WindowDistinctAggregator::CanAggregate(wexpr)) {
 		// build a merge sort tree
 		// see https://dl.acm.org/doi/pdf/10.1145/3514221.3526184
@@ -76,7 +78,7 @@ WindowAggregateExecutor::WindowAggregateExecutor(BoundWindowExpression &wexpr, C
 		aggregator = make_uniq<WindowSegmentTree>(wexpr, shared);
 	} else if (WindowNaiveAggregator::CanAggregate(wexpr)) {
 		// No accelerator can handle this combination, so fall back to naïve.
-		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared);
+		aggregator = make_uniq<WindowNaiveAggregator>(*this, shared, client);
 	} else {
 		// This shouldn't happen, if we get here, the binder messed up
 		// Non-aggregate window functions that can't be handled by the WindowCustomAggregator due to e.g. a ORDER BY

@@ -1,0 +1,63 @@
+# name: test/sql/join/nearest/nearest_prefix_alias.test
+# description: NEAREST joins preserve prefix aliases on their right-hand tables
+# group: [nearest]
+
+statement ok
+CREATE TABLE a AS SELECT 3 AS i;
+
+statement ok
+CREATE TABLE b AS SELECT * FROM (VALUES (1), (4)) t(i);
+
+# APPROX is part of the join, even when the target already has a prefix alias.
+statement ok
+CREATE TEMP VIEW nearest_prefix AS
+SELECT a.i AS left_i, p.i AS nearest_i
+FROM a JOIN p : b APPROX NEAREST 1 BY DISTANCE abs(a.i - p.i);
+
+query II
+SELECT left_i, nearest_i FROM nearest_prefix;
+----
+3	4
+
+query I
+SELECT sql LIKE '%APPROX NEAREST 1 BY DISTANCE%' FROM duckdb_views() WHERE view_name = 'nearest_prefix';
+----
+true
+
+statement error
+SELECT a.i FROM a JOIN p : b AS q APPROX NEAREST 1 BY DISTANCE abs(a.i - q.i);
+----
+cannot have two aliases
+
+query II
+SELECT a.i, p.i FROM a JOIN p : (SELECT i FROM b) EXACT NEAREST 1 BY DISTANCE abs(a.i - p.i);
+----
+3	4
+
+query II
+SELECT a.i, p.col0 FROM a JOIN p : VALUES (1), (4) NEAREST 1 BY DISTANCE abs(a.i - p.col0);
+----
+3	4
+
+# The parenthesized join exposes the group alias and hides its inner table names.
+query II
+SELECT a.i, p.i FROM a JOIN p : (b CROSS JOIN (SELECT 9 AS j) c) APPROX NEAREST 1 BY DISTANCE abs(a.i - p.i);
+----
+3	4
+
+statement error
+SELECT b.i FROM a JOIN p : (b CROSS JOIN (SELECT 9 AS j) c) APPROX NEAREST 1 BY DISTANCE abs(a.i - p.i);
+----
+Referenced table "b" not found
+
+query II
+SELECT a.i, p FROM a JOIN p : range(1, 5) APPROX NEAREST 1 BY DISTANCE abs(a.i - p);
+----
+3	3
+
+# A zero-percent sample leaves the left row with no right-hand match.
+query II
+SELECT count(*), count(p.i) FROM a LEFT JOIN p : (SELECT i FROM b) TABLESAMPLE reservoir(0 PERCENT)
+    APPROX NEAREST 1 BY DISTANCE abs(a.i - p.i);
+----
+1	0

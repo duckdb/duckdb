@@ -779,6 +779,38 @@ TEST_CASE("V2 aggregate: function properties", "[capi_v2][aggregate_function]") 
 	REQUIRE(AggQueryI64(fx.conn, "SELECT prop_sum(r::INTEGER) FROM range(100) t(r)") == 100LL * 99 / 2);
 }
 
+TEST_CASE("V2 aggregate: generic function properties", "[capi_v2][aggregate_function]") {
+	EnvFixture fx;
+	auto function = MakeAggregate(fx.conn, "generic_props");
+	std::string_view name = "my_extension.flag";
+
+	duckdb_v2_value_handle value = nullptr;
+	REQUIRE(duckdb_v2_aggregate_function_get_generic_property(function, name.data(), name.size(), &value, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(value == nullptr);
+
+	REQUIRE(duckdb_v2_value_create_bool(fx.factory, true, &value, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(duckdb_v2_aggregate_function_set_generic_property(function, name.data(), name.size(), value, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_value_destroy(&value);
+
+	REQUIRE(duckdb_v2_aggregate_function_get_generic_property(function, name.data(), name.size(), &value, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(value != nullptr);
+	bool result = false;
+	REQUIRE(duckdb_v2_value_get_bool(value, &result, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(result);
+
+	REQUIRE(duckdb_v2_aggregate_function_set_generic_property(function, "", 0, value, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_aggregate_function_set_generic_property(nullptr, name.data(), name.size(), value, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_aggregate_function_get_generic_property(function, name.data(), name.size(), nullptr, nullptr) ==
+	        DUCKDB_V2_ERROR_INPUT_INVALID);
+	duckdb_v2_value_destroy(&value);
+	duckdb_v2_aggregate_function_destroy(&function);
+}
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -819,6 +851,14 @@ void WeightedUpdate(duckdb_v2_aggregate_function_update_info_handle info, duckdb
 	for (idx_t i = 0; i < count; i++) {
 		*static_cast<int64_t *>(states[i]) +=
 		    int64_t(x_data[SelAt(x_view.sel, i)]) * weight_data[SelAt(weight_view.sel, i)];
+	}
+	// An update may repoint an argument at an equal one, which leaves its values unchanged
+	if (count == 1) {
+		const auto x_idx = SelAt(x_view.sel, 0);
+		const auto weight_idx = SelAt(weight_view.sel, 0);
+		if (RowValid(x_view, x_idx) && RowValid(weight_view, weight_idx) && x_data[x_idx] == weight_data[weight_idx]) {
+			duckdb_v2_vector_reference(x, weight, err);
+		}
 	}
 	duckdb_v2_vector_handle past_the_end = nullptr;
 	const auto arg_count = counts[0] + counts[1] + counts[2] + counts[3];
@@ -868,6 +908,9 @@ TEST_CASE("V2 aggregate: named-only arguments reach update", "[capi_v2][aggregat
 	// A constant weight, and a column.
 	REQUIRE(AggQueryI64(fx.conn, "SELECT weighted_sum(r::INTEGER, weight := 3) FROM range(10) t(r)") == 135);
 	REQUIRE(AggQueryI64(fx.conn, "SELECT weighted_sum(r::INTEGER, weight := r::INTEGER) FROM range(10) t(r)") == 285);
+	// A streaming window must not keep reading an argument that an update repointed
+	REQUIRE(AggQueryI64(fx.conn, "SELECT weighted_sum(i::INTEGER, weight := 1) OVER (ROWS UNBOUNDED PRECEDING) "
+	                             "FROM range(1, 4) t(i) QUALIFY i = 3") == 6);
 	// The weight can only be passed by name.
 	duckdb_v2_result_handle result = nullptr;
 	REQUIRE(Query(fx.conn, "SELECT weighted_sum(1, 2)", &result) != DUCKDB_V2_ERROR_NONE);

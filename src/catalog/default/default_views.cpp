@@ -40,8 +40,10 @@ static const DefaultView internal_views[] = {
     {"pg_catalog", "pg_attribute",
      "SELECT table_oid attrelid, column_name attname, "
      "coalesce(map_type_id_to_pg_oid(data_type_id), data_type_id + 16384) atttypid, 0 attstattarget, NULL attlen, "
-     "column_index attnum, 0 attndims, -1 attcacheoff, case when data_type ilike '%decimal%' then "
-     "numeric_precision*1000+numeric_scale else -1 end atttypmod, false attbyval, NULL attstorage, NULL attalign, NOT "
+     "column_index attnum, 0 attndims, -1 attcacheoff, coalesce(case when data_type ilike '%decimal%' and "
+     "numeric_scale <= 999 then try_cast(numeric_precision*1000+numeric_scale as integer) end, -1) atttypmod, "
+     "false attbyval, NULL attstorage, "
+     "NULL attalign, NOT "
      "is_nullable attnotnull, column_default IS NOT NULL atthasdef, false atthasmissing, '' attidentity, '' "
      "attgenerated, false attisdropped, true attislocal, 0 attinhcount, 0 attcollation, NULL attcompression, NULL "
      "attacl, NULL attoptions, NULL attfdwoptions, NULL attmissingval FROM duckdb_columns()"},
@@ -83,7 +85,7 @@ static const DefaultView internal_views[] = {
      "contypid, 0 conindid, 0 conparentid, 0 confrelid, NULL confupdtype, NULL confdeltype, NULL confmatchtype, true "
      "conislocal, 0 coninhcount, false connoinherit, constraint_column_indexes conkey, NULL confkey, NULL conpfeqop, "
      "NULL conppeqop, NULL conffeqop, NULL conexclop, expression conbin FROM duckdb_constraints()"},
-    {"pg_catalog", "pg_collation", "SELECT NULL::OID oid, NULL::VARCHAR collname WHERE FALSE"},
+    {"pg_catalog", "pg_collation", "SELECT NULL::OID oid, NULL::VARCHAR collname, NULL::OID collnamespace WHERE FALSE"},
     {"pg_catalog", "pg_database",
      "SELECT database_oid oid, database_name datname, true::boolean datallowconn, false::boolean AS datistemplate FROM "
      "duckdb_databases()"},
@@ -123,7 +125,7 @@ static const DefaultView internal_views[] = {
      "proargtypes,  NULL proallargtypes, NULL proargmodes, parameters proargnames, NULL proargdefaults, NULL "
      "protrftypes, NULL prosrc, NULL probin, macro_definition prosqlbody, NULL proconfig, NULL proacl, function_type = "
      "'aggregate' proisagg,  FROM duckdb_functions() f LEFT JOIN duckdb_schemas() s USING (database_name, "
-     "schema_name)"},
+     "schema_name) WHERE f.function_type <> 'copy'"},
     {"pg_catalog", "pg_sequence",
      "SELECT sequence_oid seqrelid, 0 seqtypid, start_value seqstart, increment_by seqincrement, max_value seqmax, "
      "min_value seqmin, 0 seqcache, cycle seqcycle FROM duckdb_sequences()"},

@@ -1,3 +1,6 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -5,8 +8,8 @@
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
-#include "json_transform.hpp"
 
+#include "json_transform.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -1207,6 +1210,7 @@ bool JSONTransform::Transform(yyjson_val *vals[], yyjson_alc *alc, Vector &resul
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::UUID:
+	case LogicalTypeId::GEOGRAPHY:
 		return TransformFromString(vals, result, count, options);
 	case LogicalTypeId::GEOMETRY:
 		return TransformGeometry(vals, result, count, options);
@@ -1309,6 +1313,8 @@ static bool JSONToAnyCast(Vector &source, Vector &result, idx_t count, CastParam
 	options.delay_error = true;
 
 	auto success = TransformFunctionInternal(source, count, result, alc, options);
+	// strings of the result point into the JSON allocator, which must outlive the cast's local state
+	JSONAllocator::AddBuffer(result, alc);
 	if (!success) {
 		HandleCastError::AssignError(options.error_message, parameters);
 	}

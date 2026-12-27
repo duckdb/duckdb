@@ -479,7 +479,7 @@ SELECT * FROM cumulative_metrics;
 statement ok
 ROLLBACK;
 
-# --- Transaction-local append: count(*) scans transaction-local row groups ---
+# --- Transaction-local append: scan covers persistent and transaction-local row groups ---
 
 statement ok
 BEGIN TRANSACTION;
@@ -509,8 +509,11 @@ SET profiling_output = '{TEST_DIR}/profiling_output.json';
 statement ok
 SET tracked_metrics = ['operator.row_groups_scanned', 'operator.total_row_groups_to_scan', 'operator.type', 'query.total_row_groups_scanned', 'query.total_row_groups_to_scan'];
 
-statement ok
-SELECT count(*) FROM persistent_local_rg;
+# A plain count(*) is folded from partition stats; the filter forces a scan of both row groups.
+query I
+SELECT count(*) FROM persistent_local_rg WHERE i % 2 = 0;
+----
+10
 
 statement ok
 PRAGMA disable_profiling;
@@ -525,10 +528,15 @@ SELECT * FROM cumulative_metrics;
 ----
 2	2
 
+query I
+SELECT count(*) FROM persistent_local_rg;
+----
+20
+
 statement ok
 ROLLBACK;
 
-# --- Transaction-local append: count(*) scans large local table ---
+# --- Transaction-local append: scan covers all row groups of a large local table ---
 
 statement ok
 BEGIN TRANSACTION;
@@ -557,8 +565,11 @@ SET profiling_output = '{TEST_DIR}/profiling_output.json';
 statement ok
 SET tracked_metrics = ['operator.row_groups_scanned', 'operator.total_row_groups_to_scan', 'operator.type', 'query.total_row_groups_scanned', 'query.total_row_groups_to_scan'];
 
-statement ok
-SELECT count(*) FROM local_t;
+# A plain count(*) is folded from partition stats; the filter forces a scan of all row groups.
+query I
+SELECT count(*) FROM local_t WHERE i % 2 = 0;
+----
+200000
 
 statement ok
 PRAGMA disable_profiling;
@@ -572,6 +583,11 @@ query II
 SELECT * FROM cumulative_metrics;
 ----
 4	4
+
+query I
+SELECT count(*) FROM local_t;
+----
+400000
 
 statement ok
 ROLLBACK;

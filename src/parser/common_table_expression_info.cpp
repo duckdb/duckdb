@@ -2,8 +2,50 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/function/macro_function.hpp"
 
 namespace duckdb {
+
+CommonTableExpressionMacro::CommonTableExpressionMacro() {
+}
+
+CommonTableExpressionMacro::CommonTableExpressionMacro(Identifier name_p, vector<unique_ptr<MacroFunction>> functions_p)
+    : name(std::move(name_p)), functions(std::move(functions_p)) {
+}
+
+CommonTableExpressionMacro::CommonTableExpressionMacro(CommonTableExpressionMacro &&other) noexcept = default;
+
+CommonTableExpressionMacro &
+CommonTableExpressionMacro::operator=(CommonTableExpressionMacro &&other) noexcept = default;
+
+CommonTableExpressionMacro::~CommonTableExpressionMacro() {
+}
+
+bool CommonTableExpressionMacro::IsTableMacro() const {
+	D_ASSERT(!functions.empty());
+	return functions[0]->type == MacroType::TABLE_MACRO;
+}
+
+CommonTableExpressionMacro CommonTableExpressionMacro::Copy() const {
+	CommonTableExpressionMacro result;
+	result.name = name;
+	for (auto &function : functions) {
+		result.functions.push_back(function->Copy());
+	}
+	return result;
+}
+
+string CommonTableExpressionMacro::ToString() const {
+	string result = "MACRO ";
+	result += SQLIdentifier(name);
+	for (idx_t i = 0; i < functions.size(); i++) {
+		if (i > 0) {
+			result += ", ";
+		}
+		result += functions[i]->ToSQL();
+	}
+	return result;
+}
 
 CommonTableExpressionInfo::~CommonTableExpressionInfo() {
 }

@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -7,6 +8,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 
@@ -36,8 +38,8 @@ TEST_CASE("Filter pushdown rewrites BoundColumnRef alias to the scan column name
 	    },
 	    [](auto &, auto &) -> unique_ptr<GlobalTableFunctionState> { return {}; });
 
-	tf.pushdown_complex_filter = [](auto &, auto &get, auto *bind_data_p, auto &filters) {
-		auto &data = bind_data_p->template Cast<BindData>();
+	tf.pushdown_complex_filter = [](auto &, auto &get, auto, auto &filters) {
+		auto &data = get.bind_data.write().template Cast<BindData>();
 		for (auto &expr : filters) {
 			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(expr, [&](auto &ref, auto &) {
 				if (ref.Binding().table_index == get.table_index && data.alias.empty()) {

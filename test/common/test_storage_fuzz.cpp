@@ -1,7 +1,8 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 #include "duckdb/common/common.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/common/local_file_system.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
@@ -61,10 +62,9 @@ public:
 		return duckdb::LocalFileSystem::FileSync(handle);
 	}
 
-	void RemoveFile(const duckdb::string &filename,
-	                duckdb::optional_ptr<duckdb::FileOpener> opener = nullptr) override {
+	void RemoveFile(duckdb::Context &context, const duckdb::string &filename) override {
 		PRINT_VERBOSE("FS remove " << filename);
-		return duckdb::LocalFileSystem::RemoveFile(filename, opener);
+		return duckdb::LocalFileSystem::RemoveFile(context, filename);
 	}
 
 	void Truncate(duckdb::FileHandle &handle, int64_t new_size) override {
@@ -117,7 +117,7 @@ private:
 	std::unordered_set<FaultInjectionSite> faults;
 };
 
-// This implementation of duckdb::FileSystem will cache writes to the database file in memory until fsync is called.
+// This implementation of duckdb::BaseFileSystem will cache writes to the database file in memory until fsync is called.
 // It expects all read ranges to be perfectly aligned with previous writes.
 class LazyFlushFileSystem : public FaultInjectionFileSystem {
 public:

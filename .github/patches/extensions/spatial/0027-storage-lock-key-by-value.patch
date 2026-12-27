@@ -1,0 +1,22 @@
+diff --git a/src/spatial/index/rtree/rtree_index_scan.cpp b/src/spatial/index/rtree/rtree_index_scan.cpp
+index 165fd79..a2a62b8 100644
+--- a/src/spatial/index/rtree/rtree_index_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_scan.cpp
+@@ -58,7 +58,7 @@ struct RTreeIndexScanGlobalState final : public GlobalTableFunctionState {
+ 	//! The row ids matching the query bounds, collected from the index when the scan is initialized (sorted)
+ 	vector<row_t> row_ids;
+ 	//! Keeps the collected row ids valid, by preventing a rowid-shifting vacuum while we fetch them
+-	unique_ptr<StorageLockKey> vacuum_lock;
++	StorageLockKey vacuum_lock;
+ 
+ 	//! Lock protecting the shared state below
+ 	mutex lock;
+@@ -239,7 +239,7 @@ static unique_ptr<GlobalTableFunctionState> RTreeIndexScanInitGlobal(ClientConte
+ 		std::sort(result->row_ids.begin(), result->row_ids.end());
+ 	} else {
+ 		result->row_ids.clear();
+-		result->vacuum_lock.reset();
++		result->vacuum_lock.Reset();
+ 		// Initialize the parallel table scan state for the fallback
+ 		storage.InitializeParallelScan(context, result->table_scan_state, input.column_indexes);
+ 	}

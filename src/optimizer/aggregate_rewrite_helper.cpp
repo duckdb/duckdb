@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -14,21 +15,7 @@
 namespace duckdb {
 
 optional_idx AggregateRewriteHelper::GetDirectReferenceIndex(const Expression &expression, LogicalOperator &input) {
-	auto bindings = input.GetColumnBindings();
-	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
-		auto index = expression.Cast<BoundReferenceExpression>().Index();
-		return index < bindings.size() ? optional_idx(index) : optional_idx();
-	}
-	if (expression.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		return optional_idx();
-	}
-	auto binding = expression.Cast<BoundColumnRefExpression>().Binding();
-	for (idx_t index = 0; index < bindings.size(); index++) {
-		if (bindings[index] == binding) {
-			return optional_idx(index);
-		}
-	}
-	return optional_idx();
+	return ColumnOriginHelper::GetDirectReferenceIndex(expression, input);
 }
 
 vector<Identifier> AggregateRewriteHelper::GenerateColumnNames(const string &prefix, idx_t column_count) {

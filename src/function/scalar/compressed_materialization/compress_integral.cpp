@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -187,7 +188,7 @@ scalar_function_t GetIntegralDecompressFunctionInputSwitch(const LogicalType &in
 	}
 }
 
-void CMIntegralSerialize(Serializer &serializer, const optional_ptr<FunctionData> bind_data,
+void CMIntegralSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
                          const BoundScalarFunction &function) {
 	serializer.WriteProperty(100, "arguments", function.GetArguments());
 	serializer.WriteProperty(101, "return_type", function.GetReturnType());

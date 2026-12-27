@@ -1,4 +1,5 @@
 #include "test_config.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -20,9 +21,15 @@ struct TestConfigOption {
 	on_set_option_t on_set_option;
 };
 
+static void SetEmitTestEventsOption(const Value &input) {
+	SetEmitTestEvents(BooleanValue::Get(input));
+}
+
 static const TestConfigOption test_config_options[] = {
     {"description", "Config description", LogicalType::VARCHAR, nullptr},
     {"comment", "Extra free form comment line", LogicalType::VARCHAR, nullptr},
+    {"emit_test_events", "Emit JSON test lifecycle events", LogicalType::BOOLEAN, SetEmitTestEventsOption},
+    {"keep_home", "Preserve the caller home directory", LogicalType::BOOLEAN, nullptr},
     {"initial_db", "Initial database path", LogicalType::VARCHAR, nullptr},
     {"data_dir",
      "Root dir for test data (DATA_DIR / {DATA_DIR}); default {WORKING_DIR}/data. Relative values "
@@ -233,11 +240,26 @@ bool TestConfiguration::ChangeWorkingDirectory(const string &dir) {
 
 bool TestConfiguration::ParseArgument(const string &arg, idx_t argc, char **argv, idx_t &i) {
 	if (arg == "--test-config") {
-		if (i >= argc) {
+		if (i + 1 >= argc) {
 			throw std::runtime_error("--test-config expected a path to a configuration file");
 		}
 		auto config_path = string(argv[++i]);
 		LoadConfig(config_path);
+		return true;
+	}
+	if (arg == "--keep-home") {
+		ParseOption("keep_home", Value(true));
+		return true;
+	}
+	if (arg == "--emit-on-skip") {
+		SetEmitOnSkip(true);
+		return true;
+	}
+	if (arg == "--require") {
+		if (i + 1 >= argc) {
+			throw std::runtime_error("--require expected an extension name");
+		}
+		AddRequire(argv[++i]);
 		return true;
 	}
 	if (arg == "--force-storage") {
@@ -279,7 +301,7 @@ bool TestConfiguration::ParseArgument(const string &arg, idx_t argc, char **argv
 				return true;
 			}
 		} else if (arg == option_name) {
-			if (i >= argc) {
+			if (i + 1 >= argc) {
 				throw std::runtime_error(option_name + " expected an argument");
 			}
 			auto option_value = string(argv[++i]);
@@ -690,6 +712,8 @@ void TestConfiguration::ProcessPath(string &path, const string &test_name) {
 	path = StringUtil::Replace(path, "{TEST_NAME}", test_name);
 
 	auto base_test_name = StringUtil::Replace(test_name, "/", "_");
+	// an absolute Windows path has a drive colon, which a file or directory name cannot contain
+	base_test_name = StringUtil::Replace(base_test_name, ":", "_");
 	path = StringUtil::Replace(path, "{BASE_TEST_NAME}", base_test_name);
 	if (StringUtil::Contains(path, "__TEST_DIR__")) {
 		Printer::PrintF("Replacing deprecated string __TEST_DIR__ in path \"%s\" - please replace with {TEST_DIR}",
@@ -735,6 +759,10 @@ optional_idx TestConfiguration::GetBlockAllocSize() {
 
 idx_t TestConfiguration::GetCheckpointWALSize() {
 	return GetOptionOrDefault<idx_t>("checkpoint_wal_size", 0);
+}
+
+bool TestConfiguration::GetKeepHome() {
+	return GetOptionOrDefault("keep_home", false);
 }
 
 bool TestConfiguration::GetForceRestart() {
@@ -906,7 +934,19 @@ bool TestConfiguration::TestRunStorageFuzzer() {
 	return test_config.RunStorageFuzzer();
 }
 
-FailureSummary::FailureSummary() : failures_summary_counter(0) {
+FailureSummary::FailureSummary() {
+}
+
+FailureSummary::Scope::Scope() {
+	auto &summary = FailureSummary::Instance();
+	lock_guard<mutex> lock(summary.failures_lock);
+	std::swap(previous, summary.state);
+}
+
+FailureSummary::Scope::~Scope() {
+	auto &summary = FailureSummary::Instance();
+	lock_guard<mutex> lock(summary.failures_lock);
+	summary.state = std::move(previous);
 }
 
 FailureSummary &FailureSummary::Instance() {
@@ -922,7 +962,7 @@ string FailureSummary::GetFailureSummary() {
 	auto &summary = FailureSummary::Instance();
 	lock_guard<mutex> guard(summary.failures_lock);
 	std::ostringstream oss;
-	for (auto &line : summary.failures_summary) {
+	for (auto &line : summary.state.messages) {
 		oss << line;
 	}
 	return oss.str();
@@ -931,12 +971,13 @@ string FailureSummary::GetFailureSummary() {
 void FailureSummary::Log(string log_message) {
 	auto &summary = FailureSummary::Instance();
 	lock_guard<mutex> lock(summary.failures_lock);
-	summary.failures_summary.push_back(std::move(log_message));
+	summary.state.messages.push_back(std::move(log_message));
 }
 
 idx_t FailureSummary::GetSummaryCounter() {
 	auto &summary = FailureSummary::Instance();
-	return ++summary.failures_summary_counter;
+	lock_guard<mutex> lock(summary.failures_lock);
+	return ++summary.state.counter;
 }
 
 // don't log the same test failure many times:
@@ -952,10 +993,10 @@ bool FailureSummary::SkipLoggingSameErrorInternal(const string &file_name) {
 		return false;
 	}
 	lock_guard<mutex> lock(failures_lock);
-	if (reported_files.count(file_name) > 0) {
+	if (state.reported_files.count(file_name) > 0) {
 		return true;
 	}
-	reported_files.insert(file_name);
+	state.reported_files.insert(file_name);
 	return false;
 }
 

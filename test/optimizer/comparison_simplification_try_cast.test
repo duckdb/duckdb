@@ -1,0 +1,409 @@
+# name: test/optimizer/comparison_simplification_try_cast.test
+# description: Comparison simplification keeps a TRY_CAST that can fail: the NULL of a failed cast is not lost
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+# ids 2 and 7 are valid DATEs without a TIMESTAMP (the TIMESTAMP range ends on 294247-01-10)
+statement ok
+CREATE TABLE t (id INTEGER, d DATE);
+
+statement ok
+INSERT INTO t VALUES (1, DATE '1970-01-01'), (2, DATE '1000000-01-01'), (3, NULL), (4, DATE '2000-01-01'),
+	(5, DATE '2000-01-02'), (6, DATE '294247-01-10'), (7, DATE '294247-01-11'), (8, DATE 'infinity');
+
+query IT
+SELECT id, TRY_CAST(d AS TIMESTAMP) FROM t ORDER BY id;
+----
+1	1970-01-01 00:00:00
+2	NULL
+3	NULL
+4	2000-01-01 00:00:00
+5	2000-01-02 00:00:00
+6	294247-01-10 00:00:00
+7	NULL
+8	infinity
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+5
+6
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) >= TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+4
+5
+6
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) < TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) <= TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+1
+4
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+4
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) <> TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+1
+5
+6
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) IS DISTINCT FROM TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+1
+2
+3
+5
+6
+7
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) IS NOT DISTINCT FROM TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+4
+
+# the constant on the left
+query I
+SELECT id FROM t WHERE TIMESTAMP '2000-01-01 00:00:00' < TRY_CAST(d AS TIMESTAMP) ORDER BY id;
+----
+5
+6
+8
+
+# the comparison as a column: NULL where the cast failed
+query IT
+SELECT id, TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00' FROM t ORDER BY id;
+----
+1	false
+2	NULL
+3	NULL
+4	false
+5	true
+6	true
+7	NULL
+8	true
+
+query I
+SELECT id FROM t WHERE (TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00') IS NOT TRUE ORDER BY id;
+----
+1
+2
+3
+4
+7
+
+query I
+SELECT id FROM t WHERE (TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00') IS NULL ORDER BY id;
+----
+2
+3
+7
+
+# a constant that is no DATE: no DATE equals it, and a failed cast is still NULL
+query IT
+SELECT id, TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '2000-01-01 12:00:00' FROM t ORDER BY id;
+----
+1	false
+2	NULL
+3	NULL
+4	false
+5	false
+6	false
+7	NULL
+8	false
+
+query IT
+SELECT id, TRY_CAST(d AS TIMESTAMP) <> TIMESTAMP '2000-01-01 12:00:00' FROM t ORDER BY id;
+----
+1	true
+2	NULL
+3	NULL
+4	true
+5	true
+6	true
+7	NULL
+8	true
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 12:00:00' ORDER BY id;
+----
+5
+6
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) < TIMESTAMP '2000-01-01 12:00:00' ORDER BY id;
+----
+1
+4
+
+query I
+SELECT count(*) FROM t WHERE TRY_CAST(d AS TIMESTAMP) IS DISTINCT FROM TIMESTAMP '2000-01-01 12:00:00';
+----
+8
+
+# BETWEEN, a join condition and an aggregate filter
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) BETWEEN TIMESTAMP '2000-01-01 00:00:00' AND TIMESTAMP '294247-01-10 04:00:54.775806' ORDER BY id;
+----
+4
+5
+6
+
+statement ok
+CREATE TABLE s (k INTEGER, ts TIMESTAMP);
+
+statement ok
+INSERT INTO s VALUES (1, TIMESTAMP '2000-01-01 00:00:00'), (2, NULL);
+
+query II
+SELECT t.id, s.k FROM t JOIN s ON TRY_CAST(t.d AS TIMESTAMP) > s.ts ORDER BY t.id, s.k;
+----
+5	1
+6	1
+8	1
+
+query I
+SELECT count(*) FILTER (WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00') FROM t;
+----
+3
+
+# the other timestamp types
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP_NS) > TIMESTAMP_NS '2000-01-01 00:00:00' ORDER BY id;
+----
+5
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMPTZ) > TIMESTAMPTZ '2000-01-01 00:00:00+00' ORDER BY id;
+----
+5
+6
+8
+
+# the same answers without the rule
+statement ok
+SET disabled_optimizers = 'expression_rewriter';
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+5
+6
+8
+
+query I
+SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) <> TIMESTAMP '2000-01-01 00:00:00' ORDER BY id;
+----
+1
+5
+6
+8
+
+query IT
+SELECT id, TRY_CAST(d AS TIMESTAMP) = TIMESTAMP '2000-01-01 12:00:00' FROM t ORDER BY id;
+----
+1	false
+2	NULL
+3	NULL
+4	false
+5	false
+6	false
+7	NULL
+8	false
+
+statement ok
+SET disabled_optimizers = '';
+
+# a BIGNUM outside the integer type
+statement ok
+CREATE TABLE b (id INTEGER, n BIGNUM);
+
+statement ok
+INSERT INTO b VALUES (1, 5), (2, '1000000000000000000000000000000'), (3, NULL), (4, -7);
+
+query I
+SELECT id FROM b WHERE TRY_CAST(n AS INTEGER) > 1 ORDER BY id;
+----
+1
+
+query IT
+SELECT id, TRY_CAST(n AS BIGINT) = 5 FROM b ORDER BY id;
+----
+1	true
+2	NULL
+3	NULL
+4	false
+
+query I
+SELECT id FROM b WHERE TRY_CAST(n AS UTINYINT) <> 200 ORDER BY id;
+----
+1
+
+# a pair without a cast function: the TRY_CAST is NULL for every row
+statement ok
+CREATE TYPE digit AS ENUM ('0', '1');
+
+statement ok
+CREATE TABLE e (id INTEGER, i TINYINT);
+
+statement ok
+INSERT INTO e VALUES (1, 0), (2, 1), (3, NULL);
+
+query IT
+SELECT id, TRY_CAST(i AS digit) = '0'::digit FROM e ORDER BY id;
+----
+1	NULL
+2	NULL
+3	NULL
+
+# a BLOB that is no UUID
+statement ok
+CREATE TABLE u (id INTEGER, x BLOB);
+
+statement ok
+INSERT INTO u VALUES (1, 'abc'::BLOB), (2, NULL);
+
+query I
+SELECT id FROM u WHERE TRY_CAST(x AS UUID) IS DISTINCT FROM '00000000-0000-0000-0000-000000000000'::UUID ORDER BY id;
+----
+1
+2
+
+query IT
+SELECT id, TRY_CAST(x AS UUID) = '00000000-0000-0000-0000-000000000000'::UUID FROM u ORDER BY id;
+----
+1	NULL
+2	NULL
+
+# a TRY_CAST that cannot fail is still moved to the constant: the extremes of the source types
+statement ok
+CREATE TABLE n (id INTEGER, i INTEGER, ub UBIGINT, dec DECIMAL(18,0), h HUGEINT, f FLOAT, bo BOOLEAN);
+
+statement ok
+INSERT INTO n VALUES
+	(1, -2147483648, 0, -999999999999999999, '-170141183460469231731687303715884105728', '-3.4028235e38', false),
+	(2, 2147483647, 18446744073709551615, 999999999999999999, '170141183460469231731687303715884105727', 'nan', true),
+	(3, NULL, NULL, NULL, NULL, NULL, NULL), (4, 5, 5, 5, 5, 'inf', true);
+
+query I
+SELECT id FROM n WHERE TRY_CAST(i AS BIGINT) >= 5 ORDER BY id;
+----
+2
+4
+
+query I
+SELECT id FROM n WHERE TRY_CAST(ub AS HUGEINT) > 5 ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM n WHERE TRY_CAST(dec AS DECIMAL(38,2)) <= 5.5 ORDER BY id;
+----
+1
+4
+
+query I
+SELECT id FROM n WHERE TRY_CAST(dec AS HUGEINT) <> 5 ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM n WHERE TRY_CAST(i AS DOUBLE) < 5.5 ORDER BY id;
+----
+1
+4
+
+query I
+SELECT id FROM n WHERE TRY_CAST(f AS DOUBLE) > 1e300 ORDER BY id;
+----
+2
+4
+
+query I
+SELECT id FROM n WHERE TRY_CAST(h AS VARCHAR) = '170141183460469231731687303715884105727' ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM n WHERE TRY_CAST(bo AS INTEGER) = 1 ORDER BY id;
+----
+2
+4
+
+statement ok
+SET explain_output = 'PHYSICAL_ONLY';
+
+# the plans: a TRY_CAST that can fail stays in the filter
+query II
+EXPLAIN SELECT id FROM t WHERE TRY_CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00';
+----
+physical_plan	<REGEX>:.*TRY_CAST\(d AS TIMESTAMP\) >.*
+
+query II
+EXPLAIN SELECT id FROM b WHERE TRY_CAST(n AS INTEGER) > 1;
+----
+physical_plan	<REGEX>:.*TRY_CAST\(n AS INTEGER\) > 1.*
+
+# one that cannot fail is removed, and so is a CAST
+query II
+EXPLAIN SELECT id FROM n WHERE TRY_CAST(i AS BIGINT) >= 5;
+----
+physical_plan	<REGEX>:.*i >= 5.*
+
+query II
+EXPLAIN SELECT id FROM n WHERE TRY_CAST(i AS BIGINT) >= 5;
+----
+physical_plan	<!REGEX>:.*TRY_CAST.*
+
+query II
+EXPLAIN SELECT id FROM t WHERE CAST(d AS TIMESTAMP) > TIMESTAMP '2000-01-01 00:00:00';
+----
+physical_plan	<REGEX>:.*d > '2000-01-01'::DATE.*
+
+# date_trunc of a sub-day part over a DATE column is compared through a CAST, which is removed as before
+query II
+EXPLAIN SELECT id FROM t WHERE date_trunc('hour', d) >= TIMESTAMP '2000-01-01 05:00:00';
+----
+physical_plan	<REGEX>:.*d >= '2000-01-02'::DATE.*
+
+query I
+SELECT id FROM (SELECT * FROM t WHERE id IN (4, 5, 6, 8)) castable WHERE date_trunc('hour', d) >= TIMESTAMP '2000-01-01 05:00:00' ORDER BY id;
+----
+5
+6
+8
+
+# where the cast stays (an infinite constant) a DATE without a TIMESTAMP raises, as date_trunc itself does
+statement error
+SELECT id FROM t WHERE date_trunc('hour', d) = TIMESTAMP 'infinity' ORDER BY id;
+----
+Conversion Error
+
+statement ok
+SET disabled_optimizers = 'expression_rewriter';
+
+statement error
+SELECT id FROM t WHERE date_trunc('hour', d) = TIMESTAMP 'infinity' ORDER BY id;
+----
+Conversion Error: Date and time not in timestamp range

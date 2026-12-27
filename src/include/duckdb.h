@@ -285,6 +285,9 @@ typedef enum DUCKDB_TYPE {
 
 	//! duckdb_timestamp (nanoseconds)
 	DUCKDB_TYPE_TIMESTAMP_TZ_NS = 42,
+
+	//! GEOGRAPHY type, WKB blob with spherical edges
+	DUCKDB_TYPE_GEOGRAPHY = 43,
 } DUCKDB_TYPE;
 
 /*!
@@ -5591,13 +5594,13 @@ DUCKDB_C_API duckdb_state duckdb_register_logical_type(duckdb_connection con, du
 
 #if DUCKDB_API_VERSION_AT_LEAST(1, 5, 6)
 /*!
- * Gets the CRS (Coordinate Reference System) of a GEOMETRY type. Result must be freed with `duckdb_free`.
+ * Gets the CRS (Coordinate Reference System) of a GEOMETRY or GEOGRAPHY type. Result must be freed with `duckdb_free`.
  *
  * history:
  * - unstable: v1.5.2
  * - stable: v1.5.6
  *
- * @param type The GEOMETRY type.
+ * @param type The GEOMETRY or GEOGRAPHY type.
  * @return char*
  */
 DUCKDB_C_API char *duckdb_geometry_type_get_crs(duckdb_logical_type type);
@@ -9850,6 +9853,10 @@ DUCKDB_C_API char *duckdb_value_varchar(duckdb_result *result, idx_t col, idx_t 
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
  *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
+ *
  * history:
  * - stable: v0.6.0
  * - deprecated: v1.0.0
@@ -9881,6 +9888,10 @@ DUCKDB_C_API char *duckdb_value_varchar_internal(duckdb_result *result, idx_t co
 #if DUCKDB_API_VERSION_AT_LEAST(0, 6, 0) && (DUCKDB_API_VERSION_BELOW(1, 0, 0) || DUCKDB_API_ALLOW_DEPRECATED)
 /*!
  * **DEPRECATION NOTICE**: This method is scheduled for removal in a future release.
+ *
+ * The returned string is truncated at the first embedded null byte. To preserve embedded null bytes, fetch data with
+ * `duckdb_fetch_chunk` and use `duckdb_string_t_length` and `duckdb_string_t_data` on the values in the VARCHAR vector
+ * returned by `duckdb_vector_get_data`.
  *
  * history:
  * - stable: v0.6.0

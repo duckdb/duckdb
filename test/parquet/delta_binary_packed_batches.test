@@ -1,0 +1,56 @@
+# name: test/parquet/delta_binary_packed_batches.test
+# description: DBP batches across NULLs, wide deltas, skipped vectors and partial miniblocks
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE numbers AS SELECT i AS id, i % 8192 AS k,
+    CASE WHEN i % 31 = 0 THEN NULL ELSE (hash(i) >> 1)::BIGINT * CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END END AS n,
+    CASE WHEN i % 13 = 0 THEN NULL ELSE ((i * 7919) % 10000000 - 5000000)::INTEGER END AS j,
+    CASE WHEN i % 17 = 0 THEN NULL ELSE i::DOUBLE / 7 END AS d,
+    CASE WHEN i % 19 = 0 THEN NULL ELSE (i::DOUBLE / 4)::DECIMAL(18,2) END AS x,
+    DATE '2000-01-01' + (i % 1000)::INTEGER AS day,
+    TIMESTAMP '2000-01-01' + i * INTERVAL 1 SECOND AS ts
+FROM range(24577) t(i);
+
+foreach version v1 v2
+
+foreach page_size 128 1048576
+
+statement ok
+COPY numbers TO '{TEMP_DIR}/numbers_{version}_{page_size}.parquet'
+(FORMAT parquet, COMPRESSION uncompressed, PARQUET_VERSION '{version}',
+ DICTIONARY_SIZE_LIMIT 0, ROW_GROUP_SIZE 8192, DATA_PAGE_SIZE_LIMIT {page_size});
+
+query I
+SELECT count(*) FROM parquet_metadata('{TEMP_DIR}/numbers_{version}_{page_size}.parquet')
+WHERE path_in_schema IN ('n', 'j') AND encodings !=
+    CASE WHEN '{version}' = 'v2' THEN 'DELTA_BINARY_PACKED' ELSE 'PLAIN' END;
+----
+0
+
+# The second predicate skips a whole vector, then resumes mid-miniblock in the large page.
+foreach lower -1 3001
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM '{TEMP_DIR}/numbers_{version}_{page_size}.parquet'
+     WHERE {lower} = -1 OR k BETWEEN {lower} AND {lower} + 169
+     EXCEPT ALL SELECT * FROM numbers WHERE {lower} = -1 OR k BETWEEN {lower} AND {lower} + 169)
+    UNION ALL
+    (SELECT * FROM numbers WHERE {lower} = -1 OR k BETWEEN {lower} AND {lower} + 169
+     EXCEPT ALL SELECT * FROM '{TEMP_DIR}/numbers_{version}_{page_size}.parquet'
+     WHERE {lower} = -1 OR k BETWEEN {lower} AND {lower} + 169)
+);
+----
+0
+
+endloop
+
+endloop
+
+endloop
