@@ -75,7 +75,7 @@ struct StandardErrorOfTheMeanFun {
 	static constexpr const char *Name = "sem";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the standard error of the mean";
-	static constexpr const char *Example = "sem(x)";
+	static constexpr const char *Example = "sem(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -111,7 +111,7 @@ struct VarPopFun {
 	static constexpr const char *Name = "var_pop";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the population variance.";
-	static constexpr const char *Example = "var_pop(x)";
+	static constexpr const char *Example = "var_pop(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();

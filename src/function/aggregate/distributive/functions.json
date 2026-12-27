@@ -32,7 +32,7 @@
         "name": "any_value",
         "parameters": "arg",
         "description": "Returns the first non-NULL value from arg. This function is affected by ordering.",
-        "example": "any_value(arg)",
+        "example": "any_value(n_name)",
         "type": "aggregate_function_set"
     },
     {

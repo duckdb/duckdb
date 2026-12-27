@@ -3,7 +3,7 @@
         "name": "regr_avgx",
         "parameters": "y,x",
         "description": "Returns the average of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "regr_avgx(y, x)",
+        "example": "regr_avgx(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrAvgxFun"
     },
@@ -11,7 +11,7 @@
         "name": "regr_avgy",
         "parameters": "y,x",
         "description": "Returns the average of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "regr_avgy(y, x)",
+        "example": "regr_avgy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrAvgyFun"
     },
@@ -35,7 +35,7 @@
         "name": "regr_r2",
         "parameters": "y,x",
         "description": "Returns the coefficient of determination for non-NULL pairs in a group.",
-        "example": "regr_r2(y, x)",
+        "example": "regr_r2(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrR2Fun"
     },
@@ -51,7 +51,7 @@
         "name": "regr_sxx",
         "parameters": "y,x",
         "description": "Returns the sum of squares of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "regr_sxx(y, x)",
+        "example": "regr_sxx(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
     },
@@ -67,7 +67,7 @@
         "name": "regr_syy",
         "parameters": "y,x",
         "description": "Returns the sum of squares of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "regr_syy(y, x)",
+        "example": "regr_syy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"
     }

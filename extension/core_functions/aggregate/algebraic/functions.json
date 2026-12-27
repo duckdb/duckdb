@@ -40,7 +40,7 @@
         "name": "sem",
         "parameters": "x",
         "description": "Returns the standard error of the mean",
-        "example": "sem(x)",
+        "example": "sem(c_acctbal)",
         "type": "aggregate_function",
         "struct": "StandardErrorOfTheMeanFun"
     },
@@ -65,7 +65,7 @@
         "name": "var_pop",
         "parameters": "x",
         "description": "Returns the population variance.",
-        "example": "var_pop(x)",
+        "example": "var_pop(c_acctbal)",
         "type": "aggregate_function"
     },
     {

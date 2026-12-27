@@ -65,7 +65,7 @@ struct AnyValueFun {
 	static constexpr const char *Name = "any_value";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the first non-NULL value from arg. This function is affected by ordering.";
-	static constexpr const char *Example = "any_value(arg)";
+	static constexpr const char *Example = "any_value(n_name)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

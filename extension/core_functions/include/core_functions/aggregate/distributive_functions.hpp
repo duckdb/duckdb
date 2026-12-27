@@ -189,7 +189,7 @@ struct EntropyFun {
 	static constexpr const char *Name = "entropy";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the log-2 entropy of count input-values.";
-	static constexpr const char *Example = "entropy(x)";
+	static constexpr const char *Example = "entropy(l_shipmode)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -221,7 +221,7 @@ struct KurtosisFun {
 	static constexpr const char *Name = "kurtosis";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size";
-	static constexpr const char *Example = "kurtosis(x)";
+	static constexpr const char *Example = "kurtosis(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -231,7 +231,7 @@ struct KurtosisPopFun {
 	static constexpr const char *Name = "kurtosis_pop";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction";
-	static constexpr const char *Example = "kurtosis_pop(x)";
+	static constexpr const char *Example = "kurtosis_pop(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
