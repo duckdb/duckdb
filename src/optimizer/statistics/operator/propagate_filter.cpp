@@ -307,7 +307,7 @@ bool StatisticsPropagator::SimplifyFilter(unique_ptr<Expression> &condition) {
 		const auto result = ClassifyFilter(*child);
 		const auto is_true = result == FilterPropagateResult::FILTER_ALWAYS_TRUE;
 		const auto never_true = result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
-		                        result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
+		                        (result == FilterPropagateResult::FILTER_FALSE_OR_NULL && !child->IsFoldable());
 		if ((is_and && never_true) || (!is_and && is_true)) {
 			condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(!is_and));
 			return true;
