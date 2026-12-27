@@ -283,5 +283,92 @@ SELECT id FROM dml_db.t_leaf WHERE g = 1 ORDER BY id;
 1
 10
 
+# One pointer update per index. Nothing else in that update changes the buffer that stores the pointer.
+statement ok
+CREATE TABLE dml_db.t_split AS SELECT i AS id, chr(97 + i::INTEGER) || '1x' AS k FROM range(5) r(i);
+
+statement ok
+CREATE TABLE dml_db.t_merge AS SELECT i AS id, chr(97 + i::INTEGER % 5) || (1 + i // 5) || 'x' AS k FROM range(6) r(i);
+
+statement ok
+CREATE TABLE dml_db.t_shrink AS SELECT i AS id, i::INTEGER AS k FROM range(5) r(i);
+
+statement ok
+CREATE TABLE dml_db.t_gate AS SELECT i AS id, (i % 10)::UTINYINT AS k FROM range(11) r(i);
+
+statement ok
+CREATE TABLE dml_db.t_nested AS SELECT i AS id, (i NOT IN (5, 300, 301))::UTINYINT AS k FROM range(600) r(i);
+
+foreach t split merge shrink gate nested
+
+statement ok
+CREATE INDEX idx_{t} ON dml_db.t_{t}(k);
+
+endloop
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+# A prefix below a Node16 splits at its first byte.
+statement ok
+INSERT INTO dml_db.t_split VALUES (5, 'a2x');
+
+# A Node4 below a Node16 is compressed.
+statement ok
+DELETE FROM dml_db.t_merge WHERE id = 5;
+
+# A Node16 below a prefix shrinks to a Node4.
+statement ok
+DELETE FROM dml_db.t_shrink WHERE id >= 3;
+
+# A gate with two row IDs becomes an inlined leaf.
+statement ok
+DELETE FROM dml_db.t_gate WHERE id = 10;
+
+# A Node7Leaf inside a gate becomes an inlined leaf.
+statement ok
+DELETE FROM dml_db.t_nested WHERE id = 301;
+
+statement ok
+CHECKPOINT dml_db;
+
+statement ok
+DETACH dml_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_dml_clean_buffers.db' AS dml_db;
+
+query I
+SELECT id FROM dml_db.t_split WHERE k = 'a2x';
+----
+5
+
+query I
+SELECT id FROM dml_db.t_merge WHERE k = 'a1x';
+----
+0
+
+query I
+SELECT id FROM dml_db.t_shrink WHERE k = 1;
+----
+1
+
+query I
+SELECT id FROM dml_db.t_gate WHERE k = 0;
+----
+0
+
+query I
+SELECT id FROM dml_db.t_nested WHERE k = 0 ORDER BY id;
+----
+5
+300
+
 statement ok
 DETACH dml_db;

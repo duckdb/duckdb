@@ -336,7 +336,7 @@ public:
 						}
 						depth++;
 					}
-					current = NodePtrHandle::PrefixChild(art, std::move(prefix_handle));
+					current.DescendPrefix(art, std::move(prefix_handle));
 					prefix_ptr = current.GetConst();
 					if (prefix_ptr.GetGateStatus() == GateStatus::GATE_SET) {
 						break;
@@ -351,14 +351,10 @@ public:
 				passed_internal_node = true;
 				move_window_down();
 
-				auto child_ptr_handle =
-				    NodePtrHandle::Child(NodeHandle(art, parent.GetConst()), current_key_ref.get()[depth]);
-				if (!child_ptr_handle) {
+				if (!current.Descend(NodeHandle(art, parent.GetConst()), current_key_ref.get()[depth])) {
 					// No child at the byte: nothing to erase.
 					return false;
 				}
-
-				current = std::move(*child_ptr_handle);
 				depth++;
 				break;
 			}
