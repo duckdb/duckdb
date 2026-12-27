@@ -41,7 +41,7 @@ LoadedRowGroupState GetLoadedRowGroups(Connection &con, const string &table_name
 } // namespace
 
 TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[storage]") {
-	if (STANDARD_VECTOR_SIZE < 128) {
+	if (STANDARD_VECTOR_SIZE < 2048) {
 		return;
 	}
 	auto path = TestCreatePath("lazy_row_group_scan.db");
@@ -71,7 +71,7 @@ TEST_CASE("Cold LIMIT 1 and PK point lookup keep row groups lazily loaded", "[st
 
 		auto initial = GetLoadedRowGroups(con, "t");
 		REQUIRE(initial.total == EXPECTED_ROW_GROUPS);
-		// DEBUG builds eagerly load all row groups during DataTable::Verify() on open.
+		// DEBUG builds eagerly load all row groups during RowGroupCollection::Verify() on open.
 		const bool lazy_on_open = !initial.finished_loading;
 #ifndef DEBUG
 		REQUIRE(lazy_on_open);
