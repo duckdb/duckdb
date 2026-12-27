@@ -119,6 +119,13 @@ DESCRIBE SELECT price, g FROM t GROUP BY price;
 price	INTEGER	NO	PRI	NULL	NULL
 g	INTEGER	YES	NULL	NULL	NULL
 
+# Aggregate state export verification rewrites first(...) through export/combine/finalize, hiding column constraints
+statement ok
+SET VARIABLE saved_aggregate_state_export = current_setting('debug_verify_aggregate_state_export');
+
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
 query TTTTTT
 DESCRIBE SELECT first(g) AS fg, first(price) AS fp FROM t GROUP BY price;
 ----
@@ -130,6 +137,9 @@ DESCRIBE SELECT first(price) AS fp, first(g) AS fg FROM t GROUP BY price;
 ----
 fp	INTEGER	NO	PRI	NULL	NULL
 fg	INTEGER	YES	NULL	NULL	NULL
+
+statement ok
+SET debug_verify_aggregate_state_export = getvariable('saved_aggregate_state_export');
 
 # Composite primary key with generated columns
 statement ok
