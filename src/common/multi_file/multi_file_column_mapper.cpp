@@ -267,7 +267,8 @@ static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, uniqu
 static void MaskUnlistedFields(MultiFileColumnDefinition &local_column, const vector<ColumnIndex> &listed_indexes) {
 	auto &children = local_column.children;
 	vector<bool> listed(children.size());
-	for (auto &index : vector<ColumnIndex>(listed_indexes.rbegin(), listed_indexes.rend())) {
+	for (idx_t i = listed_indexes.size(); i > 0; i--) {
+		auto &index = listed_indexes[i - 1];
 		if (listed[index.GetPrimaryIndex()]) {
 			continue;
 		}
@@ -561,6 +562,20 @@ static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColum
 static vector<ColumnIndex> MapListedFields(ClientContext &context, const MultiFileColumnDefinition &global_column,
                                            const MultiFileColumnDefinition &local_column, const ColumnMapper &mapper) {
 	vector<ColumnIndex> listed_indexes;
+	for (auto &global_child : global_column.children) {
+		auto local_idx = mapper.Find(global_child);
+		if (!local_idx.IsValid()) {
+			continue;
+		}
+		auto &local_type = local_column.children[local_idx.GetIndex()].type;
+		if (!local_type.IsNested() && local_type.id() != LogicalTypeId::SQLNULL) {
+			listed_indexes.emplace_back(local_idx.GetIndex());
+		}
+	}
+	if (!listed_indexes.empty()) {
+		// a field that is not nested supplies the validity, so no other field has to be mapped
+		return listed_indexes;
+	}
 	for (auto &global_child : global_column.children) {
 		auto local_idx = mapper.Find(global_child);
 		if (!local_idx.IsValid()) {
