@@ -247,11 +247,9 @@ public:
 	static constexpr idx_t DEMAND_BUFFER_SIZE = 1000000;
 
 	ThriftFileTransport(Context &context_p, CachingFileHandle &file_handle_p, bool cache_reads_p,
-	                    uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP,
-	                    bool buffer_reads_p = false)
+	                    uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP)
 	    : context(context_p), file_handle(file_handle_p), location(0),
-	      ra_buffer(ReadAheadBuffer(file_handle, accepted_column_gap)), cache_reads(cache_reads_p),
-	      buffer_reads(buffer_reads_p) {
+	      ra_buffer(ReadAheadBuffer(file_handle, accepted_column_gap)), cache_reads(cache_reads_p) {
 	}
 
 	void SetAcceptedColumnGap(uint64_t accepted_column_gap) {
@@ -276,14 +274,7 @@ public:
 			}
 			memcpy(buf, prefetch_buffer->GetData() + location - prefetch_buffer->location, len);
 		} else if (cache_reads && location < GetSize() && len <= GetSize() - location) {
-			if (file_handle.ReadsAreCached()) {
-				auto handles = file_handle.Read(len, location);
-				handles.CopyTo(buf, len);
-			} else if (buffer_reads) {
-				ReadDemand(buf, len);
-			} else {
-				file_handle.ReadAndRecord(context, buf, len, location);
-			}
+			ReadDemand(buf, len);
 		} else {
 			// No prefetch, do a regular (non-caching) read
 			file_handle.GetFileHandle()->Read(context, buf, len, location);
@@ -327,11 +318,22 @@ public:
 		ra_buffer.Prefetch();
 	}
 
+	void RegisterDemandRange(idx_t pos, idx_t len) {
+		if (len == 0 || pos >= GetSize()) {
+			return;
+		}
+		DemandWindow window;
+		window.range_start = pos;
+		window.range_end = pos + MinValue<idx_t>(len, GetSize() - pos);
+		demand_windows.push_back(std::move(window));
+	}
+
 	void ClearPrefetch() {
 		ra_buffer.read_heads.clear();
 		ra_buffer.merge_set.clear();
-		demand_buffer.Reset();
-		demand_buffer_start = demand_buffer_end = 0;
+		demand_windows.clear();
+		shared_demand_window.buffer.Reset();
+		shared_demand_window.buffer_start = shared_demand_window.buffer_end = 0;
 	}
 
 	void Skip(idx_t skip_count) {
@@ -339,8 +341,7 @@ public:
 	}
 
 	bool HasReadBuffer() const {
-		return !ra_buffer.read_heads.empty() || !ra_buffer.merge_set.empty() ||
-		       (cache_reads && buffer_reads && !file_handle.ReadsAreCached());
+		return !ra_buffer.read_heads.empty() || !ra_buffer.merge_set.empty() || cache_reads;
 	}
 
 	void SetLocation(idx_t location_p) {
@@ -368,12 +369,42 @@ public:
 	}
 
 private:
+	struct DemandWindow {
+		idx_t range_start = 0;
+		idx_t range_end = 0;
+		idx_t buffer_start = 0;
+		idx_t buffer_end = 0;
+		AllocatedData buffer;
+	};
+
+	void ReadFromFile(data_ptr_t buf, idx_t len, idx_t read_location) {
+		if (file_handle.ReadsAreCached()) {
+			auto handles = file_handle.Read(len, read_location);
+			handles.CopyTo(buf, len);
+		} else {
+			file_handle.ReadAndRecord(context, buf, len, read_location);
+		}
+	}
+
 	void ReadDemand(data_ptr_t buf, idx_t len) {
+		DemandWindow *window = nullptr;
+		for (auto &candidate : demand_windows) {
+			if (location >= candidate.range_start && location < candidate.range_end) {
+				window = &candidate;
+				break;
+			}
+		}
+		if (!window || len > window->range_end - location) {
+			shared_demand_window.range_start = 0;
+			shared_demand_window.range_end = GetSize();
+			window = &shared_demand_window;
+		}
+
 		auto read_location = location;
 		// Consume any buffered prefix before deciding how to read the remainder.
-		if (read_location >= demand_buffer_start && read_location < demand_buffer_end) {
-			auto buffered = MinValue<idx_t>(len, demand_buffer_end - read_location);
-			memcpy(buf, demand_buffer.get() + read_location - demand_buffer_start, buffered);
+		if (read_location >= window->buffer_start && read_location < window->buffer_end) {
+			auto buffered = MinValue<idx_t>(len, window->buffer_end - read_location);
+			memcpy(buf, window->buffer.get() + read_location - window->buffer_start, buffered);
 			buf += buffered;
 			len -= buffered;
 			read_location += buffered;
@@ -384,18 +415,20 @@ private:
 
 		// Large reads go straight into the caller's buffer without an intermediate allocation.
 		if (len > DEMAND_BUFFER_SIZE) {
-			file_handle.ReadAndRecord(context, buf, len, read_location);
+			ReadFromFile(buf, len, read_location);
 			return;
 		}
 
-		if (!demand_buffer.IsSet()) {
-			demand_buffer = file_handle.GetBufferAllocator().Allocate(DEMAND_BUFFER_SIZE);
+		auto read_size = MinValue<idx_t>(DEMAND_BUFFER_SIZE, window->range_end - read_location);
+		if (!window->buffer.IsSet() || window->buffer.GetSize() < read_size) {
+			auto alloc_size = MinValue<idx_t>(DEMAND_BUFFER_SIZE, window->range_end - window->range_start);
+			alloc_size = MaxValue<idx_t>(alloc_size, read_size);
+			window->buffer = file_handle.GetBufferAllocator().Allocate(alloc_size);
 		}
-		auto read_size = MinValue<idx_t>(DEMAND_BUFFER_SIZE, GetSize() - read_location);
-		file_handle.ReadAndRecord(context, demand_buffer.get(), read_size, read_location);
-		demand_buffer_start = read_location;
-		demand_buffer_end = read_location + read_size;
-		memcpy(buf, demand_buffer.get(), len);
+		ReadFromFile(window->buffer.get(), read_size, read_location);
+		window->buffer_start = read_location;
+		window->buffer_end = read_location + read_size;
+		memcpy(buf, window->buffer.get(), len);
 	}
 
 private:
@@ -408,11 +441,9 @@ private:
 	ReadAheadBuffer ra_buffer;
 
 	bool cache_reads;
-	bool buffer_reads;
-	//! Demand read-ahead when caching is disabled or unavailable for this file.
-	AllocatedData demand_buffer;
-	idx_t demand_buffer_start = 0;
-	idx_t demand_buffer_end = 0;
+	//! Per-column-chunk demand read-ahead windows and fallback shared window.
+	vector<DemandWindow> demand_windows;
+	DemandWindow shared_demand_window;
 };
 
 } // namespace duckdb

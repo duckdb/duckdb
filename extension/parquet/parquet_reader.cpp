@@ -249,10 +249,9 @@ using duckdb_parquet::Type;
 
 static unique_ptr<duckdb_apache::thrift::protocol::TProtocol>
 CreateThriftFileProtocol(Context &context, CachingFileHandle &file_handle, bool cache_reads,
-                         uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP,
-                         bool buffer_reads = false) {
-	auto transport = duckdb_base_std::make_shared<ThriftFileTransport>(context, file_handle, cache_reads,
-	                                                                   accepted_column_gap, buffer_reads);
+                         uint64_t accepted_column_gap = ReadHeadComparator::DEFAULT_ACCEPTED_COLUMN_GAP) {
+	auto transport =
+	    duckdb_base_std::make_shared<ThriftFileTransport>(context, file_handle, cache_reads, accepted_column_gap);
 	// every list element takes at least one byte, so a list cannot hold more elements than the file has bytes
 	auto max_list_size = MinValue<idx_t>(transport->GetSize(), NumericLimits<int32_t>::Maximum());
 	auto container_limit = NumericCast<int32_t>(max_list_size);
@@ -1530,8 +1529,8 @@ ParquetReader::ParquetReader(ClientContext &context_p, OpenFileInfo file_p, Parq
       allocator(BufferAllocator::Get(context_p)), buffer_manager(BufferManager::GetBufferManager(context_p)),
       parquet_options(std::move(parquet_options_p)), projection_expressions(std::move(projection_expressions_p)) {
 	auto flags = FileFlags::FILE_FLAGS_READ;
-	flags.SetRequestSizing(RequestSizing::BY_READER);
 	if (parquet_options.prefetch_strategy != ParquetPrefetchStrategyOption::ON_DEMAND) {
+		flags.SetRequestSizing(RequestSizing::BY_READER);
 		flags |= FileFlags::FILE_FLAGS_PARALLEL_ACCESS;
 		if (FileSystem::IsRemoteFile(file.path)) {
 			flags |= FileFlags::FILE_FLAGS_DIRECT_IO;
@@ -2610,8 +2609,7 @@ void ParquetReader::InitializeRowGroup(ClientContext &context, ParquetReaderScan
 	}
 
 	state.thrift_file_proto =
-	    CreateThriftFileProtocol(context, *state.file_handle, cache_reads, DetermineAcceptedColumnGap(context, state),
-	                             parquet_options.prefetch_strategy == ParquetPrefetchStrategyOption::ON_DEMAND);
+	    CreateThriftFileProtocol(context, *state.file_handle, cache_reads, DetermineAcceptedColumnGap(context, state));
 
 	if (!state.page_decompressor) {
 		state.page_decompressor = make_uniq<ParquetPageDecompressor>(context);
@@ -2987,10 +2985,15 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
 	uint64_t to_scan_compressed_bytes = 0;
-	for (auto column_chunk : scanned_column_chunks) {
-		to_scan_compressed_bytes += NumericCast<uint64_t>(group.columns[column_chunk].meta_data.total_compressed_size);
-	}
 	const bool row_group_skipped = state.offset_in_group == (idx_t)group.num_rows;
+	for (auto column_chunk : scanned_column_chunks) {
+		auto &chunk = group.columns[column_chunk];
+		auto compressed_size = NumericCast<uint64_t>(chunk.meta_data.total_compressed_size);
+		to_scan_compressed_bytes += compressed_size;
+		if (!row_group_skipped) {
+			trans.RegisterDemandRange(ParquetColumnChunkFileOffset(chunk), compressed_size);
+		}
+	}
 	if (row_group_skipped) {
 		++state.row_groups_skipped;
 	} else {
@@ -3015,7 +3018,8 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 				throw IOException(
 				    "The parquet file '%s' seems to have incorrectly set page offsets. This interferes with DuckDB's "
 				    "prefetching optimization. DuckDB may still be able to scan this file by manually disabling the "
-				    "prefetching mechanism using read_parquet(..., prefetch_strategy='on_demand').",
+				    "prefetching mechanism using read_parquet(..., prefetch_strategy='on_demand') or setting "
+				    "disable_parquet_prefetching=true.",
 				    GetFileName());
 			}
 			// broken page offsets cannot be prefetched, local files fall back to synchronous reads

@@ -1381,6 +1381,7 @@ static constexpr ExtensionEntry EXTENSION_SETTINGS[] = {
     {"binary_as_string", "parquet"},
     {"ca_cert_file", "httpfs"},
     {"calendar", "icu"},
+    {"disable_parquet_prefetching", "parquet"},
     {"ducklake_debug_internal_commit_error", "ducklake"},
     {"ducklake_debug_rest_commit_hold", "ducklake"},
     {"ducklake_default_data_inlining_row_limit", "ducklake"},

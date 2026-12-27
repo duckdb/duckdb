@@ -115,9 +115,53 @@ true
 # Preserve the malformed-offset workaround and exercise buffering a file smaller than the buffer.
 query I
 SELECT count(*) FROM (
-    SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet',
-                              prefetch_strategy='on_demand')
-    EXCEPT ALL SELECT * FROM '{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet'
+    (SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet',
+                                prefetch_strategy='on_demand')
+     EXCEPT ALL SELECT * FROM '{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet')
+    UNION ALL
+    (SELECT * FROM '{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet'
+     EXCEPT ALL SELECT * FROM read_parquet('{DATA_DIR}/parquet-testing/incorrect_index_page_offsets.parquet',
+                                           prefetch_strategy='on_demand'))
 ) differences
 ----
 0
+
+# Default strategy with unprefetched LIST column must batch reads instead of reading page headers byte by byte.
+statement ok
+COPY (SELECT i AS id, [i, i * 7, i * 13] AS tags, hash(i) AS payload FROM range(500000) t(i))
+TO '{TEST_DIR}/demand_nested.parquet'
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT sum(id), sum(len(tags)) FROM '{TEST_DIR}/demand_nested.parquet'
+----
+124999750000	1500000
+
+query I
+SELECT count(*) FILTER (bytes = 1) = 0
+FROM duckdb_logs_parsed('FileSystem')
+WHERE op = 'READ' AND path LIKE '%demand_nested.parquet'
+----
+true
+
+# Per-chunk demand windows must not reread across small row groups.
+statement ok
+COPY (SELECT i AS a, i * 2 AS b FROM range(100000) t(i))
+TO '{TEST_DIR}/demand_small_rgs.parquet' (ROW_GROUP_SIZE 5000)
+
+statement ok
+CALL truncate_duckdb_logs()
+
+query II
+SELECT sum(a), sum(b) FROM read_parquet('{TEST_DIR}/demand_small_rgs.parquet', prefetch_strategy='on_demand')
+----
+4999950000	9999900000
+
+query I
+SELECT sum(bytes) < 5000000
+FROM duckdb_logs_parsed('FileSystem')
+WHERE op = 'READ' AND path LIKE '%demand_small_rgs.parquet'
+----
+true
