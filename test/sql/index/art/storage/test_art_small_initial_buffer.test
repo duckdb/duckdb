@@ -216,7 +216,7 @@ DETACH reload_mem_db;
 
 # 7. Repeated small-batch inserts with CHECKPOINT do not shrink promoted buffers and leak blocks.
 statement ok
-ATTACH '{TEST_DIR}/small_initial_buffer_batches.db' AS small_batches;
+ATTACH '{TEST_DIR}/small_initial_buffer_batches.db' AS small_batches (BLOCK_SIZE 262144);
 
 statement ok
 CREATE TABLE small_batches.events (ts TIMESTAMP PRIMARY KEY);
