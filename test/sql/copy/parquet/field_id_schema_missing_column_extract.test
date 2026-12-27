@@ -655,6 +655,22 @@ SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_two_names.parquet', 
 1	9
 2	NULL
 
+# where the two keys list different fields the last key decides, here b, as where the whole struct is mapped
+statement ok
+COPY (SELECT {'t': {'a': '\xFF'::BLOB, 'b': 2}, 'p': 1} AS s) TO '{TEST_DIR}/missing_extract_two_names_no_text.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_two_names_no_text.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, ta STRUCT(v VARCHAR), tb STRUCT(v VARCHAR))', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9, children: NULL},
+		't': {name: 'ta', type: 'STRUCT(v VARCHAR)', default_value: NULL, children: MAP {
+			'a': {name: 'v', type: 'VARCHAR', default_value: NULL, children: NULL}}},
+		'T': {name: 'tb', type: 'STRUCT(v VARCHAR)', default_value: NULL, children: MAP {
+			'b': {name: 'v', type: 'VARCHAR', default_value: NULL, children: NULL}}}}}
+}, binary_as_string := true)
+----
+9
+
 # w and the elements of l are not text, so with binary_as_string a query fails where one of them is read
 statement ok
 COPY (SELECT * FROM (VALUES (1, {'p': 1, 'w': '\xFF'::BLOB}, {'p': 1, 'l': ['\xFF'::BLOB]}), (2, NULL, NULL)) r(a, s, u))
