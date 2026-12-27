@@ -2730,13 +2730,20 @@ EditedText ApplyEdits(const TokenIterator &tokens, const vector<TokenEdit> &edit
 bool EditedTokensMatch(const TokenIterator &edited_tokens, const TokenIterator &tokens, const EditedText &edited,
                        const CompiledGrammar &grammar) {
 	idx_t position = 0;
+	const auto is_word_type = [](TokenType type) {
+		return type == TokenType::KEYWORD || type == TokenType::IDENTIFIER;
+	};
 	auto matches = [&](const MatcherToken &expected) {
 		if (position >= edited_tokens.Size()) {
 			return false;
 		}
 		auto &token = edited_tokens.GetToken(position++);
 		// the same text, written the same way (a quoted name is not the keyword), and the same type
-		return token.text == expected.text && token.length == expected.length && token.type == expected.type;
+		// (an earlier statement in the same string may toggle a grammar extension between IDENTIFIER and KEYWORD)
+		if (token.text != expected.text || token.length != expected.length) {
+			return false;
+		}
+		return token.type == expected.type || (is_word_type(token.type) && is_word_type(expected.type));
 	};
 	idx_t index = 0;
 	for (auto &edit : edited.applied) {

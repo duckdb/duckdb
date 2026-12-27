@@ -207,9 +207,7 @@ struct MatchState {
 		}
 		auto position = token_iterator.Position();
 		D_ASSERT(position > 0 && position <= context.token_annotations->size());
-		if (position > 0 && position <= context.token_annotations->size()) {
-			(*context.token_annotations)[position - 1] = type;
-		}
+		(*context.token_annotations)[position - 1] = type;
 	}
 
 	template <class RESULT, class... ARGS>

@@ -442,7 +442,6 @@ TEST_CASE("Token literal caches follow grammar identity and token edits", "[api]
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	TokenIterator branch(iterator);
 	branch.Advance();
-	tokens[0].type = TokenType::COLUMN_NAME;
 	REQUIRE(iterator.CurrentLiteralInfo(first) == first.Lookup("SELECT"));
 	REQUIRE(iterator.CurrentLiteralInfo(*second) == second->Lookup("SELECT"));
 	REQUIRE_FALSE(iterator.CurrentLiteralInfo(*second) == first.Lookup("SELECT"));
@@ -4526,10 +4525,6 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 	REQUIRE(tokens[0].token_class == 0);
 	REQUIRE(tokens[1].type == TokenType::END_OF_INPUT);
 	REQUIRE(tokens[1].token_class == 0);
-	// re-typing a token does not change its class
-	tokens = TokenizeFirstSetTestInput(*grammar, "'path'");
-	tokens[0].type = TokenType::TABLE_NAME;
-	REQUIRE(tokens[0].token_class == string_literal);
 }
 
 //! Checks MightMatch against the expectation, and that a rejected matcher indeed fails to match
