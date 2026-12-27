@@ -583,6 +583,42 @@ SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_two_names.parquet', 
 1	9
 2	NULL
 
+# w and the elements of l are not text, so with binary_as_string a query fails where one of them is read
+statement ok
+COPY (SELECT * FROM (VALUES (1, {'p': 1, 'w': '\xFF'::BLOB}, {'p': 1, 'l': ['\xFF'::BLOB]}), (2, NULL, NULL)) r(a, s, u))
+	TO '{TEST_DIR}/missing_extract_listed_no_text.parquet'
+
+# a field that the schema lists is read for the validity before a plain field that it leaves out
+statement error
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_no_text.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, w VARCHAR)', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9},
+		'w': {name: 'w', type: 'VARCHAR', default_value: NULL}}}
+}, binary_as_string := true)
+----
+<REGEX>:.*Invalid string encoding.*
+
+# the same for a list that the schema lists
+statement error
+SELECT u.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_no_text.parquet', schema := MAP {
+	'u': {name: 'u', type: 'STRUCT(x INTEGER, l VARCHAR[])', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9},
+		'l': {name: 'l', type: 'VARCHAR[]', default_value: NULL}}}
+}, binary_as_string := true)
+----
+<REGEX>:.*Invalid string encoding.*
+
+# where the schema leaves w out, the plain field in front of it supplies the validity
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_no_text.parquet', schema := MAP {
+	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
+	's': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9}}}
+}, binary_as_string := true) ORDER BY a
+----
+1	9
+2	NULL
+
 # a struct within a list takes the default of a field the file lacks as a whole
 statement ok
 COPY (SELECT 1 AS a, [{'y': 1}, NULL] AS l) TO '{TEST_DIR}/missing_extract_list.parquet' (FIELD_IDS {a: 1, l: {__duckdb_field_id: 2, element: {__duckdb_field_id: 3, y: 5}}})
