@@ -99,12 +99,45 @@ private:
 
 	static Boundary DecodeRule(int8_t month, int8_t day, int8_t day_of_week, int32_t time, int8_t time_mode);
 	//! The day of month a rule selects in a month of month_len days whose first day falls on first_dow
-	static int32_t RuleDayOfMonth(const Boundary &rule, int8_t month_len, int32_t first_dow);
+	static int32_t RuleDayOfMonth(const Boundary &rule, int8_t month_len, int32_t first_dow) {
+		// adjust the rule day for February 29 rules in non-leap years
+		int32_t rule_day = rule.day;
+		if (rule_day > month_len) {
+			rule_day = month_len;
+		}
+
+		switch (rule.day_mode) {
+		case DayMode::DAY_OF_MONTH:
+			return rule_day;
+		case DayMode::DAY_OF_WEEK_IN_MONTH:
+			if (rule_day > 0) {
+				return 1 + (rule_day - 1) * 7 + (7 + rule.day_of_week - first_dow) % 7;
+			}
+			// counted back from the last day of the month, whose day of week follows from the first
+			return month_len + (rule_day + 1) * 7 - (7 + (first_dow + month_len - 1) - rule.day_of_week) % 7;
+		case DayMode::DAY_OF_WEEK_GE_DOM:
+			return rule_day + (49 + rule.day_of_week - rule_day + 1 - first_dow) % 7;
+		default:
+			D_ASSERT(rule.day_mode == DayMode::DAY_OF_WEEK_LE_DOM);
+			// note that this can be less than 1 for rules that are not well-formed
+			return rule_day - (49 - rule.day_of_week + rule_day + first_dow - 1) % 7;
+		}
+	}
 	//! Compares a date within a year to a rule: 1 if it is after, 0 if equal and -1 if before
 	static int32_t CompareToRule(int8_t month, int8_t month_len, int8_t prev_month_len, int8_t dom, int8_t dow,
 	                             int32_t millis, int32_t millis_delta, const Boundary &rule);
 	//! The shift that takes a local standard time to the scale the time of a rule is expressed in
-	int32_t RuleTimeDelta(const Boundary &rule, bool is_end) const;
+	int32_t RuleTimeDelta(const Boundary &rule, bool is_end) const {
+		switch (rule.time_mode) {
+		case TimeMode::UTC:
+			return -raw_offset;
+		case TimeMode::WALL:
+			// the wall clock includes the savings while they are in effect, which is at the end of the period
+			return is_end ? dst_savings : 0;
+		default:
+			return 0;
+		}
+	}
 	//! The instant at which the boundary of a rule takes effect in a year
 	int64_t BoundaryMillis(int32_t year, const Boundary &rule, bool is_end) const;
 	//! The total offset that applies to a local standard time
