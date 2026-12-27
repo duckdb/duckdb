@@ -308,8 +308,10 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
 	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
-	if (!is_float_rounding &&
-	    (!arg_props.total_on_finite_domain || !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {
+	// Multi-arg functions must opt into totality; unary C-API functions (e.g. ICU) follow in a separate PR.
+	const bool require_total = func.GetChildren().size() > 1;
+	if (!is_float_rounding && ((require_total && !arg_props.total_on_finite_domain) ||
+	                           !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {
 		return nullptr;
 	}
 	// Infinity sentinels can make date/time functions return NULL for non-NULL inputs.
