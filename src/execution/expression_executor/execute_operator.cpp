@@ -6,6 +6,8 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 
+#include <functional>
+
 namespace duckdb {
 
 struct CoalesceState : public ExpressionState {
@@ -88,6 +90,13 @@ static idx_t SelectNullLoop(const VectorValidityIterator &entries, const Selecti
 	return HAS_VALID_SEL ? valid_count : count - null_count;
 }
 
+static bool SelectionOutputsOverlap(const SelectionVector &left, const SelectionVector &right, idx_t count) {
+	const auto left_end = left.data() + MinValue(left.Capacity(), count);
+	const auto right_end = right.data() + MinValue(right.Capacity(), count);
+	const std::less<const sel_t *> less;
+	return less(left.data(), right_end) && less(right.data(), left_end);
+}
+
 static idx_t SelectNulls(const Vector &input, const SelectionVector &sel, idx_t count,
                          optional_ptr<SelectionVector> valid_sel, optional_ptr<SelectionVector> null_sel) {
 	if (!valid_sel && null_sel && !sel.IsSet() && input.GetVectorType() == VectorType::FLAT_VECTOR) {
@@ -103,6 +112,22 @@ static idx_t SelectNulls(const Vector &input, const SelectionVector &sel, idx_t 
 			}
 		}
 		return valid ? count : 0;
+	}
+	if (count >= ValidityMask::BITS_PER_VALUE && valid_sel && !sel.IsSet() &&
+	    input.GetVectorType() == VectorType::FLAT_VECTOR &&
+	    (!null_sel || !SelectionOutputsOverlap(*valid_sel, *null_sel, count))) {
+		const auto &validity = FlatVector::Validity(input);
+		idx_t valid_count = 0;
+		idx_t null_count = 0;
+		for (idx_t offset = 0; offset < count; offset += ValidityMask::BITS_PER_VALUE) {
+			const auto rows = MinValue<idx_t>(ValidityMask::BITS_PER_VALUE, count - offset);
+			const auto word = validity.GetValidityEntryUnsafe(offset / ValidityMask::BITS_PER_VALUE);
+			valid_sel->AppendFromMask(valid_count, offset, word, rows);
+			if (null_sel) {
+				null_sel->AppendFromMask(null_count, offset, ~word, rows);
+			}
+		}
+		return valid_count;
 	}
 	if (valid_sel && null_sel) {
 		return SelectNullLoop<true, true>(entries, sel, count, valid_sel, null_sel);

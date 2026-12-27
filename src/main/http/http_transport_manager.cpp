@@ -1,11 +1,12 @@
 #include "duckdb/main/http/http_transport_manager.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/main/http/http_transport_manager_state.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/execution.hpp"
 
 namespace duckdb {
 
@@ -454,7 +455,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	auto lease = Acquire(session, request.params, request.proto_host_port);
 	unique_ptr<HTTPResponse> response;
 	try {
-		response = state.http_util->Request(request, lease.Client());
+		response = state.http_util->ExecuteRequest(request, lease.Client());
 	} catch (...) {
 		lease.InvalidateClient();
 		throw;
@@ -462,6 +463,7 @@ unique_ptr<HTTPResponse> HTTPTransportManager::PerformRequest(Session &session, 
 	if (response->HasRequestError()) {
 		lease.InvalidateClient();
 	}
+	HTTPUtil::ApplyErrorPolicy(request, *response);
 	return response;
 }
 

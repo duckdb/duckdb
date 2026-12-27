@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/string_vector.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 
 #include "duckdb/common/algorithm.hpp"

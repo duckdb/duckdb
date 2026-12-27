@@ -1,0 +1,13 @@
+diff --git a/src/aws_http_client.cpp b/src/aws_http_client.cpp
+index 3d74928cdbb9018e894c091d6916e5c9e84f1cd2..8736a5a340c58c3297e7807b8f665ae3033bb086 100644
+--- a/src/aws_http_client.cpp
++++ b/src/aws_http_client.cpp
+@@ -294,7 +294,7 @@ public:
+ 			if (response->HasRequestError() || response->status == HTTPStatusCode::INVALID) {
+ 				aws_response->SetResponseCode(Aws::Http::HttpResponseCode::REQUEST_NOT_MADE);
+ 				aws_response->SetClientErrorType(Aws::Client::CoreErrors::NETWORK_CONNECTION);
+-				aws_response->SetClientErrorMessage(response->GetError().c_str());
++				aws_response->SetClientErrorMessage(response->GetDiagnostic().c_str());
+ 				return aws_response;
+ 			}
+ 

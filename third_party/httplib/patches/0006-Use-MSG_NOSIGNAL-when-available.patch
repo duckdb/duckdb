@@ -1,0 +1,30 @@
+diff --git a/third_party/httplib/httplib.hpp b/third_party/httplib/httplib.hpp
+index e8b52c19d8a7..48515174345a 100644
+--- a/third_party/httplib/httplib.hpp
++++ b/third_party/httplib/httplib.hpp
+@@ -237,10 +237,6 @@
+ 
+ #ifndef CPPHTTPLIB_RECV_FLAGS
+ #define CPPHTTPLIB_RECV_FLAGS 0
+-#endif
+-
+-#ifndef CPPHTTPLIB_SEND_FLAGS
+-#define CPPHTTPLIB_SEND_FLAGS 0
+ #endif
+ 
+ #ifndef CPPHTTPLIB_LISTEN_BACKLOG
+@@ -417,6 +413,14 @@
+ #define INVALID_SOCKET (-1)
+ #endif
+ #endif //_WIN32
++
++#ifndef CPPHTTPLIB_SEND_FLAGS
++#ifdef MSG_NOSIGNAL
++#define CPPHTTPLIB_SEND_FLAGS MSG_NOSIGNAL
++#else
++#define CPPHTTPLIB_SEND_FLAGS 0
++#endif
++#endif
+ 
+ #if defined(__APPLE__)
+ #include <TargetConditionals.h>

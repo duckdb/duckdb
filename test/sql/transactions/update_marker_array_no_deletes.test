@@ -1,0 +1,316 @@
+# name: test/sql/transactions/update_marker_array_no_deletes.test
+# description: Verify visibility checks when an ARRAY delete vector holds only update markers
+# group: [transactions]
+
+require vector_size 2048
+
+load {TEST_DIR}/update_marker_array_no_deletes.db
+
+statement ok
+SET debug_skip_checkpoint_on_commit = true;
+
+# 1. Bulk-loaded table updated by multiple transactions in the same vector (ARRAY state, zero deletes)
+statement ok
+CREATE TABLE t_upd (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO t_upd SELECT i, i * 10 FROM range(4096) t(i);
+
+# Keep an older snapshot open so update markers stay live across transactions
+statement ok old_snap
+BEGIN;
+
+query IIII old_snap
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865600
+
+# Two separate transactions update different rows in each vector -> MASKED -> ARRAY with zero deletes
+statement ok
+UPDATE t_upd SET a = a + 1 WHERE id IN (0, 2048);
+
+statement ok
+UPDATE t_upd SET a = a + 2 WHERE id IN (1, 2049);
+
+statement ok
+UPDATE t_upd SET a = a + 3 WHERE id IN (2, 2050);
+
+# Seq scan, count(*), min/max, and index point lookups on update-only ARRAY vectors
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865612
+
+query II
+SELECT id, a FROM t_upd WHERE id = 0;
+----
+0	1
+
+query II
+SELECT id, a FROM t_upd WHERE id = 2049;
+----
+2049	20492
+
+query II
+SELECT id, a FROM t_upd WHERE id = 100;
+----
+100	1000
+
+# Older snapshot still sees pre-update values and all rows
+query IIII old_snap
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865600
+
+query II old_snap
+SELECT id, a FROM t_upd WHERE id = 0;
+----
+0	0
+
+# 2. Uncommitted DELETE on an update-only ARRAY vector, then ROLLBACK (array_delete_count: 0 -> 1 -> 0 per vector)
+statement ok con_del
+BEGIN;
+
+statement ok con_del
+DELETE FROM t_upd WHERE id IN (10, 2058);
+
+query IIII con_del
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4094	0	4095	83844932
+
+query II con_del
+SELECT id, a FROM t_upd WHERE id = 10;
+----
+
+# Concurrent reader still sees all rows
+query II
+SELECT COUNT(*), SUM(a) FROM t_upd;
+----
+4096	83865612
+
+statement ok con_del
+ROLLBACK;
+
+# After rollback, array_delete_count returns to 0 and all rows are visible again
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865612
+
+query II
+SELECT id, a FROM t_upd WHERE id = 10;
+----
+10	100
+
+query II
+SELECT id, a FROM t_upd WHERE id = 2058;
+----
+2058	20580
+
+# 2b. Full-vector DELETE on an update-only ARRAY vector, then ROLLBACK (ARRAY -> CONSTANT(deleted) -> ARRAY)
+statement ok con_del
+BEGIN;
+
+statement ok con_del
+DELETE FROM t_upd WHERE id < 2048;
+
+query IIII con_del
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+2048	2048	4095	62904326
+
+statement ok con_del
+ROLLBACK;
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865612
+
+# 3. Committed DELETE on an update-only ARRAY vector, followed by another UPDATE
+statement ok
+DELETE FROM t_upd WHERE id IN (0, 4095);
+
+statement ok
+UPDATE t_upd SET a = a + 5 WHERE id IN (5, 2053);
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4094	1	4094	83824671
+
+query II
+SELECT id, a FROM t_upd WHERE id = 0;
+----
+
+query II
+SELECT id, a FROM t_upd WHERE id = 4095;
+----
+
+query II
+SELECT id, a FROM t_upd WHERE id = 5;
+----
+5	55
+
+# Older snapshot still sees the deleted rows
+query IIII old_snap
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4096	0	4095	83865600
+
+query II old_snap
+SELECT id, a FROM t_upd WHERE id = 0;
+----
+0	0
+
+statement ok old_snap
+COMMIT;
+
+# 4. Per-row insert ids (!HasConstantInsertionId) + update-only ARRAY vector
+statement ok
+CREATE TABLE t_ins_upd (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO t_ins_upd VALUES (0, 10), (1, 20);
+
+statement ok snap_ins
+BEGIN;
+
+query II snap_ins
+SELECT COUNT(*), SUM(a) FROM t_ins_upd;
+----
+2	30
+
+statement ok
+INSERT INTO t_ins_upd VALUES (2, 30), (3, 40);
+
+statement ok
+UPDATE t_ins_upd SET a = 11 WHERE id = 0;
+
+statement ok
+UPDATE t_ins_upd SET a = 22 WHERE id = 1;
+
+statement ok con_uncommitted
+BEGIN;
+
+statement ok con_uncommitted
+INSERT INTO t_ins_upd VALUES (4, 50);
+
+# Uncommitted insert visible only to its own transaction, while update-only ARRAY has zero deletes
+query II con_uncommitted
+SELECT COUNT(*), SUM(a) FROM t_ins_upd;
+----
+5	153
+
+query II
+SELECT COUNT(*), SUM(a) FROM t_ins_upd;
+----
+4	103
+
+query II snap_ins
+SELECT COUNT(*), SUM(a) FROM t_ins_upd;
+----
+2	30
+
+query II snap_ins
+SELECT id, a FROM t_ins_upd WHERE id = 2;
+----
+
+query II
+SELECT id, a FROM t_ins_upd WHERE id = 4;
+----
+
+statement ok con_uncommitted
+ROLLBACK;
+
+statement ok snap_ins
+COMMIT;
+
+# 5. MASKED(delete) -> ARRAY via DecompressDeleteMask, then ROLLBACK delete (array_delete_count: 2 -> 0)
+statement ok
+CREATE TABLE t_mask_decomp (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO t_mask_decomp SELECT i, i * 10 FROM range(2048) t(i);
+
+statement ok con_del
+BEGIN;
+
+statement ok con_del
+DELETE FROM t_mask_decomp WHERE id IN (0, 1);
+
+# Concurrent update on another row decompresses the delete mask into ARRAY (array_delete_count = 2)
+statement ok
+UPDATE t_mask_decomp SET a = a + 5 WHERE id = 2;
+
+query IIII con_del
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_mask_decomp;
+----
+2046	2	2047	20961270
+
+query II con_del
+SELECT id, a FROM t_mask_decomp WHERE id = 0;
+----
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_mask_decomp;
+----
+2048	0	2047	20961285
+
+statement ok con_del
+ROLLBACK;
+
+# After rollback, the vector stays in ARRAY with update marker only (array_delete_count = 0)
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_mask_decomp;
+----
+2048	0	2047	20961285
+
+query II
+SELECT id, a FROM t_mask_decomp WHERE id = 0;
+----
+0	0
+
+query II
+SELECT id, a FROM t_mask_decomp WHERE id = 2;
+----
+2	25
+
+# 6. Checkpoint and restart: update-only ARRAY compresses cleanly; partial deletes persist accurately
+statement ok
+CREATE TABLE t_upd_only (id INTEGER PRIMARY KEY, a INTEGER);
+
+statement ok
+INSERT INTO t_upd_only SELECT i, i FROM range(2048) t(i);
+
+statement ok
+UPDATE t_upd_only SET a = a + 1 WHERE id = 0;
+
+statement ok
+UPDATE t_upd_only SET a = a + 1 WHERE id = 1;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd;
+----
+4094	1	4094	83824671
+
+query II
+SELECT COUNT(*), SUM(a) FROM t_ins_upd;
+----
+4	103
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_mask_decomp;
+----
+2048	0	2047	20961285
+
+query IIII
+SELECT COUNT(*), MIN(id), MAX(id), SUM(a) FROM t_upd_only;
+----
+2048	0	2047	2096130

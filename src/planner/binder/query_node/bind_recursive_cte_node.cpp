@@ -23,6 +23,10 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 	// the left side is visited first and is added to the BindContext of the right side
 	D_ASSERT(statement.left);
 	D_ASSERT(statement.right);
+	if (statement.ctename.empty()) {
+		// the node carries the name next to the CTE map, a deserialized statement can hold it empty
+		throw BinderException("Empty CTE name not supported");
+	}
 
 	auto is_using_key = !statement.key_targets.empty();
 
@@ -50,6 +54,7 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 
 	// Create temporary binder to bind expressions
 	auto aggregate_binder = Binder::CreateBinder(context, nullptr);
+	aggregate_binder->InheritScopedMacros(*this);
 	FunctionBinder function_binder(*aggregate_binder);
 	aggregate_binder->bind_context.AddGenericBinding(setop_index, statement.ctename, result.names, result.types);
 	ExpressionBinder expression_binder(*aggregate_binder, context);
@@ -74,6 +79,12 @@ BoundStatement Binder::BindNode(RecursiveCTENode &statement) {
 			auto &bound_ref = bound_expr->Cast<BoundColumnRefExpression>();
 
 			auto column_index = bound_ref.Binding().column_index;
+			if (payload_references.find(column_index) != payload_references.end()) {
+				throw BinderException(expr->GetQueryLocation(),
+				                      "Column %s cannot be used as both key and aggregate in USING KEY clause.\n"
+				                      "Try using an alias for the aggregation.",
+				                      result.names[column_index]);
+			}
 			if (key_references.find(column_index) != key_references.end()) {
 				continue;
 			}

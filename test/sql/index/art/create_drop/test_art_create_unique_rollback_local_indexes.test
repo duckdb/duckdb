@@ -1,0 +1,130 @@
+# name: test/sql/index/art/create_drop/test_art_create_unique_rollback_local_indexes.test
+# description: A unique index that another connection creates and rolls back is not enforced by an open transaction
+# group: [create_drop]
+
+statement ok
+CREATE TABLE p(i INTEGER);
+
+statement ok con2
+BEGIN TRANSACTION
+
+statement ok con2
+CREATE UNIQUE INDEX u ON p(i);
+
+# the first write of the transaction to the table sees the uncommitted index
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con1
+INSERT INTO p VALUES (1);
+
+statement ok con2
+ROLLBACK
+
+query I con1
+SELECT count(*) FROM duckdb_indexes() WHERE table_name = 'p'
+----
+0
+
+statement ok con3
+INSERT INTO p VALUES (7), (7);
+
+# the index is gone: the table has no unique index
+statement ok con1
+INSERT INTO p VALUES (1);
+
+statement ok con1
+COMMIT
+
+query I
+SELECT i FROM p ORDER BY i
+----
+1
+1
+7
+7
+
+# the same on a table that keeps another unique index, and with a DELETE as the first write of the open transaction
+statement ok
+CREATE TABLE q(i INTEGER, j INTEGER UNIQUE);
+
+statement ok
+INSERT INTO q VALUES (1, 1), (2, 2);
+
+statement ok con2
+BEGIN TRANSACTION
+
+statement ok con2
+CREATE UNIQUE INDEX uq ON q(i);
+
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con1
+DELETE FROM q WHERE j = 2;
+
+statement ok con1
+INSERT INTO q VALUES (3, 3);
+
+statement ok con2
+ROLLBACK
+
+statement ok con1
+INSERT INTO q VALUES (3, 4);
+
+# the unique index of the table is still enforced
+statement error con1
+INSERT INTO q VALUES (5, 4);
+----
+<REGEX>:.*Constraint Error.*
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con1
+INSERT INTO q VALUES (3, 3), (3, 4);
+
+statement ok con1
+INSERT INTO q VALUES (2, 5);
+
+statement ok con1
+COMMIT
+
+query II
+SELECT i, j FROM q ORDER BY ALL
+----
+1	1
+2	2
+2	5
+3	3
+3	4
+
+# an index that is committed while the transaction is open stays enforced
+statement ok
+CREATE TABLE r(i INTEGER);
+
+statement ok con2
+BEGIN TRANSACTION
+
+statement ok con2
+CREATE UNIQUE INDEX ur ON r(i);
+
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con1
+INSERT INTO r VALUES (1);
+
+statement ok con2
+COMMIT
+
+statement error con1
+INSERT INTO r VALUES (1);
+----
+<REGEX>:.*Constraint Error.*
+
+statement ok con1
+ROLLBACK

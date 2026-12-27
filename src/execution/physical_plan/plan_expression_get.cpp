@@ -42,7 +42,6 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalExpressionGet &op) {
 			cast_chunk_scan.collection->Append(append_state, chunk);
 			chunk.Reset();
 		}
-		temp_chunk.Reset();
 		cast_expr_scan.EvaluateExpression(context, expression_idx, nullptr, chunk, temp_chunk);
 	}
 	if (chunk.size() > 0) {

@@ -1,0 +1,41 @@
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index dc48ca8..6904cfb 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -196,11 +196,8 @@ static bool CurlObeysRedirectCodes() {
+ #endif
+ }
+ 
+-// Headers that describe the request body; a 303 turns the request into a bodyless GET, which must
+-// not carry them. This set defines the 303 policy, but only the explicit loop below can enforce it:
+-// native curl following replays the caller's header list verbatim (no per-hop editing), and the
+-// vendored cpp-httplib clears ALL request headers on a 303. The per-mode behaviour is pinned by
+-// http_redirect_policy_test.cpp.
++// Body headers removed when the explicit redirect loop turns a 303 into a GET.
++// Native curl following replays caller headers without per-hop filtering.
+ static bool IsBodyHeader(const string &name) {
+ 	return StringUtil::CIEquals(name, "Content-Length") || StringUtil::CIEquals(name, "Content-Type") ||
+ 	       StringUtil::CIEquals(name, "Content-MD5") || StringUtil::CIEquals(name, "x-amz-content-sha256") ||
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index bd48fc5..cf31614 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -250,14 +250,10 @@ public:
+ 	}
+ 
+ private:
+-	// Shared PUT/PATCH mechanics. The body travels in the request instead of through a content
+-	// provider: httplib's redirect handling copies the request on 301/302/307/308 (replaying the
+-	// method and body) and clears only the body and headers on a 303 — a content provider would
+-	// still stream the body into the 303's follow-up GET. Two httplib deviations from the curl
+-	// clients, pinned by http_redirect_policy_test.cpp: the 303 header clear drops ALL request
+-	// headers, not just the body-describing set the explicit curl loop strips; and a redirect to
+-	// another origin goes through create_redirect_client, which erases the Authorization,
+-	// Proxy-Authorization and Cookie headers and does not carry auth settings over.
++	// PUT/PATCH retain their method and body on 301/302/307/308. A 303 becomes a bodyless GET,
++	// with content providers and selected body headers cleared. Caller-supplied Content-MD5,
++	// x-amz-content-sha256 and x-amz-checksum-* headers are retained. Cross-origin redirects drop
++	// Authorization, Proxy-Authorization and Cookie and do not inherit origin authentication settings.
+ 	unique_ptr<HTTPResponse> SendBodyRequest(BaseRequest &info, const_data_ptr_t buffer_in, idx_t buffer_in_len,
+ 	                                         const string &request_content_type, bool is_patch) {
+ 		AddUserAgentIfAvailable(info.params.Cast<HTTPFSParams>(), info.headers);

@@ -1591,9 +1591,9 @@ TEST_CASE("V2 virtual file system: parallel access reads and writes at offsets",
 	}
 
 	// Several threads write disjoint ranges of one file at once, then read them back at once.
-	constexpr idx_t THREADS = 4;
-	constexpr idx_t CHUNKS = 32;
-	constexpr idx_t CHUNK = 64;
+	static constexpr idx_t THREADS = 4;
+	static constexpr idx_t CHUNKS = 32;
+	static constexpr idx_t CHUNK = 64;
 	auto chunk_of = [&](idx_t thread, idx_t chunk) {
 		return std::string(CHUNK, static_cast<char>('a' + (thread * CHUNKS + chunk) % 26));
 	};

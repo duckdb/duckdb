@@ -1,0 +1,10 @@
+diff --git a/src/azure_extension.cpp b/src/azure_extension.cpp
+index c2004fa..9be3d67 100644
+--- a/src/azure_extension.cpp
++++ b/src/azure_extension.cpp
+@@ -3,4 +3,5 @@
+ #include "azure_dfs_filesystem.hpp"
+ #include "azure_secret.hpp"
++#include "duckdb/common/virtual_file_system.hpp"
+
+ namespace duckdb {

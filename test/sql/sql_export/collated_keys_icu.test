@@ -1,0 +1,130 @@
+# name: test/sql/sql_export/collated_keys_icu.test
+# description: SQL export of group, DISTINCT ON and partition keys under ICU collations
+# group: [sql_export]
+
+require icu
+
+statement ok
+CREATE TABLE names(s VARCHAR COLLATE de, n VARCHAR COLLATE "de.nocase", x VARCHAR COLLATE "nocase.noaccent", p VARCHAR, v INTEGER);
+
+statement ok
+INSERT INTO names VALUES ('Gabel', 'Gabel', 'Gäbel', 'Gabel', 1), ('Göbel', 'göbel', 'gabel', 'Göbel', 2), ('Goethe', 'GOETHE', 'Goethe', 'Goethe', 3), ('Gabel', 'gabel', 'GABEL', 'gabel', 4), (NULL, NULL, NULL, NULL, 5);
+
+# The key function of an ICU collation returns a VARCHAR without a collation: the key is written as it is
+query II
+EXPLAIN (SQL) SELECT s, count(*) AS c FROM names GROUP BY s;
+----
+sql	<REGEX>:[\s\S]*"system"\.collations\.de\(r0\.column0\) AS c1\s[\s\S]*GROUP BY r2\.c1
+
+query II
+EXPLAIN (SQL) SELECT n, count(*) AS c FROM names GROUP BY n;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r2\.c1
+
+query II
+EXPLAIN (SQL) SELECT DISTINCT ON (s) s, v FROM names;
+----
+sql	<REGEX>:[\s\S]*DISTINCT ON \("system"\.collations\.de\(r2\.c0\)\) [\s\S]*
+
+query II
+EXPLAIN (SQL) SELECT v, row_number() OVER (PARTITION BY s ORDER BY v) AS rn FROM names;
+----
+sql	<REGEX>:[\s\S]*PARTITION BY "system"\.collations\.de\(r0\.column0\)\s+ORDER BY[\s\S]*
+
+# The keys of nocase and noaccent state the collation
+query II
+EXPLAIN (SQL) SELECT x, count(*) AS c FROM names GROUP BY x;
+----
+sql	<REGEX>:[\s\S]*GROUP BY r2\.c1 COLLATE C
+
+statement ok
+SET debug_verify_statement='explain_sql_strict';
+
+statement ok
+SET debug_verify_serializer=true;
+
+query TI
+SELECT s, count(*) FROM names GROUP BY s ORDER BY s;
+----
+Gabel	2
+Göbel	1
+Goethe	1
+NULL	1
+
+query TI
+SELECT lower(n), count(*) FROM names GROUP BY n ORDER BY 1;
+----
+gabel	2
+göbel	1
+goethe	1
+NULL	1
+
+query TI
+SELECT lower(strip_accents(x)), count(*) FROM names GROUP BY x ORDER BY 1;
+----
+gabel	3
+goethe	1
+NULL	1
+
+query III
+SELECT count(DISTINCT s), count(DISTINCT n), count(DISTINCT x) FROM names;
+----
+3	3	2
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (n) n, v FROM names);
+----
+4
+
+query TI
+SELECT DISTINCT ON (s) s, v FROM names ORDER BY s, v;
+----
+Gabel	1
+Göbel	2
+Goethe	3
+NULL	5
+
+query IIII
+SELECT v, count(*) OVER (PARTITION BY n), row_number() OVER (PARTITION BY s ORDER BY v), count(*) OVER (PARTITION BY x) FROM names ORDER BY v;
+----
+1	2	1	3
+2	1	1	3
+3	1	1	1
+4	2	2	3
+5	1	1	1
+
+query I
+SELECT count(*) FROM (SELECT s FROM names INTERSECT SELECT n FROM names);
+----
+4
+
+query I
+SELECT count(*) FROM names a JOIN names b ON a.n = b.n;
+----
+6
+
+# an ICU collation as the default collation
+statement ok
+SET default_collation='de.nocase';
+
+query TI
+SELECT lower(p), count(*) FROM names GROUP BY p ORDER BY 1;
+----
+gabel	2
+göbel	1
+goethe	1
+NULL	1
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT ON (p) p, v FROM names);
+----
+4
+
+query II
+SELECT v, count(*) OVER (PARTITION BY p) FROM names ORDER BY v;
+----
+1	2
+2	1
+3	1
+4	2
+5	1

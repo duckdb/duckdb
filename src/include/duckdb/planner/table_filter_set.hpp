@@ -260,6 +260,7 @@ public:
 	void PushFilter(const PhysicalOperator &op, unique_ptr<TableFilter> filter);
 
 	vector<shared_ptr<DynamicTableFilterSet>> AddDisjunction(ProjectionIndex column, idx_t alternative_count);
+	vector<shared_ptr<DynamicTableFilterSet>> AddDisjunction(vector<ProjectionIndex> columns, idx_t alternative_count);
 	vector<reference<DynamicTableFilterSet>> GetDisjunctionFilters() const;
 
 	bool HasFilters() const;
@@ -268,10 +269,10 @@ public:
 
 private:
 	TableFilterSet &GetOrCreateFilters(const PhysicalOperator &op);
-	unique_ptr<Expression> CopyColumnFilter(ProjectionIndex column) const;
+	unique_ptr<Expression> CopyFilterOnColumns(const vector<ProjectionIndex> &columns) const;
 
 	struct FilterDisjunction {
-		ProjectionIndex column;
+		vector<ProjectionIndex> columns;
 		vector<shared_ptr<DynamicTableFilterSet>> alternatives;
 	};
 

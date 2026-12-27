@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
