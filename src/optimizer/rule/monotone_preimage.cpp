@@ -311,6 +311,22 @@ static unique_ptr<Expression> MakeColBound(bool lower, const BoundColumnRefExpre
 	    make_uniq<BoundConstantExpression>(MakeDomainValue(col_type, bound)));
 }
 
+static bool IsExtendedDomain(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_TZ:
+		return false;
+	case LogicalTypeId::DECIMAL:
+		return DecimalType::GetWidth(type) > Decimal::MAX_WIDTH_INT64;
+	default:
+		return true;
+	}
+}
+
 unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<reference<Expression>> &bindings,
                                                    bool &changes_made, bool is_root) {
 	auto &comparison = bindings[0].get().Cast<BoundFunctionExpression>();
@@ -338,8 +354,10 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
 	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
-	if (!is_float_rounding &&
-	    (!arg_props.total_on_finite_domain || !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {
+	// Newly extended domains require TotalOnFiniteDomain; C-API ICU functions follow in a separate PR.
+	const bool require_total = IsExtendedDomain(col_type);
+	if (!is_float_rounding && ((require_total && !arg_props.total_on_finite_domain) ||
+	                           !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {
 		return nullptr;
 	}
 	// Infinity sentinels can make date/time functions return NULL for non-NULL inputs.

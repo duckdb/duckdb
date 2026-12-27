@@ -121,16 +121,7 @@ endloop
 
 endloop
 
-query II
-EXPLAIN SELECT count(*) FROM edge_tz_ns WHERE isoyear(t) = 2000;
-----
-logical_opt	<!REGEX>:.*isoyear.*
-
-query II
-EXPLAIN SELECT count(*) FROM edge_tz_ns WHERE era(t) = 1;
-----
-logical_opt	<!REGEX>:.*era.*
-
+# ICU functions (isoyear/era) on TIMESTAMPTZ_NS will opt into TotalOnFiniteDomain in a follow-up V2 C-API PR.
 foreach fn isoyear era
 
 foreach op = < <= > >=
