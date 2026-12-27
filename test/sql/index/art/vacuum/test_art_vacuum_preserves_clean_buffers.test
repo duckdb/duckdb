@@ -1,0 +1,108 @@
+# name: test/sql/index/art/vacuum/test_art_vacuum_preserves_clean_buffers.test
+# description: ART::Vacuum does not mark unmodified clean buffers dirty for the next checkpoint
+# group: [vacuum]
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+SET debug_verify_blocks = true;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_vacuum_clean_buffers.db' AS vac_db (STORAGE_VERSION 'v1.5.0', BLOCK_SIZE 16384, vacuum_rebuild_indexes 0);
+
+statement ok
+CREATE TABLE vac_db.t AS
+SELECT i::INTEGER AS k, (i // 16)::INTEGER AS g
+FROM range(100000) r(i);
+
+# Pairwise shared long prefixes create many PREFIX and Node4 buffers across the ART.
+statement ok
+CREATE UNIQUE INDEX idx_prefix ON vac_db.t (
+	('common-prefix-' || lpad((k // 2)::VARCHAR, 10, '0') || '-' || md5((k // 2)::VARCHAR) || '-' || (k % 2)::VARCHAR)
+);
+
+# Non-unique index exercises gated nested leaf relocation during vacuum.
+statement ok
+CREATE INDEX idx_gate ON vac_db.t(g);
+
+statement ok
+CHECKPOINT vac_db;
+
+statement ok
+DETACH vac_db;
+
+# Re-attach so all ART buffers start clean on disk.
+statement ok
+ATTACH '{TEST_DIR}/test_art_vacuum_clean_buffers.db' AS vac_db (vacuum_rebuild_indexes 0);
+
+statement ok
+CREATE TEMP TABLE initial_blocks AS
+SELECT total_blocks FROM pragma_database_size() WHERE database_name = 'vac_db';
+
+# Delete alternating groups in the first 16% so touched buffers in both indexes stay ~50% full
+# (triggering ART::Vacuum relocation) while >80% of buffers remain untouched and clean on disk.
+statement ok
+DELETE FROM vac_db.t WHERE k < 16000 AND (k // 16) % 2 = 0;
+
+statement ok
+VACUUM vac_db.t;
+
+statement ok
+CHECKPOINT vac_db;
+
+# If VACUUM dirtied all clean ART buffers, the checkpoint would nearly double total_blocks.
+query I
+SELECT total_blocks < (SELECT total_blocks FROM initial_blocks) * 1.4
+FROM pragma_database_size() WHERE database_name = 'vac_db';
+----
+1
+
+statement ok
+DETACH vac_db;
+
+statement ok
+ATTACH '{TEST_DIR}/test_art_vacuum_clean_buffers.db' AS vac_db (vacuum_rebuild_indexes 0);
+
+query I
+SELECT count(*) FROM vac_db.t;
+----
+92000
+
+query TT
+EXPLAIN ANALYZE SELECT count(*) FROM vac_db.t WHERE g = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+query I
+SELECT count(*) FROM vac_db.t WHERE g = 1;
+----
+16
+
+query I
+SELECT count(*) FROM vac_db.t WHERE g = 6249;
+----
+16
+
+# Verify surviving keys remain enforced in the prefix-heavy unique index (both in vacuumed range and cold).
+statement error
+INSERT INTO vac_db.t VALUES (16, 1);
+----
+Constraint Error
+
+statement error
+INSERT INTO vac_db.t VALUES (99998, 6249);
+----
+Constraint Error
+
+# Deleted key can be re-inserted cleanly.
+statement ok
+INSERT INTO vac_db.t VALUES (0, 0);
+
+query I
+SELECT count(*) FROM vac_db.t WHERE g = 0;
+----
+1

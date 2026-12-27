@@ -262,6 +262,18 @@ SELECT k, fill(v) OVER (ORDER BY k) FROM (VALUES ('1'::DECIMAL(39,0), 1::DECIMAL
 2	2
 3	3
 
+# Keep the midpoint and its neighbors on separate cursor pages with non-inline order keys
+query I
+SELECT fill(v ORDER BY k) OVER ()
+FROM (
+    SELECT (CASE i WHEN 0 THEN 1 WHEN 16384 THEN 2 WHEN 32768 THEN 3 ELSE 4 END || repeat('0', 30))::DECIMAL(39,0) AS k,
+           CASE i WHEN 0 THEN 10 WHEN 16384 THEN NULL WHEN 32768 THEN 30 ELSE 40 END AS v
+    FROM range(32769) t(i)
+)
+QUALIFY v IS NULL;
+----
+20
+
 query II
 SELECT k, fill(v ORDER BY k + k) OVER () FROM (VALUES (1::DECIMAL(38,0), 1), (2, NULL), (3, 3)) t(k, v) ORDER BY k;
 ----

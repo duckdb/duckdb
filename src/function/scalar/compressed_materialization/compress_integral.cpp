@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"

@@ -1,4 +1,6 @@
 #include "duckdb/logging/log_sink.hpp"
+#include "duckdb/common/file_system.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 
 #include "duckdb/common/csv_writer.hpp"
@@ -342,6 +344,10 @@ unique_ptr<BufferedFileWriter> FileLogSink::InitializeFileWriter(DatabaseInstanc
 	} else {
 		flags = FileFlags::FILE_FLAGS_DISABLE_LOGGING | FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_APPEND;
 	}
+#ifdef _WIN32
+	// Let duckdb_logs read the file while it is written
+	flags |= FileLockType::READ_LOCK;
+#endif
 
 	return make_uniq<BufferedFileWriter>(fs, db.GetContext(), path, flags);
 }

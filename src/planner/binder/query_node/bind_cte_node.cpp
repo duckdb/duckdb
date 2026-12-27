@@ -33,6 +33,10 @@ static bool IsSideEffectingQueryNode(QueryNodeType type) {
 }
 
 BoundStatement Binder::BindNode(QueryNode &node) {
+	if (global_binder_state->scoped_macro_barriers.find(node) != global_binder_state->scoped_macro_barriers.end()) {
+		HideEnclosingScopedMacros();
+	}
+	AddScopedMacros(node.cte_map);
 	reference<Binder> current_binder(*this);
 	auto bound_ctes = vector<BoundCTEData>::WithCapacity(node.cte_map.map.size());
 	idx_t dml_cte_count = 0;
@@ -160,6 +164,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 }
 
 BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpressionInfo &statement) {
+	if (ctename.empty()) {
+		// the parser refuses this name, a deserialized statement can still hold it
+		throw BinderException("Empty CTE name not supported");
+	}
 	BoundCTEData result;
 
 	// first recursively visit the materialized CTE operations

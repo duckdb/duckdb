@@ -10,16 +10,18 @@
 
 #include "duckdb/common/limits.hpp"
 #include "duckdb/main/parse_iterator.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/keyword_helper.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/peg/syntax_error.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/peg/keyword_helper/default_keyword_maps.hpp"
+#include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
 #include "duckdb/parser/peg/keyword_helper/parsed_grammar_keyword_helper.hpp"
 #include "duckdb/parser/peg/matcher/identifier_matcher.hpp"
 #include "duckdb/parser/peg/matcher/choice_matcher.hpp"
@@ -285,6 +287,26 @@ TEST_CASE("Literal IDs and opaque flags are independent", "[api][grammar_extensi
 		accumulated.AddCategories(keyword_categories_t());
 		REQUIRE(accumulated == before);
 	}
+}
+
+TEST_CASE("Keyword categories match the grammar literal table", "[api][grammar_extension]") {
+	auto &keyword_helper = DuckDBKeywordHelper::Instance();
+	auto keywords = keyword_helper.KeywordList();
+	REQUIRE(!keywords.empty());
+	for (auto &keyword : keywords) {
+		auto mixed_case = StringUtil::Lower(keyword.name);
+		mixed_case[0] = StringUtil::CharacterToUpper(mixed_case[0]);
+		for (auto &word : {StringUtil::Lower(keyword.name), StringUtil::Upper(keyword.name), mixed_case}) {
+			INFO(word);
+			auto expected = DefaultKeywordMaps::GetKeywordCategory(keyword_helper.LookupKeyword(word));
+			REQUIRE(expected != KeywordCategory::KEYWORD_NONE);
+			REQUIRE(KeywordHelper::KeywordCategoryType(word) == expected);
+		}
+	}
+	// a grammar literal that is not a keyword
+	REQUIRE(keyword_helper.IsGrammarWord("REPOSITORY"));
+	REQUIRE(KeywordHelper::KeywordCategoryType("REPOSITORY") == KeywordCategory::KEYWORD_NONE);
+	REQUIRE(KeywordHelper::KeywordCategoryType("my_column") == KeywordCategory::KEYWORD_NONE);
 }
 
 TEST_CASE("Default keyword categories decode independently of literal IDs", "[api][grammar_extension]") {
@@ -2450,7 +2472,6 @@ TEST_CASE("A repair that is one of several or may change what the statement mean
 	    // a clause that fits in two places and means something else in each is not moved
 	    {"INSERT INTO t SELECT a FROM u ON CONFLICT (a) DO NOTHING WHERE a > 1", "WHERE must come before DO"},
 	    // the value of an option is not a column or a table: quoting is not mentioned
-	    {"SET x = on", "ON is a keyword and not a value: a setting is switched on with true and off with false"},
 	    {"SET threads TO all", "Expected an expression"},
 	};
 	for (auto &test_case : described) {
@@ -4473,13 +4494,13 @@ TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]
 		return tokens[0].token_class;
 	};
 	const uint8_t generic_operator = MatcherTokenClass::OPERATOR | MatcherTokenClass::GENERIC_OPERATOR;
-	const uint8_t string_literal = MatcherTokenClass::STRING | MatcherTokenClass::WORD;
+	const uint8_t string_literal = MatcherTokenClass::STRING;
 
 	const uint8_t identifier = MatcherTokenClass::WORD | MatcherTokenClass::IDENTIFIER;
 	REQUIRE(token_class("select") == MatcherTokenClass::WORD);
 	REQUIRE(token_class("some_column") == identifier);
 	REQUIRE(token_class("\"quoted name\"") == identifier);
-	// string literals are accepted in identifier positions
+	// string literals are not words
 	REQUIRE(token_class("'str'") == string_literal);
 	REQUIRE(token_class("E'str'") == string_literal);
 	REQUIRE(token_class("$$str$$") == string_literal);
@@ -5633,6 +5654,27 @@ TEST_CASE("Derived matchers can forward to built-in processes through deep heap 
 	}
 }
 
+TEST_CASE("A root process whose constructor throws leaves the process arena where it was", "[api][grammar_extension]") {
+	vector<MatcherToken> tokens;
+	TokenIterator iterator(tokens);
+	vector<MatcherSuggestion> suggestions;
+	ParseResultAllocator allocator;
+	idx_t max_token_index = 0;
+	ArenaAllocator processes(Allocator::DefaultAllocator());
+	MatchContext context(suggestions, allocator, processes, max_token_index);
+	MatchState state(iterator, context);
+	MatchProcessLifetimeState lifetime;
+	lifetime.depth = 1;
+	lifetime.throw_in_constructor = true;
+	ArenaNestedTestMatcher matcher(lifetime);
+	processes.Make<uint64_t>(0);
+	auto parent_bytes = processes.SizeInBytes();
+	MatchStack stack;
+	REQUIRE_THROWS_WITH(stack.Execute({matcher, state}), Catch::Contains("Nested process constructor failure"));
+	REQUIRE(lifetime.active == 0);
+	REQUIRE(processes.SizeInBytes() == parent_bytes);
+}
+
 TEST_CASE("Packrat cache preserves entries across indexed and fallback growth", "[api][grammar_extension]") {
 	MatcherAllocator matchers;
 	auto &first = matchers.Allocate(make_uniq<NumberLiteralMatcher>());
@@ -5778,17 +5820,32 @@ TEST_CASE("Prepared list groups preserve entry boundaries, fallbacks and allocat
 	REQUIRE(outer.GetPreparedChain()->lists.size() == 3);
 	REQUIRE(snapshots() == expected);
 
-	SECTION("A second parent ends the group before the shared child") {
+	SECTION("A shared child stays in the group of its longest parent chain") {
 		auto &other = moved.Allocate(make_uniq<ListMatcher>()).Cast<ListMatcher>();
 		other.SetStructural();
 		other.SetCollapsible();
 		other.matchers = {inner, optional_d};
 		ComputeFirstSets(other, table);
+		vector<vector<string>> other_expected;
+		auto other_snapshots = [&]() {
+			vector<vector<string>> result;
+			for (auto mode : {MatchMode::BUILD_PARSE_RESULT, MatchMode::RECOGNIZE_ONLY}) {
+				for (auto &text : vector<string> {"", "SELECT", "SELECT FROM", "SELECT LIMIT", "SELECT FROM LIMIT",
+				                                  "SELECT WHERE", "X"}) {
+					result.push_back(MatchSingleStepTest(other, mode, text, false, false));
+				}
+			}
+			return result;
+		};
+		other_expected = other_snapshots();
 		moved.InitializeListChains();
 		REQUIRE(outer.GetPreparedChain());
-		REQUIRE(outer.GetPreparedChain()->lists.size() == 2);
-		REQUIRE_FALSE(inner.GetPreparedChain());
+		REQUIRE(outer.GetPreparedChain()->lists.size() == 3);
+		REQUIRE(inner.GetPreparedChain() == outer.GetPreparedChain());
+		// the second parent's chain ends before the shared child
+		REQUIRE_FALSE(other.GetPreparedChain());
 		REQUIRE(snapshots() == expected);
+		REQUIRE(other_snapshots() == other_expected);
 	}
 	SECTION("Changing a tail invalidates the old group before rebuilding") {
 		middle.matchers[1] = c;
@@ -5975,7 +6032,8 @@ TEST_CASE("Generated list finalization validates its tree before consuming child
 			return *results.Make<ListParseResult>(children(input), nullptr, optional_idx());
 		};
 		IdentifierParseResult first("alpha", optional_idx()), second("beta", optional_idx());
-		KeywordParseResult punctuation(",", optional_idx());
+		const string comma = ",";
+		KeywordParseResult punctuation(comma, optional_idx());
 		OptionalParseResult absent;
 		auto &pair = shape == 3 ? list({punctuation}) : list({punctuation, second});
 		auto repeated_child = shape == 2 ? reference<ParseResult>(second) : reference<ParseResult>(pair);

@@ -38,12 +38,23 @@ struct CommonTableExpressionInfo;
 class CommonTableExpressionMap {
 public:
 	CommonTableExpressionMap();
+	CommonTableExpressionMap(CommonTableExpressionMap &&other) noexcept;
+	CommonTableExpressionMap &operator=(CommonTableExpressionMap &&other) noexcept;
+	~CommonTableExpressionMap();
 
 	InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>> map;
+	//! Macros defined in the WITH clause (WITH MACRO f(x) AS ...)
+	vector<CommonTableExpressionMacro> macros;
 
 public:
+	//! Whether the WITH clause defines neither CTEs nor macros
+	bool Empty() const {
+		return map.empty() && macros.empty();
+	}
 	string ToString() const;
 	CommonTableExpressionMap Copy() const;
+	//! Throws when the target storage version cannot store the macros
+	const vector<CommonTableExpressionMacro> &GetMacrosForSerialization(Serializer &serializer) const;
 
 	void Serialize(Serializer &serializer) const;
 	static CommonTableExpressionMap Deserialize(Deserializer &deserializer);

@@ -1,4 +1,6 @@
 #include "duckdb/common/sorting/topn_heap.hpp"
+#include "duckdb/execution/execution_context.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/storage/buffer_manager.hpp"

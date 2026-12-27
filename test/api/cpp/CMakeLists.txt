@@ -39,6 +39,7 @@ add_library(
   ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_tokenizer.cpp
   ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_types_values.cpp
   ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_vector.cpp
+  ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_variant.cpp
   ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_virtual_file_system.cpp
   ${CMAKE_SOURCE_DIR}/tools/cpp/tests/test_cpp_api_virtual_catalog.cpp)
 # The tests also call the V2 C API directly, the unstable functions included.

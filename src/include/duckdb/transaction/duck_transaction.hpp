@@ -143,8 +143,8 @@ private:
 	StorageLockKey vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! Map of all sequences that were used during the transaction and the value they had in this transaction
-	reference_map_t<SequenceCatalogEntry, reference<SequenceValue>> sequence_usage;
+	//! The value of each sequence used in this transaction, which the sequence's undo entry points to
+	reference_map_t<SequenceCatalogEntry, unique_ptr<SequenceValue>> sequence_usage;
 	//! Flag to prevent auto-checkpointing inside a checkpoint transaction.
 	atomic<bool> is_checkpoint_transaction {false};
 };

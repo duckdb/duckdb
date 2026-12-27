@@ -101,6 +101,10 @@ public:
 	//! Derive statistics for an expression over one or more input columns
 	static unique_ptr<BaseStatistics> TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
 	                                                             array_ptr<const BaseStatistics> input_stats);
+	//! Derive statistics for an expression over inputs of which some can have unknown (null) statistics
+	static unique_ptr<BaseStatistics>
+	TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
+	                           const vector<optional_ptr<const BaseStatistics>> &input_stats);
 	//! Check if an expression tree contains an internal function with the given name
 	static bool ContainsInternalFunction(const Expression &expr, const string &func_name);
 	//! Check the full expression tree, including optional bind data, for any internal table-filter function

@@ -281,3 +281,20 @@ TEST_CASE("A named argument passed twice matches no overload", "[api][function_b
 	REQUIRE(selection.GetError().Cast<FunctionBindError::DuplicateArgument>().argument == 1);
 	REQUIRE(StringUtil::Contains(GetErrorMessage(selection), "Duplicate named argument"));
 }
+
+TEST_CASE("A parameter value cast to an aggregate state keeps the state type", "[api][function_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto result = con.Query("SELECT list(k ORDER BY i) EXPORT_STATE, list(k COLLATE nocase ORDER BY i) EXPORT_STATE "
+	                        "FROM (VALUES (1, 'A')) t(i, k)");
+	REQUIRE_NO_FAIL(*result);
+	auto chunk = result->Fetch();
+	auto target = chunk->GetValue(1, 0).type();
+	con.BeginTransaction();
+	auto value = FunctionBinder::CastToParameterType(*con.context, chunk->GetValue(0, 0), target);
+	REQUIRE(value.type().EqualsIncludingCollation(target));
+	auto any_value =
+	    FunctionBinder::CastToParameterType(*con.context, chunk->GetValue(0, 0), LogicalType::LIST(LogicalType::ANY));
+	REQUIRE(any_value.type() == chunk->GetValue(0, 0).type());
+	con.Rollback();
+}
