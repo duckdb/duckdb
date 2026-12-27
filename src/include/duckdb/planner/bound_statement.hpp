@@ -29,9 +29,6 @@ struct ExtraBoundInfo {
 	vector<unique_ptr<ParsedExpression>> original_expressions;
 	//! The first result column of every original expression: an UNNEST of a struct expands to several columns
 	vector<idx_t> original_expression_columns;
-	//! Whether an original expression needs the rows of its SELECT: an aggregate, GROUPING, a window function,
-	//! UNNEST, a correlated subquery or a volatile function
-	vector<bool> original_expression_needs_rows;
 };
 
 struct BoundStatement {

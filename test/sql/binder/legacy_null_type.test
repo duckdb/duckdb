@@ -23,3 +23,10 @@ statement error
 SELECT * FROM query_table(NULL);
 ----
 Binder Error: Cannot use NULL as function argument
+
+# a set operation ORDER BY that is evaluated over the result keeps the NULL column type
+query I
+SELECT coalesce(x, 'a') FROM (SELECT NULL AS x UNION ALL SELECT NULL ORDER BY x IS NULL)
+----
+a
+a

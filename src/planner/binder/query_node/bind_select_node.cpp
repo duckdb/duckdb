@@ -39,8 +39,6 @@
 #include "duckdb/common/enums/dialect_compatibility_mode.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/main/settings/sql.hpp"
-#include "duckdb/planner/expression/bound_subquery_expression.hpp"
-#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -597,43 +595,6 @@ Identifier Binder::GetExpressionName(const ParsedExpression &expr) {
 	return expr.GetName();
 }
 
-// whether a bound select item needs the rows of its SELECT, so that it cannot be computed again over other rows
-static bool NeedsSelectRows(const Expression &expr, const BoundSelectNode &node) {
-	if (expr.IsVolatile()) {
-		return true;
-	}
-	switch (expr.GetExpressionClass()) {
-	case ExpressionClass::BOUND_COLUMN_REF: {
-		auto &colref = expr.Cast<BoundColumnRefExpression>();
-		if (colref.Depth() > 0) {
-			return false;
-		}
-		auto table_index = colref.Binding().table_index;
-		if (table_index == node.aggregate_index || table_index == node.groupings_index ||
-		    table_index == node.window_index) {
-			return true;
-		}
-		for (auto &unnest : node.unnests.SelectList()) {
-			if (table_index == unnest.second.index) {
-				return true;
-			}
-		}
-		return false;
-	}
-	case ExpressionClass::BOUND_SUBQUERY:
-		if (expr.Cast<BoundSubqueryExpression>().IsCorrelated()) {
-			return true;
-		}
-		break;
-	default:
-		break;
-	}
-	bool needs_rows = false;
-	ExpressionIterator::EnumerateChildren(
-	    expr, [&](const Expression &child) { needs_rows = needs_rows || NeedsSelectRows(child, node); });
-	return needs_rows;
-}
-
 BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from_table) {
 	D_ASSERT(from_table.plan);
 	D_ASSERT(!statement.from_table);
@@ -812,7 +773,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	vector<idx_t> group_by_all_indexes;
 	vector<Identifier> new_names;
 	vector<LogicalType> internal_sql_types;
-	vector<bool> needs_rows;
 
 	for (idx_t i = 0; i < statement.select_list.size(); i++) {
 		bool is_window = statement.select_list[i]->IsWindow();
@@ -837,11 +797,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		    statement.aggregate_handling == AggregateHandling::FORCE_AGGREGATES && is_original_column;
 		result.bound_column_count++;
 
-		if (i < result.column_count) {
-			// an expanded UNNEST of a struct needs the rows as well
-			needs_rows.push_back(expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED ||
-			                     NeedsSelectRows(*expr, result));
-		}
 		if (expr->GetExpressionType() == ExpressionType::BOUND_EXPANDED) {
 			if (!is_original_column) {
 				throw BinderException("UNNEST of struct cannot be used in ORDER BY/DISTINCT ON clause");
@@ -1016,7 +971,6 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		result_statement.extra_info.original_expression_columns.push_back(result.bind_state.GetFinalIndex(i));
 	}
 	result_statement.extra_info.original_expressions = std::move(result.bind_state.original_expressions);
-	result_statement.extra_info.original_expression_needs_rows = std::move(needs_rows);
 	return result_statement;
 }
 

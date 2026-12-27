@@ -18,6 +18,9 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/planner/expression_binder.hpp"
+#include "duckdb/planner/expression_binder/where_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/common/error_data.hpp"
 
 namespace duckdb {
 
@@ -314,6 +317,8 @@ struct SetOpModifierResolution {
 	vector<reference<const ParsedExpression>> by_position;
 	// expressions that only a later leaf selects: evaluated over the result if they can be, else they stay that column
 	vector<reference<const ParsedExpression>> later_leaf_matches;
+	// expressions that only a later leaf selects and that are evaluated over the result
+	vector<reference<const ParsedExpression>> over_result;
 };
 
 static bool Contains(const vector<reference<const ParsedExpression>> &list, const ParsedExpression &expr) {
@@ -359,67 +364,43 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 	return resolution;
 }
 
-// whether every column that an expression reads in a leaf has the type of the result column with that name
-static bool ColumnTypesMatchResult(const ParsedExpression &expr, Binder &binder, const vector<Identifier> &names,
-                                   const vector<LogicalType> &types) {
-	bool types_match = true;
-	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(expr, [&](const ColumnRefExpression &colref) {
-		auto &column_name = colref.GetColumnName();
-		auto result_column = std::find(names.begin(), names.end(), column_name);
-		auto bindings = binder.bind_context.GetMatchingBindings(column_name);
-		column_t index;
-		if (result_column == names.end() || bindings.size() != 1 ||
-		    !bindings[0].get().TryGetBindingIndex(column_name, index)) {
-			types_match = false;
-			return;
+// whether an expression can be evaluated over the result of a set operation: it binds over the columns of the result
+// one row at a time, reads at least one of them and nothing else, and is not volatile
+static bool BindsOverResult(ClientContext &context, Binder &parent, const vector<Identifier> &names,
+                            const vector<LogicalType> &types, const ParsedExpression &expr) {
+	auto binder = Binder::CreateBinder(context, &parent);
+	Identifier alias("unnamed_subquery");
+	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
+	binder->bind_context.AddGenericBinding(binder->GenerateTableIndex(), alias, column_names, types);
+	unique_ptr<Expression> bound;
+	try {
+		auto copy = expr.Copy();
+		ExpressionBinder::QualifyColumnNames(*binder, copy);
+		// aggregates, window functions and UNNEST are errors in a WHERE clause
+		WhereBinder row_binder(*binder, context);
+		auto bind_result = row_binder.Bind(*copy, 0);
+		if (bind_result.HasError()) {
+			return false;
 		}
-		auto &column_types = bindings[0].get().GetColumnTypes();
-		auto result_index = NumericCast<idx_t>(result_column - names.begin());
-		if (index >= column_types.size() || column_types[index] != types[result_index]) {
-			types_match = false;
-		}
-	});
-	return types_match;
-}
-
-// whether a leaf that selects an expression keeps it as its own column: the binder of the leaf recorded that it needs
-// the rows of the leaf (e.g. an aggregate), or a column it reads has another type than the result column
-static bool LeafKeepsColumn(const ParsedExpression &expr, BoundStatement &stmt, Binder &binder,
-                            const vector<Identifier> &names, const vector<LogicalType> &types) {
-	auto &info = stmt.extra_info;
-	if (info.setop_type != SetOperationType::NONE) {
-		for (idx_t i = 0; i < info.bound_children.size(); i++) {
-			if (LeafKeepsColumn(expr, info.bound_children[i], *info.child_binders[i], names, types)) {
-				return true;
-			}
+		bound = std::move(bind_result.expression);
+	} catch (const std::exception &ex) {
+		// e.g. a function without an overload for the types of the result, or a macro only a leaf defines
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::BINDER && error.Type() != ExceptionType::CATALOG) {
+			throw;
 		}
 		return false;
 	}
-	auto &needs_rows = info.original_expression_needs_rows;
-	if (needs_rows.size() != info.original_expressions.size()) {
-		// nothing is known about this leaf
-		return true;
-	}
-	// the select list of the leaf is qualified by its binder
-	auto copy = expr.Copy();
-	ExpressionBinder::QualifyColumnNames(binder, copy);
-	bool selects_expression = false;
-	for (idx_t i = 0; i < needs_rows.size(); i++) {
-		if (info.original_expressions[i]->Equals(*copy)) {
-			if (needs_rows[i]) {
-				return true;
-			}
-			selects_expression = true;
+	bool reads_result = false;
+	bool reads_outer = !binder->correlated_columns.empty();
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*bound, [&](const BoundColumnRefExpression &colref) {
+		if (colref.Depth() == 0) {
+			reads_result = true;
+		} else {
+			reads_outer = true;
 		}
-	}
-	return selects_expression && !ColumnTypesMatchResult(expr, binder, names, types);
-}
-
-static bool HasColumnRef(const ParsedExpression &expr) {
-	bool has_column = false;
-	ParsedExpressionIterator::VisitExpression<ColumnRefExpression>(
-	    expr, [&](const ColumnRefExpression &) { has_column = true; });
-	return has_column;
+	});
+	return reads_result && !reads_outer && !bound->IsVolatile();
 }
 
 // whether an expression only refers to columns of the result of the set operation, by their name
@@ -437,6 +418,9 @@ static bool OnlyResultColumns(const ParsedExpression &expr, const vector<Identif
 // means the same over the result of the set operation
 static void ReplaceByPosition(OrderBinder &order_binder, const vector<Identifier> &names,
                               const SetOpModifierResolution &resolution, unique_ptr<ParsedExpression> &expr) {
+	if (Contains(resolution.over_result, *expr)) {
+		return;
+	}
 	if (Contains(resolution.by_position, *expr)) {
 		// a leaf selects it: an ambiguous position over the columns of the result is evaluated over the result
 		if (OnlyResultColumns(*expr, names) && order_binder.ProjectionIsAmbiguous(*expr)) {
@@ -581,15 +565,11 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 		resolution.later_leaf_matches.clear();
 	}
 	// the result names come from the leaves that name the result, so an expression over them that only another leaf
-	// selects means the value over the result, unless that leaf keeps it as its column
+	// selects means its value over the result, if it can be computed there
 	for (auto &expr : resolution.later_leaf_matches) {
-		bool keeps_column = false;
-		for (idx_t i = 0; i < result.bound_children.size() && !keeps_column; i++) {
-			keeps_column = LeafKeepsColumn(expr.get(), result.bound_children[i], *result.child_binders[i], result.names,
-			                               result.types);
-		}
-		if (!keeps_column && HasColumnRef(expr.get()) && OnlyResultColumns(expr.get(), result.names)) {
+		if (BindsOverResult(context, *this, result.names, result.types, expr.get())) {
 			resolution.needs_result = true;
+			resolution.over_result.push_back(expr);
 		} else {
 			resolution.by_position.push_back(expr);
 		}
