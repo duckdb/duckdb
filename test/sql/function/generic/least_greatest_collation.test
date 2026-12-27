@@ -2,7 +2,7 @@
 # description: Test LEAST/GREATEST follow the collation of their argument type and return the original argument
 # group: [generic]
 
-# equal under the collation: the first argument is returned unchanged
+# Equal under the collation. The first argument is returned unchanged.
 query IIII
 SELECT least(INTERVAL 30 DAY, INTERVAL 1 MONTH), least(INTERVAL 1 MONTH, INTERVAL 30 DAY),
        least('A' COLLATE nocase, 'a'), least('a' COLLATE nocase, 'A')
@@ -127,3 +127,21 @@ SELECT name, count(*) OVER () AS n FROM v_people WHERE least(name COLLATE nocase
 ----
 Zoe	2
 nina	2
+
+# All-NULL STRUCT, VARIANT, and ARRAY rows must propagate NULL to children.
+statement ok
+CREATE TABLE nulls(a STRUCT(b BIT, n INT), b STRUCT(b BIT, n INT), v VARIANT, w VARIANT, x BIT[2], y BIT[2]);
+
+statement ok
+INSERT INTO nulls VALUES (NULL, NULL, NULL, NULL, NULL, NULL);
+
+query IIII
+SELECT least(a, b), greatest(a, b).n, least(v, w), greatest(x, y)[1] FROM nulls;
+----
+NULL	NULL	NULL	NULL
+
+# Mixed collations in nested structs with INTERVAL use the common collated type.
+query I
+SELECT least({'s': 'B', 'i': INTERVAL 1 DAY}, {'s': 'a' COLLATE nocase, 'i': INTERVAL 1 DAY});
+----
+{'s': a, 'i': 1 day}

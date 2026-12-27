@@ -12,6 +12,8 @@
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -212,11 +214,11 @@ static bool SortKeyOrderDiffers(const LogicalType &type) {
 struct LeastGreatestNestedState : public FunctionLocalState {
 	LeastGreatestNestedState(ClientContext &context, const BoundFunctionExpression &expr) : executor(context) {
 		auto &children = expr.GetChildren();
+		auto &common_type = expr.GetReturnType();
 		vector<LogicalType> key_types;
 		for (idx_t i = 0; i < children.size(); i++) {
-			auto &type = children[i]->GetReturnType();
-			unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(type, i);
-			collated = ExpressionBinder::PushCollation(context, key, type) || collated;
+			unique_ptr<Expression> key = make_uniq<BoundReferenceExpression>(common_type, i);
+			collated = ExpressionBinder::PushCollation(context, key, common_type) || collated;
 			key_types.push_back(key->GetReturnType());
 			keys.push_back(std::move(key));
 		}
@@ -431,10 +433,9 @@ void LeastGreatestCollationFunction(DataChunk &args, ExpressionState &state, Vec
 		}
 	}
 
-	auto &result_mask = FlatVector::ValidityMutable(result);
 	for (idx_t i = 0; i < count; i++) {
 		if (winners[i] == DConstants::INVALID_INDEX) {
-			result_mask.SetInvalid(i);
+			FlatVector::SetNull(result, i, true);
 			continue;
 		}
 		auto values = FlatVector::GetData<string_t>(lstate.value_keys.data[winners[i]]);
@@ -650,6 +651,19 @@ unique_ptr<FunctionData> LeastGreatestBind(BindScalarFunctionInput &input) {
 	return make_uniq<LeastGreatestCollationData>(std::move(collation));
 }
 
+unique_ptr<ParsedExpression> LeastGreatestUnbind(FunctionUnbindInput &input) {
+	auto &expression = input.expression;
+	auto collation = StringType::GetCollation(expression.GetReturnType());
+	if (collation.empty()) {
+		return nullptr;
+	}
+	for (auto &child : input.children) {
+		child = make_uniq<CollateExpression>(collation, std::move(child));
+	}
+	return make_uniq<FunctionExpression>(expression.Function().GetDefinition()->GetQualifiedName(),
+	                                     std::move(input.children));
+}
+
 template <class OP>
 ScalarFunction GetLeastGreatestFunction() {
 	ScalarFunction fun({{"arg1", LogicalType::ANY}}, LogicalType::ANY, nullptr, nullptr,
@@ -659,6 +673,7 @@ ScalarFunction GetLeastGreatestFunction() {
 	fun.SetBindCallback(LeastGreatestBind<OP>);
 	fun.SetSerializeCallback(LeastGreatestCollationSerialize);
 	fun.SetDeserializeCallback(LeastGreatestCollationDeserialize<OP>);
+	fun.SetUnbindCallback(LeastGreatestUnbind);
 	return fun;
 }
 
