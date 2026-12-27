@@ -494,6 +494,20 @@ SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_untyped_null.parquet
 ----
 2049	9
 
+# an untyped NULL field supplies the validity where the file has no other field
+statement ok
+COPY (SELECT * FROM (VALUES (1, {'n': NULL}), (2, NULL)) r(a, s)) TO '{TEST_DIR}/missing_extract_only_untyped_null.parquet'
+
+query II
+SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_only_untyped_null.parquet', schema := MAP {
+	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
+	's': {name: 's', type: 'STRUCT(x INTEGER)', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9}}}
+}) ORDER BY a
+----
+1	9
+2	NULL
+
 # bad and u are not text, so with binary_as_string these pass only where none of them is read
 statement ok
 COPY (SELECT * FROM (VALUES (1, {'p': 1, 'l': [{'bad': '\xFF'::BLOB, 'z': 1}]},
@@ -502,7 +516,7 @@ COPY (SELECT * FROM (VALUES (1, {'p': 1, 'l': [{'bad': '\xFF'::BLOB, 'z': 1}]},
 	{'p': 1, 't': {'bad': '\xFF'::BLOB, 'z': 1}}), (2, NULL, NULL, NULL, NULL)) r(a, s, u, v, w))
 	TO '{TEST_DIR}/missing_extract_listed_collection.parquet'
 
-# a list is read whole, so a plain field supplies the validity before a listed list of structs
+# of a listed list of structs only a field that the schema lists is read
 query II
 SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.parquet', schema := MAP {
 	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
@@ -516,7 +530,7 @@ SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.pa
 1	9
 2	NULL
 
-# the same before a listed map whose values are structs
+# the same for a listed map whose values are structs
 query II
 SELECT a, u.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.parquet', schema := MAP {
 	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
@@ -531,7 +545,7 @@ SELECT a, u.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.pa
 1	9
 2	NULL
 
-# the same before a listed struct that holds only such a list
+# the same for a listed struct that holds only such a list
 query II
 SELECT a, v.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.parquet', schema := MAP {
 	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
@@ -546,7 +560,7 @@ SELECT a, v.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.pa
 1	9
 2	NULL
 
-# the same before a listed struct whose fields the schema does not define
+# the same for a listed struct whose fields the schema does not define
 query II
 SELECT a, w.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.parquet', schema := MAP {
 	'a': {name: 'a', type: 'INTEGER', default_value: NULL, children: NULL},
@@ -562,6 +576,64 @@ statement error
 SELECT s.l FROM read_parquet('{TEST_DIR}/missing_extract_listed_collection.parquet', binary_as_string := true)
 ----
 <REGEX>:.*Invalid string encoding.*
+
+# p is not text and the schema leaves it out, so this passes only where the listed list of structs is read
+statement ok
+COPY (SELECT {'p': '\xFF'::BLOB, 'l': [{'z': 1}]} AS s) TO '{TEST_DIR}/missing_extract_beside_list.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_beside_list.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, l STRUCT(z BIGINT)[])', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9, children: NULL},
+		'l': {name: 'l', type: 'STRUCT(z BIGINT)[]', default_value: NULL, children: MAP {
+			'element': {name: 'element', type: 'STRUCT(z BIGINT)', default_value: NULL, children: MAP {
+				'z': {name: 'z', type: 'BIGINT', default_value: NULL}}}}}}}
+}, binary_as_string := true)
+----
+9
+
+# p is not text and lies within the listed list, so this passes only where the list is not read whole
+statement ok
+COPY (SELECT {'l': [{'p': '\xFF'::BLOB, 'z': 1}]} AS s) TO '{TEST_DIR}/missing_extract_inside_list.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_inside_list.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, l STRUCT(z BIGINT)[])', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9, children: NULL},
+		'l': {name: 'l', type: 'STRUCT(z BIGINT)[]', default_value: NULL, children: MAP {
+			'element': {name: 'element', type: 'STRUCT(z BIGINT)', default_value: NULL, children: MAP {
+				'z': {name: 'z', type: 'BIGINT', default_value: NULL}}}}}}}
+}, binary_as_string := true)
+----
+9
+
+# p is not text, so this passes only where the listed struct whose fields the schema does not define is read
+statement ok
+COPY (SELECT {'p': '\xFF'::BLOB, 't': {'z': 1}} AS s) TO '{TEST_DIR}/missing_extract_beside_struct.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_beside_struct.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, t STRUCT(z INTEGER))', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9},
+		't': {name: 't', type: 'STRUCT(z INTEGER)', default_value: NULL}}}
+}, binary_as_string := true)
+----
+9
+
+# w stands for a wide text and is not text here, so this passes only where the listed list is read in its place
+statement ok
+COPY (SELECT {'w': '\xFF'::BLOB, 'l': [{'z': i}]} AS s FROM range(3) t(i)) TO '{TEST_DIR}/missing_extract_wide_text.parquet'
+
+query I
+SELECT sum(s.x) FROM read_parquet('{TEST_DIR}/missing_extract_wide_text.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, l STRUCT(z BIGINT)[])', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9, children: NULL},
+		'l': {name: 'l', type: 'STRUCT(z BIGINT)[]', default_value: NULL, children: MAP {
+			'element': {name: 'element', type: 'STRUCT(z BIGINT)', default_value: NULL, children: MAP {
+				'z': {name: 'z', type: 'BIGINT', default_value: NULL}}}}}}}
+}, binary_as_string := true)
+----
+27
 
 # bad is not text, so with binary_as_string this passes only where it is not read
 statement ok
