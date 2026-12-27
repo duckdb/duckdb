@@ -10,7 +10,7 @@ namespace duckdb {
 // Folding Operations
 //-------------------------------------------------------------------------
 //! Shorter arrays are summed in order, because adding up the partial sums can cost more than they save
-static constexpr idx_t ARRAY_FOLD_MIN_LANES_COUNT = 128;
+static constexpr idx_t ARRAY_FOLD_MIN_LANES_COUNT = 96;
 
 //! Folds the element pairs into a single sum in order
 template <class OP, class TYPE>
@@ -41,8 +41,9 @@ static DUCKDB_NOINLINE TYPE ArrayFoldLanes(const TYPE *lhs_data, const TYPE *rhs
 		}
 	}
 	TYPE result = 0;
-	for (idx_t lane = 0; lane < LANES; lane++) {
-		result += lanes[lane];
+	// adding the halves together first shortens the chain of dependent additions
+	for (idx_t lane = 0; lane < LANES / 2; lane++) {
+		result += lanes[lane] + lanes[lane + LANES / 2];
 	}
 	for (; i < count; i++) {
 		OP::Accumulate(result, lhs_data[i], rhs_data[i]);

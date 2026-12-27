@@ -4,7 +4,7 @@
 
 foreach type FLOAT DOUBLE
 
-foreach size 3 127 128 205
+foreach size 3 95 96 205
 
 statement ok
 CREATE OR REPLACE TABLE elements AS
