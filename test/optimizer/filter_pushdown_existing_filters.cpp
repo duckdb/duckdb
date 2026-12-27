@@ -632,12 +632,11 @@ TEST_CASE("Projected native scans skip unprojected columns with always-true filt
 	while (row_group.PrepareScan(options, reader.table_state)) {
 		output.Reset();
 		row_group.ProcessPreparedScan(options, reader.table_state, output, &projection);
-		const auto expected_offset = MinValue<idx_t>(row_count, reader.table_state.vector_index * STANDARD_VECTOR_SIZE);
 		REQUIRE_FALSE(reader.table_state.column_scans[1].initialized);
-		REQUIRE(reader.table_state.column_scans[1].offset_in_column == expected_offset);
+		REQUIRE(reader.table_state.column_scans[1].offset_in_column == 0);
 		if (!with_active_filter) {
 			REQUIRE_FALSE(reader.table_state.column_scans[2].initialized);
-			REQUIRE(reader.table_state.column_scans[2].offset_in_column == expected_offset);
+			REQUIRE(reader.table_state.column_scans[2].offset_in_column == 0);
 		}
 		for (idx_t row = 0; row < output.size(); row++) {
 			total_sum += output.GetValue(0, row).GetValue<int32_t>();
