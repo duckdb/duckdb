@@ -125,3 +125,22 @@ query I
 SELECT list_transform([{'a': {'b': -4}}], lambda x: x.a.b.abs()) FROM x.a;
 ----
 [42]
+
+# A scalar lambda parameter can share its name with an enclosing table.
+query I
+SELECT (SELECT list_transform([1, 2], lambda t: t + t.f.abs()))
+FROM (VALUES (-10)) t(f);
+----
+[11, 12]
+
+query I
+SELECT list_transform(l, lambda x: x.a.abs())
+FROM (VALUES ([{'a': -1}])) v(l)
+GROUP BY list_transform(l, lambda x: abs(x.a));
+----
+[1]
+
+query I
+SELECT 1 WHERE [x.a.array_append(2) FOR x IN [{'a': [1]}]][1] = [1, 2];
+----
+1
