@@ -58,3 +58,15 @@ SELECT x = ANY (SELECT y FROM rhs_differ),
 FROM lhs;
 ----
 NULL	false
+
+# a NULL member under another tag: the tags differ, so nothing is unknown
+statement ok
+CREATE TABLE rhs_other_tag AS SELECT union_value(str := NULL::VARCHAR)::UNION(num INT, str VARCHAR) AS y;
+
+query III
+SELECT x IN (SELECT y FROM rhs_other_tag),
+       x NOT IN (SELECT y FROM rhs_other_tag),
+       x = ALL (SELECT y FROM rhs_other_tag)
+FROM lhs;
+----
+false	true	false
