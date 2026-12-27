@@ -126,3 +126,28 @@ query II
 EXPLAIN (FORMAT JSON) SELECT g, 'tag' AS k FROM t ORDER BY h;
 ----
 physical_plan	<!REGEX>:.*"name":\s*"ORDER_BY".*"name":\s*"PROJECTION".*
+
+# The constant is added above the join, not carried through it.
+query II
+EXPLAIN WITH s AS (SELECT g + 1 AS a, 'shopify' AS source FROM t)
+SELECT source, count(*) FROM t JOIN s ON g = a GROUP BY source;
+----
+physical_plan	<!REGEX>:.*Hash Join.*(source|shopify).*
+
+# EXECUTE runs the plan that PREPARE stored, EXPLAIN EXECUTE makes a new one.
+statement ok
+SET enable_profiling='json';
+
+statement ok
+SET profiling_output='{TEST_DIR}/ins_stmt.json';
+
+statement ok
+EXECUTE ins_stmt(1, 'x');
+
+statement ok
+SET enable_profiling='no_output';
+
+query II
+SELECT content LIKE '%"INSERT"%', content LIKE '%"PROJECTION"%' FROM read_text('{TEST_DIR}/ins_stmt.json');
+----
+true	false

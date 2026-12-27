@@ -67,6 +67,7 @@ static bool PreservesPassthroughOnly(const LogicalOperator &op) {
 	case LogicalOperatorType::LOGICAL_INSERT:
 	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
 	case LogicalOperatorType::LOGICAL_EXPLAIN:
+	case LogicalOperatorType::LOGICAL_PREPARE:
 		return true;
 	default:
 		return false;
@@ -74,22 +75,30 @@ static bool PreservesPassthroughOnly(const LogicalOperator &op) {
 }
 
 static bool KeepPassthroughReferences(const LogicalOperator &op, bool only_passed_through) {
-	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.empty()) {
+	if (!only_passed_through || op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.empty()) {
 		return false;
 	}
-	// A projection that computes anything cannot become an identity projection.
-	for (auto &expr : op.expressions) {
-		if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+	// A projection that computes, reorders, or repeats columns cannot become an identity projection.
+	for (idx_t i = 0; i < op.expressions.size(); i++) {
+		if (op.expressions[i]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			return false;
+		}
+		auto &curr = op.expressions[i]->Cast<BoundColumnRefExpression>();
+		if (curr.Depth() != 0) {
+			return false;
+		}
+		if (i > 0) {
+			auto &prev = op.expressions[i - 1]->Cast<BoundColumnRefExpression>();
+			if (curr.Binding().table_index != prev.Binding().table_index ||
+			    curr.Binding().column_index <= prev.Binding().column_index) {
+				return false;
+			}
 		}
 	}
 	switch (op.children[0]->type) {
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		// Later optimizers can follow the reference to the constant below.
-		return true;
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-		// Later optimizers do not look into VALUES.
-		return only_passed_through;
+		return true;
 	default:
 		// A sort or a join would have to carry the constant column.
 		return false;
