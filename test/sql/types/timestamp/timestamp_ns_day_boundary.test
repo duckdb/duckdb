@@ -154,4 +154,14 @@ SELECT date_trunc('foo', c) FROM (SELECT NULL::{type} AS c WHERE false)
 ----
 <REGEX>:.*Conversion Error.*"foo" not recognized.*
 
+# parts that cannot be truncated to are rejected without rows too
+foreach part era timezone timezone_hour timezone_minute
+
+statement error
+SELECT date_trunc('{part}', c) FROM (SELECT NULL::{type} AS c WHERE false)
+----
+<REGEX>:.*Not implemented Error.*Specifier type not implemented.*
+
+endloop
+
 endloop

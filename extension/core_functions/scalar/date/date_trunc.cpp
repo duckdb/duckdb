@@ -611,7 +611,8 @@ unique_ptr<FunctionData> DateTruncBind(BindScalarFunctionInput &input) {
 		bound_function.SetStatisticsCallback(DateTruncStats<date_t, timestamp_t>(part_code));
 		break;
 	case LogicalType::TIMESTAMP_NS:
-		// the statistics callback of the overload does not depend on the part
+		// the statistics callback of the overload does not depend on the part, this only rejects unsupported parts
+		DateTruncStats<timestamp_t, timestamp_t>(part_code);
 		break;
 	default:
 		throw NotImplementedException("Temporal argument type for DATETRUNC");

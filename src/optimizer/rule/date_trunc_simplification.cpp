@@ -11,6 +11,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/filter/constant_filter_combiner.hpp"
 #include "duckdb/optimizer/matcher/expression_matcher.hpp"
 #include "duckdb/optimizer/expression_rewriter.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
@@ -72,18 +73,6 @@ static bool TruncatesInSessionTimeZone(LogicalTypeId type) {
 
 static bool IsNanosecondTimestamp(LogicalTypeId type) {
 	return type == LogicalTypeId::TIMESTAMP_NS || type == LogicalTypeId::TIMESTAMP_TZ_NS;
-}
-
-static bool IsOrderingComparison(ExpressionType type) {
-	switch (type) {
-	case ExpressionType::COMPARE_LESSTHAN:
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-	case ExpressionType::COMPARE_GREATERTHAN:
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		return true;
-	default:
-		return false;
-	}
 }
 
 static bool TruncatesToSecondOrFiner(DatePartSpecifier part) {
@@ -185,7 +174,9 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 	// date_trunc preserves temporal infinities, so only remove the function call.
 	if (IsInfinity(rhs.GetValue())) {
 		// The smallest nanosecond timestamp sorts below -infinity, but truncates to a value above it.
-		if (IsNanosecondTimestamp(column_part.GetReturnType().id()) && IsOrderingComparison(rhs_comparison_type) &&
+		const bool is_ordering = ConstantFilterCombiner::IsLowerBound(rhs_comparison_type) ||
+		                         ConstantFilterCombiner::IsUpperBound(rhs_comparison_type);
+		if (IsNanosecondTimestamp(column_part.GetReturnType().id()) && is_ordering &&
 		    rhs.GetValue() == Value::NegativeInfinity(rhs.GetValue().type())) {
 			return nullptr;
 		}
