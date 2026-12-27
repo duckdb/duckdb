@@ -540,7 +540,7 @@ vector<SimplifiedToken> Parser::TokenizeError(const string &error_msg) {
 }
 
 KeywordCategory Parser::ToKeywordCategory(const string &text) {
-	return DuckDBKeywordHelper::Instance().GetKeywordCategory(text);
+	return DuckDBKeywordHelper::GetKeywordCategory(text);
 }
 
 KeywordCategory Parser::IsKeyword(const string &text) {

@@ -182,7 +182,8 @@ unique_ptr<ListComprehensionMatch> MatchListComprehensionRewrite(ClientContext &
 		return nullptr;
 	}
 	auto &struct_pack = inner_lambda->Cast<BoundFunctionExpression>();
-	if (!IsStructPack(struct_pack)) {
+	// The rewrite discards any fields other than filter and result.
+	if (!IsStructPack(struct_pack) || struct_pack.GetChildren().size() != 2) {
 		return nullptr;
 	}
 	auto filter_expr = FindStructPackChildByName(struct_pack, "filter");
