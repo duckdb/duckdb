@@ -96,9 +96,17 @@ FROM (VALUES ('a'), ('b')) t(k);
 ----
 9
 
-# A genuine enclosing table reference still determines the aggregate owner.
+# A lambda field takes precedence over a matching column of an enclosing table.
 query I
-SELECT (SELECT sum(list_transform([1], lambda t: (t.j -> 'a')::INT)[1]))
+SELECT (SELECT sum([(t.j -> 'a')::INTEGER FOR t IN [{'j': '{"a": 20}'::JSON}]][1]))
+FROM (VALUES ('{"a": 1}'::JSON), ('{"a": 2}'::JSON)) t(j);
+----
+20
+20
+
+# An unrelated parameter leaves the enclosing column visible.
+query I
+SELECT (SELECT sum(list_transform([1], lambda x: (t.j -> 'a')::INT)[1]))
 FROM (VALUES ('{"a":2}'::JSON), ('{"a":5}'::JSON)) t(j);
 ----
 7

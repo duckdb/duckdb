@@ -182,16 +182,14 @@ namespace {
 //! Only an arrow passed directly to a possible lambda slot can introduce parameters.
 class ScopeColumnCollector {
 public:
-	ScopeColumnCollector(ExpressionBinder &scope_p, ClientContext &context)
-	    : scope(scope_p), qualifier(scope.CreateColumnQualifier()),
-	      syntax(Settings::Get<LambdaSyntaxSetting>(context)) {
+	ScopeColumnCollector(unique_ptr<ColumnQualifier> qualifier_p, ClientContext &context)
+	    : qualifier(std::move(qualifier_p)), syntax(Settings::Get<LambdaSyntaxSetting>(context)) {
 	}
 
 	vector<const_reference<ColumnRefExpression>> columns;
 
 private:
 	enum class ArrowMode : uint8_t { JSON, LAMBDA };
-	ExpressionBinder &scope;
 	unique_ptr<ColumnQualifier> qualifier;
 	LambdaSyntax syntax;
 	vector<identifier_set_t> lambda_params;
@@ -212,16 +210,8 @@ private:
 		if (!ref.IsQualified() || !LambdaExpression::IsLambdaParameter(lambda_params, ref.ColumnNames()[0])) {
 			return false;
 		}
-		// A real table qualification can still bind if the parameter lacks the field.
-		if (qualifier->HasTableColumn(ref)) {
-			return false;
-		}
-		for (idx_t depth = 1; depth < scope.ScopeCount(); depth++) {
-			if (scope.ScopeAt(depth).CreateColumnQualifier()->HasTableColumn(ref)) {
-				return false;
-			}
-		}
-		return true;
+		// Only a table in the current scope takes precedence over a lambda parameter.
+		return !qualifier->HasTableColumn(ref);
 	}
 
 	void CollectFunction(const FunctionExpression &function) {
@@ -320,7 +310,7 @@ public:
 } // namespace
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	ScopeColumnCollector collector(*this, context);
+	ScopeColumnCollector collector(CreateColumnQualifier(), context);
 	for (auto &child : aggregate.GetArguments()) {
 		collector.Collect(child.GetExpression());
 	}
@@ -336,7 +326,7 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
-	ScopeColumnCollector collector(*this, context);
+	ScopeColumnCollector collector(CreateColumnQualifier(), context);
 	collector.Collect(expr);
 	return ResolveOwner(collector.columns, start);
 }
