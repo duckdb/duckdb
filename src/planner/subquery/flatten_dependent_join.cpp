@@ -1701,6 +1701,8 @@ FlattenDependentJoins::PushDownCorrelatedNodeInternal(unique_ptr<LogicalOperator
 	}
 	case LogicalOperatorType::LOGICAL_PIVOT:
 		throw BinderException("PIVOT is not supported in correlated subqueries yet");
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		throw NotImplementedException("MERGE INTO is not supported in correlated subqueries or FOR EACH ROW triggers");
 	case LogicalOperatorType::LOGICAL_ORDER_BY: {
 		return PushDownChild(plan, propagate_null_values, std::move(state));
 	}

@@ -31,7 +31,6 @@
 #include "duckdb/planner/operator/logical_delete.hpp"
 #include "duckdb/planner/operator/logical_insert.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
-#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_trigger.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 
@@ -563,9 +562,6 @@ static bool BoundBodyTargetsTable(const LogicalOperator &op, const TableCatalogE
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_UPDATE) {
 		return &op.Cast<LogicalUpdate>().table == &table;
-	}
-	if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
-		return &op.Cast<LogicalMergeInto>().table == &table;
 	}
 	for (auto &child : op.children) {
 		if (child && BoundBodyTargetsTable(*child, table)) {
