@@ -15,13 +15,19 @@
 
 namespace duckdb {
 
-//! Keeps track of the byte leading to the currently active child of the node.
+//! Keeps track of the active child byte of a node and how many key bytes it pushed onto the iterator key.
 struct IteratorEntry {
-	IteratorEntry(NodePtr node, uint8_t byte) : node(node), byte(byte) {
+	IteratorEntry(NodePtr node_ptr, uint8_t byte) : node_ptr(node_ptr), byte(byte), byte_count(1) {
+		D_ASSERT(node_ptr.GetType() != NType::PREFIX);
+	}
+	IteratorEntry(NodePtr node_ptr, uint8_t byte, uint8_t byte_count)
+	    : node_ptr(node_ptr), byte(byte), byte_count(byte_count) {
+		D_ASSERT(node_ptr.GetType() == NType::PREFIX || byte_count == 1);
 	}
 
-	NodePtr node;
+	NodePtr node_ptr;
 	uint8_t byte = 0;
+	uint8_t byte_count = 1;
 };
 
 //! Keeps track of the current key in the iterator leading down to the top node in the stack.
@@ -33,6 +39,7 @@ public:
 	}
 	//! Pops n bytes from the current key.
 	inline void Pop(const idx_t n) {
+		D_ASSERT(key_bytes.size() >= n);
 		key_bytes.resize(key_bytes.size() - n);
 	}
 	//! Returns the byte at idx.
@@ -70,16 +77,47 @@ struct RowIdSetOutput {
 	RowIdSetOutput(set<row_t> &row_ids, const idx_t capacity) : row_ids(row_ids), capacity(capacity) {
 	}
 
-	bool IsFull() const {
+	bool TryAdd(const row_t rid) {
 		D_ASSERT(row_ids.size() <= capacity);
-		return row_ids.size() >= capacity;
+		if (row_ids.size() >= capacity) {
+			return false;
+		}
+		row_ids.insert(rid);
+		return true;
 	}
 	void SetKey(const IteratorKey &, const idx_t) {
 		// No-op: we don't need keys for row ID output.
 	}
-	void Add(const row_t rid) {
-		row_ids.insert(rid);
+};
+
+//! Stores Row IDs in an unsafe_vector, deduplicating them when the capacity is reached.
+class RowIdVectorOutput {
+public:
+	explicit RowIdVectorOutput(idx_t capacity);
+
+	bool TryAdd(row_t row_id);
+	void SetKey(const IteratorKey &, const idx_t) {
+		// No-op: we don't need keys for row ID output.
 	}
+
+	//! Begin a scan; deduplication stays enabled unless the scan guarantees unique row IDs on an empty collector.
+	void BeginScan(bool guarantees_unique_row_ids) {
+		may_have_duplicates = !guarantees_unique_row_ids || !row_ids.empty();
+	}
+
+	//! The Row IDs collected so far, unordered and possibly repeated.
+	const unsafe_vector<row_t> &Rows() const {
+		return row_ids;
+	}
+
+private:
+	void Normalize();
+
+private:
+	unsafe_vector<row_t> row_ids;
+	const idx_t capacity;
+	bool strictly_increasing = true;
+	bool may_have_duplicates = true;
 };
 
 //! Output policy for scanning keys and row IDs.
@@ -104,24 +142,25 @@ struct KeyRowIdOutput {
 		count = 0;
 		arena.Reset();
 	}
-	bool IsFull() const {
+	bool TryAdd(const row_t rid) {
 		D_ASSERT(count <= capacity);
-		return count >= capacity;
+		if (count >= capacity) {
+			return false;
+		}
+		keys[count] = ARTKey::CreateARTKeyFromBytes(arena, key_data, key_len);
+		row_id_keys[count] = ARTKey::CreateARTKey<row_t>(arena, rid);
+		count++;
+		return true;
 	}
 	void SetKey(const IteratorKey &current_key, const idx_t column_key_len) {
 		key_data = current_key.Data();
 		key_len = column_key_len;
 	}
-	void Add(const row_t rid) {
-		keys[count] = ARTKey::CreateARTKeyFromBytes(arena, key_data, key_len);
-		row_id_keys[count] = ARTKey::CreateARTKey<row_t>(arena, rid);
-		count++;
-	}
 };
 
 //! Scanning state. The scanning output policies allow us to pass in a capacity while scanning, so that when the
 //! scan fills up the capacity, we can pause the scan state at that location, and resume scanning later.
-enum class ARTScanResult : uint8_t { COMPLETED = 0, PAUSED = 1 };
+enum class ARTScanProgress : uint8_t { COMPLETED = 0, PAUSED = 1 };
 
 class Iterator {
 public:
@@ -136,13 +175,13 @@ public:
 	//! Templated scan implementation. Output policy defines how results are emitted.
 	//! Returns COMPLETED if scan finished, PAUSED if stopped due to output capacity.
 	template <typename Output>
-	ARTScanResult Scan(const ARTKey &upper_bound, Output &output, bool equal);
+	ARTScanProgress Scan(const ARTKey &upper_bound, Output &output, bool equal);
 
 	//! Finds the minimum (leaf) of the current subtree.
-	void FindMinimum(NodePtr current);
+	void FindMinimum(NodePtr current_ptr);
 	//! Finds the lower bound of the ART and adds the nodes to the stack. Returns false, if the lower
 	//! bound exceeds the maximum value of the ART.
-	bool LowerBound(NodePtr current, const ARTKey &key, const bool equal);
+	bool LowerBound(NodePtr current_ptr, const ARTKey &key, const bool equal);
 
 	//! Returns the nested depth.
 	uint8_t GetNestedDepth() const {
@@ -155,7 +194,7 @@ private:
 	//! Stack of nodes from the root to the currently active node.
 	stack<IteratorEntry> nodes;
 	//! Last visited leaf node.
-	NodePtr last_leaf = NodePtr();
+	NodePtr last_leaf_ptr = NodePtr();
 	//! Holds the row ID of nested leaves.
 	uint8_t row_id[ROW_ID_SIZE];
 	//! True, if we passed a gate.
@@ -165,7 +204,7 @@ private:
 	//! True, if we entered a nested leaf to retrieve the next node.
 	bool entered_nested_leaf = false;
 
-	//! State for resuming a scan after early return due to the Output policy capacity (see note for the ARTScanResult
+	//! State for resuming a scan after early return due to the Output policy capacity (see note for the ARTScanProgress
 	//! enum).
 	struct ResumeScanState {
 		//! For LEAF: cached row IDs and current position.
@@ -179,7 +218,7 @@ private:
 	ResumeScanState resume_state;
 
 private:
-	//! Goes to the next leaf in the ART and sets it as last_leaf,
+	//! Goes to the next leaf in the ART and sets it as last_leaf_ptr,
 	//! returns false if there is no next leaf.
 	bool Next();
 	//! Pop the top node from the stack of iterator entries and adjust the current key.

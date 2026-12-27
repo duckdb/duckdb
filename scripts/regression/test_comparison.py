@@ -1,3 +1,6 @@
+import contextlib
+import io
+import itertools
 import math
 import os
 import re
@@ -7,15 +10,217 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
+from scripts import plan_cost_runner
+from scripts.plan_cost_runner import PlanCost, op_inspect
 from scripts.regression.benchmark import (
+    BENCHMARK_DATA_DIRECTORY,
     BenchmarkRunner,
     EXTENSION_DIRECTORY_ENV,
+    create_isolated_benchmark_root,
     find_benchmark_cache_directory,
     find_extension_directory,
 )
 from scripts.regression.comparison import benchmark_measurement, confirmation_run_count, sampling_batch_sizes
+
+
+class TestPlanCostComparison(unittest.TestCase):
+    def test_membership_rewrite_preserves_input_work(self):
+        def cost(join_type, rows):
+            return op_inspect(
+                {
+                    'type': 'HASH_JOIN',
+                    'intermediate_rows': rows,
+                    'extra_info': {'Join Type': join_type},
+                    'children': [
+                        {'type': 'TABLE_SCAN', 'intermediate_rows': 100, 'children': []},
+                        {'type': 'TABLE_SCAN', 'intermediate_rows': 10, 'children': []},
+                    ],
+                }
+            )
+
+        old = cost('MARK', 100)
+        self.assertEqual((old.total, old.build_side, old.probe_side), (100, 10, 100))
+        for join_type in ('SEMI', 'ANTI', 'RIGHT_SEMI', 'RIGHT_ANTI'):
+            new = cost(join_type, 5)
+            self.assertEqual((new.total, new.build_side, new.probe_side), (5, 10, 100))
+            self.assertFalse(new > old)
+
+    def test_mixed_work_uses_timing_and_comparisons_agree(self):
+        old = PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 20, 10, 20, 1.0
+        for total, build, probe, time, needs_timing, regressed in (
+            (20, 10, 20, 2.0, False, False),
+            (30, 40, 100, 0.9, False, True),
+            (5, 10, 20, 2.0, True, False),
+            (5, 40, 20, 1.1, True, True),
+            (5, 10, 100, 1.1, True, True),
+            (5, 40, 100, 1.02, True, False),
+            (5, 40, 100, 0.9, True, False),
+        ):
+            with self.subTest(total=total, build=build, probe=probe, time=time):
+                new = PlanCost()
+                new.total, new.build_side, new.probe_side, new.time = total, build, probe, time
+                self.assertEqual(old.needs_timing(new), needs_timing)
+                self.assertEqual(new.needs_timing(old), needs_timing)
+                self.assertEqual(new > old, regressed)
+                self.assertEqual(old < new, regressed)
+                self.assertFalse(new > old and old > new)
+
+    def test_run_to_run_variation_is_not_a_difference(self):
+        def cost(total, build, probe):
+            result = PlanCost()
+            result.total, result.build_side, result.probe_side = total, build, probe
+            return result
+
+        def profile(old_probes, new_probes):
+            samples = {
+                'old': itertools.cycle(cost(20, 10, probe) for probe in old_probes),
+                'new': itertools.cycle(cost(20, 10, probe) for probe in new_probes),
+            }
+            with patch.object(
+                plan_cost_runner,
+                'query_plan_cost',
+                side_effect=lambda cli, db, query, extensions=(): next(samples[cli]),
+            ):
+                return plan_cost_runner.query_plan_costs('old', 'new', 'db', 'SELECT 1;')
+
+        old, new = profile([100], [100])
+        self.assertEqual(old, new)
+        old, new = profile([100, 104, 98, 101, 103], [102, 97, 100, 99, 105])
+        self.assertEqual(old, new)
+        old, new = profile([100, 104, 98, 101, 103], [150, 151, 149, 150, 152])
+        self.assertEqual((old.probe_side, new.probe_side), (101, 150))
+        varying = [1652908, 1626111, 1629118, 1679707, 1626186]
+        old, new = profile(varying, [int(probe * 1.03) for probe in varying])
+        self.assertEqual(old, new)
+
+    def test_small_work_increases_require_timing(self):
+        old = PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
+        for component in ("total", "build_side", "probe_side"):
+            for increased_work, needs_timing in ((1030, True), (1031, False)):
+                for time, regressed in ((1.02, not needs_timing), (1.03, not needs_timing), (1.04, True)):
+                    with self.subTest(component=component, increased_work=increased_work, time=time):
+                        new = PlanCost()
+                        new.total, new.build_side, new.probe_side, new.time = 1001, 1001, 1000, time
+                        setattr(new, component, increased_work)
+                        self.assertEqual(old.needs_timing(new), needs_timing)
+                        self.assertEqual(new.needs_timing(old), needs_timing)
+                        self.assertEqual(new > old, regressed)
+                        self.assertEqual(old < new, regressed)
+                        self.assertFalse(old > new)
+
+    def test_work_increase_from_zero_is_not_within_tolerance(self):
+        old, new = PlanCost(), PlanCost()
+        new.total, new.build_side, new.probe_side = 1, 1, 1
+        self.assertFalse(old.needs_timing(new))
+        self.assertTrue(new > old)
+
+    def test_variation_tolerance_applies_to_every_cost_component(self):
+        def costs(component, values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                setattr(cost, component, value)
+                result.append(cost)
+            return result
+
+        for component in ("total", "build_side", "probe_side"):
+            for old_values, new_values, expected in (
+                ([180, 189, 190, 191, 210], [180, 199, 200, 201, 220], True),
+                ([180, 188, 189, 190, 210], [180, 199, 200, 201, 220], False),
+                ([100] * 5, [103] * 5, False),
+            ):
+                with self.subTest(component=component, old_values=old_values, new_values=new_values):
+                    old, new = costs(component, old_values), costs(component, new_values)
+                    self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                    self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
+    def test_bimodal_samples_with_medians_in_different_modes(self):
+        def costs(low, high, high_count):
+            result = []
+            for index in range(plan_cost_runner.PROFILE_RUNS):
+                cost = PlanCost()
+                cost.total, cost.build_side = 52994, 26398
+                cost.probe_side = high if index < high_count else low
+                result.append(cost)
+            return result
+
+        for old_high, new_high, expected in ((4, 6, True), (3, 6, True), (4, 7, True), (2, 6, False), (2, 9, False)):
+            with self.subTest(old_high=old_high, new_high=new_high):
+                old, new = costs(80813, 89262, old_high), costs(80813, 89262, new_high)
+                self.assertEqual(plan_cost_runner.within_run_variation(old, new), expected)
+                self.assertEqual(plan_cost_runner.within_run_variation(new, old), expected)
+
+    def test_shift_of_every_sample_is_still_compared(self):
+        def costs(values):
+            result = []
+            for value in values:
+                cost = PlanCost()
+                cost.probe_side = value
+                result.append(cost)
+            return result
+
+        spread = [100, 200, 300, 400, 500, 600, 700, 800, 900, 1000]
+        for old_values, new_values in (
+            (spread, [value + 150 for value in spread]),
+            ([200000] * 7 + [100000] * 3, [220000] * 3 + [110000] * 7),
+            # only the upper end moves
+            ([80813] * 5 + [89262] * 5, [80813] * 4 + [89262] * 4 + [95000] * 2),
+            # only the lower end moves
+            ([80813] * 4 + [89262] * 6, [75000] * 2 + [80813] * 4 + [89262] * 4),
+            # a middle mode moves while both ends stay
+            ([80000] + [82000] * 5 + [90000] * 4, [80000] + [87000] * 5 + [90000] * 4),
+        ):
+            with self.subTest(old_values=old_values, new_values=new_values):
+                old, new = costs(old_values), costs(new_values)
+                self.assertFalse(plan_cost_runner.within_run_variation(old, new))
+                self.assertFalse(plan_cost_runner.within_run_variation(new, old))
+
+    def test_runner_confirms_hot_regression_for_small_work_increase(self):
+        old, new = PlanCost(), PlanCost()
+        old.total, old.build_side, old.probe_side, old.time = 1000, 1000, 1000, 1.0
+        new.total, new.build_side, new.probe_side, new.time = 1010, 1020, 1005, 0.9
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            root = Path(directory)
+            (root / 'queries').mkdir()
+            (root / 'queries/q.sql').write_text('SELECT 1;')
+            database = str(root / 'plan_cost.duckdb')
+            benchmark = plan_cost_runner.BENCHMARKS['tpch']
+            stack.enter_context(patch.object(type(benchmark), 'query_files', return_value=[root / 'queries/q.sql']))
+            stack.enter_context(patch.object(plan_cost_runner, 'DB_NAME', database))
+            initialize = stack.enter_context(patch.object(plan_cost_runner, 'init_db'))
+            profiles = stack.enter_context(
+                patch.object(
+                    plan_cost_runner,
+                    'query_plan_cost',
+                    side_effect=lambda cli, db, query, extensions=(): old if cli == 'old' else new,
+                )
+            )
+            timings = stack.enter_context(
+                patch.object(
+                    plan_cost_runner,
+                    'query_timings',
+                    side_effect=lambda cli, db, query, runs, extensions=(): [1.0 if cli == 'old' else 1.1] * runs,
+                )
+            )
+            stack.enter_context(patch.object(plan_cost_runner.os, 'remove'))
+            stack.enter_context(patch('sys.argv', ['runner', '--old', 'old', '--new', 'new', '--benchmark', 'tpch']))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            with self.assertRaises(SystemExit) as result:
+                plan_cost_runner.main()
+            self.assertEqual(result.exception.code, 1)
+            initialize.assert_called_once_with('old', database, benchmark)
+            self.assertEqual(
+                profiles.call_args_list,
+                [call(cli, database, 'SELECT 1;', ()) for cli in ('old', 'new') * plan_cost_runner.PROFILE_RUNS],
+            )
+            self.assertEqual(
+                timings.call_args_list,
+                [call(cli, database, 'SELECT 1;', 5, ()) for cli in ('old', 'new', 'new', 'old') * 4],
+            )
 
 
 class TestBenchmarkRunner(unittest.TestCase):
@@ -52,6 +257,30 @@ class TestBenchmarkRunner(unittest.TestCase):
             expected_directory = os.path.abspath(build_directory / "duckdb_benchmark_data")
             self.assertEqual(cache_directories, {expected_directory})
 
+    def test_isolated_root_symlinks_existing_benchmark_data(self):
+        with tempfile.TemporaryDirectory() as temp_directory:
+            source_root = Path(temp_directory) / "duckdb"
+            source_data_directory = source_root / BENCHMARK_DATA_DIRECTORY
+            source_data_directory.mkdir(parents=True)
+            (source_root / "benchmark").mkdir()
+            (source_data_directory / "real_nest.duckdb").write_text("data", encoding="utf-8")
+
+            target_roots = [Path(temp_directory) / "base", Path(temp_directory) / "pr"]
+            for target_root in target_roots:
+                create_isolated_benchmark_root(source_root, target_root)
+                data_directory = target_root / BENCHMARK_DATA_DIRECTORY
+                self.assertTrue((target_root / "benchmark").is_symlink())
+                self.assertFalse(data_directory.is_symlink())
+                self.assertEqual(
+                    (data_directory / "real_nest.duckdb").resolve(),
+                    (source_data_directory / "real_nest.duckdb").resolve(),
+                )
+
+            # generated data stays inside the root that wrote it
+            (target_roots[0] / BENCHMARK_DATA_DIRECTORY / "tpch_sf1.duckdb").write_text("base", encoding="utf-8")
+            self.assertFalse((target_roots[1] / BENCHMARK_DATA_DIRECTORY / "tpch_sf1.duckdb").exists())
+            self.assertFalse((source_data_directory / "tpch_sf1.duckdb").exists())
+
     def test_passes_artifact_extension_directory_to_runner(self):
         with tempfile.TemporaryDirectory() as temp_directory:
             release_directory = Path(temp_directory) / "release"
@@ -69,6 +298,33 @@ class TestBenchmarkRunner(unittest.TestCase):
             self.assertEqual(timings, [1.0])
             self.assertIsNone(error)
             self.assertEqual(run.call_args.kwargs["env"][EXTENSION_DIRECTORY_ENV], str(extension_directory.resolve()))
+
+    def test_base_answers_override_preserves_pr_sources_and_answers(self):
+        with tempfile.TemporaryDirectory() as temp_directory:
+            source_root = Path(temp_directory) / "duckdb"
+            dsdgen_directory = source_root / "extension/tpcds/dsdgen"
+            pr_answers = dsdgen_directory / "answers/sf10"
+            pr_answers.mkdir(parents=True)
+            (pr_answers / "38.csv").write_text("487", encoding="utf-8")
+            queries = dsdgen_directory / "queries"
+            queries.mkdir()
+            (queries / "38.sql").write_text("SELECT count(*) FROM t;", encoding="utf-8")
+            base_answers = Path(temp_directory) / "base-answers"
+            (base_answers / "sf10").mkdir(parents=True)
+            (base_answers / "sf10/38.csv").write_text("488", encoding="utf-8")
+
+            base_root = Path(temp_directory) / "base"
+            pr_root = Path(temp_directory) / "pr"
+            create_isolated_benchmark_root(source_root, base_root, base_answers)
+            create_isolated_benchmark_root(source_root, pr_root)
+
+            answer_path = "extension/tpcds/dsdgen/answers/sf10/38.csv"
+            self.assertEqual((base_root / answer_path).read_text(encoding="utf-8"), "488")
+            self.assertEqual((pr_root / answer_path).read_text(encoding="utf-8"), "487")
+            self.assertEqual((source_root / answer_path).read_text(encoding="utf-8"), "487")
+            query_path = "extension/tpcds/dsdgen/queries/38.sql"
+            self.assertEqual((base_root / query_path).resolve(), (source_root / query_path).resolve())
+            self.assertEqual((pr_root / query_path).resolve(), (source_root / query_path).resolve())
 
     def test_surfaces_incorrect_result_diagnostic(self):
         completed_process = subprocess.CompletedProcess(
@@ -165,6 +421,12 @@ class TestBenchmarkComparison(unittest.TestCase):
         with self.assertRaises(ValueError):
             sampling_batch_sizes(0)
 
+    def test_sampling_batches_use_requested_batch_size(self):
+        self.assertEqual(sampling_batch_sizes(3, 1), [1, 1, 1])
+        self.assertEqual(sampling_batch_sizes(7, 3), [3, 3, 3])
+        with self.assertRaises(ValueError):
+            sampling_batch_sizes(5, 0)
+
 
 class TestRegressionRunnerIntegration(unittest.TestCase):
     repository_root = Path(__file__).resolve().parents[2]
@@ -225,7 +487,7 @@ with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log
 values = {
     "q26.benchmark": {
         "old": [0.0805, 0.084, 0.0882, 0.095, 0.103],
-        "new": [0.0757, 0.082, 0.0859, 0.095, 0.104],
+        "new": [0.0757, 0.082, 0.085, 0.095, 0.104],
     },
     "q28.benchmark": {
         "old": [0.397, 0.420, 0.436, 0.460, 0.499],
@@ -257,7 +519,7 @@ with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log
 counter_path = Path(os.environ["BENCHMARK_COUNTER_DIR"]) / f"{label}.count"
 invocation = int(counter_path.read_text(encoding="utf-8")) if counter_path.exists() else 0
 counter_path.write_text(str(invocation + 1), encoding="utf-8")
-timing = 1.03 if label == "new" and invocation < 2 else 1.0
+timing = 1.04 if label == "new" and invocation < 2 else 1.0
 print("name\\trun\\ttiming", file=sys.stderr)
 for run in range(1, runs + 1):
     print(f"{sys.argv[1]}\\t{run}\\t{timing}", file=sys.stderr)
@@ -280,7 +542,7 @@ for run in range(1, runs + 1):
     if label == "old":
         timing = 1.0
     elif invocation < 2:
-        timing = 1.03
+        timing = 1.04
     elif invocation < 4 and run <= 3:
         timing = 1.1
     else:
@@ -318,7 +580,26 @@ print(f"{sys.argv[1]}\\t1\\tINCORRECT", file=sys.stderr)
 print("INCORRECT RESULT: Data Corruption Error: attempted to read past the end of the segment", file=sys.stderr)
 """
 
-    shared_state_runner_source = """#!/usr/bin/env python3
+    tpcds_answers_runner_source = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+label = os.path.basename(sys.argv[0])
+root = Path(sys.argv[sys.argv.index("--root-dir") + 1])
+expected = (root / "extension/tpcds/dsdgen/answers/sf10/38.csv").read_text().splitlines()[1]
+actual = "488" if label == "old" else "487"
+print("name\\trun\\ttiming", file=sys.stderr)
+if expected != actual:
+    print(f"{sys.argv[1]}\\t1\\tINCORRECT", file=sys.stderr)
+    print(f"INCORRECT RESULT: expected {expected}, got {actual}", file=sys.stderr)
+else:
+    runs = int(sys.argv[sys.argv.index("--timed-runs") + 1])
+    for run in range(1, runs + 1):
+        print(f"{sys.argv[1]}\\t{run}\\t1.0", file=sys.stderr)
+"""
+
+    benchmark_data_runner_source = """#!/usr/bin/env python3
 import os
 import sys
 from pathlib import Path
@@ -327,10 +608,7 @@ label = os.path.basename(sys.argv[0])
 runs = int(sys.argv[sys.argv.index("--timed-runs") + 1])
 with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log:
     order_log.write(f"{label}:{runs}\\n")
-if "--root-dir" in sys.argv:
-    state_directory = Path(sys.argv[sys.argv.index("--root-dir") + 1]) / "duckdb_benchmark_data"
-else:
-    state_directory = Path(os.environ["BENCHMARK_COUNTER_DIR"])
+state_directory = Path(sys.argv[sys.argv.index("--root-dir") + 1]) / "duckdb_benchmark_data"
 owner_path = state_directory / "shared-owner"
 previous_owner = owner_path.read_text(encoding="utf-8") if owner_path.exists() else None
 owner_path.write_text(label, encoding="utf-8")
@@ -341,6 +619,54 @@ if label == "old" and previous_owner == "new":
 else:
     for run in range(1, runs + 1):
         print(f"{sys.argv[1]}\\t{run}\\t1.0", file=sys.stderr)
+"""
+
+    external_state_runner_source = """#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+
+label = os.path.basename(sys.argv[0])
+runs = int(sys.argv[sys.argv.index("--timed-runs") + 1])
+with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log:
+    order_log.write(f"{label}:{runs}\\n")
+owner_path = Path(os.environ["BENCHMARK_COUNTER_DIR"]) / "external-owner"
+previous_owner = owner_path.read_text(encoding="utf-8") if owner_path.exists() else None
+owner_path.write_text(label, encoding="utf-8")
+print("name\\trun\\timing", file=sys.stderr)
+if label == "old" and previous_owner == "new":
+    print(f"{sys.argv[1]}\\t1\\tINCORRECT", file=sys.stderr)
+    print("INCORRECT RESULT: old runner opened state written by new runner", file=sys.stderr)
+else:
+    for run in range(1, runs + 1):
+        print(f"{sys.argv[1]}\\t{run}\\t1.0", file=sys.stderr)
+"""
+
+    missing_base_runner_source = """#!/usr/bin/env python3
+import os
+import sys
+
+label = os.path.basename(sys.argv[0])
+benchmark = sys.argv[1]
+runs = int(sys.argv[sys.argv.index("--timed-runs") + 1])
+with open(os.environ["BENCHMARK_ORDER_LOG"], "a", encoding="utf-8") as order_log:
+    order_log.write(f"{label}:{runs}\\n")
+base_missing = benchmark in ("new_query.benchmark", "broken_query.benchmark", "missing_everywhere.benchmark")
+if label == "old" and base_missing:
+    print("Benchmark to run could not be found.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "old" and benchmark == "base_error.benchmark":
+    print("Base benchmark setup failed.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "new" and benchmark == "broken_query.benchmark":
+    print("PR benchmark setup failed.", file=sys.stderr)
+    raise SystemExit(1)
+if label == "new" and benchmark == "missing_everywhere.benchmark":
+    print("Benchmark to run could not be found.", file=sys.stderr)
+    raise SystemExit(1)
+print("name\\trun\\ttiming", file=sys.stderr)
+for run in range(1, runs + 1):
+    print(f"{benchmark}\\t{run}\\t1.0", file=sys.stderr)
 """
 
     def run_regression_test(
@@ -356,6 +682,7 @@ else:
         expected_memory_limit=None,
         expected_benchmark_argument=None,
         step_summary=False,
+        old_tpcds_answer=None,
     ):
         with tempfile.TemporaryDirectory() as temp_directory:
             temp_path = Path(temp_directory)
@@ -372,6 +699,9 @@ else:
             order_log = temp_path / "order.log"
             summary_path = temp_path / "summary.md"
             env = os.environ.copy()
+            # The job's own CI flag and step summary must not reach the runner under test.
+            env.pop("CI", None)
+            env.pop("GITHUB_STEP_SUMMARY", None)
             env["BENCHMARK_ORDER_LOG"] = str(order_log)
             env["BENCHMARK_COUNTER_DIR"] = str(temp_path)
             env["BENCHMARK_NEW_TIMING"] = new_timing
@@ -405,6 +735,11 @@ else:
             ]
             if extra_args:
                 command.extend(extra_args)
+            if old_tpcds_answer is not None:
+                answers = temp_path / "base-answers"
+                (answers / "sf10").mkdir(parents=True)
+                (answers / "sf10/38.csv").write_text(f"count_star()\n{old_tpcds_answer}\n", encoding="utf-8")
+                command.extend(["--old-tpcds-answers", str(answers)])
             process = subprocess.run(
                 command,
                 cwd=self.repository_root,
@@ -418,10 +753,42 @@ else:
             summary = summary_path.read_text(encoding="utf-8") if summary_path.exists() else ""
             return process, order, summary
 
+    def test_tpcds_generator_change_uses_each_revisions_answers(self):
+        for base_answer, returncode in [(None, 1), ("488", 0), ("486", 1)]:
+            with self.subTest(base_answer=base_answer):
+                process, _, _ = self.run_regression_test(
+                    self.tpcds_answers_runner_source,
+                    extra_args=["--samples", "5"],
+                    old_tpcds_answer=base_answer,
+                )
+                self.assertEqual(process.returncode, returncode, process.stdout + process.stderr)
+                if returncode:
+                    self.assertIn("INCORRECT RESULT:", process.stdout)
+
+    def test_tpcds_answer_override_still_rejects_incorrect_pr_results(self):
+        process, _, _ = self.run_regression_test(
+            self.tpcds_answers_runner_source.replace('else "487"', 'else "486"'),
+            extra_args=["--samples", "5"],
+            old_tpcds_answer="488",
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertIn("INCORRECT RESULT: expected 487, got 486", process.stdout)
+
+    def test_missing_base_tpcds_answers_are_rejected(self):
+        process, _, _ = self.run_regression_test(
+            self.stable_runner_source,
+            extra_args=[
+                "--old-tpcds-answers",
+                str(self.repository_root / "missing-tpcds-answers"),
+            ],
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertIn("Failed to find base TPC-DS answers directory", process.stdout)
+
     @staticmethod
-    def expected_order(total_runs):
+    def expected_order(total_runs, batch_size=5):
         order = []
-        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs)):
+        for batch_index, batch_size in enumerate(sampling_batch_sizes(total_runs, batch_size)):
             if batch_index % 2 == 0:
                 order.extend([f"old:{batch_size}", f"new:{batch_size}"])
             else:
@@ -433,22 +800,22 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(10))
         plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
-        self.assertIn("sampling: adaptive; 10 initial pairs, then 30–100 confirmation pairs outside ±2%", plain_output)
+        self.assertIn("sampling: adaptive; 10 initial pairs, then 30–100 confirmation pairs outside ±3%", plain_output)
         self.assertIn("query regression: median change ≥ +10.0% (warning)", plain_output)
         self.assertIn("CI failure: geomean change ≥ +10.0% or ≥ +50.0 ms", plain_output)
         self.assertNotIn("confidence", plain_output.lower())
         self.assertNotIn("UNCERTAIN", plain_output)
-        self.assertIn("UNCHANGED (±2%)\n1 benchmarks", plain_output)
+        self.assertIn("UNCHANGED (±3%)\n1 benchmarks", plain_output)
         self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
 
     def test_noise_boundaries_are_inclusive(self):
-        for new_timing in ("0.98", "1.02"):
+        for new_timing in ("0.97", "1.03"):
             with self.subTest(new_timing=new_timing):
                 process, order, _ = self.run_regression_test(self.stable_runner_source, new_timing=new_timing)
                 self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
                 self.assertEqual(order, self.expected_order(10))
                 plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
-                self.assertIn("UNCHANGED (±2%)", plain_output)
+                self.assertIn("UNCHANGED (±3%)", plain_output)
 
     def test_adaptive_batches_alternate_and_full_budget_is_default(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, new_timing="1.08")
@@ -460,6 +827,33 @@ else:
         self.assertNotIn("10+30", plain_output)
         self.assertIn("result: failed; geomean regression; no query regressions", plain_output)
 
+    def test_batch_size_one_alternates_every_run(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, new_timing="1.08", extra_args=["--batch-size", "1"]
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertEqual(order[:4], ["old:1", "new:1", "new:1", "old:1"])
+        self.assertEqual(order, self.expected_order(40, batch_size=1))
+        self.assertIn("confirm: fake.benchmark: 30 pairs", process.stdout)
+
+    def test_batch_size_one_early_stops_after_ten_pairs(self):
+        process, order, _ = self.run_regression_test(
+            self.stable_runner_source, extra_args=["--batch-size", "1", "--samples", "30", "--early-stop"]
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(10, batch_size=1))
+        self.assertIn("samples: fake.benchmark: 10 pairs", process.stdout)
+
+    def test_confirmed_noise_does_not_fail_geomean(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace("1.04", "1.2")
+        process, order, _ = self.run_regression_test(runner_source)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, self.expected_order(40))
+        plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+        self.assertIn("initial: fake.benchmark: 10 pairs | median change +20.0%", plain_output)
+        self.assertIn("geomean: 1.0 s -> 1.0 s", plain_output)
+        self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
+
     def test_adaptive_early_stop_after_ten_confirmation_samples(self):
         process, order, _ = self.run_regression_test(
             self.adaptive_early_stop_runner_source, extra_args=["--early-stop"]
@@ -467,7 +861,7 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(20))
         self.assertIn(
-            "confirm: fake.benchmark: 10 pairs | median change +0.0% | within ±2% (stopped early)",
+            "confirm: fake.benchmark: 10 pairs | median change +0.0% | within ±3% (stopped early)",
             process.stdout,
         )
 
@@ -478,9 +872,53 @@ else:
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(30))
         self.assertIn(
-            "confirm: fake.benchmark: 20 pairs | median change +0.0% | within ±2% (stopped early)",
+            "confirm: fake.benchmark: 20 pairs | median change +0.0% | within ±3% (stopped early)",
             process.stdout,
         )
+
+    def test_adaptive_geomean_uses_clean_confirmation_samples(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace("timing = 1.04", "timing = 1.20")
+        for early_stop in (False, True):
+            with self.subTest(early_stop=early_stop):
+                process, order, summary = self.run_regression_test(
+                    runner_source,
+                    extra_args=["--early-stop"] if early_stop else [],
+                    ci=True,
+                    step_summary=True,
+                )
+                self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+                self.assertEqual(order, self.expected_order(20 if early_stop else 40))
+                plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+                self.assertIn("initial: fake.benchmark: 10 pairs | median change +20.0%", plain_output)
+                self.assertIn("geomean: 1.0 s -> 1.0 s", plain_output)
+                self.assertIn("(final samples per benchmark)", plain_output)
+                self.assertNotIn("::error title=Geomean benchmark regression::", plain_output)
+                self.assertNotIn("## Geomean Regression", summary)
+                self.assertTrue(plain_output.rstrip().endswith("result: passed; no query regressions"))
+
+    def test_adaptive_geomean_uses_regressed_confirmation_samples(self):
+        runner_source = self.adaptive_early_stop_runner_source.replace(
+            'timing = 1.04 if label == "new" and invocation < 2 else 1.0',
+            'timing = (0.8 if invocation < 2 else 1.2) if label == "new" else 1.0',
+        )
+        for early_stop in (False, True):
+            with self.subTest(early_stop=early_stop):
+                process, order, summary = self.run_regression_test(
+                    runner_source,
+                    extra_args=["--early-stop"] if early_stop else [],
+                    ci=True,
+                    step_summary=True,
+                )
+                self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+                self.assertEqual(order, self.expected_order(40))
+                plain_output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout)
+                self.assertIn("initial: fake.benchmark: 10 pairs | median change -20.0%", plain_output)
+                self.assertIn("geomean: 1.0 s -> 1.2 s", plain_output)
+                self.assertIn("::error title=Geomean benchmark regression::", plain_output)
+                self.assertIn("## Geomean Regression", summary)
+                self.assertTrue(
+                    plain_output.rstrip().endswith("result: failed; geomean regression; 1 query regression")
+                )
 
     def test_fixed_samples_round_up_and_run_every_sample(self):
         process, order, _ = self.run_regression_test(self.stable_runner_source, extra_args=["--samples", "12"])
@@ -586,6 +1024,57 @@ else:
         self.assertIn("::error title=Geomean benchmark regression::", process.stdout)
         self.assertIn("+50.0 ms (+5.0%)", process.stdout)
 
+    def test_missing_base_benchmark_warns_and_smoke_tests_pr_once(self):
+        process, order, summary = self.run_regression_test(
+            self.missing_base_runner_source,
+            ci=True,
+            benchmarks=["new_query.benchmark"],
+            step_summary=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:1"])
+        self.assertIn("::warning title=Benchmark missing from Linux Base::", process.stdout)
+        self.assertIn("SKIPPED (missing from Base)", process.stdout)
+        self.assertIn("new_query: PR smoke test passed", process.stdout)
+        self.assertIn("geomean: unavailable", process.stdout)
+        self.assertIn("1 benchmark skipped (missing from Base)", process.stdout)
+        self.assertIn("## Benchmarks Missing From Base: `benchmarks`", summary)
+        self.assertIn("| `new_query.benchmark` | passed |", summary)
+
+    def test_missing_base_query_does_not_exclude_supported_queries(self):
+        process, order, _ = self.run_regression_test(
+            self.missing_base_runner_source,
+            benchmarks=["stable.benchmark", "new_query.benchmark"],
+        )
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:5", "new:5", "old:5", "old:5", "new:1"])
+        self.assertIn("UNCHANGED (±3%)", process.stdout)
+        self.assertIn("geomean: 1.0 s -> 1.0 s", process.stdout)
+        self.assertIn("new_query: PR smoke test passed", process.stdout)
+
+    def test_missing_base_benchmark_does_not_hide_pr_failure(self):
+        for benchmark in ("broken_query.benchmark", "missing_everywhere.benchmark"):
+            with self.subTest(benchmark=benchmark):
+                process, order, _ = self.run_regression_test(
+                    self.missing_base_runner_source,
+                    ci=True,
+                    benchmarks=[benchmark],
+                )
+                self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+                self.assertEqual(order, ["old:5", "new:1"])
+                self.assertIn("::error title=Regression benchmark failure::", process.stdout)
+                self.assertNotIn("::warning title=Benchmark missing from Linux Base::", process.stdout)
+
+    def test_other_base_errors_still_fail(self):
+        process, order, _ = self.run_regression_test(
+            self.missing_base_runner_source,
+            benchmarks=["base_error.benchmark"],
+        )
+        self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
+        self.assertEqual(order, ["old:5", "new:5"])
+        self.assertIn("Base benchmark setup failed.", process.stdout)
+        self.assertIn("benchmark failure", process.stdout)
+
     def test_nofail_suppresses_only_geomean_gate(self):
         process, _, _ = self.run_regression_test(
             self.stable_runner_source, old_timing="1", new_timing="1.1", ci=True, extra_args=["--nofail"]
@@ -612,14 +1101,13 @@ else:
         process, _, _ = self.run_regression_test(
             self.stable_runner_source,
             extra_args=[
-                "--benchmark-cache=clear",
                 "--memory-limit",
                 "512MB",
                 "--benchmark-argument",
                 "sf=10",
             ],
             create_cache=True,
-            expected_cache_state="absent",
+            expected_cache_state="present",
             expected_memory_limit="512MB",
             expected_benchmark_argument="sf=10",
         )
@@ -651,21 +1139,17 @@ else:
         )
         self.assertNotIn("could not convert string to float", process.stdout)
 
-    def test_failure_identifies_runner_that_previously_wrote_shared_state(self):
-        process, order, _ = self.run_regression_test(self.shared_state_runner_source)
+    def test_failure_identifies_runner_that_ran_before_the_failing_runner(self):
+        process, order, _ = self.run_regression_test(self.external_state_runner_source)
         self.assertEqual(process.returncode, 1, process.stdout + process.stderr)
         self.assertEqual(order, ["old:5", "new:5", "new:5", "old:5"])
         self.assertIn("Base benchmark runner reported INCORRECT", process.stdout)
         self.assertIn("Comparison batch 2 ran PR immediately before Base.", process.stdout)
-        self.assertIn(
-            "Both runners use the same benchmark cache, so files may have been last written by PR.", process.stdout
-        )
+        self.assertNotIn("Both runners use the same benchmark cache", process.stdout)
         self.assertIn("PR:\n No failure", process.stdout)
 
-    def test_clear_cache_isolates_runner_writable_state(self):
-        process, order, _ = self.run_regression_test(
-            self.shared_state_runner_source, extra_args=["--benchmark-cache=clear"]
-        )
+    def test_benchmark_directories_isolate_runner_writable_state(self):
+        process, order, _ = self.run_regression_test(self.benchmark_data_runner_source)
         self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         self.assertEqual(order, self.expected_order(10))
         self.assertNotIn("opened state written by", process.stdout)

@@ -37,7 +37,7 @@ string MergeQueryNode::ToString() const {
 			if (c > 0) {
 				result += ", ";
 			}
-			result += using_columns[c].GetIdentifierName();
+			result += SQLIdentifier(using_columns[c]);
 		}
 		result += ")";
 	}
@@ -56,7 +56,7 @@ string MergeQueryNode::ToString() const {
 				result += ", ";
 			}
 			auto column = returning_list[i]->ToString();
-			if (!returning_list[i]->GetAlias().empty()) {
+			if (returning_list[i]->HasAlias()) {
 				column += StringUtil::Format(" AS %s", SQLIdentifier(returning_list[i]->GetAlias()));
 			}
 			result += column;

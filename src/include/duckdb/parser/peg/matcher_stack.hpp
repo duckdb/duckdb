@@ -13,54 +13,45 @@
 
 namespace duckdb {
 
-struct PackratMatchState {
-	static bool IsEnabled(const Matcher &matcher, const MatchState &state) {
-		return state.context.packrat_cache && matcher.IsPackratMemoized() && matcher.GetPackratId().IsValid();
-	}
+struct MatchStackFrame;
 
-	optional<MatcherResult> TryLoadCachedResult(const Matcher &matcher, MatchState &state);
-	void StoreResult(const Matcher &matcher, MatchState &state, const MatcherResult &result) const;
-
-private:
-	optional_idx token_index_before;
-	idx_t max_token_index_before = 0;
-};
-
-struct MatchStackFrame {
-public:
-	explicit MatchStackFrame(MatchInput input);
-
-public:
-	bool IsInitialized() const;
-
-public:
-	const Matcher &matcher;
-	MatchState &match_state;
-	unique_ptr<MatchProcess> process;
-	optional<MatcherResult> child_result;
-	optional<MatcherResult> result;
-	PackratMatchState packrat_state;
+//! What a match is run for. The driver is compiled for each, so parsing does not test for the autocomplete cursor.
+enum class MatchDriver {
+	//! Builds parse results over tokens without an autocomplete cursor
+	PARSE,
+	//! Any other complete match: collects suggestions at the cursor, or only recognizes the input
+	AUTOCOMPLETE,
+	//! Resumes one built-in process on behalf of an extension
+	SINGLE_STEP
 };
 
 class MatchStack {
 public:
 	MatchStack();
 	~MatchStack();
+	//! The stack owns the frames it links
+	MatchStack(const MatchStack &) = delete;
+	MatchStack &operator=(const MatchStack &) = delete;
 
 	MatcherResult Execute(MatchInput input);
 
 private:
-	static constexpr idx_t INITIAL_FRAME_CAPACITY = 64;
+	friend struct MatchStackFrame;
 
+	template <MatchDriver DRIVER>
+	MatcherResult ExecuteFrames(MatchInput input);
+	template <MatchDriver DRIVER>
+	static MatchStep ExecuteInternal(optional_ptr<MatchStack> stack, MatchStackFrame &initial_frame,
+	                                 optional<MatcherResult> child_result);
 	MatcherResult ExecuteAtomicMatcher(MatchInput input);
-	void PushFrame(MatchInput input);
-	void InitializeFrame(MatchStackFrame &frame);
-	//! Returns true when the frame has completed.
-	bool ExecuteFrame(MatchStackFrame &frame);
-	MatcherResult FinalizeFrame(MatchStackFrame &frame);
+	template <MatchDriver DRIVER>
+	optional<MatcherResult> PushFrame(MatchInput input);
+	void DestroyTopFrame();
+	void Clear();
 
 private:
-	vector<MatchStackFrame> frames;
+	//! The frame being run. Frames live in the process arena and are destroyed by the stack when they complete.
+	optional_ptr<MatchStackFrame> top;
 };
 
 } // namespace duckdb

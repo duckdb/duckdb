@@ -10,15 +10,18 @@ add_library_unity(
   duckdb_parser
   OBJECT
   base_expression.cpp
+  catalog_name_stripper.cpp
   common_table_expression_info.cpp
   column_definition.cpp
   column_list.cpp
   constraint.cpp
   expression_util.cpp
   keyword_helper.cpp
+  literal.cpp
   parsed_expression.cpp
   parsed_expression_iterator.cpp
   parser.cpp
+  parser_unicode_spaces.cpp
   qualified_name.cpp
   query_error_context.cpp
   query_node.cpp

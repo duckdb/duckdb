@@ -23,6 +23,22 @@ public:
 	                                       unique_ptr<ParsedExpression> right = nullptr);
 	DUCKDB_API OperatorExpression(ExpressionType type, vector<unique_ptr<ParsedExpression>> children);
 
+	//! The placeholder for an omitted slice bound (arr[:n], arr[n:]): an empty list constructor
+	DUCKDB_API static unique_ptr<ParsedExpression> EmptySliceBound();
+	//! Whether the rendered slice bound is the placeholder (parsed: list_value(), bound and folded: [])
+	static bool IsEmptySliceBound(const string &rendered_bound) {
+		return rendered_bound == "list_value()" || rendered_bound == "[]";
+	}
+	//! The operand of a subscript or slice. COLLATE is written without parentheses of its own, and a subscript that
+	//! follows it is read into the collation name.
+	template <class BASE>
+	static string SubscriptOperandToString(const BASE &operand) {
+		if (operand.GetExpressionClass() == ExpressionClass::COLLATE) {
+			return "(" + operand.ToString() + ")";
+		}
+		return operand.ToString();
+	}
+
 public:
 	const vector<unique_ptr<ParsedExpression>> &GetChildren() const {
 		return children;
@@ -73,6 +89,9 @@ public:
 		case ExpressionType::OPERATOR_TRY: {
 			return StringUtil::Format("TRY(%s)", children[0]->ToString());
 		}
+		case ExpressionType::OPERATOR_HAS_ERROR: {
+			return StringUtil::Format("HAS_ERROR(%s)", children[0]->ToString());
+		}
 		case ExpressionType::OPERATOR_NOT: {
 			string result = "(";
 			result += ExpressionTypeToString(entry.GetExpressionType());
@@ -96,31 +115,33 @@ public:
 		case ExpressionType::OPERATOR_IS_NOT_NULL:
 			return "(" + children[0]->ToString() + " IS NOT NULL)";
 		case ExpressionType::ARRAY_EXTRACT:
-			return children[0]->ToString() + "[" + children[1]->ToString() + "]";
+			return SubscriptOperandToString(*children[0]) + "[" + children[1]->ToString() + "]";
 		case ExpressionType::ARRAY_SLICE: {
 			string begin = children[1]->ToString();
-			if (begin == "[]") {
+			if (IsEmptySliceBound(begin)) {
 				begin = "";
 			}
 			string end = children[2]->ToString();
-			if (end == "[]") {
+			if (IsEmptySliceBound(end)) {
 				if (children.size() == 4) {
 					end = "-";
 				} else {
 					end = "";
 				}
 			}
+			auto slice = SubscriptOperandToString(*children[0]) + "[" + begin + ":" + end;
 			if (children.size() == 4) {
-				return children[0]->ToString() + "[" + begin + ":" + end + ":" + children[3]->ToString() + "]";
+				slice += ":" + children[3]->ToString();
 			}
-			return children[0]->ToString() + "[" + begin + ":" + end + "]";
+			return slice + "]";
 		}
 		case ExpressionType::STRUCT_EXTRACT: {
 			if (children[1]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
 				return string();
 			}
 			auto child_string = children[1]->ToString();
-			D_ASSERT(child_string.size() >= 3);
+			// a quoted string literal, which is '' for the empty field name
+			D_ASSERT(child_string.size() >= 2);
 			D_ASSERT(child_string[0] == '\'' && child_string[child_string.size() - 1] == '\'');
 			return StringUtil::Format("(%s).%s", children[0]->ToString(),
 			                          SQLIdentifier(child_string.substr(1, child_string.size() - 2)));

@@ -1,6 +1,115 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar/compressed_materialization_functions.hpp"
+#include "duckdb/function/scalar/operator_functions.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 
 namespace duckdb {
+
+ScalarFunction InternalCompressedMaterializationCastFun::GetFunction() {
+	auto function = CastFun::GetFunction();
+	function.SetQualifiedName(QualifiedName("system", "main", Name));
+	function.SetBindCallback(CMUtils::Bind);
+	return function;
+}
+
+void CMUtils::MarkCast(BoundFunctionExpression &expression) {
+	D_ASSERT(BoundCastExpression::IsCast(expression));
+	auto definition = make_shared_ptr<ScalarFunction>(InternalCompressedMaterializationCastFun::GetFunction());
+	auto &function = expression.FunctionMutable();
+	function.SetName(definition->GetName());
+	function.SetBindCallback(CMUtils::Bind);
+	function.SetDefinition(std::move(definition));
+}
+
+CMExpressionType CMUtils::GetExpressionType(const BoundFunctionExpression &expression) {
+	auto &function = expression.Function();
+	if (function.GetBindCallback() != Bind) {
+		return CMExpressionType::NONE;
+	}
+	if (function.GetName() == InternalCompressedMaterializationCastFun::Name &&
+	    function.GetDeserializeCallback() == CastFun::GetFunction().GetDeserializeCallback()) {
+		return CMExpressionType::CAST;
+	}
+	auto type = GetIntegralType(function);
+	if (type == CMExpressionType::NONE) {
+		type = GetStringType(function);
+	}
+	if (type == CMExpressionType::NONE) {
+		type = GetGeometryType(function);
+	}
+	return type;
+}
+
+optional_ptr<const Expression> CMUtils::GetWrappedInput(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return nullptr;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	if (function.GetChildren().empty() || GetExpressionType(function) == CMExpressionType::NONE) {
+		return nullptr;
+	}
+	return function.GetChildren()[0].get();
+}
+
+void CMUtils::FoldCompressionRoundTrips(unique_ptr<Expression> &expr) {
+	ExpressionIterator::EnumerateChildren(*expr,
+	                                      [](unique_ptr<Expression> &child) { FoldCompressionRoundTrips(child); });
+	if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &decompress = expr->Cast<BoundFunctionExpression>();
+	auto &decoded = decompress.GetChildren();
+	if (decompress.Function().GetBindCallback() != Bind || decoded.empty() ||
+	    decoded[0]->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return;
+	}
+	auto &compress = decoded[0]->Cast<BoundFunctionExpression>();
+	auto &encoded = compress.GetChildrenMutable();
+	if (compress.Function().GetBindCallback() != Bind || encoded.empty()) {
+		return;
+	}
+	if (GetIntegralType(decompress.Function()) == CMExpressionType::DECOMPRESS &&
+	    GetIntegralType(compress.Function()) == CMExpressionType::COMPRESS) {
+		if (decoded.size() != 2 || encoded.size() != 2 ||
+		    decoded[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    decoded[1]->Cast<BoundConstantExpression>().GetValue().IsNull() || !decoded[1]->Equals(*encoded[1])) {
+			return;
+		}
+	} else if (GetStringType(decompress.Function()) != CMExpressionType::DECOMPRESS ||
+	           GetStringType(compress.Function()) != CMExpressionType::COMPRESS || decoded.size() != 1 ||
+	           encoded.size() != 1) {
+		return;
+	}
+	if (decompress.GetReturnType() != encoded[0]->GetReturnType() ||
+	    compress.Function().GetArguments()[0] != encoded[0]->GetReturnType() ||
+	    decompress.Function().GetArguments()[0] != compress.GetReturnType()) {
+		return;
+	}
+	auto input = std::move(encoded[0]);
+	expr = std::move(input);
+}
+
+bool CMUtils::CompressesInput(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expression.Cast<BoundFunctionExpression>();
+	switch (GetExpressionType(function)) {
+	case CMExpressionType::COMPRESS:
+		return true;
+	case CMExpressionType::CAST:
+		// the cast narrows the type when it compresses and widens it back when it decompresses
+		return GetTypeIdSize(function.GetReturnType().InternalType()) <
+		       GetTypeIdSize(function.GetChildren()[0]->GetReturnType().InternalType());
+	default:
+		return false;
+	}
+}
 
 const vector<LogicalType> CMUtils::IntegralTypes() {
 	return {LogicalType::UTINYINT, LogicalType::USMALLINT, LogicalType::UINTEGER, LogicalType::UBIGINT};

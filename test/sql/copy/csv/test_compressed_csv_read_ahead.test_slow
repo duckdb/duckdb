@@ -1,0 +1,73 @@
+# name: test/sql/copy/csv/test_compressed_csv_read_ahead.test_slow
+# description: The parts of a compressed CSV file are handed out before it is decompressed, including parts past its end
+# group: [csv]
+
+require parquet
+
+require no_extension_autoloading "FIXME: Autoloading on zstd compression (parquet) not yet there"
+
+statement ok
+COPY (SELECT i, md5(i::VARCHAR) AS h, 'x' || (i % 97) AS s FROM range(700001) t(i)) TO '{TEST_DIR}/read_ahead.csv'
+
+statement ok
+COPY (FROM '{TEST_DIR}/read_ahead.csv') TO '{TEST_DIR}/read_ahead.csv.zst' (COMPRESSION zstd)
+
+statement ok
+COPY (FROM '{TEST_DIR}/read_ahead.csv') TO '{TEST_DIR}/read_ahead.csv.gz' (COMPRESSION gzip)
+
+statement ok
+CREATE TABLE expected AS SELECT count(*) AS c, sum(i) AS s, sum(hash(h)) AS hh, sum(hash(s)) AS hs FROM '{TEST_DIR}/read_ahead.csv'
+
+foreach compression zst gz
+
+# buffer sizes that do and do not divide the decompressed file, so the last buffer is full or partial
+foreach buffer_size 262144 1000000 4194304
+
+foreach threads 1 3 8
+
+statement ok
+SET threads={threads}
+
+query I
+SELECT {'c': count(*), 's': sum(i), 'hh': sum(hash(h)), 'hs': sum(hash(s))} = (SELECT expected FROM expected)
+FROM read_csv('{TEST_DIR}/read_ahead.csv.{compression}', buffer_size={buffer_size})
+----
+true
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+RESET threads
+
+# a decompressed size that is an exact multiple of the buffer size
+statement ok
+COPY (SELECT repeat('a', 1023) AS v FROM range(4096)) TO '{TEST_DIR}/exact.csv.gz' (HEADER false, COMPRESSION gzip)
+
+foreach threads 1 3 8
+
+statement ok
+SET threads={threads}
+
+query II
+SELECT count(*), sum(length(v)) FROM read_csv('{TEST_DIR}/exact.csv.gz', header=false, columns={'v': 'VARCHAR'}, buffer_size=262144)
+----
+4096	4190208
+
+endloop
+
+statement ok
+RESET threads
+
+# without read-ahead the parts are handed out as the file is read
+statement ok
+SET read_ahead_depth=0
+
+query I
+SELECT {'c': count(*), 's': sum(i), 'hh': sum(hash(h)), 'hs': sum(hash(s))} = (SELECT expected FROM expected)
+FROM read_csv('{TEST_DIR}/read_ahead.csv.zst', buffer_size=1000000)
+----
+true

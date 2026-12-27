@@ -52,6 +52,8 @@ static void WriteStringStreamToFile(FileSystem &fs, stringstream &ss, const stri
 	auto handle = fs.OpenFile(path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW |
 	                                    FileLockType::WRITE_LOCK);
 	fs.Write(*handle, (void *)ss_string.c_str(), NumericCast<int64_t>(ss_string.size()));
+	// Close explicitly: destroying the handle does not finalize a remote (e.g. S3 multipart) upload
+	handle->Close();
 	handle.reset();
 }
 
@@ -70,6 +72,10 @@ static void WriteCopyStatement(FileSystem &fs, stringstream &ss, CopyInfo &info,
 		info.options.erase("force_not_null");
 		for (auto &not_null_column : exported_table.not_null_columns) {
 			info.options["force_not_null"].push_back(not_null_column);
+		}
+		// empty strings are written as quoted empty values, which must not be read back as NULL
+		if (info.options.find("allow_quoted_nulls") == info.options.end()) {
+			ss << ", allow_quoted_nulls false";
 		}
 	}
 	for (auto &copy_option : info.options) {

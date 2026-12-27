@@ -4,9 +4,11 @@ endif()
 
 add_subdirectory(allocator)
 add_subdirectory(arrow)
+add_subdirectory(compression)
 add_subdirectory(crypto)
 add_subdirectory(enums)
 add_subdirectory(exception)
+add_subdirectory(gzip)
 add_subdirectory(multi_file)
 add_subdirectory(operator)
 add_subdirectory(progress_bar)
@@ -19,11 +21,6 @@ add_subdirectory(util)
 add_subdirectory(value_operations)
 add_subdirectory(vector)
 add_subdirectory(vector_operations)
-
-if(${EXIT_TIME_DESTRUCTORS_WARNING})
-  set(CMAKE_CXX_FLAGS_DEBUG
-      "${CMAKE_CXX_FLAGS_DEBUG} -Wno-exit-time-destructors")
-endif()
 
 if(DEBUG_STACKTRACE)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DDUCKDB_DEBUG_STACKTRACE")
@@ -41,22 +38,21 @@ add_library_unity(
   cgroups.cpp
   column_index.cpp
   csv_writer.cpp
-  compressed_file_system.cpp
   constants.cpp
   checksum.cpp
+  crc.cpp
   encryption_functions.cpp
   encryption_key_manager.cpp
   encryption_state.cpp
   encryption_types.cpp
   exception.cpp
   exception_format_value.cpp
-  extra_type_info.cpp
+  logical_type_info.cpp
   file_buffer.cpp
-  file_system.cpp
+  base_file_system.cpp
   filename_pattern.cpp
   path.cpp
   fsst.cpp
-  gzip_file_system.cpp
   hash_functions.cpp
   identifier.cpp
   memory_safety.cpp
@@ -67,16 +63,16 @@ add_library_unity(
   local_file_system.cpp
   memory_mapped_file.cpp
   error_data.cpp
-  opener_file_system.cpp
+  file_system.cpp
   open_file_info.cpp
   optional_idx.cpp
+  partition_selection.cpp
   printer.cpp
   radix_partitioning.cpp
   re2_regex.cpp
   random_engine.cpp
   stacktrace.cpp
   string_util.cpp
-  enum_util.cpp
   storage_compatibility.cpp
   symbols.cpp
   render_tree.cpp
@@ -88,6 +84,8 @@ add_library_unity(
   clustered_aggregate.cpp
   virtual_file_system.cpp
   windows_util.cpp)
+target_sources(duckdb_common PRIVATE enum_util.cpp)
+
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_common>
     PARENT_SCOPE)

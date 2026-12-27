@@ -1,35 +1,56 @@
+#include "duckdb/execution/executor.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "json_reader.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/query_profiler.hpp"
 
+#include <chrono>
 #include <utility>
 
-#include "duckdb/common/file_opener.hpp"
+#include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/file_open_flags.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
+#include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/storage/caching_mode.hpp"
 #include "json_scan.hpp"
 
 namespace duckdb {
 
-JSONBufferHandle::JSONBufferHandle(JSONReader &reader, idx_t buffer_index_p, idx_t readers_p, AllocatedData &&buffer_p,
+JSONBufferHandle::JSONBufferHandle(JSONReader &reader, idx_t buffer_index_p, idx_t readers_p, AllocatedData buffer_p,
                                    idx_t buffer_size_p, idx_t buffer_start_p)
     : reader(reader), buffer_index(buffer_index_p), readers(readers_p), buffer(std::move(buffer_p)),
-      buffer_size(buffer_size_p), buffer_start(buffer_start_p) {
+      buffer_size(buffer_size_p), buffer_start(buffer_start_p), remainder_start(DConstants::INVALID_INDEX) {
 }
 
-JSONFileHandle::JSONFileHandle(QueryContext context_p, unique_ptr<FileHandle> file_handle_p, Allocator &allocator_p)
+JSONFileHandle::JSONFileHandle(Context &context_p, unique_ptr<FileHandle> file_handle_p, Allocator &allocator_p)
     : context(context_p), file_handle(std::move(file_handle_p)), allocator(allocator_p),
-      can_seek(file_handle->CanSeek()), file_size(file_handle->GetFileSize()), read_position(0), requested_reads(0),
-      actual_reads(0), last_read_requested(false), cached_size(0) {
+      can_seek(file_handle->CanSeek()), file_size(file_handle->GetFileSize()),
+      compressed(file_handle->GetFileCompressionType() != FileCompressionType::UNCOMPRESSED), reads_blocks(false),
+      read_position(0), requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
+}
+
+JSONFileHandle::JSONFileHandle(Context &context_p, shared_ptr<CompressedFileReader> compressed_reader_p,
+                               Allocator &allocator_p)
+    : context(context_p), compressed_reader(std::move(compressed_reader_p)), allocator(allocator_p), can_seek(true),
+      file_size(compressed_reader->CompressedSize()), compressed(true), reads_blocks(true), read_position(0),
+      requested_reads(0), actual_reads(0), last_read_requested(false), cached_size(0) {
+}
+
+JSONFileHandle::~JSONFileHandle() {
 }
 
 bool JSONFileHandle::IsOpen() const {
-	return file_handle != nullptr;
+	return file_handle != nullptr || compressed_reader != nullptr;
 }
 
 void JSONFileHandle::Close() {
-	if (IsOpen() && !file_handle->IsPipe()) {
+	if (compressed_reader) {
+		CountCompressedBytes();
+		compressed_reader = nullptr;
+		return;
+	}
+	if (IsOpen() && !file_handle->IsPipe(context)) {
 		file_handle->Close();
 		file_handle = nullptr;
 	}
@@ -41,8 +62,15 @@ void JSONFileHandle::Reset() {
 	requested_reads = 0;
 	actual_reads = 0;
 	last_read_requested = false;
-	if (IsOpen() && !IsPipe()) {
+	if (compressed_reader) {
+		compressed_reader->Reset();
+		compressed_bytes_counted = 0;
+		stored_bytes_untaken = 0;
+	} else if (IsOpen() && !IsPipe()) {
 		file_handle->Reset();
+		compressed_bytes_counted = 0;
+		// the file is read again from the start
+		stored_bytes_untaken = 0;
 	}
 }
 
@@ -62,12 +90,44 @@ idx_t JSONFileHandle::Remaining() const {
 	return file_size - read_position;
 }
 
+double JSONFileHandle::GetProgress() const {
+	if (file_size == 0) {
+		return 0;
+	}
+	idx_t position;
+	if (reads_blocks) {
+		// the last block read closes the reader without the reader lock: use the compressed bytes counted so far
+		position = compressed_bytes_counted;
+	} else if (compressed) {
+		if (!IsOpen()) {
+			return last_read_requested ? 1 : 0;
+		}
+		// the progress of a compressed file is the position in the compressed stream
+		position = file_handle->GetProgress();
+	} else {
+		position = read_position;
+	}
+	return MinValue<double>(static_cast<double>(position) / static_cast<double>(file_size), 1.0);
+}
+
 bool JSONFileHandle::CanSeek() const {
 	return can_seek;
 }
 
 bool JSONFileHandle::IsPipe() const {
-	return file_handle->IsPipe();
+	return file_handle && file_handle->IsPipe(context);
+}
+
+bool JSONFileHandle::HasCompressedReader() const {
+	return compressed_reader != nullptr;
+}
+
+void JSONFileHandle::FailCompressedReads(ErrorData error) {
+	compressed_reader->Fail(std::move(error));
+}
+
+idx_t JSONFileHandle::StoredFileSize() const {
+	return file_size;
 }
 
 FileHandle &JSONFileHandle::GetHandle() {
@@ -81,25 +141,125 @@ bool JSONFileHandle::GetPositionAndSize(idx_t &position, idx_t &size, idx_t requ
 	}
 
 	position = read_position;
+	if (compressed_reader) {
+		// hand out whole blocks, so that every block is decoded by one read. The size of the file is only known once
+		// it was scanned or decoded to its end: until then, blocks are assumed full
+		const auto block_size = compressed_reader->BlockSize();
+		// a position within a block means that the file ended with the block read before
+		const auto block_count = position % block_size == 0 ? BlockAlignedSize(requested_size) / block_size : 0;
+		size = 0;
+		bool is_last = block_count == 0;
+		for (idx_t i = 0; i < block_count; i++) {
+			auto extent = compressed_reader->GetBlockExtent(position / block_size + i);
+			if (!extent.exists) {
+				is_last = true;
+				break;
+			}
+			size += extent.size;
+			if (extent.is_last) {
+				is_last = true;
+				break;
+			}
+		}
+		read_position += size;
+		// count the read before publishing the end of the file: a finishing read closes the file once both are set
+		requested_reads++;
+		if (is_last) {
+			last_read_requested = true;
+		}
+		return true;
+	}
 	size = MinValue<idx_t>(requested_size, Remaining());
 	read_position += size;
 
 	requested_reads++;
-	if (size == 0) {
+	if (Remaining() == 0) {
 		last_read_requested = true;
 	}
 
 	return true;
 }
 
-void JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
-                                    optional_ptr<FileHandle> override_handle) {
+idx_t JSONFileHandle::BlockAlignedSize(idx_t requested_size) const {
+	const auto block_size = compressed_reader->BlockSize();
+	if (requested_size < block_size) {
+		throw InternalException("JSON read of %llu bytes is smaller than the blocks of \"%s\"", requested_size,
+		                        compressed_reader->GetPath());
+	}
+	return requested_size / block_size * block_size;
+}
+
+namespace {
+
+//! The signal a decode parked on, which can be awaited for a limited time
+struct JSONDecodeSignal : public InterruptDoneSignalState {
+	//! Returns false if the time passed before the signal
+	bool AwaitFor(std::chrono::milliseconds timeout) {
+		annotated_unique_lock<annotated_mutex> lck(lock);
+		if (!cv.wait_for(lck, timeout, [&]() { return done; })) {
+			return false;
+		}
+		done = false;
+		return true;
+	}
+};
+
+} // namespace
+
+idx_t JSONFileHandle::DecodeBlock(idx_t block_idx, char *pointer) {
+	auto signal = make_shared_ptr<JSONDecodeSignal>();
+	const InterruptState interrupt_state {weak_ptr<InterruptDoneSignalState>(signal)};
+	idx_t block_bytes;
+	while (!compressed_reader->TryDecode(block_idx, data_ptr_cast(pointer), &interrupt_state, block_bytes)) {
+		// the decode waits for other reads; a failed read interrupts the context after recording its error
+		while (!signal->AwaitFor(std::chrono::milliseconds(50))) {
+			context.InterruptCheck();
+		}
+	}
+	return block_bytes;
+}
+
+idx_t JSONFileHandle::ReadBlocks(char *pointer, idx_t size, idx_t position) {
+	const auto block_size = compressed_reader->BlockSize();
+	D_ASSERT(position % block_size == 0);
+	idx_t total_size = 0;
+	for (idx_t block_idx = position / block_size; total_size < size; block_idx++) {
+		const auto block_bytes = DecodeBlock(block_idx, pointer + total_size);
+		total_size += block_bytes;
+		if (block_bytes < block_size) {
+			// the file ends with this block
+			break;
+		}
+	}
+	CountCompressedBytes();
+	return total_size;
+}
+
+void JSONFileHandle::CountCompressedBytes() {
+	// reads run concurrently: the one that advances the counted position adds the difference
+	const auto progress = compressed_reader->GetProgress();
+	auto counted = compressed_bytes_counted.load();
+	while (progress > counted) {
+		if (compressed_bytes_counted.compare_exchange_weak(counted, progress)) {
+			stored_bytes_untaken += progress - counted;
+			return;
+		}
+	}
+}
+
+idx_t JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
+                                     optional_ptr<FileHandle> override_handle) {
 	if (IsPipe()) {
 		throw InternalException("ReadAtPosition is not supported for pipes");
 	}
-	if (size != 0) {
+	if (compressed_reader) {
+		if (size != 0) {
+			size = ReadBlocks(pointer, size, position);
+		}
+	} else if (size != 0) {
 		auto &handle = override_handle ? *override_handle.get() : *file_handle.get();
 		handle.Read(context, pointer, size, position);
+		stored_bytes_untaken += size;
 	}
 
 	const auto incremented_actual_reads = ++actual_reads;
@@ -110,6 +270,7 @@ void JSONFileHandle::ReadAtPosition(char *pointer, idx_t size, idx_t position,
 	if (last_read_requested && incremented_actual_reads == requested_reads) {
 		Close();
 	}
+	return size;
 }
 
 bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size) {
@@ -118,6 +279,17 @@ bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size)
 		return false;
 	}
 
+	if (compressed_reader) {
+		// whole blocks, so that reads at a position can continue from here. A position within a block means that the
+		// file ended with the block read before
+		const bool ended = read_position % compressed_reader->BlockSize() != 0;
+		read_size = ended ? 0 : ReadBlocks(pointer, BlockAlignedSize(requested_size), read_position);
+		read_position += read_size;
+		if (read_size == 0) {
+			last_read_requested = true;
+		}
+		return true;
+	}
 	read_size = 0;
 	if (!cached_buffers.empty() || read_position < cached_size) {
 		read_size += ReadFromCache(pointer, requested_size, read_position);
@@ -139,6 +311,10 @@ bool JSONFileHandle::Read(char *pointer, idx_t &read_size, idx_t requested_size)
 	return true;
 }
 
+idx_t JSONFileHandle::TakeStoredBytesRead() {
+	return stored_bytes_untaken.exchange(0);
+}
+
 idx_t JSONFileHandle::ReadInternal(char *pointer, const idx_t requested_size) {
 	// Deal with reading from pipes
 	idx_t total_read_size = 0;
@@ -148,6 +324,15 @@ idx_t JSONFileHandle::ReadInternal(char *pointer, const idx_t requested_size) {
 			break;
 		}
 		total_read_size += read_size;
+	}
+	if (compressed) {
+		// measured from what was counted before rather than from before this read, so the bytes consumed when the
+		// file was opened (e.g. a gzip header) count towards the first read
+		const auto stored_position = file_handle->GetProgress();
+		stored_bytes_untaken += stored_position - compressed_bytes_counted;
+		compressed_bytes_counted = stored_position;
+	} else {
+		stored_bytes_untaken += total_read_size;
 	}
 	return total_read_size;
 }
@@ -179,18 +364,39 @@ idx_t JSONFileHandle::ReadFromCache(char *&pointer, idx_t &size, atomic<idx_t> &
 }
 
 JSONReader::JSONReader(ClientContext &context, JSONReaderOptions options_p, OpenFileInfo file_p)
-    : BaseFileReader(std::move(file_p)), context(context), options(std::move(options_p)), initialized(0),
-      next_buffer_index(0), thrown(false) {
+    : file(std::move(file_p)), context(context), options(std::move(options_p)),
+      read_flag(JSONCommon::GetReadFlag(JSONCommon::READ_STOP_FLAG, JSONCommon::NumbersAsRaw(options.sql_type_list))),
+      initialized(false), next_buffer_index(0), thrown(false) {
 }
 
 void JSONReader::OpenJSONFile() {
 	lock_guard<mutex> guard(lock);
 	if (!IsOpen()) {
 		auto &fs = FileSystem::GetFileSystem(context);
-		FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | options.compression;
-		flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
-		auto regular_file_handle = fs.OpenFile(file, flags);
-		file_handle = make_uniq<JSONFileHandle>(context, std::move(regular_file_handle), BufferAllocator::Get(context));
+		auto &allocator = BufferAllocator::Get(context);
+		file_handle = nullptr;
+		const auto codec = fs.IsPipe(file.path)
+		                       ? string()
+		                       : FileCompressionFunction::FindCodec(context, options.compression, file.path);
+		if (!codec.empty()) {
+			// a compressed file that can be read at any offset is decoded in blocks, in parallel where the format
+			// allows it. A block is what a parallel scan reads at once
+			FileOpenFlags flags =
+			    FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_PARALLEL_ACCESS | FileCompressionType::UNCOMPRESSED;
+			flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+			auto raw_handle = fs.OpenFile(file, flags);
+			if (raw_handle->CanSeek()) {
+				const auto block_size = options.maximum_object_size - YYJSON_PADDING_SIZE;
+				auto reader = make_shared_ptr<CompressedFileReader>(context, std::move(raw_handle), codec, block_size);
+				file_handle = make_uniq<JSONFileHandle>(context, std::move(reader), allocator);
+			}
+		}
+		if (!file_handle) {
+			FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | options.compression;
+			flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
+			auto regular_file_handle = fs.OpenFile(file, flags);
+			file_handle = make_uniq<JSONFileHandle>(context, std::move(regular_file_handle), allocator);
+		}
 	}
 	Reset();
 }
@@ -256,7 +462,7 @@ JSONFileHandle &JSONReader::GetFileHandle() const {
 	return *file_handle;
 }
 
-void JSONReader::InsertBuffer(idx_t buffer_idx, unique_ptr<JSONBufferHandle> &&buffer) {
+void JSONReader::InsertBuffer(idx_t buffer_idx, unique_ptr<JSONBufferHandle> buffer) {
 	lock_guard<mutex> guard(lock);
 	D_ASSERT(buffer_map.find(buffer_idx) == buffer_map.end());
 	buffer_map.insert(make_pair(buffer_idx, std::move(buffer)));
@@ -279,8 +485,14 @@ AllocatedData JSONReader::RemoveBuffer(JSONBufferHandle &handle) {
 }
 
 idx_t JSONReader::GetBufferIndex() {
+	lock_guard<mutex> guard(lock);
 	buffer_line_or_object_counts.push_back(-1);
 	return next_buffer_index++;
+}
+
+idx_t JSONReader::GetNextBufferIndex() {
+	lock_guard<mutex> guard(lock);
+	return next_buffer_index;
 }
 
 void JSONReader::SetBufferLineOrObjectCount(JSONBufferHandle &handle, idx_t count) {
@@ -288,7 +500,7 @@ void JSONReader::SetBufferLineOrObjectCount(JSONBufferHandle &handle, idx_t coun
 	D_ASSERT(buffer_map.find(handle.buffer_index) != buffer_map.end());
 	D_ASSERT(RefersToSameObject(handle, *buffer_map.find(handle.buffer_index)->second));
 	D_ASSERT(buffer_line_or_object_counts[handle.buffer_index] == -1);
-	buffer_line_or_object_counts[handle.buffer_index] = count;
+	buffer_line_or_object_counts[handle.buffer_index] = NumericCast<int64_t>(count);
 	// if we have any errors - try to report them after finishing a buffer
 	ThrowErrorsIfPossible();
 }
@@ -299,7 +511,7 @@ void JSONReader::AddParseError(JSONReaderScanState &scan_state, idx_t line_or_ob
 	auto error_msg = StringUtil::Format("Malformed JSON in file \"%s\", at byte %llu in %s {line}: %s. %s",
 	                                    GetFileName(), err.pos + 1, unit, err.msg, extra);
 	lock_guard<mutex> guard(lock);
-	AddError(scan_state.current_buffer_handle->buffer_index, line_or_object_in_buf + 1, error_msg);
+	AddError(scan_state.current_buffer_handle->buffer_index, line_or_object_in_buf, error_msg);
 	ThrowErrorsIfPossible();
 	// if we could not throw immediately - finish processing this buffer
 	scan_state.buffer_offset = 0;
@@ -377,11 +589,7 @@ double JSONReader::GetProgress() const {
 	if (!HasFileHandle()) {
 		return 0;
 	}
-	const auto file_size = file_handle->FileSize();
-	if (file_size == 0) {
-		return 0;
-	}
-	return 100.0 - 100.0 * double(file_handle->Remaining()) / double(file_size);
+	return 100.0 * file_handle->GetProgress();
 }
 
 static inline void TrimWhitespace(JSONString &line) {
@@ -484,7 +692,7 @@ static inline const char *NextJSONDefault(const char *ptr, const char *const end
 	return ptr;
 }
 
-static inline const char *NextJSON(const char *ptr, const idx_t size) {
+static inline const char *NextJSON(const char *ptr, const idx_t size, const bool is_array) {
 	D_ASSERT(!StringUtil::CharacterIsSpace(*ptr)); // Should be handled before
 
 	const char *const end = ptr + size;
@@ -495,17 +703,13 @@ static inline const char *NextJSON(const char *ptr, const idx_t size) {
 		ptr = NextJSONDefault(ptr, end);
 		break;
 	default:
-		// Special case: JSON array containing JSON without clear "parents", i.e., not obj/arr/str
+		// In arrays, whitespace ends a scalar token and the delimiter is checked separately.
 		while (ptr != end) {
-			switch (*ptr++) {
-			case ',':
-			case ']':
-				ptr--;
+			const auto c = *ptr;
+			if (c == ',' || c == ']' || (is_array && StringUtil::CharacterIsSpace(c))) {
 				break;
-			default:
-				continue;
 			}
-			break;
+			ptr++;
 		}
 	}
 
@@ -738,7 +942,7 @@ static pair<JSONFormat, JSONRecordType> DetectFormatAndRecordType(char *const bu
 	}
 
 	// We weren't able to parse an array, could be broken or an array larger than our buffer size, let's skip over '['
-	SkipWhitespace(buffer_ptr, ++buffer_offset, --remaining);
+	SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
 	remaining = buffer_size - buffer_offset;
 
 	// If it's '{' we know there's RECORDS in the ARRAY, else it's VALUES
@@ -754,11 +958,21 @@ bool JSONReader::ParseJSON(JSONReaderScanState &scan_state, char *const json_sta
                            const idx_t remaining) {
 	yyjson_doc *doc;
 	yyjson_read_err err;
-	if (options.type == JSONScanType::READ_JSON_OBJECTS) { // If we return strings, we cannot parse INSITU
-		doc = JSONCommon::ReadDocumentUnsafe(json_start, json_size, JSONCommon::READ_STOP_FLAG,
-		                                     scan_state.allocator.GetYYAlc(), &err);
+	// If we return strings, we cannot parse INSITU. If we ignore errors, we cannot parse INSITU either: a malformed
+	// document could extend into (and modify) the next one
+	const bool ignorable_errors = options.ignore_errors && GetFormat() == JSONFormat::NEWLINE_DELIMITED;
+	// A number that does not fit is read as a raw string, which INSITU parsing null-terminates in place - at the root
+	// that overwrites the delimiter that follows the document
+	idx_t first_char = 0;
+	while (first_char < json_size && StringUtil::CharacterIsSpace(json_start[first_char])) {
+		first_char++;
+	}
+	const bool number_root = first_char < json_size &&
+	                         (StringUtil::CharacterIsDigit(json_start[first_char]) || json_start[first_char] == '-');
+	if (options.type == JSONScanType::READ_JSON_OBJECTS || ignorable_errors || number_root) {
+		doc = JSONCommon::ReadDocumentUnsafe(json_start, json_size, read_flag, scan_state.allocator.GetYYAlc(), &err);
 	} else {
-		doc = JSONCommon::ReadDocumentUnsafe(json_start, remaining, JSONCommon::READ_INSITU_FLAG,
+		doc = JSONCommon::ReadDocumentUnsafe(json_start, remaining, read_flag | YYJSON_READ_INSITU,
 		                                     scan_state.allocator.GetYYAlc(), &err);
 	}
 	if (err.code != YYJSON_READ_SUCCESS) {
@@ -851,13 +1065,22 @@ void JSONReader::AutoDetect(Allocator &allocator, idx_t buffer_capacity) {
 	}
 	if (!options.ignore_errors && options.record_type == JSONRecordType::RECORDS &&
 	    GetRecordType() != JSONRecordType::RECORDS) {
-		string unit = options.format == JSONFormat::NEWLINE_DELIMITED ? "line" : "record/value";
+		// LCOV_EXCL_START
 		throw InvalidInputException(
 		    "JSON auto-detection error in file \"%s\": Expected records, detected non-record JSON instead",
 		    GetFileName());
+		// LCOV_EXCL_STOP
 	}
 	// store the buffer in the file so it can be re-used by the first reader of the file
 	if (!file_handle->IsPipe()) {
+		// a file that is much smaller than the buffer only keeps what was read - with many files (e.g. union_by_name)
+		// one full-sized buffer per file adds up to far more than the data
+		const idx_t required = read_size + YYJSON_PADDING_SIZE;
+		if (required * 2 <= buffer_capacity) {
+			auto shrunk = allocator.Allocate(required);
+			memcpy(shrunk.get(), read_buffer.get(), required);
+			read_buffer = std::move(shrunk);
+		}
 		auto_detect_data = std::move(read_buffer);
 		auto_detect_data_size = read_size;
 	} else {
@@ -866,10 +1089,12 @@ void JSONReader::AutoDetect(Allocator &allocator, idx_t buffer_capacity) {
 }
 
 void JSONReader::ThrowObjectSizeError(const idx_t object_size) {
+	// LCOV_EXCL_START
 	throw InvalidInputException(
 	    "\"maximum_object_size\" of %llu bytes exceeded while reading file \"%s\" (>%llu bytes)."
 	    "\n Try increasing \"maximum_object_size\".",
 	    options.maximum_object_size, GetFileName(), object_size);
+	// LCOV_EXCL_STOP
 }
 
 bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state) {
@@ -882,14 +1107,31 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 		if (HasThrown()) {
 			return false;
 		}
+		context.InterruptCheck();
 		previous_buffer_handle = GetBuffer(scan_state.buffer_index.GetIndex() - 1);
 	}
 
 	// First we find the newline in the previous block
+	auto prev_buffer_data = char_ptr_cast(previous_buffer_handle->buffer.get());
 	idx_t prev_buffer_size = previous_buffer_handle->buffer_size - previous_buffer_handle->buffer_start;
-	auto prev_buffer_ptr = char_ptr_cast(previous_buffer_handle->buffer.get()) + previous_buffer_handle->buffer_size;
-	auto prev_object_start = PreviousNewline(prev_buffer_ptr, prev_buffer_size);
-	auto prev_object_size = NumericCast<idx_t>(prev_buffer_ptr - prev_object_start);
+	auto prev_buffer_ptr = prev_buffer_data + previous_buffer_handle->buffer_size;
+	// the first buffer of a file that is only a byte order mark holds nothing past it
+	const char *prev_newline = prev_buffer_size == 0 ? nullptr : PreviousNewline(prev_buffer_ptr, prev_buffer_size);
+	idx_t prev_object_offset;
+	if (prev_newline && *prev_newline == '\n') {
+		prev_object_offset = NumericCast<idx_t>(prev_newline - prev_buffer_data) + 1;
+	} else {
+		// The previous block has no newline, so wait until it has copied its own remainder
+		while ((prev_object_offset = previous_buffer_handle->remainder_start.load()) == DConstants::INVALID_INDEX) {
+			if (HasThrown()) {
+				return false;
+			}
+			context.InterruptCheck();
+		}
+	}
+	SkipWhitespace(prev_buffer_data, prev_object_offset, previous_buffer_handle->buffer_size);
+	auto prev_object_start = prev_buffer_data + prev_object_offset;
+	auto prev_object_size = previous_buffer_handle->buffer_size - prev_object_offset;
 
 	D_ASSERT(scan_state.buffer_offset == options.maximum_object_size);
 	if (prev_object_size > scan_state.buffer_offset) {
@@ -903,8 +1145,8 @@ bool JSONReader::CopyRemainderFromPreviousBuffer(JSONReaderScanState &scan_state
 		RemoveBuffer(*previous_buffer_handle);
 	}
 
-	if (prev_object_size == 1) {
-		// Just a newline
+	// Nothing but whitespace was left in the previous buffer
+	if (prev_object_size == 0) {
 		return false;
 	}
 	scan_state.buffer_offset -= prev_object_size;
@@ -917,16 +1159,41 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 	auto &buffer_offset = scan_state.buffer_offset;
 	auto &buffer_size = scan_state.buffer_size;
 	auto &scan_count = scan_state.scan_count;
-	for (; scan_count < STANDARD_VECTOR_SIZE; scan_count++) {
+	auto &pending_array_value_size = scan_state.pending_array_value_size;
+	while (true) {
 		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-		auto json_start = buffer_ptr + buffer_offset;
-		idx_t remaining = buffer_size - buffer_offset;
-		if (remaining == 0) {
+		if (pending_array_value_size.IsValid()) {
+			if (buffer_offset == buffer_size && !scan_state.is_last) {
+				break;
+			}
+			const auto delimiter = buffer_offset < buffer_size ? buffer_ptr[buffer_offset] : '\0';
+			if (delimiter != ',' && delimiter != ']') {
+				// We can't ignore this error, even with 'ignore_errors'.
+				yyjson_read_err err;
+				err.code = YYJSON_READ_ERROR_UNEXPECTED_CHARACTER;
+				err.msg = "unexpected character";
+				err.pos = pending_array_value_size.GetIndex();
+				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err);
+				return false;
+			}
+			pending_array_value_size = optional_idx();
+			if (delimiter == ']' && skip_feature_collection_prefix) {
+				// Anything after the "features" array is not ours to read.
+				buffer_offset = buffer_size;
+				scan_state.skip_remainder_of_file = true;
+				break;
+			}
+			SkipWhitespace(buffer_ptr, ++buffer_offset, buffer_size);
+		}
+		if (scan_count == STANDARD_VECTOR_SIZE || buffer_offset == buffer_size) {
 			break;
 		}
+		auto json_start = buffer_ptr + buffer_offset;
+		idx_t remaining = buffer_size - buffer_offset;
 		D_ASSERT(format != JSONFormat::AUTO_DETECT);
-		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED ? NextNewline(json_start, remaining)
-		                                                               : NextJSON(json_start, remaining);
+		const char *json_end = format == JSONFormat::NEWLINE_DELIMITED
+		                           ? NextNewline(json_start, remaining)
+		                           : NextJSON(json_start, remaining, format == JSONFormat::ARRAY);
 		if (json_end == nullptr) {
 			if (remaining > options.maximum_object_size) {
 				ThrowObjectSizeError(remaining);
@@ -949,29 +1216,10 @@ bool JSONReader::ParseNextChunk(JSONReaderScanState &scan_state) {
 			return false;
 		}
 		buffer_offset += json_size;
-
+		scan_count++;
 		if (format == JSONFormat::ARRAY) {
-			SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
-			if (buffer_ptr[buffer_offset] == ']' && skip_feature_collection_prefix) {
-				// Anything after the "features" array (the closing brace, "bbox", ...) is not ours to read.
-				// Count the value we just parsed, since breaking here skips the loop's increment.
-				buffer_offset = buffer_size;
-				scan_state.skip_remainder_of_file = true;
-				scan_count++;
-				break;
-			}
-			if (buffer_ptr[buffer_offset] == ',' || buffer_ptr[buffer_offset] == ']') {
-				buffer_offset++;
-			} else { // We can't ignore this error, even with 'ignore_errors'
-				yyjson_read_err err;
-				err.code = YYJSON_READ_ERROR_UNEXPECTED_CHARACTER;
-				err.msg = "unexpected character";
-				err.pos = json_size;
-				AddParseError(scan_state, scan_state.lines_or_objects_in_buffer, err);
-				return false;
-			}
+			pending_array_value_size = json_size;
 		}
-		SkipWhitespace(buffer_ptr, buffer_offset, buffer_size);
 	}
 	return true;
 }
@@ -998,6 +1246,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 	}
 	scan_state.current_reader = this;
 	scan_state.is_first_scan = true;
+	scan_state.pending_array_value_size = optional_idx();
 	scan_state.skip_remainder_of_file = false;
 	scan_state.file_read_type = file_read_type;
 	if (file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
@@ -1016,7 +1265,7 @@ bool JSONReader::InitializeScan(JSONReaderScanState &scan_state, JSONFileReadTyp
 idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 	PrepareForScan(scan_state);
 	while (scan_state.scan_count == 0) {
-		while (scan_state.buffer_offset >= scan_state.buffer_size) {
+		if (scan_state.buffer_offset >= scan_state.buffer_size) {
 			// we have exhausted the current buffer
 			if (scan_state.file_read_type == JSONFileReadType::SCAN_PARTIAL) {
 				// we are not scanning the entire file
@@ -1029,6 +1278,7 @@ idx_t JSONReader::Scan(JSONReaderScanState &scan_state) {
 				return 0;
 			}
 		}
+		// The final, empty buffer still needs to resolve a pending array delimiter.
 		if (!ParseNextChunk(scan_state)) {
 			// found an error but we can't handle it - return
 			return 0;
@@ -1064,22 +1314,45 @@ void JSONReader::FinalizeBuffer(JSONReaderScanState &scan_state) {
 	if (scan_state.needs_to_read) {
 		// we haven't read into the buffer yet - this can only happen if we are reading a file we can seek into
 		// read into the buffer
-		ReadNextBufferSeek(scan_state);
+		try {
+			ReadNextBufferSeek(scan_state);
+		} catch (std::exception &ex) {
+			// the blocks this read claimed are not decoded: fail the reads that wait for them
+			if (HasFileHandle() && GetFileHandle().HasCompressedReader()) {
+				GetFileHandle().FailCompressedReads(ErrorData(ex));
+			}
+			throw;
+		}
 		scan_state.needs_to_read = false;
 	}
 
 	// we read something
-	// skip over the array start if required
-	if (!scan_state.is_last) {
-		if (scan_state.buffer_index.GetIndex() == 0) {
-			StringUtil::SkipBOM(scan_state.buffer_ptr, scan_state.buffer_size, scan_state.buffer_offset);
-			if (GetFormat() == JSONFormat::ARRAY) {
-				SkipOverArrayStart(scan_state);
-			}
+	// skip over the BOM and the array start if required
+	if (scan_state.buffer_index.GetIndex() == 0 && scan_state.buffer_size >= scan_state.buffer_offset) {
+		// the file starts at the buffer offset, which leaves room for the end of a previous buffer when the file
+		// is read in parallel
+		idx_t bom_size = 0;
+		StringUtil::SkipBOM(scan_state.buffer_ptr + scan_state.buffer_offset,
+		                    scan_state.buffer_size - scan_state.buffer_offset, bom_size);
+		scan_state.buffer_offset += bom_size;
+		if (GetFormat() == JSONFormat::ARRAY) {
+			SkipOverArrayStart(scan_state);
 		}
 	}
 	// then finalize the buffer
 	FinalizeBufferInternal(scan_state, scan_state.read_buffer, scan_state.buffer_index.GetIndex());
+}
+
+void JSONReader::CountBytesScanned() {
+	if (!scanning || !HasFileHandle()) {
+		return;
+	}
+	auto bytes = GetFileHandle().TakeStoredBytesRead();
+	if (bytes == 0) {
+		return;
+	}
+	bytes_scanned_unreported += bytes;
+	QueryProfiler::Get(context).TrackBytesScanned(bytes);
 }
 
 bool JSONReader::ReadNextBuffer(JSONReaderScanState &scan_state) {
@@ -1110,6 +1383,7 @@ void JSONReader::FinalizeBufferInternal(JSONReaderScanState &scan_state, Allocat
 		if (scan_state.buffer_index.GetIndex() != 0) {
 			CopyRemainderFromPreviousBuffer(scan_state);
 		}
+		scan_state.current_buffer_handle->remainder_start = scan_state.buffer_offset;
 	}
 
 	scan_state.prev_buffer_remainder = 0;
@@ -1134,6 +1408,16 @@ void JSONReader::PrepareForReadInternal(JSONReaderScanState &scan_state) {
 	if (!scan_state.read_buffer.IsSet()) {
 		scan_state.read_buffer = scan_state.global_allocator.Allocate(scan_state.buffer_capacity);
 		scan_state.buffer_ptr = char_ptr_cast(scan_state.read_buffer.get());
+	} else if (scan_state.read_buffer.GetSize() < scan_state.buffer_capacity) {
+		// the retained auto-detect buffer only holds what was read from the file - it cannot take a full read
+		auto buffer = scan_state.global_allocator.Allocate(scan_state.buffer_capacity);
+		if (scan_state.file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
+			memcpy(buffer.get(), scan_state.buffer_ptr + scan_state.prev_buffer_offset,
+			       scan_state.prev_buffer_remainder);
+		}
+		scan_state.read_buffer = std::move(buffer);
+		scan_state.buffer_ptr = char_ptr_cast(scan_state.read_buffer.get());
+		return;
 	}
 	if (scan_state.file_read_type == JSONFileReadType::SCAN_ENTIRE_FILE) {
 		// Copy last bit of previous buffer to the beginning if we are doing a single-threaded read
@@ -1144,7 +1428,7 @@ void JSONReader::PrepareForReadInternal(JSONReaderScanState &scan_state) {
 bool JSONReader::PrepareBufferForRead(JSONReaderScanState &scan_state) {
 	if (auto_detect_data.IsSet()) {
 		// we have auto-detected data - re-use the buffer
-		if (next_buffer_index != 0 || auto_detect_data_size == 0 || scan_state.prev_buffer_remainder != 0) {
+		if (GetNextBufferIndex() != 0 || auto_detect_data_size == 0 || scan_state.prev_buffer_remainder != 0) {
 			throw InternalException("Invalid re-use of auto-detect data in JSON");
 		}
 		scan_state.buffer_index = GetBufferIndex();
@@ -1176,19 +1460,19 @@ bool JSONReader::PrepareBufferForRead(JSONReaderScanState &scan_state) {
 
 bool JSONReader::PrepareBufferSeek(JSONReaderScanState &scan_state) {
 	scan_state.request_size = scan_state.buffer_capacity / 2 - scan_state.prev_buffer_remainder - YYJSON_PADDING_SIZE;
-	if (!IsOpen()) {
+	if (!HasFileHandle()) {
 		return false;
 	}
 	auto &file_handle = GetFileHandle();
-
-	if (file_handle.LastReadRequested()) {
+	// the last read may close the handle concurrently, so check this before IsOpen()
+	if (file_handle.LastReadRequested() || !IsOpen()) {
 		return false;
 	}
 	if (!file_handle.GetPositionAndSize(scan_state.read_position, scan_state.read_size, scan_state.request_size)) {
 		return false; // We weren't able to read
 	}
 	scan_state.buffer_index = GetBufferIndex();
-	scan_state.is_last = scan_state.read_size == 0;
+	scan_state.is_last = file_handle.LastReadRequested();
 	scan_state.needs_to_read = true;
 	scan_state.buffer_size = 0;
 	return true;
@@ -1201,7 +1485,7 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 	idx_t read_offset = options.maximum_object_size;
 	if (scan_state.read_size > 0) {
 		auto &file_handle = GetFileHandle();
-		{
+		if (!file_handle.HasCompressedReader()) {
 			lock_guard<mutex> reader_guard(lock);
 			auto &raw_handle = file_handle.GetHandle();
 			// For non-on-disk files, we create a handle per thread: this is faster for e.g. S3Filesystem where
@@ -1211,7 +1495,7 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 				    scan_state.thread_local_filehandle->GetPath() != raw_handle.GetPath()) {
 					FileOpenFlags flags = FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO;
 					flags.SetCachingMode(CachingMode::CACHE_REMOTE_ONLY);
-					scan_state.thread_local_filehandle = scan_state.fs.OpenFile(raw_handle.GetPath(), flags);
+					scan_state.thread_local_filehandle = scan_state.fs.OpenFile(file, flags);
 				}
 			} else if (scan_state.thread_local_filehandle) {
 				scan_state.thread_local_filehandle = nullptr;
@@ -1219,8 +1503,12 @@ void JSONReader::ReadNextBufferSeek(JSONReaderScanState &scan_state) {
 		}
 
 		// Now read the file lock-free!
-		file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size, scan_state.read_position,
-		                           scan_state.thread_local_filehandle);
+		D_ASSERT(read_offset + scan_state.read_size + YYJSON_PADDING_SIZE <= scan_state.read_buffer.GetSize());
+		scan_state.read_size = file_handle.ReadAtPosition(scan_state.buffer_ptr + read_offset, scan_state.read_size,
+		                                                  scan_state.read_position, scan_state.thread_local_filehandle);
+	} else if (HasFileHandle() && GetFileHandle().HasCompressedReader()) {
+		// the file ended before this read: count it, so the file is closed once every read finished
+		GetFileHandle().ReadAtPosition(scan_state.buffer_ptr + read_offset, 0, scan_state.read_position);
 	}
 	scan_state.buffer_size = read_offset + scan_state.read_size;
 	scan_state.buffer_offset = read_offset;
@@ -1247,6 +1535,7 @@ bool JSONReader::ReadNextBufferNoSeek(JSONReaderScanState &scan_state) {
 	}
 	scan_state.buffer_index = GetBufferIndex();
 	PrepareForReadInternal(scan_state);
+	D_ASSERT(read_offset + request_size + YYJSON_PADDING_SIZE <= scan_state.read_buffer.GetSize());
 	if (!file_handle.Read(scan_state.buffer_ptr + read_offset, read_size, request_size)) {
 		return false; // Couldn't read anything
 	}

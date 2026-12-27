@@ -16,6 +16,8 @@
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/storage/block.hpp"
 
+#include <condition_variable>
+
 namespace duckdb {
 
 struct AlterInfo;
@@ -50,9 +52,8 @@ public:
 	virtual ~WriteAheadLog();
 
 public:
-	//! Replay and initialize the WAL, QueryContext is passed for metric collection purposes only!!
-	static unique_ptr<WriteAheadLog> Replay(QueryContext context, StorageManager &storage_manager,
-	                                        const string &wal_path);
+	//! Replay and initialize the WAL, Context &is passed for metric collection purposes only!!
+	static unique_ptr<WriteAheadLog> Replay(Context &context, StorageManager &storage_manager, const string &wal_path);
 
 	AttachedDatabase &GetDatabase();
 	StorageManager &GetStorageManager();
@@ -62,11 +63,13 @@ public:
 	}
 	//! Gets the total bytes written to the WAL since startup
 	idx_t GetTotalWritten() const;
+	//! Gets the logical WAL size in bytes, including buffered bytes and a pending truncation
+	idx_t GetFileSize() const;
 
 	//! A WAL is initialized, if a writer to a file exists.
 	bool Initialized() const;
 	//! Initializes the file of the WAL by creating the file writer.
-	BufferedFileWriter &Initialize();
+	WriteStream &Initialize();
 
 	//! Write the WAL header.
 	void WriteHeader();
@@ -120,7 +123,16 @@ public:
 	//! Truncate the WAL to a previous size, and clear anything currently set in the writer.
 	//! Used during RevertCommit.
 	void Truncate(idx_t size);
+	//! Write a WAL_FLUSH marker and sync the WAL up to it
 	void Flush();
+	//! Write a WAL_FLUSH marker and push the buffer to the OS without syncing it. Returns the
+	//! offset covering the marker, to be passed to SyncUpTo. Caller must hold the WAL lock
+	idx_t FlushMarker();
+	//! Block until the WAL is durable up to the given offset
+	void SyncUpTo(idx_t offset);
+	//! Flush and sync pending bytes directly without writing a WAL_FLUSH marker.
+	//! Bypasses SyncUpTo's batching and failure handling; for simulated-crash testing only.
+	void Sync();
 	//! Increment the WAL entry count, which is used for the auto-checkpoint threshold.
 	void IncrementWALEntriesCount();
 	void WriteCheckpoint(MetaBlockPointer meta_block);
@@ -128,10 +140,32 @@ public:
 protected:
 	StorageManager &storage_manager;
 	mutex wal_lock;
-	unique_ptr<BufferedFileWriter> writer;
 	string wal_path;
 	atomic<WALInitState> init_state;
 	optional_idx checkpoint_iteration;
+
+	//! Shared-sync state (guarded by sync_lock, which is independent of the WAL lock)
+	mutex sync_lock;
+	std::condition_variable sync_cv;
+	//! Sync offsets are logical (BufferedFileWriter::GetTotalWritten), not file positions: a
+	//! truncation rewinds the file, so a file position can be reused but a logical one cannot
+	//! The WAL is durable up to this logical offset
+	idx_t durable_offset = 0;
+	//! The highest logical offset for which a sync has been requested
+	idx_t requested_sync_offset = 0;
+	//! Whether a sync is in flight; only one runs at a time
+	bool sync_in_flight = false;
+	//! Set when a sync has failed; every further sync of this WAL fails
+	bool sync_failed = false;
+
+private:
+	idx_t GetCurrentFileSize() const;
+
+private:
+	unique_ptr<BufferedFileWriter> writer;
+	//! Tracked WAL file size baseline, updated on initialization and truncation
+	idx_t base_file_size = 0;
+	idx_t base_written = 0;
 };
 
 } // namespace duckdb

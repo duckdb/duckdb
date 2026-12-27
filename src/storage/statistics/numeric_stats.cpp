@@ -8,8 +8,21 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/stats_struct_fields.hpp"
+
+#include <limits>
 
 namespace duckdb {
+
+namespace {
+
+template <class T>
+void InitializeEmptyFloatingPointStats(BaseStatistics &result) {
+	NumericStats::SetMin(result, std::numeric_limits<T>::quiet_NaN());
+	NumericStats::SetMax(result, NumericLimits<T>::Minimum());
+}
+
+} // namespace
 
 BaseStatistics NumericStats::CreateUnknown(LogicalType type) {
 	BaseStatistics result(std::move(type));
@@ -19,11 +32,42 @@ BaseStatistics NumericStats::CreateUnknown(LogicalType type) {
 	return result;
 }
 
+//! The type whose limits are used for the min/max of empty statistics
+static LogicalType GetEmptyStatsLimitType(const LogicalType &type) {
+	if (type.id() != LogicalTypeId::ENUM) {
+		return type;
+	}
+	// the dictionary of an ENUM can be empty or have a single entry: use the limits of the index type instead, so
+	// that the min is larger than the max until a value is added
+	switch (type.InternalType()) {
+	case PhysicalType::UINT8:
+		return LogicalType::UTINYINT;
+	case PhysicalType::UINT16:
+		return LogicalType::USMALLINT;
+	case PhysicalType::UINT32:
+		return LogicalType::UINTEGER;
+	default:
+		throw InternalException("Invalid Internal Type for ENUMs");
+	}
+}
+
 BaseStatistics NumericStats::CreateEmpty(LogicalType type) {
 	BaseStatistics result(std::move(type));
 	result.InitializeEmpty();
-	SetMin(result, Value::MaximumValue(result.GetType()));
-	SetMax(result, Value::MinimumValue(result.GetType()));
+	switch (result.GetType().InternalType()) {
+	case PhysicalType::FLOAT:
+		InitializeEmptyFloatingPointStats<float>(result);
+		break;
+	case PhysicalType::DOUBLE:
+		InitializeEmptyFloatingPointStats<double>(result);
+		break;
+	default: {
+		auto limit_type = GetEmptyStatsLimitType(result.GetType());
+		SetMin(result, Value::MaximumValue(limit_type));
+		SetMax(result, Value::MinimumValue(limit_type));
+		break;
+	}
+	}
 	return result;
 }
 
@@ -42,6 +86,13 @@ void NumericStats::Merge(BaseStatistics &stats, const BaseStatistics &other) {
 		return;
 	}
 	D_ASSERT(stats.GetType() == other.GetType());
+	// If the min and max of the stats are not valid, we need to merge the min and max of the other stats.
+	if (NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
+	    NumericStats::Min(stats) > NumericStats::Max(stats)) {
+		NumericStats::SetMin(stats, NumericStats::HasMin(other) ? NumericStats::Min(other) : Value());
+		NumericStats::SetMax(stats, NumericStats::HasMax(other) ? NumericStats::Max(other) : Value());
+		return;
+	}
 	if (NumericStats::HasMin(other) && NumericStats::HasMin(stats)) {
 		auto other_min = NumericStats::Min(other);
 		if (other_min < NumericStats::Min(stats)) {
@@ -222,7 +273,7 @@ FilterPropagateResult CheckZonemapTemplated(const BaseStatistics &stats, Express
 			return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 		}
 	default:
-		throw InternalException("Expression type in zonemap check not implemented");
+		InternalException::Throw("Expression type in zonemap check not implemented");
 	}
 }
 
@@ -321,8 +372,32 @@ bool NumericStats::ConstantsCoverRange(const BaseStatistics &stats, array_ptr<co
 	return true;
 }
 
+template <class T>
+static bool FloatBoundsAreConstant(const BaseStatistics &stats) {
+	auto min = NumericStats::GetMinUnsafe<T>(stats);
+	auto max = NumericStats::GetMaxUnsafe<T>(stats);
+	if (Value::IsNan(max)) {
+		// all NaN values compare equal, so the bounds cannot tell NaN values with a different sign or payload apart
+		// (the min of empty statistics is NaN as well, so only the max shows that a NaN value was added)
+		return false;
+	}
+	return min != T(0) || std::signbit(min) == std::signbit(max);
+}
+
 bool NumericStats::IsConstant(const BaseStatistics &stats) {
-	return NumericStats::Max(stats) <= NumericStats::Min(stats);
+	if (NumericStats::Max(stats) > NumericStats::Min(stats)) {
+		return false;
+	}
+	// -0.0 == 0.0, so a zero range is only constant if both bounds have the same sign
+	// NaN == NaN for every sign and payload, so a NaN range is never constant
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::FLOAT:
+		return FloatBoundsAreConstant<float>(stats);
+	case PhysicalType::DOUBLE:
+		return FloatBoundsAreConstant<double>(stats);
+	default:
+		return true;
+	}
 }
 
 void SetNumericValueInternal(const Value &input, const LogicalType &type, NumericValueUnion &val, bool &has_val) {
@@ -392,6 +467,73 @@ void NumericStats::SetMax(BaseStatistics &stats, const Value &new_max) {
 	SetNumericValueInternal(new_max, stats.GetType(), data.max, data.has_max);
 }
 
+template <class T>
+static void FromConstantsTemplated(BaseStatistics &stats, const vector<Value> &constants) {
+	T min {};
+	T max {};
+	bool has_valid = false;
+	for (auto &constant : constants) {
+		if (constant.IsNull()) {
+			stats.SetHasNullFast();
+			continue;
+		}
+		const auto value = constant.GetValueUnsafe<T>();
+		if (!has_valid) {
+			min = value;
+			max = value;
+			has_valid = true;
+		} else {
+			NumericStats::UpdateValue(value, min, max);
+		}
+	}
+	if (has_valid) {
+		stats.SetHasNoNullFast();
+	}
+	if (stats.CanHaveNull()) {
+		// a NULL constant leaves the bounds unknown, as merging its statistics does
+		NumericStats::SetMin(stats, Value());
+		NumericStats::SetMax(stats, Value());
+	} else if (has_valid) {
+		NumericStats::SetMin(stats, min);
+		NumericStats::SetMax(stats, max);
+	}
+}
+
+void NumericStats::FromConstants(BaseStatistics &stats, const vector<Value> &constants) {
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return FromConstantsTemplated<bool>(stats, constants);
+	case PhysicalType::INT8:
+		return FromConstantsTemplated<int8_t>(stats, constants);
+	case PhysicalType::INT16:
+		return FromConstantsTemplated<int16_t>(stats, constants);
+	case PhysicalType::INT32:
+		return FromConstantsTemplated<int32_t>(stats, constants);
+	case PhysicalType::INT64:
+		return FromConstantsTemplated<int64_t>(stats, constants);
+	case PhysicalType::UINT8:
+		return FromConstantsTemplated<uint8_t>(stats, constants);
+	case PhysicalType::UINT16:
+		return FromConstantsTemplated<uint16_t>(stats, constants);
+	case PhysicalType::UINT32:
+		return FromConstantsTemplated<uint32_t>(stats, constants);
+	case PhysicalType::UINT64:
+		return FromConstantsTemplated<uint64_t>(stats, constants);
+	case PhysicalType::INT128:
+		return FromConstantsTemplated<hugeint_t>(stats, constants);
+	case PhysicalType::UINT128:
+		return FromConstantsTemplated<uhugeint_t>(stats, constants);
+	case PhysicalType::FLOAT:
+		return FromConstantsTemplated<float>(stats, constants);
+	case PhysicalType::DOUBLE:
+		return FromConstantsTemplated<double>(stats, constants);
+	case PhysicalType::INTERVAL:
+		return FromConstantsTemplated<interval_t>(stats, constants);
+	default:
+		throw InternalException("Unsupported type for NumericStats::FromConstants");
+	}
+}
+
 Value NumericValueUnionToValueInternal(const LogicalType &type, const NumericValueUnion &val) {
 	switch (type.InternalType()) {
 	case PhysicalType::BOOL:
@@ -431,9 +573,47 @@ Value NumericValueUnionToValue(const LogicalType &type, const NumericValueUnion 
 	return NumericValueUnionToValueInternal(type, val).WithType(type);
 }
 
+template <class T>
+static bool MinIsAtMostMax(const BaseStatistics &stats) {
+	return LessThanEquals::Operation(NumericStats::GetMinUnsafe<T>(stats), NumericStats::GetMaxUnsafe<T>(stats));
+}
+
 bool NumericStats::HasMinMax(const BaseStatistics &stats) {
-	return NumericStats::HasMin(stats) && NumericStats::HasMax(stats) &&
-	       NumericStats::Min(stats) <= NumericStats::Max(stats);
+	if (!NumericStats::HasMin(stats) || !NumericStats::HasMax(stats)) {
+		return false;
+	}
+	switch (stats.GetType().InternalType()) {
+	case PhysicalType::BOOL:
+		return MinIsAtMostMax<bool>(stats);
+	case PhysicalType::INT8:
+		return MinIsAtMostMax<int8_t>(stats);
+	case PhysicalType::INT16:
+		return MinIsAtMostMax<int16_t>(stats);
+	case PhysicalType::INT32:
+		return MinIsAtMostMax<int32_t>(stats);
+	case PhysicalType::INT64:
+		return MinIsAtMostMax<int64_t>(stats);
+	case PhysicalType::UINT8:
+		return MinIsAtMostMax<uint8_t>(stats);
+	case PhysicalType::UINT16:
+		return MinIsAtMostMax<uint16_t>(stats);
+	case PhysicalType::UINT32:
+		return MinIsAtMostMax<uint32_t>(stats);
+	case PhysicalType::UINT64:
+		return MinIsAtMostMax<uint64_t>(stats);
+	case PhysicalType::INT128:
+		return MinIsAtMostMax<hugeint_t>(stats);
+	case PhysicalType::UINT128:
+		return MinIsAtMostMax<uhugeint_t>(stats);
+	case PhysicalType::FLOAT:
+		return MinIsAtMostMax<float>(stats);
+	case PhysicalType::DOUBLE:
+		return MinIsAtMostMax<double>(stats);
+	case PhysicalType::INTERVAL:
+		return MinIsAtMostMax<interval_t>(stats);
+	default:
+		throw InternalException("Unsupported type for NumericStats::HasMinMax");
+	}
 }
 
 bool NumericStats::HasMin(const BaseStatistics &stats) {
@@ -624,6 +804,21 @@ child_list_t<Value> NumericStats::ToStruct(const BaseStatistics &stats) {
 	return result;
 }
 
+void NumericStats::SetFromStruct(BaseStatistics &stats, StatsStructFields &fields) {
+	Value bound;
+	if (fields.TryGet("min", stats.GetType(), bound)) {
+		SetMin(stats, bound);
+	}
+	if (fields.TryGet("max", stats.GetType(), bound)) {
+		SetMax(stats, bound);
+	}
+}
+
+[[noreturn]] static void ThrowStatisticsMismatch(const char *message, const BaseStatistics &stats,
+                                                 const Vector &vector) {
+	throw InternalException("%s\nStatistics: %s\nVector: %s", message, stats.ToString(), vector.ToString());
+}
+
 template <class T>
 void NumericStats::TemplatedVerify(const BaseStatistics &stats, const Vector &vector, const SelectionVector &sel,
                                    idx_t count) {
@@ -638,12 +833,10 @@ void NumericStats::TemplatedVerify(const BaseStatistics &stats, const Vector &ve
 		}
 		if (!min_value.IsNull() &&
 		    LessThan::Operation(entry.GetValue(), min_value.GetValueUnsafe<T>())) { // LCOV_EXCL_START
-			throw InternalException("Statistics mismatch: value is smaller than min.\nStatistics: %s\nVector: %s",
-			                        stats.ToString(), vector.ToString());
+			ThrowStatisticsMismatch("Statistics mismatch: value is smaller than min.", stats, vector);
 		} // LCOV_EXCL_STOP
 		if (!max_value.IsNull() && GreaterThan::Operation(entry.GetValue(), max_value.GetValueUnsafe<T>())) {
-			throw InternalException("Statistics mismatch: value is bigger than max.\nStatistics: %s\nVector: %s",
-			                        stats.ToString(), vector.ToString());
+			ThrowStatisticsMismatch("Statistics mismatch: value is bigger than max.", stats, vector);
 		}
 	}
 }

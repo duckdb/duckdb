@@ -6,25 +6,13 @@ statement ok
 SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
 
 statement ok
-PRAGMA threads=4
+SET threads=4
 
 # basic DISTINCT with LIMIT
 query I
 SELECT COUNT(*) FROM (SELECT DISTINCT i % 100 FROM range(1000000) t(i) LIMIT 10)
 ----
 10
-
-# DISTINCT with LIMIT and OFFSET
-query I
-SELECT COUNT(*) FROM (SELECT DISTINCT i % 100 FROM range(1000000) t(i) LIMIT 5 OFFSET 3)
-----
-5
-
-# EXPLAIN: DISTINCT + LIMIT + OFFSET shows LIMITED_DISTINCT
-query II
-EXPLAIN SELECT DISTINCT i % 100 FROM range(1000000) t(i) LIMIT 5 OFFSET 3
-----
-physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
 # limit larger than number of distinct values
 query I
@@ -123,7 +111,7 @@ physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
 # EXPLAIN: threshold-sized DISTINCT + LIMIT shows LIMITED_DISTINCT
 query II
-EXPLAIN SELECT DISTINCT i FROM range(100000) t(i) LIMIT 100000
+EXPLAIN SELECT DISTINCT i % 100000 FROM range(200000) t(i) LIMIT 100000
 ----
 physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
 
@@ -132,6 +120,28 @@ query II
 EXPLAIN SELECT i % 100 FROM range(1000000) t(i) GROUP BY 1 LIMIT 10
 ----
 physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
+
+# EXPLAIN: a perfect-hash group key whose bounds cannot reach the limit keeps the perfect hash aggregate
+query II
+EXPLAIN SELECT i % 8 FROM range(1000000) t(i) GROUP BY 1 LIMIT 100
+----
+physical_plan	<REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+query I
+SELECT count(*) FROM (SELECT i % 8 FROM range(1000000) t(i) GROUP BY 1 LIMIT 100)
+----
+8
+
+# EXPLAIN: a perfect-hash group key that can reach the limit uses LIMITED_DISTINCT
+query II
+EXPLAIN SELECT i % 8 FROM range(1000000) t(i) GROUP BY 1 LIMIT 5
+----
+physical_plan	<REGEX>:.*LIMITED_DISTINCT.*
+
+query I
+SELECT count(*) FROM (SELECT i % 8 FROM range(1000000) t(i) GROUP BY 1 LIMIT 5)
+----
+5
 
 # EXPLAIN: GROUP BY with aggregates uses HASH_GROUP_BY
 query II
@@ -150,3 +160,19 @@ query II
 EXPLAIN SELECT DISTINCT i % 100 AS v FROM range(1000000) t(i) ORDER BY v LIMIT 10
 ----
 physical_plan	<REGEX>:.*TOP_N.*
+
+# OFFSET on an unordered input is intended here
+statement ok
+SET warnings_as_errors=false
+
+# DISTINCT with LIMIT and OFFSET
+query I
+SELECT COUNT(*) FROM (SELECT DISTINCT i % 100 FROM range(1000000) t(i) LIMIT 5 OFFSET 3)
+----
+5
+
+# EXPLAIN: DISTINCT + LIMIT + OFFSET shows LIMITED_DISTINCT
+query II
+EXPLAIN SELECT DISTINCT i % 100 FROM range(1000000) t(i) LIMIT 5 OFFSET 3
+----
+physical_plan	<REGEX>:.*LIMITED_DISTINCT.*

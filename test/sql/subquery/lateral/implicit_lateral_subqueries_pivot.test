@@ -1,0 +1,18 @@
+# name: test/sql/subquery/lateral/implicit_lateral_subqueries_pivot.test
+# description: An explicit LATERAL subquery as the source of PIVOT runs when implicit lateral subqueries are an error
+# group: [lateral]
+
+# the alternative verification rebinds the PIVOT from its bound values, which does not support correlated sources
+require no_alternative_verify
+
+statement ok
+SET implicit_lateral_subqueries = 'error'
+
+statement ok
+CREATE TABLE t AS SELECT * FROM (VALUES (1), (2)) v(x)
+
+query II
+SELECT x, p."1" FROM t, LATERAL (SELECT t.x AS a) s PIVOT (sum(a) FOR a IN (1)) p ORDER BY x
+----
+1	1
+2	NULL

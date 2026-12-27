@@ -14,8 +14,9 @@ static string UnmangleSymbol(string symbol) {
 	// find the mangled name
 	idx_t mangle_start = symbol.size();
 	idx_t mangle_end = 0;
-	for (idx_t i = 0; i < symbol.size(); ++i) {
-		if (symbol[i] == '_') {
+	for (idx_t i = 0; i + 1 < symbol.size(); ++i) {
+		bool token_start = i == 0 || StringUtil::CharacterIsSpace(symbol[i - 1]) || symbol[i - 1] == '(';
+		if (token_start && symbol[i] == '_' && symbol[i + 1] == 'Z') {
 			mangle_start = i;
 			break;
 		}
@@ -104,8 +105,12 @@ string StackTrace::ResolveStacktraceSymbols(const string &pointers) {
 	for (idx_t i = 0; i < frame_count; i++) {
 		callstack[i] = cast_uint64_to_pointer(StringUtil::ToUnsigned(splits[i]));
 	}
-	string result;
 	char **strs = backtrace_symbols(callstack.get(), NumericCast<int>(frame_count));
+	if (!strs) {
+		// backtrace_symbols could not allocate, so the stack trace stays unresolved
+		return string();
+	}
+	string result;
 	for (idx_t i = 0; i < frame_count; i++) {
 		result += CleanupStackTrace(UnmangleSymbol(strs[i]));
 		result += "\n";

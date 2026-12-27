@@ -55,8 +55,10 @@ struct CCastFunctionData final : public BoundCastData {
 };
 
 static bool CAPICastFunction(Vector &input, Vector &output, idx_t count, CastParameters &parameters) {
+	PrepareCAPIVector(output);
 	const auto is_const = input.GetVectorType() == VectorType::CONSTANT_VECTOR;
 	input.Flatten();
+	PrepareCAPIVector(input);
 
 	CCastExecuteInfo exec_info(parameters);
 	const auto &data = parameters.cast_data->Cast<CCastFunctionData>();
@@ -190,6 +192,8 @@ duckdb_state duckdb_register_cast_function(duckdb_connection connection, duckdb_
 			    duckdb::make_shared_ptr<duckdb::CCastFunctionUserData>(cast.extra_info, cast.delete_callback);
 			auto cast_data = duckdb::make_uniq<duckdb::CCastFunctionData>(cast.function, std::move(extra_info));
 			duckdb::BoundCastInfo cast_info(duckdb::CAPICastFunction, std::move(cast_data));
+			// the callback can report an error whatever the types are
+			cast_info.SetFallible();
 			casts.RegisterCastFunction(source_type, target_type, std::move(cast_info), cast.implicit_cast_cost);
 		});
 	} catch (...) {

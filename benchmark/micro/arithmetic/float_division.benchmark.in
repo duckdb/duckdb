@@ -1,0 +1,17 @@
+name ${BENCHMARK_NAME}
+group micro
+subgroup arithmetic
+
+load
+CREATE TABLE t AS SELECT (i % 1000 + 1)::${TYPE} AS dividend, (${DIVISOR})::${TYPE} AS divisor FROM range(20000000) r(i);
+
+init
+SET threads=1;
+SET ieee_floating_point_ops=${IEEE};
+SET error_on_division_by_zero=${ERROR_ON_ZERO};
+
+run
+SELECT sum(dividend / divisor)::DECIMAL(18, 1) FROM t
+
+result I
+${RESULT}

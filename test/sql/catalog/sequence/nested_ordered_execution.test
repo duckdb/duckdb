@@ -1,0 +1,43 @@
+# name: test/sql/catalog/sequence/nested_ordered_execution.test
+# description: Nested sequence calls retain input order during parallel execution
+# group: [sequence]
+
+statement ok
+SET threads=4;
+
+statement ok
+CREATE TABLE sequence_input AS SELECT i FROM range(250000) t(i);
+
+statement ok
+CREATE SEQUENCE nested_function_seq MINVALUE 0 START 0;
+
+query I
+SELECT bool_and(i = v)
+FROM (
+	SELECT i, abs(abs(nextval('nested_function_seq'))) AS v
+	FROM sequence_input
+);
+----
+true
+
+query I
+SELECT currval('nested_function_seq');
+----
+249999
+
+statement ok
+CREATE SEQUENCE nested_cast_seq MINVALUE 0 START 0;
+
+query I
+SELECT bool_and(i = v)
+FROM (
+	SELECT i, abs(nextval('nested_cast_seq')::VARCHAR::BIGINT) AS v
+	FROM sequence_input
+);
+----
+true
+
+query I
+SELECT currval('nested_cast_seq');
+----
+249999

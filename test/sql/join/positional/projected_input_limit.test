@@ -1,0 +1,22 @@
+# name: test/sql/join/positional/projected_input_limit.test
+# description: A positional projection reads only the chunks needed by a LIMIT
+# group: [positional]
+
+require exact_vector_size 2048
+
+statement ok
+CREATE TABLE peek_rows AS SELECT range AS i FROM range(6000);
+
+# Removing the last row of the first chunk misaligns the two inputs.
+query II
+SELECT count(*), sum(x)
+FROM (
+    SELECT a.x
+    FROM (
+        SELECT CASE WHEN i >= 4096 THEN error('unexpected extra input chunk') ELSE i END AS x
+        FROM peek_rows WHERE i <> 2047
+    ) a POSITIONAL JOIN range(4095) b(i)
+    LIMIT 4095
+);
+----
+4095	8384513

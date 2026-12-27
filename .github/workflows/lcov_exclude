@@ -4,10 +4,10 @@
 */tools/shell/*
 */tools/sqlite3_api_wrapper/*
 */benchmark/*
+*/build/*
 */examples/*
 */third_party/*
 */test/*
-*/extension/autocomplete/*
 */extension/fts/*
 */extension/icu/*
 */extension/jemalloc/*
@@ -15,7 +15,6 @@
 */extension/tpch/*
 */extension/json/yyjson/*
 */extension_helper.cpp
-*/generated_extension_loader.hpp
 */adbc/*
 */enum_util.cpp
 */enums/expression_type.cpp

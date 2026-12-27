@@ -1,22 +1,27 @@
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
-#include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
 static void ConvertLegacyTableFilters(LogicalGet &get) {
 	vector<pair<ProjectionIndex, unique_ptr<TableFilter>>> converted_filters;
-	for (auto &entry : get.table_filters) {
+	for (auto &entry : get.table_filters.ColumnFilters()) {
 		auto filter_idx = entry.GetIndex();
 		auto &filter = entry.Filter();
 		if (filter.filter_type == TableFilterType::EXPRESSION_FILTER) {
@@ -35,10 +40,37 @@ static void ConvertLegacyTableFilters(LogicalGet &get) {
 	}
 }
 
+//! Pre-v2.0.0 versions key their table filters by table column index. Map each key to the scanned column it names.
+static void MapLegacyTableFilterKeys(const LogicalGet &get, SerializedTableFilters &serialized_filters) {
+	if (!serialized_filters.legacy_mapped_filters.empty() || !serialized_filters.filters.empty()) {
+		throw SerializationException(
+		    "LogicalGet::Deserialize - unexpected scan input bindings in legacy table filters");
+	}
+	auto &column_ids = get.GetColumnIds();
+	map<column_t, unique_ptr<TableFilter>> remapped;
+	for (auto &entry : serialized_filters.legacy_column_filters) {
+		auto table_column = entry.first;
+		optional_idx projection_index;
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			auto &column_index = column_ids[i];
+			if (column_index.HasPrimaryIndex() && column_index.GetPrimaryIndex() == table_column) {
+				projection_index = i;
+				break;
+			}
+		}
+		if (!projection_index.IsValid()) {
+			throw SerializationException("LogicalGet::Deserialize - table filter on column %llu that is not scanned",
+			                             table_column);
+		}
+		remapped.emplace(projection_index.GetIndex(), std::move(entry.second));
+	}
+	serialized_filters.legacy_column_filters = std::move(remapped);
+}
+
 LogicalGet::LogicalGet() : LogicalOperator(LogicalOperatorType::LOGICAL_GET) {
 }
 
-LogicalGet::LogicalGet(TableIndex table_index, TableFunction function, unique_ptr<FunctionData> bind_data,
+LogicalGet::LogicalGet(TableIndex table_index, BoundTableFunction function, cow_ptr<FunctionData> bind_data,
                        vector<LogicalType> returned_types, vector<Identifier> returned_names,
                        virtual_column_map_t virtual_columns_p)
     : LogicalOperator(LogicalOperatorType::LOGICAL_GET), table_index(table_index), function(std::move(function)),
@@ -47,10 +79,10 @@ LogicalGet::LogicalGet(TableIndex table_index, TableFunction function, unique_pt
 }
 
 optional_ptr<TableCatalogEntry> LogicalGet::GetTable() const {
-	if (!function.get_bind_info) {
+	if (!function.get_table_entry) {
 		return nullptr;
 	}
-	return function.get_bind_info(bind_data.get()).table;
+	return function.get_table_entry(bind_data.get());
 }
 
 InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
@@ -58,7 +90,7 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 
 	string filters_info;
 	bool first_item = true;
-	for (auto &kv : table_filters) {
+	for (auto &kv : table_filters.ColumnFilters()) {
 		auto filter_idx = kv.GetIndex();
 		auto &filter = kv.Filter().Cast<ExpressionFilter>();
 		auto &col_id_entry = column_ids[filter_idx];
@@ -80,6 +112,21 @@ InsertionOrderPreservingMap<string> LogicalGet::ParamsToString() const {
 			first_item = false;
 			filters_info += filter.ToString(column_name);
 		}
+	}
+	for (const auto &entry : table_filters.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.GetColumnIndexes()) {
+			input_names.push_back(GetColumnAlias(GetColumnIndex(column)).GetIdentifierName());
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
 	}
 	result["Filters"] = filters_info;
 
@@ -204,6 +251,110 @@ const Identifier &LogicalGet::GetColumnName(const ColumnIndex &index) const {
 	return names[index.GetPrimaryIndex()];
 }
 
+Identifier LogicalGet::GetColumnAlias(const ColumnIndex &index) const {
+	if (!index.HasPrimaryIndex()) {
+		return Identifier(index.GetFieldName());
+	}
+	return Identifier(index.GetName(GetColumnName(index).GetIdentifierName()));
+}
+
+bool LogicalGet::SupportsFilterPushdown() const {
+	// Partial type-based pushdown is not supported for table in-out functions. Filtering before assigning
+	// ordinality would also renumber the surviving rows.
+	return function.filter_pushdown && !ordinality_idx.IsValid() &&
+	       (children.empty() || !function.supports_pushdown_type);
+}
+
+template <class VISITOR>
+static bool VisitScanExpressionInputs(const LogicalGet &get, const Expression &expression,
+                                      unordered_set<idx_t> &checked_columns, const VISITOR &visit) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &ref = expression.Cast<BoundColumnRefExpression>();
+		const auto &binding = ref.Binding();
+		if (ref.Depth() || binding.table_index != get.table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= get.GetColumnIds().size()) {
+			return false;
+		}
+		const auto &column = get.GetColumnIndex(binding);
+		if (ref.GetReturnType() != get.GetColumnType(column)) {
+			return false;
+		}
+		visit(binding.column_index);
+		if (get.function.supports_pushdown_type) {
+			if (!get.bind_data || !column.HasPrimaryIndex()) {
+				return false;
+			} else if (checked_columns.insert(column.GetPrimaryIndex()).second) {
+				return get.function.supports_pushdown_type(*get.bind_data, column.GetPrimaryIndex());
+			}
+		}
+		return true;
+	}
+	bool supported = true;
+	ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+		supported = supported && VisitScanExpressionInputs(get, child, checked_columns, visit);
+	});
+	return supported;
+}
+
+ProjectionIndex LogicalGet::GetExpressionColumn(const Expression &expression) const {
+	ProjectionIndex column;
+	bool supported = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expression, [&](const BoundColumnRefExpression &ref) {
+		const auto &binding = ref.Binding();
+		if (ref.Depth() || binding.table_index != table_index || !binding.column_index.IsValid() ||
+		    binding.column_index >= column_ids.size() || (column.IsValid() && column != binding.column_index)) {
+			supported = false;
+			return;
+		}
+		column = binding.column_index;
+	});
+	return supported ? column : ProjectionIndex();
+}
+
+unique_ptr<ExpressionFilter> LogicalGet::BindPushdownExpression(ClientContext &context,
+                                                                const Expression &expression) const {
+	if (!SupportsFilterPushdown() || !function.pushdown_expression ||
+	    expression.GetReturnType() != LogicalType::BOOLEAN) {
+		return nullptr;
+	}
+	unordered_set<idx_t> checked_columns;
+	bool has_input = false;
+	if (!VisitScanExpressionInputs(*this, expression, checked_columns, [&](ProjectionIndex) { has_input = true; }) ||
+	    !has_input) {
+		return nullptr;
+	}
+	auto accepted = expression.Copy();
+	ExpressionFilter::CopyVerificationStats(expression, *accepted);
+	if (!function.pushdown_expression(context, *this, *accepted)) {
+		return nullptr;
+	}
+	// The reader can rewrite the inputs. Assign slots in the order they occur in the accepted expression.
+	vector<ProjectionIndex> columns;
+	unordered_set<ProjectionIndex> additional_columns;
+	auto collect = [&](ProjectionIndex input) {
+		if (columns.empty() || (input != columns.front() && additional_columns.insert(input).second)) {
+			columns.push_back(input);
+		}
+	};
+	if (accepted->GetReturnType() != LogicalType::BOOLEAN || accepted->IsVolatile() ||
+	    !VisitScanExpressionInputs(*this, *accepted, checked_columns, collect) || columns.empty()) {
+		return nullptr;
+	}
+	auto bound = ExpressionFilter::ToScanExpression(std::move(accepted), *this,
+	                                                array_ptr<const ProjectionIndex>(columns.data(), columns.size()));
+	if (columns.size() == 1) {
+		ExpressionFilter::BindToColumn(bound, GetColumnType(GetColumnIndex(columns[0])));
+	}
+	return make_uniq<ExpressionFilter>(std::move(bound), std::move(columns));
+}
+
+bool LogicalGet::CanReorderFilters() const {
+	return table_filters.CanReorder();
+}
+
 column_t LogicalGet::GetAnyColumn() const {
 	auto entry = virtual_columns.find(COLUMN_IDENTIFIER_EMPTY);
 	if (entry != virtual_columns.end()) {
@@ -271,21 +422,40 @@ bool LogicalGet::TryGetStorageIndex(const ColumnIndex &column_index, StorageInde
 	return true;
 }
 
+idx_t LogicalGet::EstimateRuntimeFilterInput() const {
+	if (table_filters.HasMultiColumnFilters() && estimated_rows_before_mapped_filters.IsValid()) {
+		return estimated_rows_before_mapped_filters.GetIndex();
+	}
+	return has_estimated_cardinality ? estimated_cardinality : 0;
+}
+
 idx_t LogicalGet::EstimateCardinality(ClientContext &context) {
 	// join order optimizer does better cardinality estimation.
 	if (has_estimated_cardinality) {
 		return estimated_cardinality;
 	}
-	if (function.cardinality) {
+	return EstimateSourceCardinality(context);
+}
+
+idx_t LogicalGet::EstimateSourceCardinality(ClientContext &context) {
+	return EstimateSourceStatistics(context).estimated_cardinality;
+}
+
+NodeStatistics LogicalGet::EstimateSourceStatistics(ClientContext &context) {
+	NodeStatistics result;
+	// planning a LogicalGet consumes its bind data - the callbacks that require it must not be called,
+	// while callbacks that accept a null bind data (e.g. the range functions) return no estimate anyway
+	if (function.cardinality && bind_data) {
 		auto node_stats = function.cardinality(context, bind_data.get());
-		if (node_stats && node_stats->has_estimated_cardinality) {
-			return node_stats->estimated_cardinality;
+		if (node_stats) {
+			result = *node_stats;
 		}
 	}
-	if (!children.empty()) {
-		return children[0]->EstimateCardinality(context);
+	if (!result.has_estimated_cardinality) {
+		result.has_estimated_cardinality = true;
+		result.estimated_cardinality = children.empty() ? 1 : children[0]->EstimateCardinality(context);
 	}
-	return 1;
+	return result;
 }
 
 void LogicalGet::SetScanOrder(unique_ptr<RowGroupOrderOptions> options) {
@@ -293,7 +463,7 @@ void LogicalGet::SetScanOrder(unique_ptr<RowGroupOrderOptions> options) {
 		throw InternalException("LogicalGet::SetScanOrder called but function does not have scan order defined");
 	}
 	row_group_order_options = make_uniq<RowGroupOrderOptions>(*options);
-	function.set_scan_order(std::move(options), bind_data.get());
+	function.set_scan_order(std::move(options), bind_data);
 }
 
 void LogicalGet::SetPartitionsToScan(vector<idx_t> partition_indices) {
@@ -301,10 +471,13 @@ void LogicalGet::SetPartitionsToScan(vector<idx_t> partition_indices) {
 		throw InternalException("LogicalGet::SetPartitionsToScan called but function is not defined");
 	}
 	scan_partition_indices = partition_indices;
-	function.set_partitions_to_scan(std::move(partition_indices), bind_data.get());
+	function.set_partitions_to_scan(std::move(partition_indices), bind_data);
 }
 
 void LogicalGet::Serialize(Serializer &serializer) const {
+	if (bind_info) {
+		throw NotImplementedException("Cannot serialize a table function with process-local bind input");
+	}
 	LogicalOperator::Serialize(serializer);
 	serializer.WriteProperty(200, "table_index", table_index);
 	serializer.WriteProperty(201, "returned_types", returned_types);
@@ -313,9 +486,7 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WriteProperty(204, "projection_ids", projection_ids);
 	serializer.WriteProperty(205, "table_filters", table_filters);
 	FunctionSerializer::Serialize(serializer, function, bind_data.get());
-	if (!function.serialize) {
-		D_ASSERT(!function.serialize);
-		// no serialize method: serialize input values and named_parameters for rebinding purposes
+	if (!function.HasSerializationCallbacks() || serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
 		serializer.WriteProperty(206, "parameters", parameters);
 		serializer.WriteProperty(207, "named_parameters", named_parameters);
 		serializer.WriteProperty(208, "input_table_types", input_table_types);
@@ -328,6 +499,11 @@ void LogicalGet::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<unique_ptr<RowGroupOrderOptions>>(214, "row_group_order_options",
 	                                                                      row_group_order_options);
 	serializer.WritePropertyWithDefault(215, "scan_partition_indices", scan_partition_indices, vector<idx_t>());
+	serializer.WritePropertyWithDefault(216, "source_ordinality", source_ordinality,
+	                                    OrdinalityType::WITHOUT_ORDINALITY);
+	serializer.WriteProperty(217, "table_filters_by_projection", true);
+	serializer.WritePropertyWithDefault(218, "has_pushed_projection", has_pushed_projection, false);
+	serializer.WritePropertyWithDefault(219, "at_clause", at_clause);
 }
 
 unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) {
@@ -339,21 +515,21 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	deserializer.ReadProperty(202, "names", result->names);
 	deserializer.ReadPropertyWithDefault(203, "column_ids", legacy_column_ids);
 	deserializer.ReadProperty(204, "projection_ids", result->projection_ids);
-	deserializer.ReadProperty(205, "table_filters", result->table_filters);
-	auto entry = FunctionSerializer::DeserializeBase<TableFunction, TableFunctionCatalogEntry>(
-	    deserializer, CatalogType::TABLE_FUNCTION_ENTRY);
+	auto filters = deserializer.ReadProperty<SerializedTableFilters>(205, "table_filters");
+	auto entry = FunctionSerializer::DeserializeTableFunction(deserializer);
 	result->function = entry.first;
 	auto &function = result->function;
 	auto has_serialize = entry.second;
 	unique_ptr<FunctionData> bind_data;
-	if (!has_serialize) {
-		deserializer.ReadProperty(206, "parameters", result->parameters);
-		deserializer.ReadProperty(207, "named_parameters", result->named_parameters);
-		deserializer.ReadProperty(208, "input_table_types", result->input_table_types);
-		deserializer.ReadProperty(209, "input_table_names", result->input_table_names);
-	} else {
+	if (has_serialize) {
 		bind_data = FunctionSerializer::FunctionDeserialize(deserializer, function);
 	}
+	deserializer.ReadPropertyWithDefault(206, "parameters", result->parameters);
+	deserializer.ReadPropertyWithDefault(207, "named_parameters", result->named_parameters);
+	// a plan written by an older version holds only the arguments the call passed
+	function.GetSignature().FillNamedDefaults(deserializer.Get<ClientContext &>(), result->named_parameters);
+	deserializer.ReadPropertyWithDefault(208, "input_table_types", result->input_table_types);
+	deserializer.ReadPropertyWithDefault(209, "input_table_names", result->input_table_names);
 	deserializer.ReadProperty(210, "projected_input", result->projected_input);
 	deserializer.ReadPropertyWithDefault(211, "column_indexes", result->column_ids);
 	result->extra_info = deserializer.ReadPropertyWithExplicitDefault<ExtraOperatorInfo>(212, "extra_info", {});
@@ -362,6 +538,13 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	    deserializer.ReadPropertyWithDefault<unique_ptr<RowGroupOrderOptions>>(214, "row_group_order_options");
 	auto scan_partition_indices =
 	    deserializer.ReadPropertyWithExplicitDefault<vector<idx_t>>(215, "scan_partition_indices", vector<idx_t>());
+	result->source_ordinality = deserializer.ReadPropertyWithExplicitDefault<OrdinalityType>(
+	    216, "source_ordinality", OrdinalityType::WITHOUT_ORDINALITY);
+	auto table_filters_by_projection =
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(217, "table_filters_by_projection", false);
+	result->has_pushed_projection =
+	    deserializer.ReadPropertyWithExplicitDefault<bool>(218, "has_pushed_projection", false);
+	result->at_clause = deserializer.ReadPropertyWithDefault<unique_ptr<BoundAtClause>>(219, "at_clause");
 	if (!legacy_column_ids.empty()) {
 		if (!result->column_ids.empty()) {
 			throw SerializationException(
@@ -371,6 +554,10 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 			result->column_ids.emplace_back(col_id);
 		}
 	}
+	if (!table_filters_by_projection) {
+		MapLegacyTableFilterKeys(*result, filters);
+	}
+	result->table_filters = filters.TakeFilters();
 	auto &context = deserializer.Get<ClientContext &>();
 	virtual_column_map_t virtual_columns;
 	if (!has_serialize) {
@@ -382,7 +569,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		vector<LogicalType> bind_return_types;
 		vector<Identifier> bind_names;
 		if (!function.bind) {
-			throw InternalException("Table function \"%s\" has neither bind nor (de)serialize", function.name);
+			throw InternalException("Table function %s has neither bind nor (de)serialize", function.GetName());
 		}
 		bind_data = function.bind(context, input, bind_return_types, bind_names);
 		if (result->ordinality_idx.IsValid()) {
@@ -407,7 +594,7 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 				if (bind_return_types[idx] != ret_type) {
 					throw SerializationException("Table function deserialization failure in function %s - column with "
 					                             "name %s was serialized with type %s, but now has type %s",
-					                             function.name, col_name, ret_type, bind_return_types[idx]);
+					                             function.GetName(), col_name, ret_type, bind_return_types[idx]);
 				}
 			}
 		}
@@ -427,6 +614,33 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 	return std::move(result);
 }
 
+bool LogicalGet::RebindTableFilters(ClientContext &context) {
+	table_filters.Verify(*this);
+	if (!table_filters.HasMultiColumnFilters()) {
+		return true;
+	}
+	reference_map_t<const ExpressionFilter, unique_ptr<ExpressionFilter>> bindings;
+	const bool can_reorder = CanReorderFilters();
+	for (const auto &filter : table_filters.GetMultiColumnFilters()) {
+		const auto &stored = filter->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*stored.expr)) {
+			continue;
+		}
+		auto logical = stored.ToExpression(*this, array_ptr<const ProjectionIndex>(stored.GetColumnIndexes().data(),
+		                                                                           stored.GetColumnIndexes().size()));
+		auto bound = BindPushdownExpression(context, *logical);
+		if (!bound || (stored.CanReorder() && !bound->CanReorder()) ||
+		    (bound->GetColumnIndexes().size() == 1 && !can_reorder)) {
+			// Rebinding must preserve the order in which filters can safely run.
+			return false;
+		}
+		bindings.emplace(stored, std::move(bound));
+	}
+	// Replace the filters only after the reader has accepted all of them.
+	table_filters.ReplaceFilters(bindings);
+	return true;
+}
+
 vector<TableIndex> LogicalGet::GetTableIndex() const {
 	return vector<TableIndex> {table_index};
 }
@@ -434,10 +648,11 @@ vector<TableIndex> LogicalGet::GetTableIndex() const {
 string LogicalGet::GetName() const {
 #ifdef DEBUG
 	if (DBConfigOptions::debug_print_bindings) {
-		return StringUtil::Upper(function.name.GetIdentifierName()) + StringUtil::Format(" #%llu", table_index.index);
+		return StringUtil::Upper(function.GetName().GetIdentifierName()) +
+		       StringUtil::Format(" #%llu", table_index.index);
 	}
 #endif
-	return StringUtil::Upper(function.name.GetIdentifierName());
+	return StringUtil::Upper(function.GetName().GetIdentifierName());
 }
 
 } // namespace duckdb

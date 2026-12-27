@@ -1,3 +1,4 @@
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -30,6 +31,9 @@ duckdb_data_chunk duckdb_create_data_chunk(duckdb_logical_type *column_types, id
 	auto result = new duckdb::DataChunk();
 	try {
 		result->Initialize(duckdb::Allocator::DefaultAllocator(), types);
+		for (auto &vector : result->data) {
+			duckdb::PrepareCAPIVector(vector);
+		}
 	} catch (...) {
 		delete result;
 		return nullptr;

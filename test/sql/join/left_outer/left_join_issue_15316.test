@@ -19,6 +19,7 @@ CREATE OR REPLACE TABLE single_col_table AS
 SELECT i.range AS col1
 FROM range(50) i;
 
+# A statically false condition prunes the right table scan.
 query II
 explain SELECT * 
 FROM big_table c
@@ -27,7 +28,14 @@ AND (
     FALSE
 );
 ----
-logical_opt	<REGEX>:.*CROSS_PRODUCT.*
+logical_opt	<!REGEX>:.*single_col_table.*
+
+query II
+SELECT count(*), count(hd.col1)
+FROM big_table c
+LEFT OUTER JOIN single_col_table hd ON hd.col1=c.col1 AND FALSE;
+----
+100	0
 
 # RHS contains multiple tables
 statement ok

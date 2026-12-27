@@ -5,7 +5,7 @@
 
 namespace duckdb {
 
-void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &op) {
+void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality) {
 	auto &aggregate = op->Cast<LogicalAggregate>();
 	auto &groups = aggregate.groups;
 	column_binding_set_t group_binding_set;
@@ -27,6 +27,17 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 	}
 	D_ASSERT(groups.size() == group_stats.size());
 
+	bool skip_small_int_cast = false;
+#ifndef DEBUG
+	// In debug mode, always apply compressed materialization so that it is well-tested.
+	// For small inputs, skip value-preserving casts on 8-64-bit integer group keys with known min/max.
+	if (input_max_cardinality.IsValid() && input_max_cardinality.GetIndex() <= MATERIALIZATION_CARDINALITY_THRESHOLD) {
+		skip_small_int_cast = true;
+	}
+#else
+	(void)input_max_cardinality;
+#endif
+
 	// Find all bindings referenced by non-colref expressions in the groups
 	// These are excluded from compression by projection
 	// But we can try to compress the expression directly
@@ -39,7 +50,7 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 		if (!stats) {
 			return false;
 		}
-		auto compress_expr = GetCompressExpression(group_expr.Copy(), *stats);
+		auto compress_expr = GetCompressExpression(group_expr.Copy(), *stats, skip_small_int_cast);
 		if (!compress_expr) {
 			return false;
 		}
@@ -90,6 +101,24 @@ void CompressedMaterialization::CompressAggregate(unique_ptr<LogicalOperator> &o
 
 	// Create info for compression
 	CompressedMaterializationInfo info(*op, {0}, referenced_bindings);
+
+	// Columns that the aggregate does not read cannot be referenced above it, so leave them uncompressed
+	column_binding_set_t used_bindings;
+	for (const auto &group : groups) {
+		GetReferencedBindings(*group, used_bindings);
+	}
+	for (const auto &expr : aggregate.expressions) {
+		GetReferencedBindings(*expr, used_bindings);
+	}
+	auto &child_info = info.child_info[0];
+	for (idx_t binding_idx = 0; binding_idx < child_info.bindings_before.size(); binding_idx++) {
+		const auto &binding = child_info.bindings_before[binding_idx];
+		if (used_bindings.find(binding) == used_bindings.end()) {
+			child_info.can_compress[binding_idx] = false;
+		} else if (skip_small_int_cast && group_binding_set.find(binding) != group_binding_set.end()) {
+			child_info.skip_integral_cast[binding_idx] = true;
+		}
+	}
 
 	// Create binding mapping
 	const auto bindings_out = aggregate.GetColumnBindings();

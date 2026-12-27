@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/function/scalar/list_functions.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
@@ -126,8 +127,10 @@ static unique_ptr<FunctionData> ListIntersectBind(BindScalarFunctionInput &input
 
 ScalarFunction ListIntersectFun::GetFunction() {
 	auto fun =
-	    ScalarFunction({LogicalType::LIST(LogicalType::TEMPLATE("T")), LogicalType::LIST(LogicalType::TEMPLATE("T"))},
-	                   LogicalType::LIST(LogicalType::TEMPLATE("T")), ListIntersectFunction, ListIntersectBind);
+	    ScalarFunction({}, LogicalType::LIST(LogicalType::TEMPLATE("T")), ListIntersectFunction, ListIntersectBind);
+	fun.GetSignature()
+	    .AddParameter("list1", LogicalType::LIST(LogicalType::TEMPLATE("T")))
+	    .AddParameter("list2", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	return fun;
 }

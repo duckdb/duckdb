@@ -29,6 +29,9 @@ public:
 	//! Thread-safe post-sort cleanup
 	void Finished() override;
 
+	//! The sort position of the row
+	idx_t Token(const idx_t row_idx) const;
+
 	//! Find the rank of the row within the range
 	idx_t Rank(const idx_t lower, const idx_t upper, const idx_t row_idx) const;
 

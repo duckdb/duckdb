@@ -1,0 +1,60 @@
+# name: test/sql/index/art/scan/test_art_scan_struct_field_and_join_filter.test
+# description: Test ART index scans on a struct field of an expression index, and on a join IN filter next to another key predicate.
+# group: [scan]
+
+# A predicate on a struct field that an expression index covers.
+
+statement ok
+CREATE TABLE t AS SELECT {'a': (i % 3000)::INTEGER, 'b': (i % 11)::INTEGER} AS st FROM range(30000) r(i);
+
+statement ok
+CREATE INDEX idx ON t ((st.a));
+
+query II
+SELECT count(*), sum(st.b) FROM t WHERE st.a = 42;
+----
+10	54
+
+query II
+EXPLAIN ANALYZE SELECT st.b FROM t WHERE st.a = 42;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*
+
+# A predicate on the other field does not use the index.
+
+query II
+EXPLAIN ANALYZE SELECT st.a FROM t WHERE st.b = 4;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+# An IN filter pushed down by a join, next to another predicate on the key.
+
+# debug builds compress the join keys regardless of cardinality, which casts the probe key out of the index
+statement ok
+SET disabled_optimizers = 'compressed_materialization';
+
+statement ok
+CREATE TABLE big AS SELECT i AS k, i % 7 AS v FROM range(500000) r(i);
+
+statement ok
+CREATE TABLE small AS SELECT unnest([3, 10, 11, 500, 40001])::BIGINT AS k;
+
+query II
+EXPLAIN ANALYZE SELECT big.k, big.v FROM big JOIN small USING (k) WHERE big.k % 2 = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Sequential Scan.*
+
+statement ok
+CREATE INDEX big_idx ON big (k);
+
+query II
+SELECT big.k, big.v FROM big JOIN small USING (k) WHERE big.k % 2 = 1 ORDER BY ALL;
+----
+3	3
+11	4
+40001	3
+
+query II
+EXPLAIN ANALYZE SELECT big.k, big.v FROM big JOIN small USING (k) WHERE big.k % 2 = 1;
+----
+analyzed_plan	<REGEX>:.*Type: Index Scan.*

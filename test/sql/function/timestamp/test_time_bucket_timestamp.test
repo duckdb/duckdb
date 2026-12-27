@@ -494,6 +494,14 @@ select w, t, shift, time_bucket(w, t, shift) from timestamps;
 10 days	2032-09-25 02:02:26.003003	-1 year	2032-09-16 00:00:00
 10 days	infinity	00:00:00	infinity
 
+query TT rowsort
+SELECT shift, time_bucket(INTERVAL '1 day', TIMESTAMP '2024-03-31 12:00:00', shift)
+FROM (VALUES (INTERVAL '1 month'), (INTERVAL '13 hours'), (NULL::INTERVAL)) t(shift);
+----
+1 month	2024-03-29 00:00:00
+13:00:00	2024-03-30 13:00:00
+NULL	NULL
+
 query II
 select t, time_bucket('11 seconds'::interval, t, '1990-12-10 08:08:10'::timestamp) from timestamps;
 ----
@@ -803,9 +811,10 @@ statement error
 select time_bucket('3 months'::interval, '2019-05-05 00:00:00'::timestamp, '-2000000000 months'::interval);
 ----
 
-statement error
+query I
 select time_bucket('1 microseconds'::interval, '290309-12-21 (BC) 23:59:59.999999'::timestamp);
 ----
+290309-12-21 (BC) 23:59:59.999999
 
 query I
 select time_bucket('1 microseconds'::interval, '290309-12-22 (BC) 00:00:00'::timestamp);

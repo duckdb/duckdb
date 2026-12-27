@@ -1,0 +1,200 @@
+# name: test/sql/join/hash_join/exact_membership_lookup.test
+# description: Exact membership preserves inner-join selections and build-key outputs
+# group: [hash_join]
+
+# Keep the operator logs across statements.
+require skip_reload
+
+# Serializer verification drops the join's runtime-filter setup.
+statement ok
+SET VARIABLE check_membership_activation =
+    NOT current_setting('debug_force_external') AND NOT current_setting('debug_disable_optimizer')
+    AND NOT current_setting('debug_verify_serializer');
+
+statement ok
+SET threads=1;
+
+statement ok
+SET disabled_optimizers='join_order,build_side_probe_side,unused_columns';
+
+# Keep holes in the build domain and retain the RHS key in the physical output.
+statement ok
+CREATE TABLE build_keys AS SELECT i * 16 AS k FROM range(4096) t(i);
+
+statement ok
+CREATE TABLE probe AS
+SELECT i AS id, CASE WHEN i % 37 = 0 THEN NULL ELSE (i % 70000) - 100 END AS k
+FROM range(100000) t(i);
+
+statement ok
+CREATE TABLE all_hit AS SELECT i AS id, (i % 4096) * 16 AS k FROM range(16384) t(i);
+
+statement ok
+CREATE TABLE all_miss AS SELECT i AS id, (i % 4096) * 16 + 1 AS k FROM range(16384) t(i);
+
+statement ok
+CREATE TABLE selected AS SELECT * FROM probe WHERE id % 3 = 0;
+
+# A mostly-matching scan pauses its optional PRF, leaving misses for the join to reject.
+statement ok
+CREATE TABLE mixed AS
+SELECT i AS id, CASE WHEN i % 41 = 0 THEN NULL
+       ELSE (i % 4096) * 16 + CASE WHEN i % 8 = 0 THEN 1 ELSE 0 END END AS k
+FROM range(110000) t(i);
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+foreach table probe all_hit all_miss selected mixed
+
+query I
+WITH actual AS MATERIALIZED (
+    SELECT p.id, p.k, b.k AS bk, b.k AS bk2 FROM {table} p JOIN build_keys b ON p.k = b.k
+), expected AS (
+    SELECT id, k, k AS bk, k AS bk2 FROM {table} WHERE k BETWEEN 0 AND 65520 AND k % 16 = 0
+)
+SELECT count(*) FROM (
+    (TABLE actual EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE actual)
+);
+----
+0
+
+endloop
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_membership_activation') OR count(*)=5
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='Lookup' AND info['backend']='membership';
+----
+true
+
+# A computed probe key has no scan destination. Its wide integer domain still qualifies
+# for exact membership, and adjacent misses must survive a LEFT JOIN as unmatched rows.
+statement ok
+CREATE TABLE spaced_keys AS SELECT i * 32 AS k FROM range(65536) t(i);
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query II
+SELECT count(*), sum(b.k) FROM range(262144) p(i) JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+----
+65536	68718428160
+
+query II
+SELECT count(*), count(b.k) FROM range(262144) p(i) LEFT JOIN spaced_keys b ON (p.i % 65536) * 32 + p.i // 65536 = b.k;
+----
+262144	65536
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT NOT getvariable('check_membership_activation') OR count(*)=1
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='Lookup' AND info['backend']='membership';
+----
+true
+
+# NULL build keys do not match ordinary equality.
+statement ok
+INSERT INTO build_keys VALUES (NULL), (NULL);
+
+query I
+WITH actual AS MATERIALIZED (
+    SELECT p.id, p.k, b.k AS bk FROM probe p JOIN build_keys b ON p.k = b.k
+), expected AS (
+    SELECT id, k, k AS bk FROM probe WHERE k BETWEEN 0 AND 65520 AND k % 16 = 0
+)
+SELECT count(*) FROM (
+    (TABLE actual EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE actual)
+);
+----
+0
+
+# A duplicate build key must produce an additional row for each matching probe.
+statement ok
+INSERT INTO build_keys VALUES (160);
+
+query I
+WITH actual AS MATERIALIZED (
+    SELECT p.id, p.k, b.k AS bk FROM probe p JOIN build_keys b ON p.k = b.k
+), expected AS (
+    SELECT id, k, k AS bk FROM probe WHERE k BETWEEN 0 AND 65520 AND k % 16 = 0
+    UNION ALL
+    SELECT id, k, k AS bk FROM probe WHERE k = 160
+)
+SELECT count(*) FROM (
+    (TABLE actual EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE actual)
+);
+----
+0
+
+# NULL-safe equality must also retain the multiplicity of the NULL build keys.
+query I
+WITH actual AS MATERIALIZED (
+    SELECT p.id, p.k, b.k AS bk FROM probe p JOIN build_keys b ON p.k IS NOT DISTINCT FROM b.k
+), expected AS (
+    SELECT id, k, k AS bk FROM probe WHERE k BETWEEN 0 AND 65520 AND k % 16 = 0
+    UNION ALL
+    SELECT id, k, k AS bk FROM probe WHERE k = 160
+    UNION ALL
+    SELECT id, k, k AS bk FROM probe WHERE k IS NULL
+    UNION ALL
+    SELECT id, k, k AS bk FROM probe WHERE k IS NULL
+)
+SELECT count(*) FROM (
+    (TABLE actual EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE actual)
+);
+----
+0
+
+# Distinct strings share this prefix, so its bitmap cannot prove exact membership.
+statement ok
+CREATE TABLE string_keys AS SELECT 'shared-prefix-' || (i * 16)::VARCHAR AS k FROM range(4096) t(i);
+
+statement ok
+CREATE TABLE string_probe AS SELECT id, k, 'shared-prefix-' || k::VARCHAR AS string_key FROM mixed;
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+CALL enable_logging('PhysicalOperator');
+
+query I
+WITH actual AS MATERIALIZED (
+    SELECT p.id, p.string_key, b.k AS bk FROM string_probe p JOIN string_keys b ON p.string_key = b.k
+), expected AS (
+    SELECT id, string_key, string_key AS bk FROM string_probe WHERE k BETWEEN 0 AND 65520 AND k % 16 = 0
+)
+SELECT count(*) FROM (
+    (TABLE actual EXCEPT ALL TABLE expected)
+    UNION ALL
+    (TABLE expected EXCEPT ALL TABLE actual)
+);
+----
+0
+
+statement ok
+CALL disable_logging();
+
+query I
+SELECT count(*) FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE class='PhysicalHashJoin' AND event='Lookup' AND info['backend']='membership';
+----
+0

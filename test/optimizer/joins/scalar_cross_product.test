@@ -1,0 +1,74 @@
+# name: test/optimizer/joins/scalar_cross_product.test
+# description: Scalar products preserve values, empty inputs and scalar-cardinality errors
+# group: [joins]
+
+statement ok
+CREATE TABLE scalar_values(i INTEGER);
+
+statement ok
+INSERT INTO scalar_values VALUES (7);
+
+query IIII rowsort
+SELECT i, (SELECT sum(i) FROM scalar_values), (SELECT max(i) FROM scalar_values),
+       (SELECT count(*) FROM scalar_values)
+FROM range(3) t(i)
+----
+0	7	7	1
+1	7	7	1
+2	7	7	1
+
+query ITTT
+SELECT (SELECT min(i) FROM scalar_values WHERE false),
+       (SELECT list(i) FROM scalar_values), (SELECT {'value': max(i)} FROM scalar_values),
+       (SELECT max(i)::VARCHAR FROM scalar_values)
+----
+NULL	[7]	{'value': 7}	7
+
+query I
+SELECT count(*) FROM (
+	SELECT i, (SELECT sum(i) FROM scalar_values), (SELECT max(i) FROM scalar_values)
+	FROM scalar_values WHERE i < 0
+)
+----
+0
+
+query III rowsort
+SELECT a.i, b.i, (SELECT sum(i) FROM scalar_values)
+FROM range(2) a(i) CROSS JOIN range(2) b(i)
+----
+0	0	7
+0	1	7
+1	0	7
+1	1	7
+
+query III rowsort
+SELECT a.i, b.i, (SELECT sum(i) FROM scalar_values)
+FROM range(3) a(i) LEFT JOIN range(2) b(i) ON a.i = b.i
+----
+0	0	7
+1	1	7
+2	NULL	7
+
+statement ok
+PREPARE scalar_product AS SELECT (SELECT sum(i) FROM scalar_values),
+                                (SELECT max(i) FROM scalar_values),
+                                (SELECT count(*) FROM scalar_values);
+
+query III
+EXECUTE scalar_product
+----
+7	7	1
+
+statement ok
+INSERT INTO scalar_values VALUES (11);
+
+query III
+EXECUTE scalar_product
+----
+18	11	2
+
+statement error
+SELECT (SELECT i FROM scalar_values), (SELECT max(i) FROM scalar_values),
+       (SELECT count(*) FROM scalar_values)
+----
+More than one row returned by a subquery used as an expression

@@ -1,3 +1,4 @@
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 #include "utf8proc.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -17,8 +18,9 @@ struct AsciiOperator {
 };
 
 ScalarFunction ASCIIFun::GetFunction() {
-	return ScalarFunction({LogicalType::VARCHAR}, LogicalType::INTEGER,
-	                      ScalarFunction::UnaryFunction<string_t, int32_t, AsciiOperator>);
+	ScalarFunction fun({}, LogicalType::INTEGER, ScalarFunction::UnaryFunction<string_t, int32_t, AsciiOperator>);
+	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	return fun;
 }
 
 } // namespace duckdb

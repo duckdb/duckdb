@@ -11,11 +11,14 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/execution/physical_operator.hpp"
-#include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/parallel/executor_task.hpp"
+// Complete type required: the unique_ptr<PipelineSchedule> in ResolveExternalInputs' signature instantiates the
+// deleter in sanitizer builds of every includer, which rejects a forward declaration.
+#include "duckdb/parallel/pipeline_schedule.hpp"
 
 namespace duckdb {
 
@@ -47,9 +50,21 @@ enum class ExternalInputEventState : uint8_t {
 };
 
 class PipelineTask : public ExecutorTask {
+public:
 	static constexpr const idx_t PARTIAL_CHUNK_COUNT = 50;
 
-public:
+	//! Bounds the chunks per PROCESS_PARTIAL slice of the result collector pipeline tasks the constructing thread
+	//! executes, for the lifetime of the scope. Other pipelines, and any thread outside a scope, process
+	//! PARTIAL_CHUNK_COUNT chunks per slice
+	class PartialChunkBound {
+	public:
+		explicit PartialChunkBound(idx_t chunk_count);
+		~PartialChunkBound();
+
+	private:
+		idx_t previous;
+	};
+
 	explicit PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p);
 
 	Pipeline &pipeline;
@@ -62,6 +77,10 @@ public:
 
 public:
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override;
+
+private:
+	//! The chunks this task's PROCESS_PARTIAL slice processes on the current thread
+	idx_t PartialChunkCount() const;
 };
 
 class PipelineBuildState {
@@ -92,12 +111,24 @@ public:
 	void AddExternalInputCandidate(Pipeline &pipeline, PhysicalOperator &materialized_source,
 	                               PhysicalOperator &external_source, shared_ptr<Pipeline> cte_dependency,
 	                               PhysicalCTE &cte, idx_t consumer_idx);
+	void AddBufferedConsumer(Pipeline &pipeline, PhysicalOperator &materialized_source,
+	                         shared_ptr<Pipeline> cte_dependency, PhysicalCTE &cte, idx_t consumer_idx);
 	void AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pipeline, shared_ptr<Pipeline> cte_dependency,
 	                             bool dependency_added);
-	void ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
+	//! Return the validated initial schedule, including runtime-filter edges, or nullptr when no inputs need
+	//! resolution.
+	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
 
 private:
 	unique_ptr<PipelineBuildStateData> data;
+};
+
+//! Progress of a pipeline, split into the source and the (sink-adjusted) pipeline progress
+struct PipelineProgress {
+	//! Progress as reported by the source, before normalization
+	ProgressData source;
+	//! Progress of the pipeline: the normalized source progress, adjusted by the sink
+	ProgressData pipeline;
 };
 
 //! The Pipeline class represents an execution pipeline starting at a
@@ -119,6 +150,7 @@ public:
 
 	void AddDependency(shared_ptr<Pipeline> &pipeline);
 	void AddDataflowDependency(shared_ptr<Pipeline> &pipeline);
+	void RemoveDataflowDependency(const shared_ptr<Pipeline> &pipeline);
 	//! The dependencies of this pipeline on pipelines of other MetaPipelines
 	vector<weak_ptr<Pipeline>> GetDependencies() const;
 	//! The dependencies of this pipeline on pipelines of the same MetaPipeline
@@ -137,8 +169,20 @@ public:
 	void Ready();
 	void Reset();
 	void ResetSink();
-	void ResetSinkForReschedule();
-	void ResetForReschedule(bool reset_sink);
+	void ResetSinkForReschedule(idx_t scheduled_workers, bool single_producer);
+	//! Invalidate one operator's global state for the next reschedule round: reusable state is
+	//! reset in place, all other state is destroyed and lazily recreated by
+	//! InitializeOperatorState. Must run exactly once per operator per round, while no pipeline
+	//! sharing the operator executes.
+	static void InvalidateOperatorStateForReschedule(ClientContext &client, PhysicalOperator &op);
+	//! Create missing global operator state under the operator's lock. Safe to call from
+	//! concurrently scheduling pipelines: the first caller initializes shared state, later
+	//! callers observe it. On the execute scheduling paths this runs after the pipeline's
+	//! dependencies have finished, so state construction may consume dependency-produced sink
+	//! state there; the external-input initialization path calls it before dependency completion.
+	void InitializeOperatorState();
+	//! Reset the pipeline-local global source state for the next reschedule
+	void ResetSourceForReschedule();
 	void ResetSource(bool force);
 	void PrepareExternalInput();
 	void ClearSource();
@@ -155,6 +199,8 @@ public:
 
 	//! Returns query progress
 	bool GetProgress(ProgressData &progress_data);
+	//! Returns the progress of the source and of the pipeline separately
+	void GetDetailedProgress(PipelineProgress &progress);
 
 	//! Returns a list of all operators (including source and sink) involved in this pipeline
 	vector<reference<PhysicalOperator>> GetOperators();
@@ -169,8 +215,14 @@ public:
 		return source;
 	}
 
+	bool HasSourceState() {
+		return bool(GetSourceState());
+	}
+
 	//! Returns whether any of the operators in the pipeline care about preserving order
 	bool IsOrderDependent() const;
+	//! Execution order required by the pipeline, independent of operator caching.
+	PipelineExecutionOrder GetExecutionOrder() const;
 	//! Marks this pipeline as fed externally instead of by scheduled source tasks
 	void SetExternalInput(const vector<reference<Pipeline>> &producer_pipelines);
 	bool IsExternalInput() const {
@@ -197,6 +249,10 @@ public:
 	idx_t UpdateBatchIndex(idx_t old_index, idx_t new_index);
 
 private:
+	//! Tells the progress verifier (if any) that a new run of this pipeline starts
+	void NotifyProgressReset();
+
+private:
 	//! Whether or not the pipeline has been readied
 	bool ready;
 	//! Whether or not the pipeline has been initialized
@@ -212,6 +268,8 @@ private:
 	shared_ptr<GlobalSourceState> source_state DUCKDB_GUARDED_BY(source_state_lock);
 	//! Lock for resetting or inspecting the global source state pointer
 	annotated_mutex source_state_lock;
+	//! Intermediate operator that finished this run of the pipeline, or nullptr
+	atomic<optional_ptr<PhysicalOperator>> finished_operator {nullptr};
 
 	//! The parent pipelines (i.e. pipelines that are dependent on this pipeline to finish)
 	vector<weak_ptr<Pipeline>> parents;

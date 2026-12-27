@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -9,18 +10,22 @@
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/parallel/async_result.hpp"
 
 #include <utility>
 
 namespace duckdb {
 
-PhysicalTableScan::PhysicalTableScan(PhysicalPlan &physical_plan, vector<LogicalType> types, TableFunction function_p,
-                                     unique_ptr<FunctionData> bind_data_p, vector<LogicalType> returned_types_p,
-                                     vector<ColumnIndex> column_ids_p, vector<idx_t> projection_ids_p,
-                                     vector<string> names_p, unique_ptr<TableFilterSet> table_filters_p,
-                                     idx_t estimated_cardinality, ExtraOperatorInfo extra_info,
-                                     vector<Value> parameters_p, virtual_column_map_t virtual_columns_p)
+PhysicalTableScan::PhysicalTableScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
+                                     BoundTableFunction function_p, cow_ptr<FunctionData> bind_data_p,
+                                     vector<LogicalType> returned_types_p, vector<ColumnIndex> column_ids_p,
+                                     vector<idx_t> projection_ids_p, vector<string> names_p,
+                                     unique_ptr<TableFilterSet> table_filters_p, idx_t estimated_cardinality,
+                                     ExtraOperatorInfo extra_info, vector<Value> parameters_p,
+                                     virtual_column_map_t virtual_columns_p)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::TABLE_SCAN, std::move(types), estimated_cardinality),
 
       function(std::move(function_p)), bind_data(std::move(bind_data_p)), returned_types(std::move(returned_types_p)),
@@ -65,11 +70,11 @@ public:
 
 	idx_t max_threads = 0;
 	PhysicalTableScanExecutionStrategy physical_table_scan_execution_strategy;
+	//! Combined dynamic table filters - before global_state, which references them during teardown
+	unique_ptr<TableFilterSet> table_filters;
 	unique_ptr<GlobalTableFunctionState> global_state;
 	bool in_out_final = false;
 	DataChunk input_chunk;
-	//! Combined table filters, if we have dynamic filters
-	unique_ptr<TableFilterSet> table_filters;
 
 	optional_ptr<TableFilterSet> GetTableFilters(const PhysicalTableScan &op) const {
 		return table_filters ? table_filters.get() : op.table_filters.get();
@@ -86,6 +91,10 @@ public:
 		if (op.function.init_local) {
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids,
 			                             gstate.GetTableFilters(op), op.extra_info.sample_options, &op);
+			if (context.pipeline && context.pipeline->GetSource().get() == &op && context.pipeline->GetSink()) {
+				input.execution_order = context.pipeline->GetExecutionOrder();
+				input.max_threads = context.pipeline->GetMaxThreads();
+			}
 			local_state = op.function.init_local(context, input, gstate.global_state.get());
 		}
 	}
@@ -192,15 +201,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 				// the function parked
 				return SourceResultType::BLOCKED;
 			}
-			if (input.interrupt_state.CanCallback()) {
-				annotated_lock_guard<annotated_mutex> guard(g_state.lock);
-				if (g_state.CanBlock()) {
-					data.async_result.ScheduleTasks(input.interrupt_state, context.pipeline->executor);
-					return SourceResultType::BLOCKED;
-				}
-			}
-			data.async_result.ExecuteTasksSynchronously();
-			return SourceResultType::HAVE_MORE_OUTPUT;
+			return data.async_result.ScheduleOrExecute(context, input, g_state);
 		}
 		return AsyncResult::GetSourceResultType(output_async_result, chunk.size());
 	}
@@ -267,7 +268,8 @@ OperatorPartitionData PhysicalTableScan::GetPartitionData(ExecutionContext &cont
 }
 
 string PhysicalTableScan::GetName() const {
-	return StringUtil::Upper(function.name + (function.extra_info.empty() ? "" : " " + function.extra_info));
+	auto &extra_info = function.GetExtraInfo();
+	return StringUtil::Upper(function.GetName().GetIdentifierName() + (extra_info.empty() ? "" : " " + extra_info));
 }
 
 void AddProjectionNames(const ColumnIndex &index, const string &name, const LogicalType &type, string &result) {
@@ -305,10 +307,10 @@ void AddProjectionNames(const ColumnIndex &index, const string &name, const Logi
 string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const {
 	string filters_info;
 	bool first_item = true;
-	for (auto &f : filter_set) {
+	for (auto &f : filter_set.ColumnFilters()) {
 		auto filter_idx = f.GetIndex();
 		auto &filter = f.Filter().Cast<ExpressionFilter>();
-		if (filter_idx < names.size()) {
+		if (filter_idx < column_ids.size()) {
 			if (!first_item) {
 				filters_info += "\n";
 			}
@@ -328,6 +330,32 @@ string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const 
 			}
 		}
 	}
+	for (const auto &entry : filter_set.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.GetColumnIndexes()) {
+			const auto &id = column_ids[column];
+			if (!id.HasPrimaryIndex()) {
+				input_names.push_back(id.GetFieldName());
+			} else if (id.IsVirtualColumn()) {
+				auto column = virtual_columns.find(id.GetPrimaryIndex());
+				if (column == virtual_columns.end()) {
+					throw InternalException("Virtual column not found");
+				}
+				input_names.push_back(column->second.name.GetIdentifierName());
+			} else {
+				input_names.push_back(id.GetName(names[id.GetPrimaryIndex()]));
+			}
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
+	}
 	return filters_info;
 }
 
@@ -340,7 +368,7 @@ InsertionOrderPreservingMap<string> PhysicalTableScan::ParamsToString() const {
 			result[it.first] = it.second;
 		}
 	} else {
-		result["Function"] = StringUtil::Upper(function.name.GetIdentifierName());
+		result["Function"] = StringUtil::Upper(function.GetName().GetIdentifierName());
 	}
 	if (function.projection_pushdown) {
 		string projections;

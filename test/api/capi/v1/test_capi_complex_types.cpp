@@ -52,7 +52,9 @@ TEST_CASE("Test decimal types C API", "[capi]") {
 
 TEST_CASE("Test duckdb_create_decimal_type width/scale validation", "[capi]") {
 	// valid width/scale combinations succeed and round-trip
-	duckdb::vector<std::pair<uint8_t, uint8_t>> valid = {{1, 0}, {4, 1}, {9, 2}, {18, 3}, {38, 4}, {38, 38}};
+	// widths above 38 are wide decimals stored as BIGNUM
+	duckdb::vector<std::pair<uint8_t, uint8_t>> valid = {{1, 0},   {4, 1},  {9, 2},   {18, 3},    {38, 4},
+	                                                     {38, 38}, {39, 0}, {60, 10}, {255, 100}, {255, 255}};
 	for (auto &entry : valid) {
 		auto type = duckdb_create_decimal_type(entry.first, entry.second);
 		REQUIRE(type != nullptr);
@@ -63,10 +65,9 @@ TEST_CASE("Test duckdb_create_decimal_type width/scale validation", "[capi]") {
 	}
 
 	// invalid width/scale combinations return nullptr instead of throwing or returning a malformed type
-	duckdb::vector<std::pair<uint8_t, uint8_t>> invalid = {{0, 0},  // width below the minimum
-	                                                       {39, 0}, // width above the maximum (MAX_WIDTH_DECIMAL == 38)
-	                                                       {4, 5},  // scale greater than width
-	                                                       {255, 255}};
+	duckdb::vector<std::pair<uint8_t, uint8_t>> invalid = {{0, 0},    // width below the minimum
+	                                                       {4, 5},    // scale greater than width
+	                                                       {60, 61}}; // scale greater than width of a wide decimal
 	for (auto &entry : invalid) {
 		REQUIRE(duckdb_create_decimal_type(entry.first, entry.second) == nullptr);
 	}
@@ -299,7 +300,8 @@ TEST_CASE("Logical types with aliases", "[capi]") {
 	auto catalog_name = DatabaseManager::GetDefaultDatabase(*connection->context);
 	auto &transaction = MetaTransaction::Get(*connection->context);
 	auto &catalog = Catalog::GetCatalog(*connection->context, Identifier(catalog_name));
-	transaction.ModifyDatabase(catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
+	transaction.ModifyDatabase(*connection->context, catalog.GetAttached(),
+	                           DatabaseModificationType::CREATE_CATALOG_ENTRY);
 	catalog.CreateType(*connection->context, info);
 
 	connection->Commit();
@@ -1141,7 +1143,7 @@ TEST_CASE("Union value construction (invalid value type)", "[capi]") {
 	duckdb_destroy_logical_type(&varchar_type);
 }
 
-TEST_CASE("C API unnamed struct cannot bypass tuple storage version gate", "[capi]") {
+TEST_CASE("C API struct with empty member names cannot bypass the storage version gate", "[capi]") {
 	CAPITester tester;
 	REQUIRE(tester.OpenDatabase(nullptr));
 
@@ -1174,8 +1176,9 @@ TEST_CASE("C API unnamed struct cannot bypass tuple storage version gate", "[cap
 
 	duckdb_result result;
 	REQUIRE(duckdb_execute_prepared(stmt, &result) == DuckDBError);
-	REQUIRE(StringUtil::Contains(string(duckdb_result_error(&result)),
-	                             "TUPLE columns are not supported in storage versions prior to v2.0.0"));
+	REQUIRE(StringUtil::Contains(
+	    string(duckdb_result_error(&result)),
+	    "STRUCT columns with only empty member names are not supported in storage versions prior to v2.1.0"));
 
 	duckdb_destroy_result(&result);
 	duckdb_destroy_prepare(&stmt);
@@ -1183,4 +1186,55 @@ TEST_CASE("C API unnamed struct cannot bypass tuple storage version gate", "[cap
 	duckdb_destroy_value(&child_value);
 	duckdb_destroy_logical_type(&struct_type);
 	duckdb_destroy_logical_type(&child_type);
+}
+
+TEST_CASE("C API array type size validation", "[capi]") {
+	auto int_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	REQUIRE(int_type != nullptr);
+
+	auto size_one = duckdb_create_array_type(int_type, 1);
+	REQUIRE(size_one != nullptr);
+	REQUIRE(duckdb_array_type_array_size(size_one) == 1);
+	duckdb_destroy_logical_type(&size_one);
+
+	auto max_size = duckdb_create_array_type(int_type, 100000);
+	REQUIRE(max_size != nullptr);
+	REQUIRE(duckdb_array_type_array_size(max_size) == 100000);
+	duckdb_destroy_logical_type(&max_size);
+
+	auto zero_size = duckdb_create_array_type(int_type, 0);
+	REQUIRE(zero_size == nullptr);
+
+	auto too_large = duckdb_create_array_type(int_type, 100001);
+	REQUIRE(too_large == nullptr);
+
+	duckdb_destroy_logical_type(&int_type);
+}
+
+TEST_CASE("C API array value size validation", "[capi]") {
+	auto int_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	REQUIRE(int_type != nullptr);
+
+	auto value = duckdb_create_int32(42);
+	REQUIRE(value != nullptr);
+
+	duckdb::vector<duckdb_value> values;
+	values.push_back(value);
+
+	auto size_one_value = duckdb_create_array_value(int_type, values.data(), values.size());
+	REQUIRE(size_one_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(size_one_value)) == 1);
+	duckdb_destroy_value(&size_one_value);
+
+	REQUIRE(duckdb_create_array_value(int_type, values.data(), 0) == nullptr);
+	REQUIRE(duckdb_create_array_value(int_type, values.data(), 100001) == nullptr);
+
+	duckdb::vector<duckdb_value> max_values(100000, value);
+	auto max_value = duckdb_create_array_value(int_type, max_values.data(), max_values.size());
+	REQUIRE(max_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(max_value)) == 100000);
+	duckdb_destroy_value(&max_value);
+
+	duckdb_destroy_value(&value);
+	duckdb_destroy_logical_type(&int_type);
 }

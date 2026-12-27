@@ -106,10 +106,6 @@ struct CSVReaderOptions {
 	//! Result size of sniffing phases
 	static constexpr idx_t sniff_size = 2048;
 
-	//! In case this is a glob or list of multiple files, how many shall be used to sniff.
-	//! -1 means all
-	int64_t files_to_sniff = 10;
-
 	//! Number of sample chunks used in auto-detection
 	idx_t sample_size_chunks = 20480 / sniff_size;
 	//! Consider all columns to be of type varchar
@@ -119,18 +115,31 @@ struct CSVReaderOptions {
 	//! The file path of the CSV file to read
 	string file_path;
 	//! Buffer Size (Parallel Scan)
-	CSVOption<idx_t> buffer_size_option = CSVBuffer::ROWS_PER_BUFFER * max_line_size_default;
+	CSVOption<idx_t> buffer_size_option = CSVBuffer::CSV_BUFFER_SIZE;
 	//! Decimal separator when reading as numeric
 	string decimal_separator = ".";
 	//! Whether  to pad rows that do not have enough columns with NULL values
-	bool null_padding = false;
+	CSVOption<bool> null_padding = false;
 	//! If we should attempt to run parallel scanning over one file
 	bool parallel = true;
 
 	//! By default, our encoding is always UTF-8
 	string encoding = "utf-8";
+	//! What a row whose field count differs from the column count means
+	CSVOption<CSVColumnCountMismatch> column_count_mismatch = CSVColumnCountMismatch::THROW;
 	//! User defined parameters
 	identifier_tree_t<string> user_defined_parameters;
+
+	//! Whether fields beyond the last column are ignored rather than an error
+	bool IgnoreExtraColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::TRUNCATE || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
+	//! Whether the column count rule pads missing fields with NULL
+	bool PadsMissingColumns() const {
+		const auto mismatch = column_count_mismatch.GetValue();
+		return mismatch == CSVColumnCountMismatch::PAD || mismatch == CSVColumnCountMismatch::PAD_AND_TRUNCATE;
+	}
 
 	//! Returns a list of user-defined parameters in string format
 	string GetUserDefinedParameters() const;
@@ -152,48 +161,41 @@ struct CSVReaderOptions {
 	//! If this reader is a multifile reader
 	bool multi_file_reader = false;
 
-	void SetCompression(const string &compression);
+	void SetCompression(Context &context, const string &compression);
 
 	bool GetHeader() const;
 	void SetHeader(bool has_header);
 
-	string GetEscape() const;
 	void SetEscape(const string &escape);
 
 	idx_t GetSkipRows() const;
 	void SetSkipRows(int64_t rows);
 
 	void SetQuote(const string &quote);
-	string GetQuote() const;
 	void SetComment(const string &comment);
-	string GetComment() const;
 	void SetDelimiter(const string &delimiter);
-	string GetDelimiter() const;
 
 	//! If we can safely ignore errors (i.e., they are being ignored and not being stored in a rejects table)
 	bool IgnoreErrors() const;
 
-	string GetNewline() const;
 	void SetNewline(const string &input);
-
-	bool GetRFC4180() const;
-	void SetRFC4180(bool rfc4180);
+	void SetNewlineTerminators(const vector<string> &terminators);
 
 	CSVOption<char> GetSingleByteDelimiter() const;
 	CSVOption<string> GetMultiByteDelimiter() const;
 
 	//! Set an option that is supported by both reading and writing functions, called by
 	//! the SetReadOption and SetWriteOption methods
-	bool SetBaseOption(const Identifier &loption, const Value &value, bool write_option = false);
+	bool SetBaseOption(Context &context, const Identifier &loption, const Value &value, bool write_option = false);
 
 	//! loption - lowercase string
 	//! set - argument(s) to the option
 	//! expected_names - names expected if the option is "columns"
-	void SetReadOption(const Identifier &loption, const Value &value, const vector<Identifier> &expected_names);
-	void SetWriteOption(const Identifier &loption, const Value &value);
+	void SetReadOption(Context &context, const Identifier &loption, const Value &value,
+	                   const vector<Identifier> &expected_names);
+	void SetWriteOption(Context &context, const Identifier &loption, const Value &value);
 	void SetDateFormat(LogicalTypeId type, const string &format, bool read_format);
-	void ToNamedParameters(named_parameter_map_t &out) const;
-	void FromNamedParameters(const named_parameter_map_t &in, ClientContext &context, MultiFileOptions &file_options);
+	void FromNamedParameters(const named_argument_map_t &in, ClientContext &context, MultiFileOptions &file_options);
 	void ParseOption(ClientContext &context, const Identifier &key, const Value &val);
 	//! Verify options are not conflicting
 	void Verify(MultiFileOptions &file_options);

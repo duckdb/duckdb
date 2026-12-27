@@ -1,26 +1,34 @@
 #include "duckdb/parser/peg/keyword_helper/duckdb_keyword_helper.hpp"
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/parser/peg/parsed_grammar.hpp"
 
 namespace duckdb {
 
-DuckDBKeywordHelper::DuckDBKeywordHelper() : initialized(false) {
-	InitializeKeywordMaps();
+DuckDBKeywordHelper::DuckDBKeywordHelper()
+    : literal_table(ParsedGrammar::CreateDefault(), KeywordMaps().ToLiteralMap()) {
+}
+
+const DefaultKeywordMaps &DuckDBKeywordHelper::KeywordMaps() {
+	static const NoDestructor<DefaultKeywordMaps> keyword_maps(InitializeKeywordMaps());
+	return *keyword_maps;
 }
 
 const DuckDBKeywordHelper &DuckDBKeywordHelper::Instance() {
-	static DuckDBKeywordHelper instance;
-	return instance;
+	static const NoDestructor<DuckDBKeywordHelper> instance;
+	return *instance;
 }
 
-bool DuckDBKeywordHelper::KeywordCategoryType(const std::string &text, const PEGKeywordCategory category) const {
-	return keyword_maps.IsKeywordOfCategory(text, category);
+keyword_categories_t DuckDBKeywordHelper::GetIdentifierMask(SuggestionState type) const {
+	return DefaultKeywordMaps::GetIdentifierMask(type);
 }
 
-bool DuckDBKeywordHelper::IsKeyword(const string &text) const {
-	return keyword_maps.IsKeyword(text);
-};
+KeywordCategory DuckDBKeywordHelper::GetKeywordCategory(const string &text) {
+	static const NoDestructor<GrammarLiteralTable> keywords(ParsedGrammar(), KeywordMaps().ToLiteralMap());
+	return DefaultKeywordMaps::GetKeywordCategory(keywords->Lookup(text));
+}
 
 vector<ParserKeyword> DuckDBKeywordHelper::KeywordList() const {
-	return keyword_maps.ToList();
+	return KeywordMaps().ToList();
 }
 
 } // namespace duckdb

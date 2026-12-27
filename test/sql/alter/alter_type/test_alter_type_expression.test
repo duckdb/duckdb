@@ -19,3 +19,30 @@ SELECT * FROM test
 102
 2
 
+# The USING expression needs the sequence transaction while rewriting both committed and local rows.
+statement ok
+CREATE SEQUENCE s
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO test VALUES (103, 3)
+
+statement ok
+ALTER TABLE test ALTER j TYPE BIGINT USING nextval('s')
+
+query I
+SELECT j FROM test ORDER BY j
+----
+1
+2
+3
+
+query I
+SELECT currval('s')
+----
+3
+
+statement ok
+COMMIT

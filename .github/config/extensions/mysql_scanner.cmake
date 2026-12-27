@@ -1,8 +1,7 @@
 if (NOT MINGW AND NOT ${WASM_ENABLED})
     duckdb_extension_load(mysql_scanner
-            DONT_LINK
             GIT_URL https://github.com/duckdb/duckdb-mysql
-            GIT_TAG fe2af21e9434f7aec30bc2a4641337e69d84ab2a
+            GIT_TAG 90c5072b927f7984e575d136aebeeae0cc5b6518
             SUBMODULES database-connector
             APPLY_PATCHES
             )

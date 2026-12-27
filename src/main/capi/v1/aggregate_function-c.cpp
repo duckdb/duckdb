@@ -1,4 +1,6 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/main/capi/capi_function_signature.hpp"
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/function/function.hpp"
@@ -97,11 +99,18 @@ void CAPIAggregateUpdate(Vector inputs[], AggregateInputData &aggr_input_data, i
 	DataChunk chunk;
 	for (idx_t c = 0; c < input_count; c++) {
 		inputs[c].Flatten();
+		PrepareCAPIVector(inputs[c]);
 		chunk.data.emplace_back(Vector::Ref(inputs[c]));
 	}
 
+	// the callback expects one state per row - flatten a reference, as callers may hold on to the state buffer
+	auto states = Vector::Ref(state);
+	if (states.GetVectorType() != VectorType::FLAT_VECTOR) {
+		states.Flatten(*FlatVector::IncrementalSelectionVector(), count);
+	}
+
 	auto &bind_data = aggr_input_data.bind_data->Cast<CAggregateFunctionBindData>();
-	auto state_data = FlatVector::GetDataMutableUnsafe<duckdb_aggregate_state>(state);
+	auto state_data = FlatVector::GetDataMutableUnsafe<duckdb_aggregate_state>(states);
 	auto c_input_chunk = reinterpret_cast<duckdb_data_chunk>(&chunk);
 
 	CAggregateExecuteInfo exec_info(bind_data.info);
@@ -127,6 +136,7 @@ void CAPIAggregateCombine(Vector &state, Vector &combined, AggregateInputData &a
 
 void CAPIAggregateFinalize(Vector &state, AggregateFinalizeInputData &aggr_input_data, Vector &result, idx_t count,
                            idx_t offset) {
+	PrepareCAPIVector(result);
 	state.Flatten();
 	auto &bind_data = aggr_input_data.bind_data->Cast<CAggregateFunctionBindData>();
 	auto input_state_data = FlatVector::GetDataMutableUnsafe<duckdb_aggregate_state>(state);
@@ -186,7 +196,8 @@ void duckdb_aggregate_function_add_parameter(duckdb_aggregate_function function,
 	}
 	auto &aggregate_function = GetCAggregateFunction(function);
 	auto logical_type = reinterpret_cast<duckdb::LogicalType *>(type);
-	aggregate_function.GetSignature().AddParameter(*logical_type);
+	// v1 declares no parameter name, so the parameter is positional-only - see duckdb_scalar_function_add_parameter
+	duckdb::CAPIFunctionSignature::AddPositionalOnly(aggregate_function.GetSignature(), *logical_type);
 }
 
 void duckdb_aggregate_function_set_return_type(duckdb_aggregate_function function, duckdb_logical_type type) {
@@ -259,11 +270,17 @@ duckdb::CAggregateExecuteInfo &GetCAggregateExecuteInfo(duckdb_function_info inf
 }
 
 void *duckdb_aggregate_function_get_extra_info(duckdb_function_info info_p) {
+	if (!info_p) {
+		return nullptr;
+	}
 	auto &exec_info = GetCAggregateExecuteInfo(info_p);
 	return exec_info.info.extra_info;
 }
 
 void duckdb_aggregate_function_set_error(duckdb_function_info info_p, const char *error) {
+	if (!info_p || !error) {
+		return;
+	}
 	auto &exec_info = GetCAggregateExecuteInfo(info_p);
 	exec_info.error = error;
 	exec_info.success = false;

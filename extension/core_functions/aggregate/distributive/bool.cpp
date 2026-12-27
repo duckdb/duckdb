@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/distributive_functions.hpp"
 #include "duckdb/common/operator/aggregate_operators.hpp"
 
@@ -60,6 +61,7 @@ using BoolOrFunFunction = BoolAggregate<LogicalOr, false>;
 AggregateFunction BoolOrFun::GetFunction() {
 	auto fun = AggregateFunction::UnaryAggregate<BoolState, bool, bool, BoolOrFunFunction>(
 	    LogicalType(LogicalTypeId::BOOLEAN), LogicalType::BOOLEAN);
+	fun.GetSignature().GetParameter(0).SetName("arg");
 	fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	fun.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
 	return fun;
@@ -68,6 +70,7 @@ AggregateFunction BoolOrFun::GetFunction() {
 AggregateFunction BoolAndFun::GetFunction() {
 	auto fun = AggregateFunction::UnaryAggregate<BoolState, bool, bool, BoolAndFunFunction>(
 	    LogicalType(LogicalTypeId::BOOLEAN), LogicalType::BOOLEAN);
+	fun.GetSignature().GetParameter(0).SetName("arg");
 	fun.SetOrderDependent(AggregateOrderDependent::NOT_ORDER_DEPENDENT);
 	fun.SetDistinctDependent(AggregateDistinctDependent::NOT_DISTINCT_DEPENDENT);
 	return fun;

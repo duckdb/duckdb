@@ -1,11 +1,15 @@
+#include "duckdb/main/database.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
+
+#include "duckdb/common/numeric_utils.hpp"
 
 namespace duckdb {
 
 MetadataReader::MetadataReader(MetadataManager &manager, MetaBlockPointer pointer,
                                optional_ptr<vector<MetaBlockPointer>> read_pointers_p, BlockReaderType type)
     : manager(manager), type(type), next_pointer(pointer), has_next_block(true), read_pointers(read_pointers_p),
-      index(0), offset(0), next_offset(pointer.offset), capacity(0) {
+      index(0), offset(0), next_offset(pointer.offset), capacity(0), cycle_check_pointer(DConstants::INVALID_INDEX),
+      cycle_check_at(1), blocks_read(0) {
 }
 
 MetadataReader::MetadataReader(MetadataManager &manager, BlockPointer pointer)
@@ -24,10 +28,10 @@ MetadataReader::~MetadataReader() {
 }
 
 void MetadataReader::ReadData(data_ptr_t buffer, idx_t read_size) {
-	ReadData(QueryContext(), buffer, read_size);
+	ReadData(manager.GetDatabase().GetContext(), buffer, read_size);
 }
 
-void MetadataReader::ReadData(QueryContext context, data_ptr_t buffer, idx_t read_size) {
+void MetadataReader::ReadData(Context &context, data_ptr_t buffer, idx_t read_size) {
 	while (offset + read_size > capacity) {
 		// cannot read entire entry from block
 		// first read what we can from this block
@@ -54,13 +58,14 @@ MetaBlockPointer MetadataReader::GetMetaBlockPointer() {
 }
 
 void MetadataReader::ReadNextBlock() {
-	ReadNextBlock(QueryContext());
+	ReadNextBlock(manager.GetDatabase().GetContext());
 }
 
-void MetadataReader::ReadNextBlock(QueryContext context) {
+void MetadataReader::ReadNextBlock(Context &context) {
 	if (!has_next_block) {
 		throw IOException("No more data remaining in MetadataReader");
 	}
+	CheckForCycle();
 	if (read_pointers) {
 		read_pointers->push_back(next_pointer);
 	}
@@ -83,6 +88,21 @@ void MetadataReader::ReadNextBlock(QueryContext context) {
 	offset = next_offset;
 	next_offset = sizeof(block_id_t);
 	capacity = GetMetadataManager().GetMetadataBlockSize();
+}
+
+void MetadataReader::CheckForCycle() {
+	// the pointers to the next block are read from the file - a chain that points back into itself never ends
+	// we use Brent's algorithm to detect this: remember the block read at every power of two and compare against it
+	if (next_pointer.block_pointer == cycle_check_pointer) {
+		throw DataCorruptionException(
+		    "Corrupt database file: metadata block chain contains a cycle (block id %lld, index %llu)",
+		    next_pointer.GetBlockId(), next_pointer.GetBlockIndex());
+	}
+	blocks_read++;
+	if (blocks_read == cycle_check_at) {
+		cycle_check_pointer = next_pointer.block_pointer;
+		cycle_check_at *= 2;
+	}
 }
 
 data_ptr_t MetadataReader::BasePtr() {

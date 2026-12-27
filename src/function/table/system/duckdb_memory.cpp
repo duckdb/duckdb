@@ -1,5 +1,8 @@
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -65,7 +68,10 @@ void DuckDBMemoryFunction(ClientContext &context, TableFunctionInput &data_p, Da
 }
 
 void DuckDBMemoryFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(TableFunction("duckdb_memory", {}, DuckDBMemoryFunction, DuckDBMemoryBind, DuckDBMemoryInit));
+	TableFunction memory_fun("duckdb_memory", {}, DuckDBMemoryFunction, DuckDBMemoryBind, DuckDBMemoryInit);
+	// reads live buffer manager usage
+	memory_fun.stability = FunctionStability::VOLATILE;
+	set.AddFunction(std::move(memory_fun));
 }
 
 } // namespace duckdb

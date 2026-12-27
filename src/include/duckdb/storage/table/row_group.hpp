@@ -46,11 +46,13 @@ struct PersistentRowGroupData;
 struct RowGroupPointer;
 struct TransactionData;
 class CollectionScanState;
+class ProjectedScanColumns;
 class TableFilter;
 class TableFilterSet;
 struct ColumnFetchState;
 struct PrefetchState;
 struct RowGroupAppendState;
+struct SuballocationBlock;
 class MetadataManager;
 class RowVersionManager;
 class CommitDropState;
@@ -62,15 +64,17 @@ enum class ColumnDataType;
 class ClientContext;
 
 struct RowGroupWriteInfo {
-	RowGroupWriteInfo(PartialBlockManager &manager, const vector<CompressionType> &compression_types,
+	RowGroupWriteInfo(Context &context, PartialBlockManager &manager, const vector<CompressionType> &compression_types,
 	                  CheckpointOptions options = CheckpointOptions());
-	RowGroupWriteInfo(PartialBlockManager &manager, const vector<CompressionType> &compression_types,
+	RowGroupWriteInfo(Context &context, PartialBlockManager &manager, const vector<CompressionType> &compression_types,
 	                  vector<unique_ptr<PartialBlockManager>> &column_partial_block_managers_p);
 
 private:
 	PartialBlockManager &manager;
 
 public:
+	//! The context to attribute the write IO to
+	Context &context;
 	const vector<CompressionType> &compression_types;
 	CheckpointOptions options;
 
@@ -95,6 +99,52 @@ struct RowGroupWriteData {
 	optional_idx write_count;
 };
 
+//! The version info of a row group, shared with the row groups a checkpoint or an ALTER copies it into
+class RowGroupVersionInfo {
+public:
+	explicit RowGroupVersionInfo(vector<MetaBlockPointer> deletes_pointers = {});
+
+	//! Loads the persisted deletes if necessary
+	optional_ptr<RowVersionManager> Get(BlockManager &block_manager);
+	//! Does not load persisted deletes
+	optional_ptr<RowVersionManager> GetIfLoaded() const {
+		return version_info.load();
+	}
+	shared_ptr<RowVersionManager> GetOrCreate(BlockManager &block_manager);
+	bool HasUnloadedDeletes() const;
+	const vector<MetaBlockPointer> &GetDeletesPointers() const {
+		return deletes_pointers;
+	}
+	//! Whether an append was reverted, which can leave column statistics broader than the rows
+	bool HasRevertedAppends() const {
+		return has_reverted_appends;
+	}
+	void MarkRevertedAppend() {
+		has_reverted_appends = true;
+	}
+
+private:
+	mutex lock;
+	vector<MetaBlockPointer> deletes_pointers;
+	atomic<bool> deletes_is_loaded;
+	atomic<bool> has_reverted_appends;
+	shared_ptr<RowVersionManager> owned_version_info;
+	atomic<optional_ptr<RowVersionManager>> version_info;
+};
+
+//! Collects the ids of the rows that a delete actually deleted, but only once rows were skipped (e.g. because they
+//! were matched more than once) - in the common case all input rows are deleted and nothing is collected
+struct DeletedRowIds {
+	explicit DeletedRowIds(const row_t *input_ids) : input_ids(input_ids) {
+	}
+
+	//! The row ids passed to the delete
+	const row_t *input_ids;
+	//! Whether any of the input rows were skipped - only then are the deleted row ids collected
+	bool has_skipped_rows = false;
+	vector<row_t> row_ids;
+};
+
 class RowGroup : public SegmentBase<RowGroup> {
 public:
 	friend class ColumnData;
@@ -109,9 +159,7 @@ private:
 	//! The RowGroupCollection this row-group is a part of
 	reference<RowGroupCollection> collection;
 	//! The version info of the row_group (inserted and deleted tuple info)
-	atomic<optional_ptr<RowVersionManager>> version_info;
-	//! The owned version info of the row_group (inserted and deleted tuple info)
-	shared_ptr<RowVersionManager> owned_version_info;
+	shared_ptr<RowGroupVersionInfo> version_info;
 	//! The column data of the row_group (mutable because `const` can lazily load)
 	mutable vector<shared_ptr<ColumnData>> columns;
 
@@ -146,29 +194,42 @@ public:
 	void CommitDrop();
 
 	void InitializeEmpty(const vector<LogicalType> &types, ColumnDataType data_type);
-	bool HasChanges() const;
+	bool HasChanges(VisibilityBound bound) const;
 
 	//! Initialize a scan over this row_group
 	bool InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> &node);
-	bool InitializeScanWithOffset(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset);
+	bool InitializeScanWithOffset(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset,
+	                              bool initialize_columns = true);
+	//! Initializes the column scans of the assignment set up by InitializeScanWithOffset
+	void InitializeColumnScans(CollectionScanState &state);
 	//! Checks the given set of table filters against the row-group statistics. Returns false if the entire row group
 	//! can be skipped.
 	bool CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start);
-	//! Checks the given set of table filters against the per-segment statistics. Returns false if any segments were
+	//! Checks the given set of table filters against the zonemaps of their columns. Returns false if any vectors were
 	//! skipped.
 	bool CheckZonemapSegments(CollectionScanState &state);
 	void Scan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	//! Verifies scanned values that require post-read validation (e.g. ENUM dictionary bounds)
+	static void VerifyScannedValues(const DataChunk &chunk);
+	//! Returns true if values of this type require post-read validation in VerifyScannedValues
+	static bool RequiresScannedValueVerification(LogicalTypeId type_id);
+	static bool RequiresScannedValueVerification(const LogicalType &type);
 	void Scan(CollectionScanState &state, DataChunk &result, TableScanType type);
 	//! Synchronously prefetches the blocks required to scan the next row_count rows
 	void PrefetchScanIO(CollectionScanState &state, idx_t row_count) const;
 	//! Collects the async I/O tasks required to scan the next row_count rows, without performing any I/O
 	vector<unique_ptr<AsyncTask>> CollectScanIOTasks(CollectionScanState &state, idx_t row_count) const;
+	//! Collects the async I/O tasks of the remaining assignment, leaving out the vectors the zonemaps reject
+	vector<unique_ptr<AsyncTask>> CollectAssignmentIOTasks(CollectionScanState &state) const;
+	//! Collects the on-disk blocks needed by the remaining assignment without scheduling reads.
+	void CollectAssignmentBlocks(CollectionScanState &state, PrefetchState &blocks) const;
 	//! Prepares the next eligible vector in the assigned range, idempotent, returns false when none remain
 	bool PrepareScan(ScanOptions options, CollectionScanState &state);
 	//! Processes the vector prepared by PrepareScan, clearing the prepared state when the vector is finished
-	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 
-	idx_t GetSelVector(ScanOptions options, idx_t vector_idx, SelectionVector &sel_vector, idx_t max_count);
+	idx_t GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count);
 
 	//! Bulk visibility check. For each offset in [0, count), writes the input index into `visible_sel` if that row is
 	//! visible to the transaction. Returns the number of visible rows.
@@ -188,9 +249,10 @@ public:
 	//! Clean up append states that can either be compressed or deleted
 	void CleanupAppend(VisibilityBound lowest_visibility_bound, idx_t start, idx_t count);
 
-	//! Delete the given set of rows in the version manager
+	//! Delete the given set of rows in the version manager - optionally collects the ids of the rows that were deleted
+	//! (input_offset is the position of row_ids in the row ids passed to the collection delete)
 	idx_t Delete(TransactionData transaction, DuckTableEntry &table_entry, row_t *row_ids, idx_t count,
-	             idx_t row_group_start);
+	             idx_t row_group_start, optional_ptr<DeletedRowIds> deleted_ids = nullptr, idx_t input_offset = 0);
 
 	static vector<RowGroupWriteData> WriteToDisk(RowGroupWriteInfo &info,
 	                                             const vector<const_reference<RowGroup>> &row_groups);
@@ -201,6 +263,8 @@ public:
 	idx_t GetCommittedRowCount();
 	//! Returns the number of rows visible to the given transaction
 	idx_t GetVisibleRowCount(TransactionData transaction);
+	//! Count visible rows in a scan assignment starting at a vector boundary
+	idx_t GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count);
 	bool CanReuseMetadata(RowGroupWriter &writer) const;
 	RowGroupWriteData WriteToDisk(RowGroupWriter &writer);
 	RowGroupPointer Checkpoint(RowGroupWriteData write_data, RowGroupWriter &writer, TableStatistics &global_stats,
@@ -209,6 +273,8 @@ public:
 	PersistentRowGroupData SerializeRowGroupInfo(idx_t row_group_start) const;
 
 	static void InitializeAppend(SegmentNode<RowGroup> &row_group, RowGroupAppendState &append_state);
+	//! Continue a finalized append in a new row group, retaining unused transient block space
+	static void InitializeNextAppend(SegmentNode<RowGroup> &row_group, RowGroupAppendState &append_state);
 	void Append(RowGroupAppendState &append_state, DataChunk &chunk, idx_t append_count);
 	void FinalizeAppend(RowGroupAppendState &append_state);
 
@@ -225,9 +291,13 @@ public:
 	unique_ptr<BaseStatistics> GetStatistics(idx_t column_idx) const;
 	unique_ptr<BaseStatistics> GetStatistics(const StorageIndex &column_idx) const;
 
-	void GetColumnSegmentInfo(const QueryContext &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
+	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
 	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
+	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
+	//! Deleted, updated, reverted, or invisible rows leave the statistics as a superset of the visible values, so a
+	//! statistics bound is then not necessarily attained by any row visible to the transaction.
+	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
 
 	idx_t GetAllocationSize() const {
 		return allocation_size;
@@ -237,8 +307,11 @@ public:
 
 	void NextVector(CollectionScanState &state);
 
-	idx_t DeleteRows(idx_t vector_idx, transaction_t transaction_id, row_t rows[], idx_t count);
+	//! Writes a delete or an update into the version info of the rows (ids[i] - offset) and pushes its undo entry
+	void WriteRows(TransactionData transaction, DuckTableEntry &table_entry, idx_t vector_idx, idx_t base_row,
+	               const row_t ids[], idx_t count, row_t offset, bool is_update, WrittenRows &written);
 	RowVersionManager &GetOrCreateVersionInfo();
+	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 
 	// Serialization
 	static void Serialize(RowGroupPointer &pointer, Serializer &serializer, bool supports_per_column_writes);
@@ -260,18 +333,17 @@ public:
 	ColumnData &GetRawColumnData(storage_t c) const;
 
 private:
-	//! Registers prefetch candidates for the next row_count rows, returns false when prefetching is not supported
-	bool RegisterScanIO(CollectionScanState &state, idx_t row_count, PrefetchState &prefetch_state) const;
+	struct FilteredScan;
+	//! Collects prefetch candidates for the rows in [start_row, end_row)
+	void CollectScanBlocks(CollectionScanState &state, idx_t start_row, idx_t end_row,
+	                       PrefetchState &prefetch_state) const;
 	//! Shared scan-state setup for InitializeScan and InitializeScanWithOffset
 	bool InitializeScanInternal(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset);
 	//! Advances the scan past the current vector, clearing the prepared state
 	void FinishVector(CollectionScanState &state);
 	void InitializeAppendInternal(RowGroupAppendState &append_state);
 	optional_ptr<RowVersionManager> GetVersionInfo();
-	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 	shared_ptr<RowVersionManager> GetOrCreateVersionInfoPtr();
-	shared_ptr<RowVersionManager> GetOrCreateVersionInfoInternal();
-	void SetVersionInfo(shared_ptr<RowVersionManager> version);
 
 	ColumnData &GetColumn(storage_t c) const;
 	void LoadColumn(storage_t c) const;
@@ -291,16 +363,18 @@ private:
 
 private:
 	mutable mutex row_group_lock;
+	//! Held while an update writes its columns, so concurrent updates of a row never mix their columns
+	mutex update_lock;
 	vector<MetaBlockPointer> column_pointers;
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
-	vector<MetaBlockPointer> deletes_pointers;
 	bool has_metadata_blocks = false;
 	vector<idx_t> extra_metadata_blocks;
 	bool has_per_column_metadata_blocks = false;
 	PerColumnMetadataBlocks per_column_metadata_blocks;
-	atomic<bool> deletes_is_loaded;
 	atomic<idx_t> allocation_size;
+	//! Append cursor, retained between appends and moved when appending to the next row group
+	unique_ptr<SuballocationBlock> transient;
 	//! The row id column data (mutable because `const` can lazy load)
 	mutable unique_ptr<ColumnData> row_id_column_data;
 	//! Whether or not `row_id_column_data` is loaded (mutable because `const` can lazy load)

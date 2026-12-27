@@ -3,6 +3,7 @@
 // REGR_SYY(y, x)
 // Returns REGR_COUNT(y, x) * VAR_POP(y) for non-null pairs.
 
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/regression/regr_count.hpp"
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/regression_functions.hpp"
@@ -60,13 +61,19 @@ struct RegrSYYOperation : RegrBaseOperation {
 } // namespace
 
 AggregateFunction RegrSXXFun::GetFunction() {
-	return AggregateFunction::BinaryAggregate<RegrSState, double, double, double, RegrSXXOperation>(
+	auto fun = AggregateFunction::BinaryAggregate<RegrSState, double, double, double, RegrSXXOperation>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("y");
+	fun.GetSignature().GetParameter(1).SetName("x");
+	return fun;
 }
 
 AggregateFunction RegrSYYFun::GetFunction() {
-	return AggregateFunction::BinaryAggregate<RegrSState, double, double, double, RegrSYYOperation>(
+	auto fun = AggregateFunction::BinaryAggregate<RegrSState, double, double, double, RegrSYYOperation>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("y");
+	fun.GetSignature().GetParameter(1).SetName("x");
+	return fun;
 }
 
 } // namespace duckdb

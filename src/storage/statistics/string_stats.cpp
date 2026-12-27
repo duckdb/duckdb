@@ -1,6 +1,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/common/types/value.hpp"
 
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -11,6 +12,7 @@
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/common/types/blob.hpp"
 #include "duckdb/storage/statistics/stats_writer.hpp"
+#include "duckdb/storage/statistics/stats_struct_fields.hpp"
 
 namespace duckdb {
 
@@ -508,24 +510,70 @@ void StringStats::Deserialize(Deserializer &deserializer, BaseStatistics &base) 
 	}
 }
 
-void StringStats::FromConstant(BaseStatistics &stats, string_t value) {
+//! The min/max of a constant is its exact value, or the stats writer's truncated prefix if it is REALLY long
+static string_t ConstantBound(const string_t &value, StringStatsType &type) {
 	static constexpr const idx_t CONSTANT_STATS_BOUND = 100000;
+	if (value.GetSize() <= CONSTANT_STATS_BOUND) {
+		type = StringStatsType::EXACT_STATS;
+		return value;
+	}
+	type = StringStatsType::TRUNCATED_STATS;
+	return string_t(value.GetData(), StringStatsData::CURRENT_MAX_STRING_MINMAX_SIZE);
+}
 
+void StringStats::FromConstant(BaseStatistics &stats, string_t value) {
 	// use the string stats writer for setting stats
 	StatsWriter<string_t> writer(stats.GetType());
 	writer.Update(value);
 	writer.Merge(stats);
 
-	// just directly assign the min/max, since the stats writer truncates
-	// ... except if it is REALLY long
-	if (value.GetSize() <= CONSTANT_STATS_BOUND) {
-		SetMin(stats, value, StringStatsType::EXACT_STATS);
-		SetMax(stats, value, StringStatsType::EXACT_STATS);
-	}
+	// directly assign the min/max, since the stats writer truncates
+	StringStatsType type;
+	auto bound = ConstantBound(value, type);
+	SetMin(stats, bound, type);
+	SetMax(stats, bound, type);
 
 	// constants don't have a "total string length"
 	auto &string_stats = GetDataUnsafe(stats);
 	string_stats.has_total_string_length = false;
+}
+
+void StringStats::FromConstants(BaseStatistics &stats, const vector<Value> &constants) {
+	if (constants.empty()) {
+		// no constants leave the statistics empty
+		return;
+	}
+	if (stats.GetType().id() == LogicalTypeId::TYPE) {
+		// TYPE values hold a type, whose serialized bytes are only temporaries
+		for (auto &constant : constants) {
+			stats.Merge(BaseStatistics::FromConstant(constant));
+		}
+		return;
+	}
+	StatsWriter<string_t> writer(stats.GetType());
+	// the bounds point into the constants until they are assigned at the end
+	string_t min, max;
+	auto min_type = StringStatsType::EMPTY_STATS;
+	auto max_type = StringStatsType::EMPTY_STATS;
+	for (auto &constant : constants) {
+		if (constant.IsNull()) {
+			writer.SetHasNull();
+			continue;
+		}
+		string_t value(StringValue::Get(constant));
+		writer.Update(value);
+		StringStatsType type;
+		auto bound = ConstantBound(value, type);
+		MergeBound(min, min_type, bound, type, true);
+		MergeBound(max, max_type, bound, type, false);
+	}
+	writer.Merge(stats);
+	if (writer.AnyValid()) {
+		SetMin(stats, min, min_type);
+		SetMax(stats, max, max_type);
+		// constants don't have a "total string length"
+		GetDataUnsafe(stats).has_total_string_length = false;
+	}
 }
 
 void StringStats::MergeInConstant(BaseStatistics &stats, string_t input) {
@@ -602,20 +650,32 @@ void StringStats::Copy(BaseStatistics &stats, const BaseStatistics &other) {
 
 void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStatsType &target_type,
                              const string_t &source, StringStatsType source_type, bool is_min) {
+	// merge into copies, so a failed AssignString leaves the target unchanged
+	auto bound = target;
+	auto bound_type = target_type;
+	if (MergeBound(bound, bound_type, source, source_type, is_min)) {
+		bound = AssignString(stats, source, is_min);
+	}
+	target = bound;
+	target_type = bound_type;
+}
+
+inline bool StringStats::MergeBound(string_t &target, StringStatsType &target_type, const string_t &source,
+                                    StringStatsType source_type, bool is_min) {
 	if (target_type == StringStatsType::NO_STATS || source_type == StringStatsType::NO_STATS) {
 		// no min/max available - result is no min/max
 		target_type = StringStatsType::NO_STATS;
-		return;
+		return false;
 	}
 	if (source_type == StringStatsType::EMPTY_STATS) {
 		// source is empty - nothing to update
-		return;
+		return false;
 	}
 	if (target_type == StringStatsType::EMPTY_STATS) {
-		// we don't have min/max - copy them from the target
-		target = AssignString(stats, source, is_min);
+		// we don't have min/max, so take the source
+		target = source;
 		target_type = source_type;
-		return;
+		return true;
 	}
 	// both min/max stats are there - compare
 	auto comparison = Comparator::Operation(source, target);
@@ -623,16 +683,26 @@ void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStat
 		if (target_type == StringStatsType::TRUNCATED_STATS || source_type == StringStatsType::TRUNCATED_STATS) {
 			target_type = StringStatsType::TRUNCATED_STATS;
 		}
-		return;
+		return false;
 	}
 	bool new_is_more_extreme = is_min ? comparison < 0 : comparison > 0;
-	if (!new_is_more_extreme) {
-		// old value is more extreme - bail
-		return;
+	// for min: a prefix is always <= its extensions, so the shorter value is already a safe lower bound
+	// for max: a truncated prefix represents unknown larger extensions and must be kept as the upper bound
+	if (!is_min && memcmp(source.GetData(), target.GetData(), MinValue(source.GetSize(), target.GetSize())) == 0) {
+		if (comparison < 0) {
+			// source is a prefix of target: source wins if it is truncated
+			new_is_more_extreme = source_type == StringStatsType::TRUNCATED_STATS;
+		} else {
+			// target is a prefix of source: target wins if it is truncated
+			new_is_more_extreme = target_type != StringStatsType::TRUNCATED_STATS;
+		}
 	}
-	// assign the new value
-	target = AssignString(stats, source, is_min);
+	if (!new_is_more_extreme) {
+		return false;
+	}
+	target = source;
 	target_type = source_type;
+	return true;
 }
 
 void StringStats::Merge(BaseStatistics &stats, const StringStatsData &other_data, StatsMergeType merge_type) {
@@ -651,8 +721,12 @@ void StringStats::Merge(BaseStatistics &stats, const StringStatsData &other_data
 		string_data.has_total_string_length = false;
 	} else {
 		string_data.has_total_string_length = string_data.has_total_string_length && other_data.has_total_string_length;
-		if (string_data.has_total_string_length) {
-			string_data.total_string_length += other_data.total_string_length;
+		if (string_data.has_total_string_length &&
+		    !TryAddOperator::Operation<uint64_t, uint64_t, uint64_t>(
+		        string_data.total_string_length, other_data.total_string_length, string_data.total_string_length)) {
+			// the sum of the totals overflows - the total is no longer known
+			string_data.has_total_string_length = false;
+			string_data.total_string_length = 0;
 		}
 	}
 }
@@ -704,7 +778,12 @@ FilterPropagateResult StringStats::CheckZonemap(const BaseStatistics &stats, Exp
 	for (auto &constant_value : constants) {
 		D_ASSERT(constant_value.type() == stats.GetType());
 		D_ASSERT(!constant_value.IsNull());
-		auto &constant = StringValue::Get(constant_value);
+		string serialized_type;
+		if (constant_value.type().id() == LogicalTypeId::TYPE) {
+			serialized_type = TypeValue::GetSerialized(constant_value);
+		}
+		auto &constant =
+		    constant_value.type().id() == LogicalTypeId::TYPE ? serialized_type : StringValue::Get(constant_value);
 		FilterPropagateResult prune_result;
 		if (HasMinMax(stats)) {
 			// Special handle cases where constant is equal to the truncated min bound, but we're able to prune a few
@@ -751,11 +830,14 @@ FilterPropagateResult StringStats::CheckZonemap(string_t min, StringStatsType mi
 	switch (comparison_type) {
 	case ExpressionType::COMPARE_EQUAL:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
+		if (min_comp == 0 && max_comp == 0 && min_type == StringStatsType::EXACT_STATS &&
+		    max_type == StringStatsType::EXACT_STATS) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
 		if (min_comp >= 0 && max_comp <= 0) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-		} else {
-			return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 		}
+		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	case ExpressionType::COMPARE_NOTEQUAL:
 	case ExpressionType::COMPARE_DISTINCT_FROM:
 		if (min_comp < 0 || max_comp > 0) {
@@ -791,12 +873,27 @@ FilterPropagateResult StringStats::CheckZonemap(string_t min, StringStatsType mi
 	}
 }
 
-child_list_t<Value> StringStats::ToStruct(const BaseStatistics &stats) {
+//! A bound as a value of the column's type; a VARCHAR bound whose bytes (a truncated prefix) are not valid UTF-8 is
+//! a BLOB
+static Value StringStatsBoundValue(const LogicalType &type, const string_t &bound) {
+	if (type.id() == LogicalTypeId::VARCHAR &&
+	    Utf8Proc::Analyze(bound.GetData(), bound.GetSize()) != UnicodeType::INVALID) {
+		return Value(bound.GetString());
+	}
+	return Value::BLOB(const_data_ptr_cast(bound.GetData()), bound.GetSize());
+}
+
+child_list_t<Value> StringStats::ToStruct(const BaseStatistics &stats, bool exact) {
 	child_list_t<Value> result;
 	auto &string_data = GetDataUnsafe(stats);
 	if (HasMinMax(stats)) {
-		result.emplace_back("min", Blob::ToString(string_data.min));
-		result.emplace_back("max", Blob::ToString(string_data.max));
+		if (exact) {
+			result.emplace_back("min", StringStatsBoundValue(stats.GetType(), string_data.min));
+			result.emplace_back("max", StringStatsBoundValue(stats.GetType(), string_data.max));
+		} else {
+			result.emplace_back("min", Blob::ToString(string_data.min));
+			result.emplace_back("max", Blob::ToString(string_data.max));
+		}
 	}
 	result.emplace_back("has_unicode", Value::BOOLEAN(string_data.has_unicode));
 	if (string_data.HasMinStringLength()) {
@@ -809,6 +906,50 @@ child_list_t<Value> StringStats::ToStruct(const BaseStatistics &stats) {
 		result.emplace_back("total_string_length", Value::UBIGINT(string_data.total_string_length));
 	}
 	return result;
+}
+
+//! The bytes of a bound: a BLOB or VARCHAR value holds them as they are, any other value is cast to text
+static bool TryGetStringBound(StatsStructFields &fields, const string &name, string &result) {
+	auto field = fields.Get(name);
+	if (!field) {
+		return false;
+	}
+	auto plain = StatsStructFields::Plain(*field);
+	if (plain.type().id() == LogicalTypeId::BLOB || plain.type().id() == LogicalTypeId::VARCHAR) {
+		result = StringValue::Get(plain);
+		return true;
+	}
+	Value text;
+	fields.TryGet(name, LogicalType::VARCHAR, text);
+	result = StringValue::Get(text);
+	return true;
+}
+
+void StringStats::SetFromStruct(BaseStatistics &stats, StatsStructFields &fields) {
+	auto &string_data = GetDataUnsafe(stats);
+	Value field;
+	string bound;
+	// a bound may be a truncated prefix, as a file format stores them
+	if (TryGetStringBound(fields, "min", bound)) {
+		SetMin(stats, string_t(bound), StringStatsType::TRUNCATED_STATS);
+	}
+	if (TryGetStringBound(fields, "max", bound)) {
+		SetMax(stats, string_t(bound), StringStatsType::TRUNCATED_STATS);
+	}
+	if (fields.TryGet("has_unicode", LogicalType::BOOLEAN, field)) {
+		string_data.has_unicode = BooleanValue::Get(field);
+	}
+	if (fields.TryGet("min_string_length", LogicalType::UINTEGER, field)) {
+		string_data.has_min_string_length = true;
+		string_data.min_string_length = UIntegerValue::Get(field);
+	}
+	if (fields.TryGet("max_string_length", LogicalType::UINTEGER, field)) {
+		SetMaxStringLength(stats, UIntegerValue::Get(field));
+	}
+	if (fields.TryGet("total_string_length", LogicalType::UBIGINT, field)) {
+		string_data.has_total_string_length = true;
+		string_data.total_string_length = UBigIntValue::Get(field);
+	}
 }
 
 void StringStats::Verify(const BaseStatistics &stats, const Vector &vector, const SelectionVector &sel, idx_t count) {

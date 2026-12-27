@@ -1,5 +1,6 @@
 //! AVG(y)-REGR_SLOPE(y,x)*AVG(x)
 
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/regression_functions.hpp"
 #include "core_functions/aggregate/regression/regr_slope.hpp"
 #include "core_functions/aggregate/algebraic_functions.hpp"
@@ -58,8 +59,11 @@ struct RegrInterceptOperation {
 } // namespace
 
 AggregateFunction RegrInterceptFun::GetFunction() {
-	return AggregateFunction::BinaryAggregate<RegrInterceptState, double, double, double, RegrInterceptOperation>(
+	auto fun = AggregateFunction::BinaryAggregate<RegrInterceptState, double, double, double, RegrInterceptOperation>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("y");
+	fun.GetSignature().GetParameter(1).SetName("x");
+	return fun;
 }
 
 } // namespace duckdb

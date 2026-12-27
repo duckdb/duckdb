@@ -2,15 +2,21 @@
 #include "duckdb/optimizer/in_clause_rewriter.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 
 namespace duckdb {
+
+static unique_ptr<Expression> RenameColumnRef(const BoundColumnRefExpression &ref, Identifier alias) {
+	return make_uniq<BoundColumnRefExpression>(std::move(alias), ref.GetReturnType(), ref.Binding(), ref.Depth(),
+	                                           ref.GetQueryLocation());
+}
 
 /**
  * When a BoundColumnRefExpression that's part of expr (a filter) arrives here, its
@@ -22,24 +28,13 @@ namespace duckdb {
  */
 static void NormalizeColumnRefAliases(unique_ptr<Expression> &expr, const LogicalGet &get) {
 	const vector<ColumnIndex> &column_ids = get.GetColumnIds();
-	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(expr, [&](auto &ref, auto &) {
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(expr, [&](auto &ref, auto &slot) {
 		const ColumnBinding &binding = ref.Binding();
 		if (binding.table_index != get.table_index || binding.column_index >= column_ids.size()) {
 			return;
 		}
 		const ColumnIndex &col_idx = column_ids[binding.column_index];
-		if (!col_idx.HasPrimaryIndex()) {
-			ref.SetAlias(Identifier(col_idx.GetFieldName()));
-			return;
-		}
-		const idx_t primary = col_idx.GetPrimaryIndex();
-		if (col_idx.IsVirtualColumn()) {
-			if (const auto it = get.virtual_columns.find(primary); it != get.virtual_columns.end()) {
-				ref.SetAlias(Identifier(it->second.name.GetIdentifierName()));
-			}
-		} else if (primary < get.names.size()) {
-			ref.SetAlias(Identifier(col_idx.GetName(get.names[primary].GetIdentifierName())));
-		}
+		slot = RenameColumnRef(ref, get.GetColumnAlias(col_idx));
 	});
 }
 
@@ -48,6 +43,12 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		// nothing to push, or one of the other filters remains on top of the scan - in that case the barrier filters
 		// have to stay on top as well, so that they are evaluated after it
 		return;
+	}
+	for (const auto &filter : get.table_filters.GetMultiColumnFilters()) {
+		if (!ExpressionFilter::IsPruningOnlyExpression(*filter->Cast<ExpressionFilter>().expr)) {
+			// The native unary prefix runs before mapped row predicates.
+			return;
+		}
 	}
 	// only push into a table scan we control the filter order of - external scans may evaluate a pushed-down
 	// expression against values (e.g. partition constants) that no surviving row ever has
@@ -60,8 +61,7 @@ void FilterPushdown::PushdownBarrierFilters(LogicalGet &get, vector<unique_ptr<F
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// restrict this to single-column expressions - a multi-column expression is only pushed down partially, and
-		// is then also used for zone map pruning
+		// The unary prefix preserves the existing barrier order; mapped barriers stay above the scan.
 		vector<ColumnBinding> bindings;
 		ExtractFilterBindings(expr, bindings);
 		if (bindings.empty()) {
@@ -119,10 +119,19 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			if (filter->filter->HasParameter()) {
 				// there is a parameter in the filters! invalidate it
 				BoundParameterExpression::InvalidateRecursive(*filter->filter);
+				// the plan serves only this execution, so a filter on a column filters the scan by its values
+				// a filter without a column keeps its parameter, so it cannot skip a volatile predicate
+				if (use_parameter_values && !filter->bindings.empty()) {
+					filter->filter = ExpressionIterator::PreorderReplace<BoundParameterExpression>(
+					    std::move(filter->filter), [](const BoundParameterExpression &parameter) {
+						    return make_uniq<BoundConstantExpression>(parameter.ParameterData()->GetValue());
+					    });
+				}
 			}
 		}
 	}
-	if (get.function.pushdown_complex_filter) {
+	const bool assigns_ordinality = get.ordinality_idx.IsValid();
+	if (get.function.pushdown_complex_filter && !assigns_ordinality) {
 		// for the remaining filters, check if we can push any of them into the scan as well
 		vector<unique_ptr<Expression>> expressions;
 		expressions.reserve(filters.size());
@@ -145,20 +154,21 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 			filters.push_back(std::move(f));
 		}
 	}
-
-	if (get.table_filters.HasFilters() || !get.function.filter_pushdown) {
-		// the table function does not support filter pushdown: push a LogicalFilter on top
+	if (!get.SupportsFilterPushdown()) {
+		// these filters cannot be pushed into the scan: push a LogicalFilter on top
 		restore_barrier_filters();
 		return FinishPushdown(std::move(op));
 	}
+	const bool has_incoming_filters = !filters.empty();
 	if (PushFilters() == FilterResult::UNSATISFIABLE) {
 		return make_uniq<LogicalEmptyResult>(std::move(op));
 	}
 
 	auto &column_ids = get.GetColumnIds();
+	const bool has_existing_filters = get.table_filters.HasFilters();
 	//! We generate the table filters that will be executed during the table scan
 	vector<FilterPushdownResult> pushdown_results;
-	get.table_filters = combiner.GenerateTableScanFilters(column_ids, pushdown_results);
+	combiner.GenerateTableScanFilters(get.table_filters, column_ids, pushdown_results);
 
 	GenerateFilters();
 
@@ -179,21 +189,14 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 		if (expr.IsVolatile()) {
 			continue;
 		}
-		// IN with enough values benefits from a hash join and is handled by InClauseRewriter - skip pushdown.
+		// Keep expressions owned by InClauseRewriter in the logical plan so they can become hash joins.
 		// Also skip throwing IN expressions: scan pushdown loses short-circuit evaluation semantics.
-		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
-			if (expr.CanThrow()) {
-				continue;
-			}
-			auto &in_expr = expr.Cast<BoundOperatorExpression>();
-			if (!in_expr.GetChildren().empty() &&
-			    in_expr.GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			    in_expr.GetChildren().size() - 1 >= InClauseRewriter::IN_CLAUSE_REWRITE_THRESHOLD) {
-				continue;
-			}
+		if (expr.GetExpressionType() == ExpressionType::COMPARE_IN &&
+		    (expr.CanThrow() || InClauseRewriter::HasRewritableInClause(expr))) {
+			continue;
 		}
-		// Allow pushing down filters that can throw only if there is a single expression
-		if (expr.CanThrow() && filters.size() > 1) {
+		// An existing scan filter may guard a throwing expression that arrived in this later pass.
+		if (expr.CanThrow() && (filters.size() > 1 || has_existing_filters)) {
 			continue;
 		}
 		pushdown_result = combiner.TryPushdownGenericExpression(get, expr);
@@ -206,6 +209,10 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownGet(unique_ptr<LogicalOperat
 
 	PushdownBarrierFilters(get, barrier_filters);
 	restore_barrier_filters();
+
+	if (has_existing_filters && has_incoming_filters && get.table_filters.Finalize() == FilterResult::UNSATISFIABLE) {
+		return make_uniq<LogicalEmptyResult>(std::move(op));
+	}
 
 	//! Now we try to pushdown the remaining filters to perform zonemap checking
 	return FinishPushdown(std::move(op));

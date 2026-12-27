@@ -1,0 +1,82 @@
+# name: test/sql/index/art/create_drop/test_art_struct_outstanding_updates.test
+# description: Index builds and SET NOT NULL are refused while a STRUCT column has uncommitted in-place updates
+# group: [create_drop]
+
+statement ok
+CREATE TABLE tbl (a INTEGER, st STRUCT(x INTEGER, y INTEGER));
+
+statement ok
+INSERT INTO tbl SELECT i, {'x': i, 'y': i} FROM range(100) t(i);
+
+# another transaction has an uncommitted update of the struct column
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+UPDATE tbl SET st = {'x': 1000, 'y': 1} WHERE a = 42;
+
+statement error con2
+CREATE UNIQUE INDEX idx ON tbl ((st.x));
+----
+Cannot create index with outstanding updates
+
+statement ok con1
+COMMIT;
+
+# once the update is committed the index can be created and holds the updated key
+
+statement ok
+CREATE UNIQUE INDEX idx ON tbl ((st.x));
+
+statement error
+INSERT INTO tbl VALUES (500, {'x': 1000, 'y': 2});
+----
+<REGEX>:.*Constraint Error.*Duplicate key.*
+
+query I
+SELECT count(*) FROM tbl WHERE st.x = 1000;
+----
+1
+
+# SET NOT NULL after an update of the struct column in the same transaction, as for other column types
+
+statement ok
+CREATE TABLE tbl2 (st STRUCT(k INTEGER), b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO tbl2 VALUES (NULL, 10, NULL), ({'k': 2}, 20, NULL);
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl2 SET c = 1;
+
+statement error
+ALTER TABLE tbl2 ALTER c SET NOT NULL;
+----
+Cannot create index with outstanding updates
+
+statement ok
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement ok
+UPDATE tbl2 SET st = {'k': 1} WHERE st IS NULL;
+
+statement error
+ALTER TABLE tbl2 ALTER st SET NOT NULL;
+----
+Cannot create index with outstanding updates
+
+statement ok
+ROLLBACK;
+
+query III
+SELECT * FROM tbl2 ORDER BY b;
+----
+NULL	10	NULL
+{'k': 2}	20	NULL

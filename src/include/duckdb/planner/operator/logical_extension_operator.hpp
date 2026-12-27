@@ -17,6 +17,9 @@ class ColumnBindingResolver;
 
 struct LogicalExtensionOperator : public LogicalOperator {
 public:
+	LogicalPlanSQLExportResult ToSQL(LogicalPlanSQLExportContext &context,
+	                                 const LogicalPlanVerificationPath &path) override;
+
 	static constexpr const LogicalOperatorType TYPE = LogicalOperatorType::LOGICAL_EXTENSION_OPERATOR;
 
 public:
@@ -38,5 +41,8 @@ public:
 
 	virtual void ResolveColumnBindings(ColumnBindingResolver &res, vector<ColumnBinding> &bindings);
 	virtual string GetExtensionName() const;
+
+	//! By default the largest child estimate, or one row for an operator without children
+	idx_t EstimateCardinality(ClientContext &context) override;
 };
 } // namespace duckdb

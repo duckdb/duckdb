@@ -1,0 +1,99 @@
+# name: test/sql/aggregate/aggregates/test_reservoir_quantile_sampling.test
+# description: reservoir_quantile samples from the whole input and not only the first rows
+# group: [aggregates]
+
+query I
+SELECT reservoir_quantile(x, 0.5) BETWEEN 400000 AND 600000 FROM range(1000000) t(x);
+----
+true
+
+query I
+SELECT reservoir_quantile(x, 0.5, 1000) BETWEEN 400000 AND 600000 FROM range(1000000) t(x);
+----
+true
+
+query I
+SELECT list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'min') > 50000 AND
+       list_aggregate(reservoir_quantile(x, [0.1, 0.9], 1000), 'max') > 800000 FROM range(1000000) t(x);
+----
+true
+
+# inputs smaller than the reservoir are not sampled
+query I
+SELECT reservoir_quantile(x, 0.5) FROM range(10) t(x);
+----
+4
+
+# the samples are those of BaseReservoirSampling
+query I
+SELECT reservoir_quantile(x, 0.5, 20) FROM range(100000) t(x);
+----
+47368
+
+# the first row after the sample fills is kept with chance k/(k+1), so about 96 times over k = 1..100
+statement ok
+CREATE TABLE first_row_after_fill (kept INTEGER);
+
+loop k 1 101
+
+statement ok
+INSERT INTO first_row_after_fill SELECT reservoir_quantile((x = {k})::INT, 1.0, {k}) FROM range({k} + 1) t(x);
+
+endloop
+
+query I
+SELECT sum(kept) >= 80 FROM first_row_after_fill;
+----
+true
+
+# finalizing does not reorder the sample: a running window streams, and equals the aggregate over the whole prefix
+query II
+EXPLAIN SELECT reservoir_quantile(x, 0.5) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM range(10) t(x);
+----
+physical_plan	<REGEX>:.*Streaming Window.*
+
+query II
+SELECT r = (SELECT reservoir_quantile(x, 0.5, 20) FROM range(2000) t(x)), l = (SELECT reservoir_quantile(x, [0.25, 0.75], 20) FROM range(2000) t(x))
+FROM (SELECT x, reservoir_quantile(x, 0.5, 20) OVER w r, reservoir_quantile(x, [0.25, 0.75], 20) OVER w l FROM range(2000) t(x) WINDOW w AS (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW))
+WHERE x = 1999;
+----
+true	true
+
+# a running window weights each merged sample by the rows it stands for
+statement ok
+SET threads=1;
+
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 65536)::INT x FROM range(65792) r(i))
+) WHERE i = 65791;
+----
+1
+
+# a full sample merged into an empty state keeps its row count when raw rows follow
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.1, 50) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 4096)::INT x FROM range(4111) r(i))
+) WHERE i = 4110;
+----
+1
+
+# raw rows after a merge enter at the rate of all the rows the merged sample stands for
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0.3, 10) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 65280)::INT x FROM range(65295) r(i))
+) WHERE i = 65294;
+----
+1
+
+# raw rows after a merge still enter the sample: 15 of these 47 rows are zeros
+query I
+SELECT q FROM (
+	SELECT i, reservoir_quantile(x, 0, 15) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) q
+	FROM (SELECT i, (i < 32)::INT x FROM range(47) r(i))
+) WHERE i = 46;
+----
+0

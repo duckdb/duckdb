@@ -35,6 +35,9 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 	}
 	case ExpressionClass::BOUND_CASE: {
 		auto &case_expr = expr.Cast<BoundCaseExpression>();
+		if (case_expr.Operand()) {
+			callback(case_expr.OperandMutable());
+		}
 		for (auto &case_check : case_expr.CaseChecksMutable()) {
 			callback(case_check.when_expr);
 			callback(case_check.then_expr);
@@ -100,15 +103,23 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 		callback(unnest_expr.ChildMutable());
 		break;
 	}
+	case ExpressionClass::BOUND_LAMBDA: {
+		// only the captures are evaluated in the enclosing scope.
+		// TODO: enumerate the lambda body here. That would give volatility, CanThrow and Hash for free,
+		// but the body's BoundReferenceExpressions index the lambda's own input chunk rather than the
+		// outer one, so every pass that rewrites references must first be shown to leave them alone.
+		auto &lambda_expr = expr.Cast<BoundLambdaExpression>();
+		for (auto &capture : lambda_expr.CapturesMutable()) {
+			callback(capture);
+		}
+		break;
+	}
 	case ExpressionClass::BOUND_COLUMN_REF:
-	// TODO: enumerate the lambda body here. That would give volatility, CanThrow and Hash for free,
-	// but the body's BoundReferenceExpressions index the lambda's own input chunk rather than the
-	// outer one, so every pass that rewrites references must first be shown to leave them alone.
-	case ExpressionClass::BOUND_LAMBDA:
 	case ExpressionClass::BOUND_LAMBDA_REF:
 	case ExpressionClass::BOUND_CONSTANT:
 	case ExpressionClass::BOUND_DEFAULT:
 	case ExpressionClass::BOUND_PARAMETER:
+	case ExpressionClass::BOUND_CASE_OPERAND:
 	case ExpressionClass::BOUND_REF:
 		// these node types have no children
 		break;
@@ -156,6 +167,46 @@ void ExpressionIterator::VisitExpressionClassMutable(
 	}
 	ExpressionIterator::EnumerateChildren(
 	    *expr, [&](unique_ptr<Expression> &child) { VisitExpressionClassMutable(child, expr_class, callback); });
+}
+
+unique_ptr<Expression> ExpressionIterator::PreorderReplace(unique_ptr<Expression> expr,
+                                                           const ReplaceFunction &callback) {
+	auto replacement = callback(*expr);
+	if (replacement) {
+		return replacement;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { child = PreorderReplace(std::move(child), callback); });
+	return expr;
+}
+
+unique_ptr<Expression> ExpressionIterator::PreorderReplaceClass(unique_ptr<Expression> expr, ExpressionClass expr_class,
+                                                                const ReplaceFunction &callback) {
+	if (expr->GetExpressionClass() == expr_class) {
+		auto replacement = callback(*expr);
+		return replacement ? std::move(replacement) : std::move(expr);
+	}
+	ExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<Expression> &child) {
+		child = PreorderReplaceClass(std::move(child), expr_class, callback);
+	});
+	return expr;
+}
+
+static void ReplaceExpressionInPlace(unique_ptr<Expression> &expr, const Expression &target,
+                                     const Expression &replacement) {
+	if (expr->Equals(target)) {
+		expr = replacement.Copy();
+		return;
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { ReplaceExpressionInPlace(child, target, replacement); });
+}
+
+unique_ptr<Expression> ExpressionIterator::ReplaceExpression(const Expression &expr, const Expression &target,
+                                                             const Expression &replacement) {
+	auto result = expr.Copy();
+	ReplaceExpressionInPlace(result, target, replacement);
+	return result;
 }
 
 } // namespace duckdb

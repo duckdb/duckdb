@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/enums/compression_type.hpp"
+#include "duckdb/common/enums/scan_vector_type.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -31,7 +32,6 @@ class SegmentStatistics;
 class TableFilter;
 struct TableFilterState;
 struct ColumnSegmentState;
-struct ColumnFetchState;
 struct ColumnScanState;
 struct PrefetchState;
 struct SegmentScanState;
@@ -152,8 +152,7 @@ typedef void (*compression_compress_finalize_t)(CompressionState &state);
 // Uncompress / Scan
 //===--------------------------------------------------------------------===//
 typedef void (*compression_init_prefetch_t)(ColumnSegment &segment, PrefetchState &prefetch_state);
-typedef unique_ptr<SegmentScanState> (*compression_init_segment_scan_t)(const QueryContext &context,
-                                                                        ColumnSegment &segment);
+typedef unique_ptr<SegmentScanState> (*compression_init_segment_scan_t)(Context &context, ColumnSegment &segment);
 
 //! Function prototype used for reading an entire vector (STANDARD_VECTOR_SIZE)
 typedef void (*compression_scan_vector_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
@@ -161,16 +160,23 @@ typedef void (*compression_scan_vector_t)(ColumnSegment &segment, ColumnScanStat
 //! Function prototype used for reading an arbitrary ('scan_count') number of values
 typedef void (*compression_scan_partial_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
                                            Vector &result, idx_t result_offset);
+//! Validity codecs decode into a mask; the column layer handles the result vector's representation.
+//! Partial scans preserve existing invalid bits and bits outside the requested range.
+typedef void (*compression_scan_validity_t)(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count,
+                                            ValidityMask &result, idx_t result_offset, ScanVectorType scan_type);
+typedef void (*compression_select_validity_t)(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                              ValidityMask &result, const SelectionVector &sel, idx_t sel_count,
+                                              idx_t result_offset);
 //! Function prototype used for reading a subset of the values of a vector indicated by a selection vector
+//! The selected values are written to 'result' starting at 'result_offset'. Emitting a compressed vector (e.g. a
+//! constant vector) is only allowed if 'scan_type' is SCAN_ENTIRE_VECTOR
 typedef void (*compression_select_t)(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count, Vector &result,
-                                     const SelectionVector &sel, idx_t sel_count);
+                                     const SelectionVector &sel, idx_t sel_count, idx_t result_offset,
+                                     ScanVectorType scan_type);
 //! Function prototype used for applying a filter to a vector while scanning that vector
 typedef void (*compression_filter_t)(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count, Vector &result,
                                      SelectionVector &sel, idx_t &sel_count, const TableFilter &filter,
                                      TableFilterState &filter_state);
-//! Function prototype used for reading a single value
-typedef void (*compression_fetch_row_t)(ColumnSegment &segment, ColumnFetchState &state, row_t row_id, Vector &result,
-                                        idx_t result_idx);
 //! Function prototype used for skipping 'skip_count' values, non-trivial if random-access is not supported for the
 //! compressed data.
 typedef void (*compression_skip_t)(ColumnSegment &segment, ColumnScanState &state, idx_t skip_count);
@@ -200,8 +206,7 @@ typedef void (*compression_visit_block_ids_t)(const ColumnSegment &segment, Bloc
 // GetSegmentInfo (optional)
 //===--------------------------------------------------------------------===//
 //! Function prototype for retrieving segment information straight from the column segment
-typedef InsertionOrderPreservingMap<string> (*compression_get_segment_info_t)(QueryContext context,
-                                                                              ColumnSegment &segment);
+typedef InsertionOrderPreservingMap<string> (*compression_get_segment_info_t)(Context &context, ColumnSegment &segment);
 
 enum class CompressionValidity : uint8_t { REQUIRES_VALIDITY, NO_VALIDITY_REQUIRED };
 
@@ -212,8 +217,7 @@ public:
 	                    compression_init_compression_t init_compression, compression_compress_data_t compress,
 	                    compression_compress_finalize_t compress_finalize, compression_init_segment_scan_t init_scan,
 	                    compression_scan_vector_t scan_vector, compression_scan_partial_t scan_partial,
-	                    compression_fetch_row_t fetch_row, compression_skip_t skip,
-	                    compression_init_segment_t init_segment = nullptr,
+	                    compression_skip_t skip, compression_init_segment_t init_segment = nullptr,
 	                    compression_init_append_t init_append = nullptr, compression_append_t append = nullptr,
 	                    compression_finalize_append_t finalize_append = nullptr,
 	                    compression_revert_append_t revert_append = nullptr,
@@ -225,8 +229,8 @@ public:
 	    : type(type), data_type(data_type), init_analyze(init_analyze), analyze(analyze), final_analyze(final_analyze),
 	      init_compression(init_compression), compress(compress), compress_finalize(compress_finalize),
 	      init_prefetch(init_prefetch), init_scan(init_scan), scan_vector(scan_vector), scan_partial(scan_partial),
-	      select(select), filter(filter), fetch_row(fetch_row), skip(skip), init_segment(init_segment),
-	      init_append(init_append), append(append), finalize_append(finalize_append), revert_append(revert_append),
+	      select(select), filter(filter), skip(skip), init_segment(init_segment), init_append(init_append),
+	      append(append), finalize_append(finalize_append), revert_append(revert_append),
 	      serialize_state(serialize_state), deserialize_state(deserialize_state), visit_block_ids(visit_block_ids) {
 	}
 
@@ -266,13 +270,13 @@ public:
 	//! this can request > vector_size as well
 	//! this is used if a vector crosses segment boundaries, or for child columns of lists
 	compression_scan_partial_t scan_partial;
+	//! Mask-only callbacks used by the shared validity column scan adapters
+	compression_scan_validity_t scan_validity = nullptr;
+	compression_select_validity_t select_validity = nullptr;
 	//! scan a subset of a vector
 	compression_select_t select;
 	//! Scan and apply a filter to a vector while scanning
 	compression_filter_t filter;
-	//! fetch an individual row from the compressed vector
-	//! used for index lookups
-	compression_fetch_row_t fetch_row;
 	//! Skip forward in the compressed segment
 	compression_skip_t skip;
 
@@ -310,6 +314,13 @@ public:
 	//! Whether the validity mask should be separately compressed
 	//! or this compression function can also be used to decompress the validity
 	CompressionValidity validity = CompressionValidity::REQUIRES_VALIDITY;
+
+	//! Whether persistent segments can be stored without a backing data block.
+	bool supports_null_block = false;
+
+	//! Whether new segments are zero-initialized before compression. A function that sets this to false must
+	//! initialize every byte it persists itself.
+	bool zero_initialize_segments = true;
 };
 
 //! The set of compression functions

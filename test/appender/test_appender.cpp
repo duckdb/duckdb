@@ -1,13 +1,18 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "catch.hpp"
+#include "test_exception_matcher.hpp"
 #include "duckdb/main/appender.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <future>
 #include <vector>
-#include <thread>
 
 using namespace duckdb;
 
@@ -323,8 +328,8 @@ TEST_CASE("Test default value appender", "[appender]") {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE integers(i iNTEGER, j TIMESTAMPTZ DEFAULT now())"));
 		con.Query("BEGIN TRANSACTION");
 		result = con.Query("select now()");
-		auto &materialized_result = result->Cast<MaterializedQueryResult>();
-		auto current_time = materialized_result.GetValue(0, 0);
+		auto &materialized_result = *result;
+		auto current_time = materialized_result.Collection().GetValue(0, 0);
 		{
 			Appender appender(con, "integers");
 			appender.BeginRow();
@@ -501,41 +506,19 @@ TEST_CASE("Test appending to a different database file", "[appender]") {
 
 	result = con.Query("SELECT SUM(i) FROM append_to_other.tbl");
 	REQUIRE(CHECK_COLUMN(result, 0, {400}));
-	bool failed;
 
-	try {
-		failed = false;
-		Appender appender_invalid(con, "invalid_database", "main", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Catalog Error") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(Appender(con, "invalid_database", "main", "tbl"), std::exception,
+	                       ExceptionMatches(ExceptionType::CATALOG, Catch::Contains("invalid_database")));
 
-	try {
-		failed = false;
-		Appender appender_invalid(con, "append_to_other", "invalid_schema", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Catalog Error") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_MATCHES(Appender(con, "append_to_other", "invalid_schema", "tbl"), std::exception,
+	                       ExceptionMatches(ExceptionType::CATALOG, Catch::Contains("invalid_schema")));
 
 	// Attach as readonly.
 	REQUIRE_NO_FAIL(con.Query("DETACH append_to_other"));
 	REQUIRE_NO_FAIL(con.Query(attach_query + " (readonly)"));
 
-	try {
-		failed = false;
-		Appender appender_readonly(con, "append_to_other", "main", "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Cannot append to a readonly database") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(Appender(con, "append_to_other", "main", "tbl"),
+	                    Catch::Contains("Cannot append to a readonly database"));
 }
 
 TEST_CASE("Test appending to different database files", "[appender]") {
@@ -559,17 +542,8 @@ TEST_CASE("Test appending to different database files", "[appender]") {
 	appender.Append<int32_t>(2);
 	appender.EndRow();
 
-	bool failed;
-	try {
-		failed = false;
-		appender.Close();
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("a single transaction can only write to a single attached database") !=
-		        std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.Close(),
+	                    Catch::Contains("a single transaction can only write to a single attached database"));
 	REQUIRE_NO_FAIL(con.Query("COMMIT TRANSACTION"));
 }
 
@@ -708,39 +682,14 @@ TEST_CASE("Test edge cases for the active column configuration", "[appender]") {
 	appender.AddColumn("i");
 	appender.AddColumn("j");
 
-	bool failed;
 	// Cannot add columns that do not exist.
-	try {
-		failed = false;
-		appender.AddColumn("hello");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("the column must exist in the table") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("hello"), Catch::Contains("the column must exist in the table"));
 
 	// Cannot add generated columns.
-	try {
-		failed = false;
-		appender.AddColumn("l");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("cannot add a generated column to the appender") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("l"), Catch::Contains("cannot add a generated column to the appender"));
 
 	// Cannot add the same column twice.
-	try {
-		failed = false;
-		appender.AddColumn("j");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("cannot add the same column twice") != std::string::npos);
-		failed = true;
-	}
-	REQUIRE(failed);
+	REQUIRE_THROWS_WITH(appender.AddColumn("j"), Catch::Contains("cannot add the same column twice"));
 	appender.Close();
 }
 
@@ -799,64 +748,97 @@ TEST_CASE("Appender::Clear() clears the data", "[appender]") {
 }
 
 TEST_CASE("Interrupted QueryAppender flow: interrupt -> clear -> close finishes", "[appender]") {
+	std::promise<void> execution_started;
+	std::promise<void> resume_execution;
+	auto started = execution_started.get_future();
+	auto resume = resume_execution.get_future();
+	atomic<idx_t> execution_count {0};
 	DuckDB db(nullptr);
 	Connection con(db);
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ints(i INTEGER)"));
 
-	// Prepare a long time running QueryAppender
+	ScalarFunction probe("interrupt_probe", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                     [&](DataChunk &args, ExpressionState &, Vector &result) {
+		                     if (execution_count.fetch_add(1) == 0) {
+			                     execution_started.set_value();
+			                     resume.wait();
+		                     }
+		                     result.Reference(args.data[0]);
+	                     });
+	probe.SetVolatile();
+	CreateScalarFunctionInfo info(probe);
+	con.context->RegisterFunction(info);
+
 	duckdb::vector<LogicalType> types = {LogicalType::INTEGER};
 	duckdb::vector<duckdb::Identifier> names = {"i"};
-	// This query will run for a long time by cross joining a huge range
-	string long_query = "INSERT INTO ints SELECT i FROM appended_data, range(1000000000000)";
-	QueryAppender app(con, long_query, types, names);
-
-	// Append a single row so we actually have something to flush
+	QueryAppender app(con, "INSERT INTO ints SELECT interrupt_probe(i) FROM appended_data", types, names);
 	app.AppendRow(1);
 
-	atomic<bool> flush_started {false};
+	struct ResumeAndWait {
+		std::promise<void> &resume;
+		std::future<void> &flush;
 
-	std::thread t([&]() {
-		flush_started.store(true);
-		try {
-			app.Flush();
-		} catch (std::exception &ex) {
-			ErrorData error_data(ex);
-			REQUIRE((error_data.Type() == ExceptionType::INTERRUPT));
+		~ResumeAndWait() {
+			resume.set_value();
+			flush.wait();
 		}
-	});
+	};
 
-	// Wait until the flush thread starts, then interrupt
-	while (!flush_started.load()) {
-		std::this_thread::yield();
-	}
-	// Give the flush a tiny moment to get into execution before interrupting
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	con.Interrupt();
-
-	t.join();
-
-	// Now clear pending buffers so Close will not attempt to flush again
-	app.Clear();
-
-	// Should finish eventually. Close must complete quickly since no data remains to flush
-	auto future = std::async(std::launch::async, [&]() { app.Close(); });
-
-	auto status = future.wait_for(std::chrono::milliseconds(50));
-
-	if (status == std::future_status::ready) {
-		REQUIRE_NOTHROW(future.get());
-	} else {
+	auto flush = std::async(std::launch::async, [&]() { app.Flush(); });
+	bool reached_execution;
+	{
+		ResumeAndWait cleanup {resume_execution, flush};
+		// Query initialization clears interrupts, so wait until execution has begun.
+		reached_execution = started.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+		// Also request cancellation on timeout before releasing and waiting for the worker.
 		con.Interrupt();
-		FAIL("app.Close() did not finish within a second");
+	}
+	REQUIRE(reached_execution);
+
+	REQUIRE_THROWS_MATCHES(flush.get(), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	REQUIRE(execution_count.load() == 1);
+
+	idx_t rows_to_discard = 0;
+	bool append_after_clear = false;
+	SECTION("Clear after the interrupted flush") {
+		rows_to_discard = 0;
+	}
+	SECTION("Clear also discards newly buffered rows") {
+		rows_to_discard = STANDARD_VECTOR_SIZE + 1;
+	}
+	SECTION("Fresh rows can be appended after Clear") {
+		rows_to_discard = STANDARD_VECTOR_SIZE + 1;
+		append_after_clear = true;
+	}
+	// Flush resets its collection on error; also exercise Clear with both buffers populated.
+	for (idx_t i = 0; i < rows_to_discard; i++) {
+		app.AppendRow(2);
+	}
+	app.Clear();
+	REQUIRE(execution_count.load() == 1);
+	if (append_after_clear) {
+		app.AppendRow(3);
+	}
+
+	REQUIRE_NOTHROW(app.Close());
+	auto result = con.Query("SELECT i FROM ints");
+	REQUIRE_NO_FAIL(*result);
+	if (append_after_clear) {
+		REQUIRE(execution_count.load() == 2);
+		REQUIRE(CHECK_COLUMN(result, 0, {3}));
+	} else {
+		REQUIRE(execution_count.load() == 1);
+		REQUIRE(result->RowCount() == 0);
 	}
 }
 
-TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
+static void TestAppenderAllocatorFlushThreshold(idx_t row_count) {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);
 	Connection con(db);
-	const size_t blob_size = 100 * 1024;
+	const idx_t blob_size = 10 * 1024;
 	std::vector<uint8_t> data(blob_size, 'A');
 	auto value = duckdb::Value::BLOB(data.data(), data.size());
 	REQUIRE_NO_FAIL(con.Query("SET GLOBAL memory_limit='1GB'"));
@@ -864,7 +846,7 @@ TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
 
 	// Flush when call `EndRow`
 	Appender appender_1(con, "my_table", 16 * 1024 * 1024);
-	for (int i = 0; i < 10000; i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		appender_1.BeginRow();
 		appender_1.Append(value);
 		appender_1.EndRow();
@@ -873,12 +855,25 @@ TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
 
 	// Flush when call `FlushChunk`
 	Appender appender_2(con, "my_table", 64 * 1024);
-	for (int i = 0; i < 10000; i++) {
+	for (idx_t i = 0; i < row_count; i++) {
 		appender_2.BeginRow();
 		appender_2.Append(value);
 		appender_2.EndRow();
 	}
 	appender_2.Close();
+	result = con.Query("SELECT count(*) = " + to_string(2 * row_count) +
+	                   " AND sum(octet_length(b)) = count(*) * 10240 "
+	                   "AND bool_and(b = repeat('A', 10240)::BLOB) FROM my_table");
+	REQUIRE(CHECK_COLUMN(result, 0, {true}));
+}
+
+TEST_CASE("Test appender_allocator_flush_threshold", "[appender]") {
+	// Cross both the allocation threshold and a chunk boundary, including a final partial chunk.
+	TestAppenderAllocatorFlushThreshold(MaxValue<idx_t>(2049, STANDARD_VECTOR_SIZE + 1));
+}
+
+TEST_CASE("Stress appender_allocator_flush_threshold", "[appender][.]") {
+	TestAppenderAllocatorFlushThreshold(10000);
 }
 
 TEST_CASE("Test appender on a temp table in a read only database", "[appender]") {
@@ -940,13 +935,118 @@ TEST_CASE("Test appender when the search path resolves into a read only database
 	REQUIRE(info->qualified_name.Catalog() == "ro_attached");
 	REQUIRE(info->readonly == true);
 
-	bool failed = false;
-	try {
-		Appender appender(con, "tbl");
-	} catch (std::exception &ex) {
-		ErrorData error(ex);
-		REQUIRE(error.Message().find("Cannot append to a readonly database") != std::string::npos);
-		failed = true;
+	REQUIRE_THROWS_WITH(Appender(con, "tbl"), Catch::Contains("Cannot append to a readonly database"));
+}
+
+TEST_CASE("Test appender on a view keeps the open transaction", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE u(k INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW vw AS SELECT 1 AS k"));
+
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO u VALUES (1)"));
+	REQUIRE_THROWS_WITH(Appender(con, "vw"), Catch::Matchers::Contains("vw' could not be found"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO u VALUES (2)"));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+
+	auto result = con.Query("SELECT k FROM u ORDER BY k");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+}
+
+TEST_CASE("Test AppendDefault with generated columns and out-of-bounds", "[appender]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	SECTION("Generated column before default columns with AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT 42, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		// AddColumn("a"): must write a's default (42), not b's default (99).
+		appender.AddColumn("a");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Flush();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+
+		// AddColumn("b") and ClearColumns(): must resolve defaults by logical index.
+		appender.ClearColumns();
+		appender.AddColumn("b");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+
+		appender.ClearColumns();
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43, 43, 43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42, 42, 42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99, 99, 99}));
 	}
-	REQUIRE(failed);
+
+	SECTION("Implicit NULL default after generated column with AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("a");
+		appender.BeginRow();
+		appender.AppendDefault();
+		appender.EndRow();
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value()}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
+	SECTION("AppendDefault on DataChunk with generated column and reordered AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT 42, b INT DEFAULT 99)"));
+		Appender appender(con, "t");
+
+		appender.AddColumn("b");
+		appender.AddColumn("a");
+
+		DataChunk chunk;
+		chunk.Initialize(Allocator::DefaultAllocator(), appender.GetActiveTypes());
+		appender.AppendDefault(chunk, 0, 0);
+		appender.AppendDefault(chunk, 1, 0);
+		chunk.SetChildCardinality(1);
+		appender.AppendDataChunk(chunk);
+		appender.Close();
+
+		auto result = con.Query("SELECT g, a, b FROM t");
+		REQUIRE(CHECK_COLUMN(result, 0, {43}));
+		REQUIRE(CHECK_COLUMN(result, 1, {42}));
+		REQUIRE(CHECK_COLUMN(result, 2, {99}));
+	}
+
+	SECTION("Non-foldable default error reports correct column name") {
+		REQUIRE_NO_FAIL(con.Query("CREATE SEQUENCE seq"));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE t(g INT AS (a + 1), a INT DEFAULT nextval('seq'))"));
+		Appender appender(con, "t");
+		appender.BeginRow();
+		REQUIRE_THROWS_MATCHES(appender.AppendDefault(), std::exception,
+		                       ExceptionMatches(ExceptionType::NOT_IMPLEMENTED, Catch::Contains("column \"a\"")));
+	}
+
+	SECTION("Out-of-bounds AppendDefault without AddColumn") {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE plain(a INT DEFAULT 1)"));
+		Appender appender(con, "plain");
+		appender.BeginRow();
+		REQUIRE_NOTHROW(appender.AppendDefault());
+		REQUIRE_THROWS_MATCHES(
+		    appender.AppendDefault(), std::exception,
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("Column index out of bounds")));
+	}
 }

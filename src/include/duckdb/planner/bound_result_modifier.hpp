@@ -29,7 +29,7 @@ public:
 	template <class TARGET>
 	TARGET &Cast() {
 		if (type != TARGET::TYPE) {
-			throw InternalException("Failed to cast result modifier to type - result modifier type mismatch");
+			InternalException::Throw("Failed to cast result modifier to type - result modifier type mismatch");
 		}
 		return reinterpret_cast<TARGET &>(*this);
 	}
@@ -37,7 +37,7 @@ public:
 	template <class TARGET>
 	const TARGET &Cast() const {
 		if (type != TARGET::TYPE) {
-			throw InternalException("Failed to cast result modifier to type - result modifier type mismatch");
+			InternalException::Throw("Failed to cast result modifier to type - result modifier type mismatch");
 		}
 		return reinterpret_cast<const TARGET &>(*this);
 	}
@@ -138,6 +138,21 @@ public:
 	BoundLimitNode limit_val;
 	//! OFFSET
 	BoundLimitNode offset_val;
+};
+
+class BoundLimitByModifier : public BoundResultModifier {
+public:
+	static constexpr const ResultModifierType TYPE = ResultModifierType::LIMIT_BY_MODIFIER;
+
+public:
+	BoundLimitByModifier();
+
+	//! LIMIT
+	BoundLimitNode limit_val;
+	//! OFFSET
+	BoundLimitNode offset_val;
+	//! The expressions that follow BY
+	vector<unique_ptr<Expression>> targets;
 };
 
 class BoundOrderModifier : public BoundResultModifier {

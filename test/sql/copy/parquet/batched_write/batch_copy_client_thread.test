@@ -1,0 +1,24 @@
+# name: test/sql/copy/parquet/batched_write/batch_copy_client_thread.test
+# description: Order-preserving COPY keeps its order while the client thread prepares batches
+# group: [batched_write]
+
+require parquet
+
+statement ok
+CREATE TABLE mixed AS SELECT i AS id, i % 1000 AS k, 'item_' || (i % 50000) AS s FROM range(2000000) t(i);
+
+foreach threads 2 8
+
+statement ok
+SET threads={threads};
+
+statement ok
+COPY mixed TO '{TEST_DIR}/client_thread_{threads}.parquet' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE id <> file_row_number OR k <> id % 1000 OR s <> 'item_' || (id % 50000))
+FROM read_parquet('{TEST_DIR}/client_thread_{threads}.parquet', file_row_number=true);
+----
+2000000	0
+
+endloop

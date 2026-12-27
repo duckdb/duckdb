@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "core_functions/scalar/string_functions.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -25,11 +27,15 @@ static void FormatBytesFunction(DataChunk &args, ExpressionState &state, Vector 
 }
 
 ScalarFunction FormatBytesFun::GetFunction() {
-	return ScalarFunction({LogicalType::BIGINT}, LogicalType::VARCHAR, FormatBytesFunction<1024>);
+	ScalarFunction fun({}, LogicalType::VARCHAR, FormatBytesFunction<1024>);
+	fun.GetSignature().AddParameter("integer", LogicalType::BIGINT);
+	return fun;
 }
 
 ScalarFunction FormatreadabledecimalsizeFun::GetFunction() {
-	return ScalarFunction({LogicalType::BIGINT}, LogicalType::VARCHAR, FormatBytesFunction<1000>);
+	ScalarFunction fun({}, LogicalType::VARCHAR, FormatBytesFunction<1000>);
+	fun.GetSignature().AddParameter("integer", LogicalType::BIGINT);
+	return fun;
 }
 
 } // namespace duckdb

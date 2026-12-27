@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_helpers.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "core_functions/aggregate/regression_functions.hpp"
@@ -54,13 +55,19 @@ struct RegrAvgYFunction : RegrAvgFunction {
 } // namespace
 
 AggregateFunction RegrAvgxFun::GetFunction() {
-	return AggregateFunction::BinaryAggregate<RegrState, double, double, double, RegrAvgXFunction>(
+	auto fun = AggregateFunction::BinaryAggregate<RegrState, double, double, double, RegrAvgXFunction>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("y");
+	fun.GetSignature().GetParameter(1).SetName("x");
+	return fun;
 }
 
 AggregateFunction RegrAvgyFun::GetFunction() {
-	return AggregateFunction::BinaryAggregate<RegrState, double, double, double, RegrAvgYFunction>(
+	auto fun = AggregateFunction::BinaryAggregate<RegrState, double, double, double, RegrAvgYFunction>(
 	    LogicalType::DOUBLE, LogicalType::DOUBLE, LogicalType::DOUBLE);
+	fun.GetSignature().GetParameter(0).SetName("y");
+	fun.GetSignature().GetParameter(1).SetName("x");
+	return fun;
 }
 
 } // namespace duckdb

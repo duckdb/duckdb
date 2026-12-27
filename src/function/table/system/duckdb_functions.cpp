@@ -1,4 +1,7 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
+#include "duckdb/function/table/system_catalog_scanner.hpp"
+#include "duckdb/common/atomic.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -11,12 +14,14 @@
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/copy_function_catalog_entry.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/function/scalar_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 constexpr const char *AggregateFunctionCatalogEntry::Name;
@@ -28,6 +33,9 @@ struct DuckDBFunctionsData : public GlobalTableFunctionState {
 	vector<reference<CatalogEntry>> entries;
 	idx_t offset;
 	idx_t offset_in_entry;
+	//! The offset, published once per chunk (for progress)
+	atomic<idx_t> progress_offset {0};
+	SystemCatalogScannerStats stats;
 };
 
 static unique_ptr<FunctionData> DuckDBFunctionsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -95,32 +103,33 @@ static unique_ptr<FunctionData> DuckDBFunctionsBind(ClientContext &context, Tabl
 	names.emplace_back("categories");
 	return_types.emplace_back(LogicalType::LIST(LogicalType::VARCHAR));
 
-	return nullptr;
-}
-
-static void ExtractFunctionsFromSchema(ClientContext &context, SchemaCatalogEntry &schema,
-                                       DuckDBFunctionsData &result) {
-	schema.Scan(context, CatalogType::SCALAR_FUNCTION_ENTRY,
-	            [&](CatalogEntry &entry) { result.entries.push_back(entry); });
-	schema.Scan(context, CatalogType::TABLE_FUNCTION_ENTRY,
-	            [&](CatalogEntry &entry) { result.entries.push_back(entry); });
-	schema.Scan(context, CatalogType::PRAGMA_FUNCTION_ENTRY,
-	            [&](CatalogEntry &entry) { result.entries.push_back(entry); });
+	// database_oid is VARCHAR here and there is no schema_oid, so neither is an identity column
+	SystemCatalogIdentityColumns columns;
+	columns.entry_name = "function_name";
+	columns.entry_oid = "function_oid";
+	return SystemCatalogScanner::CreateBindData(names, return_types, columns);
 }
 
 unique_ptr<GlobalTableFunctionState> DuckDBFunctionsInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBFunctionsData>();
 
-	// scan all the schemas for tables and collect them and collect them
-	auto schemas = Catalog::GetAllSchemas(context);
+	// collect the functions of the schemas that survive the pushed-down filters; the schemas are enumerated once and
+	// each is scanned for the four function entry types
+	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats);
+	auto filters = SystemCatalogScanner::GetEntryFilters(input);
 	for (auto &schema : schemas) {
-		ExtractFunctionsFromSchema(context, schema.get(), *result);
-	};
+		for (auto type : {CatalogType::SCALAR_FUNCTION_ENTRY, CatalogType::TABLE_FUNCTION_ENTRY,
+		                  CatalogType::PRAGMA_FUNCTION_ENTRY, CatalogType::COPY_FUNCTION_ENTRY}) {
+			auto entries = SystemCatalogScanner::GetSchemaEntries(context, schema.get(), type, filters, result->stats);
+			result->entries.insert(result->entries.end(), entries.begin(), entries.end());
+		}
+	}
 
-	std::sort(result->entries.begin(), result->entries.end(),
-	          [&](reference<CatalogEntry> a, reference<CatalogEntry> b) {
-		          return (int32_t)a.get().type < (int32_t)b.get().type;
-	          });
+	// stable so that a filtered result is a subsequence of the unfiltered one
+	std::stable_sort(result->entries.begin(), result->entries.end(),
+	                 [&](reference<CatalogEntry> a, reference<CatalogEntry> b) {
+		                 return (int32_t)a.get().type < (int32_t)b.get().type;
+	                 });
 	return std::move(result);
 }
 
@@ -135,6 +144,15 @@ Value FunctionStabilityToValue(FunctionStability stability) {
 	default:
 		throw InternalException("Unsupported FunctionStability");
 	}
+}
+
+//! The legacy "varargs" column cannot tell "*args" and "**kwargs" apart - report whichever the function has
+Value VariadicTypeValue(const FunctionSignature &signature) {
+	auto variadic = signature.GetArgs();
+	if (!variadic) {
+		variadic = signature.GetKwargs();
+	}
+	return variadic ? Value(variadic->GetType().ToString()) : Value();
 }
 
 struct ScalarFunctionExtractor {
@@ -153,7 +171,9 @@ struct ScalarFunctionExtractor {
 	static vector<Value> GetParameters(ScalarFunctionCatalogEntry &entry, idx_t offset) {
 		vector<Value> results;
 		for (auto &param : entry.functions.GetFunctionByOffset(offset)->GetSignature().GetParameters()) {
-			results.emplace_back(param.GetName());
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetName());
+			}
 		}
 		return results;
 	}
@@ -162,7 +182,9 @@ struct ScalarFunctionExtractor {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			}
 		}
 		return Value::LIST(LogicalType::VARCHAR, std::move(results));
 	}
@@ -171,14 +193,15 @@ struct ScalarFunctionExtractor {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		vector<LogicalType> results;
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			}
 		}
 		return results;
 	}
 
 	static Value GetVarArgs(ScalarFunctionCatalogEntry &entry, idx_t offset) {
-		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return !fun.HasVarArgs() ? Value() : Value(fun.GetVarArgs().ToString());
+		return VariadicTypeValue(entry.functions.GetFunctionByOffset(offset)->GetSignature());
 	}
 
 	static Value GetMacroDefinition(ScalarFunctionCatalogEntry &entry, idx_t offset) {
@@ -211,7 +234,9 @@ struct WindowFunctionExtractor {
 	static vector<Value> GetParameters(WindowFunctionCatalogEntry &entry, idx_t offset) {
 		vector<Value> results;
 		for (auto &param : entry.functions.GetFunctionByOffset(offset)->GetSignature().GetParameters()) {
-			results.emplace_back(param.GetName());
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetName());
+			}
 		}
 		return results;
 	}
@@ -220,7 +245,9 @@ struct WindowFunctionExtractor {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			}
 		}
 		return Value::LIST(LogicalType::VARCHAR, std::move(results));
 	}
@@ -229,7 +256,9 @@ struct WindowFunctionExtractor {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		vector<LogicalType> results;
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			}
 		}
 		return results;
 	}
@@ -267,7 +296,9 @@ struct AggregateFunctionExtractor {
 	static vector<Value> GetParameters(AggregateFunctionCatalogEntry &entry, idx_t offset) {
 		vector<Value> results;
 		for (auto &param : entry.functions.GetFunctionByOffset(offset)->GetSignature().GetParameters()) {
-			results.emplace_back(param.GetName());
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetName());
+			}
 		}
 		return results;
 	}
@@ -276,7 +307,9 @@ struct AggregateFunctionExtractor {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType().ToString());
+			}
 		}
 		return Value::LIST(LogicalType::VARCHAR, std::move(results));
 	}
@@ -285,14 +318,15 @@ struct AggregateFunctionExtractor {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 		vector<LogicalType> results;
 		for (idx_t i = 0; i < fun.GetSignature().GetParameterCount(); i++) {
-			results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			if (!fun.GetSignature().GetParameter(i).IsVariadic()) {
+				results.emplace_back(fun.GetSignature().GetParameter(i).GetType());
+			}
 		}
 		return results;
 	}
 
 	static Value GetVarArgs(AggregateFunctionCatalogEntry &entry, idx_t offset) {
-		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return !fun.HasVarArgs() ? Value() : Value(fun.GetVarArgs().ToString());
+		return VariadicTypeValue(entry.functions.GetFunctionByOffset(offset)->GetSignature());
 	}
 
 	static Value GetMacroDefinition(AggregateFunctionCatalogEntry &entry, idx_t offset) {
@@ -319,6 +353,10 @@ struct MacroExtractor {
 	}
 
 	static Value GetReturnType(ScalarMacroCatalogEntry &entry, idx_t offset) {
+		auto &macro_entry = *entry.macros[offset];
+		if (macro_entry.return_type.id() != LogicalTypeId::UNKNOWN) {
+			return Value(macro_entry.return_type.ToString());
+		}
 		return Value();
 	}
 
@@ -437,6 +475,17 @@ struct TableMacroExtractor {
 	}
 };
 
+//! The options a "**kwargs" parameter declares are listed after the parameters, as they are passed by name like them
+static void AddOptions(const FunctionSignature &signature, vector<Value> &results, bool types) {
+	auto option_schema = signature.GetTypedKwargs();
+	if (!option_schema) {
+		return;
+	}
+	for (auto &option : option_schema->GetOptions()) {
+		results.emplace_back(types ? Value(option.type.ToString()) : Value(option.name));
+	}
+}
+
 struct TableFunctionExtractor {
 	static idx_t FunctionCount(TableFunctionCatalogEntry &entry) {
 		return entry.functions.Size();
@@ -453,12 +502,13 @@ struct TableFunctionExtractor {
 	static vector<Value> GetParameters(TableFunctionCatalogEntry &entry, idx_t offset) {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		for (idx_t i = 0; i < fun.GetArguments().size(); i++) {
-			results.emplace_back("col" + to_string(i));
+		// the variadic parameters are reported in the "varargs" column instead
+		for (auto &param : fun.GetSignature().GetParameters()) {
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetName());
+			}
 		}
-		for (auto &param : fun.named_parameters) {
-			results.emplace_back(param.first);
-		}
+		AddOptions(fun.GetSignature(), results, false);
 		return results;
 	}
 
@@ -466,23 +516,28 @@ struct TableFunctionExtractor {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 
-		for (idx_t i = 0; i < fun.GetArguments().size(); i++) {
-			results.emplace_back(fun.GetArguments()[i].ToString());
+		for (auto &param : fun.GetSignature().GetParameters()) {
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetType().ToString());
+			}
 		}
-		for (auto &param : fun.named_parameters) {
-			results.emplace_back(param.second.ToString());
-		}
+		AddOptions(fun.GetSignature(), results, true);
 		return Value::LIST(LogicalType::VARCHAR, std::move(results));
 	}
 
 	static vector<LogicalType> GetParameterLogicalTypes(TableFunctionCatalogEntry &entry, idx_t offset) {
-		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return fun.GetArguments();
+		const auto &signature = entry.functions.GetFunctionByOffset(offset)->GetSignature();
+		vector<LogicalType> result;
+		for (idx_t i = 0; i < signature.GetPositionalParameterCount(); i++) {
+			result.push_back(signature.GetParameter(i).GetType());
+		}
+		return result;
 	}
 
 	static Value GetVarArgs(TableFunctionCatalogEntry &entry, idx_t offset) {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return !fun.HasVarArgs() ? Value() : Value(fun.GetVarArgs().ToString());
+		auto args = fun.GetSignature().GetArgs();
+		return args ? Value(args->GetType().ToString()) : Value();
 	}
 
 	static Value GetMacroDefinition(TableFunctionCatalogEntry &entry, idx_t offset) {
@@ -514,13 +569,13 @@ struct PragmaFunctionExtractor {
 	static vector<Value> GetParameters(PragmaFunctionCatalogEntry &entry, idx_t offset) {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-
-		for (idx_t i = 0; i < fun.GetArguments().size(); i++) {
-			results.emplace_back("col" + to_string(i));
+		// the variadic parameters are reported in the "varargs" column instead
+		for (auto &param : fun.GetSignature().GetParameters()) {
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetName());
+			}
 		}
-		for (auto &param : fun.named_parameters) {
-			results.emplace_back(param.first);
-		}
+		AddOptions(fun.GetSignature(), results, false);
 		return results;
 	}
 
@@ -528,23 +583,29 @@ struct PragmaFunctionExtractor {
 		vector<Value> results;
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
 
-		for (idx_t i = 0; i < fun.GetArguments().size(); i++) {
-			results.emplace_back(fun.GetArguments()[i].ToString());
+		for (auto &param : fun.GetSignature().GetParameters()) {
+			if (!param.IsVariadic()) {
+				results.emplace_back(param.GetType().ToString());
+			}
 		}
-		for (auto &param : fun.named_parameters) {
-			results.emplace_back(param.second.ToString());
-		}
+		AddOptions(fun.GetSignature(), results, true);
 		return Value::LIST(LogicalType::VARCHAR, std::move(results));
 	}
 
 	static vector<LogicalType> GetParameterLogicalTypes(PragmaFunctionCatalogEntry &entry, idx_t offset) {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return fun.GetArguments();
+		const auto &signature = fun.GetSignature();
+		vector<LogicalType> result;
+		for (idx_t i = 0; i < signature.GetPositionalParameterCount(); i++) {
+			result.push_back(signature.GetParameter(i).GetType());
+		}
+		return result;
 	}
 
 	static Value GetVarArgs(PragmaFunctionCatalogEntry &entry, idx_t offset) {
 		const auto &fun = *entry.functions.GetFunctionByOffset(offset);
-		return !fun.HasVarArgs() ? Value() : Value(fun.GetVarArgs().ToString());
+		auto args = fun.GetSignature().GetArgs();
+		return args ? Value(args->GetType().ToString()) : Value();
 	}
 
 	static Value GetMacroDefinition(PragmaFunctionCatalogEntry &entry, idx_t offset) {
@@ -560,6 +621,49 @@ struct PragmaFunctionExtractor {
 	}
 };
 
+//! A copy function (COPY ... (FORMAT x)) has no SQL signature, so the signature columns are NULL or empty
+struct CopyFunctionExtractor {
+	static idx_t FunctionCount(CopyFunctionCatalogEntry &entry) {
+		return 1;
+	}
+
+	static Value GetFunctionType() {
+		return Value("copy");
+	}
+
+	static Value GetReturnType(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static vector<Value> GetParameters(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return vector<Value>();
+	}
+
+	static Value GetParameterTypes(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value::LIST(LogicalType::VARCHAR, vector<Value>());
+	}
+
+	static vector<LogicalType> GetParameterLogicalTypes(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return vector<LogicalType>();
+	}
+
+	static Value GetVarArgs(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value GetMacroDefinition(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value IsVolatile(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+
+	static Value ResultType(CopyFunctionCatalogEntry &entry, idx_t offset) {
+		return Value();
+	}
+};
+
 static vector<Value> ToValueVector(vector<string> &string_vector) {
 	vector<Value> result;
 	for (string &str : string_vector) {
@@ -571,19 +675,20 @@ static vector<Value> ToValueVector(vector<string> &string_vector) {
 template <class T, class OP>
 static Value GetParameterNames(CatalogEntry &entry, idx_t function_idx, FunctionDescription &function_description,
                                Value &parameter_types) {
-	vector<Value> parameter_names;
-	if (!function_description.parameter_names.empty()) {
-		for (idx_t param_idx = 0; param_idx < ListValue::GetChildren(parameter_types).size(); param_idx++) {
+	// default param names from function signature (if it exists),
+	// otherwise fall back to function.json entry
+	auto &function = entry.Cast<T>();
+	vector<Value> parameter_names = OP::GetParameters(function, function_idx);
+	idx_t parameter_count = ListValue::GetChildren(parameter_types).size();
+	if (parameter_names.size() != parameter_count) {
+		parameter_names.clear();
+		for (idx_t param_idx = 0; param_idx < parameter_count; param_idx++) {
 			if (param_idx < function_description.parameter_names.size()) {
 				parameter_names.emplace_back(function_description.parameter_names[param_idx]);
 			} else {
 				parameter_names.emplace_back("col" + to_string(param_idx));
 			}
 		}
-	} else {
-		// fallback
-		auto &function = entry.Cast<T>();
-		parameter_names = OP::GetParameters(function, function_idx);
 	}
 	return Value::LIST(LogicalType::VARCHAR, parameter_names);
 }
@@ -637,14 +742,30 @@ static optional_idx GetFunctionDescriptionIndex(vector<FunctionDescription> &fun
 	return best_description_idx;
 }
 
+// A copy function entry is a plain StandardEntry, without the descriptions and alias of a FunctionEntry
+static FunctionDescription GetDescription(FunctionEntry &entry, vector<LogicalType> &parameter_types) {
+	optional_idx description_idx = GetFunctionDescriptionIndex(entry.descriptions, parameter_types);
+	return description_idx.IsValid() ? entry.descriptions[description_idx.GetIndex()] : FunctionDescription();
+}
+
+static FunctionDescription GetDescription(StandardEntry &entry, vector<LogicalType> &parameter_types) {
+	return FunctionDescription();
+}
+
+static Value GetAliasOf(FunctionEntry &entry) {
+	return entry.alias_of.empty() || entry.alias_of == entry.name ? Value() : Value(entry.alias_of);
+}
+
+static Value GetAliasOf(StandardEntry &entry) {
+	return Value();
+}
+
 template <class T, class OP>
 bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
 	auto &function = entry.Cast<T>();
 	vector<LogicalType> parameter_types_vector = OP::GetParameterLogicalTypes(function, function_idx);
 	Value parameter_types_value = OP::GetParameterTypes(function, function_idx);
-	optional_idx description_idx = GetFunctionDescriptionIndex(function.descriptions, parameter_types_vector);
-	FunctionDescription function_description =
-	    description_idx.IsValid() ? function.descriptions[description_idx.GetIndex()] : FunctionDescription();
+	FunctionDescription function_description = GetDescription(function, parameter_types_vector);
 
 	idx_t col = 0;
 
@@ -661,8 +782,7 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	output.data[col++].Append(Value(function.name));
 
 	// alias_of, LogicalType::VARCHAR
-	output.data[col++].Append(
-	    function.alias_of.empty() || function.alias_of == function.name ? Value() : Value(function.alias_of));
+	output.data[col++].Append(GetAliasOf(function));
 
 	// function_type, LogicalType::VARCHAR
 	output.data[col++].Append(Value(OP::GetFunctionType()));
@@ -734,7 +854,7 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 	// either fill up the chunk or return all the remaining columns
 	idx_t count = 0;
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
-		auto &entry = data.entries[data.offset].get().Cast<FunctionEntry>();
+		auto &entry = data.entries[data.offset].get();
 		bool finished;
 
 		switch (entry.type) {
@@ -766,6 +886,10 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(
 			    entry, data.offset_in_entry, output);
 			break;
+		case CatalogType::COPY_FUNCTION_ENTRY:
+			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data.offset_in_entry,
+			                                                                                output);
+			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");
 		}
@@ -779,11 +903,29 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 		}
 		count++;
 	}
+	data.progress_offset.store(data.offset, std::memory_order_relaxed);
+}
+
+static double DuckDBFunctionsProgress(ClientContext &context, const FunctionData *bind_data,
+                                      const GlobalTableFunctionState *global_state) {
+	auto &data = global_state->Cast<DuckDBFunctionsData>();
+	if (data.entries.empty()) {
+		return 100.0;
+	}
+	auto offset = data.progress_offset.load(std::memory_order_relaxed);
+	return 100.0 * static_cast<double>(offset) / static_cast<double>(data.entries.size());
+}
+
+static void DuckDBFunctionsGetMetrics(TableFunctionGetMetricsInput &input) {
+	SystemCatalogScanner::ReportMetrics(input, input.global_state->Cast<DuckDBFunctionsData>().stats);
 }
 
 void DuckDBFunctionsFun::RegisterFunction(BuiltinFunctions &set) {
-	set.AddFunction(
-	    TableFunction("duckdb_functions", {}, DuckDBFunctionsFunction, DuckDBFunctionsBind, DuckDBFunctionsInit));
+	TableFunction functions("duckdb_functions", {}, DuckDBFunctionsFunction, DuckDBFunctionsBind, DuckDBFunctionsInit);
+	SystemCatalogScanner::RegisterPushdown(functions);
+	functions.get_metrics = DuckDBFunctionsGetMetrics;
+	functions.table_scan_progress = DuckDBFunctionsProgress;
+	set.AddFunction(functions);
 }
 
 } // namespace duckdb

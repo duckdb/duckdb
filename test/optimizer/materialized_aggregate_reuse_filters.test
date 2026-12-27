@@ -1,0 +1,186 @@
+# name: test/optimizer/materialized_aggregate_reuse_filters.test
+# description: Preserve materialized aggregate domains through redundant NULL guards
+# group: [optimizer]
+
+statement ok
+CREATE TABLE domain_dim(k INTEGER, tag INTEGER)
+
+statement ok
+CREATE TABLE domain_fact(k INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO domain_dim VALUES (1, 10), (2, NULL), (NULL, 30)
+
+statement ok
+INSERT INTO domain_fact VALUES (1, 10), (1, 20), (2, 30), (NULL, 40)
+
+statement ok
+SET explain_output = 'optimized_only'
+
+# The domain key is the third payload column, projected and grouped above its NULL guard.
+query II
+EXPLAIN WITH payload AS MATERIALIZED (
+  SELECT f.v, d.tag, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_fact
+  WHERE k IN (SELECT k FROM (SELECT tag, k FROM payload WHERE k IS NOT NULL) GROUP BY k)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+logical_opt	<!REGEX>:(?s).*domain_fact.*domain_fact.*
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.tag, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_fact
+  WHERE k IN (SELECT k FROM (SELECT tag, k FROM payload WHERE k IS NOT NULL) GROUP BY k)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1	10
+1	10
+2	30
+
+# Non-throwing, invertible casts preserve the equality key and still allow reuse.
+query II
+EXPLAIN WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v
+  FROM (SELECT k, v, CAST(k AS BIGINT) AS checked_k FROM domain_fact)
+  WHERE checked_k IN (SELECT CAST(k AS BIGINT) FROM payload WHERE k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+logical_opt	<!REGEX>:(?s).*domain_fact.*domain_fact.*
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v
+  FROM (SELECT k, v, CAST(k AS BIGINT) AS checked_k FROM domain_fact)
+  WHERE checked_k IN (SELECT CAST(k AS BIGINT) FROM payload WHERE k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1	10
+1	10
+2	30
+
+# NULL guards on non-key columns restrict the domain and cannot be discarded.
+query II
+EXPLAIN WITH payload AS MATERIALIZED (
+  SELECT f.v, d.tag, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_fact
+  WHERE k IN (SELECT k FROM payload WHERE tag IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+logical_opt	<REGEX>:(?s).*domain_fact.*domain_fact.*
+
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.tag, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_fact
+  WHERE k IN (SELECT k FROM payload WHERE tag IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1	10
+1	10
+2	NULL
+
+# An invertible cast may still overflow; its NULL guard must keep evaluating it.
+statement ok
+CREATE TABLE domain_date_dim(k DATE)
+
+statement ok
+CREATE TABLE domain_date_fact(k DATE, v INTEGER)
+
+statement ok
+INSERT INTO domain_date_dim VALUES (DATE '1970-01-01'), (DATE '1000000-01-01')
+
+statement ok
+INSERT INTO domain_date_fact VALUES (DATE '1970-01-01', 10), (DATE '1000000-01-01', 20)
+
+statement error
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_date_dim d JOIN domain_date_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_date_fact
+  WHERE k IN (SELECT k FROM (SELECT k, CAST(k AS TIMESTAMP) AS checked_k FROM payload)
+              WHERE checked_k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+Conversion Error
+
+# TRY_CAST instead rejects the out-of-range key.
+query TI rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_date_dim d JOIN domain_date_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_date_fact
+  WHERE k IN (SELECT k FROM (SELECT k, TRY_CAST(k AS TIMESTAMP) AS checked_k FROM payload)
+              WHERE checked_k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1000000-01-01	NULL
+1970-01-01	10
+
+# Casts in the join keys must also preserve errors, even with a direct key NULL guard.
+statement error
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_date_dim d JOIN domain_date_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v
+  FROM (SELECT k, v, CAST(k AS TIMESTAMP) AS checked_k FROM domain_date_fact)
+  WHERE checked_k IN (SELECT CAST(k AS TIMESTAMP) FROM payload WHERE k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+Conversion Error
+
+# A failed TRY_CAST key cannot match the domain.
+query TI rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.k FROM domain_date_dim d JOIN domain_date_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v
+  FROM (SELECT k, v, TRY_CAST(k AS TIMESTAMP) AS checked_k FROM domain_date_fact)
+  WHERE checked_k IN (SELECT TRY_CAST(k AS TIMESTAMP) FROM payload WHERE k IS NOT NULL)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1000000-01-01	NULL
+1970-01-01	10
+
+# A value restriction above grouping also changes the domain.
+query II rowsort
+WITH payload AS MATERIALIZED (
+  SELECT f.v, d.tag, d.k FROM domain_dim d JOIN domain_fact f USING (k)
+), minimum AS (
+  SELECT k, min(v) AS v FROM domain_fact
+  WHERE k IN (SELECT k FROM payload GROUP BY k HAVING k = 1)
+  GROUP BY k
+)
+SELECT p.k, m.v FROM payload p LEFT JOIN minimum m USING (k)
+----
+1	10
+1	10
+2	NULL

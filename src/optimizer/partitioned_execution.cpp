@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -165,6 +167,8 @@ static bool PartitionedExecutionCanUseStats(const unique_ptr<BaseStatistics> &st
 	switch (stats->GetStatsType()) {
 	case StatisticsType::NUMERIC_STATS:
 		return NumericStats::HasMinMax(*stats);
+	case StatisticsType::BIGNUM_STATS:
+		return BignumStats::HasMinMax(*stats);
 	case StatisticsType::STRING_STATS:
 		// Let's not mess with BLOB for now
 		if (stats->GetType() != LogicalType::VARCHAR) {
@@ -187,6 +191,10 @@ static bool PartitionedExecutionMinMaxEqual(const BaseStatistics &stats) {
 	case StatisticsType::NUMERIC_STATS:
 		min = NumericStats::Min(stats);
 		max = NumericStats::Max(stats);
+		break;
+	case StatisticsType::BIGNUM_STATS:
+		min = BignumStats::Min(stats);
+		max = BignumStats::Max(stats);
 		break;
 	case StatisticsType::STRING_STATS:
 		min = Value::BLOB_RAW(StringStats::Min(stats));
@@ -242,6 +250,10 @@ static void PartitionedExecutionAddStatsNodes(const BaseStatistics &stats, const
 	case StatisticsType::NUMERIC_STATS:
 		min = NumericStats::Min(stats);
 		max = NumericStats::Max(stats);
+		break;
+	case StatisticsType::BIGNUM_STATS:
+		min = BignumStats::Min(stats);
+		max = BignumStats::Max(stats);
 		break;
 	case StatisticsType::STRING_STATS:
 		min = StringStats::Min(stats);
@@ -494,7 +506,7 @@ void PartitionedExecutionSplitPipeline(Optimizer &optimizer, unique_ptr<LogicalO
 		copy->children[0] = std::move(filter);
 
 		// Now push it down
-		FilterPushdown filter_pushdown(optimizer, false);
+		FilterPushdown filter_pushdown(optimizer);
 		copy = filter_pushdown.Rewrite(std::move(copy));
 
 		// Add cardinality estimates for these GETs

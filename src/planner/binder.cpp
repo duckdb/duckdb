@@ -2,6 +2,10 @@
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/macro_catalog_entry.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/enums/cte_materialize.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
@@ -11,7 +15,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
@@ -76,6 +80,13 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 }
 
 BoundStatement Binder::Bind(SQLStatement &statement) {
+	if (remote_binding_enabled) {
+		remote_binding_enabled = false;
+		remote_statement = TryRemoteStatement(statement);
+		if (remote_statement) {
+			return Bind(*remote_statement);
+		}
+	}
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
 		return Bind(statement.Cast<SelectStatement>());
@@ -87,8 +98,6 @@ BoundStatement Binder::Bind(SQLStatement &statement) {
 		return Bind(statement.Cast<DeleteStatement>());
 	case StatementType::UPDATE_STATEMENT:
 		return Bind(statement.Cast<UpdateStatement>());
-	case StatementType::RELATION_STATEMENT:
-		return Bind(statement.Cast<RelationStatement>());
 	case StatementType::CREATE_STATEMENT:
 		return Bind(statement.Cast<CreateStatement>());
 	case StatementType::DROP_STATEMENT:
@@ -175,8 +184,8 @@ BoundStatement Binder::Bind(TableRef &ref) {
 	case TableReferenceType::SHOW_REF:
 		result = Bind(ref.Cast<ShowRef>());
 		break;
-	case TableReferenceType::DELIM_GET:
-		result = Bind(ref.Cast<DelimGetRef>());
+	case TableReferenceType::MATCH_RECOGNIZE:
+		result = Bind(ref.Cast<MatchRecognizeRef>());
 		break;
 	case TableReferenceType::BOUND_TABLE_REF:
 		result = Bind(ref.Cast<BoundRefWrapper>());
@@ -220,11 +229,24 @@ void Binder::AddBoundView(ViewCatalogEntry &view) {
 	auto current = this;
 	while (current) {
 		if (current->bound_views.find(view) != current->bound_views.end()) {
-			throw BinderException("infinite recursion detected: attempting to recursively bind view \"%s\"", view.name);
+			throw BinderException("infinite recursion detected: attempting to recursively bind view %s", view.name);
 		}
 		current = current->parent.get();
 	}
 	bound_views.insert(view);
+}
+
+void Binder::AddBoundTableMacro(CatalogEntry &table_macro) {
+	// check if the table macro is already being expanded
+	auto current = this;
+	while (current) {
+		if (current->bound_table_macros.find(table_macro) != current->bound_table_macros.end()) {
+			throw BinderException("infinite recursion detected: attempting to recursively expand table macro %s",
+			                      table_macro.name);
+		}
+		current = current->parent.get();
+	}
+	bound_table_macros.insert(table_macro);
 }
 
 TableIndex Binder::GenerateTableIndex() {
@@ -257,12 +279,59 @@ void Binder::SetParameters(BoundParameterMap &parameters) {
 	global_binder_state->parameters = parameters;
 }
 
+void Binder::SetStatementParameters(const identifier_map_t<idx_t> &statement_parameters) {
+	global_binder_state->statement_parameters = statement_parameters;
+}
+
+bool Binder::StatementHasParameter(const Identifier &identifier) const {
+	return global_binder_state->statement_parameters.count(identifier) > 0;
+}
+
 void Binder::SetInsideSubquery() {
 	inside_subquery = true;
 }
 
 bool Binder::IsInsideSubquery() const {
 	return inside_subquery;
+}
+
+void Binder::SetBindingIndexKey(bool binding_index_key_p) {
+	binding_index_key = binding_index_key_p;
+}
+
+bool Binder::IsBindingIndexKey() const {
+	return binding_index_key;
+}
+
+DecimalWidthLimit Binder::GetDecimalWidthLimit() const {
+	if (decimal_width_limit) {
+		return *decimal_width_limit;
+	}
+	return DecimalWidthLimit::FromSetting(context);
+}
+
+optional_ptr<const DecimalWidthLimit> Binder::GetFixedDecimalWidthLimit() const {
+	return decimal_width_limit;
+}
+
+void Binder::SetDecimalWidthLimit(optional_ptr<const DecimalWidthLimit> limit) {
+	decimal_width_limit = limit;
+}
+
+void Binder::SetBindingTrySubquery() {
+	binding_try_subquery = true;
+}
+
+bool Binder::IsBindingTrySubquery() const {
+	return binding_try_subquery;
+}
+
+const TrySubqueryPlanIndexes &Binder::GetTrySubqueryPlanIndexes() const {
+	return try_subquery_plan_indexes;
+}
+
+TrySubqueryPlanIndexes &Binder::GetTrySubqueryPlanIndexesMutable() {
+	return try_subquery_plan_indexes;
 }
 
 void Binder::BeginSubqueryBind(Binder &parent, ExpressionBinder &binder) {
@@ -386,6 +455,18 @@ bool Binder::CanContainNulls() const {
 void Binder::SetAlwaysRequireRebind() {
 	auto &properties = GetStatementProperties();
 	properties.always_require_rebind = true;
+}
+
+void Binder::SetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = true;
+}
+
+bool Binder::ExtractsEmptyMemberName() const {
+	return global_binder_state->extracts_empty_member_name;
+}
+
+void Binder::ResetExtractsEmptyMemberName() {
+	global_binder_state->extracts_empty_member_name = false;
 }
 
 void Binder::AddTableName(string table_name) {
@@ -561,12 +642,13 @@ void Binder::BindDeleteIndexColumns(TableCatalogEntry &table, LogicalGet &get, v
 BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> returning_list, TableCatalogEntry &table,
                                      const Identifier &alias, TableIndex update_table_index,
                                      unique_ptr<LogicalOperator> child_operator, virtual_column_map_t virtual_columns) {
-	vector<LogicalType> types;
-	vector<Identifier> names;
+	auto types = vector<LogicalType>::WithCapacity(table.GetColumns().LogicalColumnCount());
+	auto names = vector<Identifier>::WithCapacity(table.GetColumns().LogicalColumnCount());
 
 	auto binder = Binder::CreateBinder(context);
+	binder->InheritScopedMacros(*this);
 
-	vector<ColumnIndex> bound_columns;
+	auto bound_columns = vector<ColumnIndex>::WithCapacity(table.GetColumns().PhysicalColumnCount());
 	idx_t column_count = 0;
 	for (auto &col : table.GetColumns().Logical()) {
 		names.emplace_back(col.Name());
@@ -581,16 +663,18 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	                                  std::move(virtual_columns));
 	ReturningBinder returning_binder(*binder, context);
 
-	vector<unique_ptr<Expression>> projection_expressions;
-	LogicalType result_type;
 	vector<unique_ptr<ParsedExpression>> new_returning_list;
 	BoundStatement result;
 	binder->ExpandStarExpressions(returning_list, new_returning_list);
+	auto projection_expressions = vector<unique_ptr<Expression>>::WithCapacity(new_returning_list.size());
+	result.names.reserve(new_returning_list.size());
+	result.types.reserve(new_returning_list.size());
 	for (auto &returning_expr : new_returning_list) {
 		VerifyNotExcluded(*returning_expr);
-		auto expr = returning_binder.Bind(returning_expr, &result_type);
+		LogicalType result_type;
+		auto expr = returning_binder.Bind(*returning_expr, &result_type);
 		result.names.push_back(expr->GetName());
-		result.types.push_back(result_type);
+		result.types.push_back(std::move(result_type));
 		projection_expressions.push_back(std::move(expr));
 	}
 	if (new_returning_list.empty()) {
@@ -600,12 +684,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	projection->AddChild(std::move(child_operator));
 	D_ASSERT(result.types.size() == result.names.size());
 	result.plan = std::move(projection);
-	// If an insert/delete/update statement returns data, there are sometimes issues with streaming results
-	// where the data modification doesn't take place until the streamed result is exhausted. Once a row is
-	// returned, it should be guaranteed that the row has been inserted.
-	// see https://github.com/duckdb/duckdb/issues/8310
 	auto &properties = GetStatementProperties();
-	properties.output_type = QueryResultOutputType::FORCE_MATERIALIZED;
 	properties.return_type = StatementReturnType::QUERY_RESULT;
 	return result;
 }
@@ -613,24 +692,145 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const Identifier &catalog, const Identifier &schema,
                                                    const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
-	return entry_retriever.GetEntry(
+	return GetCatalogEntry(
 	    EntryLookupInfo(lookup_info, QualifiedName(catalog, schema, lookup_info.GetEntryIdentifier())),
 	    on_entry_not_found);
 }
 
 optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup_info,
                                                    OnEntryNotFound on_entry_not_found) {
+	auto scoped_macro = FindScopedMacro(lookup_info);
+	if (scoped_macro) {
+		return scoped_macro;
+	}
 	return entry_retriever.GetEntry(lookup_info, on_entry_not_found);
 }
 
+optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup_info) {
+	auto lookup_type = lookup_info.GetCatalogType();
+	if (lookup_type != CatalogType::SCALAR_FUNCTION_ENTRY && lookup_type != CatalogType::AGGREGATE_FUNCTION_ENTRY &&
+	    lookup_type != CatalogType::TABLE_FUNCTION_ENTRY) {
+		return nullptr;
+	}
+	if (!IsInvalidCatalog(lookup_info.GetCatalog()) || !IsInvalidSchema(lookup_info.GetSchema())) {
+		// scoped macros cannot be qualified
+		return nullptr;
+	}
+	// a scalar macro shadows the scalar and aggregate functions of its name, like a catalog macro
+	auto macro_type =
+	    lookup_type == CatalogType::TABLE_FUNCTION_ENTRY ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY;
+	optional_ptr<Binder> current = this;
+	while (current) {
+		if (current->catalog_owned_binding_depth > 0) {
+			// SQL owned by the catalog sees none of the macros visible where it is inlined
+			break;
+		}
+		// the innermost definition wins
+		for (auto it = current->scoped_macros.rbegin(); it != current->scoped_macros.rend(); ++it) {
+			auto &macro = **it;
+			if (macro.type == macro_type && macro.name == lookup_info.GetEntryIdentifier()) {
+				return macro;
+			}
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			// the body of a view cannot see the macros of the query that references it
+			break;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return nullptr;
+}
+
+bool Binder::HasVisibleScopedMacros() {
+	optional_ptr<Binder> current = this;
+	while (current) {
+		if (current->catalog_owned_binding_depth > 0) {
+			return false;
+		}
+		if (!current->scoped_macros.empty()) {
+			return true;
+		}
+		if (current->binder_type == BinderType::VIEW_BINDER || current->hide_enclosing_scoped_macros) {
+			return false;
+		}
+		current = current->parent ? current->parent.get() : current->scoped_macro_scope;
+	}
+	return false;
+}
+
+void Binder::InheritScopedMacros(Binder &scope) {
+	D_ASSERT(!parent);
+	scoped_macro_scope = &scope;
+}
+
+void Binder::HideEnclosingScopedMacros() {
+	hide_enclosing_scoped_macros = true;
+}
+
+void Binder::MarkCatalogOwned(ParsedExpression &expr) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<ParsedExpression>> work;
+	work.emplace_back(expr);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			current.Cast<FunctionExpression>().SetCatalogOwned();
+		}
+		ParsedExpressionIterator::EnumerateChildren(current,
+		                                            [&](ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void Binder::BeginCatalogOwnedBinding() {
+	catalog_owned_binding_depth++;
+}
+
+void Binder::EndCatalogOwnedBinding() {
+	D_ASSERT(catalog_owned_binding_depth > 0);
+	catalog_owned_binding_depth--;
+}
+
+void Binder::AddScopedMacros(const CommonTableExpressionMap &cte_map) {
+	if (cte_map.macros.empty()) {
+		return;
+	}
+	auto &catalog = Catalog::GetSystemCatalog(context);
+	auto &schema = catalog.GetSchema(context, DEFAULT_SCHEMA);
+	for (auto &cte_macro : cte_map.macros) {
+		auto is_table_macro = cte_macro.IsTableMacro();
+		auto info =
+		    make_uniq<CreateMacroInfo>(is_table_macro ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY);
+		info->SetQualifiedName(QualifiedName(cte_macro.name));
+		vector<vector<LogicalType>> signatures;
+		for (auto &original : cte_macro.functions) {
+			auto function = original->Copy();
+			identifier_map_t<Value> default_values;
+			BindMacroDefinition(*function, info->type, default_values);
+			auto signature = function->types;
+			for (auto &existing : signatures) {
+				if (existing == signature) {
+					throw BinderException(
+					    "Ambiguity in macro overloads - macro %s() has multiple definitions with the same parameters",
+					    cte_macro.name);
+				}
+			}
+			signatures.push_back(std::move(signature));
+			info->macros.push_back(std::move(function));
+		}
+		scoped_macros.push_back(MacroCatalogEntry::Create(catalog, schema, *info));
+	}
+}
+
 //! Create a binder whose catalog search path is anchored to the table's catalog+schema
-shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name, const Identifier &schema_name) {
+shared_ptr<Binder> Binder::CreateBinderWithSearchPath(const Identifier &catalog_name,
+                                                      const vector<Identifier> &schema_path) {
 	shared_ptr<Binder> new_binder = Binder::CreateBinder(context, this);
 
 	vector<CatalogSearchEntry> search_path;
 
-	search_path.emplace_back(catalog_name, schema_name);
-	if (schema_name != DEFAULT_SCHEMA) {
+	search_path.push_back(CatalogSearchEntry::FromSchemaPath(catalog_name, schema_path));
+	if (schema_path.size() != 1 || schema_path[0] != DEFAULT_SCHEMA) {
 		search_path.emplace_back(catalog_name, DEFAULT_SCHEMA);
 	}
 	new_binder->entry_retriever.SetSearchPath(std::move(search_path));

@@ -46,6 +46,10 @@
 // Sites belonging to one feature must be trimmed together: a definition and every call site that
 // references it share a feature name, otherwise trimming produces an unused or undefined symbol.
 
+// --- autovec: auto-vectorization kernels (bit-unpacking, bitmap selections, widened-ISA loops) --
+#ifndef DUCKDB_SB_FEATURE_autovec
+#define DUCKDB_SB_FEATURE_autovec DUCKDB_SB_DEFAULT // group: autovec
+#endif
 // --- vector_specialization: bool-template specializations in the vectorized executors ----------
 
 #ifndef DUCKDB_SB_FEATURE_unary_executor_flat
@@ -94,6 +98,10 @@
 
 #ifndef DUCKDB_SB_FEATURE_aggregate_executor_sel_flags
 #define DUCKDB_SB_FEATURE_aggregate_executor_sel_flags DUCKDB_SB_DEFAULT // group: vector_specialization
+#endif
+
+#ifndef DUCKDB_SB_FEATURE_scalar_executor_constant
+#define DUCKDB_SB_FEATURE_scalar_executor_constant DUCKDB_SB_DEFAULT // group: vector_specialization
 #endif
 
 // --- row_layout_specialization: bool-template specializations in the row-layout operations -----

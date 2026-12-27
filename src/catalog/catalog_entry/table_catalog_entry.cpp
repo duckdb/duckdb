@@ -4,9 +4,10 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/extra_type_info.hpp"
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
@@ -100,9 +101,10 @@ unique_ptr<CreateInfo> TableCatalogEntry::GetInfo() const {
 	// carry the full (possibly nested) schema path: [catalog, schema_path..., name]
 	result->SetQualifiedName(schema.GetQualifiedName(name));
 	result->columns = GetColumns().Copy();
-	result->constraints.reserve(constraints.size());
+	auto &table_constraints = GetConstraints();
+	result->constraints.reserve(table_constraints.size());
 	result->dependencies = dependencies;
-	std::for_each(constraints.begin(), constraints.end(),
+	std::for_each(table_constraints.begin(), table_constraints.end(),
 	              [&result](const unique_ptr<Constraint> &c) { result->constraints.emplace_back(c->Copy()); });
 	result->temporary = temporary;
 	result->internal = internal;
@@ -118,8 +120,8 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 
 	// find all columns that have NOT NULL specified, but are NOT primary key columns
 	logical_index_set_t not_null_columns;
-	logical_index_set_t unique_columns;
-	logical_index_set_t pk_columns;
+	logical_index_map_t<vector<ConstraintCheckMode>> unique_columns;
+	logical_index_map_t<vector<ConstraintCheckMode>> pk_columns;
 	identifier_set_t multi_key_pks;
 	vector<string> extra_constraints;
 	for (auto &constraint : constraints) {
@@ -131,9 +133,9 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 			if (pk.HasIndex()) {
 				// no columns specified: single column constraint
 				if (pk.IsPrimaryKey()) {
-					pk_columns.insert(pk.GetIndex());
+					pk_columns[pk.GetIndex()].push_back(pk.check_mode);
 				} else {
-					unique_columns.insert(pk.GetIndex());
+					unique_columns[pk.GetIndex()].push_back(pk.check_mode);
 				}
 			} else {
 				// multi-column constraint, this constraint needs to go at the end after all columns
@@ -171,11 +173,21 @@ string TableCatalogEntry::ColumnsToSQL(const ColumnList &columns, const vector<u
 		}
 		if (is_single_key_pk) {
 			// single column pk: insert constraint here
-			ss << " PRIMARY KEY";
+			for (auto check_mode : pk_columns.at(column.Logical())) {
+				ss << " PRIMARY KEY";
+				if (check_mode != ConstraintCheckMode::DEFAULT) {
+					ss << " " << EnumUtil::ToString(check_mode);
+				}
+			}
 		}
 		if (is_unique) {
 			// single column unique: insert constraint here
-			ss << " UNIQUE";
+			for (auto check_mode : unique_columns.at(column.Logical())) {
+				ss << " UNIQUE";
+				if (check_mode != ConstraintCheckMode::DEFAULT) {
+					ss << " " << EnumUtil::ToString(check_mode);
+				}
+			}
 		}
 	}
 	// print any extra constraints that still need to be printed
@@ -232,7 +244,8 @@ DataTable &TableCatalogEntry::GetStorage() {
 // LCOV_EXCL_STOP
 
 void LogicalUpdate::BindExtraColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
-                                     LogicalUpdate &update, physical_index_set_t &bound_columns) {
+                                     LogicalUpdate &update, physical_index_set_t &bound_columns,
+                                     bool reuse_projected_columns) {
 	if (bound_columns.size() <= 1) {
 		return;
 	}
@@ -255,18 +268,31 @@ void LogicalUpdate::BindExtraColumns(TableCatalogEntry &table, LogicalGet &get, 
 			}
 			// column is not projected yet: project it by adding the clause "i=i" to the set of updated columns
 			auto &column = table.GetColumns().GetColumn(physical_id);
-			auto proj_ref = make_uniq<BoundColumnRefExpression>(
-			    column.Type(), ColumnBinding(get.table_index, ProjectionIndex(get.GetColumnIds().size())));
+			auto column_id = column.Logical().index;
+			auto get_index = reuse_projected_columns ? get.TryGetProjectionIndex(column_id) : ProjectionIndex();
+			if (!get_index.IsValid()) {
+				get_index = get.AddColumnId(column_id);
+			}
+			auto proj_ref =
+			    make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(get.table_index, get_index));
 			auto proj_index = ColumnBinding::PushExpression(proj.expressions, std::move(proj_ref));
 			update.expressions.push_back(
 			    make_uniq<BoundColumnRefExpression>(column.Type(), ColumnBinding(proj.table_index, proj_index)));
-			get.AddColumnId(column.Logical().index);
 			update.columns.push_back(physical_id);
 		}
 	}
 }
 
-vector<ColumnSegmentInfo> TableCatalogEntry::GetColumnSegmentInfo(const QueryContext &context,
+void LogicalUpdate::BindAllColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
+                                   LogicalUpdate &update, bool reuse_projected_columns) {
+	physical_index_set_t all_columns;
+	for (auto &column : table.GetColumns().Physical()) {
+		all_columns.insert(column.Physical());
+	}
+	BindExtraColumns(table, get, proj, update, all_columns, reuse_projected_columns);
+}
+
+vector<ColumnSegmentInfo> TableCatalogEntry::GetColumnSegmentInfo(Context &context,
                                                                   const ColumnSegmentInfoScanOptions &options) {
 	return {};
 }
@@ -274,8 +300,17 @@ vector<ColumnSegmentInfo> TableCatalogEntry::GetColumnSegmentInfo(const QueryCon
 void TableCatalogEntry::InitializeColumnSegmentInfoScan(ColumnSegmentInfoScanState &state) {
 }
 
-bool TableCatalogEntry::ScanColumnSegmentInfo(const QueryContext &context, ColumnSegmentInfoScanState &state,
+bool TableCatalogEntry::ScanColumnSegmentInfo(Context &context, ColumnSegmentInfoScanState &state,
                                               vector<ColumnSegmentInfo> &result) {
+	return false;
+}
+
+static bool UpdatesAnyColumn(const LogicalUpdate &update, const physical_index_set_t &columns) {
+	for (auto &column : update.columns) {
+		if (columns.find(column) != columns.end()) {
+			return true;
+		}
+	}
 	return false;
 }
 
@@ -286,20 +321,27 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	// suppose we have a constraint CHECK(i + j < 10); now we need both i and j to check the constraint
 	// if we are only updating one of the two columns we add the other one to the UPDATE set
 	// with a "useless" update (i.e. i=i) so we can verify that the CHECK constraint is not violated
-	auto bound_constraints = binder.BindConstraints(constraints, name, GetColumns());
-	for (auto &constraint : bound_constraints) {
-		if (constraint->type == ConstraintType::CHECK) {
+	D_ASSERT(update.bound_constraints.size() == GetConstraints().size());
+	const bool has_generated_columns = HasGeneratedColumns();
+	// a CHECK needs none or all of its columns updated; adding the columns of one can pull in another one
+	idx_t column_count = 0;
+	do {
+		column_count = update.columns.size();
+		for (auto &constraint : update.bound_constraints) {
+			if (constraint->type != ConstraintType::CHECK) {
+				continue;
+			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
-			// check constraint! check if we need to add any extra columns to the UPDATE clause
-			LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			if (!has_generated_columns && check.bound_columns.size() <= 1) {
+				continue;
+			}
+			if (has_generated_columns || UpdatesAnyColumn(update, check.bound_columns)) {
+				LogicalUpdate::BindExtraColumns(*this, get, proj, update, check.bound_columns);
+			}
 		}
-	}
+	} while (update.columns.size() != column_count);
 	if (update.return_chunk) {
-		physical_index_set_t all_columns;
-		for (auto &column : GetColumns().Physical()) {
-			all_columns.insert(column.Physical());
-		}
-		LogicalUpdate::BindExtraColumns(*this, get, proj, update, all_columns);
+		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}
 	// for index updates we always turn any update into an insert and a delete
 	// we thus need all the columns to be available, hence we check if the update touches any index columns
@@ -328,11 +370,7 @@ void TableCatalogEntry::BindUpdateConstraints(Binder &binder, LogicalGet &get, L
 	if (update.update_is_del_and_insert) {
 		// the update updates a column required by an index or requires returning the updated rows,
 		// push projections for all columns
-		physical_index_set_t all_columns;
-		for (auto &column : GetColumns().Physical()) {
-			all_columns.insert(column.Physical());
-		}
-		LogicalUpdate::BindExtraColumns(*this, get, proj, update, all_columns);
+		LogicalUpdate::BindAllColumns(*this, get, proj, update);
 	}
 }
 
@@ -391,6 +429,12 @@ void TableCatalogEntry::ScanTriggers(CatalogTransaction transaction,
 optional_ptr<CatalogEntry> TableCatalogEntry::GetTrigger(CatalogTransaction transaction, const Identifier &name) const {
 	// Default: no triggers (non-DuckDB tables do not support triggers)
 	return nullptr;
+}
+
+bool TableCatalogEntry::DropTrigger(CatalogTransaction transaction, const Identifier &name, bool cascade) {
+	// Default: no triggers, so there is nothing to drop. Returning false instead of throwing lets DROP TRIGGER IF
+	// EXISTS be a no-op.
+	return false;
 }
 
 vector<const_reference<TriggerCatalogEntry>> TableCatalogEntry::GetTriggersForEvent(CatalogTransaction transaction,

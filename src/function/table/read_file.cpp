@@ -1,4 +1,5 @@
 #include "duckdb/function/table/read_file.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/direct_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -91,6 +92,10 @@ template <class OP>
 optional_idx DirectMultiFileInfo<OP>::MaxThreads(const MultiFileBindData &bind_data_p,
                                                  const MultiFileGlobalState &global_state,
                                                  FileExpandResult expand_result) {
+	if (expand_result == FileExpandResult::MULTIPLE_FILES) {
+		// files can be read in parallel - each file produces a single row
+		return optional_idx();
+	}
 	return 1;
 }
 
@@ -110,10 +115,11 @@ DirectMultiFileInfo<OP>::InitializeGlobalState(ClientContext &context, MultiFile
 	}
 
 	for (const auto &column_id : column_ids) {
-		// For everything except the 'file' name column, we need to open the file
-		if (column_id != ReadFileBindData::FILE_NAME_COLUMN && column_id != COLUMN_IDENTIFIER_ROW_ID) {
+		if (column_id == ReadFileBindData::FILE_CONTENT_COLUMN) {
 			result->requires_file_open = true;
-			break;
+		} else if (column_id == ReadFileBindData::FILE_SIZE_COLUMN ||
+		           column_id == ReadFileBindData::FILE_LAST_MODIFIED_COLUMN) {
+			result->requires_file_metadata = true;
 		}
 	}
 
@@ -124,7 +130,7 @@ DirectMultiFileInfo<OP>::InitializeGlobalState(ClientContext &context, MultiFile
 template <class OP>
 unique_ptr<LocalTableFunctionState> DirectMultiFileInfo<OP>::InitializeLocalState(ClientContext &,
                                                                                   GlobalTableFunctionState &) {
-	return make_uniq<LocalTableFunctionState>();
+	return make_uniq<ReadFileLocalState>();
 }
 
 template <class OP>
@@ -186,13 +192,9 @@ struct ReadTextOperation {
 
 template <class OP>
 static TableFunction GetFunction() {
-	MultiFileFunction<DirectMultiFileInfo<OP>> table_function(OP::NAME);
-	// Erase extra multi file reader options
-	table_function.named_parameters.erase("filename");
-	table_function.named_parameters.erase("hive_partitioning");
-	table_function.named_parameters.erase("union_by_name");
-	table_function.named_parameters.erase("hive_types");
-	table_function.named_parameters.erase("hive_types_autocast");
+	// this function reads one file per call, so it takes none of the options that describe combining several
+	MultiFileFunction<DirectMultiFileInfo<OP>> table_function(OP::NAME,
+	                                                          MultiFileReader::MultiFileParameters::ALLOW_EMPTY_ONLY);
 	return table_function;
 }
 

@@ -1,0 +1,297 @@
+# name: test/sql/sql_export/collated_aggregate_state.test
+# description: SQL export retains collations in intermediate aggregate states and their type signatures
+# group: [sql_export]
+
+statement ok
+CREATE TABLE collated_state_input(g INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO collated_state_input VALUES (0, 'a'), (0, 'B'), (0, 'Z'), (0, NULL), (1, 'b'), (1, 'y'), (2, NULL);
+
+statement ok
+SET VARIABLE collated_max_state=(SELECT max(s COLLATE NOCASE) EXPORT_STATE FROM collated_state_input);
+
+statement ok
+SET VARIABLE collated_empty_state=(SELECT max(s COLLATE NOCASE) EXPORT_STATE FROM collated_state_input WHERE false);
+
+statement ok
+SET VARIABLE canonical_count_state=(SELECT count(s) EXPORT_STATE FROM collated_state_input);
+
+statement ok
+SET VARIABLE count_star_state=(SELECT count(*) EXPORT_STATE FROM collated_state_input);
+
+statement ok
+SET VARIABLE ordered_collated_state=(SELECT first(s COLLATE NOCASE ORDER BY s COLLATE NOCASE NULLS LAST) EXPORT_STATE FROM collated_state_input);
+
+foreach mode none explain_sql_strict
+
+statement ok
+SET debug_verify_statement='{mode}';
+
+query IT rowsort collated_producer
+SELECT g, max(s COLLATE NOCASE) EXPORT_STATE FROM collated_state_input GROUP BY g;
+
+query TTI
+SELECT finalize(lo), finalize(hi), finalize(hi)='z'
+FROM (SELECT min(s COLLATE NOCASE) EXPORT_STATE lo, max(s COLLATE NOCASE) EXPORT_STATE hi FROM collated_state_input);
+----
+a	Z	true
+
+query TI
+SELECT finalize(combine_aggr(state)), finalize(combine_aggr(state))='z'
+FROM (SELECT g, max(s COLLATE NOCASE) EXPORT_STATE state FROM collated_state_input GROUP BY g);
+----
+Z	true
+
+query TI
+SELECT finalize(combine_aggr(state)), finalize(combine_aggr(state))='y'
+FROM (SELECT g, max(s COLLATE NOCASE) FILTER (WHERE s <> 'Z') EXPORT_STATE state FROM collated_state_input GROUP BY g);
+----
+y	true
+
+query II
+SELECT finalize(state) IS NULL, finalize(combine(state, state)) IS NULL
+FROM (SELECT max(s COLLATE NOCASE) EXPORT_STATE state FROM collated_state_input WHERE false);
+----
+true	true
+
+query T rowsort collated_constant
+SELECT getvariable('collated_max_state');
+
+query T rowsort collated_empty_constant
+SELECT getvariable('collated_empty_state');
+
+query TI
+SELECT finalize(getvariable('collated_max_state')), finalize(getvariable('collated_max_state'))='z';
+----
+Z	true
+
+query TI
+SELECT finalize(state), finalize(state)='z'
+FROM (SELECT cast_to_type(struct_pack(arg := s, by := lower(s)), getvariable('collated_max_state')) state
+      FROM collated_state_input WHERE s='Z');
+----
+Z	true
+
+# A state reconstructed from its typed signature must retain the complete nested type.
+query I
+SELECT get_type(state) = get_type(to_aggregate_state(state, 'arg_max',
+       [get_type(NULL::VARCHAR COLLATE NOCASE), get_type(NULL::VARCHAR COLLATE NOCASE)]))
+FROM (SELECT max(s COLLATE NOCASE) EXPORT_STATE state FROM collated_state_input);
+----
+true
+
+query TI
+SELECT finalize(combine(state, rebound)), finalize(combine(state, rebound))='z'
+FROM (SELECT state, to_aggregate_state(state, 'arg_max',
+      [get_type(NULL::VARCHAR COLLATE NOCASE), get_type(NULL::VARCHAR COLLATE NOCASE)]) rebound
+      FROM (SELECT max(s COLLATE NOCASE) EXPORT_STATE state FROM collated_state_input));
+----
+Z	true
+
+query TI
+SELECT finalize(combine(state, getvariable('collated_max_state'))),
+       finalize(combine(state, getvariable('collated_max_state')))='z'
+FROM (SELECT max(s COLLATE NOCASE) EXPORT_STATE state FROM collated_state_input);
+----
+Z	true
+
+# Ordinary collated aggregates and uncollated exported states retain their existing behavior.
+query TTI
+SELECT min(s COLLATE NOCASE), max(s COLLATE NOCASE), max(s COLLATE NOCASE)='z' FROM collated_state_input;
+----
+a	Z	true
+
+query TI
+SELECT finalize(state), finalize(state)='Z'
+FROM (SELECT max(s) EXPORT_STATE state FROM collated_state_input);
+----
+y	false
+
+# Canonical ANY signatures remain accepted for aggregates that use them.
+query I
+SELECT finalize(combine_aggr(state))
+FROM (SELECT g, count(s) EXPORT_STATE state FROM collated_state_input GROUP BY g);
+----
+5
+
+query T rowsort canonical_count_constant
+SELECT getvariable('canonical_count_state');
+
+query T rowsort count_star_constant
+SELECT getvariable('count_star_state');
+
+query T rowsort ordered_collated_constant
+SELECT getvariable('ordered_collated_state');
+
+query IIT
+SELECT finalize(getvariable('canonical_count_state')), finalize(getvariable('count_star_state')),
+       finalize(getvariable('ordered_collated_state'));
+----
+5	7	a
+
+query I
+SELECT finalize(getvariable('ordered_collated_state'))='A';
+----
+true
+
+endloop
+
+reset label collated_producer
+
+reset label collated_constant
+
+reset label collated_empty_constant
+
+reset label canonical_count_constant
+
+reset label count_star_constant
+
+reset label ordered_collated_constant
+
+statement ok
+RESET debug_verify_statement;
+
+# a state written as SQL keeps the default collation it was built with
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+SET VARIABLE default_states = (SELECT {'m': max(s) EXPORT_STATE, 'f': first(g ORDER BY s) EXPORT_STATE, 'a': arg_max(g, [s]::VARCHAR[1]) EXPORT_STATE} FROM collated_state_input);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP MACRO saved_default_states(x := getvariable('default_states')) AS x;
+
+query TII
+SELECT finalize(combine(saved_default_states().m, getvariable('default_states').m)), finalize(combine(saved_default_states().f, getvariable('default_states').f)), finalize(combine(saved_default_states().a, getvariable('default_states').a));
+----
+Z	0	0
+
+# an argument and an ORDER BY key of different collations keep their own buffered columns
+statement ok
+SET VARIABLE shared_states = (SELECT {'f': first(s COLLATE nocase ORDER BY s COLLATE "binary") EXPORT_STATE, 'sa': string_agg(s COLLATE NOCASE, ',' ORDER BY s) EXPORT_STATE} FROM collated_state_input);
+
+statement ok
+SET VARIABLE shared_default_state = (SELECT first(system.collations.nocase(s) ORDER BY s) EXPORT_STATE FROM collated_state_input);
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP MACRO saved_shared_states(x := getvariable('shared_states'), y := getvariable('shared_default_state')) AS {'f': x.f, 'sa': x.sa, 'd': y};
+
+query IIT
+SELECT finalize(saved_shared_states().f) = 'b', finalize(saved_shared_states().d) = 'A', finalize(combine(saved_shared_states().sa, getvariable('shared_states').sa));
+----
+true	false	B,B,Z,Z,a,a,b,b,y,y
+
+# EXPLAIN (SQL) writes a collated ORDER BY key with its collation, so the rebuilt state combines with the original
+statement ok
+SET default_collation = 'nocase';
+
+query TT
+EXPLAIN (SQL) SELECT list(g ORDER BY s) EXPORT_STATE FROM collated_state_input;
+----
+sql	<REGEX>:.*ORDER BY r[0-9]+\.[a-z0-9]+ COLLATE nocase ASC.*
+
+statement ok
+CREATE TEMP TABLE ordered_live_states AS SELECT list(g ORDER BY s, g) EXPORT_STATE l FROM collated_state_input;
+
+statement ok
+SET debug_verify_statement = 'explain_sql';
+
+query T
+SELECT finalize(combine_aggr(x)) FROM (SELECT l x FROM ordered_live_states UNION ALL SELECT list(g ORDER BY s, g) EXPORT_STATE FROM collated_state_input);
+----
+[0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2]
+
+statement ok
+RESET default_collation;
+
+statement ok
+CREATE TEMP TABLE binary_live_states AS SELECT first(g ORDER BY s) EXPORT_STATE f FROM collated_state_input;
+
+query I
+SELECT finalize(combine_aggr(x)) FROM (SELECT f x FROM binary_live_states UNION ALL SELECT first(g ORDER BY s) EXPORT_STATE FROM collated_state_input);
+----
+0
+
+# states written as SQL that differ only in the collation of the value still combine
+statement ok
+SET VARIABLE value_states = (SELECT {'p': list(k ORDER BY v) EXPORT_STATE, 'q': list(k COLLATE nocase ORDER BY v) EXPORT_STATE} FROM (VALUES (1, 'B'), (2, 'a')) t(v, k));
+
+statement ok
+CREATE TEMP MACRO saved_value_states(x := getvariable('value_states')) AS x;
+
+query T
+SELECT finalize(combine(saved_value_states().p, saved_value_states().q));
+----
+[B, B, a, a]
+
+# a value keeps the collation it was declared with when written as SQL, also next to a binary ORDER BY key
+statement ok
+SET VARIABLE c_state = (SELECT {'c': first(s COLLATE C ORDER BY s COLLATE C) EXPORT_STATE, 'p': first(s ORDER BY s COLLATE C) EXPORT_STATE} FROM collated_state_input);
+
+statement ok
+CREATE TEMP MACRO saved_c_state(x := getvariable('c_state')) AS x;
+
+statement ok
+SET default_collation = 'nocase';
+
+query TITI
+SELECT typeof(finalize(saved_c_state().c)), finalize(saved_c_state().c) = 'b', typeof(finalize(saved_c_state().p)), finalize(saved_c_state().p) = 'b';
+----
+VARCHAR('C')	false	VARCHAR	true
+
+# a key is recorded with the type the collation push gave it, so these states are written as SQL too
+statement ok
+SET VARIABLE pushed_states = (SELECT {'m': arg_max(g, array_value(map([s COLLATE nocase], [1]))) EXPORT_STATE, 'b': arg_max(g, {'s': s, 'b': '1'::BIT}) EXPORT_STATE, 'o': first(g ORDER BY [s]::VARCHAR[1] DESC) EXPORT_STATE} FROM collated_state_input WHERE s IS NOT NULL);
+
+statement ok
+CREATE TEMP MACRO saved_pushed_states(x := getvariable('pushed_states')) AS x;
+
+query III
+SELECT finalize(saved_pushed_states().m), finalize(saved_pushed_states().b), finalize(saved_pushed_states().o);
+----
+1	0	0
+
+# keys whose collation is not visible in the plan are not written as SQL, and positional keys are written with COLLATE
+statement ok
+CREATE TEMP TABLE shared_saved AS SELECT first(g ORDER BY s) EXPORT_STATE fo FROM collated_state_input;
+
+query II
+SELECT finalize(combine(x.fo, saved.fo)), finalize(x.am) FROM shared_saved saved, (SELECT first(g ORDER BY s) EXPORT_STATE fo, arg_max(g, s) EXPORT_STATE am FROM collated_state_input) x;
+----
+0	0
+
+query TT
+EXPLAIN (SQL) SELECT arg_max(g, s) EXPORT_STATE FROM collated_state_input;
+----
+sql	<REGEX>:.*arg_max\(\s*r[0-9]+\.[a-z0-9]+,\s*r[0-9]+\.[a-z0-9]+ COLLATE nocase\).*
+
+statement ok
+RESET default_collation;
+
+# an explicitly collated key shared by two exported states, and a plan copied for a CTE, keep their collations
+
+statement ok
+CREATE TEMP TABLE explicit_saved AS SELECT first(g ORDER BY s COLLATE nocase) EXPORT_STATE f FROM collated_state_input;
+
+query II
+SELECT finalize(combine(saved.f, x.f)), finalize(x.a) FROM explicit_saved saved, (SELECT first(g ORDER BY s COLLATE nocase) EXPORT_STATE f, arg_max(g, s COLLATE nocase) EXPORT_STATE a FROM collated_state_input) x;
+----
+0	0
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE TEMP TABLE cte_saved AS SELECT first(g ORDER BY s) EXPORT_STATE f FROM collated_state_input;
+
+query II
+WITH x AS NOT MATERIALIZED (SELECT first(g ORDER BY s) EXPORT_STATE f FROM collated_state_input) SELECT finalize(combine(cte_saved.f, a.f)), finalize(b.f) FROM x a, x b, cte_saved;
+----
+0	0

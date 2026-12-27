@@ -13,7 +13,9 @@
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/storage.hpp"
+#include "duckdb/main/settings/memory.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/block_allocator.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
@@ -196,12 +198,21 @@ void MainHeader::Write(WriteStream &ser) {
 	SerializeTag(ser, canary_tag, encryption_enabled);
 }
 
-void MainHeader::CheckMagicBytes(QueryContext context, FileHandle &handle) {
+void MainHeader::CheckMagicBytes(Context &context, FileHandle &handle) {
 	data_t magic_bytes[MAGIC_BYTE_SIZE];
-	if (handle.GetFileSize() < MainHeader::MAGIC_BYTE_SIZE + MainHeader::MAGIC_BYTE_OFFSET) {
+	const auto direct_io = handle.GetFlags().DirectIO();
+	const auto required_size = direct_io ? Storage::SECTOR_SIZE : MAGIC_BYTE_OFFSET + MAGIC_BYTE_SIZE;
+	if (handle.GetFileSize() < required_size) {
 		throw IOException("The file \"%s\" exists, but it is not a valid DuckDB database file!", handle.path);
 	}
-	handle.Read(context, magic_bytes, MainHeader::MAGIC_BYTE_SIZE, MainHeader::MAGIC_BYTE_OFFSET);
+	if (direct_io) {
+		// Direct I/O requires an aligned address, offset and length.
+		alignas(Storage::SECTOR_SIZE) data_t sector[Storage::SECTOR_SIZE];
+		handle.Read(context, sector, Storage::SECTOR_SIZE, 0);
+		memcpy(magic_bytes, sector + MAGIC_BYTE_OFFSET, MAGIC_BYTE_SIZE);
+	} else {
+		handle.Read(context, magic_bytes, MAGIC_BYTE_SIZE, MAGIC_BYTE_OFFSET);
+	}
 	if (memcmp(magic_bytes, MainHeader::MAGIC_BYTES, MainHeader::MAGIC_BYTE_SIZE) != 0) {
 		throw IOException("The file \"%s\" exists, but it is not a valid DuckDB database file!", handle.path);
 	}
@@ -212,6 +223,28 @@ void MainHeader::CheckMagicBytes(MemoryMappedFile &handle) {
 	if (memcmp(magic_bytes, MainHeader::MAGIC_BYTES, MainHeader::MAGIC_BYTE_SIZE) != 0) {
 		throw IOException("The file \"%s\" exists, but it is not a valid DuckDB database file!", handle.GetPath());
 	}
+}
+
+static void ShowUnsupportedStorageVersionError(const idx_t version_number) {
+	// Check the version number to determine if we can read this file.
+	auto version = GetDuckDBVersions(static_cast<StorageVersion>(version_number));
+	string version_text;
+	if (!version.empty()) {
+		// Known version.
+		version_text = "DuckDB version " + string(version);
+	} else if (version_number > VERSION_NUMBER_UPPER) {
+		version_text = "a newer version of DuckDB";
+	} else {
+		version_text = "an older development version of DuckDB";
+	}
+	throw IOException(
+	    "Trying to read a database file with storage version number %lld, but we can only read storage versions "
+	    "between %lld and %lld.\n"
+	    "The database file was created with %s.\n\n"
+	    "Newer DuckDB version might introduce backward incompatible changes (possibly guarded by compatibility "
+	    "settings).\n"
+	    "See the storage page for migration strategy and more information: https://duckdb.org/internals/storage",
+	    version_number, VERSION_NUMBER_LOWER, VERSION_NUMBER_UPPER, version_text);
 }
 
 MainHeader MainHeader::Read(ReadStream &source) {
@@ -229,25 +262,7 @@ MainHeader MainHeader::Read(ReadStream &source) {
 		// if the version number in the main header is deprecated, then we just ignore the main header version number
 		// TODO: if we are confident, we can remove the check below
 	} else if (header.version_number < VERSION_NUMBER_LOWER || header.version_number > VERSION_NUMBER_UPPER) {
-		// Check the version number to determine if we can read this file.
-		auto version = GetDuckDBVersions(static_cast<StorageVersion>(header.version_number));
-		string version_text;
-		if (!version.empty()) {
-			// Known version.
-			version_text = "DuckDB version " + string(version);
-		} else {
-			version_text = string("an ") +
-			               (VERSION_NUMBER_UPPER > header.version_number ? "older development" : "newer") +
-			               string(" version of DuckDB");
-		}
-		throw IOException(
-		    "Trying to read a database file with version number %lld, but we can only read versions between %lld and "
-		    "%lld.\n"
-		    "The database file was created with %s.\n\n"
-		    "Newer DuckDB version might introduce backward incompatible changes (possibly guarded by compatibility "
-		    "settings).\n"
-		    "See the storage page for migration strategy and more information: https://duckdb.org/internals/storage",
-		    header.version_number, VERSION_NUMBER_LOWER, VERSION_NUMBER_UPPER, version_text);
+		ShowUnsupportedStorageVersionError(header.version_number);
 	}
 
 	// Read the flags.
@@ -292,9 +307,16 @@ void DatabaseHeader::SetStorageVersionInDatabaseHeader(DatabaseHeader &header, S
 		case StorageVersion::V2_0_0:
 			header.storage_compatibility = StorageVersion::V2_0_0;
 			break;
+		case StorageVersion::V2_1_0:
+			header.storage_compatibility = StorageVersion::V2_1_0;
+			break;
 			// new versions should be added here
 		default:
-			throw InvalidInputException("Storage Version '%d' is not found!", static_cast<idx_t>(read_version));
+			if (static_cast<idx_t>(read_version) > VERSION_NUMBER_UPPER) {
+				ShowUnsupportedStorageVersionError(static_cast<idx_t>(read_version));
+			}
+			throw InvalidInputException("Unsupported Storage Version '%d' in the database header!",
+			                            static_cast<idx_t>(read_version));
 		}
 	} else {
 		// Before V2.0.0 the Storage Version in the main header could be written in two different ways
@@ -396,7 +418,7 @@ SingleFileBlockManager::SingleFileBlockManager(AttachedDatabase &db_p, const str
 }
 
 SingleFileBlockManager::~SingleFileBlockManager() {
-	// flip the flag to not perform UnregisterBlock on the block manager that is being destructed
+	// flip the flag to not unregister blocks on the block manager that is being destructed
 	this->in_destruction = true;
 }
 
@@ -513,7 +535,7 @@ void SingleFileBlockManager::CheckAndAddEncryptionKey(MainHeader &main_header) {
 	return CheckAndAddEncryptionKey(main_header, *options.encryption_options.user_key);
 }
 
-void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
+void SingleFileBlockManager::CreateNewDatabase(Context &context) {
 	auto encryption_enabled = options.encryption_options.encryption_enabled;
 	if (encryption_enabled) {
 		// Check if we can read/write the encrypted database
@@ -521,7 +543,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	}
 
 	// MAP mode opens only the mmap; other modes open the FileHandle.
-	handle = DatabaseHandle::Open(db, path, options, DatabaseOpenMode::CREATE_NEW_FILE);
+	handle = DatabaseHandle::Open(context, db, path, options, DatabaseOpenMode::CREATE_NEW_FILE);
 	header_buffer.Clear();
 
 	if (options.storage_version == StorageVersion::INVALID) {
@@ -530,6 +552,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 
 	options.version_number = GetVersionNumber();
 	db.GetStorageManager().SetStorageVersion(options.storage_version);
+	GetMetadataManager().SetStorageVersion(options.storage_version);
 	AddStorageVersionTag();
 
 	MainHeader main_header = ConstructMainHeader(options.version_number);
@@ -598,6 +621,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	h1.block_alloc_size = GetBlockAllocSize();
 	h1.vector_size = STANDARD_VECTOR_SIZE;
 	h1.storage_compatibility = options.storage_version;
+	header_buffer.Clear();
 	SerializeHeaderStructure<DatabaseHeader>(h1, header_buffer.GetDataMutable());
 	ChecksumAndWrite(context, header_buffer, Storage::FILE_HEADER_SIZE);
 
@@ -611,6 +635,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	h2.block_alloc_size = GetBlockAllocSize();
 	h2.vector_size = STANDARD_VECTOR_SIZE;
 	h2.storage_compatibility = options.storage_version;
+	header_buffer.Clear();
 	SerializeHeaderStructure<DatabaseHeader>(h2, header_buffer.GetDataMutable());
 	ChecksumAndWrite(context, header_buffer, Storage::FILE_HEADER_SIZE * 2ULL);
 
@@ -622,8 +647,8 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	max_block = 0;
 }
 
-void SingleFileBlockManager::LoadExistingDatabase(QueryContext context) {
-	handle = DatabaseHandle::Open(db, path, options, DatabaseOpenMode::OPEN_EXISTING_FILE);
+void SingleFileBlockManager::LoadExistingDatabase(Context &context) {
+	handle = DatabaseHandle::Open(context, db, path, options, DatabaseOpenMode::OPEN_EXISTING_FILE);
 	handle->CheckMagicBytes(context);
 
 	// otherwise, we check the metadata of the file
@@ -765,7 +790,7 @@ void SingleFileBlockManager::CheckChecksum(FileBuffer &block, uint64_t location,
 	}
 }
 
-void SingleFileBlockManager::ReadAndChecksum(QueryContext context, FileBuffer &block, uint64_t location,
+void SingleFileBlockManager::ReadAndChecksum(Context &context, FileBuffer &block, uint64_t location,
                                              bool skip_block_header) const {
 	// read the buffer from disk
 	handle->Read(context, block, location);
@@ -781,7 +806,7 @@ void SingleFileBlockManager::ReadAndChecksum(QueryContext context, FileBuffer &b
 	CheckChecksum(block, location, delta, skip_block_header);
 }
 
-void SingleFileBlockManager::ChecksumAndWrite(QueryContext context, FileBuffer &block, uint64_t location,
+void SingleFileBlockManager::ChecksumAndWrite(Context &context, FileBuffer &block, uint64_t location,
                                               bool skip_block_header) const {
 	auto delta = GetBlockHeaderSize() - Storage::DEFAULT_BLOCK_HEADER_SIZE;
 	uint64_t checksum;
@@ -824,7 +849,10 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 	free_list_id = header.free_list;
 	meta_block = header.meta_block;
 	iteration_count = header.iteration;
-	max_block = NumericCast<block_id_t>(header.block_count);
+	if (header.block_count > static_cast<uint64_t>(NumericLimits<block_id_t>::Maximum())) {
+		throw DataCorruptionException("Corrupt database file: invalid block count %llu", header.block_count);
+	}
+	max_block = UnsafeNumericCast<block_id_t>(header.block_count);
 	if (options.storage_version != StorageVersion::INVALID) {
 		// storage version specified explicitly - use requested storage version
 		auto requested_compat_version = options.storage_version;
@@ -846,6 +874,7 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 	}
 
 	db.GetStorageManager().SetStorageVersion(options.storage_version);
+	GetMetadataManager().SetStorageVersion(options.storage_version);
 
 	if (block_alloc_size.IsValid() && block_alloc_size.GetIndex() != header.block_alloc_size) {
 		throw InvalidInputException(
@@ -857,7 +886,7 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 	SetBlockAllocSize(header.block_alloc_size);
 }
 
-void SingleFileBlockManager::RewriteMainHeader(QueryContext &context, StorageVersion version_number) {
+void SingleFileBlockManager::RewriteMainHeader(Context &context, StorageVersion version_number) {
 	MainHeader main_header = ConstructMainHeader(version_number);
 	SerializeHeaderStructure<MainHeader>(main_header, header_buffer.GetDataMutable());
 	// now write the header to the file
@@ -867,7 +896,7 @@ void SingleFileBlockManager::RewriteMainHeader(QueryContext &context, StorageVer
 	handle->Sync();
 }
 
-void SingleFileBlockManager::LoadFreeList(QueryContext context) {
+void SingleFileBlockManager::LoadFreeList(Context &context) {
 	MetaBlockPointer free_pointer(free_list_id, 0);
 	if (!free_pointer.IsValid()) {
 		// no free list
@@ -888,7 +917,7 @@ void SingleFileBlockManager::LoadFreeList(QueryContext context) {
 		multi_use_blocks[block_id] = usage_count;
 	}
 	GetMetadataManager().Read(reader);
-	GetMetadataManager().MarkBlocksAsModified();
+	GetMetadataManager().MarkBlocksAsModified(false);
 }
 
 bool SingleFileBlockManager::IsRootBlock(MetaBlockPointer root) {
@@ -908,7 +937,7 @@ block_id_t SingleFileBlockManager::GetFreeBlockIdInternal(FreeBlockType type) {
 	}
 	// add the entry to the list of newly used blocks
 	if (type == FreeBlockType::NEWLY_USED_BLOCK) {
-		newly_used_blocks.insert(block_id);
+		newly_used_blocks[block_id] = MAX_TRANSACTION_ID;
 	}
 	if (BlockIsRegistered(block_id)) {
 		throw InternalException("Free block %d is already registered", block_id);
@@ -924,24 +953,35 @@ block_id_t SingleFileBlockManager::GetFreeBlockIdForCheckpoint() {
 	return GetFreeBlockIdInternal(FreeBlockType::CHECKPOINTED_BLOCK);
 }
 
-block_id_t SingleFileBlockManager::PeekFreeBlockId() {
-	lock_guard<mutex> lock(single_file_block_lock);
-	if (!free_list.empty()) {
-		return *free_list.begin();
-	} else {
-		return max_block;
-	}
-}
-
 void SingleFileBlockManager::MarkBlockAsCheckpointed(block_id_t block_id) {
 	lock_guard<mutex> lock(single_file_block_lock);
 	D_ASSERT(block_id >= 0);
 	newly_used_blocks.erase(block_id);
 }
 
+void SingleFileBlockManager::MarkBlockAsCommitted(block_id_t block_id, transaction_t commit_id) {
+	lock_guard<mutex> lock(single_file_block_lock);
+	auto entry = newly_used_blocks.find(block_id);
+	// optimistic writes keep their blocks newly used until their commit
+	if (entry == newly_used_blocks.end()) {
+		throw InternalException("MarkBlockAsCommitted called with block id %d that is not newly used", block_id);
+	}
+	D_ASSERT(entry->second == MAX_TRANSACTION_ID || entry->second == commit_id);
+	entry->second = commit_id;
+}
+
 void SingleFileBlockManager::MarkBlockAsUsed(block_id_t block_id) {
 	lock_guard<mutex> lock(single_file_block_lock);
-	D_ASSERT(block_id >= 0);
+	if (block_id < 0 || max_block <= block_id) {
+		// the block id is read from the WAL - the block was written before the WAL entry, so the file must hold it
+		auto file_size = handle->GetBlockStorageSize();
+		auto file_block_count = file_size < BLOCK_START ? 0 : (file_size - BLOCK_START) / GetBlockAllocSize();
+		if (block_id < 0 || NumericCast<idx_t>(block_id) >= file_block_count) {
+			throw DataCorruptionException(
+			    "Corrupt WAL file: block id %lld of a row group is outside of the %llu blocks of the database file",
+			    block_id, file_block_count);
+		}
+	}
 	if (max_block <= block_id) {
 		// the block is past the current max_block
 		// in this case we need to increment  "max_block" to "block_id"
@@ -982,11 +1022,12 @@ void SingleFileBlockManager::MarkBlockAsModified(block_id_t block_id) {
 	if (modified_blocks.find(block_id) != modified_blocks.end()) {
 		throw InternalException("MarkBlockAsModified called with already modified block id %d", block_id);
 	}
-	if (free_list.find(block_id) != free_list.end()) {
+	if (free_list.find(block_id) != free_list.end() ||
+	    free_blocks_pending_reuse.find(block_id) != free_blocks_pending_reuse.end()) {
 		throw InternalException("MarkBlockAsModified called with already freed block id %d", block_id);
 	}
 	auto newly_used_entry = newly_used_blocks.find(block_id);
-	if (newly_used_entry != newly_used_blocks.end()) {
+	if (newly_used_entry != newly_used_blocks.end() && newly_used_entry->second == MAX_TRANSACTION_ID) {
 		// this block was newly used - and now we are labeling it as no longer being required
 		// we can directly add it back to the free list
 		newly_used_blocks.erase(block_id);
@@ -994,6 +1035,8 @@ void SingleFileBlockManager::MarkBlockAsModified(block_id_t block_id) {
 	} else {
 		// this block was used in storage, we cannot directly re-use it
 		// add it to the modified blocks indicating it will be re-usable after the next checkpoint
+		// so is a committed newly used block, which the WAL of its commit refers to until a header includes it
+		newly_used_blocks.erase(block_id);
 		modified_blocks.insert(block_id);
 	}
 }
@@ -1024,6 +1067,9 @@ void SingleFileBlockManager::VerifyBlocks(const unordered_map<block_id_t, idx_t>
 			                        max_block);
 		}
 		referenced_blocks.insert(block.first);
+		if (free_blocks_pending_reuse.find(block.first) != free_blocks_pending_reuse.end()) {
+			throw InternalException("Block %lld was used, but a header lists it as free", block.first);
+		}
 		if (block.second > 1) {
 			// multi-use block
 			auto entry = multi_use_blocks.find(block.first);
@@ -1045,12 +1091,15 @@ void SingleFileBlockManager::VerifyBlocks(const unordered_map<block_id_t, idx_t>
 		}
 	}
 	for (auto &newly_used_block : newly_used_blocks) {
-		referenced_blocks.insert(newly_used_block);
+		referenced_blocks.insert(newly_used_block.first);
 	}
 	for (auto &free_block : free_list) {
 		referenced_blocks.insert(free_block);
 	}
 	for (auto &free_block : free_blocks_in_use) {
+		referenced_blocks.insert(free_block);
+	}
+	for (auto &free_block : free_blocks_pending_reuse) {
 		referenced_blocks.insert(free_block);
 	}
 	if (referenced_blocks.size() != NumericCast<idx_t>(max_block)) {
@@ -1090,7 +1139,7 @@ void SingleFileBlockManager::VerifyBlocks(const unordered_map<block_id_t, idx_t>
 			if (!newly_used_blocks_str.empty()) {
 				newly_used_blocks_str += ", ";
 			}
-			newly_used_blocks_str += to_string(block);
+			newly_used_blocks_str += to_string(block.first);
 		}
 
 		throw InternalException(
@@ -1156,7 +1205,13 @@ unique_ptr<Block> SingleFileBlockManager::CreateBlock(block_id_t block_id, FileB
 }
 
 idx_t SingleFileBlockManager::GetBlockLocation(block_id_t block_id) const {
-	return BLOCK_START + NumericCast<idx_t>(block_id) * GetBlockAllocSize();
+	const auto block_index = NumericCast<idx_t>(block_id);
+	const auto block_alloc_size = GetBlockAllocSize();
+	// block ids are read from the file: the location of a block (and its end) must not wrap around
+	if (block_index >= (NumericLimits<idx_t>::Maximum() - BLOCK_START) / block_alloc_size) {
+		throw DataCorruptionException("Corrupt database file: block id %lld is out of range", block_id);
+	}
+	return BLOCK_START + block_index * block_alloc_size;
 }
 
 void SingleFileBlockManager::ReadBlock(data_ptr_t internal_buffer, uint64_t block_size, bool skip_block_header) const {
@@ -1174,7 +1229,7 @@ void SingleFileBlockManager::ReadBlock(data_ptr_t internal_buffer, uint64_t bloc
 void SingleFileBlockManager::ReadBlock(Block &block, bool skip_block_header) const {
 	// read the buffer from disk
 	auto location = GetBlockLocation(block.id);
-	handle->Read(QueryContext(), block, location);
+	handle->Read(db.GetContext(), block, location);
 
 	//! calculate delta header bytes (if any)
 	uint64_t delta = GetBlockHeaderSize() - Storage::DEFAULT_BLOCK_HEADER_SIZE;
@@ -1187,13 +1242,18 @@ void SingleFileBlockManager::ReadBlock(Block &block, bool skip_block_header) con
 	CheckChecksum(block, location, delta, skip_block_header);
 }
 
-void SingleFileBlockManager::Read(QueryContext context, Block &block) {
+void SingleFileBlockManager::Read(Context &context, Block &block) {
 	D_ASSERT(block.id >= 0);
-	D_ASSERT(std::find(free_list.begin(), free_list.end(), block.id) == free_list.end());
+	D_ASSERT(!BlockIsFreeListed(block.id));
 	ReadAndChecksum(context, block, GetBlockLocation(block.id));
 }
 
-void SingleFileBlockManager::ReadBlocks(QueryContext context, FileBuffer &buffer, block_id_t start_block,
+bool SingleFileBlockManager::BlockIsFreeListed(block_id_t block_id) {
+	lock_guard<mutex> lock(single_file_block_lock);
+	return free_list.find(block_id) != free_list.end();
+}
+
+void SingleFileBlockManager::ReadBlocks(Context &context, FileBuffer &buffer, block_id_t start_block,
                                         idx_t block_count) {
 	D_ASSERT(start_block >= 0);
 	D_ASSERT(block_count >= 1);
@@ -1211,10 +1271,10 @@ void SingleFileBlockManager::ReadBlocks(QueryContext context, FileBuffer &buffer
 }
 
 void SingleFileBlockManager::Write(FileBuffer &buffer, block_id_t block_id) {
-	Write(QueryContext(), buffer, block_id);
+	Write(db.GetContext(), buffer, block_id);
 }
 
-void SingleFileBlockManager::Write(QueryContext context, FileBuffer &buffer, block_id_t block_id) {
+void SingleFileBlockManager::Write(Context &context, FileBuffer &buffer, block_id_t block_id) {
 	D_ASSERT(block_id >= 0);
 	ChecksumAndWrite(context, buffer, BLOCK_START + NumericCast<idx_t>(block_id) * GetBlockAllocSize());
 }
@@ -1233,14 +1293,14 @@ void SingleFileBlockManager::Truncate() {
 		blocks_to_truncate++;
 		max_block--;
 	}
-	if (blocks_to_truncate == 0) {
-		// nothing to truncate
-		return;
+	if (blocks_to_truncate > 0) {
+		// truncate the file
+		free_list.erase(free_list.lower_bound(max_block), free_list.end());
 	}
-	// truncate the file
-	free_list.erase(free_list.lower_bound(max_block), free_list.end());
 	auto new_size = NumericCast<idx_t>(BLOCK_START + NumericCast<idx_t>(max_block) * GetBlockAllocSize());
-	handle->Truncate(new_size);
+	if (blocks_to_truncate > 0 || handle->GetFileSize() > new_size) {
+		handle->Truncate(new_size);
+	}
 }
 
 vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
@@ -1256,8 +1316,8 @@ vector<MetadataHandle> SingleFileBlockManager::GetFreeListBlocks() {
 		idx_t multi_use_blocks_count;
 		{
 			lock_guard<mutex> guard(single_file_block_lock);
-			free_list_count =
-			    free_list.size() + modified_blocks.size() + free_blocks_in_use.size() + newly_used_blocks.size();
+			free_list_count = free_list.size() + modified_blocks.size() + free_blocks_in_use.size() +
+			                  newly_used_blocks.size() + free_blocks_pending_reuse.size();
 			multi_use_blocks_count = multi_use_blocks.size();
 		}
 		auto free_list_size = sizeof(uint64_t) + sizeof(block_id_t) * free_list_count;
@@ -1311,34 +1371,47 @@ bool SingleFileBlockManager::AddFreeBlock(unique_lock<mutex> &lock, block_id_t b
 	// the block exists - add to blocks in use
 	free_blocks_in_use.insert(block_id);
 
-	// release the lock while destroying the block since the block destructor can call UnregisterBlock
+	// release the lock while destroying the block since the block destructor can call UnregisterExpiredBlock
 	lock.unlock();
 	block.reset();
 	lock.lock();
 	return false;
 }
-void SingleFileBlockManager::WriteHeader(QueryContext context, DatabaseHeader header) {
+void SingleFileBlockManager::WriteHeader(Context &context, DatabaseHeader header, VisibilityBound bound,
+                                         transaction_t read_stamp, transaction_t lowest_active_start) {
 	auto free_list_blocks = GetFreeListBlocks();
 
 	// now handle the free list
 	auto &metadata_manager = GetMetadataManager();
-	// add all modified blocks to the free list: they can now be written to again
-	metadata_manager.MarkBlocksAsModified();
+	// a transaction that started before the header can still read what the header frees
+	bool has_readers = lowest_active_start < read_stamp;
+	auto freed_metadata_blocks = metadata_manager.MarkBlocksAsModified(has_readers);
+	// serialized here: the metadata manager's lock is taken before the lock below, never under it
+	MemoryStream metadata_stream;
+	metadata_manager.Write(metadata_stream);
 
 	unique_lock<mutex> lock(single_file_block_lock);
 	// set the iteration count
 	header.iteration = ++iteration_count;
 
 	set<block_id_t> all_free_blocks = free_list;
+	all_free_blocks.insert(free_blocks_in_use.begin(), free_blocks_in_use.end());
+	all_free_blocks.insert(free_blocks_pending_reuse.begin(), free_blocks_pending_reuse.end());
 	auto checkpoint_freed_blocks = modified_blocks;
 	for (auto &block : checkpoint_freed_blocks) {
 		all_free_blocks.insert(block);
 	}
 	auto written_multi_use_blocks = multi_use_blocks;
-	// newly used blocks are still free blocks for this checkpoint - so add them to the free list that we write
-	for (auto &newly_used_block : newly_used_blocks) {
-		all_free_blocks.insert(newly_used_block);
-		written_multi_use_blocks.erase(newly_used_block);
+	for (auto entry = newly_used_blocks.begin(); entry != newly_used_blocks.end();) {
+		if (entry->second < bound) {
+			// committed before the bound: this checkpoint includes the block
+			entry = newly_used_blocks.erase(entry);
+			continue;
+		}
+		// newly used blocks are still free blocks for this checkpoint - so add them to the free list that we write
+		all_free_blocks.insert(entry->first);
+		written_multi_use_blocks.erase(entry->first);
+		entry++;
 	}
 
 	if (!free_list_blocks.empty()) {
@@ -1360,18 +1433,15 @@ void SingleFileBlockManager::WriteHeader(QueryContext context, DatabaseHeader he
 			writer.Write<block_id_t>(entry.first);
 			writer.Write<uint32_t>(entry.second);
 		}
-		GetMetadataManager().Write(writer);
+		writer.WriteData(metadata_stream.GetData(), metadata_stream.GetPosition());
 		writer.Flush();
 	} else {
 		// no blocks in the free list
 		header.free_list = DConstants::INVALID_INDEX;
 	}
-	lock.unlock();
-	metadata_manager.Flush(context);
-
-	lock.lock();
 	header.block_count = NumericCast<idx_t>(max_block);
 	lock.unlock();
+	metadata_manager.Flush(context);
 
 	header.storage_compatibility = options.storage_version;
 
@@ -1408,15 +1478,52 @@ void SingleFileBlockManager::WriteHeader(QueryContext context, DatabaseHeader he
 	active_header = 1 - active_header;
 	//! Ensure the header write ends up on disk
 	handle->Sync();
-	set<block_id_t> fully_freed_blocks;
-	{
-		unique_lock<mutex> release_lock(single_file_block_lock);
+	if (!checkpoint_freed_blocks.empty() || !freed_metadata_blocks.empty()) {
+		lock_guard<mutex> release_lock(single_file_block_lock);
+		auto &freed = pending_reuse_batches[read_stamp];
 		for (auto &block : checkpoint_freed_blocks) {
 			modified_blocks.erase(block);
-			if (AddFreeBlock(release_lock, block)) {
+			freed.blocks.push_back(block);
+			free_blocks_pending_reuse.insert(block);
+		}
+		for (auto &metadata_block : freed_metadata_blocks) {
+			freed.metadata_blocks[metadata_block.first] |= metadata_block.second;
+		}
+		lowest_pending_reuse_stamp = pending_reuse_batches.begin()->first;
+	}
+	// reused right away unless a transaction that started before the header is active
+	ReuseFreedBlocks(lowest_active_start);
+}
+
+void SingleFileBlockManager::ReuseFreedBlocks(transaction_t lowest_active_start) {
+	if (lowest_pending_reuse_stamp > lowest_active_start) {
+		// nothing waits, or a transaction that started before the first batch is still active
+		return;
+	}
+	set<block_id_t> fully_freed_blocks;
+	vector<unordered_map<block_id_t, idx_t>> metadata_blocks;
+	{
+		unique_lock<mutex> lock(single_file_block_lock);
+		// the batches are ordered by stamp
+		auto end = pending_reuse_batches.upper_bound(lowest_active_start);
+		vector<block_id_t> blocks;
+		for (auto entry = pending_reuse_batches.begin(); entry != end; entry++) {
+			blocks.insert(blocks.end(), entry->second.blocks.begin(), entry->second.blocks.end());
+			metadata_blocks.push_back(std::move(entry->second.metadata_blocks));
+		}
+		pending_reuse_batches.erase(pending_reuse_batches.begin(), end);
+		lowest_pending_reuse_stamp =
+		    pending_reuse_batches.empty() ? MAX_TRANSACTION_ID : pending_reuse_batches.begin()->first;
+		// AddFreeBlock can give up the lock: no batch is looked at from here on
+		for (auto &block : blocks) {
+			free_blocks_pending_reuse.erase(block);
+			if (AddFreeBlock(lock, block)) {
 				fully_freed_blocks.insert(block);
 			}
 		}
+	}
+	for (auto &freed : metadata_blocks) {
+		GetMetadataManager().ReuseFreedBlocks(freed);
 	}
 	// Release the free fully freed blocks to the filesystem.
 	TrimFreeBlocks(fully_freed_blocks);
@@ -1426,17 +1533,31 @@ void SingleFileBlockManager::FileSync() {
 	handle->Sync();
 }
 
-void SingleFileBlockManager::UnregisterBlock(block_id_t id) {
-	// perform the actual unregistration
-	BlockManager::UnregisterBlock(id);
-	// check if it is part of the newly free list
-	lock_guard<mutex> lock(single_file_block_lock);
+void SingleFileBlockManager::ReleaseFreeBlockInUse(unique_lock<mutex> &lock, block_id_t id) {
+	if (!lock.owns_lock()) {
+		throw InternalException("ReleaseFreeBlockInUse must be called while holding the lock");
+	}
+	// check if the block is part of the newly free list
 	auto entry = free_blocks_in_use.find(id);
 	if (entry != free_blocks_in_use.end()) {
 		// it is! move it to the regular free list so the block can be re-used
 		free_list.insert(id);
 		free_blocks_in_use.erase(entry);
 	}
+}
+
+bool SingleFileBlockManager::UnregisterExpiredBlock(block_id_t id) {
+	// hold the lock across the live-handle check and the free-list transition: otherwise a
+	// re-registration and retirement of the block id can interleave between them, and the
+	// free-list transition would run although a live handle exists
+	// lock order: single_file_block_lock before blocks_lock, as in AddFreeBlock
+	unique_lock<mutex> lock(single_file_block_lock);
+	if (!BlockManager::UnregisterExpiredBlock(id)) {
+		// a newer handle is registered for this block id - the block id is still in use
+		return false;
+	}
+	ReleaseFreeBlockInUse(lock, id);
+	return true;
 }
 
 void SingleFileBlockManager::TrimFreeBlockRange(block_id_t start, block_id_t end) {
@@ -1447,7 +1568,7 @@ void SingleFileBlockManager::TrimFreeBlockRange(block_id_t start, block_id_t end
 }
 
 void SingleFileBlockManager::TrimFreeBlocks(const set<block_id_t> &blocks) {
-	if (!DBConfig::Get(db).options.trim_free_blocks) {
+	if (!Settings::Get<TrimFreeBlocksSetting>(DBConfig::Get(db))) {
 		return;
 	}
 	lock_guard<mutex> lock(single_file_block_lock);

@@ -1,4 +1,5 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
@@ -30,7 +31,8 @@ unique_ptr<QueryNode> PEGTransformerFactory::ToRecursiveCTE(unique_ptr<QueryNode
 	recursive_node->union_all = owned_set_node->setop_all;
 
 	for (auto &modifier : owned_set_node->modifiers) {
-		if (modifier->type == ResultModifierType::LIMIT_MODIFIER) {
+		if (modifier->type == ResultModifierType::LIMIT_MODIFIER ||
+		    modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
 			throw ParserException("LIMIT or OFFSET in a recursive query is not allowed");
 		}
 		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
@@ -95,11 +97,15 @@ PEGTransformerFactory::TransformCreateViewStmt(PEGTransformer &transformer, cons
                                                optional<case_insensitive_map_t<unique_ptr<ParsedExpression>>> with_list,
                                                unique_ptr<SelectStatement> select_statement_internal) {
 	auto result = make_uniq<CreateStatement>();
+	VerifyNonEmptyName(qualified_name.Name(), "view");
 	auto info = make_uniq<CreateViewInfo>();
 	info->on_conflict = if_not_exists ? OnCreateConflict::IGNORE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 	info->SetQualifiedName(qualified_name);
 	if (create_secure) {
 		info->security_type = ViewSecurityType::SECURE_VIEW;
+	}
+	if (create_recursive && !insert_column_list) {
+		throw ParserException("CREATE RECURSIVE VIEW requires a column list");
 	}
 	if (insert_column_list) {
 		info->aliases = StringsToIdentifiers(*insert_column_list);
@@ -112,12 +118,12 @@ PEGTransformerFactory::TransformCreateViewStmt(PEGTransformer &transformer, cons
 			if (option_entry.second->GetExpressionClass() != ExpressionClass::CONSTANT) {
 				throw InvalidInputException("Defer binding option must be a constant value");
 			}
-			auto &val = option_entry.second->Cast<ConstantExpression>().GetValue();
-			if (val.IsNull()) {
+			auto &literal = option_entry.second->Cast<ConstantExpression>().GetLiteral();
+			if (literal.IsNull()) {
 				info->binding_mode = CreateViewBindingMode::SKIP_BINDING;
-			} else if (val.type().id() != LogicalTypeId::BOOLEAN) {
+			} else if (literal.kind != LiteralKind::BOOLEAN) {
 				throw InvalidInputException("Defer binding option must be a boolean");
-			} else if (BooleanValue::Get(val)) {
+			} else if (BooleanValue::Get(literal.ToValue())) {
 				info->binding_mode = CreateViewBindingMode::SKIP_BINDING;
 			}
 		}

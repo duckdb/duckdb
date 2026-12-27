@@ -16,6 +16,7 @@ namespace duckdb {
 
 class Optimizer;
 class ClientContext;
+class ColumnBindingReplacer;
 class LogicalOperator;
 class Expression;
 class BoundColumnRefExpression;
@@ -40,6 +41,8 @@ public:
 	vector<LogicalType> &types;
 	//! Whether the input binding is eligible for compression
 	vector<bool> can_compress;
+	//! Whether to skip value-preserving integral casts for this input binding
+	vector<bool> skip_integral_cast;
 
 	//! Bindings after compressing (projection on top)
 	vector<ColumnBinding> bindings_after;
@@ -102,17 +105,21 @@ private:
 	static constexpr idx_t JOIN_BUILD_COLUMN_COUNT_THRESHOLD = 20;
 	//! If not, we perform compressed materialization if join result cardinality > build cardinality * this threshold
 	static constexpr double JOIN_CARDINALITY_RATIO_THRESHOLD = 8;
+	//! We skip value-preserving integral casts on aggregate group keys when input max cardinality is at most this
+	static constexpr idx_t MATERIALIZATION_CARDINALITY_THRESHOLD = 2048;
 
 public:
-	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root, statistics_map_t &statistics_map);
+	CompressedMaterialization(Optimizer &optimizer, LogicalOperator &root,
+	                          const vector<reference<unique_ptr<LogicalOperator>>> &ancestors,
+	                          statistics_map_t &statistics_map);
 
-	void Compress(unique_ptr<LogicalOperator> &op);
+	//! Compress an operator after statistics propagation has resolved its input and output types.
+	void Compress(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality = optional_idx());
 
 private:
 	//! Compress materializing operators
-	void CompressAggregate(unique_ptr<LogicalOperator> &op);
+	void CompressAggregate(unique_ptr<LogicalOperator> &op, optional_idx input_max_cardinality);
 	void CompressComparisonJoin(unique_ptr<LogicalOperator> &op);
-	void CompressDistinct(unique_ptr<LogicalOperator> &op);
 	void CompressOrder(unique_ptr<LogicalOperator> &op);
 
 	//! Update statistics after compressing
@@ -137,14 +144,18 @@ private:
 	                              vector<unique_ptr<CompressExpression>> compress_exprs,
 	                              CompressedMaterializationInfo &info, CMChildInfo &child_info);
 	void CreateDecompressProjection(unique_ptr<LogicalOperator> &op, CompressedMaterializationInfo &info);
+	//! Rebind references to compressed bindings, which can only occur in the ancestors of the compressed operator
+	void RebindAncestors(ColumnBindingReplacer &replacer);
 	unique_ptr<Expression> CreateRestoreExpression(unique_ptr<Expression> input, const CMBindingInfo &binding_info,
 	                                               const BaseStatistics &stats);
 
 	//! Create expressions that apply a scalar compression function
 	unique_ptr<CompressExpression> GetCompressExpression(const ColumnBinding &binding, const LogicalType &type,
-	                                                     const bool &can_compress);
-	unique_ptr<CompressExpression> GetCompressExpression(unique_ptr<Expression> input, const BaseStatistics &stats);
-	unique_ptr<CompressExpression> GetIntegralCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
+	                                                     const bool &can_compress, bool skip_integral_cast = false);
+	unique_ptr<CompressExpression> GetCompressExpression(unique_ptr<Expression> input, const BaseStatistics &stats,
+	                                                     bool skip_integral_cast = false);
+	unique_ptr<CompressExpression> GetIntegralCompress(unique_ptr<Expression> input, const BaseStatistics &stats,
+	                                                   bool skip_integral_cast = false);
 	unique_ptr<CompressExpression> GetStringCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
 	unique_ptr<CompressExpression> GetGeometryCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
 	unique_ptr<CompressExpression> GetVariantCompress(unique_ptr<Expression> input, const BaseStatistics &stats);
@@ -172,6 +183,8 @@ private:
 	ClientContext &context;
 	//! The root of the query plan
 	optional_ptr<LogicalOperator> root;
+	//! The chain of operators from the root down to the operator being compressed
+	const vector<reference<unique_ptr<LogicalOperator>>> &ancestors;
 	//! The map of ColumnBinding -> statistics for the various nodes
 	statistics_map_t &statistics_map;
 };

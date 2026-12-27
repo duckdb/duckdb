@@ -2,18 +2,71 @@
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/expression_binder/insert_binder.hpp"
 #include "duckdb/common/to_string.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 
 namespace duckdb {
 
+static void WarnIfDecimalScaleIsReduced(ClientContext &context, const LogicalType &source_type,
+                                        const LogicalType &target_type, idx_t column_idx,
+                                        vector<idx_t> &warned_about_scale_reduction) {
+	if (warned_about_scale_reduction[column_idx]) {
+		return;
+	}
+	if (source_type.id() != LogicalTypeId::DECIMAL || target_type.id() != LogicalTypeId::DECIMAL) {
+		return;
+	}
+	auto source_scale = DecimalType::GetScale(source_type);
+	auto target_scale = DecimalType::GetScale(target_type);
+	if (source_scale <= target_scale) {
+		return;
+	}
+	DUCKDB_LOG_WARNING(context,
+	                   "Potential loss of decimal precision while resolving a VALUES column: type %s is being cast "
+	                   "to %s, reducing the scale from %d to %d. This may cause values to be rounded. Explicitly "
+	                   "cast all values to a compatible DECIMAL type to avoid this warning.",
+	                   source_type.ToString(), target_type.ToString(), source_scale, target_scale);
+	warned_about_scale_reduction[column_idx] = true;
+}
+
+static void VerifyExpressionListRef(const ExpressionListRef &expr) {
+	// the parser guarantees these, but a deserialized ExpressionListRef might not
+	if (expr.alias.empty()) {
+		throw BinderException("VALUES list without an alias");
+	}
+	if (expr.values.empty()) {
+		return;
+	}
+	auto column_count = expr.values[0].size();
+	for (auto &expression_list : expr.values) {
+		if (expression_list.size() != column_count) {
+			throw BinderException("VALUES lists must all be the same length");
+		}
+	}
+	if (!expr.expected_types.empty() && expr.expected_types.size() != column_count) {
+		throw BinderException("VALUES list has %d columns but %d expected types", column_count,
+		                      expr.expected_types.size());
+	}
+	if (!expr.expected_names.empty() && expr.expected_names.size() != column_count) {
+		throw BinderException("VALUES list has %d columns but %d expected names", column_count,
+		                      expr.expected_names.size());
+	}
+	for (auto &type : expr.expected_types) {
+		if (type.IsValid() && !type.IsComplete()) {
+			throw BinderException("VALUES list has an incomplete expected type %s", type.ToString());
+		}
+	}
+}
+
 BoundStatement Binder::Bind(ExpressionListRef &expr) {
+	VerifyExpressionListRef(expr);
 	BoundStatement result;
 	result.types = expr.expected_types;
 	result.names = expr.expected_names;
 
-	vector<vector<unique_ptr<Expression>>> values;
+	auto values = vector<vector<unique_ptr<Expression>>>::WithCapacity(expr.values.size());
 	auto prev_can_contain_nulls = CanContainNulls();
 	// bind value list
 	InsertBinder binder(*this, context);
@@ -22,13 +75,14 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 		auto &expression_list = expr.values[list_idx];
 		if (result.names.empty()) {
 			// no names provided, generate them
+			result.names.reserve(expression_list.size());
 			for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 				result.names.emplace_back("col" + to_string(val_idx));
 			}
 		}
 
 		SetCanContainNulls(true);
-		vector<unique_ptr<Expression>> list;
+		auto list = vector<unique_ptr<Expression>>::WithCapacity(expression_list.size());
 		for (idx_t val_idx = 0; val_idx < expression_list.size(); val_idx++) {
 			if (!result.types.empty()) {
 				D_ASSERT(result.types.size() == expression_list.size());
@@ -36,7 +90,21 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 			} else {
 				binder.target_type = LogicalType(LogicalTypeId::INVALID);
 			}
-			auto bound_expr = binder.Bind(expression_list[val_idx]);
+			auto &value_expr = expression_list[val_idx];
+			unique_ptr<Expression> bound_expr;
+			// A known target type fixes the type of this VALUES slot.
+			if (binder.target_type.IsValid() && value_expr->GetExpressionClass() == ExpressionClass::CONSTANT) {
+				auto bound_result = binder.Bind(*value_expr, idx_t(0), true);
+				if (bound_result.HasError()) {
+					bound_result.error.Throw();
+				}
+				bound_expr = std::move(bound_result.expression);
+				if (bound_expr->GetReturnType() != binder.target_type) {
+					bound_expr = BoundCastExpression::AddCastToType(context, std::move(bound_expr), binder.target_type);
+				}
+			} else {
+				bound_expr = binder.Bind(*value_expr);
+			}
 			list.push_back(std::move(bound_expr));
 		}
 		values.push_back(std::move(list));
@@ -85,14 +153,17 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 			type = LogicalType::NormalizeType(type);
 		}
 		// finally do another loop over the expressions and add casts where required
+		vector<idx_t> warned_about_scale_reduction(result.types.size(), false);
 		for (idx_t list_idx = 0; list_idx < values.size(); list_idx++) {
 			auto &list = values[list_idx];
 			for (idx_t val_idx = 0; val_idx < list.size(); val_idx++) {
 				if (!should_infer[val_idx]) {
 					continue;
 				}
-				list[val_idx] =
-				    BoundCastExpression::AddCastToType(context, std::move(list[val_idx]), result.types[val_idx]);
+				auto source_type = ExpressionBinder::GetExpressionReturnType(*list[val_idx]);
+				auto &target_type = result.types[val_idx];
+				WarnIfDecimalScaleIsReduced(context, source_type, target_type, val_idx, warned_about_scale_reduction);
+				list[val_idx] = BoundCastExpression::AddCastToType(context, std::move(list[val_idx]), target_type);
 			}
 		}
 	}

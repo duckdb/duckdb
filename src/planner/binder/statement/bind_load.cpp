@@ -1,4 +1,5 @@
 #include "duckdb/parser/statement/load_statement.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_load.hpp"
 #include "duckdb/main/database.hpp"
@@ -31,7 +32,6 @@ BoundStatement Binder::Bind(LoadStatement &stmt) {
 	result.plan = make_uniq<LogicalLoad>(std::move(stmt.info));
 
 	auto &properties = GetStatementProperties();
-	properties.output_type = QueryResultOutputType::FORCE_MATERIALIZED;
 	properties.return_type =
 	    load_type == LoadType::CREATE_REPOSITORY ? StatementReturnType::QUERY_RESULT : StatementReturnType::NOTHING;
 	return result;

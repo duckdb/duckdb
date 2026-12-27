@@ -1,4 +1,5 @@
 #include "column_writer.hpp"
+#include "duckdb/common/types/decimal.hpp"
 
 #include <cmath>
 #include <limits>
@@ -6,6 +7,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "duckdb/common/types/interval_no_normalize.hpp"
 #include "parquet_writer.hpp"
 #include "writer/array_column_writer.hpp"
 #include "writer/boolean_column_writer.hpp"
@@ -17,11 +19,6 @@
 #include "writer/templated_column_writer.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
-#include "brotli/encode.h"
-#include "lz4.hpp"
-#include "miniz_wrapper.hpp"
-#include "snappy.h"
-#include "zstd.h"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/hugeint.hpp"
 #include "duckdb/common/limits.hpp"
@@ -33,7 +30,7 @@
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/uhugeint.hpp"
-#include "miniz.hpp"
+#include "parquet_compression.hpp"
 #include "parquet_field_id.hpp"
 #include "parquet_shredding.hpp"
 #include "parquet_timestamp.hpp"
@@ -46,7 +43,6 @@ class ClientContext;
 struct GeometryStatsData;
 
 using namespace duckdb_parquet; // NOLINT
-using namespace duckdb_miniz;   // NOLINT
 
 using duckdb_parquet::CompressionCodec;
 using duckdb_parquet::ConvertedType;
@@ -94,6 +90,10 @@ bool ColumnWriterStatistics::HasNaN() {
 	return false;
 }
 
+idx_t ColumnWriterStatistics::GetNaNCount() {
+	return 0;
+}
+
 bool ColumnWriterStatistics::MinIsExact() {
 	return true;
 }
@@ -114,6 +114,19 @@ void ColumnWriterStatistics::WriteGeoStats(duckdb_parquet::GeospatialStatistics 
 	D_ASSERT(false); // this should never be called
 }
 
+void ColumnWriterStatistics::Merge(const ColumnWriterStatistics &other) {
+	// an accumulator that tracks statistics must fold them in, or the column chunk statistics would be lost
+	D_ASSERT(!HasStats());
+}
+
+int ColumnWriterStatistics::CompareMin(const ColumnWriterStatistics &other) const {
+	return 0;
+}
+
+int ColumnWriterStatistics::CompareMax(const ColumnWriterStatistics &other) const {
+	return 0;
+}
+
 //===--------------------------------------------------------------------===//
 // ColumnWriter
 //===--------------------------------------------------------------------===//
@@ -123,6 +136,25 @@ ColumnWriter::ColumnWriter(ParquetWriter &writer, ParquetColumnSchema &&column_s
 	can_have_nulls = column_schema.repetition_type == duckdb_parquet::FieldRepetitionType::OPTIONAL;
 }
 ColumnWriter::~ColumnWriter() {
+}
+
+void ColumnWriter::MarkRepetitionRequired() {
+	if (column_schema.repetition_type == duckdb_parquet::FieldRepetitionType::REQUIRED) {
+		return;
+	}
+	D_ASSERT(column_schema.repetition_type == duckdb_parquet::FieldRepetitionType::OPTIONAL);
+	D_ASSERT(can_have_nulls);
+	column_schema.repetition_type = duckdb_parquet::FieldRepetitionType::REQUIRED;
+	can_have_nulls = false;
+	DecrementMaxDefineRecursive();
+}
+
+void ColumnWriter::DecrementMaxDefineRecursive() {
+	D_ASSERT(column_schema.max_define > 0);
+	column_schema.max_define--;
+	for (auto &child : child_writers) {
+		child->DecrementMaxDefineRecursive();
+	}
 }
 
 bool ColumnWriter::TryExportPreparedShreddingType(ShreddingType &result) const {
@@ -146,67 +178,31 @@ bool ColumnWriter::TryExportPreparedShreddingType(ShreddingType &result) const {
 ColumnWriterState::~ColumnWriterState() {
 }
 
+int32_t ColumnWriter::PageHeaderSize(idx_t size, const char *size_name) {
+	if (size > idx_t(NumericLimits<int32_t>::Maximum())) {
+		throw InvalidInputException("Parquet writer: the %s page size %llu exceeds the maximum of %d bytes", size_name,
+		                            size, NumericLimits<int32_t>::Maximum());
+	}
+	return NumericCast<int32_t>(size);
+}
+
 void ColumnWriter::CompressPage(MemoryStream &temp_writer, size_t &compressed_size, data_ptr_t &compressed_data,
                                 AllocatedData &compressed_buf) {
-	switch (writer.GetCodec()) {
-	case CompressionCodec::UNCOMPRESSED:
+	if (writer.GetCodec() == CompressionCodec::UNCOMPRESSED) {
 		compressed_size = temp_writer.GetPosition();
 		compressed_data = temp_writer.GetData();
-		break;
-
-	case CompressionCodec::SNAPPY: {
-		compressed_size = duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_snappy::RawCompress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		                           char_ptr_cast(compressed_buf.get()), &compressed_size);
-		compressed_data = compressed_buf.get();
-		D_ASSERT(compressed_size <= duckdb_snappy::MaxCompressedLength(temp_writer.GetPosition()));
-		break;
+		PageHeaderSize(compressed_size, "compressed");
+		return;
 	}
-	case CompressionCodec::LZ4_RAW: {
-		compressed_size = duckdb_lz4::LZ4_compressBound(UnsafeNumericCast<int32_t>(temp_writer.GetPosition()));
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_lz4::LZ4_compress_default(
-		    const_char_ptr_cast(temp_writer.GetData()), char_ptr_cast(compressed_buf.get()),
-		    UnsafeNumericCast<int32_t>(temp_writer.GetPosition()), UnsafeNumericCast<int32_t>(compressed_size));
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::GZIP: {
-		MiniZStream s;
-		compressed_size = s.MaxCompressedLength(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		s.Compress(const_char_ptr_cast(temp_writer.GetData()), temp_writer.GetPosition(),
-		           char_ptr_cast(compressed_buf.get()), &compressed_size);
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::ZSTD: {
-		compressed_size = duckdb_zstd::ZSTD_compressBound(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		compressed_size = duckdb_zstd::ZSTD_compress((void *)compressed_buf.get(), compressed_size,
-		                                             (const void *)temp_writer.GetData(), temp_writer.GetPosition(),
-		                                             UnsafeNumericCast<int32_t>(writer.CompressionLevel()));
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	case CompressionCodec::BROTLI: {
-		compressed_size = duckdb_brotli::BrotliEncoderMaxCompressedSize(temp_writer.GetPosition());
-		compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(compressed_size);
-		duckdb_brotli::BrotliEncoderCompress(BROTLI_DEFAULT_QUALITY, BROTLI_DEFAULT_WINDOW, BROTLI_DEFAULT_MODE,
-		                                     temp_writer.GetPosition(), temp_writer.GetData(), &compressed_size,
-		                                     compressed_buf.get());
-		compressed_data = compressed_buf.get();
-		break;
-	}
-	default:
-		throw InternalException("Unsupported codec for Parquet Writer");
-	}
-
-	if (compressed_size > idx_t(NumericLimits<int32_t>::Maximum())) {
-		throw InternalException("Parquet writer: %d compressed page size out of range for type integer",
-		                        temp_writer.GetPosition());
-	}
+	auto compressor = writer.TakePageCompressor();
+	auto compressed = compressor->Compress(temp_writer.GetData(), temp_writer.GetPosition());
+	compressed_size = compressed.GetSize();
+	PageHeaderSize(compressed_size, "compressed");
+	compressed_buf = BufferAllocator::Get(writer.GetContext()).Allocate(MaxValue<idx_t>(compressed_size, 1));
+	memcpy(compressed_buf.get(), compressed.GetData(), compressed_size);
+	compressed_data = compressed_buf.get();
+	compressor->Release();
+	writer.ReturnPageCompressor(std::move(compressor));
 }
 
 void ColumnWriter::HandleRepeatLevels(ColumnWriterState &state, ColumnWriterState *parent, idx_t count) const {
@@ -300,7 +296,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	}
 
 	if (type.id() == LogicalTypeId::VARIANT) {
-		const bool is_shredded = shredding_type != nullptr;
+		const bool is_shredded = shredding_type && shredding_type->type.id() != LogicalTypeId::SQLNULL &&
+		                         shredding_type->type.id() != LogicalTypeId::ANY;
 
 		//! Build the child types for the Parquet VARIANT
 		child_list_t<LogicalType> child_types;
@@ -308,10 +305,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		child_types.emplace_back("value", LogicalType::BLOB);
 		if (is_shredded) {
 			auto &typed_value_type = shredding_type->type;
-			if (typed_value_type.id() != LogicalTypeId::SQLNULL) {
-				child_types.emplace_back("typed_value",
-				                         VariantColumnWriter::TransformTypedValueRecursive(typed_value_type));
-			}
+			child_types.emplace_back("typed_value",
+			                         VariantColumnWriter::TransformTypedValueRecursive(typed_value_type));
 		}
 
 		//! Construct the column schema
@@ -351,7 +346,7 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			                                              max_define + 1, is_optional));
 		}
 		return make_uniq<VariantColumnWriter>(writer, std::move(variant_column), path_in_schema,
-		                                      std::move(child_writers));
+		                                      std::move(child_writers), !shredding_type);
 	}
 
 	if (StructType::IsStruct(type.id()) || type.id() == LogicalTypeId::UNION) {
@@ -365,8 +360,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		}
 
 		// construct the child schemas recursively
-		// TUPLE children have empty names - NamedChildren synthesizes positional ones for a valid Parquet schema
-		auto child_types = TupleType::NamedChildren(type);
+		// only STRUCT members keep their names (an empty name included) - TUPLE and UNION members get positional ones
+		auto child_types =
+		    type.id() == LogicalTypeId::STRUCT ? StructType::GetChildTypes(type) : TupleType::NamedChildren(type);
 		vector<unique_ptr<ColumnWriter>> child_writers;
 		child_writers.reserve(child_types.size());
 		for (idx_t child_idx = 0; child_idx < child_types.size(); child_idx++) {
@@ -407,10 +403,7 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		path_in_schema.push_back("key_value");
 
 		// construct the child types recursively
-		child_list_t<LogicalType> key_value;
-		key_value.reserve(2);
-		key_value.emplace_back("key", MapType::KeyType(type));
-		key_value.emplace_back("value", MapType::ValueType(type));
+		auto key_value = LogicalType::GetNamedChildTypes(type);
 		auto key_value_type = LogicalType::STRUCT(key_value);
 
 		auto map_column =
@@ -478,11 +471,13 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		return make_uniq<StandardColumnWriter<dtime_tz_t, int64_t, ParquetTimeTZOperator>>(writer, std::move(schema),
 		                                                                                   path_in_schema);
 	case LogicalTypeId::HUGEINT:
-		return make_uniq<StandardColumnWriter<hugeint_t, double, ParquetHugeintOperator>>(writer, std::move(schema),
-		                                                                                  path_in_schema);
+		return make_uniq<
+		    StandardColumnWriter<hugeint_t, ParquetHugeintDecimalTargetType, ParquetHugeintDecimalOperator>>(
+		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::UHUGEINT:
-		return make_uniq<StandardColumnWriter<uhugeint_t, double, ParquetUhugeintOperator>>(writer, std::move(schema),
-		                                                                                    path_in_schema);
+		return make_uniq<
+		    StandardColumnWriter<uhugeint_t, ParquetHugeintDecimalTargetType, ParquetHugeintDecimalOperator>>(
+		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ_NS:
 		if (parquet_write_timestamp_as_int96) {
@@ -520,6 +515,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 			return make_uniq<StandardColumnWriter<int32_t, int32_t>>(writer, std::move(schema), path_in_schema);
 		case PhysicalType::INT64:
 			return make_uniq<StandardColumnWriter<int64_t, int64_t>>(writer, std::move(schema), path_in_schema);
+		case PhysicalType::VARCHAR:
+			// wide decimal stored as a BIGNUM blob
+			return make_uniq<WideDecimalColumnWriter>(writer, std::move(schema), path_in_schema);
 		default:
 			return make_uniq<FixedDecimalColumnWriter>(writer, std::move(schema), path_in_schema);
 		}
@@ -529,6 +527,9 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 	case LogicalTypeId::GEOMETRY:
 		return make_uniq<StandardColumnWriter<string_t, string_t, ParquetGeometryOperator>>(writer, std::move(schema),
 		                                                                                    path_in_schema);
+	case LogicalTypeId::GEOGRAPHY:
+		return make_uniq<StandardColumnWriter<string_t, string_t, ParquetGeographyOperator>>(writer, std::move(schema),
+		                                                                                     path_in_schema);
 	case LogicalTypeId::VARCHAR:
 		return make_uniq<StandardColumnWriter<string_t, string_t, ParquetStringOperator>>(writer, std::move(schema),
 		                                                                                  path_in_schema);
@@ -536,7 +537,8 @@ unique_ptr<ColumnWriter> ColumnWriter::CreateWriterRecursive(ClientContext &cont
 		return make_uniq<StandardColumnWriter<hugeint_t, ParquetUUIDTargetType, ParquetUUIDOperator>>(
 		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::INTERVAL:
-		return make_uniq<StandardColumnWriter<interval_t, ParquetIntervalTargetType, ParquetIntervalOperator>>(
+		return make_uniq<
+		    StandardColumnWriter<interval_no_normalize, ParquetIntervalTargetType, ParquetIntervalOperator>>(
 		    writer, std::move(schema), path_in_schema);
 	case LogicalTypeId::ENUM:
 		return make_uniq<EnumColumnWriter>(writer, std::move(schema), path_in_schema);
@@ -588,6 +590,11 @@ hash_t Hash(ParquetIntervalTargetType val) {
 template <>
 hash_t Hash(ParquetUUIDTargetType val) {
 	return Hash(const_char_ptr_cast(val.bytes), ParquetUUIDTargetType::PARQUET_UUID_SIZE);
+}
+
+template <>
+hash_t Hash(ParquetHugeintDecimalTargetType val) {
+	return Hash(const_char_ptr_cast(val.bytes), ParquetHugeintDecimalTargetType::PARQUET_SIZE);
 }
 
 template <>

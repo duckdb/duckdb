@@ -1,7 +1,5 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
-#include "tpch_extension.hpp"
-#include "duckdb/main/pending_query_result.hpp"
 
 #include <chrono>
 #include <iostream>
@@ -10,7 +8,6 @@
 using namespace duckdb;
 
 TEST_CASE("Test TPC-H SF0.01 using streaming api", "[tpch][.]") {
-	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);
 	Connection con(db);
 	double sf = 0.01;
@@ -19,14 +16,17 @@ TEST_CASE("Test TPC-H SF0.01 using streaming api", "[tpch][.]") {
 	}
 
 	REQUIRE_NO_FAIL(con.Query("CALL dbgen(sf=" + to_string(sf) + ")"));
+	auto answers = con.Query("SELECT answer FROM tpch_answers() WHERE scale_factor = 0.01 ORDER BY query_nr");
+	REQUIRE_NO_FAIL(*answers);
+	REQUIRE(answers->Collection().Count() == 22);
 
 	for (idx_t tpch_num = 1; tpch_num <= 22; tpch_num++) {
-		result = con.SendQuery("pragma tpch(" + to_string(tpch_num) + ");");
+		auto stream = OpenStream(con, "pragma tpch(" + to_string(tpch_num) + ", sf=0.01);");
 
-		duckdb::ColumnDataCollection collection(duckdb::Allocator::DefaultAllocator(), result->GetTypes());
+		duckdb::ColumnDataCollection collection(duckdb::Allocator::DefaultAllocator(), stream->GetTypes());
 
 		while (true) {
-			auto chunk = result->Fetch();
+			auto chunk = stream->Fetch();
 			if (chunk) {
 				collection.Append(*chunk);
 			} else {
@@ -34,7 +34,7 @@ TEST_CASE("Test TPC-H SF0.01 using streaming api", "[tpch][.]") {
 			}
 		}
 
-		COMPARE_CSV_COLLECTION(collection, TpchExtension::GetAnswer(sf, tpch_num), true);
+		COMPARE_CSV_COLLECTION(collection, answers->Collection().GetValue(0, tpch_num - 1).ToString(), true);
 	}
 }
 
@@ -49,14 +49,14 @@ TEST_CASE("Test TPC-H dbgen progress", "[tpch][progress-bar][.]") {
 	REQUIRE_NO_FAIL(con.Query("PRAGMA progress_bar_time=1"));
 	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_print_progress_bar"));
 
-	auto pending = con.PendingQuery("CALL dbgen(sf=0.01, suffix='_progress')");
+	auto pending = con.Submit("CALL dbgen(sf=0.01, suffix='_progress')");
 	double previous_percentage = -1;
 	bool saw_intermediate_progress = false;
 	bool saw_progress_before_ready = false;
 
 	while (true) {
 		auto state = pending->ExecuteTask();
-		auto result_ready = PendingQueryResult::IsResultReady(state);
+		auto result_ready = IsObservable(state);
 		auto query_progress = con.context->GetQueryProgress();
 		auto percentage = query_progress.GetPercentage();
 		if (percentage >= 0) {
@@ -76,12 +76,13 @@ TEST_CASE("Test TPC-H dbgen progress", "[tpch][progress-bar][.]") {
 		if (result_ready) {
 			break;
 		}
-		if (state == PendingExecutionResult::BLOCKED) {
+		if (state == QueryResultState::BLOCKED) {
 			pending->WaitForTask();
 		}
 	}
 
-	auto result = pending->Execute();
+	pending->Complete();
+	auto &result = pending;
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(saw_intermediate_progress);
 	REQUIRE(saw_progress_before_ready);
@@ -98,13 +99,13 @@ TEST_CASE("Test TPC-H dbgen parallel progress does not finish early", "[tpch][pr
 	REQUIRE_NO_FAIL(con.Query("PRAGMA progress_bar_time=1"));
 	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_print_progress_bar"));
 
-	auto pending = con.PendingQuery("CALL dbgen(sf=0.01, suffix='_progress_parallel')");
+	auto pending = con.Submit("CALL dbgen(sf=0.01, suffix='_progress_parallel')");
 	bool saw_progress_before_ready = false;
 	bool saw_finished_progress_before_ready = false;
 
 	while (true) {
 		auto state = pending->ExecuteTask();
-		auto result_ready = PendingQueryResult::IsResultReady(state);
+		auto result_ready = IsObservable(state);
 		auto query_progress = con.context->GetQueryProgress();
 		auto percentage = query_progress.GetPercentage();
 		if (percentage >= 0 && !result_ready) {
@@ -116,12 +117,13 @@ TEST_CASE("Test TPC-H dbgen parallel progress does not finish early", "[tpch][pr
 		if (result_ready) {
 			break;
 		}
-		if (state == PendingExecutionResult::BLOCKED) {
+		if (state == QueryResultState::BLOCKED) {
 			pending->WaitForTask();
 		}
 	}
 
-	auto result = pending->Execute();
+	pending->Complete();
+	auto &result = pending;
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(!saw_finished_progress_before_ready);
 	REQUIRE(saw_progress_before_ready);
@@ -138,12 +140,13 @@ TEST_CASE("Test TPC-H dbgen rollback after interrupted optimistic write", "[tpch
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=4"));
 	REQUIRE_NO_FAIL(con.Query("SET write_buffer_row_group_count=1"));
 
-	auto pending = con.PendingQuery("CALL dbgen(sf=1, suffix='_interrupted')");
+	auto pending = con.Submit("CALL dbgen(sf=1, suffix='_interrupted')");
 	auto state = pending->ExecuteTask();
-	REQUIRE(!PendingQueryResult::IsResultReady(state));
+	REQUIRE(!IsObservable(state));
 
 	con.Interrupt();
-	auto result = pending->Execute();
+	pending->Complete();
+	auto &result = pending;
 	REQUIRE(result->HasError());
 	con.context->ClearInterrupt();
 

@@ -1,3 +1,6 @@
+#include "duckdb/common/vector/constant_vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "core_functions/scalar/struct_functions.hpp"
@@ -67,8 +70,8 @@ static unique_ptr<FunctionData> StructKeysBind(BindScalarFunctionInput &input) {
 }
 
 ScalarFunction StructKeysFun::GetFunction() {
-	ScalarFunction func({LogicalTypeId::ANY}, LogicalType::LIST(LogicalType::VARCHAR), StructKeysFunction,
-	                    StructKeysBind);
+	ScalarFunction func({}, LogicalType::LIST(LogicalType::VARCHAR), StructKeysFunction, StructKeysBind);
+	func.GetSignature().AddParameter("struct", LogicalTypeId::ANY);
 	return func;
 }
 

@@ -150,6 +150,8 @@ struct TupleDataChunkState {
 struct SortKeyPayloadState {
 	TupleDataChunkState &sort_key_chunk_state;
 	SortKeyType sort_key_type;
+	idx_t begin = 0;
+	idx_t end = STANDARD_VECTOR_SIZE;
 };
 
 struct TupleDataAppendState {
@@ -162,6 +164,17 @@ struct TupleDataScanState {
 	TupleDataChunkState chunk_state;
 	idx_t segment_index = DConstants::INVALID_INDEX;
 	idx_t chunk_index = DConstants::INVALID_INDEX;
+
+	//! Restart the same layout, releasing pins and chunk references while retaining scan buffers.
+	void Restart(TupleDataPinProperties properties) {
+		pin_state.Reset();
+		pin_state.properties = properties;
+		chunk_state.chunk_lock = nullptr;
+		chunk_state.chunk_parts.clear();
+		chunk_state.chunk_part_indices.clear();
+		segment_index = 0;
+		chunk_index = 0;
+	}
 
 	void Reset() {
 		pin_state.Reset();

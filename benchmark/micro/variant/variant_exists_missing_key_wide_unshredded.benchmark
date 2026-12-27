@@ -1,0 +1,21 @@
+# name: benchmark/micro/variant/variant_exists_missing_key_wide_unshredded.benchmark
+# description: variant_exists of a missing key over a wide unshredded VARIANT object column
+# group: [variant]
+
+name variant_exists_missing_key_wide_unshredded
+group variant
+storage persistent v2.0.0
+require json
+
+cache variant_wide_unshredded.duckdb
+
+load
+SET variant_minimum_shredding_size = -1;
+CREATE TABLE tbl AS SELECT ('{' || array_to_string(list_transform(range(64), lambda k: '"k' || k || '": ' || (i + k)), ', ') || '}')::JSON::VARIANT AS v FROM range(1000000) t(i);
+CHECKPOINT;
+
+run
+SELECT count_if(variant_exists(v, 'missing')) FROM tbl;
+
+result I
+0

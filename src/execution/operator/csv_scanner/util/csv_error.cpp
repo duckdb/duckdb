@@ -1,4 +1,6 @@
 #include "duckdb/execution/operator/csv_scanner/csv_error.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
@@ -18,7 +20,8 @@ LinesPerBoundary::LinesPerBoundary(idx_t boundary_idx_p, idx_t lines_in_batch_p)
     : boundary_idx(boundary_idx_p), lines_in_batch(lines_in_batch_p) {
 }
 
-CSVErrorHandler::CSVErrorHandler(bool ignore_errors_p) : ignore_errors(ignore_errors_p) {
+CSVErrorHandler::CSVErrorHandler(bool ignore_errors_p, bool store_ignored_errors_p)
+    : ignore_errors(ignore_errors_p), store_ignored_errors(store_ignored_errors_p) {
 }
 
 void CSVErrorHandler::ThrowError(const CSVError &csv_error) {
@@ -48,7 +51,7 @@ void CSVErrorHandler::ThrowError(const CSVError &csv_error) {
 	} else {
 		error << error_to_throw.full_error_message;
 	}
-	switch (csv_error.type) {
+	switch (error_to_throw.type) {
 	case CAST_ERROR:
 		throw ConversionException(error.str());
 	case COLUMN_NAME_TYPE_MISMATCH:
@@ -62,8 +65,15 @@ void CSVErrorHandler::ThrowError(const CSVError &csv_error) {
 
 void CSVErrorHandler::Error(const CSVError &csv_error, bool force_error) {
 	lock_guard<mutex> parallel_lock(main_mutex);
-	if (!force_error && (ignore_errors || (PrintLineNumber(csv_error) && !CanGetLine(csv_error.GetBoundaryIndex())))) {
-		// We store this error, we can't throw it now, or we are ignoring it
+	if (!force_error && ignore_errors) {
+		// We are ignoring this error - it is only kept if something (e.g. the rejects table) will read it
+		if (store_ignored_errors) {
+			errors.push_back(csv_error);
+		}
+		return;
+	}
+	if (!force_error && PrintLineNumber(csv_error) && !CanGetLine(csv_error.GetBoundaryIndex())) {
+		// We store this error, we can't throw it now
 		errors.push_back(csv_error);
 		return;
 	}
@@ -186,7 +196,7 @@ string CSVErrorTypeToEnum(CSVErrorType type) {
 
 void CSVErrorHandler::FillRejectsTable(InternalAppender &errors_appender, const idx_t file_idx, const idx_t scan_idx,
                                        const CSVFileScan &file, CSVRejectsTable &rejects,
-                                       const MultiFileBindData &bind_data, const idx_t limit) {
+                                       const vector<Identifier> &column_names, const idx_t limit) {
 	lock_guard<mutex> parallel_lock(main_mutex);
 	// We first insert the file into the file scans table
 	for (auto &error : file.error_handler->errors) {
@@ -232,15 +242,15 @@ void CSVErrorHandler::FillRejectsTable(InternalAppender &errors_appender, const 
 				errors_appender.Append(Value());
 				break;
 			case CSVErrorType::TOO_FEW_COLUMNS:
-				if (col_idx + 1 < bind_data.names.size()) {
-					errors_appender.Append(string_t(bind_data.names[col_idx + 1].GetIdentifierName()));
+				if (col_idx + 1 < column_names.size()) {
+					errors_appender.Append(string_t(column_names[col_idx + 1].GetIdentifierName()));
 				} else {
 					errors_appender.Append(Value());
 				}
 				break;
 			default:
-				if (col_idx < bind_data.names.size()) {
-					errors_appender.Append(string_t(bind_data.names[col_idx].GetIdentifierName()));
+				if (col_idx < column_names.size()) {
+					errors_appender.Append(string_t(column_names[col_idx].GetIdentifierName()));
 				} else {
 					errors_appender.Append(Value());
 				}
@@ -334,8 +344,8 @@ CSVError CSVError::CastError(const CSVReaderOptions &options, const string &colu
 	if (!options.WasTypeManuallySet(column_idx)) {
 		how_to_fix_it << "This type was auto-detected from the CSV file." << '\n';
 		how_to_fix_it << "Possible solutions:" << '\n';
-		how_to_fix_it << "* Override the type for this column manually by setting the type explicitly, e.g., types={'"
-		              << column_name << "': 'VARCHAR'}" << '\n';
+		how_to_fix_it << "* Override the type for this column manually by setting the type explicitly, e.g., types={"
+		              << SQLString::ToString(column_name) << ": 'VARCHAR'}" << '\n';
 		how_to_fix_it
 		    << "* Set the sample size to a larger value to enable the auto-detection to scan more values, e.g., "
 		       "sample_size=-1"
@@ -374,11 +384,12 @@ CSVError CSVError::InvalidState(const CSVReaderOptions &options, idx_t current_c
 	error << "The CSV Parser state machine reached an invalid state.\nThis can happen when is not possible to parse "
 	         "your CSV File with the given options, or the CSV File is not RFC 4180 compliant ";
 	std::ostringstream how_to_fix_it;
-	if (options.dialect_options.state_machine_options.strict_mode.GetValue()) {
-		how_to_fix_it << "Possible fixes:" << '\n';
-		how_to_fix_it << "* Disable the parser's strict mode (strict_mode=false) to allow reading rows that do not "
-		                 "comply with the CSV standard."
-		              << '\n';
+	how_to_fix_it << "Possible fixes:" << '\n';
+	if (!options.dialect_options.state_machine_options.new_line_terminators.IsSetByUser()) {
+		how_to_fix_it << "* Accept every line break as a record boundary (new_line=['\\n', '\\r', '\\r\\n'])" << '\n';
+	}
+	if (!options.dialect_options.state_machine_options.allow_unescaped_quotes.IsSetByUser()) {
+		how_to_fix_it << "* Tolerate content after a closing quote (unescaped_quote='ignore')" << '\n';
 	}
 	return CSVError(error.str(), INVALID_STATE, current_column, csv_row, error_info, row_byte_position, byte_position,
 	                options, how_to_fix_it.str(), current_path);
@@ -410,11 +421,6 @@ CSVError CSVError::HeaderSniffingError(const CSVReaderOptions &options, const ve
 
 	// 3. Suggest how to fix it!
 	error << "Possible fixes:" << '\n';
-	if (options.dialect_options.state_machine_options.strict_mode.GetValue()) {
-		error << "* Disable the parser's strict mode (strict_mode=false) to allow reading rows that do not comply with "
-		         "the CSV standard."
-		      << '\n';
-	}
 	// header
 	if (!options.dialect_options.header.IsSetByUser()) {
 		error << "* Set header (header = true) if your CSV has a header, or (header = false) if it doesn't" << '\n';
@@ -434,8 +440,8 @@ CSVError CSVError::HeaderSniffingError(const CSVReaderOptions &options, const ve
 		error << "* Enable ignore errors (ignore_errors=true) to ignore potential errors" << '\n';
 	}
 	// null_padding
-	if (!options.null_padding) {
-		error << "* Enable null padding (null_padding=true) to pad missing columns with NULL values" << '\n';
+	if (!options.null_padding.GetValue()) {
+		error << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 
 	return CSVError(error.str(), SNIFFING, {});
@@ -460,13 +466,6 @@ CSVError CSVError::SniffingError(const CSVReaderOptions &options, const string &
 	error << "Encoding: " << options.encoding << '\n';
 	// 3. Suggest how to fix it!
 	error << "Possible fixes:" << '\n';
-	// 3.0 Inform the user about the strict_mode
-	// 3.1 Inform the reader of the dialect
-	if (options.dialect_options.state_machine_options.strict_mode.GetValue()) {
-		error << "* Disable the parser's strict mode (strict_mode=false) to allow reading rows that do not comply with "
-		         "the CSV standard."
-		      << '\n';
-	}
 	if (options.columns_set) {
 		// If columns are set, suggest to either unset it or validate that it matches the schema
 		error << "* Columns are set as: \"" << set_columns.ToString() << "\", and they contain: " << set_columns.Size()
@@ -513,8 +512,8 @@ CSVError CSVError::SniffingError(const CSVReaderOptions &options, const string &
 		error << "* Enable ignore errors (ignore_errors=true) to ignore potential errors" << '\n';
 	}
 	// 3.4 null_padding
-	if (!options.null_padding) {
-		error << "* Enable null padding (null_padding=true) to pad missing columns with NULL values" << '\n';
+	if (!options.null_padding.GetValue()) {
+		error << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 	error << "* Check you are using the correct file compression, otherwise set it (e.g., compression = \'zstd\')"
 	      << '\n';
@@ -542,10 +541,8 @@ CSVError CSVError::UnterminatedQuotesError(const CSVReaderOptions &options, idx_
 	error << "Value with unterminated quote found." << '\n';
 	std::ostringstream how_to_fix_it;
 	how_to_fix_it << "Possible fixes:" << '\n';
-	if (options.dialect_options.state_machine_options.strict_mode.GetValue()) {
-		how_to_fix_it << "* Disable the parser's strict mode (strict_mode=false) to allow reading rows that do not "
-		                 "comply with the CSV standard."
-		              << '\n';
+	if (!options.dialect_options.state_machine_options.unterminated_quote.IsSetByUser()) {
+		how_to_fix_it << "* Read a quote that is never closed as a value (unterminated_quote='value')" << '\n';
 	}
 	how_to_fix_it << "* Enable ignore errors (ignore_errors=true) to skip this row" << '\n';
 	how_to_fix_it << "* Set quote to empty or to a different value (e.g., quote=\'\')" << '\n';
@@ -560,13 +557,11 @@ CSVError CSVError::IncorrectColumnAmountError(const CSVReaderOptions &options, i
 	// We don't have a fix for this
 	std::ostringstream how_to_fix_it;
 	how_to_fix_it << "Possible fixes:" << '\n';
-	if (options.dialect_options.state_machine_options.strict_mode.GetValue()) {
-		how_to_fix_it << "* Disable the parser's strict mode (strict_mode=false) to allow reading rows that do not "
-		                 "comply with the CSV standard."
-		              << '\n';
+	if (actual_columns >= options.dialect_options.num_cols && !options.column_count_mismatch.IsSetByUser()) {
+		how_to_fix_it << "* Ignore the fields beyond the last column (column_count_mismatch='truncate')" << '\n';
 	}
-	if (!options.null_padding) {
-		how_to_fix_it << "* Enable null padding (null_padding=true) to replace missing values with NULL" << '\n';
+	if (!options.null_padding.GetValue()) {
+		how_to_fix_it << "* Replace missing values with NULL (column_count_mismatch='pad')" << '\n';
 	}
 	if (!options.ignore_errors.GetValue()) {
 		how_to_fix_it << "* Enable ignore errors (ignore_errors=true) to skip this row" << '\n';

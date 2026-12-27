@@ -1,3 +1,5 @@
+#include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "utf8proc_wrapper.hpp"
@@ -15,7 +17,10 @@ struct NFCNormalizeOperator {
 			return input;
 		}
 		auto normalized_str = Utf8Proc::Normalize(input_data, input_length);
-		D_ASSERT(normalized_str);
+		if (!normalized_str) {
+			// invalid UTF-8
+			return input;
+		}
 		auto result_str = heap.AddString(normalized_str);
 		free(normalized_str);
 		return result_str;
@@ -32,7 +37,9 @@ void NFCNormalizeFunction(DataChunk &args, ExpressionState &state, Vector &resul
 } // namespace
 
 ScalarFunction NFCNormalizeFun::GetFunction() {
-	return ScalarFunction("nfc_normalize", {LogicalType::VARCHAR}, LogicalType::VARCHAR, NFCNormalizeFunction);
+	ScalarFunction fun("nfc_normalize", {}, LogicalType::VARCHAR, NFCNormalizeFunction);
+	fun.GetSignature().AddParameter("string", LogicalType::VARCHAR);
+	return fun;
 }
 
 } // namespace duckdb

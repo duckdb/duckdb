@@ -1,7 +1,9 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/platform.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <cstdint>
 
@@ -80,6 +82,9 @@ const char *DuckDB::ReleaseCodename() {
 	}
 	if (StringUtil::StartsWith(DUCKDB_VERSION, "v2.0.")) {
 		return "Cyanoptera";
+	}
+	if (StringUtil::StartsWith(DUCKDB_VERSION, "v2.1.")) {
+		return "Islandica";
 	}
 	// add new version names here
 

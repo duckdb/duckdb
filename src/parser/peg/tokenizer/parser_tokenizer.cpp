@@ -3,12 +3,7 @@
 
 namespace duckdb {
 
-static bool IsEmptyQuotedIdentifier(const string &sql, idx_t start, idx_t end, TokenType type) {
-	return type == TokenType::IDENTIFIER && end == start + 2 && sql.substr(start, 2) == "\"\"";
-}
-
-ParserTokenizerBehavior::ParserTokenizerBehavior(const string &sql, vector<MatcherToken> &tokens)
-    : TokenizerBehavior(sql, tokens) {
+ParserTokenizerBehavior::ParserTokenizerBehavior(const string &sql) : TokenizerBehavior(sql) {
 }
 
 void ParserTokenizerBehavior::PushToken(idx_t start, idx_t end, TokenType type, bool unterminated) {
@@ -17,10 +12,14 @@ void ParserTokenizerBehavior::PushToken(idx_t start, idx_t end, TokenType type, 
 		throw ParserException::SyntaxError(sql, "unterminated /* comment at or near \"" + comment + "\"",
 		                                   optional_idx(start));
 	}
-	if (IsEmptyQuotedIdentifier(sql, start, end, type)) {
-		throw ParserException::SyntaxError(sql, "zero-length delimited identifier", optional_idx(start));
-	}
 	TokenizerBehavior::PushToken(start, end, type, unterminated);
+}
+
+void ParserTokenizerBehavior::PushWordToken(idx_t start, idx_t end, TokenType type, const GrammarLiteralTable &table,
+                                            LiteralInfo info) {
+	// a word is neither a comment nor a quoted identifier, so none of the PushToken checks apply
+	D_ASSERT(start < end && (type == TokenType::KEYWORD || type == TokenType::IDENTIFIER));
+	EmplaceToken(start, end, type).SetLiteralInfo(table, info);
 }
 
 void ParserTokenizerBehavior::OnStatementEnd(idx_t pos) {
