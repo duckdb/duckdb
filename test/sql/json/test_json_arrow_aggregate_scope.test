@@ -66,6 +66,50 @@ SELECT (SELECT max(list_transform([4], lambda j: j + 1)[1])) FROM t;
 5
 5
 
+# A JSON field of a lambda parameter does not capture an unrelated column x.
+query I
+SELECT (SELECT sum([(x.v -> 'n')::INTEGER FOR x IN [{'v': '{"n": 4}'::JSON}]][1]))
+FROM (VALUES (1), (2)) t(x);
+----
+4
+4
+
+query I
+SELECT (SELECT 1 FROM (VALUES (1)) s(x)
+        WHERE max(list_transform([y], lambda x: (x.v -> 'a')::INTEGER)[1]) = 20)
+FROM (VALUES ({'v': '{"a": 10}'::JSON}), ({'v': '{"a": 20}'::JSON})) t(y);
+----
+1
+
+# The left operand can also be a row of lambda fields.
+query I
+SELECT (SELECT sum([((x.v, x.w) -> '$[0]')::INT FOR x IN [{'v': 4, 'w': 5}]][1]))
+FROM (VALUES (1), (2)) t(x);
+----
+4
+4
+
+# The path still captures the outer column, even when the input is a lambda field.
+query I
+SELECT (SELECT sum([(x.obj.v -> k)::INT FOR x IN [{'obj': {'v': '{"a":4,"b":5}'::JSON}}]][1]))
+FROM (VALUES ('a'), ('b')) t(k);
+----
+9
+
+# A genuine enclosing table reference still determines the aggregate owner.
+query I
+SELECT (SELECT sum(list_transform([1], lambda t: (t.j -> 'a')::INT)[1]))
+FROM (VALUES ('{"a":2}'::JSON), ('{"a":5}'::JSON)) t(j);
+----
+7
+
+statement error
+SELECT (SELECT 1 FROM (VALUES ('{"a":1}'::JSON)) x(v)
+        WHERE max(list_transform([y], lambda x: (x.v -> 'a')::INTEGER)[1]) = 20)
+FROM (VALUES ({'v': '{"a": 10}'::JSON}), ({'v': '{"a": 20}'::JSON})) t(y);
+----
+WHERE clause cannot contain aggregates
+
 # Dot-call receivers are implicit arguments before the lambda.
 query I
 SELECT (SELECT max(xs.list_transform(lambda j: j + 1)[1])) FROM (VALUES ([1]), ([2])) t(xs);

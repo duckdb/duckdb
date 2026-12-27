@@ -182,14 +182,16 @@ namespace {
 //! Only an arrow passed directly to a possible lambda slot can introduce parameters.
 class ScopeColumnCollector {
 public:
-	ScopeColumnCollector(unique_ptr<ColumnQualifier> qualifier_p, ClientContext &context)
-	    : qualifier(std::move(qualifier_p)), syntax(Settings::Get<LambdaSyntaxSetting>(context)) {
+	ScopeColumnCollector(ExpressionBinder &scope_p, ClientContext &context)
+	    : scope(scope_p), qualifier(scope.CreateColumnQualifier()),
+	      syntax(Settings::Get<LambdaSyntaxSetting>(context)) {
 	}
 
 	vector<const_reference<ColumnRefExpression>> columns;
 
 private:
 	enum class ArrowMode : uint8_t { JSON, LAMBDA };
+	ExpressionBinder &scope;
 	unique_ptr<ColumnQualifier> qualifier;
 	LambdaSyntax syntax;
 	vector<identifier_set_t> lambda_params;
@@ -204,6 +206,22 @@ private:
 		auto type = expr.Cast<LambdaExpression>().GetLambdaSyntaxType();
 		return type == LambdaSyntaxType::SINGLE_ARROW_STORAGE ||
 		       (type == LambdaSyntaxType::SINGLE_ARROW && syntax == LambdaSyntax::ENABLE_SINGLE_ARROW);
+	}
+
+	bool IsLambdaField(const ColumnRefExpression &ref) {
+		if (!ref.IsQualified() || !LambdaExpression::IsLambdaParameter(lambda_params, ref.ColumnNames()[0])) {
+			return false;
+		}
+		// A real table qualification can still bind if the parameter lacks the field.
+		if (qualifier->HasTableColumn(ref)) {
+			return false;
+		}
+		for (idx_t depth = 1; depth < scope.ScopeCount(); depth++) {
+			if (scope.ScopeAt(depth).CreateColumnQualifier()->HasTableColumn(ref)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	void CollectFunction(const FunctionExpression &function) {
@@ -256,13 +274,26 @@ public:
 		}
 		case ExpressionClass::LAMBDA: {
 			auto &lambda = expr.Cast<LambdaExpression>();
-			if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && mode == ArrowMode::JSON) {
+			const bool json =
+			    lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD && mode == ArrowMode::JSON;
+			if (json && lambda_params.empty()) {
 				break;
 			}
 			string error_message;
 			auto parameters = lambda.ExtractColumnRefExpressions(error_message);
 			if (!error_message.empty()) {
 				break;
+			}
+			if (json) {
+				// A JSON operand can be a single name or a row of names.
+				for (auto &column : parameters) {
+					auto &ref = column.get().Cast<ColumnRefExpression>();
+					if (!IsLambdaField(ref)) {
+						Collect(ref);
+					}
+				}
+				Collect(lambda.Right());
+				return;
 			}
 			lambda_params.emplace_back();
 			for (auto &parameter : parameters) {
@@ -289,7 +320,7 @@ public:
 } // namespace
 
 optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &aggregate, idx_t start) {
-	ScopeColumnCollector collector(CreateColumnQualifier(), context);
+	ScopeColumnCollector collector(*this, context);
 	for (auto &child : aggregate.GetArguments()) {
 		collector.Collect(child.GetExpression());
 	}
@@ -305,7 +336,7 @@ optional_idx ExpressionBinder::ResolveAggregateOwner(const FunctionExpression &a
 }
 
 optional_idx ExpressionBinder::ResolveExpressionOwner(const ParsedExpression &expr, idx_t start) {
-	ScopeColumnCollector collector(CreateColumnQualifier(), context);
+	ScopeColumnCollector collector(*this, context);
 	collector.Collect(expr);
 	return ResolveOwner(collector.columns, start);
 }

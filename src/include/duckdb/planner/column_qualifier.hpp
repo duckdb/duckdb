@@ -32,6 +32,8 @@ public:
 	//! Returns a qualified column reference from a column name
 	unique_ptr<ParsedExpression> QualifyColumnName(const ParsedExpression &expr, const Identifier &column_name,
 	                                               ErrorData &error);
+	//! Can a table in this scope supply the dotted name without falling back to an unqualified column?
+	bool HasTableColumn(const ColumnRefExpression &col_ref);
 	//! Resolve a dotted name, optionally treating its first component as a lambda parameter after table lookup.
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error,
 	                                                           bool lambda_parameter = false);
@@ -72,6 +74,8 @@ private:
 	vector<identifier_set_t> definite_lambda_params;
 
 private:
+	optional_ptr<Binding> FindTableColumn(const ColumnRefExpression &col_ref, idx_t &struct_extract_start,
+	                                      optional_ptr<ErrorData> best_error);
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
 	                                                                   ErrorData &error, idx_t &struct_extract_start,
 	                                                                   bool lambda_parameter);
