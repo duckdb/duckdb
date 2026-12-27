@@ -1,3 +1,4 @@
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
@@ -92,8 +93,9 @@ static const TYPE *CopyArrayElements(typename VectorIterator<VectorArrayType<TYP
 // of the same size as the input arrays.
 namespace {
 struct CrossProductOp {
+	//! Not inlined so that every row runs the same code - a vectorized copy can round differently
 	template <class TYPE>
-	static void Operation(const TYPE *lhs_data, const TYPE *rhs_data, TYPE *res_data, idx_t size) {
+	static DUCKDB_NOINLINE void Operation(const TYPE *lhs_data, const TYPE *rhs_data, TYPE *res_data, idx_t size) {
 		D_ASSERT(size == 3);
 
 		auto lx = lhs_data[0];
