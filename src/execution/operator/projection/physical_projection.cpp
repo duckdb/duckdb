@@ -31,6 +31,18 @@ PhysicalProjection::PhysicalProjection(PhysicalPlan &physical_plan, vector<Logic
 }
 
 void PhysicalProjection::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	bool only_references = true;
+	for (auto &expression : select_list) {
+		if (expression->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			only_references = false;
+			break;
+		}
+	}
+	if (only_references) {
+		// these columns only reference their input: nothing to allocate per query or to reset per batch
+		chunk.InitializeEmpty(types);
+		return;
+	}
 	vector<bool> initialize;
 	initialize.reserve(select_list.size());
 	for (auto &expression : select_list) {
