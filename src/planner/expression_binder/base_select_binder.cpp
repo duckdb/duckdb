@@ -96,8 +96,12 @@ bool BaseSelectBinder::MatchesGroupWithoutSubquery(const ParsedExpression &expr)
 	return !groups[group_index]->HasSubquery();
 }
 
-ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr) {
+ProjectionIndex BaseSelectBinder::TryBindGroup(const ParsedExpression &expr, bool match_constants) {
 	if (inside_aggregate) {
+		return ProjectionIndex();
+	}
+	if (!match_constants && expr.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		// a constant literal is not a reference to a constant grouping expression
 		return ProjectionIndex();
 	}
 	// first check the group alias map, if expr is a ColumnRefExpression
@@ -162,7 +166,7 @@ BindResult BaseSelectBinder::BindGroupingFunction(const OperatorExpression &op, 
 			// the groups are keyed by the qualified form, so qualify against this scope before matching
 			auto qualified = child->Copy();
 			ExpressionBinder::QualifyColumnNames(binder, qualified);
-			auto idx = TryBindGroup(*qualified);
+			auto idx = TryBindGroup(*qualified, true);
 			if (!idx.IsValid()) {
 				return BindResult(
 				    BinderException(op, "GROUPING child %s must be a grouping column", qualified->GetName()));

@@ -1,0 +1,81 @@
+# name: test/sql/aggregate/grouping_sets/issue_30193.test
+# description: Issue #30193: GROUPING SETS / ROLLUP over a constant literal replaced matching literals in other SELECT expressions with NULL
+# group: [grouping_sets]
+
+statement ok
+CREATE TABLE t(x BOOLEAN);
+
+statement ok
+INSERT INTO t VALUES (FALSE), (FALSE);
+
+statement ok
+CREATE TABLE i(v INTEGER);
+
+statement ok
+INSERT INTO i VALUES (7), (8);
+
+# a literal in the SELECT list is not a reference to an equal constant grouping expression
+
+query TT
+SELECT FALSE AS g, (BOOL_OR(x) IS FALSE) AS res FROM t GROUP BY GROUPING SETS ((1), ()) ORDER BY g NULLS LAST;
+----
+false	true
+NULL	true
+
+query TT
+SELECT FALSE AS g, (BOOL_OR(x) IS FALSE) AS res FROM t GROUP BY ROLLUP (1) ORDER BY g NULLS LAST;
+----
+false	true
+NULL	true
+
+query TT
+SELECT FALSE AS g, (BOOL_OR(x) IS FALSE) AS res FROM t GROUP BY CUBE (1) ORDER BY g NULLS LAST;
+----
+false	true
+NULL	true
+
+query TT
+SELECT FALSE AS g, (BOOL_OR(x) IS FALSE) AS res FROM t GROUP BY GROUPING SETS ((FALSE), ()) ORDER BY g NULLS LAST;
+----
+false	true
+false	true
+
+query ITT
+SELECT 1, 'a', COUNT(*) FROM i GROUP BY GROUPING SETS (('a'), ()) ORDER BY 3, 2 NULLS LAST;
+----
+1	a	2
+1	a	2
+
+query TR
+SELECT 1.5, COUNT(*) FROM i GROUP BY GROUPING SETS ((1.5), ()) ORDER BY 1 NULLS LAST;
+----
+1.5	2.0
+1.5	2.0
+
+query TR
+SELECT 1.5 + 0, COUNT(*) FROM i GROUP BY GROUPING SETS ((1.5), ()) ORDER BY 1 NULLS LAST;
+----
+1.5	2.0
+1.5	2.0
+
+query TR
+SELECT TRUE OR FALSE, COUNT(*) FROM i GROUP BY GROUPING SETS ((TRUE), ()) ORDER BY 1 NULLS LAST;
+----
+true	2
+true	2
+
+# GROUPING() keeps resolving a constant that is a grouping column
+
+query TTI
+SELECT 'a', COUNT(*), GROUPING('a') FROM i GROUP BY GROUPING SETS (('a'), ()) ORDER BY 3;
+----
+a	2	0
+a	2	1
+
+query TTTI
+SELECT 'a', 'b', COUNT(*), GROUPING('a') FROM i GROUP BY GROUPING SETS (('a'), ('b'), ()) ORDER BY GROUPING('a'), GROUPING('b');
+----
+a	b	2	0
+a	b	2	1
+a	b	2	1
+
