@@ -217,12 +217,12 @@ TEST_CASE("ConstantExpression::FromValue round-trips nested values", "[api]") {
 	                                                                        Value::DOUBLE(1), Value::DOUBLE(1)})}}));
 
 	// macro parameter defaults go through FromValue, so a named struct default keeps its name too
-	REQUIRE_NO_FAIL(con.Query(
-	    "CREATE MACRO box_default_type(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': 1.0}::box) AS typeof(b)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO box_default_type(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': "
+	                          "1.0}::box) AS typeof(b)"));
 	auto macro_result = con.Query("SELECT box_default_type()");
 	REQUIRE(CHECK_COLUMN(macro_result, 0, {"box"}));
-	REQUIRE_NO_FAIL(con.Query(
-	    "CREATE MACRO box_default_field(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': 1.0}::box) AS b.min_x"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO box_default_field(b := {'min_x': 0.0, 'min_y': 0.0, 'max_x': 1.0, 'max_y': "
+	                          "1.0}::box) AS b.min_x"));
 	REQUIRE_FAIL(con.Query("SELECT box_default_field()"));
 
 	// so does every other named type, whatever its physical type
