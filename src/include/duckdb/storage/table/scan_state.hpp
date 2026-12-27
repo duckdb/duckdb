@@ -240,6 +240,7 @@ private:
 
 class ScanFilterInfo {
 public:
+	ScanFilterInfo();
 	~ScanFilterInfo();
 
 	//! Filter list only. Zonemap checks do not execute filters.

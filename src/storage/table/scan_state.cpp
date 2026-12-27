@@ -78,6 +78,8 @@ const vector<StorageIndex> &TableScanState::GetColumnIds() {
 	return column_ids;
 }
 
+ScanFilterInfo::ScanFilterInfo() = default;
+
 ScanFilterInfo::~ScanFilterInfo() {
 }
 
@@ -108,7 +110,6 @@ void ScanFilterInfo::InitializeZonemap(TableFilterSet &filters, const vector<Sto
 	TableScanInput input(column_ids_p, &filters);
 	ReleaseInputs();
 	row_context = nullptr;
-	row_selection.Initialize(nullptr);
 	prepared_filters = std::move(input.prepared_filters);
 	adaptive_filter.reset();
 	filter_list.clear();

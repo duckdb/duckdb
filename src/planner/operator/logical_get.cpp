@@ -8,6 +8,7 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/function/function_serialization.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
@@ -495,6 +496,9 @@ static unique_ptr<TableFilterSet> ZonemapFilters(const LogicalGet &get, vector<S
 }
 
 optional_idx LogicalGet::EstimateZonemapCardinality(ClientContext &context, idx_t cardinality_limit) {
+	if (context.transaction.IsInSharedTransaction()) {
+		return optional_idx();
+	}
 	vector<StorageIndex> column_ids;
 	auto zonemap_filters = ZonemapFilters(*this, column_ids);
 	if (!zonemap_filters) {

@@ -216,9 +216,13 @@ void RowGroup::LoadColumn(storage_t c) const {
 	} else {
 		persistent_column = ReadPersistentColumn(c);
 	}
-	this->columns[c] = ColumnData::CreateColumn(GetBlockManager(), GetTableInfo(), c, types[c]);
-	this->columns[c]->InitializeColumn(*persistent_column);
+	auto column = ColumnData::CreateColumn(GetBlockManager(), GetTableInfo(), c, types[c]);
+	column->InitializeColumn(*persistent_column);
+	this->columns[c] = std::move(column);
 	is_loaded[c] = true;
+	if (zonemap_stats.size() == columns.size()) {
+		zonemap_stats[c].reset();
+	}
 	if (this->columns[c]->count != this->count) {
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
@@ -258,6 +262,7 @@ optional_ptr<const BaseStatistics> RowGroup::GetZonemapStatistics(storage_t c) c
 		auto persistent_column = ReadPersistentColumn(c);
 		auto stats = ColumnData::StatisticsFromPersistent(*persistent_column, GetCollection().GetTypes()[c]);
 		prepared_columns[c] = std::move(persistent_column);
+		has_prepared_columns.store(true, std::memory_order_release);
 		if (!stats) {
 			return nullptr;
 		}
@@ -281,10 +286,14 @@ unique_ptr<BaseStatistics> RowGroup::CopyZonemapStatistics(const StorageIndex &i
 }
 
 void RowGroup::DiscardPreparedColumns() const {
+	if (!has_prepared_columns.load(std::memory_order_acquire)) {
+		return;
+	}
 	lock_guard<mutex> guard(row_group_lock);
 	for (auto &prepared : prepared_columns) {
 		prepared.reset();
 	}
+	has_prepared_columns.store(false, std::memory_order_release);
 }
 
 FilterPropagateResult RowGroup::CheckFilterZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,

@@ -331,6 +331,7 @@ public:
 	//! Direct accessors, fall outside of general use but can be useful to some extensions
 	ColumnData &GetRawColumnData(const StorageIndex &c) const;
 	ColumnData &GetRawColumnData(storage_t c) const;
+	unique_ptr<BaseStatistics> CopyZonemapStatistics(const StorageIndex &index) const;
 
 private:
 	struct FilteredScan;
@@ -349,7 +350,6 @@ private:
 	void LoadColumn(storage_t c) const;
 	//! Persisted zonemap stats when the column is flat and not loaded. Null means the caller loads the column.
 	optional_ptr<const BaseStatistics> GetZonemapStatistics(storage_t c) const;
-	unique_ptr<BaseStatistics> CopyZonemapStatistics(const StorageIndex &index) const;
 	unique_ptr<PersistentColumnData> ReadPersistentColumn(storage_t c) const;
 	void DiscardPreparedColumns() const;
 	FilterPropagateResult CheckFilterZonemap(optional_ptr<ClientContext> context, const StorageIndex &index,
@@ -377,6 +377,7 @@ private:
 	mutable vector<unique_ptr<BaseStatistics>> zonemap_stats;
 	//! Column metadata kept for LoadColumn after a zonemap check. Dropped when the row group is skipped.
 	mutable vector<unique_ptr<PersistentColumnData>> prepared_columns;
+	mutable atomic<bool> has_prepared_columns {false};
 	//! Whether or not each column is loaded (mutable because `const` can lazy load)
 	mutable unique_ptr<atomic<bool>[]> is_loaded;
 	bool has_metadata_blocks = false;
