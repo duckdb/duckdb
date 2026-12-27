@@ -32,3 +32,48 @@ SELECT * FROM read_parquet('{TEST_DIR}/hive_partitioned_struct/**/*.parquet', hi
 84	{'a': 42}
 85	{'a': 42}
 
+# selecting a field directly from a STRUCT hive partition column (pushdown extract)
+statement ok
+COPY (SELECT 1 AS id, {'k': 5} AS s) TO '{TEST_DIR}/hive_struct_scalar' (FORMAT PARQUET, PARTITION_BY (s))
+
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_scalar/*/*.parquet', hive_types={'s': 'STRUCT(k INTEGER)'})
+----
+5
+
+# selecting a nested STRUCT field from a STRUCT hive partition column
+statement ok
+COPY (SELECT 1 AS id, {'k': {'a': 5}} AS s) TO '{TEST_DIR}/hive_struct_nested' (FORMAT PARQUET, PARTITION_BY (s))
+
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_nested/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'})
+----
+{'a': 5}
+
+query I
+SELECT s.k.a FROM read_parquet('{TEST_DIR}/hive_struct_nested/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'})
+----
+5
+
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_nested/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'}) WHERE s.k.a = 5
+----
+{'a': 5}
+
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_nested/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'}) WHERE s.k.a = 6
+----
+
+query II
+SELECT typeof(s.k::STRUCT(a BIGINT)), s.k::STRUCT(a BIGINT) FROM read_parquet('{TEST_DIR}/hive_struct_nested/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'})
+----
+STRUCT(a BIGINT)	{'a': 5}
+
+# NULL hive partition struct with pushdown extract
+statement ok
+COPY (SELECT 1 AS id, NULL::STRUCT(k STRUCT(a INTEGER)) AS s) TO '{TEST_DIR}/hive_struct_null' (FORMAT PARQUET, PARTITION_BY (s))
+
+query I
+SELECT s.k FROM read_parquet('{TEST_DIR}/hive_struct_null/*/*.parquet', hive_types={'s': 'STRUCT(k STRUCT(a INTEGER))'})
+----
+NULL

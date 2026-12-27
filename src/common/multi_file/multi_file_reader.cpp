@@ -841,10 +841,11 @@ void MultiFileReader::GetVirtualColumns(ClientContext &context, MultiFileReaderB
 
 // Resolves `column_id` to a Value from info known without opening the file: filename, file_index,
 // or hive partitioning columns. `hive_partitions` is a caller-owned lazy cache.
-static bool TryResolvePreOpenConstant(column_t column_id, const string &file_path, idx_t file_list_idx,
+static bool TryResolvePreOpenConstant(const ColumnIndex &col_id, const string &file_path, idx_t file_list_idx,
                                       const MultiFileReaderBindData &reader_bind, const MultiFileOptions &file_options,
                                       ClientContext &context, std::map<string, string> &hive_partitions,
                                       bool &hive_partitions_parsed, Value &out_constant) {
+	auto column_id = col_id.GetPrimaryIndex();
 	if ((reader_bind.filename_idx.IsValid() && column_id == reader_bind.filename_idx.GetIndex()) ||
 	    column_id == MultiFileReader::COLUMN_IDENTIFIER_FILENAME) {
 		out_constant = Value(file_path);
@@ -869,6 +870,14 @@ static bool TryResolvePreOpenConstant(column_t column_id, const string &file_pat
 		return false;
 	}
 	out_constant = file_options.GetHivePartitionValue(entry->second, hp->value, context);
+	if (col_id.IsPushdownExtract()) {
+		unique_ptr<Expression> expr = make_uniq<BoundConstantExpression>(std::move(out_constant));
+		expr = ApplyPushdownExtract(context, std::move(expr), col_id);
+		if (expr->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+			return false;
+		}
+		out_constant = expr->Cast<BoundConstantExpression>().GetValue();
+	}
 	return true;
 }
 
@@ -897,7 +906,7 @@ void MultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const Multi
 		auto global_idx = MultiFileGlobalIndex(i);
 		auto &col_id = global_column_ids[i];
 		auto column_id = col_id.GetPrimaryIndex();
-		if (TryResolvePreOpenConstant(column_id, filename, reader_data.reader->file_list_idx.GetIndex(), options,
+		if (TryResolvePreOpenConstant(col_id, filename, reader_data.reader->file_list_idx.GetIndex(), options,
 		                              file_options, context, hive_partitions, hive_partitions_parsed,
 		                              pre_open_constant)) {
 			reader_data.constant_map.Add(global_idx, pre_open_constant);
@@ -1294,8 +1303,8 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 	for (auto &it : filters->ColumnFilters()) {
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
-		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();
-		if (!TryResolvePreOpenConstant(column_id, file.path, file_list_idx, reader_bind, file_options, context,
+		auto &col_id = global_column_ids[projection_idx];
+		if (!TryResolvePreOpenConstant(col_id, file.path, file_list_idx, reader_bind, file_options, context,
 		                               hive_partitions, hive_partitions_parsed, constant)) {
 			continue;
 		}
