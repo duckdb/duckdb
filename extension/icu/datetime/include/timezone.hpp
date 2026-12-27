@@ -114,7 +114,7 @@ private:
 				return 1 + (rule_day - 1) * 7 + (7 + rule.day_of_week - first_dow) % 7;
 			}
 			// counted back from the last day of the month, whose day of week follows from the first
-			return month_len + (rule_day + 1) * 7 - (7 + (first_dow + month_len - 1) - rule.day_of_week) % 7;
+			return month_len + (rule_day + 1) * 7 - (49 + (first_dow + month_len - 1) - rule.day_of_week) % 7;
 		case DayMode::DAY_OF_WEEK_GE_DOM:
 			return rule_day + (49 + rule.day_of_week - rule_day + 1 - first_dow) % 7;
 		default:

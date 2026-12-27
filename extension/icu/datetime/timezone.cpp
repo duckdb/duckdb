@@ -99,7 +99,8 @@ int32_t SimpleTimeZone::CompareToRule(int8_t month, int8_t month_len, int8_t pre
 	}
 
 	// the day of week of the first of the month follows from the given day and day of week
-	const auto first_dow = 1 + ((dow - dom) % 7 + 7) % 7;
+	// it may be off by a multiple of 7, which RuleDayOfMonth takes out
+	const auto first_dow = dow - dom + 1;
 	const auto rule_dom = RuleDayOfMonth(rule, month_len, first_dow);
 
 	if (dom < rule_dom) {
