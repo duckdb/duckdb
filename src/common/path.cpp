@@ -352,7 +352,7 @@ size_t Path::ParseUNCScheme(const string &input, Path &parsed) {
 	parsed.scheme = extended_unc ? extended_unc_prefix : R"(\\)";
 	// input may separate server and share with a forward slash
 	const auto authority_len = share_begin + share_len - server_begin;
-	parsed.authority = StringUtil::Replace(input.substr(server_begin, authority_len), "/", R"(\\)");
+	parsed.authority = StringUtil::Replace(input.substr(server_begin, authority_len), "/", "\\");
 	parsed.anchor = '\\';
 	parsed.is_absolute = true;
 	return (pos == string::npos || pos + 1 >= input.size()) ? input.size() : pos + 1;
