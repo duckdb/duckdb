@@ -259,17 +259,17 @@ insert into smallest_tz_ns values ('1677-09-21 00:12:43.145224192+00'), ('-infin
 foreach part second day
 
 query I
-select count(*) from smallest_tz_ns where date_trunc('${part}', d) > '-infinity';
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) > '-infinity';
 ----
 2
 
 query I
-select count(*) from smallest_tz_ns where date_trunc('${part}', d) <= '-infinity';
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) <= '-infinity';
 ----
 1
 
 query I
-select count(*) from smallest_tz_ns where date_trunc('${part}', d) < '1600-01-01 00:00:00+00'::TIMESTAMPTZ;
+select count(*) from smallest_tz_ns where date_trunc('{part}', d) < '1600-01-01 00:00:00+00'::TIMESTAMPTZ;
 ----
 1
 

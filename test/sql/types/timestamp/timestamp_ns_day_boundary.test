@@ -150,7 +150,7 @@ FROM wide
 foreach type TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS
 
 statement error
-SELECT date_trunc('foo', c) FROM (SELECT NULL::${type} AS c WHERE false)
+SELECT date_trunc('foo', c) FROM (SELECT NULL::{type} AS c WHERE false)
 ----
 <REGEX>:.*Conversion Error.*"foo" not recognized.*
 
