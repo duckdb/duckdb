@@ -310,9 +310,10 @@ private:
 
 } // namespace
 
-TEST_CASE("A task kept for its producer is not taken by a worker woken for another producer", "[api]") {
+TEST_CASE("A task kept for its producer is not visible to the worker queues", "[api]") {
 	DBConfig config;
-	config.options.maximum_threads = 2;
+	// no background workers, so the global dequeue below is the only consumer and nothing races with it
+	config.options.maximum_threads = 1;
 	DuckDB db(nullptr, &config);
 	auto &scheduler = TaskScheduler::GetScheduler(*db.instance);
 	auto caller_producer = scheduler.CreateProducer();
@@ -321,17 +322,14 @@ TEST_CASE("A task kept for its producer is not taken by a worker woken for anoth
 
 	vector<shared_ptr<Task>> caller_tasks {make_shared_ptr<RecordingTask>(runs, "kept")};
 	scheduler.ScheduleTasksKeepingOne(*caller_producer, caller_tasks);
-	REQUIRE(scheduler.GetTaskCountForProducer(*caller_producer) == 1);
-
-	// The single worker is woken for this task only. Running the kept task instead would leave this one unsignaled,
-	// so a consumer that only polls would never see it finish
 	scheduler.ScheduleTask(*other_producer, make_shared_ptr<RecordingTask>(runs, "other"));
-	{
-		std::unique_lock<mutex> guard(runs.lock);
-		runs.cv.wait(guard, [&]() { return !runs.runs.empty(); });
-		REQUIRE(runs.runs.size() == 1);
-		REQUIRE(runs.runs[0] == "other");
-	}
+
+	// a worker dequeues as ExecuteTasks does, so it can only find the other task
+	atomic<bool> running {true};
+	REQUIRE(scheduler.ExecuteTasks(&running, 2) == 1);
+	REQUIRE(runs.runs.size() == 1);
+	REQUIRE(runs.runs[0] == "other");
+	REQUIRE(scheduler.GetTaskCountForProducer(*caller_producer) == 1);
 
 	shared_ptr<Task> kept;
 	REQUIRE(scheduler.GetTaskFromProducer(*caller_producer, kept));

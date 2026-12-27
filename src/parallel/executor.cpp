@@ -32,8 +32,8 @@
 
 namespace duckdb {
 
-Executor::Executor(ClientContext &context, bool caller_completes_query)
-    : context(context), executor_tasks(0), caller_completes_query(caller_completes_query),
+Executor::Executor(ClientContext &context, CallerParticipation participation)
+    : context(context), executor_tasks(0), caller_participation(participation),
       caller_thread(ThreadUtil::GetThreadId()), blocked_thread_time(0) {
 }
 
@@ -414,7 +414,8 @@ void Executor::ScheduleTasks(vector<shared_ptr<Task>> &tasks) {
 }
 
 bool Executor::OnCompletingThread() const {
-	return caller_completes_query && ThreadUtil::GetThreadId() == caller_thread;
+	return caller_participation == CallerParticipation::DRIVES_TO_COMPLETION &&
+	       ThreadUtil::GetThreadId() == caller_thread;
 }
 
 void Executor::WaitForTask() {

@@ -31,7 +31,8 @@
 namespace duckdb {
 
 void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStatement statements,
-                                       const QueryParameters &parameters, Retention retention) {
+                                       const QueryParameters &parameters, Retention retention,
+                                       CallerParticipation participation) {
 	// check if we are on AutoCommit. In this case we should start a transaction
 	D_ASSERT(!active_query);
 	D_ASSERT(!statements.statements.empty());
@@ -45,11 +46,9 @@ void ClientContext::BeginQueryInternal(ClientContextLock &lock, PreprocessedStat
 	active_query = make_uniq<ActiveQueryContext>(std::move(statements));
 	active_query->format = parameters.format;
 	if (retention == Retention::RETAINED_AT_SUBMISSION) {
-		// the submission is completed by the same call, which executes the tasks itself, unless a custom collector
-		// hands out its result before the query completes
 		active_query->retention = ResultLifetime::RETAINED;
-		active_query->caller_completes_query = !ClientConfig::GetConfig(*this).get_result_collector;
 	}
+	active_query->caller_participation = participation;
 	if (transaction.IsAutoCommit() && !transaction.HasActiveTransaction()) {
 		transaction.BeginTransaction();
 	}
@@ -267,11 +266,12 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	// The plan must outlive the executor, also when Initialize throws
 	active_query->prepared = std::move(statement_data_p);
 
-	// Create the query executor.
-	active_query->executor = make_uniq<Executor>(*this, active_query->caller_completes_query);
-	auto &executor = *active_query->executor;
-
+	// Create the query executor. Check custom result collectors here, after QueryBegin callbacks have run.
 	auto &config = ClientConfig::GetConfig(*this);
+	const auto participation =
+	    config.get_result_collector ? CallerParticipation::MAY_DETACH : active_query->caller_participation;
+	active_query->executor = make_uniq<Executor>(*this, participation);
+	auto &executor = *active_query->executor;
 	if (Settings::Get<EnableProgressBarSetting>(*this)) {
 		progress_bar_display_create_func_t display_create_func = nullptr;
 		if (Settings::Get<EnableProgressBarPrintSetting>(*this)) {

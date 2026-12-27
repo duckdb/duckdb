@@ -38,6 +38,9 @@ struct ProducerToken;
 struct ScheduleEventData;
 struct PipelineSchedule;
 
+//! Whether the calling thread is guaranteed to drive execution to completion before returning
+enum class CallerParticipation : uint8_t { MAY_DETACH, DRIVES_TO_COMPLETION };
+
 class Executor {
 	friend class Pipeline;
 	friend class PipelineTask;
@@ -47,7 +50,7 @@ public:
 	static constexpr idx_t WAIT_TIME = 20;
 
 public:
-	Executor(ClientContext &context, bool caller_completes_query);
+	explicit Executor(ClientContext &context, CallerParticipation participation = CallerParticipation::MAY_DETACH);
 	~Executor();
 
 	ClientContext &context;
@@ -235,7 +238,7 @@ private:
 	//! Currently alive executor tasks
 	atomic<idx_t> executor_tasks;
 	//! Whether the submitting call executes tasks until the query completes before it returns
-	const bool caller_completes_query;
+	const CallerParticipation caller_participation;
 	//! The thread that submitted the query
 	const thread_id caller_thread;
 	//! Leaf lock for the result buffer slot. It must not share executor_lock, which is held while
