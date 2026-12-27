@@ -702,6 +702,7 @@ static void RetainCheckConstraintColumns(const LogicalUpdate &update, vector<boo
 				continue;
 			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
+			// Folded session/variable CHECKs (e.g. getvariable) are skipped for self-assignments, matching unassigned columns.
 			bool retain = check.expression && (check.expression->IsVolatile() || check.expression->RequiresRebind());
 			if (!retain && check.bound_columns.size() > 1) {
 				for (idx_t column_idx = 0; column_idx < update.columns.size(); column_idx++) {
@@ -779,6 +780,8 @@ static bool TryPruneUpdateSelfAssignments(LogicalUpdate &update) {
 	if (!target_get) {
 		return false;
 	}
+	// UPDATE can write while its input is still being read. Narrower rows can change the join so that the other scan
+	// of the table is read last and returns the new values. This check can go once UPDATE no longer does that.
 	if (HasOtherScan(*proj.children[0], update.table, *target_get)) {
 		return false;
 	}

@@ -319,3 +319,30 @@ SELECT msg FROM trg_audit ORDER BY msg;
 ----
 after_of
 before
+
+# Join against another table still prunes self-assigned columns of the target table.
+statement ok
+CREATE TABLE target (id INTEGER, val INTEGER, col_self INTEGER);
+
+statement ok
+INSERT INTO target VALUES (1, 10, NULL), (2, 20, 200), (3, 30, 300);
+
+statement ok
+CREATE TABLE source AS SELECT * FROM (VALUES (1, 11), (2, 21)) v(id, val);
+
+query II
+EXPLAIN UPDATE target SET val = source.val, col_self = target.col_self FROM source WHERE target.id = source.id;
+----
+logical_opt	<!REGEX>:.*col_self.*
+
+query I
+UPDATE target SET val = source.val, col_self = target.col_self FROM source WHERE target.id = source.id;
+----
+2
+
+query III
+SELECT * FROM target ORDER BY id;
+----
+1	11	NULL
+2	21	200
+3	30	300
