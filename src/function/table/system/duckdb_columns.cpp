@@ -415,10 +415,14 @@ void ColumnHelper::WriteColumns(idx_t start_col, idx_t end_col, idx_t row_offset
 			}
 			break;
 		}
-		case 14: // character_maximum_length, INTEGER
+		case 14: { // character_maximum_length, INTEGER
 			// FIXME: need check constraints in place to set this correctly for VARCHAR
-			// populated as a constant NULL vector once per chunk in DuckDBColumnsFunction
+			auto writer = FlatVector::Writer<int32_t>(col_vector, count, row_offset);
+			for (idx_t i = start_col; i < end_col; i++) {
+				writer.WriteNull();
+			}
 			break;
+		}
 		case 15: { // numeric_precision, BIGINT
 			auto writer = FlatVector::Writer<int64_t>(col_vector, count, row_offset);
 			for (idx_t i = start_col; i < end_col; i++) {
@@ -533,8 +537,7 @@ static void DuckDBColumnsFunction(ClientContext &context, TableFunctionInput &da
 	}
 	if (index > 0) {
 		for (idx_t c = 0; c < data.column_ids.size(); c++) {
-			if (data.column_ids[c].IsEmptyColumn() ||
-			    (!data.column_ids[c].IsVirtualColumn() && data.column_ids[c].GetPrimaryIndex() == 14)) {
+			if (data.column_ids[c].IsEmptyColumn()) {
 				output.data[c].Reference(Value(output.data[c].GetType()), count_t(index));
 			}
 		}

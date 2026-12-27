@@ -196,6 +196,15 @@ WHERE c.table_oid IS NULL OR d.table_oid IS NULL
 ----
 0
 
+# Identity columns match duckdb_tables()
+query I
+SELECT count(*)
+FROM duckdb_columns() c
+JOIN duckdb_tables() t USING (database_name, database_oid, schema_name, schema_oid, table_name, table_oid)
+WHERE database_name = 'proj_db';
+----
+10
+
 # Subset projections match SELECT * as well
 query I
 SELECT count(*)
@@ -280,6 +289,17 @@ ORDER BY column_index;
 x	1
 y	2
 
+# Unbound deferred view reports NULL column metadata
+statement ok
+CREATE VIEW proj_db.s.v_unbound WITH (DEFER_BINDING) AS SELECT * FROM proj_db.s.missing;
+
+query TITTT
+SELECT column_name, column_index, comment, data_type, data_type_id
+FROM duckdb_columns()
+WHERE database_name = 'proj_db' AND table_name = 'v_unbound';
+----
+NULL	1	NULL	NULL	NULL
+
 # Multi-chunk boundary (> STANDARD_VECTOR_SIZE rows) with empty-column, constant-NULL and non-inlined string projections
 statement ok
 ATTACH ':memory:' AS wide_projection_db;
@@ -297,10 +317,22 @@ CREATE TABLE wide_projection_db.main.wide_table_name_{i}(
     c30 INTEGER, c31 INTEGER, c32 INTEGER, c33 INTEGER, c34 INTEGER,
     c35 INTEGER, c36 INTEGER, c37 INTEGER, c38 INTEGER, c39 INTEGER,
     c40 INTEGER, c41 INTEGER, c42 INTEGER, c43 INTEGER, c44 INTEGER,
-    c45 INTEGER, c46 INTEGER, c47 INTEGER, c48 INTEGER, c49 INTEGER
+    c45 INTEGER, c46 INTEGER, c47 INTEGER, c48 VARCHAR DEFAULT 'x', c49 INTEGER AS (c0)
 );
 
+statement ok
+COMMENT ON COLUMN wide_projection_db.main.wide_table_name_{i}.c49 IS 'last column';
+
 endloop
+
+query IIIIIII
+SELECT count(*) FILTER (WHERE column_name = 'c' || (column_index - 1)), count(comment), count(column_default),
+       count(*) FILTER (WHERE data_type = 'VARCHAR'), count(numeric_precision), count(*) FILTER (WHERE is_generated),
+       count(generation_expression)
+FROM duckdb_columns()
+WHERE database_name = 'wide_projection_db';
+----
+2500	50	100	50	2450	50	50
 
 query I
 SELECT count(*) >= 2500 AND count(*) = (SELECT count(column_index) FROM duckdb_columns())

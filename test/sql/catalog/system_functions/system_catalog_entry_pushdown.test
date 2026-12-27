@@ -185,7 +185,7 @@ SELECT column_name, data_type FROM duckdb_columns() WHERE database_name = 'db1' 
 ----
 c1	INTEGER
 
-# a non-identity predicate on a projection-less function is re-applied above the scan
+# a non-identity predicate on duckdb_columns() is re-applied above the scan
 query I
 SELECT count(*) FROM duckdb_columns() WHERE column_name = 'j';
 ----
