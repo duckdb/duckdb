@@ -1287,7 +1287,8 @@ ExpressionPushdownResult RemoteBindAnalyzer::AnalyzeExpression(const ParsedExpre
 ExpressionPushdownResult RemoteBindAnalyzer::RewriteExpression(unique_ptr<ParsedExpression> &expr,
                                                                ExpressionFoldingMode mode) {
 	// rewrite the children - foldable subtrees are folded at the last possible moment, so that
-	// every maximal foldable subtree is bound and evaluated exactly once
+	// folding is attempted only on maximal foldable subtrees (a constant of a named type is
+	// bound and evaluated a second time to verify that it retains its type and value)
 	auto result = CatalogPushdownResult::NoCatalogReference();
 	vector<reference<unique_ptr<ParsedExpression>>> foldable_children;
 	bool all_children_foldable = true;
@@ -1337,7 +1338,7 @@ CatalogPushdownResult RemoteBindAnalyzer::FoldExpression(unique_ptr<ParsedExpres
 			// evaluating is guaranteed to fail - keep the query local so the user sees DuckDB's error
 			return CatalogPushdownResult::Unknown();
 		case ConstantFoldResult::NOT_FOLDABLE:
-			// binding did not succeed after all - process the expression without re-attempting the fold
+			// the expression cannot become a constant after all - only fold its children
 			return RewriteExpression(expr, ExpressionFoldingMode::FOLD_CHILDREN_ONLY).result;
 		case ConstantFoldResult::FOLDED:
 			break;

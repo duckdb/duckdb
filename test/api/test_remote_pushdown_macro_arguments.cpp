@@ -60,6 +60,12 @@ static bool RejectingCast(Vector &source, Vector &result, idx_t count, CastParam
 	throw InvalidInputException("this type cannot be built from its physical type");
 }
 
+// A cast registered for a named type that succeeds but produces a different value.
+static bool ChangingCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	result.Reference(Value::INTEGER(0).WithType(result.GetType()), count_t(count));
+	return true;
+}
+
 } // namespace
 
 TEST_CASE("Constant-folded macro arguments stay positional with a remote catalog attached", "[api]") {
@@ -188,4 +194,19 @@ TEST_CASE("A value is not constant-folded when its named type cannot be rebuilt 
 	                   "(SELECT 1 AS x))");
 	REQUIRE(CHECK_COLUMN(result, 0, {"flag"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {"true"}));
+
+	// the cast registered from the physical type to the named type changes the value
+	auto changed_type = LogicalType(LogicalType::INTEGER).WithAlias("changed_int");
+	RegisterNamedType(con, changed_type);
+	DBConfig::GetConfig(*con.context)
+	    .GetCastFunctions()
+	    .RegisterCastFunction(LogicalType::INTEGER, changed_type, BoundCastInfo(ChangingCast));
+	result = con.Query("SELECT v::VARCHAR FROM (SELECT '42'::changed_int AS v)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"42"}));
+
+	// the name now leads to a type of the user, and the cast to it does not bind
+	RegisterNamedType(con, LogicalType::STRUCT({{"x", LogicalType::INTEGER}}).WithAlias("coord"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE coord AS STRUCT(unrelated INTEGER)"));
+	result = con.Query("SELECT typeof(v) FROM (SELECT {'x': 1}::\"system\".main.coord AS v)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"coord"}));
 }
