@@ -549,3 +549,68 @@ statement error
 SELECT i FROM t1 UNION ALL SELECT i FROM t2 ORDER BY s IS NULL
 ----
 <REGEX>:Binder Error.*
+
+# names that the result does not have are not looked up in an enclosing query, which would change that query
+statement ok
+CREATE TABLE enclosing(x INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO enclosing VALUES (1, 10), (2, 20);
+
+statement ok
+CREATE TABLE later(b INTEGER, c INTEGER);
+
+statement ok
+INSERT INTO later VALUES (3, 4), (5, 6);
+
+query I
+SELECT (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT sum(c), 7 FROM later ORDER BY sum(c))) FROM enclosing
+----
+[5, 10]
+[5, 10]
+
+query II
+SELECT count(*), (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT b + c, 7 FROM later ORDER BY b + c)) FROM enclosing
+----
+2	[5, 7, 11]
+
+query II
+SELECT count(*), (SELECT list(a) FROM (SELECT 100 AS a, 1 AS z UNION ALL SELECT later.b + 1, 20 FROM later ORDER BY later.b + 1)) FROM later
+----
+2	[4, 6, 100]
+
+statement ok
+CREATE TABLE written(l INTEGER[]);
+
+query I
+INSERT INTO written SELECT (SELECT list(a) FROM (SELECT 5 AS a, 100 AS b UNION ALL SELECT sum(c), 7 FROM later ORDER BY sum(c))) FROM enclosing
+----
+2
+
+# an expression that moves to the result next to a key that reads a column of an enclosing query
+query II
+SELECT x, (SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2 ORDER BY a * x DESC LIMIT 1)) FROM (VALUES (1), (-1)) o(x) ORDER BY x
+----
+-1	1
+1	2
+
+# functions that reject the type of the result with an error other than a binder error
+query II
+SELECT 100 AS a, 1 AS b UNION ALL SELECT struct_insert(b, y := 2).y, 20 FROM (VALUES ({'x': 1})) t(b) ORDER BY struct_insert(b, y := 2).y
+----
+2	20
+100	1
+
+query II
+SELECT [100] AS a, 1 AS b UNION ALL SELECT map_keys(map_concat(b, MAP {2: 2})), 20 FROM (VALUES (MAP {1: 1})) t(b) ORDER BY map_keys(map_concat(b, MAP {2: 2}))
+----
+[1, 2]	20
+[100]	1
+
+# a common table expression that does not bind can still be left unused
+query II
+WITH broken AS (SELECT missing_column), MACRO f(x) AS x + (SELECT 1 FROM broken)
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1

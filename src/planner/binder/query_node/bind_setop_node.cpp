@@ -369,6 +369,8 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 static bool BindsOverResult(ClientContext &context, Binder &parent, const vector<Identifier> &names,
                             const vector<LogicalType> &types, const ParsedExpression &expr) {
 	auto binder = Binder::CreateBinder(context, &parent);
+	// binding a name of an enclosing query would change that query
+	binder->SaveScopesAfter(0);
 	Identifier alias("unnamed_subquery");
 	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
 	binder->bind_context.AddGenericBinding(binder->GenerateTableIndex(), alias, column_names, types);
@@ -384,23 +386,24 @@ static bool BindsOverResult(ClientContext &context, Binder &parent, const vector
 		}
 		bound = std::move(bind_result.expression);
 	} catch (const std::exception &ex) {
-		// e.g. a function without an overload for the types of the result, or a macro only a leaf defines
+		// e.g. a function that rejects the types of the result, or a macro only a leaf defines
 		ErrorData error(ex);
-		if (error.Type() != ExceptionType::BINDER && error.Type() != ExceptionType::CATALOG) {
+		switch (error.Type()) {
+		case ExceptionType::FATAL:
+		case ExceptionType::INTERNAL:
+		case ExceptionType::INTERRUPT:
+		case ExceptionType::OUT_OF_MEMORY:
+		case ExceptionType::PARAMETER_NOT_RESOLVED:
+			// says nothing about the expression
 			throw;
+		default:
+			return false;
 		}
-		return false;
 	}
 	bool reads_result = false;
-	bool reads_outer = !binder->correlated_columns.empty();
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*bound, [&](const BoundColumnRefExpression &colref) {
-		if (colref.Depth() == 0) {
-			reads_result = true;
-		} else {
-			reads_outer = true;
-		}
-	});
-	return reads_result && !reads_outer && !bound->IsVolatile();
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+	    *bound, [&](const BoundColumnRefExpression &colref) { reads_result = true; });
+	return reads_result && !bound->IsVolatile();
 }
 
 // whether an expression only refers to columns of the result of the set operation, by their name
