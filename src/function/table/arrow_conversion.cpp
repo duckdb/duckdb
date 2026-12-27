@@ -89,6 +89,10 @@ private:
 
 //! Points the vector to the values when they are aligned to their type, and copies them into it when they are not
 static void SetVectorData(Vector &vector, data_ptr_t data, idx_t size) {
+	if (size == 0) {
+		FlatVector::SetSize(vector, 0);
+		return;
+	}
 	auto type_size = GetTypeIdSize(vector.GetType().InternalType());
 	if (IsAligned(data, MinValue<idx_t>(type_size, sizeof(uint64_t)))) {
 		FlatVector::SetData(vector, data, count_t(size));
@@ -1595,10 +1599,8 @@ void ArrowToDuckDBConversion::ColumnArrowToDuckDBDictionary(Vector &vector, Arro
 		default:
 			throw NotImplementedException("ArrowArrayPhysicalType not recognized");
 		};
-		// the dictionary buffer holds dict_length entries plus one trailing NULL sentinel slot.
-		// the inner ColumnArrowToDuckDB call may have replaced the buffer via FlatVector::SetData
-		// (e.g. DirectConversion's zero-copy path), shrinking capacity from dict_length+1 to
-		// dict_length. Re-extend before sizing so the sentinel slot stays in bounds.
+		// the conversion filled dict_length entries, possibly through zero-copy buffers of exactly that size.
+		// Grow by one slot for the trailing NULL sentinel; growing the parent also grows its nested children.
 		base_vector->Reserve(dict_length + 1);
 		FlatVector::SetSize(*base_vector, count_t(dict_length + 1));
 		// nested children of the sentinel slot hold uninitialized data unless they are marked NULL as well
