@@ -728,39 +728,24 @@ bool ManagedAsyncWriteQueue::TakePendingWriteRequest(AsyncWriteRequest &request,
 AsyncWriteCompletionCallback
 ManagedAsyncWriteQueue::CreateCompletionAccounting(const AsyncWriteCompletionCallback &user_completion) {
 	return [this, user_completion](idx_t offset, idx_t size, optional_ptr<const ErrorData> error) {
-		try {
-			CompleteSubmittedWrite(offset, size, error);
-		} catch (...) {
-			// A failed refill must not skip the completion of the write that freed the slot.
-			if (user_completion) {
-				try {
-					user_completion(offset, size, error);
-				} catch (...) {
-					// Preserve the refill error.
-				}
-			}
-			throw;
-		}
+		const auto refill = CompleteSubmittedWrite(size, error);
 		if (user_completion) {
 			user_completion(offset, size, error);
+		}
+		// Report this write's result before submitting the next write, which can fail.
+		if (refill) {
+			SchedulePendingWritesInternal();
 		}
 	};
 }
 
-void ManagedAsyncWriteQueue::CompleteSubmittedWrite(idx_t offset, idx_t size, optional_ptr<const ErrorData> error) {
-	(void)offset;
-	bool refill = false;
-	{
-		lock_guard<mutex> guard(lock);
-		D_ASSERT(submitted_requests > 0);
-		submitted_requests--;
-		D_ASSERT(submitted_bytes >= size);
-		submitted_bytes -= size;
-		refill = !error && !closed && !pending_writes.empty();
-	}
-	if (refill) {
-		SchedulePendingWritesInternal();
-	}
+bool ManagedAsyncWriteQueue::CompleteSubmittedWrite(idx_t size, optional_ptr<const ErrorData> error) {
+	lock_guard<mutex> guard(lock);
+	D_ASSERT(submitted_requests > 0);
+	submitted_requests--;
+	D_ASSERT(submitted_bytes >= size);
+	submitted_bytes -= size;
+	return !error && !closed && !pending_writes.empty();
 }
 
 void ManagedAsyncWriteQueue::ApplyBackpressure() {
