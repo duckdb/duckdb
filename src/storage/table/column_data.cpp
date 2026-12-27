@@ -64,7 +64,7 @@ ColumnData::ColumnData(BlockManager &block_manager, DataTableInfo &info, idx_t c
     : count(0), block_manager(block_manager), info(info), column_index(column_index), type(std::move(type_p)),
       allocation_size(0),
       data_type(data_type_p == ColumnDataType::CHECKPOINT_TARGET ? ColumnDataType::MAIN_TABLE : data_type_p),
-      parent(parent_p) {
+      parent(parent_p.get()) {
 	if (!parent) {
 		stats = make_uniq<SegmentStatistics>(type);
 	}

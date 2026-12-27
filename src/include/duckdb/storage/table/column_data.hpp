@@ -116,8 +116,12 @@ public:
 	bool HasParent() const {
 		return parent;
 	}
-	void SetParent(optional_ptr<ColumnData> parent) {
-		this->parent = parent;
+	void SetParent(optional_ptr<ColumnData> parent_p) {
+		if (parent_p) {
+			parent.set(*parent_p);
+		} else {
+			parent.reset();
+		}
 	}
 	const ColumnData &Parent() const {
 		D_ASSERT(HasParent());
@@ -312,7 +316,7 @@ private:
 	//! Whether or not this column data belongs to a main table or if it is transaction local
 	atomic<ColumnDataType> data_type;
 	//! The parent column (if any)
-	optional_ptr<ColumnData> parent;
+	atomic_ptr<ColumnData> parent;
 	//!	The compression function used by the ColumnData
 	//! This is empty if the segments have mixed compression or the ColumnData is empty
 	atomic_ptr<const CompressionFunction> compression;
