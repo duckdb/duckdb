@@ -293,7 +293,12 @@ private:
 		if (!TryCastToKey(BoundCastExpression::Child(cast_expr), depth - 1, value)) {
 			return false;
 		}
-		auto cast_value = value.TryCastAs(input.context, cast_expr.GetReturnType());
+		optional<Value> cast_value;
+		try {
+			cast_value = value.TryCastAs(input.context, cast_expr.GetReturnType());
+		} catch (const ConversionException &) {
+			return false;
+		}
 		if (!cast_value) {
 			return false;
 		}

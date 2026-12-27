@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
+#include "duckdb/main/appender.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -850,6 +851,21 @@ TEST_CASE("Comparisons over a cast DATE column keep all rows when the reverse ca
 	CHECK(CHECK_COLUMN(result, 0, {1}));
 
 	result = connection.Query("SELECT count(*) FROM dates WHERE d::TIMESTAMP = TIMESTAMP '2000-01-01'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {1}));
+}
+
+TEST_CASE("Join on a column with a VARCHAR cast index accepts any timestamp", "[optimizer][cast]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE events AS SELECT (TIMESTAMP '2000-01-01' + INTERVAL (i) "
+	                                 "DAY)::TIMESTAMP_MS AS ts FROM range(20000) t(i)"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE INDEX events_idx ON events ((ts::VARCHAR))"));
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE keys AS SELECT TIMESTAMP_MS '2000-01-05' AS ts"));
+	Appender appender(connection, "keys");
+	appender.AppendRow(Value::TIMESTAMPMS(timestamp_ms_t(10000000000000000)));
+	appender.Close();
+	auto result = connection.Query("SELECT count(*) FROM events JOIN keys USING (ts)");
 	REQUIRE_NO_FAIL(*result);
 	CHECK(CHECK_COLUMN(result, 0, {1}));
 }
