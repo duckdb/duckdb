@@ -1028,5 +1028,14 @@ TEST_CASE("StringVector avoids allocating a StringHeap for inlined strings", "[l
 		Vector long_source(Value(non_inlined), count_t(1));
 		StringVector::AddHeapReference(null_buf_target, long_source);
 		REQUIRE(null_buf_target.Buffer().GetAuxiliaryData().get() != nullptr);
+
+		Vector null_buf_string_t(LogicalType::VARCHAR, nullptr);
+		StringVector::AddString(null_buf_string_t, string_t(inlined));
+		REQUIRE(null_buf_string_t.GetBufferRef().get() != nullptr);
+		REQUIRE(null_buf_string_t.Buffer().GetAuxiliaryData().get() == nullptr);
+
+		Vector null_buf_empty(LogicalType::VARCHAR, nullptr);
+		StringVector::EmptyString(null_buf_empty, inlined.size());
+		REQUIRE(null_buf_empty.GetBufferRef().get() != nullptr);
 	}
 }

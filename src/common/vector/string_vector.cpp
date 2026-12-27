@@ -178,6 +178,12 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::FlattenSliceInternal(const LogicalT
 	return result;
 }
 
+static void EnsureStringBuffer(Vector &vector) {
+	if (!vector.GetBufferRef() || vector.Buffer().GetBufferType() != VectorBufferType::STRING_BUFFER) {
+		StringVector::GetStringBuffer(vector);
+	}
+}
+
 string_t StringVector::AddString(Vector &vector, const char *data, idx_t len) {
 	D_ASSERT(vector.GetType().id() == LogicalTypeId::VARCHAR || vector.GetType().id() == LogicalTypeId::BIT);
 	D_ASSERT(Utf8Proc::IsValid(data, len));
@@ -186,11 +192,8 @@ string_t StringVector::AddString(Vector &vector, const char *data, idx_t len) {
 
 string_t StringVector::AddStringOrBlob(Vector &vector, const char *data, idx_t len) {
 	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
-	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
 	if (len <= string_t::INLINE_LENGTH) {
-		if (!vector.GetBufferRef()) {
-			GetStringBuffer(vector);
-		}
+		EnsureStringBuffer(vector);
 		return string_t(data, UnsafeNumericCast<uint32_t>(len));
 	}
 	return GetStringHeap(vector).AddBlobToHeap(data, len);
@@ -237,11 +240,8 @@ string_t StringVector::AddString(Vector &vector, string_t data) {
 
 string_t StringVector::AddStringOrBlob(Vector &vector, string_t data) {
 	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
-	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
 	if (data.IsInlined()) {
-		if (!vector.GetBufferRef()) {
-			GetStringBuffer(vector);
-		}
+		EnsureStringBuffer(vector);
 		return data;
 	}
 	return GetStringHeap(vector).AddBlobToHeap(data.GetData(), data.GetSize());
@@ -249,11 +249,8 @@ string_t StringVector::AddStringOrBlob(Vector &vector, string_t data) {
 
 string_t StringVector::EmptyString(Vector &vector, idx_t len) {
 	D_ASSERT(vector.GetType().InternalType() == PhysicalType::VARCHAR);
-	D_ASSERT(!vector.GetBufferRef() || vector.Buffer().GetBufferType() == VectorBufferType::STRING_BUFFER);
 	if (len <= string_t::INLINE_LENGTH) {
-		if (!vector.GetBufferRef()) {
-			GetStringBuffer(vector);
-		}
+		EnsureStringBuffer(vector);
 		return string_t(UnsafeNumericCast<uint32_t>(len));
 	}
 	return GetStringHeap(vector).CreateEmptyStringInHeap(len);
