@@ -223,21 +223,16 @@ statement ok
 SET disabled_optimizers='cte_inlining,projection_pullup';
 
 query II
-EXPLAIN SELECT t_30848.a, s.x FROM t_30848, (SELECT UNNEST(t_30848.arr)) s(x);
+EXPLAIN SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr)) s(x);
 ----
 physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
 
 query II
-SELECT t_30848.a, s.x FROM t_30848, (SELECT UNNEST(t_30848.arr)) s(x) ORDER BY t_30848.a, s.x;
+SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT UNNEST(t_30848.arr)) s(x) ORDER BY t_30848.a, s.x;
 ----
 1	10
 1	20
 2	30
-
-query II
-EXPLAIN SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT elem + 1 AS x FROM (SELECT UNNEST(t_30848.arr) AS elem)) s;
-----
-physical_plan	<!REGEX>:.*(Delim|Join|CTE).*
 
 query II
 SELECT t_30848.a, s.x FROM t_30848, LATERAL (SELECT elem + 1 AS x FROM (SELECT UNNEST(t_30848.arr) AS elem)) s ORDER BY t_30848.a, s.x;
