@@ -25,13 +25,11 @@ public:
 	}
 
 private:
-#ifdef DEBUG
 	struct DebugState {
 		unordered_set<const char *> seen_field_tags;
 		unordered_set<field_id_t> seen_field_ids;
 		vector<pair<const char *, field_id_t>> seen_fields;
 	};
-#endif
 
 	void WriteData(const_data_ptr_t buffer, idx_t write_size) {
 		stream.WriteData(buffer, write_size);
@@ -110,9 +108,7 @@ protected:
 	void WriteDataPtr(const_data_ptr_t ptr, idx_t count) final;
 
 private:
-#ifdef DEBUG
 	vector<DebugState> debug_stack;
-#endif
 	WriteStream &stream;
 };
 
