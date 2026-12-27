@@ -36,7 +36,7 @@
 
 namespace duckdb {
 class Logger;
-enum class CallerParticipation : uint8_t;
+enum class CallerParticipation;
 
 class Appender;
 class AttachedDatabase;

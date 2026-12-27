@@ -39,7 +39,7 @@ struct ScheduleEventData;
 struct PipelineSchedule;
 
 //! Whether the calling thread is guaranteed to drive execution to completion before returning
-enum class CallerParticipation : uint8_t { MAY_DETACH, DRIVES_TO_COMPLETION };
+enum class CallerParticipation { MAY_DETACH, DRIVES_TO_COMPLETION };
 
 class Executor {
 	friend class Pipeline;

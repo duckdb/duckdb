@@ -266,7 +266,8 @@ unique_ptr<QueryResult> ClientContext::SubmitPreparedStatementInternal(
 	// The plan must outlive the executor, also when Initialize throws
 	active_query->prepared = std::move(statement_data_p);
 
-	// Create the query executor. Check custom result collectors here, after QueryBegin callbacks have run.
+	// Create the query executor. A custom result collector can hand out its result while the query is still open, so
+	// no task is kept for the caller then. QueryBegin and StatementBegin callbacks can install one, so check it here.
 	auto &config = ClientConfig::GetConfig(*this);
 	const auto participation =
 	    config.get_result_collector ? CallerParticipation::MAY_DETACH : active_query->caller_participation;
