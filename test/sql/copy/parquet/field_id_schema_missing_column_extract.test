@@ -707,6 +707,21 @@ SELECT a, s.x FROM read_parquet('{TEST_DIR}/missing_extract_listed_no_text.parqu
 1	9
 2	NULL
 
+# the file holds y as another nested type, which does not matter because the plain field z supplies the validity
+statement ok
+COPY (SELECT {'y': {'k': 1}, 'z': 5} AS s) TO '{TEST_DIR}/missing_extract_other_type.parquet'
+
+query I
+SELECT s.x FROM read_parquet('{TEST_DIR}/missing_extract_other_type.parquet', schema := MAP {
+	's': {name: 's', type: 'STRUCT(x INTEGER, y INTEGER[], z INTEGER)', default_value: NULL, children: MAP {
+		'x': {name: 'x', type: 'INTEGER', default_value: 9, children: NULL},
+		'y': {name: 'y', type: 'INTEGER[]', default_value: NULL, children: MAP {
+			'element': {name: 'element', type: 'INTEGER', default_value: NULL}}},
+		'z': {name: 'z', type: 'INTEGER', default_value: NULL, children: NULL}}}
+})
+----
+9
+
 # a struct within a list takes the default of a field the file lacks as a whole
 statement ok
 COPY (SELECT 1 AS a, [{'y': 1}, NULL] AS l) TO '{TEST_DIR}/missing_extract_list.parquet' (FIELD_IDS {a: 1, l: {__duckdb_field_id: 2, element: {__duckdb_field_id: 3, y: 5}}})
