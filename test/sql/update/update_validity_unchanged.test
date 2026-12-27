@@ -79,6 +79,16 @@ SELECT id, v, s.b FROM t WHERE id IN (0, 1, 6000) ORDER BY id;
 1	4	changed
 6000	6005	v_6000
 
+# An index lookup whose first row lies in a vector without updates and the second in an updated one
+statement ok
+CREATE INDEX idx_t_id ON t (id);
+
+query II
+SELECT id, v FROM t WHERE id IN (3000, 6000) ORDER BY id;
+----
+3000	3000
+6000	6005
+
 # 2. Pure-NULL update on constant column leaves data clean & preserves filter/zonemap correctness
 statement ok
 CREATE TABLE t_const (id BIGINT, v BIGINT);

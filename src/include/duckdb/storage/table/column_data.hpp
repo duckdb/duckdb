@@ -296,12 +296,12 @@ private:
 		return uint64_t(1) << (vector_index & 63);
 	}
 
-	//! The lock for the updates
-	mutable mutex update_lock;
+	//! Serializes updates creation and updated_vectors writes in UpdateInternal.
+	mutex update_lock;
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
-	//! Bit (vector_index mod 64) is set once that vector holds update info, and is never cleared.
-	//! A zero bit permits skipping update_lock.
+	//! Bit (vector_index mod 64) is set with release semantics after update info exists, and is never cleared.
+	//! Readers acquire-load this mask: a non-zero bit guarantees updates is initialized, and UpdateSegment locks itself.
 	atomic<uint64_t> updated_vectors {0};
 
 protected:

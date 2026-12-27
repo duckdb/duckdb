@@ -71,6 +71,19 @@ CHECKPOINT;
 statement ok
 UPDATE t_ckpt SET v = 0, s = '' WHERE id = 0;
 
+# id is updated and set back in one transaction, so replaying it leaves the column without updates
+statement ok
+BEGIN;
+
+statement ok
+UPDATE t_ckpt SET id = -1 WHERE id = 1;
+
+statement ok
+UPDATE t_ckpt SET id = 1 WHERE id = -1;
+
+statement ok
+COMMIT;
+
 query IIIII
 SELECT id, v, b, s, st FROM t ORDER BY id;
 ----
