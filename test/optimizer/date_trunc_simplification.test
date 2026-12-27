@@ -650,7 +650,7 @@ select count(*) from test_ns where date_trunc('day', d) = '2000-01-01';
 query II
 explain analyze select * from test_ns where date_trunc('day', d) = '2000-01-01';
 ----
-analyzed_plan	<!REGEX>:.*date_trunc.*
+analyzed_plan	<!REGEX>:.*date_trunc\(.*
 
 # values in the last half microsecond of a day stay on that day when the comparison is rewritten
 statement ok
