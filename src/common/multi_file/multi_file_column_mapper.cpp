@@ -25,6 +25,7 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/common/type_visitor.hpp"
 
 namespace duckdb {
 
@@ -263,9 +264,41 @@ static bool IsTriviallyMappable(const MultiFileColumnDefinition &global_column,
 static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, unique_ptr<Expression> expr,
                                                    const ColumnIndex &global_index);
 
+//! Whether a listed field is read without the fields the schema leaves out, which are then typed as untyped NULLs
+static bool MaskUnlistedFields(const MultiFileColumnDefinition &global_column, MultiFileColumnDefinition &local_column,
+                               const ColumnMapper &mapper) {
+	auto &children = local_column.children;
+	vector<bool> listed(children.size());
+	bool has_listed = false;
+	for (auto &global_child : global_column.children) {
+		auto local_idx = mapper.Find(global_child);
+		if (!local_idx.IsValid() || listed[local_idx.GetIndex()]) {
+			continue;
+		}
+		auto &child = children[local_idx.GetIndex()];
+		if (child.type.id() == LogicalTypeId::STRUCT) {
+			listed[local_idx.GetIndex()] = MaskUnlistedFields(global_child, child, *mapper.Create(child.children));
+		} else {
+			// a list or a map is read whole, with every field of the structs in it
+			listed[local_idx.GetIndex()] =
+			    child.type.id() != LogicalTypeId::SQLNULL && !TypeVisitor::Contains(child.type, LogicalTypeId::STRUCT);
+		}
+		has_listed = has_listed || listed[local_idx.GetIndex()];
+	}
+	for (idx_t i = 0; has_listed && i < children.size(); i++) {
+		if (!listed[i]) {
+			children[i].type = LogicalType::SQLNULL;
+		}
+	}
+	return has_listed;
+}
+
 //! Whether a struct holds a scalar at any depth of its struct children
 static bool HasScalarChild(const MultiFileColumnDefinition &local_column) {
 	for (auto &child : local_column.children) {
+		if (child.type.id() == LogicalTypeId::SQLNULL) {
+			continue;
+		}
 		if (!child.type.IsNested() || (child.type.id() == LogicalTypeId::STRUCT && HasScalarChild(child))) {
 			return true;
 		}
@@ -277,7 +310,7 @@ static bool HasScalarChild(const MultiFileColumnDefinition &local_column) {
 static ColumnIndex SelectValidityChild(const MultiFileColumnDefinition &local_column) {
 	auto &children = local_column.children;
 	for (idx_t i = 0; i < children.size(); i++) {
-		if (!children[i].type.IsNested()) {
+		if (!children[i].type.IsNested() && children[i].type.id() != LogicalTypeId::SQLNULL) {
 			return ColumnIndex(i);
 		}
 	}
@@ -293,6 +326,12 @@ static ColumnIndex SelectValidityChild(const MultiFileColumnDefinition &local_co
 			vector<ColumnIndex> nested_child;
 			nested_child.push_back(SelectValidityChild(children[i]));
 			return ColumnIndex(i, std::move(nested_child));
+		}
+	}
+	for (idx_t i = 0; i < children.size(); i++) {
+		// the reader of an untyped NULL cannot skip rows, so it is the last choice
+		if (children[i].type.id() != LogicalTypeId::SQLNULL) {
+			return ColumnIndex(i);
 		}
 	}
 	return ColumnIndex(0);
@@ -545,7 +584,9 @@ static ColumnMapResult MapColumnStruct(ClientContext &context, const MultiFileCo
 			    ApplyPushdownExtract(context, std::move(child_mapping.default_value), child_index);
 			// one child of the struct is read for its validity, the other fields are left alone
 			vector<ColumnIndex> validity_child;
-			validity_child.push_back(SelectValidityChild(local_column));
+			auto listed_column = local_column;
+			MaskUnlistedFields(global_column, listed_column, *nested_mapper);
+			validity_child.push_back(SelectValidityChild(listed_column));
 			child_mapping.column_index = make_uniq<ColumnIndex>(local_id.GetIndex(), std::move(validity_child));
 			child_mapping.column_index->SetType(local_column.type);
 			child_mapping.local_column = local_column;
