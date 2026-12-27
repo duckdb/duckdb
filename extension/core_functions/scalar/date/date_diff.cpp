@@ -91,8 +91,9 @@ struct DateDiff {
 			Date::Convert(enddate, end_year, end_month, end_day);
 
 			int32_t quarters_per_year = Interval::MONTHS_PER_YEAR / Interval::MONTHS_PER_QUARTER; // = 4
-			int start_quarter = start_year * quarters_per_year + (start_month - 1) / Interval::MONTHS_PER_QUARTER;
-			int end_quarter = end_year * quarters_per_year + (end_month - 1) / Interval::MONTHS_PER_QUARTER;
+			const int32_t start_quarter =
+			    start_year * quarters_per_year + (start_month - 1) / Interval::MONTHS_PER_QUARTER;
+			const int32_t end_quarter = end_year * quarters_per_year + (end_month - 1) / Interval::MONTHS_PER_QUARTER;
 			return end_quarter - start_quarter;
 		}
 	};
