@@ -927,10 +927,11 @@ void LocalStorage::Commit(Context &context, optional_ptr<StorageCommitState> com
 }
 
 void LocalStorage::Rollback() {
-	// rollback local storage and defer freeing the table storages until transaction locks are released
+	// Free every storage here, including one retired by a failed commit: the undo buffer rolls back next and
+	// can need the memory to load evicted undo blocks.
+	retired_entries.reset();
 	auto table_storage = table_manager.MoveEntries();
-	if (!table_storage || table_storage->empty()) {
-		// Leave any already-retired map alone (e.g. single-table commit succeeded before a later commit failure)
+	if (!table_storage) {
 		return;
 	}
 	for (auto &entry : *table_storage) {
@@ -939,8 +940,8 @@ void LocalStorage::Rollback() {
 			continue;
 		}
 		storage->Rollback();
+		entry.second.reset();
 	}
-	retired_entries = std::move(table_storage);
 }
 
 unique_ptr<local_table_storage_map_t> LocalStorage::TakeRetiredEntries() {

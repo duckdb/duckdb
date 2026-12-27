@@ -578,9 +578,9 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	// take retired local storage before RemoveTransaction may destroy the transaction, and free it unlocked
 	retired_local_storage = transaction.TakeRetiredLocalStorage();
 
-	if (!commit_wal) {
+	if (!commit_wal && !retired_local_storage) {
 		// Remove the transaction from the list of active transactions and gather cleanup information.
-		// A commit that needs a WAL sync stays active until the sync below has completed.
+		// A commit that needs a WAL sync or still holds retired local storage stays active until done.
 		QueueCleanup(RemoveTransaction(transaction, store_transaction));
 	}
 
@@ -592,7 +592,16 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	if (!skip_wal_write_due_to_checkpoint && held_commit_lock.owns_lock()) {
 		held_commit_lock.unlock();
 	}
-	retired_local_storage.reset();
+	if (retired_local_storage) {
+		// The storage shares the indexes of its table: keep the transaction active until it is freed so no
+		// checkpoint runs between a DROP of the table and the release of its index blocks.
+		retired_local_storage.reset();
+		if (!commit_wal) {
+			t_lock.lock();
+			QueueCleanup(RemoveTransaction(transaction, store_transaction));
+			t_lock.unlock();
+		}
+	}
 
 	if (commit_wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits
@@ -681,14 +690,12 @@ void DuckTransactionManager::RollbackTransaction(ClientContext &, Transaction &t
 	// Roll back outside transaction_lock so concurrent transactions are not stalled; writers touching unreverted
 	// rows or catalog entries may still see normal optimistic write-write conflicts until rollback finishes.
 	ErrorData error = transaction.Rollback();
-	auto retired_local_storage = transaction.TakeRetiredLocalStorage();
 
 	{
 		// Remove the transaction from the list of active transactions and gather cleanup information.
 		lock_guard<mutex> t_lock(transaction_lock);
 		QueueCleanup(RemoveTransaction(transaction, transaction.ChangesMade()));
 	}
-	retired_local_storage.reset();
 
 	CleanupTransactions();
 

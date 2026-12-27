@@ -324,6 +324,8 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 		error_data = ErrorData(ex);
 	}
 
+	// Free flushed local storage first: RevertCommit() can need the memory to load evicted undo blocks.
+	storage->TakeRetiredEntries();
 	try {
 		undo_buffer.RevertCommit(iterator_state, GetTransactionId());
 		if (!db.IsSystem() && !db.IsTemporary() &&

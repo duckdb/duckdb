@@ -175,3 +175,43 @@ query I
 SELECT count(*) FROM mem_rb
 ----
 0
+
+# Rollback under tight memory and temp directory limits must free local storage before undo buffer rollback
+load
+
+statement ok
+SET threads = 1
+
+statement ok
+SET preserve_insertion_order = false
+
+statement ok
+CREATE TABLE oom_t AS SELECT range AS i FROM range(1000000)
+
+statement ok
+CREATE TABLE oom_big (s VARCHAR)
+
+statement ok
+SET memory_limit = '40MB'
+
+statement ok
+SET max_temp_directory_size = '20MB'
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+UPDATE oom_t SET i = i + 1
+
+statement error
+INSERT INTO oom_big SELECT repeat('x', 1000) || range FROM range(1000000)
+----
+Out of Memory Error
+
+statement ok
+ROLLBACK
+
+query II
+SELECT count(*), sum(i) FROM oom_t
+----
+1000000	499999500000
