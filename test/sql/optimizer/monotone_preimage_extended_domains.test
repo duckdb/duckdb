@@ -357,6 +357,20 @@ endloop
 
 endloop
 
+foreach filter decade(t)=202 century(t)=21 millennium(t)=3 isoyear(t)=2020 era(t)=1 epoch(t)=1592222400 epoch_us(t)=1592222400000000
+
+query II
+EXPLAIN SELECT count(*) FROM edge_ts_ns WHERE {filter};
+----
+logical_opt	<!REGEX>:.*\(t\).*
+
+endloop
+
+query II
+EXPLAIN SELECT count(*) FROM edge_bi WHERE +bi = 0;
+----
+logical_opt	<!REGEX>:.*\(bi\).*
+
 foreach fn decade century millennium isoyear era epoch epoch_us
 
 foreach op = < <= > >=

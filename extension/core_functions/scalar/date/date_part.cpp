@@ -2452,13 +2452,13 @@ ScalarFunctionSet GetCachedDatepartFunction() {
 	    OP::template PropagateStatistics<timestamp_ns_t>);
 }
 
-void SetNonDecreasingExceptInterval(ScalarFunctionSet &functions) {
-	functions.ApplyToFunctions([](ScalarFunction &function) {
+void SetNonDecreasingExceptInterval(ScalarFunctionSet &functions, bool total_on_finite_domain = true) {
+	functions.ApplyToFunctions([total_on_finite_domain](ScalarFunction &function) {
 		// Interval components need not preserve the normalized interval ordering.
 		auto &arg_type = function.GetSignature().GetParameter(0).GetType();
 		if (arg_type != LogicalType::INTERVAL) {
 			auto props = ArgProperties().NonDecreasing();
-			if (arg_type != LogicalType::BIGINT) {
+			if (total_on_finite_domain) {
 				props.TotalOnFiniteDomain();
 			}
 			function.SetUnaryArgProperties(props);
@@ -2524,13 +2524,13 @@ ScalarFunctionSet WeekFun::GetFunctions() {
 
 ScalarFunctionSet ISOYearFun::GetFunctions() {
 	auto set = GetDatePartFunction<DatePart::ISOYearOperator>();
-	set.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
+	SetNonDecreasingExceptInterval(set);
 	return set;
 }
 
 ScalarFunctionSet EraFun::GetFunctions() {
 	auto set = GetDatePartFunction<DatePart::EraOperator>();
-	set.SetUnaryArgProperties(ArgProperties().NonDecreasing().TotalOnFiniteDomain());
+	SetNonDecreasingExceptInterval(set);
 	return set;
 }
 
@@ -2645,7 +2645,7 @@ ScalarFunctionSet EpochMsFun::GetFunctions() {
 	inverse_fun.GetSignature().AddParameter("temporal", LogicalType::BIGINT);
 	operator_set.AddFunction(inverse_fun);
 
-	SetNonDecreasingExceptInterval(operator_set);
+	SetNonDecreasingExceptInterval(operator_set, false);
 	// these overflow at the representable extremes, so the failure must be reportable
 	operator_set.SetFallible();
 	return operator_set;

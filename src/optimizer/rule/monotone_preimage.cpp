@@ -354,7 +354,7 @@ unique_ptr<Expression> MonotonePreimageRule::Apply(LogicalOperator &op, vector<r
 	bool has_infinity = false;
 	IntegerRounding rounding = IntegerRounding::FLOOR;
 	const bool is_float_rounding = GetFloatRounding(func, col_type, rounding);
-	// Newly extended domains require TotalOnFiniteDomain; C-API ICU functions follow in a separate PR.
+	// Values between the probes may be NULL or throw: only the original domains accept functions without the flag.
 	const bool require_total = IsExtendedDomain(col_type);
 	if (!is_float_rounding && ((require_total && !arg_props.total_on_finite_domain) ||
 	                           !GetFiniteDomain(col_type, dom_lo, dom_hi, has_infinity))) {

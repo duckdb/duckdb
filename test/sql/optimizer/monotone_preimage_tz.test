@@ -121,7 +121,7 @@ endloop
 
 endloop
 
-# ICU functions (isoyear/era) on TIMESTAMPTZ_NS will opt into TotalOnFiniteDomain in a follow-up V2 C-API PR.
+# ICU cannot declare TotalOnFiniteDomain, so its isoyear and era keep their comparison
 foreach fn isoyear era
 
 foreach op = < <= > >=

@@ -282,6 +282,7 @@ TEST_CASE("MonotonePreimageRule leaves non-total monotone functions intact", "[a
 
 	ScalarFunction throwing("throw_bigint", {LogicalType::BIGINT}, LogicalType::BIGINT, ThrowBigint);
 	throwing.SetUnaryArgProperties(ArgProperties().NonDecreasing());
+	throwing.SetFallible();
 	RegisterCustomMonotone(con, std::move(throwing));
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hb(v BIGINT)"));
@@ -297,4 +298,5 @@ TEST_CASE("MonotonePreimageRule leaves non-total monotone functions intact", "[a
 
 	auto err_res = con.Query("SELECT count(*) FROM hb WHERE throw_bigint(v) >= 0");
 	REQUIRE(err_res->HasError());
+	REQUIRE(err_res->GetErrorType() == ExceptionType::INVALID_INPUT);
 }
