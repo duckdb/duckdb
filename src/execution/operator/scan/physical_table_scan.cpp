@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -9,8 +10,10 @@
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/pipeline.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/parallel/async_result.hpp"
 
 #include <utility>
 
@@ -304,7 +307,7 @@ void AddProjectionNames(const ColumnIndex &index, const string &name, const Logi
 string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const {
 	string filters_info;
 	bool first_item = true;
-	for (auto &f : filter_set) {
+	for (auto &f : filter_set.ColumnFilters()) {
 		auto filter_idx = f.GetIndex();
 		auto &filter = f.Filter().Cast<ExpressionFilter>();
 		if (filter_idx < column_ids.size()) {
@@ -326,6 +329,32 @@ string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const 
 				filters_info += filter.ToString(column_name);
 			}
 		}
+	}
+	for (const auto &entry : filter_set.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.GetColumnIndexes()) {
+			const auto &id = column_ids[column];
+			if (!id.HasPrimaryIndex()) {
+				input_names.push_back(id.GetFieldName());
+			} else if (id.IsVirtualColumn()) {
+				auto column = virtual_columns.find(id.GetPrimaryIndex());
+				if (column == virtual_columns.end()) {
+					throw InternalException("Virtual column not found");
+				}
+				input_names.push_back(column->second.name.GetIdentifierName());
+			} else {
+				input_names.push_back(id.GetName(names[id.GetPrimaryIndex()]));
+			}
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
 	}
 	return filters_info;
 }

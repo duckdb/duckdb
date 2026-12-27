@@ -19,8 +19,8 @@ class ClientContext;
 class FilterPullup {
 public:
 	//! The context is needed for the collations an EXCEPT / INTERSECT compares its columns with
-	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false, bool add_column = false)
-	    : context(context), can_pullup(pullup), can_add_column(add_column) {
+	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false)
+	    : context(context), can_pullup(pullup) {
 	}
 
 	//! Perform filter pullup
@@ -32,9 +32,6 @@ private:
 
 	// only pull up filters when there is a fork
 	bool can_pullup = false;
-
-	// Whether a projection can carry additional columns needed by pulled filters.
-	bool can_add_column = false;
 
 private:
 	// Generate logical filters pulled up

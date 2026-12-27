@@ -321,7 +321,8 @@ CASE WHEN i % 257 = 0 THEN NULL WHEN i % 257 = 1 THEN 99
 0
 
 # The nullable key uses the generic table-filter route. Adaptive feedback must count rows,
-# not equally weight the alternating dictionary entries.
+# not equally weight the alternating dictionary entries. Null-safe equality on the constant
+# w keeps this check specific to single-column filters.
 statement ok
 SET threads=1
 
@@ -354,7 +355,7 @@ RLE
 
 query II
 SELECT count(*), sum(p.n)
-FROM frequency_probe p JOIN frequency_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
+FROM frequency_probe p JOIN frequency_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
 ----
 122760	122760
 
@@ -364,6 +365,6 @@ require exact_vector_size 2048
 query TT
 EXPLAIN (ANALYZE, FORMAT JSON)
 SELECT count(*), sum(p.n)
-FROM frequency_probe p JOIN frequency_build b ON p.w=b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
+FROM frequency_probe p JOIN frequency_build b ON p.w IS NOT DISTINCT FROM b.w AND p.d=b.d AND p.k=b.k WHERE b.keep
 ----
 analyzed_plan	<REGEX>:(?s).*"Table": "[^"]*frequency_probe"[^}]*},\s*"intermediate_rows": 122880,.*

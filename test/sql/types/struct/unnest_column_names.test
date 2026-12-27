@@ -72,12 +72,18 @@ query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT unnest([{'a': 12, 'b': {'': {'': 12}}}], max_depth := 3));
 ----
 a	INTEGER
-struct_extract(struct_extract(UNNEST(list_value(struct_pack(12, struct_pack(struct_pack(12))))), 'b'), '')	STRUCT("" INTEGER)
+(empty)	STRUCT("" INTEGER)
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT unnest([{'': {'': 12}}], recursive := true, keep_parent_names := true));
 ----
-struct_extract(struct_extract(UNNEST(list_value(struct_pack(struct_pack(12)))), ''), '')	INTEGER
+.	INTEGER
+
+# an empty parent key is kept like any other
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT unnest([{'': {'b': 12}}], recursive := true, keep_parent_names := true));
+----
+.b	INTEGER
 
 # Test empty structs or lists
 

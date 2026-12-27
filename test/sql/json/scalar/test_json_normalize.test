@@ -10,6 +10,13 @@ SELECT json_normalize('{"z":1,"a":2,"m":3}')
 ----
 {"a":2,"m":3,"z":1}
 
+# Duplicate keys retain their relative order.
+query T
+SELECT json_normalize('{' || string_agg((CASE WHEN i % 2 = 0 THEN '"b":' ELSE '"a":' END) || i, ',' ORDER BY i) || '}')
+FROM range(24) r(i);
+----
+{"a":1,"a":3,"a":5,"a":7,"a":9,"a":11,"a":13,"a":15,"a":17,"a":19,"a":21,"a":23,"b":0,"b":2,"b":4,"b":6,"b":8,"b":10,"b":12,"b":14,"b":16,"b":18,"b":20,"b":22}
+
 # Already sorted (idempotent)
 query T
 SELECT json_normalize('{"a":1,"b":2,"c":3}')
@@ -165,6 +172,21 @@ query T
 SELECT json_normalize('{"z":1,"a":2}'::JSON)
 ----
 {"a":2,"z":1}
+
+# Constructors embed normalized JSON as a document.
+query TTT
+SELECT json_array(json_normalize('[1]')), json_array(json_strip_nulls('[1]')), json_array('[1]'::VARCHAR)
+----
+[[1]]	[[1]]	["[1]"]
+
+# Materialized results retain their JSON type.
+statement ok
+CREATE TABLE normalized AS SELECT json_normalize('[1]') AS doc;
+
+query TT
+SELECT typeof(doc), json_object('doc', doc) FROM normalized
+----
+JSON	{"doc":[1]}
 
 # Table-based test
 statement ok

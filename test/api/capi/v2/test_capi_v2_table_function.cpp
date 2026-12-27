@@ -2457,6 +2457,16 @@ TEST_CASE("V2 table: stability property", "[capi_v2][table_function]") {
 	REQUIRE(duckdb_v2_table_function_set_property(nullptr, DUCKDB_V2_FUNCTION_PROPERTY_STABILITY,
 	                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
 	                                              nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	                                              DUCKDB_V2_FUNCTION_PROPERTY_STABILITY_VOLATILE,
+	                                              nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(
+	            function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	            static_cast<DUCKDB_V2_FUNCTION_PROPERTY_VALUE>(DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET + 1),
+	            nullptr) == DUCKDB_V2_ERROR_INPUT_INVALID);
+	REQUIRE(duckdb_v2_table_function_set_property(function, DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE,
+	                                              DUCKDB_V2_FUNCTION_PROPERTY_TABLE_RETURN_TYPE_SET,
+	                                              nullptr) == DUCKDB_V2_ERROR_NONE);
 	TestDestroyTable(&function);
 	duckdb_v2_logical_type_destroy(&bigint);
 }

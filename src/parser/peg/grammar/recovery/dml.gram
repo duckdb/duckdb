@@ -1,0 +1,80 @@
+# INSERT, UPDATE, DELETE
+
+# fires: INSERT INTO t VALUES 1, 2
+# valid: INSERT INTO t VALUES (1), (2)
+ValuesWithoutParentheses <- ('INTO' InsertTarget InsertColumnList? 'VALUES' / '(' 'VALUES') @ RecoveryLiteral => "each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns"
+
+# fires: INSERT INTO t VALUES (1, 2) (a, b)
+# valid: INSERT INTO t (a, b) VALUES (1, 2)
+InsertColumnListAfterValues <- 'VALUES' List(ValuesExpressions) @ Parens(List(Identifier)) RecoveryEnd => "the column list comes before VALUES: INSERT INTO table (columns) VALUES (...)"
+
+# fires: INSERT INTO t (a, b) (1, 'x')
+# valid: INSERT INTO t (a, b) VALUES (1, 'x')
+InsertValuesWithoutKeyword <- 'INTO' InsertTarget InsertColumnList @ '(' RecoveryLiteral => "the keyword VALUES is missing in front of the values: INSERT INTO table (columns) VALUES (...)"
+
+# fires: INSERT INTO VALUES (1)
+# valid: INSERT INTO t VALUES (1)
+InsertWithoutTable <- 'INSERT' 'INTO' @ 'VALUES' '(' RecoveryLiteral => "the table name is missing: INSERT INTO table VALUES (...)"
+
+# fires: INSERT INTO t VALUES (1, 'x') WHERE a = 1
+# valid: INSERT INTO t SELECT 1, 'x' WHERE true -- instead: VALUES has no form with WHERE
+InsertValuesWhere <- 'INTO' InsertTarget InsertColumnList? 'VALUES' List(ValuesExpressions) @ 'WHERE' => "INSERT ... VALUES takes no WHERE: to insert only under a condition use INSERT INTO ... SELECT ... WHERE; to change existing rows use UPDATE"
+
+# fires: INSERT TO t VALUES (1, 'x')
+# valid: INSERT INTO t VALUES (1, 'x')
+InsertInOrTo <- ^ 'INSERT' @ ('IN' / 'TO') => "INSERT is followed by INTO" ->* "INSERT INTO"
+
+# fires: INSERT INTO TABLE t VALUES (1, 'x')
+# valid: INSERT INTO t VALUES (1, 'x')
+InsertIntoTable <- 'INSERT' 'INTO' @ 'TABLE' => "INSERT INTO is followed by the table name, without TABLE"
+
+# fires: VALUES 1, 2
+# valid: VALUES (1), (2)
+ValuesStatementWithoutParentheses <- ^ 'VALUES' @ RecoveryLiteral => "each row of VALUES goes in parentheses: VALUES (1), (2) is two rows of one column, VALUES (1, 2) is one row of two columns"
+
+# fires: UPDATE t SET a = 1, SET b = 'x'
+# fires: UPDATE t SET a = 1 SET b = 'x'
+# valid: UPDATE t SET a = 1, b = 'x'
+UpdateRepeatedSet <- 'UPDATE' UpdateTarget UpdateSetClauseList @ 'SET' Identifier '=' => "SET is written once in UPDATE: SET a = 1, b = 2"
+
+# fires: UPDATE t SET (a = 1, b = 'x')
+# valid: UPDATE t SET a = 1, b = 'x'
+UpdateSetInParentheses <- 'UPDATE' UpdateTarget @ '(' Identifier '=' => "the assignments of SET are written without parentheses: SET a = 1, b = 2"
+
+# fires: UPDATE t FROM t2 SET a = t2.a WHERE t.a = t2.a
+# valid: UPDATE t SET a = t2.a FROM t2 WHERE t.a = t2.a
+UpdateFromBeforeSet <- 'UPDATE' BaseTableName UpdateAlias? @ 'FROM' => "FROM comes after SET in UPDATE: UPDATE table SET ... FROM ... WHERE ..."
+
+# fires: UPDATE t JOIN t2 ON t.a = t2.a SET t.b = t2.b
+# fires: UPDATE t x RIGHT JOIN t2 ON x.a = t2.a SET b = t2.b
+# valid: UPDATE t SET b = t2.b FROM t2 WHERE t.a = t2.a
+UpdateWithJoin <- 'UPDATE' BaseTableName UpdateAlias? @ ('JOIN' / 'INNER' / 'LEFT' / 'RIGHT' / 'FULL' / 'CROSS' / 'NATURAL') => "the table of UPDATE is not joined: further tables go in FROM, after SET, and the join condition in WHERE: UPDATE table SET ... FROM other_table WHERE ..."
+
+# fires: UPDATE t SET a = 1 ORDER BY b LIMIT 5
+# valid: UPDATE t SET a = 1 WHERE rowid IN (SELECT rowid FROM t ORDER BY b LIMIT 5) -- instead: UPDATE has no form with ORDER BY or LIMIT
+UpdateOrderByOrLimit <- 'UPDATE' UpdateTarget UpdateSetClauseList FromClause? WhereClause? @ ('ORDER' / 'LIMIT') => "UPDATE takes no ORDER BY or LIMIT: select the rows to change in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... ORDER BY ... LIMIT n)"
+
+# fires: DELETE * FROM t
+# valid: DELETE FROM t
+DeleteStar <- 'DELETE' @ '*' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
+
+# fires: DELETE a, b FROM t
+# valid: DELETE FROM t
+DeleteColumnList <- 'DELETE' @ Identifier ',' => "DELETE removes whole rows and takes no column list: DELETE FROM table WHERE ..."
+
+# fires: DELETE t FROM t JOIN t2 ON t.a = t2.a
+# valid: DELETE FROM t USING t2 WHERE t.a = t2.a
+DeleteTableFrom <- 'DELETE' @ Identifier 'FROM' => "DELETE is followed directly by FROM: DELETE FROM table WHERE ...; rows that match another table are deleted with DELETE FROM table USING other_table WHERE ..."
+
+# fires: DELETE FROM t JOIN t2 ON t.a = t2.a WHERE t2.c = 1
+# fires: DELETE FROM t x LEFT JOIN t2 ON x.a = t2.a
+# valid: DELETE FROM t USING t2 WHERE t.a = t2.a AND t2.c = 1
+DeleteWithJoin <- 'DELETE' 'FROM' TargetOptAlias @ ('JOIN' / 'INNER' / 'LEFT' / 'RIGHT' / 'FULL' / 'CROSS' / 'NATURAL') => "the table of DELETE is not joined: further tables go in USING and the join condition in WHERE: DELETE FROM table USING other_table WHERE ..."
+
+# fires: DELETE TOP (5) FROM t
+# valid: DELETE FROM t WHERE rowid IN (SELECT rowid FROM t LIMIT 5) -- instead: DELETE has no form that limits the number of rows
+DeleteTop <- 'DELETE' @ 'TOP' => "DELETE takes no TOP or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)"
+
+# fires: DELETE FROM t LIMIT 5
+# valid: DELETE FROM t WHERE rowid IN (SELECT rowid FROM t LIMIT 5) -- instead: DELETE has no form with ORDER BY or LIMIT
+DeleteLimit <- 'DELETE' 'FROM' TargetOptAlias DeleteUsingClause? WhereClause? @ ('ORDER' / 'LIMIT') => "DELETE takes no ORDER BY or LIMIT: select the rows to delete in WHERE, e.g. WHERE rowid IN (SELECT rowid FROM ... LIMIT n)"

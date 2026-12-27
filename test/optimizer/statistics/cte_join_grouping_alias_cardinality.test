@@ -122,14 +122,14 @@ SELECT g.x,g.y,count(*) n FROM g JOIN dimension d ON g.x=d.k GROUP BY g.x,g.y;
 ----
 logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
 
-# Separate references remain independent. This deliberately retains the fallback
-# for grouping columns spread over both inputs instead of tracing shared definitions.
+# Separate references remain independent; recover the aliases within each input
+# without collapsing the two input row streams.
 query II
 EXPLAIN (FORMAT compact)
 WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)
 SELECT l.x,l.y,r.x,r.y,count(*) n FROM g l CROSS JOIN g r GROUP BY l.x,l.y,r.x,r.y;
 ----
-logical_opt	<REGEX>:(?s).*AGGREGATE \(est=151\).*
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=15\).*
 
 query II
 WITH g AS MATERIALIZED (SELECT k x,k y FROM alias_keys)

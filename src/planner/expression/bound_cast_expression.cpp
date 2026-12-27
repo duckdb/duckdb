@@ -18,7 +18,9 @@ static unique_ptr<Expression> AddCastExpressionInternal(unique_ptr<Expression> e
 		return expr;
 	}
 	auto &expr_type = expr->GetReturnType();
-	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST) {
+	// the cast is a no-op for lists of the same child type, unless one of them has extension info
+	if (target_type.id() == LogicalTypeId::LIST && expr_type.id() == LogicalTypeId::LIST &&
+	    !target_type.HasExtensionInfo() && !expr_type.HasExtensionInfo()) {
 		auto &target_list = ListType::GetChildType(target_type);
 		auto &expr_list = ListType::GetChildType(expr_type);
 		if (target_list.id() == LogicalTypeId::ANY || expr_list == target_list) {
@@ -299,7 +301,12 @@ bool BoundCastExpression::CastIsOrderPreserving(const LogicalType &source_type, 
 	if (IsLosslessExactNumericToFloatingCast(source_type, target_type)) {
 		return true;
 	}
-	return source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE;
+	if (source_type.id() == LogicalTypeId::FLOAT && target_type.id() == LogicalTypeId::DOUBLE) {
+		return true;
+	}
+	// UUID flips the sign bit on INT128 and formats as fixed-width lowercase hex, matching binary VARCHAR order
+	return source_type.id() == LogicalTypeId::UUID && target_type.id() == LogicalTypeId::VARCHAR &&
+	       StringType::GetCollation(target_type).empty();
 }
 
 //! Whether every value of the type has a unique VARCHAR representation that casts back to the same value
@@ -326,6 +333,14 @@ static bool HasCanonicalVarcharRepresentation(const LogicalType &type) {
 	}
 }
 
+bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &casts, const LogicalType &source_type,
+                                                      const LogicalType &target_type) {
+	if (!CastIsInvertibleForEquality(source_type, target_type)) {
+		return false;
+	}
+	return !casts.CanOverrideDefaultCast(source_type, target_type);
+}
+
 bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
 	if (target_type.id() == LogicalTypeId::VARCHAR) {
 		// a collation can make distinct strings equal
@@ -337,13 +352,13 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_
 	return source_type.id() == LogicalTypeId::BOOLEAN && target_type.IsIntegral();
 }
 
-optional<Value> BoundCastExpression::TryInvertConstant(ClientContext &context, const BoundFunctionExpression &cast_expr,
+optional<Value> BoundCastExpression::TryInvertConstant(const LogicalType &source_type, const LogicalType &target_type,
                                                        const Value &constant) {
-	auto source_constant = constant.TryCastAs(context, SourceType(cast_expr), nullptr, true);
+	auto source_constant = constant.DefaultTryCastAs(source_type, nullptr, true);
 	if (!source_constant) {
 		return nullopt;
 	}
-	auto roundtrip = source_constant->TryCastAs(context, TargetType(cast_expr), nullptr, true);
+	auto roundtrip = source_constant->DefaultTryCastAs(target_type, nullptr, true);
 	if (!roundtrip || !Value::NotDistinctFrom(*roundtrip, constant)) {
 		return nullopt;
 	}

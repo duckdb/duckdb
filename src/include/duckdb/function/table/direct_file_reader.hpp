@@ -34,6 +34,8 @@ public:
 	};
 
 private:
+	//! Whether a thread has claimed this file - only accessed while the multi-file framework's global lock is held
+	bool claimed;
 	atomic<bool> done;
 	LogicalType type;
 };

@@ -86,6 +86,12 @@
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
       ]
+    },
+    {
+      "reason": "The USING expression calls list_transform of core_functions, which is not loaded while the WAL is replayed at the restart.",
+      "paths": [
+        "test/sql/alter/alter_type/test_alter_type_lambda_capture.test"
+      ]
     }
   ]
 }

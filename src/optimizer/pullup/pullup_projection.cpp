@@ -37,23 +37,16 @@ static unique_ptr<BoundColumnRefExpression> LookupOutput(const Expression &expr,
 	return make_uniq<BoundColumnRefExpression>(expr.GetAlias(), expr.GetReturnType(), binding);
 }
 
-static unique_ptr<Expression> RewritePredicate(unique_ptr<Expression> expr, LogicalProjection &proj,
-                                               expression_map_t<ProjectionIndex> &projections, bool match_computed) {
+static unique_ptr<Expression> RewritePredicate(unique_ptr<Expression> expr, const LogicalProjection &proj,
+                                               const expression_map_t<ProjectionIndex> &projections,
+                                               bool match_computed) {
 	return ExpressionIterator::PreorderReplace(std::move(expr), [&](const Expression &child) -> unique_ptr<Expression> {
 		if (!match_computed && child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			return nullptr;
 		}
 		auto output = LookupOutput(child, proj, projections);
-		if (output) {
-			return std::move(output);
-		}
-		if (child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
-			return nullptr;
-		}
-		D_ASSERT(!match_computed);
-		auto column_index = ColumnBinding::PushExpression(proj.expressions, child.Copy());
-		projections.emplace(*proj.expressions.back(), column_index);
-		return child.Cast<BoundColumnRefExpression>().WithBinding(ColumnBinding(proj.table_index, column_index));
+		D_ASSERT(output || child.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF);
+		return std::move(output);
 	});
 }
 
@@ -86,12 +79,9 @@ unique_ptr<LogicalOperator> FilterPullup::PullupProjection(unique_ptr<LogicalOpe
 			projections.emplace(*proj.expressions[i], ProjectionIndex(i));
 		}
 	}
-	bool can_move = can_add_column;
-	if (!can_move) {
-		can_move = true;
-		for (auto &expr : filters_expr_pullup) {
-			can_move = can_move && CanRewrite(*expr, projections, false);
-		}
+	bool can_move = true;
+	for (auto &expr : filters_expr_pullup) {
+		can_move = can_move && CanRewrite(*expr, projections, false);
 	}
 	if (can_move) {
 		// Preserve the original predicate shape and its visibility at enclosing projections.

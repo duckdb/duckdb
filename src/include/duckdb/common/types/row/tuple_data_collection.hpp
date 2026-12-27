@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/enums/memory_tag.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/common/types/row/tuple_data_segment.hpp"
 #include "duckdb/common/types/row/tuple_data_states.hpp"
@@ -134,7 +135,8 @@ public:
 	//! Initializes the Chunk state of an Append state
 	//! - Useful for optimizing many appends made to the same tuple data collection
 	static void InitializeChunkState(TupleDataChunkState &chunk_state, const vector<LogicalType> &types,
-	                                 vector<column_t> column_ids = {});
+	                                 vector<column_t> column_ids = {},
+	                                 Allocator &allocator = Allocator::DefaultAllocator());
 	//! Append a DataChunk directly to this TupleDataCollection - calls InitializeAppend and Append internally
 	void Append(DataChunk &new_chunk, const SelectionVector &append_sel = *FlatVector::IncrementalSelectionVector(),
 	            idx_t append_count = DConstants::INVALID_INDEX);

@@ -1,15 +1,23 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "json_functions.hpp"
 #include "json_scan.hpp"
 #include "json_schema_inference.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
 //! Bind data of read_single_json_file - the regular JSON scan data plus the single file that is read
 struct ReadSingleJSONFileData : public JSONScanData {
 	OpenFileInfo file;
+
+	//! The schema is read from the file during binding
+	bool SupportStatementCache() const override {
+		return false;
+	}
 
 	//! Hand over the reader that detected the schema during the bind, if it has not been claimed yet
 	shared_ptr<JSONReader> TakeBindReader() const {

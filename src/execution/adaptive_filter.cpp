@@ -32,22 +32,22 @@ AdaptiveFilter::AdaptiveFilter(const Expression &expr) : observe_interval(10), e
 AdaptiveFilter::AdaptiveFilter(const TableFilterSet &table_filters, vector<idx_t> filter_global_pos_p)
     : observe_interval(10), execute_interval(20), warmup(true) {
 	permutation = ExpressionHeuristics::GetInitialOrder(table_filters);
-	for (auto &entry : table_filters) {
+	for (auto &entry : table_filters.ColumnFilters()) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "AdaptiveFilter");
 		if (expr_filter.expr->CanThrow() || ExpressionBarrier::Contains(*expr_filter.expr)) {
 			// a filter that can throw must keep the order the optimizer put it in
 			disable_permutations = true;
 		}
 	}
-	for (idx_t idx = 1; idx < table_filters.FilterCount(); idx++) {
+	for (idx_t idx = 1; idx < table_filters.ColumnFilterCount(); idx++) {
 		swap_likeliness.push_back(100);
 	}
 	filter_global_pos = std::move(filter_global_pos_p);
-	right_random_border = 100 * (table_filters.FilterCount() - 1);
+	right_random_border = 100 * (table_filters.ColumnFilterCount() - 1);
 }
 
 bool AdaptiveFilter::Remap(const TableFilterSet &new_filters, vector<idx_t> new_ids) {
-	if (new_ids.size() != filter_global_pos.size() || new_ids.size() != new_filters.FilterCount()) {
+	if (new_ids.size() != filter_global_pos.size() || new_ids.size() != new_filters.ColumnFilterCount()) {
 		// missing filter cant remap
 		return false;
 	}
@@ -67,7 +67,7 @@ bool AdaptiveFilter::Remap(const TableFilterSet &new_filters, vector<idx_t> new_
 		p = old_to_new[p];
 	}
 	filter_global_pos = std::move(new_ids);
-	right_random_border = 100 * (new_filters.FilterCount() - 1);
+	right_random_border = 100 * (new_filters.ColumnFilterCount() - 1);
 	return true;
 }
 

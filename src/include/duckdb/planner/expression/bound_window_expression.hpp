@@ -27,6 +27,7 @@ public:
 public:
 	BoundWindowExpression(LogicalType return_type, unique_ptr<BoundAggregateFunction> aggregate,
 	                      unique_ptr<BoundWindowFunction> window, cow_ptr<FunctionData> bind_info);
+	DUCKDB_API ~BoundWindowExpression() override;
 
 public:
 	const unique_ptr<BoundAggregateFunction> &AggregateFunction() const {

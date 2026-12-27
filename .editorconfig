@@ -14,7 +14,7 @@ x-soft-wrap-limit = 120
 x-show-invisibles = false
 x-show-spaces = false
 
-[*.{java}]
+[*.java]
 end_of_line = lf
 insert_final_newline = true
 indent_style = tab
@@ -29,13 +29,23 @@ x-soft-wrap-limit = 120
 x-show-invisibles = false
 x-show-spaces = false
 
-[*.{test,test_slow,test_coverage,benchmark}]
+[*.{test,test_slow,test_coverage}]
 end_of_line = lf
 insert_final_newline = true
 indent_style = tab
 tab_width = 4
 indent_size = tab
 trim_trailing_whitespace = false
+charset = utf-8
+x-soft-wrap-text = false
+
+[*.benchmark]
+end_of_line = lf
+insert_final_newline = true
+indent_style = tab
+tab_width = 4
+indent_size = tab
+trim_trailing_whitespace = true
 charset = utf-8
 x-soft-wrap-text = false
 

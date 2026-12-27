@@ -4,7 +4,7 @@
 
 # the built-in index type is internal
 query III
-SELECT name, internal, registered_by FROM duckdb_index_types() ORDER BY name
+SELECT name, internal, extension_name FROM duckdb_index_types() ORDER BY name
 ----
 ART	true	NULL
 
@@ -18,9 +18,9 @@ require notmingw
 statement ok
 LOAD '{BUILD_DIRECTORY}/test/extension/loadable_extension_demo.duckdb_extension';
 
-# an index type registered through the extension's loader carries that extension as registered_by
+# an index type registered through the extension's loader carries that extension as extension_name
 query III
-SELECT name, internal, registered_by FROM duckdb_index_types() ORDER BY name
+SELECT name, internal, extension_name FROM duckdb_index_types() ORDER BY name
 ----
 ART	true	NULL
 DEMO_INDEX	false	loadable_extension_demo

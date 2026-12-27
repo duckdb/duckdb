@@ -1,4 +1,5 @@
 #include "duckdb/main/capi/capi_internal.hpp"
+#include "duckdb/common/file_system.hpp"
 
 namespace duckdb {
 namespace {

@@ -91,7 +91,7 @@ bool DomainRestriction::CanRemove() const {
 			return false;
 		}
 	}
-	return analysis.Get(aggregate).aggregate_can_expand;
+	return analysis.Estimate(aggregate).aggregate_can_expand;
 }
 
 bool DomainRestriction::ContainsDemand(LogicalOperator &demand, const vector<idx_t> &demand_indices) const {

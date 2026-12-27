@@ -119,9 +119,17 @@ SELECT histogram(f::DECIMAL(40,3), [10, 50.125, 100]::DECIMAL(40,3)[]), histogra
 query II
 SELECT map_extract_value(histogram(u, [9007199254740992::BIGINT]), 9007199254740992::BIGINT),
        map_extract_value(histogram_exact(u, [9007199254740992::BIGINT]), 9007199254740992::BIGINT)
-FROM (VALUES (9007199254740993::UHUGEINT)) t(u)
+FROM (VALUES (9007199254740993::UBIGINT)) t(u)
 ----
 0	0
+
+# UHUGEINT and BIGINT unify to DOUBLE, which rounds the argument onto the bin
+query II
+SELECT map_extract_value(histogram(u, [9007199254740992::BIGINT]), 9007199254740992::BIGINT),
+       map_extract_value(histogram_exact(u, [9007199254740992::BIGINT]), 9007199254740992::BIGINT)
+FROM (VALUES (9007199254740993::UHUGEINT)) t(u)
+----
+1	1
 
 query II
 SELECT map_extract_value(histogram(u, [9007199254740992::DECIMAL(39,0)]), 9007199254740992::DECIMAL(39,0)),

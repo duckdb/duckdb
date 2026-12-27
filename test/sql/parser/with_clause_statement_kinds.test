@@ -316,7 +316,7 @@ statement error
 WITH c AS SELECT 1 DELETE FROM t;
 ----
 syntax error at or near "SELECT"
-Expected one of: "(", "MATERIALIZED", "NOT"
+the query of a CTE goes in parentheses: name AS (SELECT ...)
 
 statement error
 WITH c AS (WITH d AS (SELECT 1 +) SELECT 1) UPDATE t SET x = 1;

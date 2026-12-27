@@ -1,0 +1,157 @@
+# name: test/sql/function/timestamp/test_icu_strptime_specifiers.test
+# description: ICU strptime and the ICU casts from VARCHAR parse text as the built-in strptime and casts do
+# group: [timestamp]
+
+require icu
+
+statement ok
+SET Calendar = 'gregorian';
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE stamps AS
+SELECT (d + INTERVAL (h) HOUR + INTERVAL 123456 MICROSECOND)::TIMESTAMP AS ts
+FROM (
+	SELECT unnest([
+		DATE '1700-02-27', DATE '1899-12-30', DATE '1999-12-26', DATE '2004-12-26', DATE '2008-12-27',
+		DATE '2020-12-27', DATE '2024-02-27', DATE '2026-11-27', DATE '9999-12-28', DATE '12345-12-28'
+	]) AS start
+) s, range(0, 10) r(i), (VALUES (0), (1), (11), (12), (13), (23)) hours(h), LATERAL (SELECT start + i::INTEGER AS d);
+
+# a format with %Z places the parts in a time zone, one without makes a naive timestamp: in UTC they agree
+foreach fmt %a %A %w %u %d %-d %b %h %B %m %-m %y %-y %Y %G %H %-H %I %-I %p %M %-M %S %-S %n %f %g %j %-j %U %W %V %c %x %X %T %%
+
+query III
+SELECT ts, strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n'), strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
+FROM stamps
+WHERE strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n') IS DISTINCT FROM strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
+ORDER BY ALL
+LIMIT 10
+----
+
+endloop
+
+foreach fmt %Y-%m-%d_%H:%M:%S.%f %G-W%V-%u_%H %Y_%U_%w %Y_%W_%w %Y_%j %y%m%d%H%M%S%g %d/%b/%Y:%I:%M:%S_%p %A,_%-d_%B_%Y %Y-%m-%d_%H:%M:%S.%n
+
+query III
+SELECT ts, strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n'), strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
+FROM stamps
+WHERE strftime(try_strptime(strftime(ts, '{fmt}') || ' UTC', '{fmt} %Z'), '%Y-%m-%d %H:%M:%S.%n') IS DISTINCT FROM strftime(try_strptime(strftime(ts, '{fmt}'), '{fmt}'), '%Y-%m-%d %H:%M:%S.%n')
+ORDER BY ALL
+LIMIT 10
+----
+
+endloop
+
+# texts that match, or fail, in both
+statement ok
+CREATE TABLE texts AS SELECT unnest([
+	'2020-01-01', '  2020-1-1  ', 'infinity', '-infinity', 'INF', '-inf', 'epoch', ' epoch ', 'infinityx',
+	'2020-02-30', '2020-13-01', '2020/01/02', '2020\01\02', '2020 01 02', '2020-01/02', '20-1-1', '-2020-01-01',
+	'2020-01-01 (BC)', '2020-01-01 (bc) 10:00', '0000-01-01 (BC)', '2020-01-01 10', '2020-01-01 10:', '2020-01-01 10:30',
+	'2020-01-01 10:30:', '2020-01-01T10:30:15', '2020-01-01 10:30:15.1234565', '2020-01-01 10:30:15.1234575',
+	'2020-01-01 10:30:15.12345650001', '2020-01-01 10:30:15.999999999', '2020-01-01 24:00:00', '2020-01-01 24:00:01',
+	'2020-01-01 10:60:00', '2020-01-01 10:30:60', '2020-01-01 10:30:15 ', '2020-01-01 10:30:15x', '2020-01-0110:30',
+	'294247-01-10 04:00:54.775806', '294247-01-10 04:00:54.775807', '290309-12-22 (BC) 00:00:00', '', ' ', 'x'
+]) AS t;
+
+query II
+SELECT t, try_cast(t AS TIMESTAMPTZ)::TIMESTAMP FROM texts
+WHERE try_cast(t AS TIMESTAMPTZ)::TIMESTAMP IS DISTINCT FROM try_cast(t AS TIMESTAMP)
+ORDER BY ALL
+----
+
+query II
+SELECT t, try_cast(t AS TIMESTAMPTZ_NS)::TIMESTAMP_NS FROM texts
+WHERE try_cast(t AS TIMESTAMPTZ_NS)::TIMESTAMP_NS IS DISTINCT FROM try_cast(t AS TIMESTAMP_NS)
+ORDER BY ALL
+----
+
+# offsets and time zones
+query II
+SELECT t, try_cast(t AS TIMESTAMPTZ) FROM (VALUES
+	('2020-01-01 10:30Z'), ('2020-01-01 10:30+01'), ('2020-01-01 10:30-0130'), ('2020-01-01 10:30+01:30:15'),
+	('2020-01-01 10:30 +01'), ('2020-01-01 10:30+'), ('2020-01-01 10:30+1'), ('2020-01-01 10:30+1:'), ('2020-01-01 10:30 Europe/Amsterdam'),
+	('2020-01-01 10:30 Europe/Amsterdam  '), ('2020-01-01 10:30 Mars/Olympus'), ('2020-01-01 10:30 UTC'),
+	('epoch'), ('infinity'), ('-infinity')
+) v(t)
+ORDER BY ALL
+----
+-infinity	-infinity
+2020-01-01 10:30 +01	NULL
+2020-01-01 10:30 Europe/Amsterdam	2020-01-01 09:30:00+00
+2020-01-01 10:30 Europe/Amsterdam  	2020-01-01 09:30:00+00
+2020-01-01 10:30 Mars/Olympus	NULL
+2020-01-01 10:30 UTC	2020-01-01 10:30:00+00
+2020-01-01 10:30+	NULL
+2020-01-01 10:30+01	2020-01-01 09:30:00+00
+2020-01-01 10:30+01:30:15	2020-01-01 08:59:45+00
+2020-01-01 10:30+1	NULL
+2020-01-01 10:30+1:	NULL
+2020-01-01 10:30-0130	2020-01-01 12:00:00+00
+2020-01-01 10:30Z	2020-01-01 10:30:00+00
+epoch	1970-01-01 00:00:00+00
+infinity	infinity
+
+query II
+SELECT t, try_cast(t AS TIMETZ) FROM (VALUES
+	('10:30'), ('10:30:15.5'), ('10:30:00+1'), ('10:30Z'), ('10:30+01'), ('10:30:15-01:30'), ('10:30 +15:59:59'), ('10:30 +16'),
+	('24:00:00'), ('24:00:01'), ('10:30 x'), ('2020-01-01 10:30:15'), ('2020-01-01 10:30:15+01'),
+	('2020-01-01 10:30 UTC'), ('2020-01-01 10:30 Europe/Amsterdam'), ('infinity')
+) v(t)
+ORDER BY ALL
+----
+10:30	10:30:00+00
+10:30 +15:59:59	NULL
+10:30 +16	NULL
+10:30 x	NULL
+10:30+01	NULL
+10:30:00+1	NULL
+10:30:15-01:30	10:30:15-01:30
+10:30:15.5	10:30:15.5+00
+10:30Z	NULL
+2020-01-01 10:30 Europe/Amsterdam	NULL
+2020-01-01 10:30 UTC	10:30:00+00
+2020-01-01 10:30:15	10:30:15+00
+2020-01-01 10:30:15+01	09:30:15+00
+24:00:00	24:00:00+00
+24:00:01	NULL
+infinity	NULL
+
+# the strptime errors
+statement error
+SELECT strptime('2020-01-01 10:30 foo', '%Y-%m-%d %H:%M:%S %Z')
+----
+Could not parse string "2020-01-01 10:30 foo" according to format specifier "%Y-%m-%d %H:%M:%S %Z"
+
+statement error
+SELECT strptime('2020-13-01 UTC', '%Y-%m-%d %Z')
+----
+Month out of range, expected a value between 1 and 12
+
+statement error
+SELECT strptime('2021-366 UTC', '%Y-%j %Z')
+----
+Year day out of range for the year
+
+statement error
+SELECT strptime('13 PM UTC', '%H %p %Z')
+----
+Invalid hour: 13 AM/PM, expected an hour within the range [0..12]
+
+statement error
+SELECT strptime('2020 ', '%Y %Z')
+----
+Empty Time Zone name
+
+statement error
+SELECT strptime('2020 UTC', '%Q %Z')
+----
+Failed to parse format specifier %Q %Z: Unrecognized format for strftime/strptime: %Q
+
+query I
+SELECT strptime('  infinity  ', '%Y %Z')
+----
+infinity

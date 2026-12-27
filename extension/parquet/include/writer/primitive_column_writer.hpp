@@ -83,6 +83,7 @@ public:
 	bool pages_start_at_rows = true;
 
 	unique_ptr<ParquetBloomFilter> bloom_filter;
+	idx_t fallback_filter_charge = 0;
 };
 
 //! Base class for writing non-compound types (ex. numerics, strings)

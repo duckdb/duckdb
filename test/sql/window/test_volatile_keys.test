@@ -6,9 +6,35 @@
 statement ok
 CREATE SEQUENCE order_seq;
 
+# Rows may draw sequence values in any order: the three odd keys come first, each group sorted by x
+query III
+SELECT list_sort(actual), actual[1:3] = list_sort(actual[1:3]), actual[4:5] = list_sort(actual[4:5])
+FROM (
+	SELECT LIST(x) OVER (
+	  ORDER BY (nextval('order_seq') % 2 = 0), x
+	  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+	) AS actual
+	FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
+	LIMIT 1
+);
+----
+[1, 2, 3, 4, 5]	true	true
+
+query I
+SELECT currval('order_seq');
+----
+5
+
+# With one thread the rows draw sequence values in input order, so the volatile key orders them exactly
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE SEQUENCE order_seq_single;
+
 query I
 SELECT LIST(x) OVER (
-  ORDER BY (nextval('order_seq') % 2 = 0), x
+  ORDER BY (nextval('order_seq_single') % 2 = 0), x
   ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
 ) AS actual
 FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
@@ -16,28 +42,29 @@ LIMIT 1;
 ----
 [1, 3, 5, 2, 4]
 
-query I
-SELECT currval('order_seq');
-----
-5
+statement ok
+RESET threads;
 
 # Volatile PARTITION BY key
 statement ok
 CREATE SEQUENCE partition_seq;
 
+# Two partitions of three and two rows, each row seeing its own partition's sum
 query II
-SELECT x, SUM(x) OVER (
-  PARTITION BY (nextval('partition_seq') % 2 = 0)
-  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-) AS actual
-FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
-ORDER BY x;
+SELECT list(n ORDER BY n), bool_and(s = actual)
+FROM (
+	SELECT actual, count(*) AS n, sum(x) AS s
+	FROM (
+		SELECT x, SUM(x) OVER (
+		  PARTITION BY (nextval('partition_seq') % 2 = 0)
+		  ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+		) AS actual
+		FROM (VALUES (1), (2), (3), (4), (5)) AS t(x)
+	)
+	GROUP BY actual
+);
 ----
-1	9
-2	6
-3	9
-4	6
-5	9
+[2, 3]	true
 
 query I
 SELECT currval('partition_seq');

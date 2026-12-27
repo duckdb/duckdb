@@ -1,0 +1,18 @@
+--- a/src/planning/metadata_io/avro/iceberg_avro_multi_file_reader.cpp
++++ b/src/planning/metadata_io/avro/iceberg_avro_multi_file_reader.cpp
+@@ -562,13 +562,13 @@
+ 	auto &struct_data = cast_data->Cast<StructBoundCastData>();
+ 	auto &src_children = StructType::GetChildTypes(source_type);
+ 	auto &tgt_children = StructType::GetChildTypes(target_type);
+-	for (idx_t i = 0; i < struct_data.child_cast_info.size(); i++) {
++	for (idx_t i = 0; i < cast_info.ChildCastCount(); i++) {
+ 		auto src_idx = struct_data.source_indexes[i];
+ 		auto tgt_idx = struct_data.target_indexes[i];
+ 		if (src_idx >= src_children.size() || tgt_idx >= tgt_children.size()) {
+ 			continue;
+ 		}
+-		FixSamePhysicalTypeCasts(struct_data.child_cast_info[i], src_children[src_idx].second,
++		FixSamePhysicalTypeCasts(cast_info.GetChildCastMutable(i), src_children[src_idx].second,
+ 		                         tgt_children[tgt_idx].second);
+ 	}
+ }

@@ -112,4 +112,11 @@ hugeint_t VariantGetTimestampTZValue(LogicalTypeId type_id, const VariantNode &n
 //! Compute the nanoseconds since midnight for any TIME rank value
 int64_t VariantGetTimeValue(LogicalTypeId type_id, const VariantNode &node);
 
+//! The version of the variant_comparator encoding. ART indexes store these bytes as keys, so any change to the
+//! encoding must increment it: indexes stored with another version are refused until they are recreated.
+static constexpr uint64_t VARIANT_COMPARATOR_ENCODING_VERSION = 1;
+
+//! Encodes each VARIANT in input into its byte-comparable variant_comparator key (BLOB). NULLs stay NULL.
+void CreateVariantComparatorKeys(const Vector &input, idx_t count, Vector &result);
+
 } // namespace duckdb

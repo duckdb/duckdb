@@ -1,0 +1,21 @@
+diff --git a/src/common/iceberg_utils.cpp b/src/common/iceberg_utils.cpp
+--- a/src/common/iceberg_utils.cpp
++++ b/src/common/iceberg_utils.cpp
+@@ -2,7 +2,7 @@
+ 
+ #include "duckdb.hpp"
+ #include "duckdb/common/exception.hpp"
+-#include "duckdb/common/gzip_file_system.hpp"
++#include "duckdb/common/gzip/gzip_stream.hpp"
+ #include "duckdb/main/database_manager.hpp"
+ #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+ #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
+@@ -267,7 +267,7 @@
+ string IcebergUtils::GzFileToString(const string &path, FileSystem &fs, CachingMode caching_mode) {
+ 	// Initialize zlib variables
+ 	string gzipped_string = FileToString(path, fs, caching_mode);
+-	return GZipFileSystem::UncompressGZIPString(gzipped_string);
++	return GZipStream::DecompressString(gzipped_string);
+ }
+ 
+ string IcebergUtils::GetFullPath(const string &iceberg_path, const string &relative_file_path, FileSystem &fs) {

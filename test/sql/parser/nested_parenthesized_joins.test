@@ -282,7 +282,7 @@ statement error
 SELECT * FROM a JOIN (b JOIN c ON b.i = c.i)) ON a.i = b.i;
 ----
 syntax error at or near ")"
-Unexpected ")"
+This closing parenthesis ")" has no opening "(" before it
 
 # an incomplete NEAREST clause after the parentheses
 statement error

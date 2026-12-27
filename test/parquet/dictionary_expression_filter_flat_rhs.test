@@ -1,0 +1,36 @@
+# name: test/parquet/dictionary_expression_filter_flat_rhs.test
+# description: Issue #29527: dictionary-optimized expressions must not replay non-constant arguments over the dictionary
+# group: [parquet]
+
+require parquet
+
+# The fixture is written by pyarrow (zstd, no statistics, 94250 rows in one row group, one data page) so the
+# string column is dictionary-encoded and the reader emits reusable dictionary vectors:
+#   pos = str(i % 50 + 1), written with pyarrow.parquet.write_table(..., compression="zstd",
+#   write_statistics=False, row_group_size=94250)
+# The range filter leaves 8 rows of the first overlapping vector, so the OR filter's first evaluation runs
+# with a selection that is smaller than the dictionary. Its right-hand side is foldable but evaluates to a
+# FLAT vector (via the COALESCE), which the cached dictionary evaluation used to read out of bounds.
+# The first query of each pair fills the allocator with large values so that stale memory misreads do not
+# accidentally produce the correct result; the failure rate without the fix is ~95% per loop of 20.
+
+loop i 0 20
+
+statement ok
+SELECT sum(x) FROM (SELECT range * 1000000 + 999999 AS x FROM range(1000000));
+
+query II
+SELECT count(*), sum(place) FROM (
+  SELECT TRY_CAST(pos AS BIGINT) AS place,
+         len(string_split(coalesce(regexp_extract(url, 'api/([A-Z0-9-]+)/', 1), ''), '-')) AS held
+  FROM (
+    SELECT pos, 'https://example.org/api/A-B-C/json' AS url
+    FROM read_parquet('data/parquet-testing/bug29527-dictionary-zstd.parquet', file_row_number = true)
+    WHERE file_row_number >= 43000 AND file_row_number < 57950
+  )
+)
+WHERE place < 1 OR place > held;
+----
+14053	379431
+
+endloop

@@ -1,7 +1,49 @@
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
 
 namespace duckdb {
+
+static bool ContainsCase(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::CASE) {
+		return true;
+	}
+	for (auto &child : expr.Children()) {
+		if (ContainsCase(child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void NormalizeCaseGroupKey(ParsedExpression &expr) {
+	for (auto &child : expr.ChildrenMutable()) {
+		NormalizeCaseGroupKey(*child);
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::CASE) {
+		expr.Cast<CaseExpression>().ConvertToSearched();
+	}
+}
+
+unique_ptr<ParsedExpression> SelectBindState::SearchedCaseGroupKey(const ParsedExpression &expr) {
+	if (!ContainsCase(expr)) {
+		return nullptr;
+	}
+	auto key = expr.Copy();
+	NormalizeCaseGroupKey(*key);
+	return key;
+}
+
+void SelectBindState::RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound,
+                                        ProjectionIndex index) {
+	if (bound.HasSubquery() || bound.IsVolatile()) {
+		return;
+	}
+	auto key = SearchedCaseGroupKey(parsed);
+	if (key && searched_case_groups.emplace(*key, index).second) {
+		unbound_groups.push_back(std::move(key));
+	}
+}
 
 unique_ptr<ParsedExpression> SelectBindState::BindAlias(idx_t index) {
 	if (volatile_expressions.find(index) != volatile_expressions.end()) {

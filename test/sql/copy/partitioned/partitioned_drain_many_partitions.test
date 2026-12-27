@@ -1,0 +1,60 @@
+# name: test/sql/copy/partitioned/partitioned_drain_many_partitions.test
+# description: a partitioned COPY that holds many small partitions until the final drain
+# group: [partitioned]
+
+require parquet
+
+# buffering 5000 partitions until the drain can exhaust a 32-bit address space
+require 64bit
+
+statement ok
+SET threads=4;
+
+# a threshold above the size of every partition: the partitions are written when the COPY drains them
+statement ok
+SET partitioned_write_flush_threshold=1000000;
+
+statement ok
+SET partitioned_write_max_open_files=100000;
+
+statement ok
+CREATE TABLE many_partitions AS
+SELECT (i % 5000)::INTEGER AS p, i::INTEGER AS v
+FROM range(0, 50000) tbl(i);
+
+statement ok
+COPY many_partitions
+TO '{TEST_DIR}/drain_many_partitions'
+(FORMAT PARQUET, PARTITION_BY (p), OVERWRITE_OR_IGNORE);
+
+query II
+SELECT count(*), count(DISTINCT p)
+FROM read_parquet('{TEST_DIR}/drain_many_partitions/**/*.parquet', hive_partitioning = true);
+----
+50000	5000
+
+query I
+SELECT sum(v)
+FROM read_parquet('{TEST_DIR}/drain_many_partitions/**/*.parquet', hive_partitioning = true);
+----
+1249975000
+
+# partitions that cross the threshold while others stay buffered
+statement ok
+SET partitioned_write_flush_threshold=64;
+
+statement ok
+CREATE TABLE skewed_partitions AS
+SELECT CASE WHEN i % 3 = 0 THEN i % 50 ELSE 50 + (i % 5000) END::INTEGER AS p, i::INTEGER AS v
+FROM range(0, 50000) tbl(i);
+
+statement ok
+COPY skewed_partitions
+TO '{TEST_DIR}/drain_skewed_partitions'
+(FORMAT PARQUET, PARTITION_BY (p), OVERWRITE_OR_IGNORE);
+
+query II
+SELECT count(*), sum(v)
+FROM read_parquet('{TEST_DIR}/drain_skewed_partitions/**/*.parquet', hive_partitioning = true);
+----
+50000	1249975000

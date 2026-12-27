@@ -106,66 +106,17 @@ inline DUCKDB_V2_ERROR TestDestroyTable(duckdb_v2_table_function_handle *functio
 	return duckdb_v2_table_function_destroy(function);
 }
 
-//! The COPY FROM side of a copy function scans with a data source as well. The one a test creates with `TestCreateCopy`
-//! gets a data source on first use of `TestCopySourceOf`, which `TestRegisterCopy` hands to the function right before
-//! it is registered. A function whose source was never asked for has no COPY FROM scan.
-struct TestCopySources {
-	struct Entry {
-		duckdb_v2_factory_handle factory = nullptr;
-		duckdb_v2_data_source_handle source = nullptr;
-	};
-	static std::map<duckdb_v2_copy_function_handle, Entry> &Entries() {
-		static std::map<duckdb_v2_copy_function_handle, Entry> entries;
-		return entries;
-	}
-};
-
 inline DUCKDB_V2_ERROR TestCreateCopy(duckdb_v2_factory_handle factory, duckdb_v2_copy_function_handle *function,
                                       duckdb_v2_error_info_handle *err) {
-	auto rc = duckdb_v2_copy_function_create(factory, function, err);
-	if (rc == DUCKDB_V2_ERROR_NONE) {
-		TestCopySources::Entries()[*function].factory = factory;
-	}
-	return rc;
-}
-
-//! The data source of the COPY FROM side, created on first use. Null for a null or unknown function.
-inline duckdb_v2_data_source_handle TestCopySourceOf(duckdb_v2_copy_function_handle function) {
-	auto &entries = TestCopySources::Entries();
-	auto entry = entries.find(function);
-	if (entry == entries.end()) {
-		return nullptr;
-	}
-	if (!entry->second.source) {
-		REQUIRE(duckdb_v2_data_source_create(entry->second.factory, &entry->second.source, nullptr) ==
-		        DUCKDB_V2_ERROR_NONE);
-	}
-	return entry->second.source;
-}
-
-inline void TestAttachCopySource(duckdb_v2_copy_function_handle function) {
-	auto &entries = TestCopySources::Entries();
-	auto entry = entries.find(function);
-	if (entry != entries.end() && entry->second.source) {
-		REQUIRE(duckdb_v2_copy_from_set_data_source(function, entry->second.source, nullptr) == DUCKDB_V2_ERROR_NONE);
-	}
+	return duckdb_v2_copy_function_create(factory, function, err);
 }
 
 inline DUCKDB_V2_ERROR TestRegisterCopy(duckdb_v2_connection_handle conn, duckdb_v2_copy_function_handle function,
                                         duckdb_v2_error_info_handle *err) {
-	TestAttachCopySource(function);
 	return duckdb_v2_connection_register_copy_function(conn, function, err);
 }
 
 inline DUCKDB_V2_ERROR TestDestroyCopy(duckdb_v2_copy_function_handle *function) {
-	if (function && *function) {
-		auto &entries = TestCopySources::Entries();
-		auto entry = entries.find(*function);
-		if (entry != entries.end()) {
-			duckdb_v2_data_source_destroy(&entry->second.source);
-			entries.erase(entry);
-		}
-	}
 	return duckdb_v2_copy_function_destroy(function);
 }
 
@@ -320,6 +271,18 @@ inline std::string Render(duckdb_v2_logical_type_handle type) {
 	    rc);
 	REQUIRE(rc == DUCKDB_V2_ERROR_NONE);
 	return out;
+}
+
+//! The read-only view of owned file metadata or of an owned listing, for the getters. Safe to call from a callback.
+inline duckdb_v2_file_metadata_view_handle ViewOf(duckdb_v2_file_metadata_handle metadata) {
+	duckdb_v2_file_metadata_view_handle view = nullptr;
+	duckdb_v2_file_metadata_as_view(metadata, &view, nullptr);
+	return view;
+}
+inline duckdb_v2_file_listing_view_handle ViewOf(duckdb_v2_file_listing_handle listing) {
+	duckdb_v2_file_listing_view_handle view = nullptr;
+	duckdb_v2_file_listing_as_view(listing, &view, nullptr);
+	return view;
 }
 
 // A duckdb_v2_text_sink_fn that copies the text into a std::string, and counts

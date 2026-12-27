@@ -436,8 +436,8 @@ EXPLAIN ANALYZE SELECT * FROM duckdb_sequences() WHERE database_name = 'db1' AND
 ----
 analyzed_plan	<REGEX>:.*Entries Scanned: 1/.*
 
-# duckdb_functions enumerates the schemas once and scans each for three entry types: the catalogs are counted once
-# (1/<attached catalogs>), not three times
+# duckdb_functions enumerates the schemas once and scans each for four entry types: the catalogs are counted once
+# (1/<attached catalogs>), not four times
 query II
 EXPLAIN ANALYZE SELECT * FROM duckdb_functions() WHERE database_name = 'db1' AND schema_name = 's1';
 ----

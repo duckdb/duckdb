@@ -18,6 +18,7 @@ add_library_unity(
   read_csv.cpp
   read_duckdb.cpp
   sniff_csv.cpp
+  sql_autocomplete.cpp
   read_file.cpp
   system_functions.cpp
   summary.cpp

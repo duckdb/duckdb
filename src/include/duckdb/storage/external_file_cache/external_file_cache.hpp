@@ -80,7 +80,7 @@ public:
 		const string path;
 		const idx_t generation;
 
-		mutable annotated_mutex map_lock;
+		mutable annotated_shared_mutex map_lock;
 		//! Non-overlapping cached blocks, keyed by file offset.
 		map<idx_t, shared_ptr<CacheBlock>> blocks DUCKDB_GUARDED_BY(map_lock);
 		//! Incremented whenever the blocks of the file are dropped.
@@ -88,7 +88,7 @@ public:
 		//! Memory reserved for the metadata of the blocks.
 		TempBufferPoolReservation block_reservation DUCKDB_GUARDED_BY(map_lock);
 
-		mutable annotated_mutex meta_lock;
+		mutable annotated_shared_mutex meta_lock;
 		//! Metadata for validating the cached blocks against the current file.
 		CacheValidationInfo validation_info DUCKDB_GUARDED_BY(meta_lock);
 		bool can_seek DUCKDB_GUARDED_BY(meta_lock) = false;

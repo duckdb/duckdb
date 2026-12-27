@@ -161,6 +161,8 @@ unique_ptr<ReservoirChunk> ReservoirSample::CreateNewSampleChunk(vector<LogicalT
 			ConstantVector::SetNull(new_sample_chunk->chunk.data[col_idx], count_t(size));
 		}
 	}
+	// a new sample chunk starts empty
+	new_sample_chunk->chunk.SetChildCardinality(0);
 	return new_sample_chunk;
 }
 
@@ -607,7 +609,12 @@ SelectionVectorHelper ReservoirSample::GetReplacementIndexes(idx_t sample_chunk_
 SelectionVectorHelper ReservoirSample::GetReplacementIndexesFast(idx_t sample_chunk_offset, idx_t chunk_length) {
 	// how much weight to the other tuples have compared to the ones in this chunk?
 	auto weight_tuples_other = static_cast<double>(chunk_length) / static_cast<double>(GetTuplesSeen() + chunk_length);
-	auto num_to_pop = static_cast<uint32_t>(round(weight_tuples_other * static_cast<double>(sample_count)));
+	auto expected_to_pop = weight_tuples_other * static_cast<double>(sample_count);
+	// round stochastically so the expected number of replacements stays exact
+	auto num_to_pop = static_cast<uint32_t>(expected_to_pop);
+	if (base_reservoir_sample->random.NextRandom() < expected_to_pop - static_cast<double>(num_to_pop)) {
+		num_to_pop++;
+	}
 	D_ASSERT(num_to_pop <= sample_count);
 	D_ASSERT(num_to_pop <= sel_size);
 	SelectionVectorHelper ret;

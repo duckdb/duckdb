@@ -5,7 +5,8 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/memory.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/main/user_settings.hpp"
 #include "duckdb/parallel/task_scheduler_pool.hpp"
 #include "duckdb/parallel/task_scheduler_queue.hpp"
@@ -268,12 +269,9 @@ void TaskScheduler::ExecuteForever(atomic<bool> *marker, const TaskSchedulerType
 						if (!pool.Wait(UnsafeNumericCast<int64_t>(decay_delay.GetIndex()) * 1000000 -
 						               INITIAL_FLUSH_WAIT)) {
 							// in total, the thread was idle for the entire decay delay (note: seconds converted to mus)
-							// Another thread may have returned allocations during this worker's idle interval.
-							// Keep the wait timed until those cached allocations have had a chance to decay.
+							// Keep idle maintenance timed: other threads can return cached allocations
+							// after this worker observes an empty cache.
 							block_allocator.ThreadIdle();
-							if (!block_allocator.HasPendingCacheDecay()) {
-								pool.Wait();
-							}
 						}
 					}
 				}

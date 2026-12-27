@@ -293,22 +293,21 @@ static unique_ptr<ParsedExpression> NestedValueExpression(const LogicalType &typ
 	return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 }
 
-//! The expression that builds the value, which may bind to the unnamed form of a named type
-static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
+unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
 	auto &type = value.type();
 	if (type.IsAggregateState()) {
-		auto storage_type = type.WithAlias("").WithExtensionInfo(nullptr);
+		auto storage_type = ExportAggregateFunction::GetStateStorageType(type);
 		Vector source(value, count_t(1));
 		Vector storage(storage_type, 1);
 		storage.Reinterpret(source);
-		auto result = ExportAggregateFunction::StateToSQL(type, ConstantExpression::FromValue(storage.GetValue(0)));
+		auto result = ExportAggregateFunction::StateToSQL(type, FromValue(storage.GetValue(0)));
 		if (!result) {
 			throw NotImplementedException("Aggregate state SQL parameters are not representable");
 		}
 		return result;
 	}
 	if (type.id() == LogicalTypeId::VARCHAR && !StringType::GetCollation(type).empty()) {
-		auto result = ConstantExpression::FromValue(value.WithType(LogicalType::VARCHAR));
+		auto result = FromValue(value.WithType(LogicalType::VARCHAR));
 		if (type.HasAlias()) {
 			result = CastTo(type, std::move(result));
 		}
@@ -316,32 +315,33 @@ static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
 	}
 	if (type.id() == LogicalTypeId::TYPE) {
 		if (value.IsNull()) {
-			return CastTo(type, ConstantExpression::Null());
+			return CastTo(type, Null());
 		}
 		vector<unique_ptr<ParsedExpression>> arguments;
-		arguments.push_back(ConstantExpression::FromValue(Value(TypeValue::GetType(value))));
+		arguments.push_back(FromValue(Value(TypeValue::GetType(value))));
 		return ValueFunction("get_type", std::move(arguments));
 	}
 	if (type.id() == LogicalTypeId::GEOMETRY || type.id() == LogicalTypeId::GEOGRAPHY) {
-		return GeometryExpression(value);
+		auto result = GeometryExpression(value);
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 	}
 	if (TypeVisitor::Contains(type, [](const LogicalType &child) {
 		    return child.id() == LogicalTypeId::ENUM && EnumType::GetSize(child) == 0;
 	    })) {
 		throw NotImplementedException("The nested value type has no SQL constructor");
 	}
-	if (ConstantExpression::RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE ||
-	    TypeExpression::HasEmptyStructMemberName(type)) {
+	if (RequiresTypeWitness(type) || type.id() == LogicalTypeId::TUPLE) {
 		return NestedValueExpression(type, value);
 	}
 	if (!value.IsNull() && type.id() == LogicalTypeId::INTERVAL) {
-		return IntervalExpression(IntervalValue::Get(value));
+		auto result = IntervalExpression(IntervalValue::Get(value));
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 	}
 	if (value.IsNull()) {
 		if (type.id() == LogicalTypeId::SQLNULL) {
-			return ConstantExpression::Null();
+			return Null();
 		}
-		return CastTo(type, ConstantExpression::Null());
+		return CastTo(type, Null());
 	}
 	switch (type.id()) {
 	case LogicalTypeId::BOOLEAN:
@@ -392,8 +392,10 @@ static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
 	}
 	case LogicalTypeId::BIT:
 		return LiteralOrCast(Literal::Bit(value.ToString()), value);
-	case LogicalTypeId::STRUCT:
-		return StructExpression(value);
+	case LogicalTypeId::STRUCT: {
+		auto result = StructExpression(value);
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
+	}
 	case LogicalTypeId::VARIANT: {
 		Vector vector(value, count_t(1));
 		VariantIterator iterator(vector);
@@ -401,14 +403,15 @@ static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
 			throw NotImplementedException("VARIANT object keys cannot be represented by a struct literal");
 		}
 		auto payload = VariantValue::GetValue(value);
-		return CastTo(type, CastTo(payload.type(), ConstantExpression::FromValue(payload)));
+		return CastTo(type, CastTo(payload.type(), FromValue(payload)));
 	}
 	case LogicalTypeId::LIST: {
 		auto &children = ListValue::GetChildren(value);
 		if (children.empty()) {
 			return CastTo(type, ListValueExpression({}));
 		}
-		return ListValueExpression(ChildExpressions(children));
+		auto result = ListValueExpression(ChildExpressions(children));
+		return type.HasAlias() ? CastTo(type, std::move(result)) : std::move(result);
 	}
 	case LogicalTypeId::ARRAY: {
 		auto &children = ArrayValue::GetChildren(value);
@@ -421,7 +424,7 @@ static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
 	case LogicalTypeId::MAP:
 		return MapExpression(value);
 	case LogicalTypeId::POINTER:
-		return ConstantExpression::FromLiteral(Literal::Pointer(value.GetPointer()));
+		return FromLiteral(Literal::Pointer(value.GetPointer()));
 	case LogicalTypeId::UNION: {
 		auto tag = UnionValue::GetTag(value);
 		auto &name = UnionType::GetMemberName(type, tag);
@@ -430,26 +433,6 @@ static unique_ptr<ParsedExpression> UnnamedValueExpression(const Value &value) {
 	default:
 		return StringCast(value);
 	}
-}
-
-unique_ptr<ParsedExpression> ConstantExpression::FromValue(const Value &value) {
-	auto &type = value.type();
-	auto result = UnnamedValueExpression(value);
-	// the SQL constructors build the unnamed type: only a cast gives a named type its name back
-	if (!type.HasAlias() || type.IsAggregateState()) {
-		return result;
-	}
-	if (result->GetExpressionClass() == ExpressionClass::COLLATE) {
-		// the collation applies on top of the named type
-		return result;
-	}
-	auto named_type = TypeExpression::FromLogicalType(type);
-	if (result->GetExpressionClass() == ExpressionClass::CAST &&
-	    result->Cast<CastExpression>().TargetType().Equals(*named_type)) {
-		// already cast to the named type
-		return result;
-	}
-	return make_uniq<CastExpression>(std::move(named_type), std::move(result));
 }
 
 } // namespace duckdb

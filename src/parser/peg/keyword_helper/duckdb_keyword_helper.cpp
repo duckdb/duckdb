@@ -5,8 +5,12 @@
 namespace duckdb {
 
 DuckDBKeywordHelper::DuckDBKeywordHelper()
-    : keyword_maps(InitializeKeywordMaps()),
-      literal_table(ParsedGrammar::CreateDefault(), keyword_maps.ToLiteralMap()) {
+    : literal_table(ParsedGrammar::CreateDefault(), KeywordMaps().ToLiteralMap()) {
+}
+
+const DefaultKeywordMaps &DuckDBKeywordHelper::KeywordMaps() {
+	static const NoDestructor<DefaultKeywordMaps> keyword_maps(InitializeKeywordMaps());
+	return *keyword_maps;
 }
 
 const DuckDBKeywordHelper &DuckDBKeywordHelper::Instance() {
@@ -18,12 +22,13 @@ keyword_categories_t DuckDBKeywordHelper::GetIdentifierMask(SuggestionState type
 	return DefaultKeywordMaps::GetIdentifierMask(type);
 }
 
-KeywordCategory DuckDBKeywordHelper::GetKeywordCategory(const string &text) const {
-	return DefaultKeywordMaps::GetKeywordCategory(LookupKeyword(text));
+KeywordCategory DuckDBKeywordHelper::GetKeywordCategory(const string &text) {
+	static const NoDestructor<GrammarLiteralTable> keywords(ParsedGrammar(), KeywordMaps().ToLiteralMap());
+	return DefaultKeywordMaps::GetKeywordCategory(keywords->Lookup(text));
 }
 
 vector<ParserKeyword> DuckDBKeywordHelper::KeywordList() const {
-	return keyword_maps.ToList();
+	return KeywordMaps().ToList();
 }
 
 } // namespace duckdb

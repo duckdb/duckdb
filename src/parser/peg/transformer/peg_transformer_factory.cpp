@@ -158,13 +158,17 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 
 	for (auto &entry : GeneratedTransformFrameOps()) {
 		auto process_info = entry.second;
+		// a rule that is a choice and hands back the transformed alternative unchanged can always hand out the
+		// alternative's parse result instead of its own
+		auto passthrough_choice = process_info->initialize == &InitializePlannedChoiceTrampoline &&
+		                          process_info->finalize == &FinalizePassthroughTrampoline;
 		grammar.SetTransformProcess(
 		    entry.first,
 		    [process_info](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
 			    return transformer.MakeProcess<GeneratedTransformProcess>(transformer, TransformInput {parse_result},
 			                                                              *process_info);
 		    },
-		    collapsible_rules.count(entry.first) > 0);
+		    passthrough_choice || collapsible_rules.count(entry.first) > 0);
 	}
 	//===--------------------------------------------------------------------===//
 	// START GENERATED EXPRESSION DEPTH RULES
@@ -173,7 +177,8 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	grammar.SetExpressionDepth("Type", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("NestedType", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("SubqueryReference", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("WithStatement", ExpressionDepthKind::NESTING);
+	grammar.SetExpressionDepth("WithMacroStatement", ExpressionDepthKind::NESTING);
+	grammar.SetExpressionDepth("WithCTEStatement", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("CustomPrefixExpression", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("NotExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("IsExpressionContinuation", ExpressionDepthKind::CHAIN);
@@ -263,8 +268,14 @@ QualifiedName PEGTransformerFactory::StringToQualifiedName(vector<string> input)
 	// schemas. The leading component is resolved to a catalog at bind time (Binder::BindTableName).
 	vector<Identifier> path;
 	path.reserve(input.size());
-	for (auto &part : input) {
-		path.emplace_back(std::move(part));
+	for (idx_t i = 0; i < input.size(); i++) {
+		Identifier part(std::move(input[i]));
+		if (i + 1 == input.size()) {
+			VerifyNonEmptyName(part, "entry");
+		} else {
+			VerifyNonEmptyName(part, i == 0 && input.size() > 2 ? "catalog" : "schema");
+		}
+		path.push_back(std::move(part));
 	}
 	return QualifiedName::FromPath(std::move(path));
 }

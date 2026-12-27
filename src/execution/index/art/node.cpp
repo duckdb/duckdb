@@ -131,24 +131,6 @@ uint8_t NodePtr::GetAllocatorIdx(const NType type) {
 // Inserts
 //===--------------------------------------------------------------------===//
 
-void NodePtr::ReplaceChild(const ART &art, const uint8_t byte, const NodePtr child_ptr) const {
-	D_ASSERT(HasMetadata());
-
-	auto type = GetType();
-	switch (type) {
-	case NType::NODE_4:
-		return Node4::ReplaceChild(Ref<Node4>(art, *this, type), byte, child_ptr);
-	case NType::NODE_16:
-		return Node16::ReplaceChild(Ref<Node16>(art, *this, type), byte, child_ptr);
-	case NType::NODE_48:
-		return Ref<Node48>(art, *this, type).ReplaceChild(byte, child_ptr);
-	case NType::NODE_256:
-		return Ref<Node256>(art, *this, type).ReplaceChild(byte, child_ptr);
-	default:
-		throw InternalException("Invalid node type for ReplaceChild: %d.", type);
-	}
-}
-
 void NodePtr::InsertChild(ART &art, NodePtr &node_ptr, const uint8_t byte, const NodePtr child_ptr) {
 	D_ASSERT(node_ptr.HasMetadata());
 
@@ -205,30 +187,6 @@ void NodePtr::DeleteChild(ART &art, NodePtrHandle node_ptr_handle, NodePtr &pare
 //===--------------------------------------------------------------------===//
 // Get child and byte.
 //===--------------------------------------------------------------------===//
-
-template <class NODE>
-static unsafe_optional_ptr<NodePtr> GetChildInternal(ART &art, NODE &node_ptr, const uint8_t byte, const bool unsafe) {
-	D_ASSERT(node_ptr.HasMetadata());
-
-	auto type = node_ptr.GetType();
-	switch (type) {
-	case NType::NODE_4:
-		return Node4::GetChild(NodePtr::Ref<Node4>(art, node_ptr, type), byte, unsafe);
-	case NType::NODE_16:
-		return Node16::GetChild(NodePtr::Ref<Node16>(art, node_ptr, type), byte, unsafe);
-	case NType::NODE_48:
-		return Node48::GetChild(NodePtr::Ref<Node48>(art, node_ptr, type), byte, unsafe);
-	case NType::NODE_256: {
-		return Node256::GetChild(NodePtr::Ref<Node256>(art, node_ptr, type), byte, unsafe);
-	}
-	default:
-		throw InternalException("Invalid node type for GetChildInternal: %d.", type);
-	}
-}
-
-const unsafe_optional_ptr<NodePtr> NodePtr::GetChild(ART &art, const uint8_t byte) const {
-	return GetChildInternal(art, *this, byte, false);
-}
 
 OptionalNodePtr NodePtr::GetChildNode(const ART &art, const uint8_t byte) const {
 	D_ASSERT(HasMetadata());

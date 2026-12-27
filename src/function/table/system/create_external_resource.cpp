@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/logging/log_type.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <chrono>
 #include <thread>
@@ -257,6 +259,8 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 				return;
 			}
 			try {
+				// The teardown runs even if the caller was interrupted or hit its deadline
+				con.context->base_context.reset();
 				auto sql = "SELECT * FROM " + QualifiedName::Parse(destroy_function).ToString() + "(" +
 				           handle.ToSQLString() + ")";
 				auto res = con.Query(sql);

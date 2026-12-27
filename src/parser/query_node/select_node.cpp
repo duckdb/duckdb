@@ -40,7 +40,7 @@ string SelectNode::ToString() const {
 			result += ", ";
 		}
 		result += select_list[i]->ToString();
-		if (!select_list[i]->GetAlias().empty()) {
+		if (select_list[i]->HasAlias()) {
 			result += StringUtil::Format(" AS %s", SQLIdentifier(select_list[i]->GetAlias()));
 		}
 	}
@@ -110,7 +110,7 @@ string SelectNode::ToString() const {
 		result += ")";
 	}
 
-	return result + ResultModifiersToString();
+	return ResultModifiersToString(result);
 }
 
 bool SelectNode::Equals(const QueryNode *other_p) const {

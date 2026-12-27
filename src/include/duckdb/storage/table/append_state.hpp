@@ -8,12 +8,14 @@
 
 #pragma once
 
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/compression_function.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
+#include "duckdb/storage/statistics/column_statistics.hpp"
 #include "duckdb/storage/storage_lock.hpp"
-#include "duckdb/storage/table/table_statistics.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 
 namespace duckdb {
@@ -49,7 +51,7 @@ struct ColumnAppendState {
 	//! Child append states
 	vector<ColumnAppendState> child_appends;
 	//! The write lock that is held by the append
-	unique_ptr<StorageLockKey> lock;
+	StorageLockKey lock;
 	//! The compression append state
 	unique_ptr<CompressionAppendState> append_state;
 	//! Stats for the append to the current segment
@@ -110,8 +112,8 @@ struct TableAppendState {
 	optional_ptr<SegmentNode<RowGroup>> start_row_group;
 	//! The transaction data
 	TransactionData transaction;
-	//! Table statistics gathered during the Append phase - flushed to the table in FinalizeAppend
-	TableStatistics stats;
+	//! Column statistics gathered during the Append phase - flushed to the table in FinalizeAppend
+	vector<ColumnStatistics> stats;
 	//! Cached hash vector
 	Vector hashes;
 };
@@ -133,7 +135,7 @@ struct LocalAppendState {
 	optional_ptr<Context> context;
 	unique_ptr<ConstraintState> constraint_state;
 	//! Held from InitializeAppend until FinalizeAppend (or until the state is destroyed)
-	unique_ptr<StorageLockKey> append_lock;
+	StorageLockKey append_lock;
 };
 
 } // namespace duckdb

@@ -353,7 +353,7 @@ DomainChoice ExistenceDomainUse::Choose(LogicalComparisonJoin &join, const Exist
 	}
 	auto base_work = DomainCostModel::ExistenceBaseWork(
 	    join.join_type, *base, *domain, match.key_columns, match.FilterWork(),
-	    analysis.Get(*match.restriction->children[match.base_side]).indexed_scan_work);
+	    analysis.Estimate(*match.restriction->children[match.base_side]).indexed_scan_work);
 	return DomainCostModel::ChooseExistence(*outer, *domain, match.expression_work, base_work,
 	                                        DomainCostModel::EstimateReleasedWork(analysis, released));
 }

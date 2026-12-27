@@ -27,8 +27,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupSetOperation(unique_ptr<LogicalO
 		return FinishPullup(std::move(op));
 	}
 	auto &setop = op->Cast<LogicalSetOperation>();
-	FilterPullup left_pullup(context, true, false);
-	FilterPullup right_pullup(context, op->type == LogicalOperatorType::LOGICAL_INTERSECT, false);
+	FilterPullup left_pullup(context, true);
+	FilterPullup right_pullup(context, op->type == LogicalOperatorType::LOGICAL_INTERSECT);
 	op->children[0] = left_pullup.Rewrite(std::move(op->children[0]));
 	op->children[1] = right_pullup.Rewrite(std::move(op->children[1]));
 	auto comparisons = setop.GetComparisons(*context);
@@ -77,7 +77,7 @@ unique_ptr<LogicalOperator> FilterPullup::PullupUnion(unique_ptr<LogicalOperator
 	vector<unique_ptr<Expression>> common;
 	for (idx_t child_idx = 0; child_idx < op->children.size(); child_idx++) {
 		auto &child = op->children[child_idx];
-		FilterPullup child_pullup(context, true, false);
+		FilterPullup child_pullup(context, true);
 		child = child_pullup.Rewrite(std::move(child));
 		auto bindings = child->GetColumnBindings();
 		child->ResolveOperatorTypes();

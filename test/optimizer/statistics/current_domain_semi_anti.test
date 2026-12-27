@@ -248,10 +248,9 @@ SEMI JOIN (
 physical_plan	<REGEX>:(?s).*HASH_JOIN.*Join Type: SEMI.*~200 rows.*UNION.*
 
 # Unsupported generic joins do not propagate child evidence into selected SEMI refinement.
-# (join_to_semi_join is switched off for this plan: the generic join only filters source and its rows are read as a
-# set, so it would become a SEMI join itself)
+# Keep the generic join and isolate domain evidence from pullup-derived constant constraints.
 statement ok
-SET disabled_optimizers = 'join_to_semi_join';
+SET disabled_optimizers = 'join_to_semi_join,filter_pullup';
 
 query II
 EXPLAIN SELECT *
@@ -267,6 +266,31 @@ physical_plan	<REGEX>:(?s).*HASH_JOIN.*Join Type: SEMI.*~200 rows.*
 
 statement ok
 RESET disabled_optimizers;
+
+# Pullup-derived constants can instead constrain the preserved side before SEMI estimation.
+query II
+EXPLAIN (FORMAT JSON) SELECT *
+FROM domain_sa_left
+SEMI JOIN (
+	SELECT source.k
+	FROM domain_sa_rhs source
+	JOIN domain_sa_left joined ON source.k2 + joined.k > 0
+	WHERE source.k = 20
+) generic_join_rhs USING (k);
+----
+physical_plan	<REGEX>:(?s).*"Join Type":\s*"(RIGHT_)?SEMI"[^}]*"Estimated Cardinality":\s*"1".*
+
+query II
+SELECT *
+FROM domain_sa_left
+SEMI JOIN (
+	SELECT source.k
+	FROM domain_sa_rhs source
+	JOIN domain_sa_left joined ON source.k2 + joined.k > 0
+	WHERE source.k = 20
+) generic_join_rhs USING (k);
+----
+20	20
 
 # Composite base-domain counts also remain on the fallback.
 query II

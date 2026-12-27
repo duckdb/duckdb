@@ -27,17 +27,6 @@ namespace duckdb {
 // structs
 struct AggregateInputData;
 
-// The bounds of a window frame
-struct FrameBounds {
-	FrameBounds() : start(0), end(0) {};
-	FrameBounds(idx_t start, idx_t end) : start(start), end(end) {};
-	idx_t start = 0;
-	idx_t end = 0;
-};
-
-// A set of window subframes for windowed EXCLUDE
-using SubFrames = vector<FrameBounds>;
-
 class AggregateExecutor {
 private:
 #if !DUCKDB_SMALLER_BINARY(aggregate_executor_flat)

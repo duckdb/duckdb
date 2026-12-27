@@ -1,4 +1,6 @@
 #include "duckdb/function/window/window_aggregate_states.hpp"
+#include "duckdb/function/aggregate_state.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 
 namespace duckdb {
 

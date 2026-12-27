@@ -5,11 +5,6 @@
 
 namespace duckdb {
 
-VectorWriter<string_t>::VectorWriter(Vector &vector, idx_t count, idx_t offset)
-    : vector(vector), data(FlatVector::GetDataMutable<string_t>(vector)), validity(FlatVector::ValidityMutable(vector)),
-      count(offset + count), current_idx(offset) {
-}
-
 void VectorWriter<string_t>::InitializeHeap() {
 	heap = StringVector::GetStringHeap(vector);
 }
@@ -103,7 +98,12 @@ void VectorStringBuffer::SetValue(const LogicalType &type, idx_t index, const Va
 	}
 	validity.Set(index, !val.IsNull());
 	if (!val.IsNull()) {
-		reinterpret_cast<string_t *>(data_ptr)[index] = GetHeap().AddBlob(StringValue::Get(val));
+		auto strings = reinterpret_cast<string_t *>(data_ptr);
+		if (type.id() == LogicalTypeId::TYPE) {
+			strings[index] = GetHeap().AddBlob(TypeValue::GetSerialized(val));
+		} else {
+			strings[index] = GetHeap().AddBlob(StringValue::Get(val));
+		}
 	}
 }
 

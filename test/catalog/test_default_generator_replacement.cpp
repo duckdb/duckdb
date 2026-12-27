@@ -24,7 +24,7 @@ public:
 			return nullptr;
 		}
 		// throws std::invalid_argument for non-numeric codes, like PROJ does
-		std::stoi(parts[1]);
+		(void)std::stoi(parts[1]);
 		return nullptr;
 	}
 

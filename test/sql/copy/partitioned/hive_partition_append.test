@@ -61,3 +61,59 @@ COPY (SELECT YEAR(ts) AS year, MONTH(ts) AS month, * FROM sensor_data)
 TO '{TEST_DIR}/partitioned_append' (FORMAT PARQUET, PARTITION_BY (year, month), APPEND, FILENAME_PATTERN 'my_pattern_without_uuid');
 ----
 APPEND mode requires a {uuid} label in filename_pattern
+
+# a draw that creates the path of a file that exists is followed by another one. The draws observe an interrupt, so
+# a statement that does not stop drawing ends at this timeout
+set query_timeout 30
+
+# the ".." of the extension leaves a name without the UUID, so every draw creates the same path
+statement ok
+COPY (SELECT 1 AS p, 42 AS v)
+TO '{TEST_DIR}/partitioned_append_fixed_name' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN 'data_{uuid}', FILE_EXTENSION 'x/../fixed');
+
+statement error
+COPY (SELECT 1 AS p, 43 AS v)
+TO '{TEST_DIR}/partitioned_append_fixed_name' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN 'data_{uuid}', FILE_EXTENSION 'x/../fixed');
+----
+creates the same path
+
+# the file that was there is kept
+query I
+SELECT v FROM read_parquet('{TEST_DIR}/partitioned_append_fixed_name/p=1/fixed')
+----
+42
+
+# a partition without that file is written
+statement ok
+COPY (SELECT 2 AS p, 44 AS v)
+TO '{TEST_DIR}/partitioned_append_fixed_name' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN 'data_{uuid}', FILE_EXTENSION 'x/../fixed');
+
+# the ".." of the pattern does the same
+statement ok
+COPY (SELECT 1 AS p, 42 AS v)
+TO '{TEST_DIR}/partitioned_append_fixed_pattern' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN '{uuid}/../fixed');
+
+statement error
+COPY (SELECT 1 AS p, 43 AS v)
+TO '{TEST_DIR}/partitioned_append_fixed_pattern' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN '{uuid}/../fixed');
+----
+creates the same path
+
+query I
+SELECT v FROM read_parquet('{TEST_DIR}/partitioned_append_fixed_pattern/p=1/fixed.parquet')
+----
+42
+
+# a UUID that follows a "#" stays in the path: every statement writes a file of its own
+loop n 0 3
+
+statement ok
+COPY (SELECT 1 AS p, {n} AS v)
+TO '{TEST_DIR}/partitioned_append_uuid_fragment' (FORMAT PARQUET, PARTITION_BY (p), APPEND, FILENAME_PATTERN 'data_{i}#{uuid}');
+
+endloop
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/partitioned_append_uuid_fragment/p=1/*')
+----
+3

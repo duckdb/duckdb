@@ -95,7 +95,6 @@ public:
 
 	//! Whether any of the first row_count rows are deleted (or not yet committed) as of visibility_bound
 	bool HasDeletes(VisibilityBound visibility_bound, idx_t row_count) const;
-	bool HasUncommittedChanges() const;
 	bool AnyDeleted() const;
 	bool HasConstantInsertionId() const;
 	transaction_t ConstantInsertId() const;
@@ -107,6 +106,9 @@ public:
 	static unique_ptr<ChunkVectorInfo> Read(FixedSizeAllocator &allocator, ReadStream &reader);
 
 private:
+	template <class INSERT_OP>
+	idx_t TemplatedGetInsertedSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
+	                                    idx_t max_count) const;
 	template <class INSERT_OP, class DELETE_OP>
 	idx_t TemplatedGetSelVector(const SnapshotView &view, optional_ptr<SelectionVector> sel_vector,
 	                            idx_t max_count) const;
@@ -155,6 +157,8 @@ private:
 	//! until a further delete re-arms it). CompressVersionIds returns the cached SETTLED without
 	//! re-scanning the ids while this is false.
 	bool recheck_compression = true;
+	//! Number of rows holding a delete id (excluding update markers) in the ARRAY state
+	uint32_t array_delete_count = 0;
 };
 
 } // namespace duckdb

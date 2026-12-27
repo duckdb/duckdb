@@ -1,0 +1,8 @@
+# name: benchmark/micro/compression/bitpacking/bitpacking_select_spread_hugeint.benchmark
+# description: Select one row per 32-row group from 70-bit HUGEINTs
+# group: [bitpacking]
+
+template benchmark/micro/compression/bitpacking/bitpacking_select.benchmark.in
+COLUMN=v70
+SELECTION=spread
+EXPECTED=304649306542886552554438656

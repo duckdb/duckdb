@@ -84,6 +84,9 @@ public:
 	data_ptr_t InternalBuffer() {
 		return internal_buffer;
 	}
+	const_data_ptr_t InternalBuffer() const {
+		return internal_buffer;
+	}
 
 	struct MemoryRequirement {
 		idx_t alloc_size;
