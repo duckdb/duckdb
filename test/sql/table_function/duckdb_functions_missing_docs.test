@@ -22,9 +22,7 @@ WHERE alias_of IS NULL
 		('array_extract', '[list, index]'), ('array_extract', '[struct, entry]'), ('array_extract', '[tuple, index]'),
 		('contains', '[list, element]'), ('contains', '[map, key]'), ('contains', '[struct, entry]'),
 		('make_date', '[days]'),
-		('repeat', '[list, count]'), ('repeat', '[value, count]'))
-	AND (description IS NULL
-	     -- an example of getvariable needs a variable set with SET VARIABLE first
-	     OR (coalesce(len(examples), 0) = 0 AND function_name <> 'getvariable'))
+		('repeat', '[list, count]'))
+	AND (description IS NULL OR coalesce(len(examples), 0) = 0)
 ORDER BY ALL;
 ----

@@ -225,7 +225,7 @@
                     {"name": "dimension", "type": "ANY"}
                 ],
                 "description": "`array_length` for lists with dimensions other than 1 not implemented",
-                "example": "",
+                "example": "array_length([1, 2, 3], 1)",
                 "categories": []
             }
         ],
