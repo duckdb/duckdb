@@ -1696,6 +1696,36 @@ static bool CreateMockChunk(TableCatalogEntry &table, const vector<PhysicalIndex
 void DataTable::VerifyUpdateConstraints(ConstraintState &state, ClientContext &context, DataChunk &chunk,
                                         const vector<PhysicalIndex> &referenced_column_ids) {
 	auto &table = state.table;
+	if (table.HasGeneratedColumns()) {
+		auto binder = Binder::CreateBinder(context);
+		auto types = table.GetTypes();
+		DataChunk mock_chunk;
+		bool mock_initialized = false;
+		for (auto &col : table.GetColumns().Logical()) {
+			if (!col.Generated()) {
+				continue;
+			}
+			D_ASSERT(col.Type().id() != LogicalTypeId::ANY);
+			physical_index_set_t bound_columns;
+			CheckBinder generated_check_binder(*binder, context, table.name, table.GetColumns(), bound_columns);
+			generated_check_binder.target_type = col.Type();
+			auto bound_expression = generated_check_binder.Bind(col.GeneratedExpression());
+			idx_t found_columns = 0;
+			for (auto &col_id : referenced_column_ids) {
+				if (bound_columns.find(col_id) != bound_columns.end()) {
+					found_columns++;
+				}
+			}
+			if (found_columns == 0 || found_columns != bound_columns.size()) {
+				continue;
+			}
+			if (!mock_initialized) {
+				CreateMockChunk(types, referenced_column_ids, chunk, mock_chunk);
+				mock_initialized = true;
+			}
+			VerifyGeneratedExpressionSuccess(context, table, mock_chunk, *bound_expression, col.Oid());
+		}
+	}
 	auto &constraints = table.GetConstraints();
 	auto &bound_constraints = state.bound_constraints;
 	for (idx_t constr_idx = 0; constr_idx < bound_constraints.size(); constr_idx++) {

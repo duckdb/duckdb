@@ -394,7 +394,7 @@ INSERT INTO chk_child VALUES (1);
 statement ok
 UPDATE chk_parent SET note = 'y';
 
-# the columns added for one CHECK can make the UPDATE write the columns of another one
+# chained CHECK constraints materialize columns without writing unmodified indexed columns
 statement ok
 CREATE TABLE chk_chain (a INTEGER, b INTEGER, c INTEGER, d INTEGER, CHECK (a <= b), CHECK (b <= c));
 
@@ -404,7 +404,7 @@ CREATE INDEX chk_chain_a ON chk_chain(a);
 query II
 EXPLAIN UPDATE chk_chain SET c = 1
 ----
-physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
+physical_plan	<REGEX>:.*Update Mode: In Place.*
 
 query II
 EXPLAIN UPDATE chk_chain SET d = 1
