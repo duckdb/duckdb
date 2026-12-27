@@ -170,12 +170,15 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 		auto &compression = state.current->GetNode().GetCompressionFunction();
 		auto &validity_compression = state.child_states[0].current->GetNode().GetCompressionFunction();
 		if (!compression.select || !validity_compression.select ||
-		    (dense_select && compression.type == CompressionType::COMPRESSION_UNCOMPRESSED)) {
+		    (dense_select && (compression.type == CompressionType::COMPRESSION_UNCOMPRESSED ||
+		                      (validity_compression.type == CompressionType::COMPRESSION_UNCOMPRESSED &&
+		                       TypeIsConstantSize(type.InternalType()))))) {
 			ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 			return;
 		}
 	} else if (HasUpdates() || validity->HasUpdates() || !CanSelectRange(data, state, target_count, dense_select) ||
-	           !CanSelectRange(validity->GetSegmentTree(), state.child_states[0], target_count)) {
+	           !CanSelectRange(validity->GetSegmentTree(), state.child_states[0], target_count,
+	                           dense_select && TypeIsConstantSize(type.InternalType()))) {
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
