@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/csv_scanner/csv_file_handle.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"

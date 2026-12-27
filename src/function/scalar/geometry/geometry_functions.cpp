@@ -1,4 +1,7 @@
 #include "duckdb/function/scalar/geometry_functions.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/types/geometry.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/vector_operations/binary_executor.hpp"
@@ -401,10 +404,14 @@ static auto VertexExtractStats(ClientContext &context, FunctionStatisticsInput &
 	const auto &flags = GeometryStats::GetFlags(child_stats[0]);
 
 	auto new_stats = NumericStats::CreateUnknown(LogicalType::DOUBLE);
+	// a constant would remove the side effects of the argument
+	auto can_replace = !input.expr.IsVolatile();
 
 	if (!types.Has(GeometryType::POINT) || !flags.HasNonEmptyGeometry()) {
 		// No non-empty points present, so vertex extraction will always return NULL
-		*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+		if (can_replace) {
+			*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+		}
 		new_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 		new_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 		return new_stats.ToUnique();
@@ -429,7 +436,9 @@ static auto VertexExtractStats(ClientContext &context, FunctionStatisticsInput &
 		}
 		if (!types.Has(VertexType::XYZ) && !types.Has(VertexType::XYZM)) {
 			// If there are no vertex types with Z, we can guarantee that all rows will yield NULL
-			*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+			if (can_replace) {
+				*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+			}
 			new_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 			new_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 			return new_stats.ToUnique();
@@ -443,7 +452,9 @@ static auto VertexExtractStats(ClientContext &context, FunctionStatisticsInput &
 		}
 		if (!types.Has(VertexType::XYM) && !types.Has(VertexType::XYZM)) {
 			// If there are no vertex types with M, we can guarantee that all rows will yield NULL
-			*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+			if (can_replace) {
+				*input.expr_ptr = make_uniq<BoundConstantExpression>(Value(LogicalType::DOUBLE));
+			}
 			new_stats.Set(StatsInfo::CANNOT_HAVE_VALID_VALUES);
 			new_stats.Set(StatsInfo::CAN_HAVE_NULL_VALUES);
 			return new_stats.ToUnique();

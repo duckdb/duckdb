@@ -437,6 +437,7 @@ public:
 	}
 	DUCKDB_API void Resize(idx_t new_size);
 	DUCKDB_API idx_t Capacity() const;
+	//! Copy a contiguous range. The caller must ensure the destination cannot overwrite unread source bits.
 	DUCKDB_API void SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count);
 	DUCKDB_API void Slice(const ValidityMask &other, idx_t source_offset, idx_t count);
 	DUCKDB_API void CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
@@ -451,6 +452,9 @@ public:
 
 	void Write(WriteStream &writer, idx_t count);
 	void Read(ReadStream &reader, idx_t count);
+
+private:
+	bool CanCopyWordsFrom(const ValidityMask &other) const;
 };
 
 //===--------------------------------------------------------------------===//
@@ -536,36 +540,7 @@ struct ValidityArray {
 		SetValidUnsafe(row_idx);
 	}
 
-	inline void Pack(ValidityMask &mask, const idx_t count) const {
-		if (CannotHaveNull()) {
-			mask.Reset(count);
-			return;
-		}
-		mask.Initialize(count);
-
-		const auto entire_entries = count / ValidityMask::BITS_PER_VALUE;
-		const auto ragged = count % ValidityMask::BITS_PER_VALUE;
-		auto bits = mask.GetData();
-		idx_t row_idx = 0;
-		for (idx_t i = 0; i < entire_entries; ++i) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-		if (ragged) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ragged; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-	}
+	DUCKDB_API void Pack(ValidityMask &mask, idx_t count) const;
 
 private:
 	bool *validity_mask = nullptr;

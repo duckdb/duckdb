@@ -1,8 +1,8 @@
 # name: test/sql/cte/test_multiple_with_clauses.test
-# description: A WITH clause in front of a select in parentheses that has a WITH clause of its own is refused
+# description: A WITH clause in front of a select in parentheses that has a WITH clause of its own is a nested scope
 # group: [cte]
 
-# a select in parentheses returns its own node: an outer WITH clause used to replace the inner one
+# the inner clause is a nested scope: its names shadow the outer ones, the outer ones stay visible to it
 
 statement ok
 CREATE TABLE b AS SELECT 10 AS y;
@@ -13,7 +13,7 @@ CREATE VIEW vb AS SELECT 11 AS y;
 statement ok
 CREATE TABLE t2(x INTEGER);
 
-# the forms around the refused one answer as before: an outer clause over a select in parentheses without one,
+# the forms around the nested one: an outer clause over a select in parentheses without one,
 # the select in parentheses alone, the FROM-subquery form, the set operation, one clause
 query I
 WITH c AS (SELECT 1 AS x) (SELECT x FROM c);
@@ -141,125 +141,147 @@ SELECT x FROM t2 ORDER BY x;
 6
 7
 
-# the same name in both clauses
-statement error
+# the same name in both clauses: the inner one shadows the outer one
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-# the error points at the WITH clause in front of the parentheses
-statement error
+# the outer clause no longer replaces the inner one
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
 ----
-<REGEX>:Parser Error: multiple WITH clauses not allowed.*LINE 1: WITH c AS \(SELECT 1 AS x\) \(WITH c AS .*\n {8}\^{25}.*
+2
 
-# the inner name is a table, a view
-statement error
+# the inner name is a table, a view: the inner CTE shadows it and reads the outer CTE
+query I
 WITH a AS (SELECT 1 AS x) (WITH b AS (SELECT x + 1 AS y FROM a) SELECT y FROM b);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-statement error
+query I
 WITH a AS (SELECT 1 AS x) (WITH vb AS (SELECT x + 1 AS y FROM a) SELECT y FROM vb);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
 # the inner name is nothing else
-statement error
+query I
 WITH c AS (SELECT 1 AS x) (WITH d AS (SELECT x + 1 AS x FROM c) SELECT x FROM d);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-# the inner clause is never read: the statement answered what it says, and is refused all the same
-statement error
+# the inner query reads the outer CTE
+query I
 WITH c AS (SELECT 1 AS x) (WITH d AS (SELECT 2 AS x) SELECT x FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+1
 
-statement error
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) VALUES (9));
 ----
-Parser Error: multiple WITH clauses not allowed
+9
 
 # more parentheses, a third clause, no outermost clause
-statement error
+query I
 WITH c AS (SELECT 1 AS x) ((WITH c AS (SELECT 2 AS x) SELECT x FROM c));
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-statement error
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) (WITH c AS (SELECT 3 AS x) SELECT x FROM c));
 ----
-Parser Error: multiple WITH clauses not allowed
+3
 
-statement error
+query I
 (WITH c AS (SELECT 2 AS x) (WITH c AS (SELECT 3 AS x) SELECT x FROM c));
 ----
-Parser Error: multiple WITH clauses not allowed
+3
 
 # result modifiers behind the parentheses, inside them
-statement error
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c) ORDER BY 1;
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-statement error
+query I
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c LIMIT 1) LIMIT 1;
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
 # a set operation inside the parentheses
-statement error
+query I rowsort
 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c UNION ALL SELECT x + 10 FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+12
+2
 
 # RECURSIVE and MATERIALIZED, inside and outside
-statement error
+query I rowsort
 WITH c AS (SELECT 1 AS x) (WITH RECURSIVE c AS (SELECT 2 AS x UNION ALL SELECT x + 1 FROM c WHERE x < 4) SELECT x FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
+3
+4
 
-statement error
+query I
 WITH RECURSIVE c AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM c WHERE x < 3) (WITH c AS (SELECT 20 AS x) SELECT x FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+20
 
-statement error
+query I
 WITH c AS MATERIALIZED (SELECT 1 AS x) (WITH c AS MATERIALIZED (SELECT 2 AS x) SELECT x FROM c);
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
 # as a subquery, as the query of a view, a table, an INSERT, a prepared statement
-statement error
+query I
 SELECT (WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c));
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-statement error
+query I
 SELECT * FROM (WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c));
 ----
-Parser Error: multiple WITH clauses not allowed
+2
 
-statement error
+statement ok
 CREATE VIEW v1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
-----
-Parser Error: multiple WITH clauses not allowed
 
-statement error
+query I
+SELECT x FROM v1;
+----
+2
+
+statement ok
 CREATE TABLE t1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
-----
-Parser Error: multiple WITH clauses not allowed
 
-statement error
+query I
+SELECT x FROM t1;
+----
+2
+
+statement ok
 INSERT INTO t2 WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x FROM c);
-----
-Parser Error: multiple WITH clauses not allowed
 
-statement error
-PREPARE p1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x + $1 FROM c);
+query I
+SELECT x FROM t2 WHERE x < 4;
 ----
-Parser Error: multiple WITH clauses not allowed
+2
+
+statement ok
+PREPARE p1 AS WITH c AS (SELECT 1 AS x) (WITH c AS (SELECT 2 AS x) SELECT x + $1 FROM c);
+
+query I
+EXECUTE p1(1);
+----
+3
+
+# undo the view and the inserted row, the rest is unchanged
+statement ok
+DELETE FROM t2 WHERE x = 2;
+
+statement ok
+DROP VIEW v1;
 
 query I
 SELECT x FROM t2 ORDER BY x;

@@ -65,6 +65,10 @@ public:
 	CollationType GetCollationType() const {
 		return arguments_collated ? CollationType::EXPLICIT_COLLATIONS : CollationType::ALL_COLLATIONS;
 	}
+	//! Pushes the collation of the ordering key that becomes argument "argument_index" and records it if it pushed one
+	DUCKDB_API bool PushKeyCollation(unique_ptr<Expression> &key, idx_t argument_index);
+	//! Records the collation of an ordering key without pushing it
+	DUCKDB_API void RecordKeyCollation(const LogicalType &key_type, idx_t argument_index);
 
 private:
 	BoundAggregateFunction &bound_function;

@@ -5,11 +5,23 @@
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/cte_node.hpp"
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/function/macro_function.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+
 namespace duckdb {
 
 CommonTableExpressionMap::CommonTableExpressionMap() {
+}
+
+CommonTableExpressionMap::CommonTableExpressionMap(CommonTableExpressionMap &&other) noexcept = default;
+
+CommonTableExpressionMap &CommonTableExpressionMap::operator=(CommonTableExpressionMap &&other) noexcept = default;
+
+CommonTableExpressionMap::~CommonTableExpressionMap() {
 }
 
 CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
@@ -17,12 +29,26 @@ CommonTableExpressionMap CommonTableExpressionMap::Copy() const {
 	for (auto &kv : this->map) {
 		res.map[kv.first] = kv.second->Copy();
 	}
+	for (auto &macro : macros) {
+		res.macros.push_back(macro.Copy());
+	}
 
 	return res;
 }
 
+const vector<CommonTableExpressionMacro> &
+CommonTableExpressionMap::GetMacrosForSerialization(Serializer &serializer) const {
+	// reject instead of writing a field that older engines cannot read, or silently dropping the macros
+	if (!macros.empty() && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		throw SerializationException(
+		    "Macros in WITH clauses are not supported in storage versions prior to v2.1.0. Re-attach with "
+		    "(STORAGE_VERSION 'v2.1.0') or define the macro with CREATE MACRO");
+	}
+	return macros;
+}
+
 string CommonTableExpressionMap::ToString() const {
-	if (map.empty()) {
+	if (Empty()) {
 		return string();
 	}
 	// check if there are any recursive CTEs
@@ -39,6 +65,13 @@ string CommonTableExpressionMap::ToString() const {
 	}
 	bool first_cte = true;
 
+	for (auto &macro : macros) {
+		if (!first_cte) {
+			result += ", ";
+		}
+		result += macro.ToString();
+		first_cte = false;
+	}
 	for (auto &kv : map) {
 		if (!first_cte) {
 			result += ", ";
@@ -164,8 +197,14 @@ bool QueryNode::Equals(const QueryNode *other) const {
 		}
 	}
 	// WITH clauses (CTEs)
-	if (cte_map.map.size() != other->cte_map.map.size()) {
+	if (cte_map.map.size() != other->cte_map.map.size() || cte_map.macros.size() != other->cte_map.macros.size()) {
 		return false;
+	}
+	for (idx_t i = 0; i < cte_map.macros.size(); i++) {
+		// macro bodies are compared through their SQL representation
+		if (cte_map.macros[i].ToString() != other->cte_map.macros[i].ToString()) {
+			return false;
+		}
 	}
 
 	for (auto &entry : cte_map.map) {
@@ -197,6 +236,9 @@ void QueryNode::CopyProperties(QueryNode &other) const {
 	}
 	for (auto &kv : cte_map.map) {
 		other.cte_map.map[kv.first] = kv.second->Copy();
+	}
+	for (auto &macro : cte_map.macros) {
+		other.cte_map.macros.push_back(macro.Copy());
 	}
 }
 
@@ -241,6 +283,30 @@ void QueryNode::VerifyDeserialized(const unique_ptr<QueryNode> &node) {
 	for (auto &cte : node->cte_map.map) {
 		if (!cte.second || !cte.second->query_node) {
 			throw SerializationException("Failed to deserialize query node: missing CTE query");
+		}
+	}
+	for (auto &macro : node->cte_map.macros) {
+		if (macro.functions.empty()) {
+			throw SerializationException("Failed to deserialize query node: macro without definitions");
+		}
+		for (auto &function : macro.functions) {
+			if (!function) {
+				throw SerializationException("Failed to deserialize query node: missing macro definition");
+			}
+			if (function->type != macro.functions[0]->type) {
+				throw SerializationException("Failed to deserialize query node: mixed table and scalar macro");
+			}
+			if (function->type == MacroType::SCALAR_MACRO) {
+				if (!function->Cast<ScalarMacroFunction>().expression) {
+					throw SerializationException("Failed to deserialize query node: missing macro body");
+				}
+			} else if (function->type == MacroType::TABLE_MACRO) {
+				if (!function->Cast<TableMacroFunction>().query_node) {
+					throw SerializationException("Failed to deserialize query node: missing macro body");
+				}
+			} else {
+				throw SerializationException("Failed to deserialize query node: invalid macro type");
+			}
 		}
 	}
 	switch (node->type) {

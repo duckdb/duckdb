@@ -1,4 +1,5 @@
 #include "duckdb/function/table/system_catalog_scanner.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/entry_scan_filters.hpp"
@@ -13,6 +14,7 @@
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include <algorithm>
 

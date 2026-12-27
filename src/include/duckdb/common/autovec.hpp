@@ -7,22 +7,17 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "duckdb/common/bswap.hpp"
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/typedefs.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <numeric>
 #include <type_traits>
 #include <utility>
-#if defined(__x86_64__) && defined(_WIN32)
-#include <intrin.h>
-#elif defined(__x86_64__)
-#include <cpuid.h>
-#endif
 
 #if (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 12)) && (defined(__x86_64__) || defined(__aarch64__)) &&  \
     __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && !DUCKDB_SMALLER_BINARY(autovec) // clang/gcc, little-endian x86/arm
@@ -31,10 +26,8 @@
 #define DUCKDB_AUTOVEC 0
 #endif
 #if DUCKDB_AUTOVEC && defined(__x86_64__)
-#define DUCKDB_AUTOVEC_TARGET __attribute__((target("avx2"))) // widened x86 kernels
-#define DUCKDB_AUTOVEC_X86    1
+#define DUCKDB_AUTOVEC_X86 1
 #else
-#define DUCKDB_AUTOVEC_TARGET
 #define DUCKDB_AUTOVEC_X86 0
 #endif
 #if defined(_MSC_VER)
@@ -46,86 +39,131 @@
 #endif
 
 namespace duckdb {
-#if DUCKDB_AUTOVEC && defined(__x86_64__)
-//! cpuid/xgetbv probe, needs no compiler runtime library unlike __builtin_cpu_supports (clang-cl extensions)
-inline bool CpuSupportsAvx2() {
-	constexpr uint32_t OSXSAVE_BIT = 1u << 27; // leaf 1 ecx
-	constexpr uint32_t AVX_BIT = 1u << 28;     // leaf 1 ecx
-	constexpr uint32_t AVX2_BIT = 1u << 5;     // leaf 7 ebx
-	constexpr uint64_t XMM_YMM_STATE = 6;      // xcr0: SSE and AVX register state saved by the OS
-#if defined(_WIN32)
-	int regs[4];
-	__cpuid(regs, 0);
-	if (static_cast<uint32_t>(regs[0]) < 7) {
-		return false;
-	}
-	__cpuidex(regs, 1, 0);
-	const auto ecx1 = static_cast<uint32_t>(regs[2]);
-	if (!(ecx1 & OSXSAVE_BIT) || !(ecx1 & AVX_BIT)) {
-		return false;
-	}
-	__cpuidex(regs, 7, 0);
-	if (!(static_cast<uint32_t>(regs[1]) & AVX2_BIT)) {
-		return false;
-	}
-	return (_xgetbv(0) & XMM_YMM_STATE) == XMM_YMM_STATE;
+struct AutoVec {
+	//! Types that benefit from staging range comparisons as booleans on the supported targets.
+	template <class T>
+	static constexpr bool SupportsBatchRangeChecks() {
+		// NEON can compare unsigned 64-bit lanes directly and narrow the results efficiently.
+#if defined(__aarch64__)
+		constexpr idx_t max_width = 8;
 #else
-	unsigned int eax, ebx, ecx, edx;
-	if (!__get_cpuid(0, &eax, &ebx, &ecx, &edx) || eax < 7) {
-		return false;
-	}
-	if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || !(ecx & OSXSAVE_BIT) || !(ecx & AVX_BIT)) {
-		return false;
-	}
-	if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) || !(ebx & AVX2_BIT)) {
-		return false;
-	}
-	uint32_t xcr0_lo, xcr0_hi;
-	__asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
-	return (xcr0_lo & XMM_YMM_STATE) == XMM_YMM_STATE;
+		constexpr idx_t max_width = 4;
 #endif
-}
-#endif
-inline bool CpuBenefitsFromAutoVec() {
-#if !DUCKDB_AUTOVEC
-	return false; // not compiled in
-#elif defined(__aarch64__)
-	return true; // NEON is always available
+		return DUCKDB_AUTOVEC && std::is_integral<T>::value && sizeof(T) >= 2 && sizeof(T) <= max_width;
+	}
+
+	static uint8_t PackBooleanByte(const bool *matches) {
+		// Pack values without depending on bool's object representation.
+		uint8_t bytes[8];
+		for (idx_t i = 0; i < 8; i++) {
+			bytes[i] = matches[i];
+		}
+		// Pack eight 0/1 bytes into their corresponding bits.
+		uint64_t word;
+		std::memcpy(&word, bytes, sizeof(word));
+		word = BSwapIfBE(word);
+		return static_cast<uint8_t>((word * UINT64_C(0x0102040810204080)) >> 56);
+	}
+
+	//! Four consecutive masks of eight booleans each, in input order.
+	static std::array<uint8_t, 4> PackBooleanMasks(const bool *matches) {
+		std::array<uint8_t, 4> masks;
+#if DUCKDB_AUTOVEC_X86 && defined(__AVX2__)
+		static_assert(sizeof(bool) == 1, "expected byte booleans");
+		using Bytes = char __attribute__((vector_size(32)));
+		Bytes bytes;
+		std::memcpy(&bytes, matches, sizeof(bytes));
+		const auto bits = static_cast<uint32_t>(__builtin_ia32_pmovmskb256(static_cast<Bytes>(bytes == 1)));
+		std::memcpy(masks.data(), &bits, sizeof(bits));
 #else
-	static const bool enabled = CpuSupportsAvx2() && !getenv("DUCKDB_DISABLE_AVX2"); // cached
-	return enabled;
+		for (idx_t j = 0; j < masks.size(); ++j) {
+			masks[j] = PackBooleanByte(matches + 8 * j);
+		}
 #endif
-}
-template <class T>
-static constexpr bool UseShuffleUnpack(uint32_t width) {
-	return DUCKDB_AUTOVEC && std::is_integral<T>::value && width > 0 && width <= 32 && width < sizeof(T) * 8;
-}
+		return masks;
+	}
+
+	//! Pack up to 64 booleans in input order, leaving unused high bits clear.
+	static uint64_t PackBooleanWord(const bool *matches, idx_t count) {
+		uint64_t result = 0;
+		idx_t i = 0;
 #if DUCKDB_AUTOVEC
-typedef uint8_t UInt8x16 __attribute__((vector_size(16)));
-typedef uint32_t UInt32x4 __attribute__((vector_size(16)));
-#if DUCKDB_AUTOVEC_X86
-//! Shift lanes up by SHIFT, filling from zero: lane i becomes v[i-SHIFT], or 0 below that.
-template <class VEC, uint32_t SHIFT, std::size_t... I>
-static inline VEC ShiftLanesImpl(VEC z, VEC v, std::index_sequence<I...>) {
-	constexpr int N = sizeof(VEC) / sizeof(VEC {}[0]);
-	return __builtin_shufflevector(z, v, static_cast<int>(I < SHIFT ? I : N + I - SHIFT)...);
-}
-//! In-register prefix sum in log2(N) shift-and-add steps. Faster (1.6x) on X86 but slower (0.7x) on ARM.
-//! 16-byte lanes only, so baseline SSE2 code may call it without a CPU check.
-template <class VEC, uint32_t SHIFT = 1>
-static inline VEC PrefixSum(VEC v) {
-	constexpr uint32_t N = sizeof(VEC) / sizeof(VEC {}[0]);
-	if constexpr (SHIFT < N) {
-		v += ShiftLanesImpl<VEC, SHIFT>(VEC {}, v, std::make_index_sequence<N> {});
-		return PrefixSum<VEC, SHIFT * 2>(v);
-	} else {
-		return v;
-	}
-}
+		for (; i + 32 <= count; i += 32) {
+			const auto masks = PackBooleanMasks(matches + i);
+			uint32_t bits;
+			std::memcpy(&bits, masks.data(), sizeof(bits));
+			result |= uint64_t(BSwapIfBE(bits)) << i;
+		}
 #endif
+		for (; i < count; ++i) {
+			result |= uint64_t(matches[i]) << i;
+		}
+		return result;
+	}
+
+	//! Visit one mask per eight booleans in complete 32-row blocks. Return the number of rows consumed.
+	template <class T, class OP>
+	static idx_t ForEachPackedBooleanMask(T matches, idx_t count, OP &&op) {
+		idx_t i = 0;
+		if constexpr (DUCKDB_AUTOVEC && std::is_same<T, const bool *>::value) {
+			for (; i + 32 <= count; i += 32) {
+				const auto masks = PackBooleanMasks(matches + i);
+				for (idx_t j = 0; j < masks.size(); ++j) {
+					op(i + 8 * j, masks[j]);
+				}
+			}
+		}
+		return i;
+	}
+
+	//! Inclusive prefix sum. The unsigned carry wraps at the width of the stored values.
+	template <class T>
+	static T PrefixSum(T *values, idx_t count, T carry) {
+		idx_t i = 0;
+		for (; i + 4 <= count; i += 4) {
+			carry = values[i] += carry;
+			carry = values[i + 1] += carry;
+			carry = values[i + 2] += carry;
+			carry = values[i + 3] += carry;
+		}
+		for (; i < count; ++i) {
+			carry = values[i] += carry;
+		}
+		return carry;
+	}
+
+#if DUCKDB_AUTOVEC_X86
+	//! Four-lane prefix sum for 32-bit deltas. The scalar loop is faster on ARM.
+	static uint32_t PrefixSum(uint32_t *values, idx_t count, uint32_t carry) {
+		using Lanes = uint32_t __attribute__((vector_size(16)));
+		const Lanes zero {};
+		Lanes run = zero + carry;
+		idx_t i = 0;
+		for (; i + 4 <= count; i += 4) {
+			Lanes v;
+			std::memcpy(&v, values + i, sizeof(v));
+			v += __builtin_shufflevector(zero, v, 0, 4, 5, 6);
+			v += __builtin_shufflevector(zero, v, 0, 1, 4, 5);
+			v += run;
+			std::memcpy(values + i, &v, sizeof(v));
+			run = zero + v[3];
+		}
+		carry = run[0];
+		for (; i < count; ++i) {
+			carry = values[i] += carry;
+		}
+		return carry;
+	}
+#endif
+};
+
 //! Gather packed bytes into words and extract the fields with scalar arithmetic.
 template <uint32_t WIDTH, class T>
 struct ByteWindowUnpack {
+	static constexpr bool SUPPORTED = DUCKDB_AUTOVEC && std::is_integral<T>::value && WIDTH > 0 && WIDTH <= 32 &&
+	                                  WIDTH < sizeof(T) * 8;
+#if DUCKDB_AUTOVEC
+	using UInt8x16 = uint8_t __attribute__((vector_size(16)));
 	static constexpr uint32_t window_bits = WIDTH + 8 - std::gcd(WIDTH, uint32_t(8));
 	// narrow outputs whose window exceeds 16 bits would otherwise gather four lanes at a time
 	static constexpr bool wide = DUCKDB_AUTOVEC_X86 && (sizeof(T) >= 4 ? WIDTH <= 13 : window_bits > 16);
@@ -135,14 +173,20 @@ struct ByteWindowUnpack {
 	using X86Word = std::conditional_t<!wide && window_bits <= 16, uint16_t, uint32_t>;
 	using Word = std::conditional_t<DUCKDB_AUTOVEC_X86, X86Word, ArmWord>;
 	static constexpr bool wide_window = wide || (DUCKDB_AUTOVEC_X86 && sizeof(T) <= 2 && window_bits <= 16);
+#if defined(__AVX2__)
+	static constexpr uint32_t register_bytes = 32;
+#else
+	static constexpr uint32_t register_bytes = 16;
+#endif
 	// A broadcast packed word can shift directly into one register of output values.
-	static constexpr uint32_t lanes = packed_word ? 32 / sizeof(T) : (wide_window ? 32 : 16) / sizeof(Word);
+	static constexpr uint32_t lanes =
+	    packed_word ? register_bytes / sizeof(T) : (wide_window ? register_bytes : 16) / sizeof(Word);
 	// Split the gather when the packed input spans two 16-byte windows.
 	static constexpr uint32_t window_lanes = lanes * WIDTH > 128 ? lanes / 2 : lanes;
 	static constexpr idx_t reserve = packed_word ? 0 : (16 + 4 * WIDTH - 1) / (4 * WIDTH);
 
 	template <uint32_t PHASE, uint32_t EXTRA, std::size_t... I>
-	DUCKDB_AUTOVEC_TARGET static inline auto Gather(UInt8x16 window, std::index_sequence<I...>) {
+	static inline auto Gather(UInt8x16 window, std::index_sequence<I...>) {
 		// A wrapped index supplies only bits above the last field, which the mask discards.
 		return __builtin_shufflevector(
 		    window, window,
@@ -151,14 +195,14 @@ struct ByteWindowUnpack {
 
 	template <uint32_t PHASE, std::size_t... I>
 	static constexpr auto Multipliers(std::index_sequence<I...>) {
-		// AVX2 multiplies 16-bit lanes to align the fields for a shared right shift.
+		// Multiply 16-bit lanes to align the fields for a shared right shift.
 		return std::array<uint16_t, sizeof...(I)> {
 		    static_cast<uint16_t>(1u << (16 - WIDTH - ((PHASE + I * WIDTH) % 8)))...};
 	}
 
 	template <uint32_t BASE>
-	DUCKDB_AUTOVEC_TARGET __attribute__((always_inline)) static inline void
-	Decode(const uint8_t *DUCKDB_BITPACKING_RESTRICT input, T *DUCKDB_BITPACKING_RESTRICT output, T frame) {
+	__attribute__((always_inline)) static inline void Decode(const uint8_t *DUCKDB_BITPACKING_RESTRICT input,
+	                                                         T *DUCKDB_BITPACKING_RESTRICT output, T frame) {
 		constexpr uint32_t phase = BASE * WIDTH % 8;
 		constexpr Word mask = static_cast<Word>((uint64_t(1) << WIDTH) - 1);
 		constexpr bool spills = window_bits > 8 * sizeof(Word);
@@ -198,7 +242,10 @@ struct ByteWindowUnpack {
 				} else {
 					Word value = words[i] >> shift;
 					if constexpr (spills) {
-						value |= static_cast<Word>(extra[i] << (8 - shift));
+						// A byte lane shifted left by eight contributes no bits.
+						if (sizeof(Word) > 1 || shift != 0) {
+							value |= static_cast<Word>(extra[i] << (8 - shift));
+						}
 					}
 					output[start + i] = static_cast<T>(frame + (value & mask));
 				}
@@ -207,31 +254,16 @@ struct ByteWindowUnpack {
 	}
 
 	template <std::size_t... I>
-	DUCKDB_AUTOVEC_TARGET __attribute__((always_inline)) static inline void
-	Group(const uint32_t *DUCKDB_BITPACKING_RESTRICT input, T *DUCKDB_BITPACKING_RESTRICT output, T frame,
-	      std::index_sequence<I...>) {
+	__attribute__((always_inline)) static inline void Group(const uint32_t *DUCKDB_BITPACKING_RESTRICT input,
+	                                                        T *DUCKDB_BITPACKING_RESTRICT output, T frame,
+	                                                        std::index_sequence<I...>) {
 		(Decode<I * lanes>(reinterpret_cast<const uint8_t *>(input), output + I * lanes, frame), ...);
 	}
-};
-
-template <uint32_t WIDTH, class T>
-DUCKDB_AUTOVEC_TARGET static inline void ShuffleUnpackGroup(const uint32_t *DUCKDB_BITPACKING_RESTRICT input,
-                                                            T *DUCKDB_BITPACKING_RESTRICT output, T frame) {
-	using K = ByteWindowUnpack<WIDTH, T>;
-	K::Group(input, output, frame, std::make_index_sequence<32 / K::lanes> {});
-}
-
-template <uint32_t WIDTH, class T>
-DUCKDB_AUTOVEC_TARGET static inline idx_t ShuffleUnpack(const uint32_t *DUCKDB_BITPACKING_RESTRICT input,
-                                                        T *DUCKDB_BITPACKING_RESTRICT output, idx_t groups,
-                                                        T frame = 0) {
-	constexpr idx_t reserve = ByteWindowUnpack<WIDTH, T>::reserve;
-	const idx_t fast = groups > reserve ? groups - reserve : 0;
-	for (idx_t group = 0; group < fast; ++group) {
-		ShuffleUnpackGroup<WIDTH, T>(input + group * WIDTH, output + group * 32, frame);
+	__attribute__((always_inline)) static inline void UnpackGroup(const uint32_t *DUCKDB_BITPACKING_RESTRICT input,
+	                                                              T *DUCKDB_BITPACKING_RESTRICT output, T frame) {
+		Group(input, output, frame, std::make_index_sequence<32 / lanes> {});
 	}
-	return fast;
-}
-#endif // DUCKDB_AUTOVEC
+#endif
+};
 
 } // namespace duckdb

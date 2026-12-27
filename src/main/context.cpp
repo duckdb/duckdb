@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/file_system.hpp"

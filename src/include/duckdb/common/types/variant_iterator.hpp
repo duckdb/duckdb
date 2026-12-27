@@ -13,6 +13,7 @@
 #include "duckdb/common/vector/unified_vector_format.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -108,14 +109,51 @@ private:
 //! A recursive, self-similar view over the typed ("shredded") component of a variant
 struct ShreddedVariantIterator {
 public:
-	//! Recursively populates this node (and its children) from a shredded variant Vector
-	void Build(const Vector &vec);
+	//! Populates this layer from a shredded variant Vector. A wrapper (typed_value, untyped_value_index) and a
+	//! LIST/ARRAY build their children up front, the fields of an object are built on first access.
+	void Build(const Vector &vec, bool is_wrapper = true);
+	//! The child of a wrapper, or the element of a LIST/ARRAY
+	const ShreddedVariantIterator &GetChild(idx_t child_idx) const {
+		D_ASSERT(children[child_idx].source);
+		return children[child_idx];
+	}
+	//! The field of an object, built on first access
+	const ShreddedVariantIterator &GetField(idx_t field_idx) const {
+		auto &field = children[field_idx];
+		if (!field.source) {
+			BuildField(field_idx);
+		}
+		return field;
+	}
+	//! Builds every field of an object, after which GetChild returns them without a check
+	void BuildFields() const {
+		if (!fields_built) {
+			BuildAllFields();
+		}
+	}
+	idx_t ChildCount() const {
+		return children.size();
+	}
+	//! STRUCT: the field indexes sorted by field name
+	const vector<idx_t> &GetSortedFields() const {
+		if (sorted_fields.size() != field_names.size()) {
+			SortFields();
+		}
+		return sorted_fields;
+	}
+	//! STRUCT: the index of the field named 'key', if any
+	optional_idx FindField(const string_t &key) const {
+		for (idx_t field_idx = 0; field_idx < field_names.size(); field_idx++) {
+			if (field_names[field_idx] == key) {
+				return field_idx;
+			}
+		}
+		return optional_idx();
+	}
 
 public:
 	//! The unified format of this layer
 	UnifiedVectorFormat unified;
-	//! The children layers (list/array element, or struct fields)
-	vector<ShreddedVariantIterator> children;
 	//! The logical type of this layer
 	LogicalType logical_type;
 	//! The type_id shared by all values of this layer, valid only if has_fixed_type_id is set
@@ -126,11 +164,42 @@ public:
 	idx_t type_size = 0;
 	//! STRUCT: the field names
 	vector<string_t> field_names;
-	//! STRUCT: the field indexes sorted by field name
-	vector<idx_t> sorted_fields;
+
+private:
+	void BuildField(idx_t field_idx) const;
+	void BuildAllFields() const;
+	void SortFields() const;
+
+private:
+	//! The vector of this layer, null until the layer is built
+	optional_ptr<const Vector> source;
+	//! The children layers (list/array element, or struct fields). Object fields are built on first access.
+	mutable vector<ShreddedVariantIterator> children;
+	//! STRUCT: the field indexes sorted by field name, sorted on first use
+	mutable vector<idx_t> sorted_fields;
+	//! Whether every child is built
+	mutable bool fields_built = false;
 };
 
 class VariantNode;
+
+//! A path of object keys resolved against the typed (shredded) schema of a vector, see
+//! VariantIterator::ResolveTypedPath
+class VariantTypedPath {
+public:
+	//! Whether the value of the path in this row is in the typed layer the path ends in
+	bool IsTypedRow(idx_t row) const {
+		return target && typed_rows.RowIsValid(row);
+	}
+
+private:
+	//! The layer the path ends in, if every key of the path is a typed field
+	optional_ptr<const ShreddedVariantIterator> target;
+	//! The rows that are not NULL and have every object on the path typed
+	ValidityMask typed_rows;
+
+	friend class VariantIterator;
+};
 
 //! Shared state required to iterate a single VARIANT vector. Owns the vector iterators / flattened
 //! vectors that the individual VariantNode cursors point into - so it must outlive any cursor.
@@ -146,6 +215,11 @@ public:
 	bool RowIsValid(idx_t row) const;
 	//! Returns a cursor pointing at the root value of the given row
 	VariantNode Root(idx_t row) const;
+	//! Resolves a path of object keys against the typed schema, and finds the rows whose value is in its typed layer.
+	//! There are none if the vector is not shredded, or the path is empty, has an index or a key that is not typed.
+	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t count) const;
+	//! The value at a typed path in a typed row (MISSING if absent)
+	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const;
 
 private:
 	//! The "core": the unshredded component reader (plain vector iterators)
@@ -448,7 +522,7 @@ private:
 inline VariantNode VariantObjectIterator::TypedFieldValue(idx_t field) const {
 	D_ASSERT(IsTypedField(field));
 	//! Struct fields share the index of their parent
-	return VariantNode::ResolveShredded(state.get(), content->children[field], shredded_index, row);
+	return VariantNode::ResolveShredded(state.get(), content->GetChild(field), shredded_index, row);
 }
 
 inline string_t VariantObjectIterator::RawKey(idx_t raw_pos) const {
@@ -485,6 +559,14 @@ public:
 	//! Whether the row is a valid (non-NULL) variant
 	bool RowIsValid(idx_t row) const {
 		return state.RowIsValid(row);
+	}
+	//! See VariantIterator::ResolveTypedPath
+	VariantTypedPath ResolveTypedPath(const vector<VariantPathComponent> &path, idx_t row_count) const {
+		return state.ResolveTypedPath(path, row_count);
+	}
+	//! See VariantIterator::GetTypedPathValue
+	VariantNode GetTypedPathValue(const VariantTypedPath &path, idx_t row) const {
+		return state.GetTypedPathValue(path, row);
 	}
 	idx_t size() const {
 		return count;

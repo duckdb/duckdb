@@ -331,7 +331,7 @@ private:
 private:
 	//! Takes the locks of the storage of the table that an ALTER replaces. Throws if other statements use it. Without
 	//! a storage, the old version is rejected from now on, so FinishAlter must follow
-	shared_ptr<LocalTableStorage> BeginAlter(DataTable &old_dt, LocalStorageAlterLocks &locks);
+	LocalStorageAlterLocks BeginAlter(DataTable &old_dt);
 	//! Replaces the storage of the old version of the table, if any, by the one of the new version. Statements that
 	//! bound the old version fail their lookups from now on
 	void FinishAlter(DataTable &old_dt, DataTable &new_dt, shared_ptr<LocalTableStorage> new_storage);
