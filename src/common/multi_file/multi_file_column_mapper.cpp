@@ -267,7 +267,7 @@ static unique_ptr<Expression> ApplyPushdownExtract(ClientContext &context, uniqu
 static void MaskUnlistedFields(MultiFileColumnDefinition &local_column, const vector<ColumnIndex> &listed_indexes) {
 	auto &children = local_column.children;
 	vector<bool> listed(children.size());
-	for (auto &index : listed_indexes) {
+	for (auto &index : vector<ColumnIndex>(listed_indexes.rbegin(), listed_indexes.rend())) {
 		if (listed[index.GetPrimaryIndex()]) {
 			continue;
 		}
