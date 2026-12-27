@@ -3,14 +3,17 @@
 # group: [update]
 
 statement ok
-CREATE TABLE t AS SELECT i AS id, i AS v FROM range(2048) t(i)
+CREATE TABLE t AS SELECT i AS id, i AS v, i AS u FROM range(2048) t(i)
 
 statement ok
 CREATE TABLE w AS SELECT i AS id FROM range(4000000) t(i)
 
-# a committed value that neither transaction below touches
+# committed values: neither transaction below touches row 3, only one of them touches rows 7 and 8
 statement ok
-UPDATE t SET v = 333 WHERE id = 3
+UPDATE t SET v = 333 WHERE id IN (3, 7, 8)
+
+statement ok
+UPDATE t SET u = 333 WHERE id IN (3, 7)
 
 concurrentloop threadid 0 2
 
@@ -20,7 +23,7 @@ BEGIN
 
 onlyif threadid=0
 statement ok
-UPDATE t SET v = -1 WHERE id = 5
+UPDATE t SET v = -1, u = -1 WHERE id = 5
 
 # many undo entries in between widen the rollback
 onlyif threadid=0
@@ -30,7 +33,7 @@ DELETE FROM w WHERE id % 2 = 0
 # conflicts only when the machine is so slow that the other thread was first, then there is nothing to test
 onlyif threadid=0
 statement maybe
-UPDATE t SET v = -1 WHERE id = 6
+UPDATE t SET v = -1, u = -1 WHERE id = 6
 ----
 Conflict on update
 
@@ -48,7 +51,7 @@ BEGIN
 
 onlyif threadid=1
 statement maybe
-UPDATE t SET v = 100 WHERE id = 6
+UPDATE t SET v = 100, u = 100 WHERE id IN (6, 7, 8)
 ----
 Conflict on update
 
@@ -67,9 +70,11 @@ endloop
 
 endloop
 
-query II
-SELECT id, v FROM t WHERE id IN (3, 5, 6) ORDER BY id
+query III
+SELECT id, v, u FROM t WHERE id IN (3, 5, 6, 7, 8) ORDER BY id
 ----
-3	333
-5	5
-6	6
+3	333	333
+5	5	5
+6	6	6
+7	333	333
+8	333	8

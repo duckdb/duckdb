@@ -1010,27 +1010,26 @@ static void RollbackUpdate(UpdateInfo &root, UpdateInfo &rollback_info) {
 	idx_t rollback_value_idx = 0;
 	idx_t result_count = start;
 	idx_t i = start;
-	for (; i < root.N && rollback_idx < rollback_info.N; i++) {
+	while (i < root.N && rollback_idx < rollback_info.N) {
 		auto id = root_tuples[i];
-		while (rollback_idx < rollback_info.N && rollback_tuples[rollback_idx] < id) {
+		auto value = root_data[i];
+		if (rollback_tuples[rollback_idx] == id) {
+			if (!value_mask.RowIsValid(rollback_idx++)) {
+				// the tuple had no update before: remove it from the root
+				i++;
+				continue;
+			}
+			value = rollback_data[rollback_value_idx++];
+		} else if (rollback_tuples[rollback_idx] < id) {
+			// another rollback already removed this tuple from the root: skip its value
 			if (value_mask.RowIsValid(rollback_idx++)) {
 				rollback_value_idx++;
 			}
+			continue;
 		}
-		if (rollback_idx < rollback_info.N && rollback_tuples[rollback_idx] == id) {
-			if (!value_mask.RowIsValid(rollback_idx++)) {
-				// the tuple had no update before: remove it from the root
-				continue;
-			}
-			root_tuples[result_count] = id;
-			root_data[result_count++] = rollback_data[rollback_value_idx++];
-		} else {
-			if (result_count != i) {
-				root_tuples[result_count] = id;
-				root_data[result_count] = root_data[i];
-			}
-			result_count++;
-		}
+		root_tuples[result_count] = id;
+		root_data[result_count++] = value;
+		i++;
 	}
 	idx_t remaining = root.N - i;
 	if (remaining > 0) {
