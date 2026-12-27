@@ -31,6 +31,26 @@ SELECT nextval('probe_seq');
 ----
 1
 
+# The join source emits unmatched rows without evaluating the left input.
+statement ok
+CREATE SEQUENCE unmatched_seq;
+
+query I
+SELECT count(v)
+FROM (
+	SELECT nextval('unmatched_seq') + coalesce(l.i, 0) AS v
+	FROM range(0) l(i)
+	RIGHT JOIN range(2049) r(i) ON l.i = r.i
+)
+CROSS JOIN range(0);
+----
+0
+
+query I
+SELECT nextval('unmatched_seq');
+----
+1
+
 # A nonempty product must multiply both matched and unmatched rows.
 query II
 SELECT count(*), count(l.i)
