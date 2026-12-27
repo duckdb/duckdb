@@ -975,6 +975,58 @@ TEST_CASE("ManagedAsyncWriteQueue rejects writes while a failed completion runs"
 	REQUIRE(register_error == close_error);
 }
 
+TEST_CASE("ManagedAsyncWriteQueue completes a successful write when refilling fails", "[async_write_queue]") {
+	const auto throw_on_success = GENERATE(false, true);
+	DuckDB db(nullptr);
+	auto con = CreateConnectionWithAsyncThreads(db, 2);
+	BlockingAsyncWriteTarget target;
+	ManagedAsyncWriteQueue queue(con->context->GetContext(), target);
+
+	auto first = make_shared_ptr<BlockingMaterializationState>();
+	BlockingAsyncTaskState failed;
+	auto on_failure = [&](idx_t, idx_t, optional_ptr<const ErrorData>) {
+		failed.Enter();
+	};
+	idx_t completions = 0;
+	bool succeeded = false;
+	auto on_success = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		completions++;
+		succeeded = !error;
+		if (throw_on_success) {
+			throw IOException("Injected completion failure");
+		}
+	};
+	string pending_error;
+	auto on_pending = [&](idx_t, idx_t, optional_ptr<const ErrorData> error) {
+		if (error) {
+			pending_error = error->RawMessage();
+		}
+	};
+
+	// The second write is large enough to run alongside the first. The third waits for a refill.
+	const auto size = AsyncWriteConfig::DRAIN_TASK_BYTE_BUDGET;
+	queue.RegisterWrite(
+	    AsyncWriteRequest(make_uniq<BlockingMaterializationAsyncWriteBuffer>("a", first), 0, on_failure));
+	queue.RegisterWrite(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>(string(size, 'b')), 1, on_success));
+	queue.RegisterWrite(AsyncWriteRequest(make_uniq<StringAsyncWriteBuffer>("c"), size + 1, on_pending));
+	auto writing = target.WaitForEnteredWrites(1);
+	auto pending = ManagedAsyncWriteQueueTest::PendingBytes(queue);
+	first->Release(true);
+	auto error_reported = failed.WaitForStarted(1);
+	failed.Release();
+	target.ReleaseWrites();
+	auto close_error = CaptureException([&]() { queue.Close(); });
+
+	REQUIRE(writing);
+	REQUIRE(pending == 1);
+	REQUIRE(error_reported);
+	REQUIRE(target.write_sizes.size() == 1);
+	REQUIRE(StringUtil::Contains(close_error, "Injected payload materialization failure"));
+	REQUIRE(StringUtil::Contains(pending_error, "Injected payload materialization failure"));
+	REQUIRE(completions == 1);
+	REQUIRE(succeeded);
+}
+
 TEST_CASE("AsyncWriteQueue preserves the first error across completion callbacks", "[async_write_queue]") {
 	const auto fail_payload = GENERATE(false, true);
 	const string expected = fail_payload ? "Injected payload materialization failure" : "Injected completion failure";
