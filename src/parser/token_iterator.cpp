@@ -6,11 +6,19 @@
 
 namespace duckdb {
 
-TokenIterator::TokenIterator(unique_ptr<vector<MatcherToken>> owned_tokens_p)
-    : owned_tokens(std::move(owned_tokens_p)), tokens(*owned_tokens) {
-	if (!owned_tokens) {
+static unsafe_array_ptr<MatcherToken> TokenSpan(optional_ptr<vector<MatcherToken>> tokens) {
+	if (!tokens) {
 		throw InternalException("Cannot construct an owning TokenIterator without tokens");
 	}
+	if (tokens->empty()) {
+		// a span needs storage to point to
+		tokens->reserve(1);
+	}
+	return unsafe_array_ptr<MatcherToken>(tokens->data(), tokens->size());
+}
+
+TokenIterator::TokenIterator(unique_ptr<vector<MatcherToken>> owned_tokens_p)
+    : owned_tokens(std::move(owned_tokens_p)), tokens(TokenSpan(owned_tokens.get())) {
 	// Owned tokens come straight from the tokenizer and keep the literal info it cached on them.
 }
 
@@ -19,9 +27,9 @@ TokenIterator::TokenIterator(TokenizerBehavior &behavior)
 	source = &behavior.sql;
 }
 
-TokenIterator::TokenIterator(vector<MatcherToken> &tokens_p) : tokens(tokens_p) {
+TokenIterator::TokenIterator(vector<MatcherToken> &tokens_p) : tokens(TokenSpan(tokens_p)) {
 	// A new root can receive tokens edited since an earlier match.
-	for (auto &token : tokens) {
+	for (auto &token : tokens_p) {
 		token.ResetLiteralInfo();
 	}
 }
@@ -48,7 +56,7 @@ idx_t TokenIterator::EndOffset() const {
 	if (tokens.empty()) {
 		return 0;
 	}
-	auto &last_token = tokens.back();
+	auto &last_token = tokens[tokens.size() - 1];
 	return last_token.offset + last_token.length;
 }
 
@@ -99,8 +107,8 @@ vector<SimpleToken> TokenIterator::RemainingTokens() const {
 
 string TokenIterator::ToString() const {
 	string result;
-	for (auto &token : tokens) {
-		result += token.text + " ";
+	for (idx_t index = 0; index < tokens.size(); index++) {
+		result += tokens[index].text + " ";
 	}
 	return result;
 }

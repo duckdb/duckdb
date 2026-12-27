@@ -1,0 +1,49 @@
+# name: test/optimizer/pushdown/left_join_filter_disjunction_projections.test_slow
+# description: A filter above compressed LEFT joins distinguishes preserved and NULL-extended columns
+# group: [pushdown]
+
+statement ok
+SET threads=2;
+
+# At this cardinality the optimized joins compress their build payloads even in release builds.
+statement ok
+CREATE TABLE facts AS SELECT (i%1024)::INTEGER a, (i//1024)::INTEGER b FROM range(2097152) t(i);
+
+statement ok
+CREATE TABLE web AS SELECT a,b,'x'::VARCHAR qty FROM facts WHERE b%2=0;
+
+statement ok
+CREATE TABLE catalog AS SELECT a,b,2000+(a%3)::BIGINT qty FROM facts WHERE b%4<2;
+
+statement ok
+CREATE VIEW channels AS SELECT f.a, w.qty web_qty, c.qty catalog_qty FROM facts f
+LEFT JOIN web w ON f.a=w.a AND f.b=w.b
+LEFT JOIN catalog c ON f.a=c.a AND f.b=c.b;
+
+statement ok plan
+SET SESSION debug_verification_projection=false;
+
+statement ok plan
+SET SESSION debug_verify_aggregate_state_export=false;
+
+query I
+SELECT count(*) FROM channels WHERE length(web_qty)>0 OR catalog_qty>0;
+----
+1572864
+
+# The build key sets overlap, and the predicate rejects rows that miss both. The scan receives their OR.
+query II plan
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM channels WHERE length(web_qty)>0 OR catalog_qty>0;
+----
+analyzed_plan	<REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]facts"[^}]*"Dynamic Filters": [^}]*bloom_filter[(]a, b[)] OR [^"]*bloom_filter[(]a, b[)].*
+
+# Each preserved row with a=1 still passes when both joins miss.
+query I
+SELECT count(*) FROM channels WHERE coalesce(length(web_qty),a%1024)=1 OR catalog_qty>0;
+----
+1573376
+
+query II plan
+EXPLAIN (ANALYZE, FORMAT JSON) SELECT count(*) FROM channels WHERE coalesce(length(web_qty),a%1024)=1 OR catalog_qty>0;
+----
+analyzed_plan	<!REGEX>:(?s).*"Table": "(?:[^"\\]|\\.)*[.]facts"[^}]*"Dynamic Filters": [^}]*bloom_filter[(][^}]* OR [^}]*bloom_filter[(].*

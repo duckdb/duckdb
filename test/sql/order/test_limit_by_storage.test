@@ -1,0 +1,202 @@
+# name: test/sql/order/test_limit_by_storage.test
+# description: A stored query holds a LIMIT BY only at a storage version whose readers know the clause
+# group: [order]
+
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v20.db' AS v20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE OR REPLACE TABLE v20.tbl AS SELECT range AS id, range % 3 AS grp FROM range(10);
+
+statement ok
+CREATE OR REPLACE TABLE v20.log (id BIGINT);
+
+# views, macros and triggers, and every query that is nested in them
+statement error
+CREATE VIEW v20.v AS SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp;
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries are not supported in storage versions prior to v2.1.0.*
+
+statement error
+CREATE VIEW v20.v AS SELECT * FROM (SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp);
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE VIEW v20.v AS WITH cte AS (SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp) SELECT * FROM cte;
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE VIEW v20.v AS SELECT * FROM v20.tbl UNION ALL (SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp);
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE VIEW v20.v AS SELECT * FROM v20.tbl WHERE id + 1 IN (SELECT id FROM v20.tbl ORDER BY id LIMIT 1 BY grp);
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE VIEW v20.v AS SELECT * FROM v20.tbl ORDER BY (SELECT min(id) FROM (SELECT id FROM v20.tbl ORDER BY id LIMIT 1 BY grp));
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE MACRO v20.m() AS TABLE SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp;
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE MACRO v20.m() AS (SELECT count(*) FROM (SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp));
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+statement error
+CREATE TRIGGER limit_by_trigger AFTER INSERT ON v20.tbl FOR EACH STATEMENT
+INSERT INTO v20.log SELECT id FROM v20.tbl ORDER BY id LIMIT 1 BY grp;
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*
+
+# queries and temporary views and macros are not stored
+query II
+SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp;
+----
+0	0
+1	1
+2	2
+
+statement ok
+CREATE OR REPLACE TEMP VIEW limit_by_storage_view AS SELECT * FROM v20.tbl ORDER BY id LIMIT 1 BY grp;
+
+query II
+FROM limit_by_storage_view;
+----
+0	0
+1	1
+2	2
+
+statement ok
+CREATE OR REPLACE TEMP MACRO limit_by_storage_macro() AS TABLE SELECT * FROM v20.tbl ORDER BY id DESC LIMIT 1 BY grp;
+
+query II
+FROM limit_by_storage_macro();
+----
+9	0
+8	2
+7	1
+
+statement ok
+DROP VIEW limit_by_storage_view;
+
+statement ok
+DROP MACRO TABLE limit_by_storage_macro;
+
+# the database has nothing that its storage version cannot hold
+statement ok
+DETACH v20;
+
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v20.db' AS v20 (READ_ONLY);
+
+query I
+SELECT count(*) FROM v20.tbl;
+----
+10
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'v20' AND NOT internal;
+----
+0
+
+statement ok
+DETACH v20;
+
+# v2.1.0 stores the clause: it survives a checkpoint and a restart
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v21.db' AS v21 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE OR REPLACE TABLE v21.tbl AS SELECT range AS id, range % 3 AS grp FROM range(10);
+
+statement ok
+CREATE OR REPLACE VIEW v21.v AS SELECT * FROM v21.tbl ORDER BY id LIMIT 1 OFFSET 1 BY grp;
+
+statement ok
+CREATE OR REPLACE MACRO v21.m(n) AS TABLE SELECT * FROM v21.tbl ORDER BY id DESC LIMIT 1 BY grp LIMIT n;
+
+statement ok
+CREATE OR REPLACE MACRO v21.s(x) AS x + (SELECT count(*) FROM (SELECT * FROM v21.tbl ORDER BY id LIMIT 2 BY grp));
+
+statement ok
+CHECKPOINT v21;
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v21.db' AS v21 (READ_ONLY);
+
+query II
+FROM v21.v;
+----
+3	0
+4	1
+5	2
+
+query II
+FROM v21.m(2);
+----
+9	0
+8	2
+
+query I
+SELECT v21.main.s(1);
+----
+7
+
+# a copy into a database of an older storage version does not take them along
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v20_copy.db' AS v20_copy (STORAGE_VERSION 'v2.0.0');
+
+statement error
+COPY FROM DATABASE v21 TO v20_copy;
+----
+<REGEX>:.*Invalid Input Error: LIMIT BY clauses in stored queries.*database "v20_copy" is using storage version v2.0.0.*
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'v20_copy';
+----
+0
+
+statement ok
+DETACH v20_copy;
+
+statement ok
+DETACH v21;
+
+# and so does the write-ahead log
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v21.db' AS v21;
+
+statement ok
+SET checkpoint_on_detach = 'DISABLED';
+
+statement ok
+CREATE OR REPLACE VIEW v21.w AS SELECT grp FROM v21.tbl ORDER BY id LIMIT 1 BY grp;
+
+statement ok
+DETACH v21;
+
+statement ok
+ATTACH '{TEST_DIR}/limit_by_v21.db' AS v21;
+
+query I
+FROM v21.w;
+----
+0
+1
+2
+
+statement ok
+DETACH v21;

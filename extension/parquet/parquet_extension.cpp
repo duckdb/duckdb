@@ -14,8 +14,8 @@
 #include "parquet_metadata.hpp"
 #include "parquet_writer.hpp"
 #include "parquet_shredding.hpp"
-#include "zstd_file_system.hpp"
 #include "parquet_compression.hpp"
+#include "zstd.h"
 #include "writer/primitive_column_writer.hpp"
 #include "writer/variant_column_writer.hpp"
 #include "reader/variant_column_reader.hpp"
@@ -124,7 +124,7 @@ struct ParquetWriteBindData : public TableFunctionData {
 	ChildFieldIDs field_ids;
 	ShreddingType shredding_types;
 	//! The compression level, higher value is more
-	int64_t compression_level = ZStdFileSystem::DefaultCompressionLevel();
+	int64_t compression_level = duckdb_zstd::ZSTD_defaultCLevel();
 	//! Per-column NOT NULL flags
 	vector<bool> not_null_columns;
 
@@ -342,10 +342,9 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			bind_data->bloom_filter_false_positive_ratio = val;
 		} else if (option_name == "compression_level") {
 			const auto val = option_values[0].GetValue<int64_t>();
-			if (val < ZStdFileSystem::MinimumCompressionLevel() || val > ZStdFileSystem::MaximumCompressionLevel()) {
-				throw BinderException("Compression level must be between %lld and %lld",
-				                      ZStdFileSystem::MinimumCompressionLevel(),
-				                      ZStdFileSystem::MaximumCompressionLevel());
+			if (val < duckdb_zstd::ZSTD_minCLevel() || val > duckdb_zstd::ZSTD_maxCLevel()) {
+				throw BinderException("Compression level must be between %lld and %lld", duckdb_zstd::ZSTD_minCLevel(),
+				                      duckdb_zstd::ZSTD_maxCLevel());
 			}
 			bind_data->compression_level = val;
 			compression_level_set = true;
@@ -777,9 +776,9 @@ static optional_idx SerializeCompressionLevel(const int64_t compression_level) {
 static int64_t DeserializeCompressionLevel(const optional_idx compression_level) {
 	// Was originally an optional_idx, now int64_t, so we still serialize as such
 	if (!compression_level.IsValid()) {
-		return ZStdFileSystem::DefaultCompressionLevel();
+		return duckdb_zstd::ZSTD_defaultCLevel();
 	}
-	if (compression_level.GetIndex() > NumericCast<idx_t>(ZStdFileSystem::MaximumCompressionLevel())) {
+	if (compression_level.GetIndex() > NumericCast<idx_t>(duckdb_zstd::ZSTD_maxCLevel())) {
 		// restore the negative compression level
 		return -NumericCast<int64_t>(NumericLimits<idx_t>::Maximum() - compression_level.GetIndex());
 	}
@@ -1087,7 +1086,6 @@ static unique_ptr<FunctionData> ParquetCopyFromBind(ClientContext &context, Copy
 
 static void LoadInternal(ExtensionLoader &loader) {
 	auto &db_instance = loader.GetDatabaseInstance();
-	VirtualFileSystem::Get(db_instance).RegisterCompressionFilesystem(make_uniq<ZStdFileSystem>());
 	RegisterParquetCompressionFunctions(loader);
 
 	auto scan_fun = MultiFileReader::CreateFunctionSet(ParquetScanFunction::GetMultiFileFunction("read_parquet"));

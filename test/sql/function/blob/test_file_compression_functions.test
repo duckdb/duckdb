@@ -87,11 +87,25 @@ SELECT system.compression.gzip_decompress(system.compression.gzip_compress(repea
 ----
 Unexpected end of GZIP stream
 
-# a plain gzip member does not store its compressed size, BGZF members do
+# gzip_compress writes a plain gzip member, with a 10-byte header without flags, which does not store its compressed
+# size (unlike the BGZF members of compressed files)
 query I
 SELECT system.compression.gzip_frames(system.compression.gzip_compress('hello'::BLOB), true).recognized
 ----
 false
+
+query III
+SELECT hex(c[1:4]), octet_length(c), system.compression.gzip_decompress(c)
+FROM (SELECT system.compression.gzip_compress('hello'::BLOB) c)
+----
+1F8B0800	25	hello
+
+# also with input that is larger than a BGZF member
+query II
+SELECT hex(c[1:4]), octet_length(system.compression.gzip_decompress(c))
+FROM (SELECT system.compression.gzip_compress(repeat('a', 100000)::BLOB) c)
+----
+1F8B0800	100000
 
 query II
 SELECT len(f.frames), f.recognized

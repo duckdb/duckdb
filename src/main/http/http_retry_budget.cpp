@@ -134,14 +134,6 @@ bool HTTPRetryBudget::InRun() const {
 	return run_depth > 0;
 }
 
-bool HTTPRetryBudget::QuotaExhausted() const {
-	return quota_exhausted;
-}
-
-bool HTTPRetryBudget::CorrectionsExhausted() const {
-	return corrections_exhausted;
-}
-
 void HTTPRetryBudget::BindQuota(shared_ptr<HTTPRetryQuota> quota_p) {
 	quota = std::move(quota_p);
 }
@@ -259,18 +251,15 @@ bool HTTPRetryBudget::TryParseRetryAfterMs(const string &retry_after, uint64_t &
 	return true;
 }
 
-void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt) {
-	Run(attempt, {});
+HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt) {
+	return Run(attempt, {});
 }
 
-void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
-                          const std::function<void()> &before_retry) {
+HTTPRetryStopReason HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
+                                         const std::function<void()> &before_retry) {
 	if (!attempt) {
 		throw InternalException("HTTP retry loop requires an attempt callback");
 	}
-	// A refusal belongs to the run that hit it, not to later requests sharing the budget.
-	quota_exhausted = false;
-	corrections_exhausted = false;
 	const bool outermost = !InRun();
 	if (outermost) {
 		// A new operation leg: whatever an earlier leg settled is history.
@@ -293,11 +282,11 @@ void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
 			// The coordinator validated the response: the explicit outcome is final wherever it is decided.
 			RequireCoordinator("a Success decision");
 			Settle(true);
-			return;
+			return HTTPRetryStopReason::NONE;
 		case HTTPRetryDecision::Type::FAILURE:
 			RequireCoordinator("a Failure decision");
 			Settle(false);
-			return;
+			return HTTPRetryStopReason::NONE;
 		case HTTPRetryDecision::Type::FINISH:
 			if (outermost && status_outcome != RecordedOutcome::NONE) {
 				// A status-owned operation is over and nobody judges it: the outcome core recorded from the status
@@ -305,19 +294,21 @@ void HTTPRetryBudget::Run(const std::function<HTTPRetryDecision()> &attempt,
 				// coordinator-owned budget never records a status and waits for the coordinator's report.
 				Settle(status_outcome == RecordedOutcome::SUCCESS);
 			}
-			return;
+			return HTTPRetryStopReason::NONE;
 		case HTTPRetryDecision::Type::CORRECTION:
 			if (!AdmitCorrection()) {
-				return;
+				return HTTPRetryStopReason::CORRECTION_LIMIT;
 			}
 			continue;
-		default:
-			if (!ConsumeAndWait(decision)) {
-				return;
+		default: {
+			const auto stop_reason = ConsumeAndWait(decision);
+			if (stop_reason != HTTPRetryStopReason::NONE) {
+				return stop_reason;
 			}
 			if (before_retry) {
 				before_retry();
 			}
+		}
 		}
 	}
 }
@@ -327,7 +318,6 @@ bool HTTPRetryBudget::AdmitCorrection() {
 	status_outcome = RecordedOutcome::NONE;
 	if (corrections_admitted >= MAX_CORRECTIONS) {
 		// The operation ends with the response it has, and its retries did not get it through.
-		corrections_exhausted = true;
 		ForgetLastRetry();
 		return false;
 	}
@@ -335,7 +325,7 @@ bool HTTPRetryBudget::AdmitCorrection() {
 	return true;
 }
 
-bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
+HTTPRetryStopReason HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 	D_ASSERT(decision.type != HTTPRetryDecision::Type::FINISH);
 	const bool throttled = decision.type == HTTPRetryDecision::Type::THROTTLED;
 	const auto extra_retries = throttled ? ThrottleExtraRetries() : 0;
@@ -344,7 +334,7 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 	if (retries_used >= retries && retries_used - retries >= extra_retries) {
 		// Nothing left to refund: the retries already spent did not get this request through.
 		ForgetLastRetry();
-		return false;
+		return HTTPRetryStopReason::RETRY_LIMIT;
 	}
 	const auto cost = decision.type == HTTPRetryDecision::Type::TRANSIENT ? HTTPRetryQuota::TRANSIENT_RETRY_COST
 	                                                                      : HTTPRetryQuota::RETRY_COST;
@@ -354,9 +344,8 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 		// refunds only that, but an empty quota does not refuse it.
 		charged = quota->AcquireUpTo(cost);
 	} else if (quota && !quota->TryAcquire(cost)) {
-		quota_exhausted = true;
 		ForgetLastRetry();
-		return false;
+		return HTTPRetryStopReason::HOST_QUOTA;
 	}
 	// The admitted retry is the one a later success refunds; its outcome is still open.
 	if (last_retry_quota && last_retry_throttled) {
@@ -384,7 +373,7 @@ bool HTTPRetryBudget::ConsumeAndWait(const HTTPRetryDecision &decision) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
 	}
 #endif
-	return true;
+	return HTTPRetryStopReason::NONE;
 }
 
 } // namespace duckdb

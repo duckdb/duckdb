@@ -31,32 +31,32 @@ DECIMAL columns wider than 38 digits are not supported in storage versions prior
 statement error
 CREATE VIEW old.v AS SELECT (1::DECIMAL(39,0))::INTEGER AS n;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS SELECT (SELECT (1::DECIMAL(39,0))::INTEGER) AS n;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS WITH c AS (SELECT (1::DECIMAL(39,0))::INTEGER AS n) SELECT n FROM c;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE VIEW old.v AS SELECT 1 AS n UNION ALL SELECT (1::DECIMAL(39,0))::INTEGER;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE MACRO old.m_cast(x) AS (x::DECIMAL(39,0) * 2)::INTEGER;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE MACRO old.m_table(x) AS TABLE SELECT (x::DECIMAL(39,0) * 2)::INTEGER AS n;
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # a default is stored folded, so a wide intermediate type in it is not stored
 statement ok
@@ -70,17 +70,17 @@ SELECT old.m_default(), typeof(old.m_default())
 statement error
 CREATE TABLE old.t(i INTEGER DEFAULT (1::DECIMAL(39,0))::INTEGER);
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t(i INTEGER, j INTEGER AS ((i::DECIMAL(39,0))::INTEGER));
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 statement error
 CREATE TABLE old.t(i INTEGER CHECK ((i::DECIMAL(39,0))::INTEGER > 0));
 ----
-DECIMAL columns wider than 38 digits are not supported in storage versions prior to v2.1.0
+DECIMAL casts wider than 38 digits are not supported in storage versions prior to v2.1.0
 
 # casts to other types a column of this storage version cannot hold are stored, as before wide decimals
 statement ok

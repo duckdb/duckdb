@@ -74,6 +74,8 @@ struct JoinFilterPushdownColumn {
 
 enum class DeferredRuntimeFilterType : uint8_t { BLOOM_FILTER, PREFIX_RANGE };
 
+enum class JoinFilterBuildMode { IN_MEMORY, EXTERNAL, PERFECT_HASH };
+
 enum class InFilterMode { PRUNING_ONLY, ADAPTIVE_ROW_FILTERING };
 
 struct DeferredColumnFilter {
@@ -84,7 +86,13 @@ struct DeferredColumnFilter {
 	idx_t key_idx;
 };
 
+struct AntiPruningTarget {
+	shared_ptr<DynamicTableFilterSet> dynamic_filters;
+	ProjectionIndex column_index;
+};
+
 struct DeferredCompositeBloomFilter {
+	shared_ptr<BloomFilter> bitmap;
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	unique_ptr<ExpressionFilter> filter;
 };
@@ -95,7 +103,9 @@ struct JoinFilterGlobalState {
 	//! Global Min/Max aggregates for filter pushdown
 	unique_ptr<GlobalUngroupedAggregateState> global_aggregate_state;
 	vector<DeferredColumnFilter> deferred_column_filters;
-	//! Only the scan that supplies the complete probe key can use the join-hash bitmap.
+	//! Scans waiting for the completed integer key set.
+	vector<AntiPruningTarget> anti_pruning_targets;
+	//! A scan predicate awaiting completion of its build-side bitmap.
 	optional<DeferredCompositeBloomFilter> deferred_composite_filter;
 };
 
@@ -111,8 +121,20 @@ struct JoinFilterPushdownFilter {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	//! The columns for which we should generate filters
 	vector<JoinFilterPushdownColumn> columns;
-	//! Set when every equality key can be evaluated on the same scan, in join-hash order.
-	unique_ptr<ExpressionFilter> composite_filter;
+	struct Composite {
+		unique_ptr<ExpressionFilter> predicate;
+		//! Equality-key ordinals in predicate order. Empty means the stored join hash covers the whole tuple.
+		vector<idx_t> projected_keys;
+		bool MatchesBuild(const JoinHashTable &ht) const;
+		bool UsesJoinHash() const {
+			return projected_keys.empty();
+		}
+	};
+	optional<Composite> composite_filter;
+
+	bool IsTupleOnly() const {
+		return composite_filter && columns.empty();
+	}
 	//! Target scan estimate for filter costing when intervening operators reduce the probe cardinality.
 	idx_t estimated_scan_cardinality = 0;
 };
@@ -127,7 +149,6 @@ struct PushdownFilterTarget {
 };
 
 struct JoinFilterPushdownUtil {
-	static bool PushdownJoinFilterExpression(const Expression &expr, JoinFilterPushdownColumn &filter);
 	static bool JoinTypeIsSupported(JoinType join_type);
 	//! Shared size guard for collecting probe-filter min/max and constructing the filter at finalization.
 	static bool CanBuildProbeFilter(idx_t build_count, idx_t probe_count) {
@@ -168,7 +189,7 @@ public:
 	unique_ptr<DataChunk> FinalizeMinMax(JoinFilterGlobalState &gstate) const;
 	unique_ptr<DataChunk> FinalizeFilters(ClientContext &context, const PhysicalComparisonJoin &op,
 	                                      unique_ptr<DataChunk> final_min_max, optional_ptr<JoinHashTable> ht = nullptr,
-	                                      bool allow_bloom_filters = true, bool allow_prefix_range_filters = true,
+	                                      JoinFilterBuildMode mode = JoinFilterBuildMode::IN_MEMORY,
 	                                      optional_ptr<JoinFilterGlobalState> gstate = nullptr) const;
 
 private:
@@ -182,10 +203,6 @@ private:
 	void DeferRuntimeFilter(DeferredRuntimeFilterType type, const JoinFilterPushdownFilter &info,
 	                        const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx, idx_t key_idx,
 	                        JoinFilterGlobalState &gstate) const;
-	bool TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, JoinHashTable &ht,
-	                                  const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
-	                                  idx_t key_idx, const Value &min_val, const Value &max_val, idx_t max_bits,
-	                                  JoinFilterGlobalState &gstate) const;
 
 	bool CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht, const ExpressionType &cmp) const;
 	bool CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,

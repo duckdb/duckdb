@@ -122,6 +122,12 @@ public:
 		OnOptionalPropertyEnd(true);
 	}
 
+	// A CSVOption serialized as its plain value keeps the wire format of the plain field it replaced
+	template <class T>
+	void WritePropertyWithDefault(const field_id_t field_id, const char *tag, const CSVOption<T> &value) {
+		WritePropertyWithDefault<T>(field_id, tag, value.GetValue());
+	}
+
 	// Specialization for Value (default Value comparison throws when comparing nulls)
 	template <class T>
 	void WritePropertyWithDefault(const field_id_t field_id, const char *tag, const CSVOption<T> &value,

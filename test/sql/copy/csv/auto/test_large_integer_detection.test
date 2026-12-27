@@ -76,6 +76,6 @@ query T
 SELECT typeof(value) FROM read_csv_auto([
 	'{TEST_DIR}/csv_merge_bignum.csv',
 	'{TEST_DIR}/csv_merge_double.csv'
-], files_to_sniff = -1) LIMIT 1;
+], maximum_sample_files = -1) LIMIT 1;
 ----
 DOUBLE

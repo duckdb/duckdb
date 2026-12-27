@@ -25,6 +25,8 @@ class BaseStatistics;
 class Expression;
 class PrefixRangeFilter;
 struct DynamicFilterData;
+struct ExecuteFunctionState;
+class BoundConjunctionExpression;
 
 struct SelectivityOptionalFilterState final : public TableFilterState {
 	enum class FilterStatus { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
@@ -105,7 +107,12 @@ public:
 		idx_t LookupHashes(const Vector &hashes, const SelectionVector &sel, SelectionVector &result,
 		                   idx_t count) const;
 
+		//! Select rows matching either bitmap and count matches of the first arm for its adaptive policy.
+		idx_t LookupDisjunction(const ReadView &other, const Vector &hashes, SelectionVector &matches, idx_t count,
+		                        idx_t &first_hits) const;
+
 	private:
+		bool ShouldPrefetch(idx_t count) const;
 		const uint64_t *buffer;
 		uint64_t bitmask;
 	};
@@ -179,9 +186,8 @@ public:
 	static idx_t GetRequiredAllocationSize(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
-	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
-	//! the smaller size from the start, because the sector index is the low bits of the hash and the bits set
-	//! within a sector are taken from the high bits.
+	//! Combine sectors whose indices differ only in bits discarded by the new sector mask.
+	//! The bit positions within each sector stay the same.
 	void Fold(idx_t new_num_sectors);
 	//! Fraction of bits that are set, over the sectors currently in use
 	double Density() const;
@@ -268,6 +274,9 @@ public:
 		D_ASSERT(IsInitialized());
 		published = true;
 	}
+	//! Read a completed perfect-hash membership bitmap without copying its words.
+	static unique_ptr<PrefixRangeFilter> FromMembershipBitmap(const Value &min, idx_t domain_size,
+	                                                          shared_ptr<const HugeAllocation> words);
 	static bool SupportedType(const LogicalType &type);
 	static unique_ptr<PrefixRangeFilter> CreatePrefixRangeFilter(const LogicalType &key_type);
 	//! Allocation required for a numeric bitmap with one bit per key; zero if its word indices would overflow.
@@ -278,14 +287,25 @@ private:
 	bool published = false;
 };
 
+enum class PrefixRangeFilterMode {
+	MATCHES,
+	MATCHES_OR_NULL,
+	//! An anti scan keeps misses, including NULL. Each value in the range must have its own bit.
+	EXACT_MISSES
+};
+
 //! FunctionData for prefix range internal function
 struct PrefixRangeFunctionData : public FunctionData {
 	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, bool filters_null_values_p,
 	                        const string &key_column_name_p, const LogicalType &key_type_p,
 	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
 
-	optional_ptr<PrefixRangeFilter> filter;
-	bool filters_null_values;
+	PrefixRangeFunctionData(optional_ptr<PrefixRangeFilter> filter_p, PrefixRangeFilterMode mode_p,
+	                        const string &key_column_name_p, const LogicalType &key_type_p,
+	                        float selectivity_threshold_p, idx_t n_vectors_to_check_p);
+
+	optional_ptr<const PrefixRangeFilter> filter;
+	PrefixRangeFilterMode mode;
 	string key_column_name;
 	LogicalType key_type;
 	float selectivity_threshold;
@@ -357,6 +377,14 @@ struct BloomFilterScalarFun : public TableFilterBloomFilterFun {
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
 	static string ToString(const string &column_name, const string &key_column_name);
+
+private:
+	friend class ExpressionExecutor;
+	//! Eligible OR arms probe the same ordered tuple of column references.
+	static bool CanShareProbeHashes(const BoundConjunctionExpression &expr);
+	static optional_idx TrySelectDisjunction(const DataChunk &keys, ExecuteFunctionState &first,
+	                                         ExecuteFunctionState &second, optional_ptr<const SelectionVector> sel,
+	                                         SelectionVector &true_sel, optional_ptr<SelectionVector> false_sel);
 };
 
 //! Factory for prefix range internal function
@@ -365,7 +393,7 @@ struct PrefixRangeScalarFun : public TableFilterPrefixRangeFun {
 	static constexpr const char *NAME = TableFilterPrefixRangeFun::Name;
 	static ScalarFunction GetFunction(const LogicalType &input_type);
 	static FilterPropagateResult FilterPrune(const FunctionStatisticsPruneInput &input);
-	static string ToString(const string &column_name, const string &key_column_name);
+	static string ToString(const string &column_name, const string &key_column_name, PrefixRangeFilterMode mode);
 };
 
 //! Factory for dynamic filter internal function

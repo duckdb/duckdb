@@ -41,6 +41,7 @@
 #include "parquet_types.h"
 #include "resizable_buffer.hpp"
 #include "duckdb/execution/adaptive_filter.hpp"
+#include "duckdb/execution/scan_filter_executor.hpp"
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
 #include "duckdb/common/open_file_info.hpp"
@@ -180,8 +181,8 @@ struct ParquetPrefetchColumn {
 struct ParquetLoggerPrefetchMetrics {
 	//! Physical prefetch groups (column-name batches) issued for the current row group, in order
 	vector<vector<string>> prefetch_groups;
-	//! Tracks which scan_filters were evaluated in the current row group (indexed by scan_filter position)
-	vector<bool> filters_used;
+	//! Scan columns actually read to evaluate filters in this row group.
+	vector<bool> filter_columns_read;
 	//! Prefetch strategy chosen for the current row group
 	ParquetPrefetchStrategy strategy = ParquetPrefetchStrategy::NONE;
 	//! Accepted column gap (bytes)
@@ -189,7 +190,7 @@ struct ParquetLoggerPrefetchMetrics {
 
 	void Reset() {
 		prefetch_groups.clear();
-		std::fill(filters_used.begin(), filters_used.end(), false);
+		std::fill(filter_columns_read.begin(), filter_columns_read.end(), false);
 		strategy = ParquetPrefetchStrategy::NONE;
 		accepted_column_gap = 0;
 	}
@@ -224,9 +225,20 @@ struct ParquetPrefetchMetrics {
 	}
 };
 
+//! Filter inputs for one file, in local scan-column order.
+struct ParquetFilterPlan {
+	ParquetFilterPlan(const TableFilterSet &filters, idx_t column_count);
+
+	vector<bool> filter_columns;
+	//! Inputs the single-column readers have not already decoded.
+	vector<ProjectionIndex> remaining_inputs;
+	unique_ptr<const Expression> row_expression;
+};
+
 struct ParquetReaderScanState {
 public:
 	ColumnReader &GetColumnReader(idx_t i);
+	void SetFilterPlan(const shared_ptr<const ParquetFilterPlan> &plan);
 
 public:
 	//! The row group index this scan state decodes
@@ -258,6 +270,9 @@ public:
 	MultiFileAdaptiveFilterCache adaptive_filter_cache;
 	//! Table filter list
 	vector<ParquetScanFilter> scan_filters;
+	//! Keep the expression alive while this worker reuses its executor across row groups.
+	shared_ptr<const ParquetFilterPlan> filter_plan;
+	unique_ptr<ScanFilterExecutor> row_filter;
 	//! true once the filter at this index has driven the surviving row count to zero
 	vector<bool> filter_eliminated_all_rows;
 
@@ -550,11 +565,16 @@ private:
 	//! Log and finalize the row group's prefetch metrics
 	void FinishRowGroup(ClientContext &context, ParquetReaderScanState &state, bool log_prefetch);
 	//! Process filters
-	AsyncResult ProcessFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, uint8_t *define_ptr,
-	                           uint8_t *repeat_ptr, bool log_prefetch);
+	AsyncResult ProcessFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result,
+	                           idx_t scan_count, uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch);
+	idx_t EvaluateColumnFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, idx_t filter_count,
+	                            uint8_t *define_ptr, uint8_t *repeat_ptr, bool first_filter, bool log_prefetch);
+	shared_ptr<const ParquetFilterPlan> BindFilterPlan() const;
+	void InitializeRowGroup(ClientContext &context, ParquetReaderScanState &state, idx_t group_to_read) const;
+
 	//! Run the filters into state.sel; returns the surviving row count. Advances every filter column.
-	idx_t EvaluateFilters(ParquetReaderScanState &state, DataChunk &result, idx_t scan_count, uint8_t *define_ptr,
-	                      uint8_t *repeat_ptr, bool log_prefetch);
+	idx_t EvaluateFilters(ClientContext &context, ParquetReaderScanState &state, DataChunk &result, idx_t scan_count,
+	                      uint8_t *define_ptr, uint8_t *repeat_ptr, bool log_prefetch);
 	//! Async-fetch the surviving payload columns (stashing the filter columns); empty if no fetch is needed.
 	vector<unique_ptr<AsyncTask>> ScheduleRemainingColumns(ParquetReaderScanState &state, DataChunk &result,
 	                                                       idx_t scan_count);

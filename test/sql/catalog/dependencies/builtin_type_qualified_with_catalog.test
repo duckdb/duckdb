@@ -1,0 +1,76 @@
+# name: test/sql/catalog/dependencies/builtin_type_qualified_with_catalog.test
+# description: A built-in type named with the catalog of its database is not stored as a type of that database
+# group: [dependencies]
+
+statement ok
+ATTACH '{TEST_DIR}/builtin_type_qualified_with_catalog.db' AS d;
+
+statement ok
+CREATE TABLE d.t(i BIGINT);
+
+statement ok
+CREATE TABLE d.log(i INTEGER);
+
+# trigger body, base type of a type, index expression
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON d.t FOR EACH ROW INSERT INTO d.log VALUES (CAST(NEW.i AS d.main.integer));
+
+statement ok
+CREATE TYPE d.my_type AS d.main.integer;
+
+statement ok
+CREATE INDEX ix ON d.t((CAST(i AS d.main.integer)));
+
+# macro bodies record dependencies with this setting
+statement ok
+SET enable_macro_dependencies=true;
+
+statement ok
+CREATE MACRO d.m(x) AS CAST(x AS d.main.integer);
+
+statement ok
+CREATE MACRO d.tm(x) AS TABLE SELECT CAST(x AS d.main.integer) AS i;
+
+query I
+SELECT count(*) FROM duckdb_dependencies() WHERE refobjid IN (SELECT type_oid FROM duckdb_types() WHERE database_name = 'd' AND internal);
+----
+0
+
+statement ok
+CHECKPOINT d;
+
+statement ok
+DETACH d;
+
+statement ok
+ATTACH '{TEST_DIR}/builtin_type_qualified_with_catalog.db' AS d;
+
+# the only type the database defines is my_type
+query I
+SELECT type_name FROM duckdb_types() WHERE database_name = 'd' AND NOT internal;
+----
+my_type
+
+query I
+SELECT internal FROM duckdb_types() WHERE database_name = 'd' AND type_name = 'integer';
+----
+true
+
+statement ok
+INSERT INTO d.t VALUES (42);
+
+query I
+SELECT * FROM d.log;
+----
+42
+
+query II
+SELECT d.m(1), i FROM d.tm(2);
+----
+1	2
+
+statement ok
+DROP TABLE d.t;
+
+statement ok
+DROP TYPE d.my_type;

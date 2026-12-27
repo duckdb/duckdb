@@ -107,9 +107,6 @@ public:
 	DUCKDB_API bool IsManuallySet() override;
 	DUCKDB_API bool OnDiskFile(FileHandle &handle) override;
 
-	DUCKDB_API unique_ptr<FileHandle> OpenCompressedFile(Context &context, unique_ptr<FileHandle> handle,
-	                                                     bool write) override;
-
 protected:
 	DUCKDB_API unique_ptr<FileHandle> OpenFileExtended(Context &context, const OpenFileInfo &path,
 	                                                   FileOpenFlags flags) override;

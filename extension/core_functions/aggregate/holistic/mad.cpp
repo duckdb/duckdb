@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "core_functions/aggregate/holistic_functions.hpp"
 #include "core_functions/aggregate/quantile_state.hpp"
 #include "duckdb/common/bignum.hpp"

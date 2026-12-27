@@ -17,6 +17,7 @@
 
 namespace duckdb {
 class BoundIndex;
+struct CreateIndexInfo;
 class DuckTableEntry;
 class TableCatalogEntry;
 
@@ -35,6 +36,9 @@ struct TableScanBindData : public TableFunctionData {
 	//! An empty copy of the index to build in place (only for indexes with delta support).
 	//! Set during physical planning, after the logical plan is (de)serialized: not serialized or compared.
 	shared_ptr<const BoundIndex> index_template;
+	//! The index to build in place when its type has no delta support: its changes are buffered and replayed.
+	//! Set like index_template.
+	shared_ptr<const CreateIndexInfo> index_build_info;
 	//! In what order to scan the row groups
 	unique_ptr<RowGroupOrderOptions> order_options;
 	//! Subset of partition indices to scan, if null, scan all
@@ -50,6 +54,7 @@ public:
 		bind_data->is_index_scan = is_index_scan;
 		bind_data->is_create_index = is_create_index;
 		bind_data->index_template = index_template;
+		bind_data->index_build_info = index_build_info;
 		bind_data->column_ids = column_ids;
 		bind_data->order_options = order_options ? make_uniq<RowGroupOrderOptions>(*order_options) : nullptr;
 		bind_data->partitions_to_scan =

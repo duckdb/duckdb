@@ -175,13 +175,8 @@ void Node15Leaf::ShrinkNode256Leaf(ART &art, NodePtr &node15_leaf_ptr, NodePtr &
 
 		node15_leaf_ptr.SetGateStatus(node256_leaf_ptr.GetGateStatus());
 
-		ValidityMask mask(&n256.mask[0], Node256::CAPACITY);
-		for (uint16_t i = 0; i < Node256::CAPACITY; i++) {
-			if (mask.RowIsValid(i)) {
-				n15.key[n15.count] = UnsafeNumericCast<uint8_t>(i);
-				n15.count++;
-			}
-		}
+		D_ASSERT(n256.count <= Node15Leaf::CAPACITY);
+		n15.count = UnsafeNumericCast<uint8_t>(n256.GetBytes(array_ptr<uint8_t>(n15.key, Node15Leaf::CAPACITY)));
 	}
 	NodePtr::FreeNode(art, node256_leaf_ptr);
 }

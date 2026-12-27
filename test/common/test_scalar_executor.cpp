@@ -130,6 +130,30 @@ static bool Contains(const SelectionVector &sel, idx_t count, idx_t value) {
 
 } // namespace
 
+TEST_CASE("Bitmap selection appends within the output capacity", "[selection]") {
+	constexpr sel_t sentinel = NumericLimits<sel_t>::Maximum();
+	for (idx_t rows : {0, 1, 7, 8, 63, 64}) {
+		for (const auto mask : {uint64_t(0), ~uint64_t(0), UINT64_C(0xa24b8f1098517612)}) {
+			duckdb::vector<sel_t> expected {11};
+			for (idx_t i = 0; i < rows; ++i) {
+				if ((mask >> i) & 1) {
+					expected.push_back(UnsafeNumericCast<sel_t>(97 + i));
+				}
+			}
+			for (const auto capacity : {idx_t(expected.size()), rows + 1}) {
+				duckdb::vector<sel_t> output(capacity + 1, sentinel);
+				SelectionVector selection(output.data(), capacity);
+				output[0] = 11;
+				idx_t appended = 1;
+				selection.AppendFromMask(appended, 97, mask, rows);
+				REQUIRE(appended == expected.size());
+				REQUIRE(std::equal(expected.begin(), expected.end(), output.begin()));
+				REQUIRE(output.back() == sentinel);
+			}
+		}
+	}
+}
+
 TEST_CASE("Boolean selection compacts bounded stable output", "[selection][scalar_executor]") {
 	constexpr sel_t SENTINEL = NumericLimits<sel_t>::Maximum();
 	for (idx_t count : {0, 1, 7, 8, 9, 63, 64, 65, 127, 129}) {

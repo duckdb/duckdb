@@ -130,13 +130,13 @@ FROM group_keys l JOIN group_keys r ON l.a=r.a GROUP BY l.a,l.b;
 logical_opt	<REGEX>:(?s).*AGGREGATE \(est=14\).*
 
 # A NULL-extended key from a FULL join is not a key of the join result.
-# The two unmatched right rows have the same NULL-extended left key.
+# The two unmatched right rows add to the 16 matched rows and share one NULL-extended left key.
 query II
 EXPLAIN (FORMAT compact)
 SELECT l.a,l.b,count(*) n
 FROM group_keys l FULL JOIN full_dimension r ON l.a=r.a GROUP BY l.a,l.b;
 ----
-logical_opt	<REGEX>:(?s).*AGGREGATE \(est=9\).*
+logical_opt	<REGEX>:(?s).*AGGREGATE \(est=10\).*COMPARISON_JOIN \(est=18\) Join Type: FULL.*
 
 query II
 SELECT count(*),sum(n) FROM (

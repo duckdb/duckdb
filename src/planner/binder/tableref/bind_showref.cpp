@@ -21,7 +21,7 @@
 #include "duckdb/main/extension_entries.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/common/error_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/sql.hpp"
 #include "duckdb/common/enums/show_behavior.hpp"
 
 namespace duckdb {

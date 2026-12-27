@@ -20,13 +20,10 @@
 #include "duckdb/common/enums/compression_type.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/enums/set_scope.hpp"
-#include "duckdb/common/file_system.hpp"
-#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/winapi.hpp"
-#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/replacement_scan.hpp"
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/main/extension/linked_extension_registry.hpp"
@@ -39,6 +36,9 @@
 #include "duckdb/common/enums/debug_order_verification.hpp"
 
 namespace duckdb {
+
+class VirtualFileSystem;
+enum class FileType;
 class ExternalExtensionProvider;
 class IndexTypeSet;
 enum class OptimizerType : uint32_t;
@@ -276,6 +276,9 @@ public:
 	                                           optional_ptr<const ConfigurationOption> &option) const;
 	static LogicalType ParseLogicalType(const string &type);
 
+	//! Whether the setting can be changed: the configuration is not locked, or the lock leaves the setting free
+	DUCKDB_API bool TryCheckLock(const Identifier &name);
+	//! Throws if the setting cannot be changed (see TryCheckLock)
 	DUCKDB_API void CheckLock(const Identifier &name);
 
 	//! Parse a memory size - an unlimited size (e.g. "-1" or "none") is returned as an invalid optional_idx

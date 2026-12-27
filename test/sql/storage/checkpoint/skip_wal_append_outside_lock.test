@@ -1,0 +1,160 @@
+# name: test/sql/storage/checkpoint/skip_wal_append_outside_lock.test
+# description: Test WAL-skipping checkpoint commits appending local storage outside the transaction lock
+# group: [checkpoint]
+
+require skip_reload
+
+require no_alternative_verify
+
+statement ok
+ATTACH '{TEST_DIR}/skip_wal_append_outside_lock.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+SET checkpoint_on_shutdown = false;
+
+statement ok
+SET debug_verify_blocks = true;
+
+statement ok
+SET checkpoint_threshold = '1TB';
+
+statement ok
+CREATE TABLE db.pk(k INTEGER PRIMARY KEY, v VARCHAR);
+
+statement ok
+CREATE TABLE db.other(v INTEGER);
+
+statement ok
+INSERT INTO db.other VALUES (1);
+
+statement ok
+CHECKPOINT db;
+
+# Initialize the WAL with a small commit so wal.Initialized() is true before the WAL-skipping commit
+statement ok
+INSERT INTO db.pk VALUES (-1, 'init');
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'db';
+----
+true
+
+statement ok
+SET checkpoint_threshold = '1KB';
+
+statement ok
+SET auto_checkpoint_skip_wal_threshold = 1024;
+
+# 1. A WAL-skipping checkpoint commit must not flush the WAL even when the WAL is already initialized
+statement ok
+SET debug_checkpoint_abort = 'before_wal_flush';
+
+statement ok
+INSERT INTO db.pk SELECT i, repeat('a', 50) || i FROM range(4000) t(i);
+
+statement ok
+SET debug_checkpoint_abort = 'none';
+
+query I
+SELECT wal_size FROM pragma_database_size() WHERE database_name = 'db';
+----
+0 bytes
+
+query III
+SELECT count(*), min(k), max(k) FROM db.pk;
+----
+4001	-1	3999
+
+# 2. A failed WAL-skipping bulk commit reverts its rows and index keys and reclaims its optimistic blocks
+statement ok
+CREATE TEMP TABLE pre_fail_size AS
+SELECT used_blocks FROM pragma_database_size() WHERE database_name = 'db';
+
+statement ok
+SET debug_force_commit_failure = true;
+
+statement error
+INSERT INTO db.pk SELECT i, repeat('b', 50) || i FROM range(4000, 8000) t(i);
+----
+Forced commit failure
+
+statement ok
+SET debug_force_commit_failure = false;
+
+query I
+SELECT d.used_blocks = p.used_blocks
+FROM pragma_database_size() d, pre_fail_size p
+WHERE d.database_name = 'db';
+----
+true
+
+statement ok
+DROP TABLE pre_fail_size;
+
+query I
+SELECT count(*) FROM db.pk;
+----
+4001
+
+statement ok
+INSERT INTO db.pk VALUES (4000, 'reused');
+
+query I
+SELECT count(*) FROM db.pk;
+----
+4002
+
+# 3. Backpedal from WAL-skipping to WAL write when another transaction blocks checkpointing an UPDATE
+statement ok con1
+BEGIN;
+
+query I con1
+SELECT v FROM db.other;
+----
+1
+
+statement ok con2
+BEGIN;
+
+statement ok con2
+INSERT INTO db.pk SELECT i, repeat('c', 50) || i FROM range(6000, 10000) t(i);
+
+statement ok con2
+UPDATE db.other SET v = v + 1;
+
+statement ok con2
+COMMIT;
+
+query I
+SELECT wal_size != '0 bytes' FROM pragma_database_size() WHERE database_name = 'db';
+----
+true
+
+query I con1
+SELECT v FROM db.other;
+----
+1
+
+statement ok con1
+COMMIT;
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/skip_wal_append_outside_lock.db' AS db (ROW_GROUP_SIZE 2048);
+
+statement ok
+SET debug_verify_blocks = true;
+
+query III
+SELECT count(*), min(k), max(k) FROM db.pk;
+----
+8002	-1	9999
+
+query I
+SELECT v FROM db.other;
+----
+2
+
+statement ok
+CHECKPOINT db;

@@ -35,6 +35,10 @@ public:
 	~CardinalityEstimation();
 
 public:
+	//! Compare tied min/max addends using the same source and population limits as the join.
+	static CardinalityValue EstimateMinMaxJoin(CardinalityValue domain, const JoinColumnSources &candidate,
+	                                           const DistinctCount &observed, const JoinColumnSources &other);
+
 	//! Prepare once, then answer requests from this evaluation's evidence and caches.
 	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
 	                const join_column_sources_t &sources);
