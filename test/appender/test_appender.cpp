@@ -1207,6 +1207,17 @@ TEST_CASE("QueryAppender rejects incomplete column types", "[appender]") {
 	    std::exception,
 	    ExceptionMatches(ExceptionType::INVALID_INPUT,
 	                     Catch::Contains("Cannot create an appender with a column of type")));
+	REQUIRE_THROWS_MATCHES(
+	    QueryAppender(con, "FROM appended_data", {LogicalType(LogicalTypeId::INTEGER_LITERAL)}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                     Catch::Contains("Cannot create an appender with a column of type INTEGER_LITERAL")));
+	REQUIRE_THROWS_MATCHES(
+	    QueryAppender(con, "FROM appended_data", {LogicalType(LogicalTypeId::STRING_LITERAL)}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                     Catch::Contains("Cannot create an appender with a column of type STRING_LITERAL")));
+	REQUIRE_THROWS_MATCHES(QueryAppender(con, "FROM appended_data", {LogicalType(LogicalTypeId::ENUM)}), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT,
+	                                        Catch::Contains("Cannot create an appender with a column of type ENUM")));
 }
 
 TEST_CASE("Test adding a column after appending rows", "[appender]") {

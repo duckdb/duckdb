@@ -4,6 +4,7 @@
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/decimal_cast_operators.hpp"
@@ -744,8 +745,9 @@ QueryAppender::QueryAppender(Connection &con, string query_p, vector<LogicalType
       query(std::move(query_p)), names(std::move(names_p)), table_name(std::move(table_name_p)) {
 	types = std::move(types_p);
 	for (auto &type : types) {
-		if (!type.IsComplete()) {
-			throw InvalidInputException("Cannot create an appender with a column of type %s", type);
+		if (!type.HasPhysicalType()) {
+			throw InvalidInputException("Cannot create an appender with a column of type %s",
+			                            EnumUtil::ToString(type.id()));
 		}
 	}
 	flush_memory_threshold = (flush_memory_threshold_p == DConstants::INVALID_INDEX)
