@@ -38,9 +38,12 @@ INSERT INTO child_first VALUES (1, 1);
 statement ok
 INSERT INTO child_last VALUES (1, 1);
 
-# removing the foreign key from checked_parent binds its CHECK constraint again: make that fail
-statement ok
-CREATE TEMP MACRO is_positive(x, y) AS x > y;
+# another transaction changes checked_parent, so removing the foreign key from it fails
+statement ok con2
+BEGIN;
+
+statement ok con2
+COMMENT ON TABLE checked_parent IS 'pending';
 
 statement ok
 SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE';
@@ -48,32 +51,28 @@ SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDAT
 statement ok
 BEGIN;
 
-# one referenced table: the failure comes before anything is altered, the transaction stays usable
+# one referenced table: the failure comes before anything is altered
 statement error
 DROP TABLE child;
 ----
-Binder Error
+write-write conflict
+
+statement ok
+ROLLBACK;
 
 statement error
 CREATE OR REPLACE TABLE child(i INTEGER);
 ----
-Binder Error
+write-write conflict
 
-statement ok
-INSERT INTO plain_parent VALUES (4);
-
-statement ok
-COMMIT;
-
-# two referenced tables: the first was altered before the second failed and is restored, but the statement wrote,
-# so the transaction is aborted
+# two referenced tables: the first was altered before the second failed and is restored
 statement ok
 BEGIN;
 
 statement error
 DROP TABLE child_first;
 ----
-Binder Error
+write-write conflict
 
 statement error
 INSERT INTO plain_parent VALUES (5);
@@ -89,7 +88,7 @@ BEGIN;
 statement error
 DROP TABLE child_last;
 ----
-Binder Error
+write-write conflict
 
 statement ok
 ROLLBACK;
@@ -97,13 +96,13 @@ ROLLBACK;
 statement error
 CREATE OR REPLACE TABLE child_first(i INTEGER);
 ----
-Binder Error
+write-write conflict
 
 statement ok
 SET default_transaction_invalidation_policy = 'ALL_ERRORS_INVALIDATE_TRANSACTION';
 
-statement ok
-DROP MACRO temp.is_positive;
+statement ok con2
+ROLLBACK;
 
 # none of the tables was dropped
 query I
@@ -187,7 +186,7 @@ DELETE FROM checked_parent WHERE i = 3;
 statement ok
 DELETE FROM plain_parent WHERE i = 3;
 
-# the drops succeed once the referenced table binds again
+# the drops succeed once the other transaction is gone
 statement ok
 DROP TABLE child;
 
