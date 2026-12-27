@@ -1,0 +1,139 @@
+# name: test/sql/table_function/duckdb_functions_examples_tpch.test
+# description: Examples in duckdb_functions() that refer to columns use TPC-H columns of a type the function takes
+# group: [table_function]
+
+require json
+
+require tpch
+
+statement ok
+CALL dbgen(sf = 0.01);
+
+# Lists every example that refers to a column that is no TPC-H column, to columns of more than one table,
+# or whose own function call has a column argument without an implicit cast to the parameter type of any
+# overload with that number of arguments. A cast column argument (r_regionkey::VARIANT) fits a parameter
+# of exactly that type.
+query III
+WITH
+-- TPC-H columns: every column outside the system catalog
+tpch AS (
+    SELECT column_name, any_value(table_name) AS table_name, any_value(data_type) AS data_type,
+           count(*) AS n_tables
+    FROM duckdb_columns()
+    WHERE database_name != 'system'
+    GROUP BY column_name
+),
+-- implicit casts from each TPC-H column type (one struct field each) to each type in test_all_types()
+casts AS (
+    UNPIVOT (
+        SELECT target, unnest(fits)
+        FROM (
+            UNPIVOT (
+                SELECT struct_pack(
+                    "BIGINT"        := can_cast_implicitly(NULL::BIGINT, COLUMNS(*)),
+                    "DATE"          := can_cast_implicitly(NULL::DATE, COLUMNS(*)),
+                    "DECIMAL(15,2)" := can_cast_implicitly(NULL::DECIMAL(15,2), COLUMNS(*)),
+                    "INTEGER"       := can_cast_implicitly(NULL::INTEGER, COLUMNS(*)),
+                    "VARCHAR"       := can_cast_implicitly(NULL::VARCHAR, COLUMNS(*)))
+                FROM test_all_types()
+                LIMIT 1
+            ) ON * INTO NAME target VALUE fits
+        )
+    ) ON COLUMNS(* EXCLUDE target) INTO NAME col_type VALUE fits
+),
+target_types AS (
+    SELECT column_name AS target, column_type AS param_type FROM (DESCRIBE FROM test_all_types())
+),
+examples AS (
+    SELECT DISTINCT function_name, unnest(examples) AS example
+    FROM duckdb_functions()
+    -- internal functions are documented separately
+    WHERE function_name NOT LIKE '\_\_%' ESCAPE '\'
+      -- debug function: its example needs a table with an ART index
+      AND function_name != 'index_key'
+      -- no TPC-H column fits: TPC-H has no bit mask column, and no column whose product is meaningful
+      AND function_name NOT IN ('bit_and', 'bit_or', 'bit_xor', 'product')
+      -- takes the state of an aggregate exported with EXPORT_STATE, which is out of scope
+      AND function_name NOT IN ('combine', 'combine_aggr', 'finalize')
+),
+nodes AS (
+    SELECT e.function_name, e.example, t.path, t.value
+    FROM examples e, json_tree(json_serialize_sql('SELECT ' || e.example)::JSON) t
+),
+lambdas AS (
+    SELECT function_name, example, path FROM nodes WHERE value->>'class' = 'LAMBDA'
+),
+-- every column reference, except lambda parameters
+column_refs AS (
+    SELECT n.function_name, n.example, n.path, n.value->'column_names'->>-1 AS column_name
+    FROM nodes n
+    WHERE n.value->>'class' = 'COLUMN_REF'
+      AND NOT EXISTS (
+          SELECT 1 FROM lambdas l
+          WHERE l.example = n.example AND starts_with(n.path, l.path))
+),
+-- the call of the function itself
+calls AS (
+    SELECT function_name, example, value AS call
+    FROM nodes
+    WHERE value->>'class' IN ('FUNCTION', 'WINDOW') AND lower(value->>'function_name') = function_name
+),
+-- its arguments that are a column, or a column with a cast
+arguments AS (
+    SELECT c.function_name, c.example, json_array_length(c.call->'arguments') AS n_args,
+           a.key::INT + 1 AS pos,
+           coalesce(a.value->'expression'->'column_names', a.value->'expression'->'child'->'column_names')->>-1
+               AS column_name,
+           a.value->'expression'->'type_expr'->>'type_name' AS cast_type
+    FROM calls c, json_each(c.call->'arguments') a
+    WHERE a.value->'expression'->>'class' = 'COLUMN_REF'
+       OR (a.value->'expression'->>'class' = 'CAST'
+           AND a.value->'expression'->'child'->>'class' = 'COLUMN_REF')
+),
+overloads AS (
+    SELECT function_name, parameter_types, varargs, row_number() OVER () AS overload
+    FROM duckdb_functions()
+),
+-- per argument and overload with that number of arguments: does the column fit the parameter?
+argument_fits AS (
+    SELECT a.function_name, a.example, a.pos, o.overload,
+           coalesce(o.parameter_types[a.pos], o.varargs) AS param_type,
+           CASE
+               WHEN coalesce(o.parameter_types[a.pos], o.varargs) IN ('ANY', 'T') THEN true
+               WHEN a.cast_type IS NOT NULL THEN upper(a.cast_type) = coalesce(o.parameter_types[a.pos], o.varargs)
+               ELSE coalesce((
+                   SELECT bool_or(c.fits)
+                   FROM target_types tt JOIN casts c ON c.target = tt.target
+                   WHERE c.col_type = tpch.data_type
+                     AND (tt.param_type = coalesce(o.parameter_types[a.pos], o.varargs)
+                          -- a DECIMAL parameter without precision: the widest DECIMAL in test_all_types()
+                          OR (coalesce(o.parameter_types[a.pos], o.varargs) = 'DECIMAL'
+                              AND tt.param_type = 'DECIMAL(38,10)'))), false)
+           END AS fits
+    FROM arguments a
+    JOIN overloads o
+      ON o.function_name = a.function_name
+     AND (len(o.parameter_types) = a.n_args OR (o.varargs IS NOT NULL AND a.n_args >= len(o.parameter_types)))
+    -- columns that are no TPC-H column are reported once, below
+    JOIN tpch ON tpch.column_name = a.column_name
+),
+problems AS (
+    SELECT function_name, example, 'not a TPC-H column: ' || column_name AS problem
+    FROM column_refs WHERE column_name NOT IN (SELECT column_name FROM tpch)
+    UNION ALL
+    SELECT r.function_name, r.example, 'columns from several tables: ' || string_agg(DISTINCT t.table_name, ', ')
+    FROM column_refs r JOIN tpch t USING (column_name)
+    GROUP BY ALL HAVING count(DISTINCT t.table_name) > 1
+    UNION ALL
+    SELECT function_name, example, 'column name in several tables: ' || column_name
+    FROM column_refs JOIN tpch USING (column_name) WHERE n_tables > 1
+    UNION ALL
+    SELECT function_name, example, 'no overload takes these column types'
+    FROM (SELECT function_name, example, overload, bool_and(fits) AS all_fit FROM argument_fits GROUP BY ALL)
+    GROUP BY ALL HAVING NOT bool_or(all_fit)
+    UNION ALL
+    SELECT 'casts', NULL, 'TPC-H type without a field in the cast matrix: ' || data_type
+    FROM (SELECT DISTINCT data_type FROM tpch) WHERE data_type NOT IN (SELECT col_type FROM casts)
+)
+SELECT DISTINCT function_name, example, problem FROM problems ORDER BY ALL;
+----

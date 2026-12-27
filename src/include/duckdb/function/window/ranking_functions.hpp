@@ -19,7 +19,7 @@ struct RankFun {
 	static constexpr const char *Name = "rank";
 	static constexpr const char *Parameters = "";
 	static constexpr const char *Description = "The rank of the current row with gaps";
-	static constexpr const char *Example = "RANK() OVER (PARTITION BY event ORDER BY points)";
+	static constexpr const char *Example = "rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -29,7 +29,7 @@ struct DenseRankFun {
 	static constexpr const char *Name = "dense_rank";
 	static constexpr const char *Parameters = "";
 	static constexpr const char *Description = "The rank of the current row without gaps";
-	static constexpr const char *Example = "DENSE_RANK() OVER (PARTITION BY event ORDER BY points)";
+	static constexpr const char *Example = "dense_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -45,7 +45,7 @@ struct PercentRankFun {
 	static constexpr const char *Name = "percent_rank";
 	static constexpr const char *Parameters = "";
 	static constexpr const char *Description = "The relative rank of the current row as a fraction";
-	static constexpr const char *Example = "PERCENT_RANK() OVER (PARTITION BY event ORDER BY points)";
+	static constexpr const char *Example = "percent_rank() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
@@ -55,7 +55,7 @@ struct CumeDistFun {
 	static constexpr const char *Name = "cume_dist";
 	static constexpr const char *Parameters = "";
 	static constexpr const char *Description = "The number of partition rows preceding or peer with current row / total partition rows.";
-	static constexpr const char *Example = "CUME_DIST() OVER (PARTITION BY event ORDER BY points)";
+	static constexpr const char *Example = "cume_dist() OVER (PARTITION BY c_nationkey ORDER BY c_acctbal DESC)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
