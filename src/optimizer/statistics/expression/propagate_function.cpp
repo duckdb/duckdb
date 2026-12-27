@@ -233,7 +233,7 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateMonotoneBounds(ClientC
 
 unique_ptr<BaseStatistics> StatisticsPropagator::PropagateFiniteMonotoneBounds(ClientContext &context,
                                                                                FunctionStatisticsInput &input) {
-	// -infinity gives NULL, and it can lie between the bounds of an argument
+	// -infinity can lie between the bounds of an argument, and its result need not lie between their results
 	for (auto &stats : input.child_stats) {
 		if (stats.GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(stats) &&
 		    HoldsNegativeInfinity(NumericStats::Min(stats), NumericStats::Max(stats))) {

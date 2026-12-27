@@ -13,6 +13,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 
 namespace duckdb {
 
@@ -609,11 +610,20 @@ unique_ptr<FunctionData> DateTruncBind(BindScalarFunctionInput &input) {
 	case LogicalType::DATE:
 		bound_function.SetStatisticsCallback(DateTruncStats<date_t, timestamp_t>(part_code));
 		break;
+	case LogicalType::TIMESTAMP_NS:
+		// the statistics callback of the overload does not depend on the part
+		break;
 	default:
 		throw NotImplementedException("Temporal argument type for DATETRUNC");
 	}
 
 	return nullptr;
+}
+
+//! Without an overload of their own, TIMESTAMP_S and TIMESTAMP_MS would widen to TIMESTAMP_NS, the cheapest implicit
+//! cast, whose range is far smaller than theirs
+void ResolveWidenedDateTruncTypes(ResolveScalarFunctionTypesInput &input) {
+	input.GetBoundFunction().GetArguments()[1] = LogicalType::TIMESTAMP;
 }
 
 } // namespace
@@ -632,8 +642,15 @@ ScalarFunctionSet DateTruncFun::GetFunctions() {
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncFunction<date_t, timestamp_t>, DateTruncBind),
 	    LogicalType::DATE));
-	date_trunc.AddFunction(NamePartTimestampArguments(ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncNsFunction),
-	                                                  LogicalType::TIMESTAMP_NS));
+	date_trunc.AddFunction(
+	    NamePartTimestampArguments(ScalarFunction({}, LogicalType::TIMESTAMP, DateTruncNsFunction, DateTruncBind,
+	                                              StatisticsPropagator::PropagateFiniteMonotoneBounds),
+	                               LogicalType::TIMESTAMP_NS));
+	for (auto &type : {LogicalType::TIMESTAMP_S, LogicalType::TIMESTAMP_MS}) {
+		ScalarFunction widened({}, LogicalType::TIMESTAMP, DateTruncFunction<timestamp_t, timestamp_t>, DateTruncBind);
+		widened.SetResolveTypesCallback(ResolveWidenedDateTruncTypes);
+		date_trunc.AddFunction(NamePartTimestampArguments(std::move(widened), type));
+	}
 	date_trunc.AddFunction(NamePartTimestampArguments(
 	    ScalarFunction({}, LogicalType::INTERVAL, DateTruncFunction<interval_t, interval_t>), LogicalType::INTERVAL));
 	date_trunc.ApplyToFunctions([](ScalarFunction &func) {

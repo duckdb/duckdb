@@ -70,6 +70,22 @@ static bool TruncatesInSessionTimeZone(LogicalTypeId type) {
 	return type == LogicalTypeId::TIMESTAMP_TZ || type == LogicalTypeId::TIMESTAMP_TZ_NS;
 }
 
+static bool IsNanosecondTimestamp(LogicalTypeId type) {
+	return type == LogicalTypeId::TIMESTAMP_NS || type == LogicalTypeId::TIMESTAMP_TZ_NS;
+}
+
+static bool IsOrderingComparison(ExpressionType type) {
+	switch (type) {
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool TruncatesToSecondOrFiner(DatePartSpecifier part) {
 	switch (part) {
 	case DatePartSpecifier::SECOND:
@@ -168,6 +184,11 @@ unique_ptr<Expression> DateTruncSimplificationRule::Apply(LogicalOperator &op, v
 
 	// date_trunc preserves temporal infinities, so only remove the function call.
 	if (IsInfinity(rhs.GetValue())) {
+		// The smallest nanosecond timestamp sorts below -infinity, but truncates to a value above it.
+		if (IsNanosecondTimestamp(column_part.GetReturnType().id()) && IsOrderingComparison(rhs_comparison_type) &&
+		    rhs.GetValue() == Value::NegativeInfinity(rhs.GetValue().type())) {
+			return nullptr;
+		}
 		ReplaceDateTruncWithColumn(column_side, constant_side, column_part, return_type);
 		changes_made = true;
 		return nullptr;
@@ -426,10 +447,6 @@ unique_ptr<Expression> DateTruncSimplificationRule::CreateTrunc(const BoundConst
 	if (trunc->IsFoldable()) {
 		Value result;
 		if (!ExpressionExecutor::TryEvaluateScalar(rewriter.context, *trunc, result)) {
-			return nullptr;
-		}
-		// a bound outside the range of the column type
-		if (result.IsNull() && !rhs.GetValue().IsNull()) {
 			return nullptr;
 		}
 

@@ -115,3 +115,43 @@ SELECT date_trunc('day', TIMESTAMP '1999-12-31 23:59:59.999999'), date_trunc('da
 	date_trunc('day', TIMESTAMP_MS '1999-12-31 23:59:59.999')
 ----
 1999-12-31 00:00:00	1999-12-31 00:00:00	1999-12-31 00:00:00
+
+# TIMESTAMP_S and TIMESTAMP_MS keep their range, which is wider than that of TIMESTAMP_NS
+query IIII
+SELECT date_trunc('day', TIMESTAMP_S '3000-01-01 12:00:00'), date_trunc('month', TIMESTAMP_MS '9999-12-31'),
+	datetrunc('year', TIMESTAMP_S '1500-05-05'), datetrunc('hour', TIMESTAMP_MS '1500-05-05 10:20:30.123')
+----
+3000-01-01 00:00:00	9999-12-01 00:00:00	1500-01-01 00:00:00	1500-05-05 10:00:00
+
+statement ok
+CREATE TABLE wide AS SELECT * FROM (VALUES
+	(TIMESTAMP_S '1500-05-05 10:20:30', TIMESTAMP_MS '1500-05-05 10:20:30.123', 'day'),
+	(TIMESTAMP_S '9999-12-31 23:59:59', TIMESTAMP_MS '9999-12-31 23:59:59.999', 'month'),
+	('infinity', '-infinity', 'year'),
+	(NULL, NULL, 'day')
+) v(s, ms, p);
+
+query IIIII
+SELECT date_trunc('day', s), date_trunc('day', ms), date_trunc(p, s), date_trunc(p, ms), typeof(date_trunc('day', s))
+FROM wide ORDER BY s
+----
+1500-05-05 00:00:00	1500-05-05 00:00:00	1500-05-05 00:00:00	1500-05-05 00:00:00	TIMESTAMP
+9999-12-31 00:00:00	9999-12-31 00:00:00	9999-12-01 00:00:00	9999-12-01 00:00:00	TIMESTAMP
+infinity	-infinity	infinity	-infinity	TIMESTAMP
+NULL	NULL	NULL	NULL	TIMESTAMP
+
+query II
+SELECT count(*) FILTER (date_trunc('day', s) = '9999-12-31'), count(*) FILTER (date_trunc('year', ms) < '1600-01-01')
+FROM wide
+----
+1	2
+
+# an unknown part is rejected while binding, also without rows
+foreach type TIMESTAMP TIMESTAMP_S TIMESTAMP_MS TIMESTAMP_NS
+
+statement error
+SELECT date_trunc('foo', c) FROM (SELECT NULL::${type} AS c WHERE false)
+----
+<REGEX>:.*Conversion Error.*"foo" not recognized.*
+
+endloop

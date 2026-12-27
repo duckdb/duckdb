@@ -62,6 +62,25 @@ SELECT count(epoch_ns(c)) FROM timestamps_ns
 ----
 2
 
+# date_trunc keeps -infinity, but truncates the smallest value to one above it
+query I
+SELECT date_trunc('day', c) FROM timestamps_ns ORDER BY 1
+----
+-infinity
+1677-09-21 00:00:00
+1970-01-01 00:00:00
+
+query I
+SELECT date_trunc('day', c) FROM timestamps_ns WHERE c < '1900-01-01' ORDER BY 1
+----
+-infinity
+1677-09-21 00:00:00
+
+query I
+SELECT count(*) FROM timestamps_ns WHERE date_trunc('day', c) < '1600-01-01'
+----
+1
+
 statement ok
 CREATE TABLE timestamps_tz_ns(c TIMESTAMPTZ_NS);
 

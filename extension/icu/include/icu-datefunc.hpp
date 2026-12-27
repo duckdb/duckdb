@@ -159,7 +159,7 @@ struct ICUDateFunc {
 	//! Binds a default calendar object for use by the function
 	static void Bind(cxx::ScalarFunction::BindInput &input);
 	//! The statistics of a monotone function, as the engine derives them from the bounds of the arguments, except
-	//! when -infinity lies between the bounds of an argument: the result is NULL for it
+	//! when -infinity lies between the bounds of an argument: its result need not lie between theirs
 	static void PropagateFiniteMonotoneBounds(cxx::ScalarFunction::StatsInput &input);
 	//! Initializes a CalendarCacheState from the function's BindData
 	static void InitCalendarCache(cxx::ScalarFunction::InitInput &input);
