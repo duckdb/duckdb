@@ -833,16 +833,8 @@ TEST_CASE("Optional pruning evidence is not a proof about required rows", "[opti
 }
 
 #ifndef DUCKDB_CRASH_ON_ASSERT
-TEST_CASE("Unary filters and mapped hints validate scan inputs before consumption",
-          "[optimizer][filter_pushdown][serialization]") {
-	const string boundary = GENERATE("supplied", "restored", "restored_v2_0", "statistics", "relation_statistics");
-	const string form = GENERATE("unary", "mapped_hint");
-	const bool mapped = form == "mapped_hint";
-	const string invalid = GENERATE("none", "type", "range");
-	DuckDB db;
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_inputs(a DOUBLE, unused INTEGER)"));
-	REQUIRE_NO_FAIL(con.Query("INSERT INTO filter_inputs VALUES (45,1), (50,2)"));
+static void CheckScanFilterInput(Connection &con, const string &boundary, bool mapped, const string &invalid) {
+	CAPTURE(boundary, mapped, invalid);
 	con.BeginTransaction();
 	auto &context = *con.context;
 	Parser parser(context);
@@ -896,6 +888,21 @@ TEST_CASE("Unary filters and mapped hints validate scan inputs before consumptio
 		REQUIRE_THROWS_MATCHES(consume(), std::exception, ExceptionMatches(error_type, Catch::Contains("filter")));
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Unary filters and mapped hints validate scan inputs before consumption",
+          "[optimizer][filter_pushdown][serialization]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE filter_inputs(a DOUBLE, unused INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO filter_inputs VALUES (45,1), (50,2)"));
+	for (const string boundary : {"supplied", "restored", "restored_v2_0", "statistics", "relation_statistics"}) {
+		for (bool mapped : {false, true}) {
+			for (const string invalid : {"none", "type", "range"}) {
+				CheckScanFilterInput(con, boundary, mapped, invalid);
+			}
+		}
+	}
 }
 
 TEST_CASE("Legacy filter rebinding checks the decoded subject type", "[optimizer][serialization]") {
