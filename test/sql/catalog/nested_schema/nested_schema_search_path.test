@@ -190,7 +190,7 @@ SELECT x FROM nested_db.s.v
 
 # the hint for a name that is also an attached catalog with a default table names the nested schema
 statement ok
-ATTACH '{TEST_DIR}/nested_schema_search_path_dt.db' AS dt (DEFAULT_TABLE 'my_table');
+ATTACH ':memory:' AS dt (DEFAULT_TABLE 'my_table');
 
 statement ok
 CREATE TABLE dt.my_table AS SELECT 1 AS x;
