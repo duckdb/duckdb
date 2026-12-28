@@ -1,4 +1,4 @@
-# name: test/optimizer/partitioned_execution_dml_cte.test
+# name: test/optimizer/partitioned_execution_dml_cte.test_slow
 # description: Partitioned execution must not split on statistics that a DML CTE of the same statement invalidates
 # group: [optimizer]
 
