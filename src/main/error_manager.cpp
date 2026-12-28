@@ -71,6 +71,12 @@ InvalidInputException ErrorManager::InvalidUnicodeError(const String &input, con
 	return InvalidInputException(base_message + " detected in " + context);
 }
 
+InvalidInputException ErrorManager::InvalidBitError(const string &context) {
+	return InvalidInputException("Invalid BIT detected in " + context +
+	                             ": BIT storage is a padding-header byte below 8 followed by at least one data byte, "
+	                             "with the bits the header counts out set in the first data byte");
+}
+
 FatalException ErrorManager::InvalidatedDatabase(ClientContext &context, const string &invalidated_msg) {
 	return FatalException(ErrorManager::FormatException(context, ErrorType::INVALIDATED_DATABASE, invalidated_msg));
 }

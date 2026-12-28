@@ -2,6 +2,8 @@
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
 #include "duckdb/common/arrow/arrow_appender.hpp"
 #include "duckdb/common/arrow/arrow_converter.hpp"
+#include "duckdb/common/arrow/schema_metadata.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 
 using namespace duckdb;
@@ -1469,4 +1471,83 @@ TEST_CASE("Test C-API Arrow conversion of UHUGEINT values hidden under a NULL pa
 
 	duckdb_destroy_logical_type(&child_type);
 	duckdb_destroy_arrow_options(&arrow_options);
+}
+
+namespace {
+
+// Stack-allocated Arrow structs need a no-op release.
+void ReleaseBitSchema(ArrowSchema *s) {
+	s->release = nullptr;
+}
+void ReleaseBitArray(ArrowArray *a) {
+	a->release = nullptr;
+}
+
+} // namespace
+
+// duckdb_data_chunk_from_arrow drives the column conversion itself, so it runs the same BIT check
+// as the Arrow table scan: the bytes come from the producer and every Bit helper indexes past them.
+TEST_CASE("Test duckdb_data_chunk_from_arrow with a DuckDB.bit column", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto metadata = ArrowSchemaMetadata::NonCanonicalType("bit", "DuckDB").SerializeMetadata();
+	ArrowSchema bit_schema {};
+	bit_schema.format = "z";
+	bit_schema.name = "b";
+	bit_schema.flags = 2; // ARROW_FLAG_NULLABLE
+	bit_schema.metadata = metadata.get();
+	bit_schema.release = ReleaseBitSchema;
+	ArrowSchema *schema_children[1] = {&bit_schema};
+	ArrowSchema schema {};
+	schema.format = "+s";
+	schema.name = "";
+	schema.n_children = 1;
+	schema.children = schema_children;
+	schema.release = ReleaseBitSchema;
+
+	duckdb_arrow_converted_schema converted_schema = nullptr;
+	auto err = duckdb_schema_from_arrow(tester.connection, &schema, &converted_schema);
+	REQUIRE(err == nullptr);
+
+	const int32_t offsets[] = {0, 1, 3};
+	// the first value is a padding header without the data byte it describes, the second is B'10101'
+	const char bytes[] = {0x00, 0x03, '\xF5'};
+	const void *bit_buffers[3] = {nullptr, offsets, bytes};
+	ArrowArray bit_array {};
+	bit_array.n_buffers = 3;
+	bit_array.buffers = bit_buffers;
+	ArrowArray *array_children[1] = {&bit_array};
+	const void *buffers[1] = {nullptr};
+	ArrowArray array {};
+	array.n_buffers = 1;
+	array.buffers = buffers;
+	array.n_children = 1;
+	array.children = array_children;
+
+	// the one-byte value is rejected
+	bit_array.length = 1;
+	bit_array.release = ReleaseBitArray;
+	array.length = 1;
+	array.release = ReleaseBitArray;
+	duckdb_data_chunk out_chunk = nullptr;
+	err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted_schema, &out_chunk);
+	REQUIRE(err != nullptr);
+	REQUIRE(StringUtil::Contains(duckdb_error_data_message(err), "Invalid BIT"));
+	duckdb_destroy_error_data(&err);
+
+	// the same column without it scans, so the check does not reject BIT storage
+	bit_buffers[1] = offsets + 1;
+	bit_array.length = 1;
+	bit_array.release = ReleaseBitArray;
+	array.length = 1;
+	array.release = ReleaseBitArray;
+	out_chunk = nullptr;
+	err = duckdb_data_chunk_from_arrow(tester.connection, &array, converted_schema, &out_chunk);
+	REQUIRE(err == nullptr);
+	REQUIRE(out_chunk != nullptr);
+	REQUIRE(duckdb_data_chunk_get_size(out_chunk) == 1);
+	duckdb_destroy_data_chunk(&out_chunk);
+
+	duckdb_destroy_arrow_converted_schema(&converted_schema);
 }

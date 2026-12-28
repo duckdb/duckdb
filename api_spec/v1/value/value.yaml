@@ -393,7 +393,7 @@ functions:
         description: The duckdb_bit value
     return_type: value
     description: |
-      Creates a BIT value from a duckdb_bit
+      Creates a BIT value from a duckdb_bit. The storage is a padding-header byte below 8 followed by at least one data byte; the bits the header counts out are set in the first data byte. Returns nullptr if the input is not BIT storage or other invalid input.
     return_description: The value. This must be destroyed with `duckdb_destroy_value`.
   create_uuid:
     offset: 117
