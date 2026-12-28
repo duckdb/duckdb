@@ -8,10 +8,7 @@ require no_vector_verification
 
 require vector_size 2048
 
-# Force spilling: a small memory limit plus a large sort that exceeds it, with a
-# temporary directory to spill into. A single thread with insertion order not
-# preserved keeps the sort's working set within the limit so it spills to disk
-# rather than failing with an out-of-memory error.
+# Force spilling with a small input and a temporary directory.
 statement ok
 SET temp_directory = '{TEST_DIR}/spilled_bytes_tmp';
 
@@ -22,7 +19,10 @@ statement ok
 SET preserve_insertion_order = false;
 
 statement ok
-SET memory_limit = '100MB';
+SET memory_limit = '32MB';
+
+statement ok
+SET debug_force_external = true;
 
 statement ok
 SET enable_profiling = 'json';
@@ -33,13 +33,16 @@ SET profiling_output = '{TEST_DIR}/spilled_bytes.json';
 statement ok
 SET tracked_metrics = ['system.total_bytes_spilled'];
 
-# Sorting ~20M BIGINTs (~160MB) under a 100MB limit forces the sort to spill.
-# first() reads its input in order, so the optimizer keeps the sort below the aggregate.
+# The forced external hash join spills partitions within the memory limit.
 statement ok
-SELECT first(i) FROM (SELECT i FROM range(20000000) t(i) ORDER BY i DESC);
+SELECT count(*) FROM range(1000000) l(i) JOIN range(1000000) r(i) USING (i);
 
 statement ok
 PRAGMA disable_profiling;
+
+statement ok
+RESET debug_force_external;
+RESET memory_limit;
 
 # The query spilled to disk, so the cumulative spilled-bytes metric is > 0.
 query I
