@@ -77,6 +77,8 @@ public:
 	void CheckIfDone();
 
 	static idx_t BytesPerThread(const CSVReaderOptions &reader_options);
+	//! Where the last boundary of a buffer starts, it takes the rest of the buffer so that none is shorter than a line
+	static idx_t LastBoundaryStart(const CSVReaderOptions &reader_options);
 
 	//! A thread's boundary is ROWS_PER_THREAD / ROWS_PER_BUFFER of the buffer size, and at least one maximum line size
 	static constexpr idx_t ROWS_PER_BUFFER = 16;
@@ -91,6 +93,9 @@ public:
 	idx_t buffer_size;
 
 private:
+	//! Sets the end of the boundary from its start
+	void SetBoundaryEnd(const CSVReaderOptions &reader_options);
+
 	//! The original setting
 	CSVBoundary boundary;
 	//! Sometimes life knows no boundaries.
