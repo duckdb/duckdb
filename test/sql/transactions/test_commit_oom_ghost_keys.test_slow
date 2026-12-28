@@ -1,4 +1,4 @@
-# name: test/sql/transactions/test_commit_oom_ghost_keys.test
+# name: test/sql/transactions/test_commit_oom_ghost_keys.test_slow
 # description: A COMMIT that runs out of memory while inserting into a primary key index invalidates the database, and its keys are gone after a restart
 # group: [transactions]
 
