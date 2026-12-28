@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/parallel/pipeline_broadcast_exchange.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -21,6 +22,11 @@ TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broa
 	auto input = source->Fetch();
 	REQUIRE(input);
 	auto types = input->GetTypes();
+	const auto expected_strings = input->data[1].Values<string_t>();
+	vector<Value> expected_lists;
+	for (idx_t row = 0; row < input->size(); row++) {
+		expected_lists.push_back(input->GetValue(2, row));
+	}
 	auto &allocator = BufferAllocator::Get(*con.context);
 	PipelineBroadcastExchange exchange(*con.context, types, PipelineBroadcastExchangeCompletionMode::RUN_TO_COMPLETION,
 	                                   OrderPreservationType::NO_ORDER, false,
@@ -62,13 +68,19 @@ TEST_CASE("Completed broadcast spools support concurrent spilling scans", "[broa
 					SourceBatchIndexState batch_state;
 					while (exchange.Scan(i, output, *states[i], batch, batch_state, interrupt) !=
 					       SourceResultType::FINISHED) {
+						auto ids = output.data[0].Values<int64_t>();
+						auto strings = output.data[1].Values<string_t>();
 						for (idx_t row = 0; row < output.size(); row++) {
 							auto input_row = counts[i]++ % input->size();
-							for (idx_t col = 0; col < types.size(); col++) {
-								if (!Value::NotDistinctFrom(output.GetValue(col, row),
-								                            input->GetValue(col, input_row))) {
-									throw InternalException("Incorrect broadcast spool value");
-								}
+							auto id = ids[row];
+							auto actual = strings[row];
+							auto expected = expected_strings[input_row];
+							bool strings_match = actual.IsValid() == expected.IsValid() &&
+							                     (!actual.IsValid() || actual.GetValue() == expected.GetValue());
+							if (!id.IsValid() || id.GetValue() != NumericCast<int64_t>(input_row + 1) ||
+							    !strings_match ||
+							    !Value::NotDistinctFrom(output.GetValue(2, row), expected_lists[input_row])) {
+								throw InternalException("Incorrect broadcast spool value");
 							}
 						}
 					}
