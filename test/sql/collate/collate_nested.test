@@ -250,8 +250,8 @@ SELECT list_has_all([union_value(k := 'b' COLLATE NOCASE)], [union_value(k := 'B
 ----
 true
 
-# the members are rebuilt positionally, so a member named like the tag cannot collide, and active members that hold
-# NULL stay apart
+# a member named like the tag does not collide, and a union that holds NULL keeps union comparison semantics: the
+# tags still tell the two apart, but comparing it with itself is unknown, and it stays distinct from a NULL union
 query III
 WITH vals AS (
     SELECT union_value(tag := NULL::INTERVAL)::UNION(tag INTERVAL, b INTERVAL) AS x,
@@ -259,7 +259,30 @@ WITH vals AS (
 )
 SELECT x = y, x = x, x IS DISTINCT FROM NULL::UNION(tag INTERVAL, b INTERVAL) FROM vals
 ----
-false	true	true
+false	NULL	true
+
+# a collated union compares exactly as an uncollated one does, NULL members included: the collation changes which
+# values are equal, never whether a comparison is known
+statement ok
+CREATE TABLE union_null_input AS SELECT * FROM (VALUES
+    ('an', union_value(a := NULL::INT)::UNION(a INT, b INT), union_value(a := NULL::INTERVAL)::UNION(a INTERVAL, b INTERVAL)),
+    ('bn', union_value(b := NULL::INT)::UNION(a INT, b INT), union_value(b := NULL::INTERVAL)::UNION(a INTERVAL, b INTERVAL)),
+    ('av', union_value(a := 1)::UNION(a INT, b INT), union_value(a := INTERVAL '1 day')::UNION(a INTERVAL, b INTERVAL)),
+    ('un', NULL::UNION(a INT, b INT), NULL::UNION(a INTERVAL, b INTERVAL))) v(n, plain, collated)
+
+query I
+SELECT count(*) FROM union_null_input l, union_null_input r
+WHERE (l.plain = r.plain) IS DISTINCT FROM (l.collated = r.collated)
+----
+0
+
+# the same holds for the operators that read a comparison as a value rather than as a predicate
+query I
+SELECT count(*) FROM union_null_input l, union_null_input r
+WHERE (l.plain IS DISTINCT FROM r.plain) <> (l.collated IS DISTINCT FROM r.collated)
+   OR (l.plain IS NULL) <> (l.collated IS NULL)
+----
+0
 
 # both entries take part when their keys are equal under the collation
 query II
@@ -363,3 +386,37 @@ SELECT id FROM collate_map ORDER BY map(['k'], [s]), id
 
 statement ok
 DROP TABLE collate_map
+
+# a collation reaches a list function's elements from either argument, as it already does for LIST and STRUCT: the
+# argument types are combined before the collations are pushed, so it does not matter which side carries it
+query IIII
+SELECT list_has_any([map(['k'], ['ABC' COLLATE NOCASE])], [map(['k'], ['abc'])]),
+       list_has_any([map(['k'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_has_all([map(['k'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_contains([map(['k'], ['ABC'])], map(['k'], ['abc' COLLATE NOCASE]))
+----
+true	true	true	true
+
+query IIII
+SELECT list_has_any([union_value(k := 'ABC' COLLATE NOCASE)], [union_value(k := 'abc')]),
+       list_has_any([union_value(k := 'ABC')], [union_value(k := 'abc' COLLATE NOCASE)]),
+       list_has_all([union_value(k := 'ABC')], [union_value(k := 'abc' COLLATE NOCASE)]),
+       list_contains([union_value(k := 'ABC')], union_value(k := 'abc' COLLATE NOCASE))
+----
+true	true	true	true
+
+# values that differ under the collation stay apart, whichever argument carries it
+query IIII
+SELECT list_has_any([map(['k'], ['ABC'])], [map(['k'], ['xyz' COLLATE NOCASE])]),
+       list_has_any([map(['j'], ['ABC'])], [map(['k'], ['abc' COLLATE NOCASE])]),
+       list_has_any([union_value(k := 'ABC')], [union_value(k := 'xyz' COLLATE NOCASE)]),
+       list_has_any([union_value(a := 'ABC')::UNION(a VARCHAR, b VARCHAR)], [union_value(b := 'abc' COLLATE NOCASE)::UNION(a VARCHAR, b VARCHAR)])
+----
+false	false	false	false
+
+# the same holds when the collation sits deeper than the first level
+query II
+SELECT list_has_any([map(['k'], [['ABC']])], [map(['k'], [['abc' COLLATE NOCASE]])]),
+       list_has_any([[map(['k'], ['ABC'])]], [[map(['k'], ['abc' COLLATE NOCASE])]])
+----
+true	true

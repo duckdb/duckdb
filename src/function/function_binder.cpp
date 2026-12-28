@@ -1284,6 +1284,24 @@ static void ExtractCollationFromType(const LogicalType &source_type, const Logic
 		ExtractCollationFromType(source_child, target_child, collations);
 		break;
 	}
+	case LogicalTypeId::MAP: {
+		// a map carries its collations on the entries it is compared as, so walk into them as into a list
+		auto &source_child = ListType::GetChildType(source_type);
+		auto &target_child = target.id() == LogicalTypeId::MAP ? ListType::GetChildType(target) : source_child;
+		ExtractCollationFromType(source_child, target_child, collations);
+		break;
+	}
+	case LogicalTypeId::UNION: {
+		auto &target_type = target.id() == LogicalTypeId::UNION ? target : source_type;
+		const auto member_count =
+		    MinValue(UnionType::GetMemberCount(source_type), UnionType::GetMemberCount(target_type));
+		for (idx_t i = 0; i < member_count; i++) {
+			auto &field = collations.GetField(UnionType::GetMemberName(target_type, i));
+			ExtractCollationFromType(UnionType::GetMemberType(source_type, i), UnionType::GetMemberType(target_type, i),
+			                         field);
+		}
+		break;
+	}
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
 		auto &target_type = StructType::IsStruct(target) && target.HasParameters() ? target : source_type;
@@ -1336,6 +1354,20 @@ static LogicalType ApplyCollationToType(const LogicalType &type, const FunctionC
 	case LogicalTypeId::ARRAY:
 		return LogicalType::ARRAY(ApplyCollationToType(ArrayType::GetChildType(type), collations),
 		                          ArrayType::GetSize(type));
+	case LogicalTypeId::MAP:
+		return LogicalType::MAP(ApplyCollationToType(ListType::GetChildType(type), collations));
+	case LogicalTypeId::UNION: {
+		child_list_t<LogicalType> members;
+		for (idx_t i = 0; i < UnionType::GetMemberCount(type); i++) {
+			auto &member_name = UnionType::GetMemberName(type, i);
+			auto &member_type = UnionType::GetMemberType(type, i);
+			auto entry = collations.fields.find(member_name);
+			members.emplace_back(member_name, entry == collations.fields.end()
+			                                      ? member_type
+			                                      : ApplyCollationToType(member_type, *entry->second));
+		}
+		return LogicalType::UNION(std::move(members));
+	}
 	case LogicalTypeId::STRUCT:
 	case LogicalTypeId::TUPLE: {
 		auto children = StructType::GetChildTypes(type);
