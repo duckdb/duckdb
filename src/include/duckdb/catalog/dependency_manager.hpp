@@ -23,6 +23,7 @@ class DuckCatalog;
 class ClientContext;
 class DependencyEntry;
 class LogicalDependencyList;
+struct LogicalDependency;
 
 // The subject of this dependency
 struct DependencySubject {

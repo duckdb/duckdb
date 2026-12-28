@@ -48,6 +48,9 @@ PhysicalCreateIndex::PhysicalCreateIndex(PhysicalPlan &physical_plan, LogicalOpe
 	rowid_column.push_back(unbound_expressions.size());
 }
 
+PhysicalCreateIndex::~PhysicalCreateIndex() {
+}
+
 //---------------------------------------------------------------------------------------------------------------------
 // Sink
 //---------------------------------------------------------------------------------------------------------------------
