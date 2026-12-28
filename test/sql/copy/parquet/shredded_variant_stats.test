@@ -208,7 +208,9 @@ select s.fully_shredded.a.type, s.fully_shredded.a.stats.min, s.fully_shredded.c
 INTEGER	42	VARCHAR	test
 
 # a shredded group may omit the 'value' column entirely (apache/parquet-testing case-088: the array
-# element group only contains 'typed_value') - the element stats are still fully usable
+# element group only contains 'typed_value') - the element stats are still fully usable.
+# Note: the element strings here are never NULL, so this passes whether the absent overlay is treated as
+# UNKNOWN or as all-NULL; the case-132 check below is the one that distinguishes the two
 
 query III
 select s.shredding_state, s.fully_shredded.child_stats.stats.min, s.fully_shredded.child_stats.stats.max from (select stats(var) s from 'data/parquet-testing/shredded_variant/case-088.parquet' limit 1);
