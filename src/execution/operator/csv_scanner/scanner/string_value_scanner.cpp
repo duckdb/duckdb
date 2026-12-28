@@ -991,6 +991,21 @@ void StringValueResult::InvalidateUnwrittenColumns(idx_t first_unwritten_col) {
 	}
 }
 
+void StringValueResult::CheckForceNotNullPadding() {
+	const auto &force_not_null = state_machine.options.force_not_null;
+	idx_t chunk_idx = chunk_col_id;
+	for (idx_t col_idx = cur_col_id; col_idx < number_of_columns && col_idx < force_not_null.size(); col_idx++) {
+		if (projecting_columns && !projected_columns[col_idx]) {
+			continue;
+		}
+		if (force_not_null[col_idx] && parse_types[chunk_idx].type_id != LogicalTypeId::VARCHAR) {
+			// a forced empty string does not convert into another type
+			current_errors.Insert(CAST_ERROR, col_idx, chunk_idx, last_position);
+		}
+		chunk_idx++;
+	}
+}
+
 void StringValueResult::StoreLinePosition() {
 	// a removed row leaves number_of_rows at -1, nothing reads a position for it
 	if (number_of_rows >= 0) {
@@ -1016,6 +1031,8 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 		for (idx_t col_idx = cur_col_id; col_idx < number_of_columns; col_idx++) {
 			current_errors.Insert(TOO_FEW_COLUMNS, col_idx - 1, chunk_col_id, last_position);
 		}
+	} else {
+		CheckForceNotNullPadding();
 	}
 
 	const auto chunk_col_id_before = chunk_col_id;
@@ -1050,7 +1067,7 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 						continue;
 					}
 				}
-				if (empty) {
+				if (empty && parse_types[chunk_col_id].type_id == LogicalTypeId::VARCHAR) {
 					static_cast<string_t *>(vector_ptr[chunk_col_id])[number_of_rows] = string_t();
 				} else {
 					validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
@@ -1193,6 +1210,7 @@ void StringValueResult::StartLineAfterEmptyLine() {
 
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
+	const LinePosition line_start = result.last_position;
 	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
 	if (result.CarriageReturnPair()) {
 		result.last_position.buffer_pos++;
@@ -1208,8 +1226,16 @@ bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_
 			if (!result.state_machine.options.force_not_null.empty()) {
 				empty = result.state_machine.options.force_not_null[0];
 			}
-			if (empty) {
+			if (empty && result.parse_types[0].type_id == LogicalTypeId::VARCHAR) {
 				static_cast<string_t *>(result.vector_ptr[0])[result.number_of_rows] = string_t();
+			} else if (empty) {
+				// a forced empty string does not convert into another type
+				result.current_errors.Insert(CAST_ERROR, 0, 0, line_start);
+				if (result.current_errors.HandleErrors(result)) {
+					result.InvalidateUnwrittenColumns(0);
+				} else {
+					result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
+				}
 			} else {
 				result.validity_mask[0]->SetInvalid(static_cast<idx_t>(result.number_of_rows));
 			}

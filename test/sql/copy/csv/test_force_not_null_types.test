@@ -1,0 +1,81 @@
+# name: test/sql/copy/csv/test_force_not_null_types.test
+# description: A missing value of a force_not_null column that is not text is a cast error
+# group: [csv]
+
+require skip_reload
+
+statement ok
+COPY (SELECT CASE WHEN i % 3 = 1 THEN '' ELSE i::VARCHAR END FROM range(6000) t(i)) TO '{TEST_DIR}/force_not_null_lines.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT CASE WHEN i % 3 = 1 THEN i::VARCHAR ELSE i || ',' || i || ',c' END FROM range(6000) t(i)) TO '{TEST_DIR}/force_not_null_padding.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach type SMALLINT INTEGER DOUBLE DECIMAL(4,0) DECIMAL(40,2) BIGNUM UUID
+
+# an empty line of a file with a single column
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/force_not_null_lines.csv', auto_detect = false, header = false, columns = {'a': '{type}'}, force_not_null = ['a']);
+----
+Error when converting column "a".
+
+# a column that null_padding fills
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/force_not_null_padding.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': '{type}', 'c': 'VARCHAR'}, force_not_null = ['b'], null_padding = true);
+----
+Error when converting column "b".
+
+endloop
+
+foreach type SMALLINT INTEGER DOUBLE DECIMAL(4,0) DECIMAL(40,2) BIGNUM
+
+query II
+SELECT count(*), sum(a::INTEGER) FROM read_csv('{TEST_DIR}/force_not_null_lines.csv', auto_detect = false, header = false, columns = {'a': '{type}'}, force_not_null = ['a'], ignore_errors = true);
+----
+4000	11998000
+
+query IIII
+SELECT count(*), sum(a), sum(b::INTEGER), count(c) FROM read_csv('{TEST_DIR}/force_not_null_padding.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': '{type}', 'c': 'VARCHAR'}, force_not_null = ['b'], null_padding = true, ignore_errors = true);
+----
+4000	11998000	11998000	4000
+
+# only the columns that are read are converted
+query II
+SELECT count(*), count(c) FROM read_csv('{TEST_DIR}/force_not_null_padding.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': '{type}', 'c': 'VARCHAR'}, force_not_null = ['b'], null_padding = true);
+----
+6000	4000
+
+endloop
+
+query I
+SELECT sum(a) FROM read_csv('{TEST_DIR}/force_not_null_lines.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER'}, force_not_null = ['a'], store_rejects = true);
+----
+11998000
+
+query IIIII
+SELECT line, line_byte_position, column_name, error_type, csv_line FROM reject_errors ORDER BY line LIMIT 3;
+----
+2	3	a	CAST	(empty)
+5	8	a	CAST	(empty)
+8	13	a	CAST	(empty)
+
+query I
+SELECT count(*) FROM reject_errors;
+----
+2000
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# text columns still get the empty string
+query II
+SELECT count(a), count(*) FILTER (a = '') FROM read_csv('{TEST_DIR}/force_not_null_lines.csv', auto_detect = false, header = false, columns = {'a': 'VARCHAR'}, force_not_null = ['a']);
+----
+6000	2000
+
+query II
+SELECT count(b), count(*) FILTER (b = '') FROM read_csv('{TEST_DIR}/force_not_null_padding.csv', auto_detect = false, header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'}, force_not_null = ['b'], null_padding = true);
+----
+6000	2000

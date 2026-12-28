@@ -431,6 +431,8 @@ public:
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
+	//! Records an error for each missing column that is not text and that "force_not_null" fills
+	inline void CheckForceNotNullPadding();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);
 	bool HandleTooManyColumnsError(const char *value_ptr, const idx_t size);
