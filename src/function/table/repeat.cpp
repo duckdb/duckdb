@@ -3,6 +3,8 @@
 #include "duckdb/function/table/range.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/storage/statistics/node_statistics.hpp"
 
 namespace duckdb {
 

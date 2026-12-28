@@ -53,6 +53,7 @@
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb; // NOLINT
 

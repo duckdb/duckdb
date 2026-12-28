@@ -2,6 +2,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

@@ -39,6 +39,7 @@
 #include "parquet_file_metadata_cache.hpp"
 #include "parquet_reader.hpp"
 #include "parquet_types.h"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 class BaseStatistics;

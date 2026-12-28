@@ -17,6 +17,7 @@
 #include "json_serializer.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/literal.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

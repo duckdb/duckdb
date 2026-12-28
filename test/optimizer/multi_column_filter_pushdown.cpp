@@ -42,6 +42,7 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/execution/scan_filter_executor.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 

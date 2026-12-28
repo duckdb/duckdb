@@ -59,6 +59,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

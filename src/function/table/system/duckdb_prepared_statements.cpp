@@ -7,6 +7,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -14,7 +15,7 @@ struct DuckDBPreparedStatementsData : public GlobalTableFunctionState {
 	DuckDBPreparedStatementsData() : offset(0) {
 	}
 
-	vector<std::pair<string, shared_ptr<PreparedStatementData>>> entries;
+	vector<pair<Identifier, shared_ptr<PreparedStatementData>>> entries;
 	idx_t offset;
 };
 
@@ -38,10 +39,7 @@ static unique_ptr<FunctionData> DuckDBPreparedStatementsBind(ClientContext &cont
 unique_ptr<GlobalTableFunctionState> DuckDBPreparedStatementsInit(ClientContext &context,
                                                                   TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBPreparedStatementsData>();
-	auto &prepared_statements = context.client_data->prepared_statements;
-	for (auto &it : prepared_statements) {
-		result->entries.emplace_back(it.first, it.second);
-	}
+	result->entries = context.client_data->prepared_statements.Snapshot();
 	return std::move(result);
 }
 
@@ -51,17 +49,12 @@ void DuckDBPreparedStatementsFunction(ClientContext &context, TableFunctionInput
 		// finished returning values
 		return;
 	}
-	// start returning values
-	// either fill up the chunk or return all the remaining columns
+	// fill up the chunk or return all the remaining entries
 	idx_t count = 0;
 
-	// name, VARCHAR
 	auto &name_vec = output.data[0];
-	// statement, VARCHAR
 	auto &statement_vec = output.data[1];
-	// parameter_types, VARCHAR[]
 	auto &parameter_types_vec = output.data[2];
-	// result_types, VARCHAR[]
 	auto &result_types_vec = output.data[3];
 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {

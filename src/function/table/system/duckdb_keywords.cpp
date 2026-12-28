@@ -3,6 +3,7 @@
 
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

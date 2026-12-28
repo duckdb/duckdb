@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

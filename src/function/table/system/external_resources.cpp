@@ -12,6 +12,7 @@
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
