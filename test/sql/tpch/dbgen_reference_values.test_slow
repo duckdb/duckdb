@@ -1,4 +1,4 @@
-# name: test/sql/tpch/dbgen_reference_values.test
+# name: test/sql/tpch/dbgen_reference_values.test_slow
 # description: dbgen output must match the reference TPC-H dbgen byte for byte (text pool and address generation)
 # group: [tpch]
 
