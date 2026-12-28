@@ -241,12 +241,65 @@ TEST_CASE("Dictionary scan results keep the segment block pinned", "[storage][co
 		state.offset_in_column = inlined_node->GetRowStart();
 		inlined_segment.InitializeScan(state);
 		inlined_segment.Scan(state, 7, result, 0, ScanVectorType::SCAN_FLAT_VECTOR);
-		REQUIRE(inlined_memory.GetReaders() == inlined_readers_before + 1);
+		// without string inlining the one-byte strings borrow from the block, so the dictionary pins it as well
+		const int32_t dictionary_pins = string_t::INLINE_LENGTH == 0 ? 1 : 0;
+		REQUIRE(inlined_memory.GetReaders() == inlined_readers_before + 1 + dictionary_pins);
 		for (idx_t row = 0; row < 7; row++) {
 			REQUIRE(result.GetValue(row) == Value(std::to_string(row % 4)));
 		}
 	}
 	REQUIRE(inlined_memory.GetReaders() == inlined_readers_before);
+	con.Commit();
+}
+
+TEST_CASE("A flat dictionary scan result keeps the blocks of both segments pinned",
+          "[storage][compression][dictionary]") {
+	if (STANDARD_VECTOR_SIZE < 8) {
+		return;
+	}
+	auto path = TestCreatePath("dictionary_flat_two_segments.db");
+	DeleteDatabase(path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS d (STORAGE_VERSION 'v1.1.0')"));
+	REQUIRE_NO_FAIL(con.Query("USE d"));
+	REQUIRE_NO_FAIL(con.Query("SET force_compression='dictionary'"));
+	const string prefix = "a long dictionary value ";
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE data AS SELECT '" + prefix + "' || i::VARCHAR AS v FROM range(16384) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+	con.BeginTransaction();
+	auto &table = Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName("d", DEFAULT_SCHEMA, "data"))
+	                  .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto first = column.GetSegmentTree().GetRootSegment();
+	REQUIRE(first);
+	auto second = column.GetSegmentTree().GetNextSegment(*first);
+	REQUIRE(second);
+	REQUIRE(first->GetNode().GetBlockHandle() != second->GetNode().GetBlockHandle());
+	auto &first_memory = first->GetNode().GetBlockHandle()->GetMemory();
+	auto &second_memory = second->GetNode().GetBlockHandle()->GetMemory();
+	const auto first_readers = first_memory.GetReaders();
+	const auto second_readers = second_memory.GetReaders();
+	const idx_t start = second->GetRowStart() - 4;
+	{
+		Vector result(LogicalType::VARCHAR);
+		{
+			ColumnScanState state(nullptr, *con.context);
+			state.Initialize(*con.context, LogicalType::VARCHAR, nullptr);
+			column.InitializeScanWithOffset(state, start);
+			REQUIRE(column.ScanCount(state, result, 8) == 8);
+		}
+		// the flat result crosses the segment boundary, so it must own both blocks
+		REQUIRE(first_memory.GetReaders() == first_readers + 1);
+		REQUIRE(second_memory.GetReaders() == second_readers + 1);
+		for (idx_t row = 0; row < 8; row++) {
+			REQUIRE(result.GetValue(row) == Value(prefix + std::to_string(start + row)));
+		}
+	}
+	REQUIRE(first_memory.GetReaders() == first_readers);
+	REQUIRE(second_memory.GetReaders() == second_readers);
 	con.Commit();
 }
 

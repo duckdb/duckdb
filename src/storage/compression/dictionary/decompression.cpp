@@ -232,7 +232,8 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 	if (has_index_error) {
 		ThrowDictionaryIndexOutOfRange();
 	}
-	if (string_scan_type != StringScanType::COPY_STRINGS && dictionary) {
+	if (string_scan_type != StringScanType::COPY_STRINGS) {
+		D_ASSERT(dictionary);
 		// the referenced bytes live in the segment's block, which the dictionary pins when any string is out of line
 		StringVector::AddHeapReference(result, dictionary->data);
 	}

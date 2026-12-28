@@ -102,7 +102,6 @@ string_t CompressedStringScanState::FetchStringFromDict(Vector &result, uint32_t
 		if (string_scan_type == StringScanType::COPY_STRINGS) {
 			return StringVector::AddStringOrBlob(result, string_t(str_ptr, string_len));
 		}
-		// FIXME: the Vector doesn't seem to take ownership of the non-inlined string data???
 		return string_t(str_ptr, string_len);
 	}
 }
