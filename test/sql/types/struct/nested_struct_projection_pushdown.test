@@ -44,6 +44,23 @@ VALUES (1, {'name': {'v': 'Row 1', 'id': 1}, 'nested_struct': {'a': 42, 'b': tru
        (3, {'name': {'v': 'Row 3', 'id': 3}, 'nested_struct': {'a': 84, 'b': NULL}}),
        (4, {'name': NULL, 'nested_struct': {'a': NULL, 'b': false}});
 
+# 3 layers of nesting
+
+onlyif type=struct
+statement ok
+CREATE OR REPLACE TABLE test_structs_nested(id INT, base STRUCT(s STRUCT(name STRUCT(v VARCHAR, id INT), nested_struct STRUCT(a integer, b bool))));
+
+onlyif type=variant
+statement ok
+CREATE OR REPLACE TABLE test_structs_nested(id INT, base VARIANT);
+
+statement ok
+INSERT INTO test_structs_nested
+VALUES (1, {'s': {'name': {'v': 'Row 1', 'id': 1}, 'nested_struct': {'a': 42, 'b': true}}}),
+       (2, NULL),
+       (3, {'s': {'name': {'v': 'Row 3', 'id': 3}, 'nested_struct': {'a': 84, 'b': NULL}}}),
+       (4, {'s': {'name': NULL, 'nested_struct': {'a': NULL, 'b': false}}});
+
 statement ok
 checkpoint
 
@@ -111,28 +128,6 @@ Row 1
 
 # source
 endloop
-
-# 3 layers of nesting
-
-onlyif type=struct
-statement ok
-CREATE OR REPLACE TABLE test_structs_nested(id INT, base STRUCT(s STRUCT(name STRUCT(v VARCHAR, id INT), nested_struct STRUCT(a integer, b bool))));
-
-onlyif type=variant
-statement ok
-CREATE OR REPLACE TABLE test_structs_nested(id INT, base VARIANT);
-
-statement ok
-INSERT INTO test_structs_nested
-VALUES (1, {'s': {'name': {'v': 'Row 1', 'id': 1}, 'nested_struct': {'a': 42, 'b': true}}}),
-       (2, NULL),
-       (3, {'s': {'name': {'v': 'Row 3', 'id': 3}, 'nested_struct': {'a': 84, 'b': NULL}}}),
-       (4, {'s': {'name': NULL, 'nested_struct': {'a': NULL, 'b': false}}});
-
-statement ok
-checkpoint
-
-restart
 
 statement ok
 COPY test_structs_nested TO '{TEST_DIR}/test_structs.parquet'
