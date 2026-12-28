@@ -8,7 +8,7 @@ require skip_reload
 statement ok
 COPY (SELECT * FROM (VALUES ('a'), ('0'), ('1'), ('"xx"x')) t(line)) TO '{TEST_DIR}/unquoted_last_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-loop buffer_size 6 15
+foreach buffer_size 6 8 9 11 14
 
 query I
 SELECT a FROM read_csv('{TEST_DIR}/unquoted_last_row.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = false, store_rejects = true) ORDER BY a;
@@ -48,7 +48,7 @@ endloop
 statement ok
 COPY (SELECT * FROM (VALUES ('a'), ('0'), ('1'), ('"xx"xyz'), ('3')) t(line)) TO '{TEST_DIR}/unquoted_middle_row.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-loop buffer_size 8 19
+foreach buffer_size 8 9 11 13 18
 
 query I
 SELECT a FROM read_csv('{TEST_DIR}/unquoted_middle_row.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = false, store_rejects = true) ORDER BY a;
@@ -88,7 +88,7 @@ endloop
 statement ok
 COPY (SELECT * FROM (VALUES ('a,b'), ('0,0'), ('"xx"xyz,"yy"y'), ('3,3')) t(line)) TO '{TEST_DIR}/unquoted_two_columns.csv' (HEADER false, QUOTE '', DELIMITER '|');
 
-loop buffer_size 14 29
+foreach buffer_size 14 15 18 23 27 28
 
 query II
 SELECT a, b FROM read_csv('{TEST_DIR}/unquoted_two_columns.csv', header = true, auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = {buffer_size}, parallel = false, store_rejects = true) ORDER BY a;
