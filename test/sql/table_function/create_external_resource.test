@@ -130,13 +130,18 @@ SELECT * FROM create_external_resource('nonmap_handle@local');
 # The blocking poll loop stays interruptible: a never-ready resource must surface max_execution_time
 # (and, interactively, Ctrl-C) rather than hang until the internal readiness timeout.
 statement ok
-CREATE MACRO stuck_status(h) AS TABLE SELECT 'pending' AS state, MAP {'uri':'u','attached_db_type':'quack'} AS result;
+CREATE SEQUENCE stuck_status_polls;
+
+statement ok
+CREATE MACRO stuck_status(h) AS TABLE
+SELECT 'pending' AS state,
+       MAP {'uri': 'u', 'attached_db_type': 'quack', 'poll': nextval('stuck_status_polls')::VARCHAR} AS result;
 
 statement ok
 CALL register_external_resource_type('stuck@local', kind := 'catalog', create_function := 'mock_create', status_function := 'stuck_status');
 
 statement ok
-SET max_execution_time = 500;
+SET max_execution_time = 60;
 
 statement error
 SELECT * FROM create_external_resource('stuck@local');
@@ -145,6 +150,11 @@ SELECT * FROM create_external_resource('stuck@local');
 
 statement ok
 SET max_execution_time = 0;
+
+query I
+SELECT last_value > 0 FROM duckdb_sequences() WHERE sequence_name = 'stuck_status_polls';
+----
+true
 
 # Both are range-checked at bind time. A negative timeout would silently mean 'wait forever' and a huge one
 # would overflow the poll loop's deadline arithmetic; a poll interval below 1s would busy-spin on status.
