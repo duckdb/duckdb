@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
 
 namespace duckdb {
 

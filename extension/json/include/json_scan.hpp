@@ -8,13 +8,14 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "json_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
-#include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_decl.hpp"
 #include "json_enums.hpp"
 #include "json_transform.hpp"
 #include "json_reader_options.hpp"
