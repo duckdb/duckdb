@@ -1,0 +1,72 @@
+# name: test/sql/subquery/any_all/any_all_union_null.test
+# description: IN, ANY and ALL with UNION values that have a NULL member
+# group: [any_all]
+
+statement ok
+CREATE TABLE lhs AS SELECT union_value(num := 1)::UNION(num INT, str VARCHAR) AS x;
+
+statement ok
+CREATE TABLE rhs_null AS SELECT union_value(num := NULL::INT)::UNION(num INT, str VARCHAR) AS y;
+
+# NULL member on the right side
+query IIIII
+SELECT x IN (SELECT y FROM rhs_null),
+       x NOT IN (SELECT y FROM rhs_null),
+       x = ANY (SELECT y FROM rhs_null),
+       x <> ANY (SELECT y FROM rhs_null),
+       x = ALL (SELECT y FROM rhs_null)
+FROM lhs;
+----
+NULL	NULL	NULL	NULL	NULL
+
+# NULL member on the left side
+query IIII
+SELECT y IN (SELECT x FROM lhs),
+       y NOT IN (SELECT x FROM lhs),
+       y = ANY (SELECT x FROM lhs),
+       y = ALL (SELECT x FROM lhs)
+FROM rhs_null;
+----
+NULL	NULL	NULL	NULL
+
+# one equal value and one NULL member
+statement ok
+CREATE TABLE rhs_match AS
+SELECT union_value(num := v)::UNION(num INT, str VARCHAR) AS y
+FROM (VALUES (1), (NULL::INT)) t(v);
+
+query II
+SELECT x = ANY (SELECT y FROM rhs_match),
+       x = ALL (SELECT y FROM rhs_match)
+FROM lhs;
+----
+true	NULL
+
+query I
+SELECT x = 1 FROM lhs WHERE x = ALL (SELECT y FROM rhs_match);
+----
+
+# one different value and one NULL member
+statement ok
+CREATE TABLE rhs_differ AS
+SELECT union_value(num := v)::UNION(num INT, str VARCHAR) AS y
+FROM (VALUES (2), (NULL::INT)) t(v);
+
+query II
+SELECT x = ANY (SELECT y FROM rhs_differ),
+       x = ALL (SELECT y FROM rhs_differ)
+FROM lhs;
+----
+NULL	false
+
+# a NULL member under another tag: the tags differ, so nothing is unknown
+statement ok
+CREATE TABLE rhs_other_tag AS SELECT union_value(str := NULL::VARCHAR)::UNION(num INT, str VARCHAR) AS y;
+
+query III
+SELECT x IN (SELECT y FROM rhs_other_tag),
+       x NOT IN (SELECT y FROM rhs_other_tag),
+       x = ALL (SELECT y FROM rhs_other_tag)
+FROM lhs;
+----
+false	true	false
