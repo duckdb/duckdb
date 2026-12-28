@@ -153,6 +153,18 @@ SELECT count(*) FROM t WHERE id = 4
 ----
 0
 
+# Rewrite the restored keys before the reader releases its snapshot.
+onlyif other_readers=1
+statement ok
+UPDATE t SET value = value + 1000 WHERE id IN (1, 2)
+
+onlyif other_readers=1
+query II reader
+SELECT id, value FROM t WHERE id IN (1, 2) ORDER BY id
+----
+1	10
+2	20
+
 onlyif other_readers=1
 statement ok reader
 COMMIT
@@ -162,8 +174,8 @@ onlyif other_readers=1
 query II reader
 SELECT * FROM t ORDER BY id
 ----
-1	10
-2	20
+1	1010
+2	1020
 3	30
 4	40
 5	200

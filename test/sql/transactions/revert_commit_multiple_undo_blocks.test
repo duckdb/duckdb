@@ -32,7 +32,7 @@ BEGIN
 statement ok writer
 DELETE FROM keys_before WHERE id = 1
 
-# Each 65,536-row update keeps enough BIGINT values in the undo buffer to span multiple blocks.
+# Each 65,536-row update stores enough row offsets in the undo buffer to span multiple blocks.
 statement ok writer
 UPDATE payloads SET value = 1 WHERE id < 65536
 
