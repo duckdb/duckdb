@@ -1,4 +1,4 @@
-# name: test/sql/index/art/storage/test_art_checkpoint_retains_clean_buffers.test
+# name: test/sql/index/art/storage/test_art_checkpoint_retains_clean_buffers.test_slow
 # description: Checkpoints retain loaded clean ART buffers and leave cold buffers lazy.
 # group: [storage]
 
