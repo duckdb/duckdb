@@ -537,6 +537,8 @@ private:
 	void Initialize() override;
 
 	void FinalizeChunkProcess() override;
+	//! Adds the bytes of the last Process call to the progress of the file
+	void ReportBytesRead();
 
 	//! Continues a chunk that suspended on a buffer load
 	void ResumeParse();

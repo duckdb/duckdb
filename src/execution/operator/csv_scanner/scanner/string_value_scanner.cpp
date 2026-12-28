@@ -2619,15 +2619,17 @@ void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 }
 
+void StringValueScanner::ReportBytesRead() {
+	if (!sniffing && csv_file_scan) {
+		csv_file_scan->bytes_read += bytes_read;
+	}
+	bytes_read = 0;
+}
+
 void StringValueScanner::FinalizeChunkProcess() {
+	ReportBytesRead();
 	if (static_cast<idx_t>(result.number_of_rows) >= result.result_size || iterator.done) {
 		// We are done
-		if (!sniffing) {
-			if (csv_file_scan) {
-				csv_file_scan->bytes_read += bytes_read;
-				bytes_read = 0;
-			}
-		}
 		return;
 	}
 	// If we are not done we have two options.
@@ -2706,6 +2708,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 		}
 		if (cur_buffer_handle) {
 			Process(result);
+			ReportBytesRead();
 		}
 	}
 	iterator.done = FinishedFile();
