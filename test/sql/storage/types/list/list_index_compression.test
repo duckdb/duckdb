@@ -10,101 +10,96 @@ statement ok
 SET force_compression='{compression}'
 
 statement ok
-CREATE TABLE a(id INTEGER PRIMARY KEY, c INT[]);
+CREATE TABLE indexed_lists_{compression}(id INTEGER PRIMARY KEY, c INT[]);
 
 statement ok
-INSERT INTO a VALUES (1, [1, 2, 3])
+INSERT INTO indexed_lists_{compression} VALUES (1, [1, 2, 3])
+
+statement ok
+CHECKPOINT
+
+endloop
 
 restart
 
+foreach compression rle bitpacking uncompressed
+
+statement ok
+SET force_compression='{compression}'
+
 # simple lookup
 query II
-SELECT * FROM a WHERE id=1
+SELECT * FROM indexed_lists_{compression} WHERE id=1
 ----
 1	[1, 2, 3]
 
 # now with null values at different levels
 statement ok
-INSERT INTO a VALUES (2, NULL)
+INSERT INTO indexed_lists_{compression} VALUES (2, NULL), (3, [NULL])
 
 statement ok
-INSERT INTO a VALUES (3, [NULL])
-
-statement ok
-INSERT INTO a VALUES (4, [4, 5, NULL, 6])
+INSERT INTO indexed_lists_{compression} VALUES (4, [4, 5, NULL, 6])
 
 query II
-SELECT * FROM a WHERE id=2
+SELECT * FROM indexed_lists_{compression} WHERE id=2
 ----
 2	NULL
 
 query II
-SELECT * FROM a WHERE id=3
+SELECT * FROM indexed_lists_{compression} WHERE id=3
 ----
 3	[NULL]
 
 query II
-SELECT * FROM a WHERE id=4
+SELECT * FROM indexed_lists_{compression} WHERE id=4
 ----
 4	[4, 5, NULL, 6]
 
 # test index construction on a table with lists
 statement ok
-DROP TABLE a;
+DROP TABLE indexed_lists_{compression};
 
 statement ok
-CREATE TABLE a(id INTEGER, c INT[]);
+CREATE TABLE indexed_lists_{compression}(id INTEGER, c INT[]);
 
 statement ok
-INSERT INTO a VALUES (1, [1, 2, 3])
+INSERT INTO indexed_lists_{compression} VALUES (1, [1, 2, 3]), (2, NULL)
 
 statement ok
-INSERT INTO a VALUES (2, NULL)
+INSERT INTO indexed_lists_{compression} VALUES (3, [NULL]), (4, [4, 5, NULL, 6])
 
 statement ok
-INSERT INTO a VALUES (3, [NULL])
-
-statement ok
-INSERT INTO a VALUES (4, [4, 5, NULL, 6])
-
-statement ok
-CREATE INDEX a_index ON a(id);
+CREATE INDEX list_index_{compression} ON indexed_lists_{compression}(id);
 
 query II
-SELECT * FROM a WHERE id=1
+SELECT * FROM indexed_lists_{compression} WHERE id=1
 ----
 1	[1, 2, 3]
 
 query II
-SELECT * FROM a WHERE id=2
+SELECT * FROM indexed_lists_{compression} WHERE id=2
 ----
 2	NULL
 
 query II
-SELECT * FROM a WHERE id=3
+SELECT * FROM indexed_lists_{compression} WHERE id=3
 ----
 3	[NULL]
 
 query II
-SELECT * FROM a WHERE id=4
+SELECT * FROM indexed_lists_{compression} WHERE id=4
 ----
 4	[4, 5, NULL, 6]
 
 # now try with multiple entries on the same index
 statement ok
-INSERT INTO a VALUES (1, [4, 5, NULL])
+INSERT INTO indexed_lists_{compression} VALUES (1, [4, 5, NULL]), (1, NULL)
 
 statement ok
-INSERT INTO a VALUES (1, NULL)
-
-statement ok
-INSERT INTO a VALUES (1, [NULL])
-
-statement ok
-INSERT INTO a VALUES (1, [7, 8, 9, 10, 11, 12, 13, 14, 15])
+INSERT INTO indexed_lists_{compression} VALUES (1, [NULL]), (1, [7, 8, 9, 10, 11, 12, 13, 14, 15])
 
 query II
-SELECT * FROM a WHERE id=1 ORDER BY c[1] NULLS FIRST
+SELECT * FROM indexed_lists_{compression} WHERE id=1 ORDER BY c[1] NULLS FIRST
 ----
 1	NULL
 1	[NULL]
@@ -113,6 +108,6 @@ SELECT * FROM a WHERE id=1 ORDER BY c[1] NULLS FIRST
 1	[7, 8, 9, 10, 11, 12, 13, 14, 15]
 
 statement ok
-DROP TABLE a;
+DROP TABLE indexed_lists_{compression};
 
 endloop
