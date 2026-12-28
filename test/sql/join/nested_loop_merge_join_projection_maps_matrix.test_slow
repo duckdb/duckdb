@@ -1,0 +1,104 @@
+# name: test/sql/join/nested_loop_merge_join_projection_maps_matrix.test_slow
+# description: Compare joins with and without an outer join subquery across join types and optimizer settings
+# group: [join]
+
+statement ok
+CREATE TABLE tbl(i INTEGER, s VARCHAR, d DOUBLE);
+
+statement ok
+INSERT INTO tbl VALUES (1, 'a', 0.5), (2, 'b', 1.5), (3, 'c', 2.5), (4, 'd', 3.5), (NULL, NULL, NULL);
+
+# every outer join below every join type above gives the same rows with and without the subquery,
+# also with the optimizer disabled, where the blockwise nested loop join has to prune for every join type
+
+foreach optimizer enable_optimizer disable_optimizer
+
+statement ok
+PRAGMA {optimizer};
+
+foreach threshold 0 100
+
+statement ok
+SET nested_loop_join_threshold = {threshold};
+
+foreach lower LEFT RIGHT FULL
+
+foreach upper INNER LEFT RIGHT FULL
+
+query TRI nosort range_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x2.i < x3.i) ORDER BY ALL;
+----
+
+query TRI nosort range_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x2.i < x3.i) ORDER BY ALL;
+----
+
+query TRI nosort unequal_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s <> x3.s) ORDER BY ALL;
+----
+
+query TRI nosort unequal_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s <> x3.s) ORDER BY ALL;
+----
+
+query TRI nosort blockwise_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s < x3.s OR x2.d > x3.d) ORDER BY ALL;
+----
+
+query TRI nosort blockwise_rows
+SELECT x1.s, x2.d, x3.i FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s < x3.s OR x2.d > x3.d) ORDER BY ALL;
+----
+
+reset label range_rows
+
+reset label unequal_rows
+
+reset label blockwise_rows
+
+endloop
+
+foreach upper SEMI ANTI
+
+query TR nosort range_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x2.i < x3.i) ORDER BY ALL;
+----
+
+query TR nosort range_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x2.i < x3.i) ORDER BY ALL;
+----
+
+query TR nosort unequal_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s <> x3.s) ORDER BY ALL;
+----
+
+query TR nosort unequal_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s <> x3.s) ORDER BY ALL;
+----
+
+query TR nosort blockwise_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON (3 = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s < x3.s OR x2.d > x3.d) ORDER BY ALL;
+----
+
+query TR nosort blockwise_rows
+SELECT x1.s, x2.d FROM tbl AS x1 {lower} JOIN tbl AS x2 ON ((SELECT 3) = x1.i AND x2.i > 2) {upper} JOIN tbl AS x3 ON (x1.s < x3.s OR x2.d > x3.d) ORDER BY ALL;
+----
+
+reset label range_rows
+
+reset label unequal_rows
+
+reset label blockwise_rows
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+statement ok
+PRAGMA enable_optimizer;
+
+statement ok
+RESET nested_loop_join_threshold;
