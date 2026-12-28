@@ -55,7 +55,8 @@
         "test/sql/optimizer/statistics/list_length_stats_functions.test",
         "test/sql/storage/list_length_stats_checkpoint.test",
         "test/sql/pragma/profiling/test_custom_profiling_row_group_metrics_local_storage.test",
-        "test/sql/optimizer/test_rowid_vector_pruning.test"
+        "test/sql/optimizer/test_rowid_vector_pruning.test",
+        "test/sql/optimizer/test_rowid_vector_pruning_scale.test_slow"
       ]
     },
     {
