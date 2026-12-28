@@ -60,23 +60,9 @@ static vector<string> GetExamplesForFunctionAlias(const Identifier &function_nam
 	return filtered_examples;
 }
 
-// Split a field that the generated header joins per variant with '\1'. Unlike StringUtil::Split, this keeps empty
-// fields, including a trailing one, so that there is one field per variant. An empty string gives no fields.
+// StringUtil::Split drops a trailing empty field, so the last variant gets a delimiter too
 static vector<string> SplitVariantFields(const string &str) {
-	vector<string> fields;
-	if (str.empty()) {
-		return fields;
-	}
-	idx_t start = 0;
-	while (true) {
-		auto pos = str.find('\1', start);
-		if (pos == string::npos) {
-			fields.push_back(str.substr(start));
-			return fields;
-		}
-		fields.push_back(str.substr(start, pos - start));
-		start = pos + 1;
-	}
+	return str.empty() ? vector<string>() : StringUtil::Split(str + '\1', '\1');
 }
 
 template <class FunctionDefinition, class T>
