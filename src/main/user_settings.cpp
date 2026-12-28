@@ -200,6 +200,12 @@ idx_t GlobalUserSettings::AddExtensionOption(const Identifier &name, ExtensionOp
 	return setting_index;
 }
 
+void GlobalUserSettings::ClearExtensionOptions() {
+	lock_guard<mutex> l(lock);
+	extension_parameters.clear();
+	++settings_version;
+}
+
 identifier_map_t<ExtensionOption> GlobalUserSettings::GetExtensionSettings() const {
 	lock_guard<mutex> l(lock);
 	return extension_parameters;
