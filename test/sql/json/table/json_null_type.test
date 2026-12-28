@@ -75,6 +75,6 @@ SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_a.json
 3	VARCHAR
 
 statement error
-SELECT * FROM read_json('{TEST_DIR}/null_type_value_32.json', null_type = 'INTEGER')
+SELECT * FROM read_json('{TEST_DIR}/null_type_value_second.json', null_type = 'INTEGER')
 ----
 <REGEX>:Binder Error:.*null_type.*must be VARCHAR, JSON or NULL.*
