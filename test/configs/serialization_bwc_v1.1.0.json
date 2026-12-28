@@ -9,7 +9,8 @@
         "test/sql/catalog/function/test_simple_macro.test",
         "test/sql/catalog/function/test_table_macro.test",
         "test/sql/pg_catalog/sqlalchemy.test",
-        "test/sql/table_function/read_text_and_blob.test"
+        "test/sql/table_function/read_text_and_blob.test",
+        "test/sql/table_function/read_text_and_blob_remote.test_slow"
       ]
     },
     {
