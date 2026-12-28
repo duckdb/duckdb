@@ -42,6 +42,7 @@
         "test/sql/export/export_database.test",
         "test/sql/types/enum/test_enum_table.test",
         "test/optimizer/group_by_top_key_dictionary.test",
+        "test/optimizer/group_by_top_key_dictionary_matrix.test_slow",
         "test/sql/subquery/any_all/any_all_cast_keeps_order.test"
       ]
     },

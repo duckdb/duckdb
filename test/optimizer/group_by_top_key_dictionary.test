@@ -71,30 +71,6 @@ b0	w0	10
 b0	w0	20
 b0	w0	30
 
-# 3. DESC: the rows of the THEN branch lead
-query II nosort
-SELECT DISTINCT CASE WHEN b IS NULL THEN 'u' || v::VARCHAR ELSE b END AS cb, v FROM fact JOIN dim USING (k) ORDER BY cb DESC, v LIMIT 3
-----
-u96	96
-u95	95
-u94	94
-
-# 4. aggregates per CASE key
-query III nosort
-SELECT CASE WHEN b IS NULL THEN 'u' || v::VARCHAR ELSE b END AS cb, count(*), sum(v) FROM fact JOIN dim USING (k) GROUP BY cb ORDER BY cb LIMIT 3
-----
-b0	11383	546422
-b1	11492	551430
-b10	11975	574777
-
-# 5. the THEN shortcut: a first check that holds for whole chunks passes the build column through
-query II nosort
-SELECT CASE WHEN k > 7 THEN b ELSE 'u' || v::VARCHAR END AS cb, v FROM fact JOIN dim USING (k) GROUP BY ALL ORDER BY ALL LIMIT 3
-----
-b0	0
-b0	1
-b0	2
-
 # 6. storage dictionary keys
 query III nosort
 SELECT s, count(*), sum(v) FROM ds GROUP BY s ORDER BY s LIMIT 3
@@ -160,37 +136,6 @@ SELECT date_trunc('year', d_ts) AS y, COUNT(*) AS c FROM ss JOIN dd ON ss.ss_sol
 ----
 1998-01-01 00:00:00	12410
 1999-01-01 00:00:00	12410
-
-# the other expression-key shapes of the corpus: a strftime VARCHAR key, CAST(d_date AS VARCHAR), an expression over
-# both join sides, CAST(strftime(..) AS VARCHAR) beside a second group key
-query II nosort
-SELECT strftime(d_date, '%Y-%m') AS ym, count(*) FROM ss JOIN dd ON ss.ss_sold_date_sk = dd.d_date_sk GROUP BY strftime(d_date, '%Y-%m') ORDER BY strftime(d_date, '%Y-%m') DESC LIMIT 3
-----
-2006-03	627
-2006-02	924
-2006-01	1023
-
-query III nosort
-SELECT CAST(d_date AS VARCHAR) AS ds, count(*), max(ss_ticket_number) FROM ss JOIN dd ON ss.ss_sold_date_sk = dd.d_date_sk GROUP BY CAST(d_date AS VARCHAR) ORDER BY CAST(d_date AS VARCHAR) LIMIT 3
-----
-1998-01-01	34	99000
-1998-01-02	34	99001
-1998-01-03	34	99002
-
-query II nosort
-SELECT CAST(d_date AS TIMESTAMP) - INTERVAL 1 MINUTE * (ss_ticket_number % 3) AS t, count(*) FROM ss JOIN dd ON ss.ss_sold_date_sk = dd.d_date_sk GROUP BY 1 ORDER BY 1 LIMIT 4
-----
-1998-01-01 00:00:00	34
-1998-01-01 23:59:00	34
-1998-01-02 23:58:00	34
-1998-01-04 00:00:00	34
-
-query III nosort
-SELECT CAST(strftime(d_date, '%Y') AS VARCHAR) AS y, ss_ticket_number % 2 AS parity, count(*) FROM ss JOIN dd ON ss.ss_sold_date_sk = dd.d_date_sk GROUP BY 1, 2 ORDER BY 1 DESC, 2 LIMIT 3
-----
-2006	0	1287
-2006	1	1287
-2005	0	6006
 
 endloop
 
