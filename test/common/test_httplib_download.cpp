@@ -15,7 +15,17 @@
 
 namespace duckdb {
 
+static void CheckHTTPDownloads(idx_t response_length, bool large_body_only);
+
 TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
+	CheckHTTPDownloads(256 * 1024 + 1, false);
+}
+
+TEST_CASE("Built-in HTTP client downloads 100 MiB responses", "[httplib][.]") {
+	CheckHTTPDownloads(100 * 1024 * 1024 + 1, true);
+}
+
+static void CheckHTTPDownloads(idx_t response_length, bool large_body_only) {
 	DBConfig config;
 	config.options.load_extensions = false;
 	DuckDB db(nullptr, &config);
@@ -32,7 +42,6 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	Connection connection(db);
 	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
 
-	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
 	bool retry_truncated = false;
@@ -49,55 +58,57 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	SECTION("Chunked") {
 		chunked = true;
 	}
-	SECTION("Truncated Content-Length") {
-		response_length = 128;
-		truncated = true;
-		automatic_retries = GENERATE(false, true);
-	}
-	SECTION("Truncated Content-Length retries with a complete body") {
-		response_length = 128;
-		retry_truncated = true;
-		use_callbacks = GENERATE(false, true);
-		stream_content = use_callbacks;
-	}
-	SECTION("Completed HTTP error retains its reason in logs") {
-		response_length = 128;
-		not_found = true;
-	}
-	SECTION("Successful streaming delivers headers before content") {
-		response_length = 128;
-		use_callbacks = true;
-		stream_content = true;
-	}
-	SECTION("Duration includes header and body consumer delays but time to first byte excludes them") {
-		response_length = 128;
-		use_callbacks = true;
-		stream_content = true;
-		delay_callbacks = true;
-	}
-	SECTION("Delayed body does not change time to first byte") {
-		response_length = 128;
-		use_callbacks = true;
-		stream_content = true;
-		delay_body = true;
-	}
-	SECTION("Content-only callback receives the body") {
-		response_length = 128;
-		stream_content = true;
-	}
-	SECTION("Response-only callback retains the buffered body") {
-		response_length = 128;
-		use_callbacks = true;
-	}
-	SECTION("204 delivers headers without a body") {
-		response_length = 0;
-		use_callbacks = true;
-		no_content = true;
-	}
-	SECTION("Content-only callback, 204 No Content") {
-		response_length = 0;
-		stream_content = true;
-		no_content = true;
+	if (!large_body_only) {
+		SECTION("Truncated Content-Length") {
+			response_length = 128;
+			truncated = true;
+			automatic_retries = GENERATE(false, true);
+		}
+		SECTION("Truncated Content-Length retries with a complete body") {
+			response_length = 128;
+			retry_truncated = true;
+			use_callbacks = GENERATE(false, true);
+			stream_content = use_callbacks;
+		}
+		SECTION("Completed HTTP error retains its reason in logs") {
+			response_length = 128;
+			not_found = true;
+		}
+		SECTION("Successful streaming delivers headers before content") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+		}
+		SECTION("Duration includes header and body consumer delays but time to first byte excludes them") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+			delay_callbacks = true;
+		}
+		SECTION("Delayed body does not change time to first byte") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+			delay_body = true;
+		}
+		SECTION("Content-only callback receives the body") {
+			response_length = 128;
+			stream_content = true;
+		}
+		SECTION("Response-only callback retains the buffered body") {
+			response_length = 128;
+			use_callbacks = true;
+		}
+		SECTION("204 delivers headers without a body") {
+			response_length = 0;
+			use_callbacks = true;
+			no_content = true;
+		}
+		SECTION("Content-only callback, 204 No Content") {
+			response_length = 0;
+			stream_content = true;
+			no_content = true;
+		}
 	}
 
 	const string block(64 * 1024, 'x');
