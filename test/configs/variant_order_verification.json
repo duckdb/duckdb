@@ -64,6 +64,7 @@
         "test/optimizer/group_by_top_key.test",
         "test/optimizer/group_by_top_key_guards.test",
         "test/optimizer/group_by_top_key_key_types.test",
+        "test/optimizer/group_by_top_key_key_types_matrix.test_slow",
         "test/optimizer/group_by_top_key_partitioned.test",
         "test/optimizer/group_by_top_key_partitioned_matrix.test_slow",
         "test/optimizer/group_by_top_key_dictionary_bound.test",
