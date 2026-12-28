@@ -2,8 +2,8 @@
     {
         "name": "count_star",
         "parameters": "",
-        "description": "",
-        "example": "",
+        "description": "Returns the number of rows in a group, including rows with NULL values. Same as `count(*)`.",
+        "example": "count_star()",
         "type": "aggregate_function"
     },
     {
