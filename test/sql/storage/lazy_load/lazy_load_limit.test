@@ -3,20 +3,24 @@
 # group: [lazy_load]
 
 # load the DB from disk
-load {TEST_DIR}/lazy_load_limit.db
+statement ok
+ATTACH '{TEST_DIR}/lazy_load_limit.db' AS lazy (ROW_GROUP_SIZE 4096);
 
 statement ok
-CREATE TABLE vals(i INTEGER, v VARCHAR)
+CREATE TABLE lazy.vals(i INTEGER, v VARCHAR)
 
 statement ok
-INSERT INTO vals SELECT i, i::VARCHAR FROM generate_series(1000000) t(i)
+INSERT INTO lazy.vals SELECT i, i::VARCHAR FROM generate_series(40960) t(i)
 
 restart
+
+statement ok
+ATTACH '{TEST_DIR}/lazy_load_limit.db' AS lazy (ROW_GROUP_SIZE 4096);
 
 loop i 0 10
 
 query I
-SELECT COUNT(*)=({i}*100000) FROM (FROM vals LIMIT {i}*100000)
+SELECT COUNT(*)=({i}*4096) FROM (FROM lazy.vals LIMIT {i}*4096)
 ----
 true
 
