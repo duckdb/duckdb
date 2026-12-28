@@ -9,11 +9,14 @@
 #pragma once
 
 #include "json_common.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/types/type_map.hpp"
 
 namespace duckdb {
 
 struct JSONStructureDescription;
 struct DateFormatMap;
+struct DateFormatNode;
 struct StrpTimeFormat;
 class MutableDateFormatMap;
 
@@ -53,8 +56,6 @@ private:
 	                                MutableDateFormatMap &date_format_map, bool user_specified_timestamp_format);
 	void EliminateCandidateTypes(idx_t vec_count, Vector &string_vector, MutableDateFormatMap &date_format_map,
 	                             bool user_specified_timestamp_format);
-	bool EliminateCandidateFormats(idx_t vec_count, Vector &string_vector, const Vector &result_vector,
-	                               MutableDateFormatMap &date_format_map);
 
 public:
 	unique_ptr<string> key;
@@ -81,6 +82,7 @@ public:
 	JSONStructureNode &GetOrCreateChild(const char *key_ptr, size_t key_size);
 	JSONStructureNode &GetOrCreateChild(yyjson_val *key, yyjson_val *val, bool ignore_errors, bool detect_geojson,
 	                                    const idx_t depth);
+	JSONStructureNode &GetOrCreateMapVariant();
 
 public:
 	//! Type of this description
@@ -93,11 +95,17 @@ public:
 	//! Candidate types (if auto-detecting and type == LogicalTypeId::VARCHAR)
 	vector<LogicalTypeId> candidate_types;
 
+	//! Surviving format indices (into DateFormatMap) for DATE and TIMESTAMP candidates
+	type_id_map_t<vector<idx_t>> candidate_formats;
+
 	//! Whether any UBIGINT value exceeds the BIGINT range (i.e., >= 2^63)
 	bool has_large_ubigint = false;
 
 	//! MIXED clears the timestamp candidates (VARCHAR): neither TIMESTAMPTZ nor TIMESTAMP is safe
 	TimestampOffsetState timestamp_offset_state = TimestampOffsetState::UNKNOWN;
+
+	//! Merged structure of later case-variant duplicate entries (used only if this object becomes a MAP)
+	unique_ptr<JSONStructureNode> map_variant;
 };
 
 struct JSONStructure {
@@ -107,7 +115,8 @@ public:
 	static void MergeNodes(JSONStructureNode &merged, const JSONStructureNode &node);
 	static LogicalType StructureToType(ClientContext &context, const JSONStructureNode &node, idx_t max_depth,
 	                                   double field_appearance_threshold, idx_t map_inference_threshold,
-	                                   idx_t depth = 0, const LogicalType &null_type = LogicalType::JSON());
+	                                   idx_t depth = 0, const LogicalType &null_type = LogicalType::JSON(),
+	                                   unique_ptr<DateFormatNode> *detected_formats = nullptr);
 };
 
 } // namespace duckdb
