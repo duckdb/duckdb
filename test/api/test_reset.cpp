@@ -74,7 +74,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"autoinstall_extension_repository", {"duckdb.org/no-extensions-here", "duckdb.org/no-extensions-here"}},
 	    {"lambda_syntax", {EnumUtil::ToString(LambdaSyntax::DISABLE_SINGLE_ARROW)}},
 	    {"table_function_identifier_conversion",
-	     {EnumUtil::ToString(TableFunctionIdentifierConversion::DISABLE_IMPLICIT_STRING)}},
+		 {EnumUtil::ToString(TableFunctionIdentifierConversion::DISABLE_IMPLICIT_STRING)}},
 	    {"dialect_compatibility_mode", {EnumUtil::ToString(DialectCompatibilityMode::SPARK)}},
 	    {"allow_parser_override_extension", {EnumUtil::ToString(AllowParserOverride::FALLBACK_OVERRIDE)}},
 	    {"profiling_coverage", {EnumUtil::ToString(ProfilingCoverage::ALL)}},
@@ -185,7 +185,7 @@ bool OptionIsExcludedFromTest(const string &name) {
 	    "active_grammar_extensions",
 	    "allow_community_extensions",   // cant change this while db is running
 	    "allow_extension_repositories", // can only be tightened at runtime, cannot be freely reset
-	                                    // is on
+		                                // is on
 	    "allow_unredacted_secrets",     // cant change this while db is running
 	    "allow_unsigned_extensions",    // cant change this while db is running
 	    "allowed_configs",
@@ -264,7 +264,7 @@ Value GetValueForSetting(Connection &con, const string &name, const LogicalType 
 
 //! New options should be added to the value_map in GetValueForOption
 //! Or added to the 'excluded_options' in OptionIsExcludedFromTest
-TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
+static void CheckResetOptions(optional_ptr<const std::set<string>> selected = nullptr) {
 	// Create a connection
 	DBConfig config;
 	config.options.load_extensions = false;
@@ -284,6 +284,9 @@ TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
 	for (auto row : *result) {
 		ResetSettingOption option;
 		option.name = row.GetValue<string>(0);
+		if (selected && !selected->count(option.name)) {
+			continue;
+		}
 		option.type = DBConfig::ParseLogicalType(row.GetValue<string>(2));
 		if (row.IsNull(1)) {
 			option.value = Value(option.type);
@@ -296,6 +299,9 @@ TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
 			continue;
 		}
 		options.push_back(std::move(option));
+	}
+	if (selected) {
+		REQUIRE(options.size() == selected->size());
 	}
 	for (auto &option : options) {
 		auto value_set = GetValueForOption(option.name, option.type);
@@ -340,4 +346,14 @@ TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
 			REQUIRE_VALUE_EQUAL(option.name, reset_value, original_value);
 		}
 	}
+}
+
+TEST_CASE("Test RESET statement for ClientConfig options", "[api]") {
+	const std::set<string> selected {"default_collation", "default_order", "max_expression_depth",
+	                                 "preserve_insertion_order", "variant_minimum_shredding_size"};
+	CheckResetOptions(&selected);
+}
+
+TEST_CASE("Test RESET statement for all ClientConfig options", "[api][.]") {
+	CheckResetOptions();
 }
