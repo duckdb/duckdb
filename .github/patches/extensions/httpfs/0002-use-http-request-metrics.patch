@@ -1,0 +1,204 @@
+diff --git a/src/http/http_request.cpp b/src/http/http_request.cpp
+index e4fbbab..c626d5b 100644
+--- a/src/http/http_request.cpp
++++ b/src/http/http_request.cpp
+@@ -199,11 +199,15 @@ private:
+ 	}
+ 
+ 	void RecordNetworkSample(const GetRequestInfo &request) {
+-		const auto elapsed_nanos =
+-		    TimePoint::ElapsedNanos(request.request_monotonic_start, request.request_monotonic_end);
+-		const double total_seconds = elapsed_nanos > 0 ? static_cast<double>(elapsed_nanos) / 1e9 : 0;
+-		const idx_t bytes = request.bytes_received != 0 ? request.bytes_received : buffer_out_len;
+-		handle.RecordNetworkSample(total_seconds, bytes, request.have_time_to_fst_byte, request.time_to_fst_byte_sec);
++		const auto &metrics = request.metrics;
++		if (!metrics.duration_us) {
++			return;
++		}
++		const double total_seconds = static_cast<double>(*metrics.duration_us) / 1e6;
++		// A validated range supplies the byte count only when the provider cannot measure it.
++		const idx_t bytes = metrics.response_body_bytes.value_or(buffer_out_len);
++		handle.RecordNetworkSample(total_seconds, bytes, metrics.time_to_first_byte_seconds.has_value(),
++		                           metrics.time_to_first_byte_seconds.value_or(0));
+ 	}
+ 
+ private:
+diff --git a/src/http/httpfs_curl_client.cpp b/src/http/httpfs_curl_client.cpp
+index 3b6f09c..f4bab24 100644
+--- a/src/http/httpfs_curl_client.cpp
++++ b/src/http/httpfs_curl_client.cpp
+@@ -464,6 +464,7 @@ private:
+ 				return delivery_state == DeliveryState::STOPPED ? 0 : size;
+ 			}
+ 			bytes_received += size;
++			request.metrics.response_body_bytes = bytes_received;
+ 			if (!request.OnResponseContent(const_data_ptr_cast(contents), size)) {
+ 				delivery_state = DeliveryState::STOPPED;
+ 			}
+@@ -479,18 +480,17 @@ private:
+ 			if (!client.request_info->header_collection.empty()) {
+ 				selected_response = client.request_info->header_collection.size() - 1;
+ 			}
++			request.metrics.response_body_bytes = 0;
+ 			delivery_state = request.OnResponseHeaders(client.TransformResponseCurl(CURLE_OK, false))
+ 			                     ? DeliveryState::BODY
+ 			                     : DeliveryState::STOPPED;
+ 		}
+ 
+ 		void RecordMetrics() {
+-			request.bytes_received = bytes_received;
+ 			double starttransfer_seconds = 0;
+ 			if (curl_easy_getinfo(*client.curl, CURLINFO_STARTTRANSFER_TIME, &starttransfer_seconds) == CURLE_OK &&
+ 			    starttransfer_seconds > 0) {
+-				request.have_time_to_fst_byte = true;
+-				request.time_to_fst_byte_sec = starttransfer_seconds;
++				request.metrics.time_to_first_byte_seconds = starttransfer_seconds;
+ 			}
+ 
+ 			if (client.state) {
+diff --git a/src/http/httpfs_httplib_client.cpp b/src/http/httpfs_httplib_client.cpp
+index e7024a0..86228ba 100644
+--- a/src/http/httpfs_httplib_client.cpp
++++ b/src/http/httpfs_httplib_client.cpp
+@@ -1,5 +1,6 @@
+ #include "http/httpfs_client.hpp"
+ #include "http/http_state.hpp"
++#include "duckdb/common/time_point.hpp"
+ #define CPPHTTPLIB_OPENSSL_SUPPORT
+ #include "httplib.hpp"
+ 
+@@ -20,15 +21,18 @@ private:
+ 
+ 	public:
+ 		bool HandleResponse(const duckdb_httplib_openssl::Response &response) {
++			// Approximate time to first byte with complete headers, before consumer callbacks.
++			request.metrics.time_to_first_byte_seconds = request_monotonic_start.ElapsedSeconds();
++			request.metrics.response_body_bytes = 0;
+ 			delivery_state = request.OnResponseHeaders(client.TransformResponse(response)) ? DeliveryState::BODY
+ 			                                                                               : DeliveryState::STOPPED;
+ 			return delivery_state != DeliveryState::STOPPED;
+ 		}
+ 
+ 		bool HandleContent(const char *data, size_t data_length) {
+-			RecordFirstByte();
+ 			auto chunk_size = NumericCast<idx_t>(data_length);
+ 			total_bytes += chunk_size;
++			request.metrics.response_body_bytes = total_bytes;
+ 			if (client.state) {
+ 				client.state->RecordBytesReceived(chunk_size);
+ 			}
+@@ -40,7 +44,6 @@ private:
+ 
+ 		unique_ptr<HTTPResponse> Finish(duckdb_httplib_openssl::Result result) {
+ 			const auto os_errno = errno;
+-			request.bytes_received = total_bytes;
+ 			HTTPRequestError error;
+ 			if (result.error() != duckdb_httplib_openssl::Error::Success &&
+ 			    !(delivery_state == DeliveryState::STOPPED &&
+@@ -51,23 +54,11 @@ private:
+ 			return request.FinalizeResponse(std::move(error));
+ 		}
+ 
+-	private:
+-		void RecordFirstByte() {
+-			if (!first_chunk) {
+-				return;
+-			}
+-			first_chunk = false;
+-			request.have_time_to_fst_byte = true;
+-			const auto elapsed_nanos = TimePoint::ElapsedNanos(request_monotonic_start, TimePoint::Tick());
+-			request.time_to_fst_byte_sec = elapsed_nanos > 0 ? static_cast<double>(elapsed_nanos) / 1e9 : 0;
+-		}
+-
+ 	private:
+ 		HTTPFSClient &client;
+ 		GetRequestInfo &request;
+ 		const TimePoint request_monotonic_start;
+ 		idx_t total_bytes = 0;
+-		bool first_chunk = true;
+ 		DeliveryState delivery_state = DeliveryState::AWAITING_HEADERS;
+ 	};
+ 
+diff --git a/test/unittest/http/connection_reuse_test.cpp b/test/unittest/http/connection_reuse_test.cpp
+index 03d2491..911a0e9 100644
+--- a/test/unittest/http/connection_reuse_test.cpp
++++ b/test/unittest/http/connection_reuse_test.cpp
+@@ -431,6 +431,7 @@ TEST_CASE("HTTP GET callbacks distinguish completed errors from failed transfers
+ 	CHECK(response->retry_note.empty());
+ 	CHECK(response_calls == (retried ? 2 : 1));
+ 	CHECK(content == (retried ? object_data : string()));
++	CHECK(request.metrics.response_body_bytes == (retried ? object_data.size() : response->body.size()));
+ 	CHECK(server.Observations().size() == (retried ? 2 : 1));
+ 	if (failed_transfer) {
+ 		CHECK_FALSE(response->GetRequestError().GetMessage().empty());
+@@ -551,6 +552,7 @@ TEST_CASE("HTTP GET consumer stops and exceptions do not retry and allow client
+ 	};
+ 	idx_t response_calls = 0;
+ 	idx_t content_calls = 0;
++	idx_t observed_bytes = 0;
+ 	HTTPHeaders headers;
+ 	headers.Set("Authorization", "Bearer rejected");
+ 	GetRequestInfo request(
+@@ -560,8 +562,9 @@ TEST_CASE("HTTP GET consumer stops and exceptions do not retry and allow client
+ 		    CHECK(response.body.empty());
+ 		    return stop_in_body ? HTTPResponseAction::CONTINUE : stop();
+ 	    },
+-	    [&](const_data_ptr_t, idx_t) {
++	    [&](const_data_ptr_t, idx_t size) {
+ 		    content_calls++;
++		    observed_bytes += size;
+ 		    return stop();
+ 	    });
+ 	request.error_policy = HTTPErrorPolicy::RETURN_ERRORS;
+@@ -576,6 +579,7 @@ TEST_CASE("HTTP GET consumer stops and exceptions do not retry and allow client
+ 	}
+ 	CHECK(response_calls == 1);
+ 	CHECK(content_calls == (stop_in_body ? 1 : 0));
++	CHECK(request.metrics.response_body_bytes == observed_bytes);
+ 	CHECK(server.Observations().size() == 1);
+ 	GetRequestInfo followup(server.HTTPPath(), HTTPHeaders(), params);
+ 	auto response = http_util.Request(followup, client);
+@@ -641,7 +645,7 @@ TEST_CASE("HTTP GET consumers choose whether error bodies stream or buffer", "[h
+ 	REQUIRE(response);
+ 	CHECK_FALSE(response->HasRequestError());
+ 	CHECK(response_calls == 1);
+-	CHECK(request.bytes_received == expected.size());
++	CHECK(request.metrics.response_body_bytes == expected.size());
+ 	CHECK(response->status == HTTPStatusCode::Unauthorized_401);
+ 	const bool buffered =
+ 	    header_action != HTTPResponseAction::CONTINUE || content_action != HTTPResponseAction::CONTINUE;
+@@ -692,6 +696,8 @@ TEST_CASE("HTTP GET delivers final 204 headers once", "[httpfs][get-completion]"
+ 	CHECK(response_calls == 1);
+ 	CHECK(content_calls == 0);
+ 	CHECK(response->body.empty());
++	CHECK(request.metrics.response_body_bytes == 0);
++	CHECK(request.metrics.time_to_first_byte_seconds.has_value());
+ }
+ 
+ TEST_CASE("HTTPFS rejects unsupported response callbacks before sending", "[httpfs][unsupported-callbacks]") {
+@@ -730,6 +736,8 @@ TEST_CASE("HTTPFS rejects unsupported response callbacks before sending", "[http
+ 	};
+ 	// Prove this method reaches a working route before testing callback rejection.
+ 	REQUIRE(send()->Success());
++	CHECK_FALSE(request.metrics.response_body_bytes);
++	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+ 	REQUIRE(server.Observations().size() == 1);
+ 	const string wire_method = method == 6 ? "GET" : HTTPFSUtil::GetRequestMethod(request.type);
+ 	CHECK(server.Observations()[0].method == wire_method);
+@@ -852,7 +860,7 @@ TEST_CASE("Curl GET stopped or incomplete transfers do not publish trailers", "[
+ 
+ TEST_CASE("Curl GET deferred header STOP retains completed trailers", "[httpfs][curl][response-trailers]") {
+ 	MockS3ServerConfig config;
+-	config.object.data.clear();
++	config.object.data = "unobserved terminal redirect body";
+ 	// A 302 without Location completes without following another response.
+ 	config.full_get.status = 302;
+ 	config.full_get.chunked = true;
+@@ -877,6 +885,7 @@ TEST_CASE("Curl GET deferred header STOP retains completed trailers", "[httpfs][
+ 	CHECK(stopped);
+ 	CHECK(response->status == HTTPStatusCode::Found_302);
+ 	CHECK(response->GetHeaderValue("X-Trailer-Only") == "trailer");
++	CHECK_FALSE(request.metrics.response_body_bytes);
+ }
+ 
+ TEST_CASE("Curl GET trailers exclude followed intermediate responses", "[httpfs][curl][response-trailers]") {

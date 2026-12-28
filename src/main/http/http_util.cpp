@@ -401,22 +401,13 @@ unique_ptr<HTTPClient> HTTPUtil::InitializeClientWithPolicy(BaseRequest &request
 }
 
 unique_ptr<HTTPResponse> HTTPUtil::SendRequestOnce(BaseRequest &request, HTTPClient &client) {
-	// When logging is enabled, we collect request timings
-	if (request.params.logger) {
-		request.have_request_timing = request.params.logger->ShouldLog(HTTPLogType::NAME, HTTPLogType::LEVEL);
-	}
-
 	unique_ptr<HTTPResponse> response;
 	try {
-		request.request_system_start = Timestamp::GetCurrentTimestamp();
-		request.request_monotonic_start = TimePoint::Tick();
 		response = client.Request(request);
 	} catch (...) {
-		request.request_monotonic_end = TimePoint::Tick();
 		LogRequest(request, nullptr);
 		throw;
 	}
-	request.request_monotonic_end = TimePoint::Tick();
 	LogRequest(request, response ? response.get() : nullptr);
 	return response;
 }
@@ -551,9 +542,7 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 }
 
 static void ResetAttemptState(BaseRequest &request) {
-	request.have_time_to_fst_byte = false;
-	request.time_to_fst_byte_sec = 0;
-	request.bytes_received = 0;
+	request.metrics = {};
 }
 
 static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
@@ -704,24 +693,38 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
 	// Direct sends can reuse a request without entering the retry loop.
 	request.response_delivery.Reset();
-	switch (request.type) {
-	case RequestType::GET_REQUEST:
-		return Get(request.Cast<GetRequestInfo>());
-	case RequestType::PUT_REQUEST:
-		return Put(request.Cast<PutRequestInfo>());
-	case RequestType::HEAD_REQUEST:
-		return Head(request.Cast<HeadRequestInfo>());
-	case RequestType::DELETE_REQUEST:
-		return Delete(request.Cast<DeleteRequestInfo>());
-	case RequestType::POST_REQUEST:
-		return Post(request.Cast<PostRequestInfo>());
-	case RequestType::OPTIONS_REQUEST:
-		return Options(request.Cast<OptionsRequestInfo>());
-	case RequestType::PATCH_REQUEST:
-		return Patch(request.Cast<PatchRequestInfo>());
-	default:
-		throw InternalException("Unsupported request type");
+	ResetAttemptState(request);
+	request.metrics.start_time = Timestamp::GetCurrentTimestamp();
+	const auto start = TimePoint::Tick();
+	auto dispatch = [&]() {
+		switch (request.type) {
+		case RequestType::GET_REQUEST:
+			return Get(request.Cast<GetRequestInfo>());
+		case RequestType::PUT_REQUEST:
+			return Put(request.Cast<PutRequestInfo>());
+		case RequestType::HEAD_REQUEST:
+			return Head(request.Cast<HeadRequestInfo>());
+		case RequestType::DELETE_REQUEST:
+			return Delete(request.Cast<DeleteRequestInfo>());
+		case RequestType::POST_REQUEST:
+			return Post(request.Cast<PostRequestInfo>());
+		case RequestType::OPTIONS_REQUEST:
+			return Options(request.Cast<OptionsRequestInfo>());
+		case RequestType::PATCH_REQUEST:
+			return Patch(request.Cast<PatchRequestInfo>());
+		default:
+			throw InternalException("Unsupported request type");
+		}
+	};
+	unique_ptr<HTTPResponse> response;
+	try {
+		response = dispatch();
+	} catch (...) {
+		request.metrics.duration_us = start.ElapsedMicros();
+		throw;
 	}
+	request.metrics.duration_us = start.ElapsedMicros();
+	return response;
 }
 
 unique_ptr<HTTPResponse> HTTPClient::Patch(PatchRequestInfo &info) {
