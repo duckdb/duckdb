@@ -202,10 +202,13 @@ class ExtensionLinkageTest(unittest.TestCase):
             tpcds_libraries = libraries("tpcds_loadable_extension")
             self.assertIn("duckdb_cpp_api_loadable", tpcds_libraries)
             self.assertNotIn("duckdb_static", tpcds_libraries, tpcds_libraries)
+            core_functions_libraries = libraries("core_functions_loadable_extension")
+            self.assertEqual("duckdb_static" in core_functions_libraries, static_build, core_functions_libraries)
             test_libraries = libraries("test_loadable_extension")
-            self.assertEqual("duckdb_static" in test_libraries, static_build, test_libraries)
+            test_static_core = static_build and sys.platform == "win32"
+            self.assertEqual("duckdb_static" in test_libraries, test_static_core, test_libraries)
             for extension in ("core_functions_extension", "tpcds_extension"):
-                self.assertEqual(extension in test_libraries, static_build, test_libraries)
+                self.assertEqual(extension in test_libraries, test_static_core, test_libraries)
             test_archive = targets["test_extension"]["artifacts"][0]["path"].replace("\\", "/")
             self.assertEqual(test_libraries.replace("\\", "/").count(test_archive), 1, test_libraries)
             for name in ("test_loadable_extension", "duckdb_tests_loadable_extension"):
@@ -215,11 +218,11 @@ class ExtensionLinkageTest(unittest.TestCase):
                     for extension in ("core_functions_extension", "tpcds_extension"):
                         self.assertIn(extension, linked, f"{name}: {linked}")
                     self.assertNotIn("tools/shell/duckdb.lib", linked.replace("\\", "/"), f"{name}: {linked}")
-                elif name == "duckdb_tests_loadable_extension":
+                else:
                     for library in ("duckdb_static", "core_functions_extension", "parquet_extension"):
                         self.assertNotIn(library, linked, f"{name}: {linked}")
                     # libatomic is linked exactly when std::atomic<T>::is_lock_free() needs it and links with it
-                    if atomic_without_libatomic is not None:
+                    if name == "duckdb_tests_loadable_extension" and atomic_without_libatomic is not None:
                         needs_libatomic = not atomic_without_libatomic and bool(atomic_with_libatomic)
                         self.assertEqual("-latomic" in linked.split(), needs_libatomic, f"{name}: {linked}")
             target_names = {target["id"]: name for name, target in targets.items()}
@@ -258,7 +261,7 @@ class ExtensionLinkageTest(unittest.TestCase):
                     helpers_position = linked.index("test_helpers", prebuilt_position)
                     if (
                         name == "shell"
-                        or (name == "test_loadable_extension" and static_build)
+                        or (name == "test_loadable_extension" and test_static_core)
                         or sys.platform == "win32"
                     ):
                         self.assertLess(helpers_position, linked.rindex("duckdb_static"), linked)

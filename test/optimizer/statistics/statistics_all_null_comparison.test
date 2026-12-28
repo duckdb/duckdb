@@ -42,6 +42,12 @@ EXPLAIN SELECT count(*) FROM products WHERE (CASE WHEN version IS NOT NULL THEN 
 ----
 physical_plan	<REGEX>:.*EMPTY_RESULT.*
 
+# LIKE '%' becomes constant_or_null(true, ...), which folds to NULL here
+query II
+EXPLAIN SELECT count(*) FROM other WHERE (CASE WHEN x IS NOT NULL THEN NULL ELSE 'a' END) LIKE '%';
+----
+physical_plan	<REGEX>:.*EMPTY_RESULT.*
+
 query I
 SELECT count(*) FROM products WHERE split_part(version, '.', 1) <> '0';
 ----
