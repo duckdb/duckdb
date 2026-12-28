@@ -33,6 +33,16 @@ namespace duckdb {
 [[noreturn]] void ThrowAlpExceptionPositionOutOfRange(AlpConstants::EXCEPTION_POSITION_TYPE position,
                                                       idx_t vector_size);
 
+struct AlpSelectionRowAt {
+	const SelectionVector &sel;
+	idx_t sel_begin;
+	idx_t base_pos;
+
+	idx_t operator()(idx_t k) const {
+		return sel.get_index(sel_begin + k) - base_pos;
+	}
+};
+
 template <class T>
 struct AlpVectorState {
 public:
@@ -165,77 +175,150 @@ public:
 
 	// Using the metadata, we can avoid loading any of the data if we don't care about the vector at all
 	void SkipVector() {
+		D_ASSERT(VectorFinished());
 		D_ASSERT(total_value_count < count);
 		idx_t vector_size = MinValue((idx_t)AlpConstants::ALP_VECTOR_SIZE, count - total_value_count);
 		total_value_count += vector_size;
 	}
 
-	template <bool SKIP = false>
-	void LoadVector(T *value_buffer) {
-		vector_state.Reset();
-
-		auto vector_index = total_value_count / AlpConstants::ALP_VECTOR_SIZE;
-		auto vector_reader = GetVectorReader(vector_index);
-		idx_t vector_size = MinValue((idx_t)AlpConstants::ALP_VECTOR_SIZE, (count - total_value_count));
-
-		// Load the vector data
-		auto v_exponent = vector_reader.template Read<AlpConstants::EXPONENT_TYPE>();
-
-		const bool uncompressed_mode = v_exponent == AlpConstants::UNCOMPRESSED_MODE_SENTINEL;
-		if (uncompressed_mode) {
-			const idx_t value_buffer_copy_size = sizeof(T) * vector_size;
-			if (!SKIP) {
-				// Read uncompressed values
-				vector_reader.ReadBytesInto(data_ptr_cast(value_buffer), value_buffer_copy_size);
-			} else {
-				vector_reader.Skip(value_buffer_copy_size);
-			}
-			return;
-		}
-		if (v_exponent > AlpTypedConstants<T>::MAX_EXPONENT) {
-			ThrowAlpExponentOutOfRange(v_exponent, AlpTypedConstants<T>::MAX_EXPONENT);
-		}
-		auto v_factor = vector_reader.template Read<AlpConstants::FACTOR_TYPE>();
-		auto exceptions_count = vector_reader.template Read<AlpConstants::EXCEPTIONS_COUNT_TYPE>();
-		auto frame_of_reference = vector_reader.template Read<AlpConstants::FRAME_OF_REFERENCE_TYPE>();
-		auto bit_width = vector_reader.template Read<AlpConstants::BIT_WIDTH_TYPE>();
-
-		if (exceptions_count > vector_size) {
-			ThrowAlpExceptionCountOutOfRange(exceptions_count, vector_size);
-		}
-		if (v_factor > v_exponent) {
-			ThrowAlpFactorOutOfRange(v_factor, v_exponent);
-		}
-		if (bit_width > AlpConstants::MAX_BIT_WIDTH) {
-			ThrowAlpBitWidthOutOfRange(bit_width);
-		}
-
-		auto bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, bit_width);
-		auto for_encoded = vector_reader.ReadBytes(bp_size);
-
+	struct AlpVectorData {
+		idx_t vector_size = 0;
+		AlpConstants::EXPONENT_TYPE exponent = 0;
+		AlpConstants::FACTOR_TYPE factor = 0;
+		AlpConstants::EXCEPTIONS_COUNT_TYPE exceptions_count = 0;
+		AlpConstants::FRAME_OF_REFERENCE_TYPE frame_of_reference = 0;
+		AlpConstants::BIT_WIDTH_TYPE bit_width = 0;
+		const_data_ptr_t data = nullptr;
 		const_data_ptr_t exceptions = nullptr;
 		const_data_ptr_t exceptions_positions = nullptr;
-		if (exceptions_count > 0) {
-			exceptions = vector_reader.ReadBytes(exceptions_count * sizeof(T)).data();
-			exceptions_positions =
-			    vector_reader.ReadBytes(exceptions_count * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE)).data();
 
-			//! The exception positions index into the decoded vector, so they must stay within its bounds
-			for (idx_t i = 0; i < exceptions_count; i++) {
+		bool IsUncompressed() const {
+			return exponent == AlpConstants::UNCOMPRESSED_MODE_SENTINEL;
+		}
+	};
+
+	AlpVectorData ReadVectorData() const {
+		D_ASSERT(VectorFinished());
+		D_ASSERT(total_value_count < count);
+		auto vector_index = total_value_count / AlpConstants::ALP_VECTOR_SIZE;
+		auto vector_reader = GetVectorReader(vector_index);
+		idx_t vector_size = MinValue<idx_t>(AlpConstants::ALP_VECTOR_SIZE, count - total_value_count);
+
+		AlpVectorData result;
+		result.vector_size = vector_size;
+		result.exponent = vector_reader.template Read<AlpConstants::EXPONENT_TYPE>();
+		if (result.IsUncompressed()) {
+			result.data = vector_reader.ReadBytes(sizeof(T) * vector_size).data();
+			return result;
+		}
+		if (result.exponent > AlpTypedConstants<T>::MAX_EXPONENT) {
+			ThrowAlpExponentOutOfRange(result.exponent, AlpTypedConstants<T>::MAX_EXPONENT);
+		}
+		result.factor = vector_reader.template Read<AlpConstants::FACTOR_TYPE>();
+		result.exceptions_count = vector_reader.template Read<AlpConstants::EXCEPTIONS_COUNT_TYPE>();
+		result.frame_of_reference = vector_reader.template Read<AlpConstants::FRAME_OF_REFERENCE_TYPE>();
+		result.bit_width = vector_reader.template Read<AlpConstants::BIT_WIDTH_TYPE>();
+
+		if (result.exceptions_count > vector_size) {
+			ThrowAlpExceptionCountOutOfRange(result.exceptions_count, vector_size);
+		}
+		if (result.factor > result.exponent) {
+			ThrowAlpFactorOutOfRange(result.factor, result.exponent);
+		}
+		if (result.bit_width > AlpConstants::MAX_BIT_WIDTH) {
+			ThrowAlpBitWidthOutOfRange(result.bit_width);
+		}
+
+		auto bp_size = BitpackingPrimitives::GetRequiredSize(vector_size, result.bit_width);
+		result.data = vector_reader.ReadBytes(bp_size).data();
+
+		if (result.exceptions_count > 0) {
+			result.exceptions = vector_reader.ReadBytes(result.exceptions_count * sizeof(T)).data();
+			result.exceptions_positions =
+			    vector_reader.ReadBytes(result.exceptions_count * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE)).data();
+
+			// Exception positions index into the decoded vector, so validate them against vector_size.
+			for (idx_t i = 0; i < result.exceptions_count; i++) {
 				auto pos = Load<AlpConstants::EXCEPTION_POSITION_TYPE>(
-				    exceptions_positions + i * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE));
+				    result.exceptions_positions + i * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE));
 				if (pos >= vector_size) {
 					ThrowAlpExceptionPositionOutOfRange(pos, vector_size);
 				}
 			}
 		}
+		return result;
+	}
 
-		// Decode all the vector values to the specified 'value_buffer'
-		if (!SKIP) {
-			alp::AlpDecompression<T>::Decompress(for_encoded.data(), value_buffer, vector_size, v_factor, v_exponent,
-			                                     exceptions_count, exceptions, exceptions_positions, frame_of_reference,
-			                                     bit_width);
+	template <bool SKIP = false>
+	void LoadVector(T *value_buffer) {
+		vector_state.Reset();
+		auto vec = ReadVectorData();
+		if constexpr (SKIP) {
+			return;
 		}
+		if (vec.IsUncompressed()) {
+			memcpy(value_buffer, vec.data, sizeof(T) * vec.vector_size);
+			return;
+		}
+		alp::AlpDecompression<T>::Decompress(vec.data, value_buffer, vec.vector_size, vec.factor, vec.exponent,
+		                                     vec.exceptions_count, vec.exceptions, vec.exceptions_positions,
+		                                     vec.frame_of_reference, vec.bit_width);
+	}
+
+	void SelectFullVector(T *values, AlpSelectionRowAt row_at, idx_t sel_count) {
+		D_ASSERT(VectorFinished());
+		D_ASSERT(total_value_count < count);
+		auto vec = ReadVectorData();
+		if (vec.IsUncompressed()) {
+			for (idx_t i = 0; i < sel_count; i++) {
+				const idx_t row = row_at(i);
+				D_ASSERT(row < vec.vector_size);
+				values[i] = Load<T>(vec.data + row * sizeof(T));
+			}
+		} else {
+			alp::AlpDecompression<T>::DecompressSelect(vec.data, values, vec.vector_size, vec.factor, vec.exponent,
+			                                           vec.exceptions_count, vec.exceptions, vec.exceptions_positions,
+			                                           vec.frame_of_reference, vec.bit_width, row_at, sel_count);
+		}
+		total_value_count += vec.vector_size;
+	}
+
+	void SelectInVector(T *values, idx_t slice_count, AlpSelectionRowAt row_at, idx_t sel_count, bool select_all) {
+		D_ASSERT(slice_count > 0);
+		D_ASSERT(slice_count <= LeftInVector());
+		D_ASSERT(slice_count <= count - total_value_count);
+		const idx_t vector_size = MinValue<idx_t>(AlpConstants::ALP_VECTOR_SIZE, count - total_value_count);
+		const bool full_vector = VectorFinished() && slice_count == vector_size;
+
+		if (sel_count == 0) {
+			if (full_vector) {
+				SkipVector();
+			} else {
+				ScanVector<T, true>(nullptr, slice_count);
+			}
+			return;
+		}
+		if (select_all) {
+			ScanVector<T>(values, slice_count);
+			return;
+		}
+		if (full_vector) {
+			SelectFullVector(values, row_at, sel_count);
+			return;
+		}
+		if (VectorFinished()) {
+			LoadVector<false>(vector_state.GetDecodedValues());
+		}
+		D_ASSERT(vector_state.decoded_values);
+		D_ASSERT(vector_state.index == total_value_count % AlpConstants::ALP_VECTOR_SIZE);
+		const auto *decoded = vector_state.decoded_values.get() + vector_state.index;
+		for (idx_t i = 0; i < sel_count; i++) {
+			const idx_t row = row_at(i);
+			D_ASSERT(row < slice_count);
+			values[i] = decoded[row];
+		}
+		vector_state.index += slice_count;
+		total_value_count += slice_count;
 	}
 
 public:
@@ -308,6 +391,50 @@ void AlpSkip(ColumnSegment &segment, ColumnScanState &state, idx_t skip_count) {
 template <class T>
 void AlpScan(ColumnSegment &segment, ColumnScanState &state, idx_t scan_count, Vector &result) {
 	AlpScanPartial<T>(segment, state, scan_count, result, 0);
+}
+
+template <class T>
+void AlpSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count, Vector &result,
+               const SelectionVector &sel, idx_t sel_count, idx_t result_offset, ScanVectorType scan_type) {
+	auto &scan_state = state.scan_state->Cast<AlpScanState<T>>();
+	D_ASSERT(scan_state.total_value_count <= scan_state.count);
+	D_ASSERT(vector_count <= scan_state.count - scan_state.total_value_count);
+
+	result.SetVectorType(VectorType::FLAT_VECTOR);
+	auto result_data = FlatVector::GetDataMutable<T>(result) + result_offset;
+
+	idx_t pos = 0;
+	idx_t picked = 0;
+	idx_t prev_idx = 0;
+	while (pos < vector_count) {
+		const idx_t n = MinValue<idx_t>(vector_count - pos, scan_state.LeftInVector());
+		const idx_t begin = picked;
+		bool contiguous = true;
+		while (picked < sel_count) {
+			const idx_t idx = sel.get_index(picked);
+			if (idx < prev_idx) {
+				InternalException::Throw("Error in AlpSelect - selection vector indices are not ordered");
+			}
+			D_ASSERT(idx < vector_count);
+			if (idx >= pos + n) {
+				break;
+			}
+			if (idx != pos + (picked - begin)) {
+				contiguous = false;
+			}
+			prev_idx = idx;
+			picked++;
+		}
+
+		const idx_t slice_sel_count = picked - begin;
+		const AlpSelectionRowAt row_at {sel, begin, pos};
+		scan_state.SelectInVector(result_data + begin, n, row_at, slice_sel_count, contiguous && slice_sel_count == n);
+		pos += n;
+	}
+	D_ASSERT(picked == sel_count);
+	if (scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR) {
+		FlatVector::SetSize(result, sel_count);
+	}
 }
 
 } // namespace duckdb

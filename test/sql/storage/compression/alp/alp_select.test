@@ -1,0 +1,436 @@
+# name: test/sql/storage/compression/alp/alp_select.test
+# description: Test selective scans (Select) on ALP-compressed DOUBLE and FLOAT columns
+# group: [alp]
+
+load {TEST_DIR}/test_alp_select.db
+
+# 10,500 rows = 5 full 2,048-row vectors + 1 final short 260-row vector
+statement ok
+SET force_compression = 'uncompressed'
+
+statement ok
+CREATE TABLE ref_tbl AS
+SELECT
+	i,
+	(i % 2048)::INTEGER AS k,
+	(i % 3)::INTEGER AS m3,
+	(i % 137)::INTEGER AS m137,
+	((i * 37) % 10000 - 5000)::DOUBLE / 100.0 AS d_clean,
+	((i * 29) % 4000 - 2000)::FLOAT / 100.0 AS f_clean,
+	CASE
+		WHEN i % 257 = 0 THEN 'NaN'::DOUBLE
+		WHEN i % 257 = 1 THEN 'Infinity'::DOUBLE
+		WHEN i % 257 = 2 THEN '-Infinity'::DOUBLE
+		WHEN i % 257 = 3 THEN '-0.0'::DOUBLE
+		WHEN i % 257 = 4 THEN '0.0'::DOUBLE
+		WHEN i % 257 = 5 THEN 1e200::DOUBLE
+		WHEN i % 1024 IN (0, 1023) THEN -1e200::DOUBLE
+		ELSE ((i * 19) % 8000 - 4000)::DOUBLE / 100.0
+	END AS d_exc,
+	CASE
+		WHEN i % 257 = 0 THEN 'NaN'::FLOAT
+		WHEN i % 257 = 1 THEN 'Infinity'::FLOAT
+		WHEN i % 257 = 2 THEN '-Infinity'::FLOAT
+		WHEN i % 257 = 3 THEN '-0.0'::FLOAT
+		WHEN i % 257 = 4 THEN '0.0'::FLOAT
+		WHEN i % 257 = 5 THEN 1e30::FLOAT
+		WHEN i % 1024 IN (0, 1023) THEN -1e30::FLOAT
+		ELSE ((i * 19) % 8000 - 4000)::FLOAT / 100.0
+	END AS f_exc,
+	CASE
+		WHEN i % 7 = 0 THEN NULL
+		WHEN i % 113 = 0 THEN 'Infinity'::DOUBLE
+		ELSE ((i * 13) % 5000 - 2500)::DOUBLE / 10.0
+	END AS d_null,
+	CASE
+		WHEN i % 7 = 0 THEN NULL
+		WHEN i % 113 = 0 THEN '-Infinity'::FLOAT
+		ELSE ((i * 13) % 5000 - 2500)::FLOAT / 10.0
+	END AS f_null,
+	CASE WHEN i >= 1024 AND i % 97 = 0 THEN 1e200::DOUBLE ELSE 42.5::DOUBLE END AS d_const,
+	CASE WHEN i >= 1024 AND i % 97 = 0 THEN 1e30::FLOAT ELSE 42.5::FLOAT END AS f_const,
+	sqrt((i + 2)::DOUBLE) AS d_uncomp,
+	sqrt((i + 2)::DOUBLE)::FLOAT AS f_uncomp
+FROM range(10500) t(i);
+
+# Multi-segment table (> 256 KiB of ALP data splits both DOUBLE and FLOAT across segments)
+statement ok
+CREATE TABLE ref_multi AS
+SELECT i, (i % 251)::INTEGER AS m, sqrt((i + 3)::DOUBLE) AS d_val, sqrt((i + 3)::DOUBLE)::FLOAT AS f_val
+FROM range(100000) t(i);
+
+statement ok
+SET force_compression = 'alp'
+
+statement ok
+CREATE TABLE alp_tbl AS SELECT * FROM ref_tbl;
+
+statement ok
+CREATE TABLE alp_multi AS SELECT * FROM ref_multi;
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT compression
+FROM pragma_storage_info('alp_tbl')
+WHERE lower(segment_type) IN ('double', 'float') AND compression != 'ALP';
+----
+
+query I
+SELECT compression
+FROM pragma_storage_info('alp_tbl')
+WHERE segment_type = 'VALIDITY' AND compression NOT IN ('Constant', 'Uncompressed');
+----
+
+query I
+SELECT compression
+FROM pragma_storage_info('alp_multi')
+WHERE lower(segment_type) IN ('double', 'float') AND compression != 'ALP';
+----
+
+query I
+SELECT compression
+FROM pragma_storage_info('alp_multi')
+WHERE segment_type = 'VALIDITY' AND compression NOT IN ('Constant', 'Uncompressed');
+----
+
+query I
+SELECT column_name
+FROM pragma_storage_info('alp_multi')
+WHERE lower(segment_type) IN ('double', 'float')
+GROUP BY column_name
+HAVING count(*) < 2;
+----
+
+# 1. Clustered selection in first 1,024-row ALP vector only (skips second vector)
+query ITTTTTTTTTT nosort q1
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k BETWEEN 128 AND 159
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q1
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k BETWEEN 128 AND 159
+ORDER BY i;
+----
+
+# 2. Clustered selection in second 1,024-row ALP vector only (skips first vector)
+query ITTTTTTTTTT nosort q2
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k BETWEEN 1100 AND 1131
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q2
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k BETWEEN 1100 AND 1131
+ORDER BY i;
+----
+
+# 3. Straddling the 1,024-row ALP vector boundary
+query ITTTTTTTTTT nosort q3
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k BETWEEN 1008 AND 1039
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q3
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k BETWEEN 1008 AND 1039
+ORDER BY i;
+----
+
+# 4. Exact ALP vector boundary rows (0, 1023, 1024, 2047)
+query ITTTTTTTTTT nosort q4
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k IN (0, 1023, 1024, 2047)
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q4
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k IN (0, 1023, 1024, 2047)
+ORDER BY i;
+----
+
+# 5. Contiguous full first half (direct ScanVector fast path + skip second vector)
+query ITTTTTTTTTT nosort q5
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k < 1024
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q5
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k < 1024
+ORDER BY i;
+----
+
+# 6. Contiguous full second half (skip first vector + direct ScanVector fast path)
+query ITTTTTTTTTT nosort q6
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k >= 1024
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q6
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k >= 1024
+ORDER BY i;
+----
+
+# 7. Scattered sparse selection including the final short 260-row vector
+query ITTTTTTTTTT nosort q7
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE m137 = 0 OR i = 10499
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q7
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE m137 = 0 OR i = 10499
+ORDER BY i;
+----
+
+# 8. Dense non-contiguous selection (~67% selectivity -> >50% Scan + Slice fallback)
+query ITTTTTTTTTT nosort q8
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE m3 != 0
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q8
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE m3 != 0
+ORDER BY i;
+----
+
+# 8b. Scattered ~33% selection across all 32-row groups (AlpSelect dense UnPackBufferWithFrame path)
+query ITTTTTTTTTT nosort q8b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE m3 = 0
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q8b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE m3 = 0
+ORDER BY i;
+----
+
+# 9. Bimodal selection spanning the vector across only 2 bitpacking groups (sparse gather path)
+query ITTTTTTTTTT nosort q9a
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k < 16 OR k BETWEEN 1008 AND 1023
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q9a
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k < 16 OR k BETWEEN 1008 AND 1023
+ORDER BY i;
+----
+
+# 10. Medium scattered selection (10% uniform across all groups -> dense fallback path)
+query ITTTTTTTTTT nosort q9b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE i % 10 = 0
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q9b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE i % 10 = 0
+ORDER BY i;
+----
+
+# 11. Clustered ~29% selection within a single ALP vector (sparse gather across 10 of 32 groups)
+query ITTTTTTTTTT nosort q9d
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE k BETWEEN 100 AND 399
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q9d
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE k BETWEEN 100 AND 399
+ORDER BY i;
+----
+
+# 12. Contiguous full selection of the final short 260-row vector
+query ITTTTTTTTTT nosort q9c
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM ref_tbl
+WHERE i >= 10240
+ORDER BY i;
+----
+
+query ITTTTTTTTTT nosort q9c
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR, d_exc::VARCHAR, f_exc::VARCHAR,
+       d_null::VARCHAR, f_null::VARCHAR, d_const::VARCHAR, f_const::VARCHAR,
+       d_uncomp::VARCHAR, f_uncomp::VARCHAR
+FROM alp_tbl
+WHERE i >= 10240
+ORDER BY i;
+----
+
+# 13. Zero hits
+query I
+SELECT count(*) FROM alp_tbl WHERE i = -1;
+----
+0
+
+# 14. Cross-segment selection with non-zero result_offset and unaligned segment boundaries
+query ITT nosort q10
+SELECT i, d_val::VARCHAR, f_val::VARCHAR
+FROM ref_multi
+WHERE m = 0
+ORDER BY i;
+----
+
+query ITT nosort q10
+SELECT i, d_val::VARCHAR, f_val::VARCHAR
+FROM alp_multi
+WHERE m = 0
+ORDER BY i;
+----
+
+# 15. Multi-column row filter consuming compact ALP Select output
+query ITT nosort q10b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR
+FROM ref_tbl
+WHERE k BETWEEN 128 AND 159 AND d_clean + k > 150
+ORDER BY i;
+----
+
+query ITT nosort q10b
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR
+FROM alp_tbl
+WHERE k BETWEEN 128 AND 159 AND d_clean + k > 150
+ORDER BY i;
+----
+
+# 16. All-NULL ALP columns (Constant all-null validity + AlpSelect)
+statement ok
+SET force_compression = 'alp'
+
+statement ok
+CREATE TABLE alp_all_null AS
+SELECT i, (i % 2048)::INTEGER AS k, NULL::DOUBLE AS d_val, NULL::FLOAT AS f_val
+FROM range(4096) t(i);
+
+statement ok
+CHECKPOINT
+
+restart
+
+query III
+SELECT count(*), count(d_val), count(f_val)
+FROM alp_all_null
+WHERE k BETWEEN 128 AND 159;
+----
+64	0	0
+
+# 17. Partial vector / unaligned offset via UPDATE (FetchBaseRows -> SelectVector) and post-update fallback
+# Includes both unaligned start (5..2047) and vector-aligned partial window (4096..5000).
+statement ok
+UPDATE ref_tbl
+SET d_clean = d_clean + 1.0, f_clean = f_clean + 1.0
+WHERE i IN (5, 500, 1023, 1024, 1500, 2047, 4096, 4500, 5000, 10499);
+
+statement ok
+UPDATE alp_tbl
+SET d_clean = d_clean + 1.0, f_clean = f_clean + 1.0
+WHERE i IN (5, 500, 1023, 1024, 1500, 2047, 4096, 4500, 5000, 10499);
+
+query ITT nosort q11
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR
+FROM ref_tbl
+WHERE i % 500 = 0 OR i IN (5, 1023, 1024, 2047, 4096, 10499)
+ORDER BY i;
+----
+
+query ITT nosort q11
+SELECT i, d_clean::VARCHAR, f_clean::VARCHAR
+FROM alp_tbl
+WHERE i % 500 = 0 OR i IN (5, 1023, 1024, 2047, 4096, 10499)
+ORDER BY i;
+----

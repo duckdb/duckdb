@@ -417,6 +417,95 @@ struct AlpDecompression {
 			output[pos] = Load<T>(exceptions + i * sizeof(T));
 		}
 	}
+
+	template <class ROW_AT>
+	static bool IsDenseSelection(idx_t vector_size, ROW_AT row_at, idx_t sel_count) {
+		D_ASSERT(sel_count > 0);
+		// Scattered selection touching many 32-value groups is cheaper to unpack sequentially than via UnPackGather.
+		static constexpr idx_t SCATTER_DENSE_FRACTION = 16;
+		if (sel_count * SCATTER_DENSE_FRACTION < vector_size || (row_at(sel_count - 1) - row_at(0)) * 2 < vector_size) {
+			return false;
+		}
+		auto group_of = [&](idx_t k) {
+			return row_at(k) / BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+		};
+		return group_of(0) < group_of(sel_count / 3) && group_of(sel_count / 3) < group_of(2 * sel_count / 3) &&
+		       group_of(2 * sel_count / 3) < group_of(sel_count - 1);
+	}
+
+	//! Selectively decompresses rows at non-decreasing indices row_at(0..sel_count) in [0, vector_size).
+	template <class ROW_AT>
+	static void DecompressSelect(const_data_ptr_t for_encoded, T *output, idx_t vector_size,
+	                             AlpConstants::FACTOR_TYPE vector_factor, AlpConstants::EXPONENT_TYPE vector_exponent,
+	                             AlpConstants::EXCEPTIONS_COUNT_TYPE exceptions_count, const_data_ptr_t exceptions,
+	                             const_data_ptr_t exceptions_positions,
+	                             AlpConstants::FRAME_OF_REFERENCE_TYPE frame_of_reference,
+	                             AlpConstants::BIT_WIDTH_TYPE bit_width, ROW_AT row_at, idx_t sel_count) {
+		D_ASSERT(vector_size <= AlpConstants::ALP_VECTOR_SIZE);
+		if (sel_count == 0) {
+			return;
+		}
+		AlpEncodingIndices encoding_indices = {vector_exponent, vector_factor};
+		if (bit_width == 0) {
+			T decoded_value =
+			    alp::AlpCompression<T, true>::DecodeValue(static_cast<int64_t>(frame_of_reference), encoding_indices);
+			for (idx_t i = 0; i < sel_count; i++) {
+				output[i] = decoded_value;
+			}
+		} else {
+			uint64_t for_decoded[AlpConstants::ALP_VECTOR_SIZE];
+			if (sel_count >= vector_size || IsDenseSelection(vector_size, row_at, sel_count)) {
+				BitpackingPrimitives::UnPackBufferWithFrame<uint64_t>(data_ptr_cast(for_decoded), for_encoded,
+				                                                      vector_size, bit_width, frame_of_reference);
+				for (idx_t i = 0; i < sel_count; i++) {
+					output[i] = alp::AlpCompression<T, true>::DecodeValue(static_cast<int64_t>(for_decoded[row_at(i)]),
+					                                                      encoding_indices);
+				}
+			} else {
+				const idx_t total_groups = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(vector_size) /
+				                           BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+				BitpackingPrimitives::UnPackGather<uint64_t>(for_decoded, for_encoded, total_groups, bit_width,
+				                                             frame_of_reference, row_at, 0, sel_count);
+				for (idx_t i = 0; i < sel_count; i++) {
+					output[i] = alp::AlpCompression<T, true>::DecodeValue(static_cast<int64_t>(for_decoded[i]),
+					                                                      encoding_indices);
+				}
+			}
+		}
+
+		if (exceptions_count == 0) {
+			return;
+		}
+
+		const idx_t first_row = row_at(0);
+		const idx_t last_row = row_at(sel_count - 1);
+		idx_t sel_idx = 0;
+		idx_t cur_row = first_row;
+		idx_t prev_exc_pos = 0;
+		for (idx_t i = 0; i < exceptions_count; i++) {
+			auto exc_pos = Load<AlpConstants::EXCEPTION_POSITION_TYPE>(
+			    exceptions_positions + i * sizeof(AlpConstants::EXCEPTION_POSITION_TYPE));
+			// Reset the merge cursor if a corrupted vector stores exception positions out of order.
+			if (exc_pos < prev_exc_pos) {
+				sel_idx = 0;
+				cur_row = first_row;
+			}
+			prev_exc_pos = exc_pos;
+			if (exc_pos < cur_row || exc_pos > last_row) {
+				continue;
+			}
+			while (cur_row < exc_pos) {
+				D_ASSERT(sel_idx + 1 < sel_count);
+				cur_row = row_at(++sel_idx);
+			}
+			if (cur_row == exc_pos) {
+				auto exc_val = Load<T>(exceptions + i * sizeof(T));
+				for (idx_t s = sel_idx; s < sel_count && row_at(s) == exc_pos; s++) {
+					output[s] = exc_val;
+				}
+			}
+		}
+	}
 };
 
 } // namespace alp

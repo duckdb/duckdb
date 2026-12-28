@@ -142,6 +142,11 @@ void StandardColumnData::Select(TransactionData transaction, idx_t vector_index,
 		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
 		return;
 	}
+	// Above 50% selectivity no full 1,024-row ALP vector can be skipped; sequential SIMD decode + Slice is faster.
+	if (compression->type == CompressionType::COMPRESSION_ALP && sel_count * 2 > target_count) {
+		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+		return;
+	}
 	SelectVector(state, result, target_count, sel, sel_count, scan_type);
 	validity->SelectVector(state.child_states[0], result, target_count, sel, sel_count, scan_type);
 }
