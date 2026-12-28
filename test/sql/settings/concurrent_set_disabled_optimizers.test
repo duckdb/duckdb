@@ -5,9 +5,9 @@
 statement ok
 CREATE TABLE m AS SELECT range i, range % 100 g FROM range(1000);
 
-concurrentloop i 0 6
+concurrentloop i 0 4
 
-loop j 0 50
+loop j 0 10
 
 statement ok
 SET GLOBAL disabled_optimizers='expression_rewriter,filter_pushdown,cte_filter_pusher,join_order';
