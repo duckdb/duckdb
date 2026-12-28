@@ -702,7 +702,8 @@ static void RetainCheckConstraintColumns(const LogicalUpdate &update, vector<boo
 				continue;
 			}
 			auto &check = constraint->Cast<BoundCheckConstraint>();
-			// Folded session/variable CHECKs (e.g. getvariable) are skipped for self-assignments, matching unassigned columns.
+			// Folded session/variable CHECKs (e.g. getvariable) are skipped for self-assignments, matching unassigned
+			// columns.
 			bool retain = check.expression && (check.expression->IsVolatile() || check.expression->RequiresRebind());
 			if (!retain && check.bound_columns.size() > 1) {
 				for (idx_t column_idx = 0; column_idx < update.columns.size(); column_idx++) {
