@@ -1994,25 +1994,25 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		bool cast_errored = false;
 		if (result.quoted && !result.comment) {
+			if (over_buffer_string.size() < result.quoted_position + extra_delimiter_bytes) {
+				throw InternalException(
+				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
+			}
+			// the closing quote and the spaces behind it are in front of the extra delimiter bytes
+			const idx_t value_end = over_buffer_string.size() - extra_delimiter_bytes;
+			removed_extra_delimiter_bytes = true;
 			idx_t length;
 			if (file_ended && result.FileEndsInOpenValue()) {
 				// the value left open has no closing quote to remove
 				length = OpenQuotedValueSize(over_buffer_string.c_str() + result.quoted_position,
-				                             over_buffer_string.size() - result.quoted_position, result.state_machine);
+				                             value_end - result.quoted_position, result.state_machine);
 			} else {
-				length = over_buffer_string.size() - 1 - result.quoted_position;
+				length = value_end - 1 - result.quoted_position;
 				while (length > 0 && result.ignore_empty_values &&
 				       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
 					length--;
 				}
 			}
-			// remove the extra delimiter bytes before removing escapes, which can change the length of the value
-			if (extra_delimiter_bytes > length) {
-				throw InternalException(
-				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
-			}
-			length -= extra_delimiter_bytes;
-			removed_extra_delimiter_bytes = true;
 			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
 			if (result.escaped) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {

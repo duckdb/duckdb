@@ -1,0 +1,31 @@
+# name: test/sql/copy/csv/multidelimiter/test_quoted_value_buffer_boundary.test
+# description: Quoted values followed by spaces and a delimiter of several bytes that is split between two buffers
+# group: [multidelimiter]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('one||"two" ||three'), ('"four"||"five" ||"six" '), ('"a""b"||"c||d" ||e'), ('seven||eight||nine')) t(line)) TO '{TEST_DIR}/multi_byte_quoted.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+loop buffer_size 24 80
+
+query III rowsort
+SELECT * FROM read_csv('{TEST_DIR}/multi_byte_quoted.csv', auto_detect = false, header = false, delim = '||', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size = {buffer_size});
+----
+a"b	c||d	e
+four	five	six
+one	two	three
+seven	eight	nine
+
+endloop
+
+# an empty quoted value is shorter than the extra bytes of the delimiter
+statement ok
+COPY (SELECT '""|  x' FROM range(20)) TO '{TEST_DIR}/multi_byte_empty_quoted.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+loop buffer_size 8 20
+
+query II
+SELECT count(*) FILTER (a = ''), count(*) FILTER (b = 'x') FROM read_csv('{TEST_DIR}/multi_byte_empty_quoted.csv', auto_detect = false, header = false, delim = '|  ', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, nullstr = 'NULL', buffer_size = {buffer_size});
+----
+20	20
+
+endloop
