@@ -1,4 +1,4 @@
-# name: test/sql/copy/partitioned/partitioned_write_backpressure.test
+# name: test/sql/copy/partitioned/partitioned_write_backpressure.test_slow
 # description: Partitioned COPY bounds the next input run while a flush is active
 # group: [partitioned]
 
