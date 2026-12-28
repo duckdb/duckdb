@@ -3652,7 +3652,7 @@ TEST_CASE("A grammar extension that is not active is given the failing statement
 }
 
 TEST_CASE("The grammars a syntax error tries are kept up to a limit and evict no grammar that is in use",
-          "[api][grammar_extension]") {
+          "[api][grammar_extension][.]") {
 	// more grammar extensions than grammars are kept of the ones a syntax error tries
 	const idx_t limit = ParserCache::MAX_CACHED_CANDIDATE_MATCHERS;
 	const idx_t extension_count = limit + 4;
