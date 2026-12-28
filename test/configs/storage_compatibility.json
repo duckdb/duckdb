@@ -185,6 +185,7 @@
         "test/sql/storage/types/variant/index_fetch.test",
         "test/sql/storage/types/variant/null_tests.test_slow",
         "test/sql/storage/types/variant/test_all_types.test",
+        "test/sql/storage/types/variant/test_all_types_matrix.test_slow",
         "test/sql/storage/types/variant/test_all_types_single_table.test",
         "test/sql/storage/types/variant/test_all_types_variant.test",
         "test/sql/storage/types/variant/tpcds_sf1.test_slow",
