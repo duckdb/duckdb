@@ -1,3 +1,4 @@
+#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -636,9 +637,12 @@ void BaseStatistics::Verify(const Vector &vector, idx_t count) const {
 
 //! Sets the (empty) child statistics of a constant list or array from its elements
 static void SetElementStats(BaseStatistics &child_stats, const vector<Value> &elements) {
-	// numeric bounds are accumulated without building statistics for each element
+	// numeric and string bounds are accumulated without building statistics for each element
 	if (child_stats.GetStatsType() == StatisticsType::NUMERIC_STATS) {
 		return NumericStats::FromConstants(child_stats, elements);
+	}
+	if (child_stats.GetStatsType() == StatisticsType::STRING_STATS) {
+		return StringStats::FromConstants(child_stats, elements);
 	}
 	for (auto &element : elements) {
 		child_stats.Merge(BaseStatistics::FromConstant(element));

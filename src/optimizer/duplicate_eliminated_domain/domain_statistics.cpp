@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_statistics.hpp"
+#include "duckdb/function/aggregate_state.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_analysis.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_cost_model.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"

@@ -8,7 +8,9 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/common/enums/order_type.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {

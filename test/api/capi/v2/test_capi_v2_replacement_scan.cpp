@@ -680,21 +680,31 @@ TEST_CASE("V2 replacement scan: a prepared collection claim caches its borrow", 
 	REQUIRE(duckdb_v2_prepared_statement_create(fx.conn, stmt, false, &prepared, nullptr) == DUCKDB_V2_ERROR_NONE);
 	duckdb_v2_sql_statement_destroy(&stmt);
 
-	// A collection claim reads no database, so nothing invalidates the plan: it is reused,
-	// which means the scan callback is NOT consulted again and the plan keeps the borrow it
-	// took at prepare time.
+	// A collection claim reads no database, so under the same search path the plan is reused.
+	// The scan callback is NOT consulted again and the plan keeps the borrow it took at prepare time.
 	bool reuses = false;
 	REQUIRE(duckdb_v2_prepared_statement_reuses_plan(prepared, &reuses, nullptr) == DUCKDB_V2_ERROR_NONE);
 	REQUIRE(reuses);
 
+	auto other = ReplMakeCollection(fx.factory, {30, 40, 50});
+	registry.collection = other;
 	duckdb_v2_result_handle r = nullptr;
 	REQUIRE(duckdb_v2_prepared_statement_execute(prepared, nullptr, nullptr, nullptr, 0, &r, nullptr) ==
 	        DUCKDB_V2_ERROR_NONE);
 	REQUIRE(DrainRowCount(r) == 2);
 	duckdb_v2_result_destroy(&r);
 
+	// A change of the search path resolves the name again, so the callback is consulted and its new claim is read
+	ExecSQL(fx.conn, "CREATE SCHEMA s");
+	ExecSQL(fx.conn, "SET schema = 's'");
+	REQUIRE(duckdb_v2_prepared_statement_execute(prepared, nullptr, nullptr, nullptr, 0, &r, nullptr) ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(DrainRowCount(r) == 3);
+	duckdb_v2_result_destroy(&r);
+
 	duckdb_v2_prepared_statement_destroy(&prepared);
 	duckdb_v2_column_data_collection_destroy(&cdc);
+	duckdb_v2_column_data_collection_destroy(&other);
 }
 
 TEST_CASE("V2 replacement scan: empty collection binds and yields no rows", "[capi_v2][replacement_scan]") {

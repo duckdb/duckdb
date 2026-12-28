@@ -24,7 +24,7 @@
         "name": "mode",
         "parameters": "x",
         "description": "Returns the most frequent value for the values within x. NULL values are ignored.",
-        "example": "",
+        "example": "mode(l_shipmode)",
         "type": "aggregate_function_set"
     },
     {

@@ -187,3 +187,15 @@ query II
 SELECT signbit(s.child_stats.min::DOUBLE), signbit(s.child_stats.max::DOUBLE) FROM (SELECT STATS([-('NaN'::DOUBLE)]) s)
 ----
 true	true
+
+# string bounds of a constant list are exact, skip NULL elements and have no total string length
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.total_string_length FROM (SELECT STATS(['abcdefghijklmnop', NULL, 'abcdefghijklmnoq']) s)
+----
+abcdefghijklmnop	abcdefghijklmnoq	NULL
+
+# a bound is exact up to 100000 bytes and truncated above, the NULLs and lengths come from the full elements
+query IIII
+SELECT length(e.child_stats.max::VARCHAR), length(t.child_stats.max::VARCHAR), t.child_stats.has_null, t.child_stats.max_string_length FROM (SELECT STATS([repeat('b', 100000)]) e, STATS(['a', NULL, repeat('b', 100001)]) t)
+----
+100000	12	true	100001

@@ -38,6 +38,7 @@ set(TEST_API_OBJECTS
     test_shared_transaction_concurrency.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
+    test_nested_schema_plan_serialization.cpp
     test_remote_pushdown_macro_arguments.cpp
     test_remote_binding.cpp
     test_remote_pushdown_merge.cpp
@@ -120,6 +121,7 @@ set(TEST_API_OBJECTS
     test_block_allocator_tls.cpp
     test_rollback_delete_checkpoint_flag.cpp
     test_constant_vector_reference.cpp
+    test_reservoir_sample_serialization.cpp
     test_group_commit_bound.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
