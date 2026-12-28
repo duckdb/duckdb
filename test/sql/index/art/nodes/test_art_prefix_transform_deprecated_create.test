@@ -13,8 +13,8 @@ CREATE TABLE db.t (id VARCHAR, ts TIMESTAMP, value INTEGER, PRIMARY KEY (id, ts)
 
 statement ok
 INSERT OR IGNORE INTO db.t
-	SELECT range || 'hello this is a long prefix', current_timestamp, range
-	FROM range(1_000_000);
+	SELECT 'a common prefix longer than eight bytes ' || range, current_timestamp, range
+	FROM range(8192);
 
 statement ok
 CHECKPOINT db;
