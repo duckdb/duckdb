@@ -1,0 +1,44 @@
+# name: test/sql/copy/parquet/writer/large_string_dictionary.test
+# description: Do not copy unreferenced Parquet dictionary strings into each buffered chunk
+# group: [writer]
+
+require parquet
+
+require no_vector_verification
+
+require exact_vector_size 2048
+
+statement ok
+SET threads = 1
+
+statement ok
+SET preserve_insertion_order = false
+
+# The large string belongs to the first chunk only. Later chunks are NULL or repeat the smaller string.
+statement ok
+COPY (
+    SELECT i, CASE WHEN i < 8 THEN repeat('a', 300000)
+                   WHEN i >= 16384 THEN repeat('b', 4096) END AS s
+    FROM range(32768) t(i)
+) TO '{TEST_DIR}/sparse.parquet' (ROW_GROUP_SIZE 32768)
+
+query I
+SELECT dictionary_page_offset IS NOT NULL FROM parquet_metadata('{TEST_DIR}/sparse.parquet') WHERE path_in_schema = 's'
+----
+true
+
+statement ok
+COPY (FROM '{TEST_DIR}/sparse.parquet') TO '{TEST_DIR}/rewritten.parquet'
+    (ROW_GROUP_SIZE 32768, ROW_GROUP_SIZE_BYTES 4194304)
+
+query I
+SELECT num_row_groups FROM parquet_file_metadata('{TEST_DIR}/rewritten.parquet')
+----
+1
+
+query III
+SELECT count(*), count(s), count(*) FILTER (WHERE s IS DISTINCT FROM
+    CASE WHEN i < 8 THEN repeat('a', 300000) WHEN i >= 16384 THEN repeat('b', 4096) END)
+FROM '{TEST_DIR}/rewritten.parquet'
+----
+32768	16392	0
