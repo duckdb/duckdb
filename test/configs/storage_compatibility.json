@@ -246,6 +246,7 @@
         "test/sql/index/art/storage/test_art_readonly.test",
         "test/sql/pragma/pragma_database_size_readonly.test",
         "test/sql/index/art/storage/test_art_duckdb_versions.test",
+        "test/sql/index/art/storage/test_art_duckdb_versions_scale.test_slow",
         "test/sql/attach/attach_read_only.test",
         "test/sql/function/list/lambdas/test_lambda_storage.test"
       ]
