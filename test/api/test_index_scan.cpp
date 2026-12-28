@@ -1126,3 +1126,59 @@ TEST_CASE("Empty DELETED_ROWS_IN_USE delta index is reclaimed after cleanup", "[
 		REQUIRE(!handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE));
 	}
 }
+
+TEST_CASE("Failed commit during an index build reclaims the DELETED_ROWS_IN_USE delta index", "[index_scan]") {
+	atomic<bool> hold {true};
+	atomic<bool> waiting {false};
+	atomic<bool> release {false};
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tbl (k INTEGER, v INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO tbl SELECT i, i * 2 FROM range(1000) t(i)"));
+
+	// the build waits when it first evaluates the index expression
+	RegisterFunction(con, ScalarFunction("hold_build", {LogicalType::INTEGER}, LogicalType::INTEGER,
+	                                     [&](DataChunk &args, ExpressionState &, Vector &result) {
+		                                     if (hold.exchange(false)) {
+			                                     waiting = true;
+			                                     WaitForFlag(release);
+		                                     }
+		                                     result.Reference(args.data[0]);
+	                                     }));
+	atomic<bool> built {false};
+	std::thread build([&]() {
+		Connection build_con(db);
+		built = !build_con.Query("CREATE INDEX idx ON tbl (hold_build(k))")->HasError();
+	});
+	const auto is_waiting = WaitForFlag(waiting);
+	bool failed = false;
+	bool has_removed_data = false;
+	bool has_deleted_rows = true;
+	if (is_waiting) {
+		con.Query("SET debug_force_commit_failure = true");
+		failed = con.Query("DELETE FROM tbl WHERE k = 42")->HasError();
+		con.Query("SET debug_force_commit_failure = false");
+		con.context->RunFunctionInTransaction([&]() {
+			auto &table = Catalog::GetEntry<TableCatalogEntry>(
+			                  *con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier("tbl")))
+			                  .GetStorage();
+			for (auto entry : table.GetDataTableInfo()->GetIndexes().IndexEntries()) {
+				auto handle = entry->GetReadHandle<BoundIndex>();
+				has_removed_data = handle.FindDelta(IndexDeltaType::REMOVED_DATA) != nullptr;
+				has_deleted_rows = handle.FindDelta(IndexDeltaType::DELETED_ROWS_IN_USE) != nullptr;
+			}
+		});
+	}
+	release = true;
+	build.join();
+	REQUIRE(is_waiting);
+	REQUIRE(failed);
+	// the revert went through the deltas of the build, and dropped the one it emptied
+	REQUIRE(has_removed_data);
+	REQUIRE(!has_deleted_rows);
+	REQUIRE(built);
+
+	auto result = con.Query("SELECT v FROM tbl WHERE hold_build(k) = 42");
+	REQUIRE(CHECK_COLUMN(result, 0, {84}));
+	REQUIRE(IsIndexScan(con, "SELECT v FROM tbl WHERE hold_build(k) = 42"));
+}
