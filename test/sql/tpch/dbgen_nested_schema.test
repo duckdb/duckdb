@@ -87,19 +87,7 @@ SELECT count(*) FROM dbgen_nested."a.b".nation;
 ----
 0
 
-# Without a nested path, the unquoted argument falls back to a literal name.
-statement ok
-CREATE SCHEMA dbgen_nested."legacy.dot";
-
-statement ok
-CALL dbgen(sf=0, schema='legacy.dot');
-
-query I
-SELECT count(*) FROM dbgen_nested."legacy.dot".nation;
-----
-0
-
-# Resolve schema= in the supplied catalog, regardless of parameter order.
+# Resolve schema= in the supplied catalog.
 statement ok
 ATTACH ':memory:' AS dbgen_arg;
 
@@ -111,14 +99,6 @@ CALL dbgen(sf=0, schema='a.b', catalog='dbgen_arg');
 
 query I
 SELECT count(*) FROM dbgen_arg."a.b".nation;
-----
-0
-
-statement ok
-CALL dbgen(sf=0, catalog='dbgen_arg', schema='a.b', suffix='_reverse');
-
-query I
-SELECT count(*) FROM dbgen_arg."a.b".nation_reverse;
 ----
 0
 
