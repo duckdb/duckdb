@@ -16,6 +16,7 @@ import sys
 
 # Fixed stock location, overridable only for troubleshooting a different install.
 DEFAULT_ROOT = "C:/rtools42/x86_64-w64-mingw32.static.posix"
+LIBGCC_RUNTIME_DLL = "libgcc_s_seh-1.dll"  # typos:ignore
 
 # Driver -print-file-name= queries. A bare filename echoed back means the driver
 # could not resolve the name, anything with a separator is a real resolution.
@@ -27,12 +28,12 @@ FILE_NAME_QUERIES = [
     "libwinpthread-1.dll",
     "libstdc++.a",
     "libstdc++.dll.a",
-    "libgcc_s_she-1.dll",
+    LIBGCC_RUNTIME_DLL,
     "specs",
 ]
 
 # Runtime DLLs and pthread files to enumerate under the target root only.
-RUNTIME_DLL_NAMES = {"libwinpthread-1.dll", "libstdc++-6.dll", "libgcc_s_she-1.dll", "libgcc_s_dw2-1.dll"}
+RUNTIME_DLL_NAMES = {"libwinpthread-1.dll", "libstdc++-6.dll", LIBGCC_RUNTIME_DLL, "libgcc_s_dw2-1.dll"}
 
 # WINPTHREAD-related macros worth surfacing from the preprocessor dump.
 PTHREAD_MACRO_NAMES = {"_REENTRANT", "__MINGW32__", "__MINGW64__"}
