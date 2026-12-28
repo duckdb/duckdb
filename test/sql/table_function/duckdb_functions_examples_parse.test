@@ -4,6 +4,10 @@
 
 require json
 
+# Check examples using the current SQL format, including casts with type modifiers.
+statement ok
+SET storage_compatibility_version = 'latest';
+
 query III
 WITH serialize_func_examples AS (
 	SELECT DISTINCT function_name
@@ -18,7 +22,7 @@ WITH serialize_func_examples AS (
 	,      unnest(regexp_extract_all(parse_tree, '"function_name":"([^"]*)"', 1)) AS called
 	FROM serialize_func_examples
 )
-SELECT function_name, example, 'does not parse' AS problem
+SELECT function_name, example, 'does not parse or serialize' AS problem
 FROM serialize_func_examples
 WHERE json_extract(parse_tree, '$.error')::BOOLEAN
 UNION ALL
