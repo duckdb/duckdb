@@ -2,7 +2,8 @@
 # description: Adaptive IN scan filters preserve rows across selectivity changes and dictionary boundaries
 # group: [filter]
 
-load {TEST_DIR}/adaptive_in_filter.db readwrite v2.0.0
+statement ok
+ATTACH '{TEST_DIR}/adaptive_in_filter.db' AS adaptive (ROW_GROUP_SIZE 16384, STORAGE_VERSION 'v2.0.0');
 
 statement ok
 SET threads=1
@@ -14,81 +15,81 @@ SET force_compression='{compression}'
 
 # Start with mostly matching rows, then become selective; include NULLs and a partial final vector.
 statement ok
-CREATE TABLE t AS
+CREATE TABLE adaptive.t AS
 SELECT i AS id,
        CASE WHEN i%101=0 THEN NULL
-            WHEN i<131072 THEN ['AIR','AIR REG'][i%2+1]
+            WHEN i<36864 THEN ['AIR','AIR REG'][i%2+1]
             ELSE ['AIR','AIR REG','MAIL','RAIL','SHIP','TRUCK','FOB'][i%7+1] END AS s,
        (i%17)::INTEGER AS k
-FROM range(300007) r(i)
+FROM range(65543) r(i)
 
 statement ok
-CHECKPOINT
+CHECKPOINT adaptive
 
 # The reference predicate uses only the row id, independently of string filtering.
 query I
 SELECT count(*) FROM (
-    (SELECT id FROM t WHERE s IN ('AIR','AIR REG')
+    (SELECT id FROM adaptive.t WHERE s IN ('AIR','AIR REG')
      EXCEPT ALL
-     SELECT i FROM range(300007) r(i) WHERE i%101<>0 AND (i<131072 OR i%7<2))
+     SELECT i FROM range(65543) r(i) WHERE i%101<>0 AND (i<36864 OR i%7<2))
     UNION ALL
-    (SELECT i FROM range(300007) r(i) WHERE i%101<>0 AND (i<131072 OR i%7<2)
+    (SELECT i FROM range(65543) r(i) WHERE i%101<>0 AND (i<36864 OR i%7<2)
      EXCEPT ALL
-     SELECT id FROM t WHERE s IN ('AIR','AIR REG'))
+     SELECT id FROM adaptive.t WHERE s IN ('AIR','AIR REG'))
 )
 ----
 0
 
 query I
 SELECT count(*) FROM (
-    (SELECT id FROM t WHERE (s='AIR' OR s='AIR REG') AND id>=80000 AND id<280000
+    (SELECT id FROM adaptive.t WHERE (s='AIR' OR s='AIR REG') AND id>=20000 AND id<62000
      EXCEPT ALL
-     SELECT i FROM range(80000,280000) r(i) WHERE i%101<>0 AND (i<131072 OR i%7<2))
+     SELECT i FROM range(20000,62000) r(i) WHERE i%101<>0 AND (i<36864 OR i%7<2))
     UNION ALL
-    (SELECT i FROM range(80000,280000) r(i) WHERE i%101<>0 AND (i<131072 OR i%7<2)
+    (SELECT i FROM range(20000,62000) r(i) WHERE i%101<>0 AND (i<36864 OR i%7<2)
      EXCEPT ALL
-     SELECT id FROM t WHERE (s='AIR' OR s='AIR REG') AND id>=80000 AND id<280000)
+     SELECT id FROM adaptive.t WHERE (s='AIR' OR s='AIR REG') AND id>=20000 AND id<62000)
 )
 ----
 0
 
 query I
-SELECT count(*) FROM t WHERE s IN ('absent','missing')
+SELECT count(*) FROM adaptive.t WHERE s IN ('absent','missing')
 ----
 0
 
 query I
-SELECT count(*) = (SELECT count(*) FROM range(300007) r(i) WHERE i%101<>0)
-FROM t WHERE s IN ('AIR','AIR REG','MAIL','RAIL','SHIP','TRUCK','FOB')
+SELECT count(*) = (SELECT count(*) FROM range(65543) r(i) WHERE i%101<>0)
+FROM adaptive.t WHERE s IN ('AIR','AIR REG','MAIL','RAIL','SHIP','TRUCK','FOB')
 ----
 true
 
 query I
-SELECT count(*) = (SELECT count(*) FROM range(300007) r(i) WHERE i%17=2 OR i%17=11)
-FROM t WHERE k IN (2,11)
+SELECT count(*) = (SELECT count(*) FROM range(65543) r(i) WHERE i%17=2 OR i%17=11)
+FROM adaptive.t WHERE k IN (2,11)
 ----
 true
 
 statement ok
-PREPARE selected AS SELECT count(*), sum(id) FROM t WHERE s IN ('AIR','AIR REG')
+PREPARE selected AS SELECT count(*), sum(id) FROM adaptive.t WHERE s IN ('AIR','AIR REG')
 
 query II
 EXECUTE selected
 ----
-177563	18805259732
+44613	1088234733
 
 statement ok
-UPDATE t SET s=NULL WHERE id>=250000
+UPDATE adaptive.t SET s=NULL WHERE id>=58000
 
 query II
 EXECUTE selected
 ----
-163418	14915312935
+42477	956289531
 
 statement ok
 DEALLOCATE selected
 
 statement ok
-DROP TABLE t
+DROP TABLE adaptive.t
 
 endloop
