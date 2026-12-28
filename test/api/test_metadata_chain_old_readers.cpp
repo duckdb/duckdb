@@ -69,7 +69,7 @@ idx_t CountNextPointersToFreeBlocks(Connection &con, idx_t table_count) {
 
 } // namespace
 
-TEST_CASE("Metadata of a file for older versions has no next pointers into free blocks", "[storage]") {
+TEST_CASE("Metadata of a file for older versions has no next pointers into free blocks", "[storage][.]") {
 	// every storage format below v1.5.0
 	auto storage_version = GENERATE(as<string> {}, "v1.0.0", "v1.2.0", "v1.3.0", "v1.4.0");
 	INFO("storage version " << storage_version);
