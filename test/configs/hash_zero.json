@@ -54,6 +54,7 @@
         "test/issues/general/test_24936.test",
         "test/issues/general/test_1881.test",
         "test/sql/join/inner/test_dense_prefix_range_filter.test",
+        "test/sql/join/inner/test_dense_prefix_range_filter_matrix.test_slow",
         "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
         "test/sql/aggregate/group/test_group_by_skip_lookups.test",
         "test/sql/subquery/any_all/test_multi_column_mark_join_nulls.test",
