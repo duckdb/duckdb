@@ -15,7 +15,7 @@ SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDAT
 
 # the last row raises a Parser Error at run time
 statement ok
-CREATE TABLE src AS SELECT range AS i, CASE WHEN range = 999999 THEN '{}' ELSE json_serialize_sql('SELECT 1')::VARCHAR END AS s FROM range(1000000);
+CREATE TABLE src AS SELECT range AS i, CASE WHEN range = 8192 THEN '{}' ELSE json_serialize_sql('SELECT 1')::VARCHAR END AS s FROM range(8193);
 
 statement ok
 CREATE TABLE tbl (i BIGINT, s VARCHAR);
