@@ -1,0 +1,39 @@
+# name: test/sql/copy/csv/test_force_not_null_projection.test
+# description: force_not_null applies to the same columns whichever columns are selected
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES (',1,'), ('x,2,y')) t(line)) TO '{TEST_DIR}/force_not_null_projection.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+statement ok
+CREATE VIEW forced AS SELECT * FROM read_csv('{TEST_DIR}/force_not_null_projection.csv', auto_detect = false, header = false, columns = {'a': 'VARCHAR', 'b': 'INTEGER', 'c': 'VARCHAR'}, force_not_null = ['c'], nullstr = '');
+
+query III
+SELECT * FROM forced ORDER BY b;
+----
+NULL	1	(empty)
+x	2	y
+
+query I
+SELECT c FROM forced ORDER BY c;
+----
+(empty)
+y
+
+query II
+SELECT b, c FROM forced ORDER BY b;
+----
+1	(empty)
+2	y
+
+query I
+SELECT a FROM forced ORDER BY a NULLS FIRST;
+----
+NULL
+x
+
+query II
+SELECT c, a FROM forced ORDER BY c;
+----
+(empty)	NULL
+y	x
