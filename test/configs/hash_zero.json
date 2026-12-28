@@ -50,6 +50,7 @@
         "test/sql/join/hash_join/hash_join_bucket_boundaries.test",
         "test/sql/filter/filter_cache_dictionary.test",
         "test/optimizer/row_number_virtual_column.test",
+        "test/optimizer/row_number_virtual_column_assignment_matrix.test_slow",
         "test/issues/general/test_24936.test",
         "test/issues/general/test_1881.test",
         "test/sql/join/inner/test_dense_prefix_range_filter.test",
