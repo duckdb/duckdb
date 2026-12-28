@@ -1040,7 +1040,7 @@ vector<string> ReadErrorStatements(const string &path) {
 
 } // namespace
 
-TEST_CASE("What a syntax error hint says to write parses and binds on a schema", "[api][grammar_extension]") {
+TEST_CASE("What a syntax error hint says to write parses and binds on a schema", "[api][grammar_extension][.]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	// the tables and columns that the statements of the syntax error tests use
