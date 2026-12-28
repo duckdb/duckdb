@@ -492,21 +492,12 @@ void DateTruncFunction(DataChunk &args, ExpressionState &state, Vector &result) 
 	DateTruncExecute<TA, TR>(args.data[0], args.data[1], result);
 }
 
-// floor instead of rounding, so the value stays on its own day
-timestamp_t FloorTimestampNsToMicros(timestamp_ns_t input) {
-	if (!input.IsFinite()) {
-		return timestamp_t(input.value);
-	}
-	int64_t micros;
-	int64_t nanos;
-	Timestamp::SplitTime(input.value, Interval::NANOS_PER_MICRO, micros, nanos);
-	return timestamp_t(micros);
-}
-
 void DateTruncNsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	D_ASSERT(args.ColumnCount() == 2);
+	// floor instead of rounding, so the value stays on its own day
 	Vector micros(LogicalType::TIMESTAMP, args.size());
-	UnaryExecutor::Execute<timestamp_ns_t, timestamp_t>(args.data[1], micros, args.size(), FloorTimestampNsToMicros);
+	UnaryExecutor::Execute<timestamp_ns_t, timestamp_t>(args.data[1], micros, args.size(),
+	                                                    Timestamp::Truncate<timestamp_ns_t>);
 	DateTruncExecute<timestamp_t, timestamp_t>(args.data[0], micros, result);
 }
 
