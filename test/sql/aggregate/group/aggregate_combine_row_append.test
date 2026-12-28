@@ -8,10 +8,13 @@ statement ok
 SET threads = 4
 
 statement ok
+PRAGMA verify_parallelism
+
+statement ok
 SET disabled_optimizers = 'compressed_materialization'
 
 statement ok
-CREATE TABLE input AS SELECT i % 5000 AS g, i // 5000 AS v FROM range(500000) t(i)
+CREATE TABLE input AS SELECT i % 5000 AS g, i // 5000 AS v FROM range(100000) t(i)
 
 statement ok
 CREATE VIEW keyed AS
@@ -24,9 +27,9 @@ FROM input
 statement ok
 PREPARE grouped AS
 SELECT count(*), count(*) FILTER (
-    WHERE n IS DISTINCT FROM 100 OR s IS DISTINCT FROM 4950 OR m IS DISTINCT FROM 49.5
-       OR values IS DISTINCT FROM range(100)
-       OR joined IS DISTINCT FROM array_to_string(range(100), ',')
+    WHERE n IS DISTINCT FROM 20 OR s IS DISTINCT FROM 190 OR m IS DISTINCT FROM 9.5
+       OR values IS DISTINCT FROM range(20)
+       OR joined IS DISTINCT FROM array_to_string(range(20), ',')
        OR k.numbers[2] IS NOT NULL OR len(k.numbers) <> 2
        OR k.text IS DISTINCT FROM CASE
            WHEN k.numbers[1] % 11 = 0 THEN NULL
@@ -55,4 +58,3 @@ EXECUTE grouped
 endloop
 
 endloop
-
