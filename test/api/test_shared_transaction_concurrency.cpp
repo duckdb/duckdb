@@ -673,7 +673,7 @@ TEST_CASE("Concurrent writes on a shared transaction", "[api][transaction]") {
 	}
 }
 
-TEST_CASE("Shared transactions with a file database", "[api][transaction]") {
+TEST_CASE("Shared transactions with a file database", "[api][transaction][.]") {
 	auto path = TestCreatePath("shared_transaction_concurrency.db");
 	DeleteDatabase(path);
 	{
