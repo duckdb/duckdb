@@ -1,4 +1,4 @@
-# name: test/sql/storage/commit_out_of_memory_reverts_append.test
+# name: test/sql/storage/commit_out_of_memory_reverts_append.test_slow
 # description: A commit that runs out of memory while it appends to the table removes the rows and index entries it appended
 # group: [storage]
 
