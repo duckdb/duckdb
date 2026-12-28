@@ -911,7 +911,10 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 		}
 		return LogicalTypeId::BIGINT;
 	case LogicalTypeId::SQLNULL:
-		return LogicalType::SQLNULL;
+		// a key that only held NULL - when the structure describes every file of the scan it holds nothing but
+		// NULL, but the files that were not sampled may hold values of any type, so a top-level column is then
+		// given the null_type. What is nested inside the columns keeps the SQLNULL type
+		return depth == 0 ? null_type : LogicalType::SQLNULL;
 	case LogicalTypeId::GEOMETRY:
 		return LogicalType::GEOMETRY();
 	default:

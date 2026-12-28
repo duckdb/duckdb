@@ -140,6 +140,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileBind(ClientContext &context, T
 	// keep the detected structure around - it is used to combine the schema of this file with that of other files
 	// when this function is wrapped into a multi-file function. This is only needed when the columns are not known
 	result->keep_structure = options.name_list.empty();
+	// the scan options are read when the schemas are combined - whether every file was sampled is only known then
+	result->multi_file_options = file_input.multi_file_options;
 
 	SimpleMultiFileList file_list(vector<OpenFileInfo> {result->file});
 	vector<shared_ptr<JSONReader>> sampled_readers;
@@ -274,6 +276,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// produced if it had run over all of the sampled files at once
 	auto result = make_uniq<ReadSingleJSONFileData>();
 	result->options = first_file.options;
+	// the structure only describes the sampled files - whether it describes every file of the scan decides what a
+	// key that held nothing but NULL is read as
+	const bool sampled_all_files = !first_file.multi_file_options || first_file.multi_file_options->sampled_all_files;
 	if (first_file.record_type_auto_detected) {
 		// the record type is re-detected on the combined structure
 		result->options.record_type = JSONRecordType::AUTO_DETECT;
@@ -283,7 +288,8 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names);
+	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
+	                             sampled_all_files);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed

@@ -128,6 +128,11 @@ struct JSONReaderOptions {
 	//! If a struct contains more fields than this threshold with at least 80% similar types,
 	//! we infer it as MAP type
 	idx_t map_inference_threshold = 200;
+	//! The type of a key that holds only NULL in every file that was sampled to detect the schema. Such a key is
+	//! given the SQLNULL type when every file was sampled - the files that were not sampled may hold values of any
+	//! type, which is why they can be given a type that holds any value instead. VARCHAR and JSON hold anything,
+	//! SQLNULL keeps the behavior of dropping the values
+	LogicalType null_type = LogicalTypeId::VARCHAR;
 	//! User-provided list of names (in order)
 	vector<Identifier> name_list;
 	//! User-provided list of types (in order)
