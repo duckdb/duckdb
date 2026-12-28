@@ -42,6 +42,7 @@
         "test/sql/copy/csv/test_compression_flag.test",
         "test/sql/copy/csv/test_copy_gzip.test",
         "test/sql/copy/csv/unquoted_escape/human_eval.test",
+        "test/sql/copy/csv/unquoted_escape/human_eval_reference.test_slow",
         "test/sql/copy/csv/zstd_fs.test",
         "test/sql/copy/parquet/parquet_encryption_httpfs.test",
         "test/sql/subquery/lateral/pg_lateral.test"
