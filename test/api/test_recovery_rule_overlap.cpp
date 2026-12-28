@@ -1452,7 +1452,7 @@ void RequireNoFindings(OverlapChecker &checker) {
 
 } // namespace
 
-TEST_CASE("No recovery rule matches inside a statement that parses", "[api][grammar_extension]") {
+TEST_CASE("No recovery rule matches inside a statement that parses", "[api][grammar_extension][.]") {
 	// a share of the query files and of the test files, and fewer derivations: the test below has all of them
 	static constexpr idx_t FAST_QUERY_SHARE = 4;
 	static constexpr idx_t FAST_TEST_SHARE = 48;
