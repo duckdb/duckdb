@@ -1293,12 +1293,21 @@ static void ExtractCollationFromType(const LogicalType &source_type, const Logic
 	}
 	case LogicalTypeId::UNION: {
 		auto &target_type = target.id() == LogicalTypeId::UNION ? target : source_type;
-		const auto member_count =
-		    MinValue(UnionType::GetMemberCount(source_type), UnionType::GetMemberCount(target_type));
-		for (idx_t i = 0; i < member_count; i++) {
-			auto &field = collations.GetField(UnionType::GetMemberName(target_type, i));
-			ExtractCollationFromType(UnionType::GetMemberType(source_type, i), UnionType::GetMemberType(target_type, i),
-			                         field);
+		// members are paired by name, as comparisons and casts pair them, so that a collation cannot land on the
+		// member that happens to share a position with it. Members missing on either side are skipped.
+		identifier_map_t<idx_t> source_members;
+		for (idx_t i = 0; i < UnionType::GetMemberCount(source_type); i++) {
+			source_members.emplace(UnionType::GetMemberName(source_type, i), i);
+		}
+		for (idx_t i = 0; i < UnionType::GetMemberCount(target_type); i++) {
+			auto &member_name = UnionType::GetMemberName(target_type, i);
+			auto entry = source_members.find(member_name);
+			if (entry == source_members.end()) {
+				continue;
+			}
+			auto &field = collations.GetField(member_name);
+			ExtractCollationFromType(UnionType::GetMemberType(source_type, entry->second),
+			                         UnionType::GetMemberType(target_type, i), field);
 		}
 		break;
 	}
@@ -1402,6 +1411,21 @@ static string ExtractCollation(const vector<unique_ptr<Expression>> &children) {
 	return collation;
 }
 
+//! Whether the extracted collations hold an explicit collation anywhere. Fields are created while the type is walked,
+//! so a field exists even for a type that carries no collation of its own, such as a STRUCT or MAP of INTERVALs:
+//! only a collation string says that something was actually found.
+static bool HasExplicitCollation(const FunctionCollations &collations) {
+	if (!collations.collation.empty()) {
+		return true;
+	}
+	for (auto &field : collations.fields) {
+		if (HasExplicitCollation(*field.second)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! Pushes the collations of the arguments into the children, returns the collation to propagate to the return type
 static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_function,
                              vector<unique_ptr<Expression>> &children, CollationType type, bool is_index_key) {
@@ -1412,7 +1436,7 @@ static string PushCollations(ClientContext &context, BoundSimpleFunction &bound_
 		auto &target_type = argument_types[i].IsComplete() ? argument_types[i] : source_type;
 		ExtractCollationFromType(source_type, target_type, collations);
 	}
-	if (is_index_key && collations.collation.empty() && collations.fields.empty()) {
+	if (is_index_key && !HasExplicitCollation(collations)) {
 		// index keys only use explicit collations, comparison keys and the default collation would change them
 		return string();
 	}

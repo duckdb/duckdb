@@ -420,3 +420,65 @@ SELECT list_has_any([map(['k'], [['ABC']])], [map(['k'], [['abc' COLLATE NOCASE]
        list_has_any([[map(['k'], ['ABC'])]], [[map(['k'], ['abc' COLLATE NOCASE])]])
 ----
 true	true
+
+# union members are paired by name, as comparisons and casts pair them: a collation reaches the member it belongs to
+# even when the two sides list their members in a different order or hold a different number of them
+query III
+SELECT list_has_any([union_value(a := 1), union_value(b := 'ABC')],
+                    [union_value(b := 'abc' COLLATE NOCASE)]),
+       list_has_any([union_value(a := 'ABC'), union_value(b := 'x')],
+                    [union_value(b := 'y' COLLATE NOCASE), union_value(a := 'abc')]),
+       list_has_any([union_value(a := 'x' COLLATE NOCASE), union_value(b := 'y' COLLATE NOACCENT)],
+                    [union_value(b := 'y' COLLATE NOACCENT), union_value(a := 'x' COLLATE NOCASE)])
+----
+true	false	true
+
+# min and max read the same order as ORDER BY for collations inside a MAP or a UNION, so the aggregate and the sort
+# cannot disagree. The values are compared as text so that the check does not depend on the collation it tests.
+statement ok
+CREATE TABLE minmax_nested AS
+SELECT map(['k'], [s COLLATE NOCASE]) AS m, union_value(k := s COLLATE NOCASE) AS u,
+       map(['k'], [i]) AS mi, union_value(k := i) AS ui
+FROM (VALUES ('a', INTERVAL '48 hours'), ('B', INTERVAL '2 days'), ('c', INTERVAL '1 month')) v(s, i)
+
+query IIIIII
+SELECT min(m)::VARCHAR = (SELECT m FROM minmax_nested ORDER BY m LIMIT 1)::VARCHAR,
+       max(m)::VARCHAR = (SELECT m FROM minmax_nested ORDER BY m DESC LIMIT 1)::VARCHAR,
+       min(u)::VARCHAR = (SELECT u FROM minmax_nested ORDER BY u LIMIT 1)::VARCHAR,
+       max(u)::VARCHAR = (SELECT u FROM minmax_nested ORDER BY u DESC LIMIT 1)::VARCHAR,
+       min(mi)::VARCHAR = (SELECT mi FROM minmax_nested ORDER BY mi LIMIT 1)::VARCHAR,
+       max(ui)::VARCHAR = (SELECT ui FROM minmax_nested ORDER BY ui DESC LIMIT 1)::VARCHAR
+FROM minmax_nested
+----
+true	true	true	true	true	true
+
+statement ok
+DROP TABLE minmax_nested
+
+# the tag of a collated union is compared as the ENUM it is, so members whose names are equal under the default
+# collation stay apart and keep their own values
+statement ok
+CREATE TABLE union_accent_names(u UNION(resume VARCHAR, "résumé" VARCHAR))
+
+statement ok
+INSERT INTO union_accent_names VALUES (union_value("résumé" := 'p')), (union_value("résumé" := 'q'))
+
+statement ok
+SET default_collation = 'noaccent'
+
+query II
+SELECT u, count(*) FROM union_accent_names GROUP BY u ORDER BY ALL
+----
+p	1
+q	1
+
+query I
+SELECT count(*) FROM union_accent_names WHERE u = u
+----
+2
+
+statement ok
+RESET default_collation
+
+statement ok
+DROP TABLE union_accent_names

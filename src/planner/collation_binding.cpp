@@ -417,21 +417,22 @@ static bool PushUnionCollation(ClientContext &context, unique_ptr<Expression> &s
 	}
 	auto rebuilt_type = LogicalType::UNION(std::move(member_types));
 
-	// the tag says which member to rebuild; it is an ENUM over the member names, so compare it as text
+	// the tag says which member to rebuild. It is an ENUM over the member names, and it is compared as that ENUM:
+	// comparing it as text would apply the default collation to the member names, so that two members whose names
+	// are equal under that collation would be rebuilt from one another.
 	vector<unique_ptr<Expression>> tag_arguments;
 	tag_arguments.push_back(lambda_parameter_expr->Copy());
 	auto tag = function_binder.BindScalarFunction(*union_tag, std::move(tag_arguments), error);
 	if (!tag) {
 		error.Throw();
 	}
-	tag = BoundCastExpression::AddCastToType(context, std::move(tag), LogicalType::VARCHAR);
+	auto tag_type = tag->GetReturnType();
 
 	auto body = make_uniq<BoundCaseExpression>(rebuilt_type);
 	for (idx_t i = 0; i < member_count; i++) {
 		BoundCaseCheck check;
-		check.when_expr = BoundComparisonExpression::Bind(
-		    context, ExpressionType::COMPARE_EQUAL, tag->Copy(),
-		    make_uniq<BoundConstantExpression>(Value(UnionType::GetMemberName(sql_type, i).GetIdentifierName())));
+		check.when_expr = BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_EQUAL, tag->Copy(), make_uniq<BoundConstantExpression>(Value::ENUM(i, tag_type)));
 		// union_value names the member it builds with the name of its keyword argument
 		vector<pair<Identifier, unique_ptr<Expression>>> value_arguments;
 		value_arguments.emplace_back(UnionType::GetMemberName(sql_type, i).AsSet(), std::move(members[i]));
