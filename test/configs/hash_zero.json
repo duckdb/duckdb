@@ -177,6 +177,7 @@
         "test/sql/storage/compression/dict_fsst/dict_fsst_boolean_selection.test",
         "test/sql/storage/prefetch/async_native_scan_read_ahead_pruning.test",
         "test/sql/storage/compression/select_fixed_size.test",
+        "test/sql/storage/compression/select_fixed_size_scale.test_slow",
         "test/optimizer/joins/greedy_input_join_order.test",
         "test/sql/storage/compression/alp/alp_sampling_ratio.test",
         "test/sql/storage/compression/select_bitpacking_sparse.test",
