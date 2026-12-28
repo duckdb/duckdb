@@ -11,6 +11,10 @@ require skip_reload
 statement ok
 CALL enable_logging('HTTP', storage = 'memory');
 
+# Log the attempted request using a local endpoint and no retries.
+statement ok
+SET http_retries = 0;
+
 statement ok
 SET enable_external_file_cache = false;
 
@@ -20,7 +24,7 @@ SET enable_http_metadata_cache = false;
 statement ok
 CREATE SECRET http_log_headers (
     TYPE HTTP,
-    SCOPE 'https://raw.githubusercontent.com/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv',
+    SCOPE 'http://127.0.0.1:1/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv',
     EXTRA_HTTP_HEADERS MAP {
         'aUtHoRiZaTiOn': 'dummy-authorization',
         'Cookie': 'dummy-cookie',
@@ -35,7 +39,7 @@ CREATE SECRET http_log_headers (
 
 # HTTPFS supplies the secret headers, while core redacts their values in the HTTP logs.
 statement maybe
-FROM 'https://raw.githubusercontent.com/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
+FROM 'http://127.0.0.1:1/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
 ----
 
 query TT rowsort
@@ -59,7 +63,7 @@ statement ok
 CALL truncate_duckdb_logs();
 
 statement maybe
-FROM 'https://raw.githubusercontent.com/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
+FROM 'http://127.0.0.1:1/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
 ----
 
 query TT rowsort
@@ -88,7 +92,7 @@ statement ok
 CALL truncate_duckdb_logs();
 
 statement maybe
-FROM 'https://raw.githubusercontent.com/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
+FROM 'http://127.0.0.1:1/duckdb/duckdb/v2.0-cyanoptera/data/csv/header.csv';
 ----
 
 query I
