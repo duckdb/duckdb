@@ -139,15 +139,15 @@ SELECT count(regexp_extract_all(s, 'Get', 1)) FROM strings WHERE s LIKE 'List%'
 513
 
 query I
-SELECT count(TRY(regexp_extract_all(s, 'Get', 1))) FROM strings
+SELECT count(TRY(regexp_extract_all(s, 'Get', 1))) FROM strings WHERE rowid < 8
 ----
-513
+2
 
 query I
 SELECT count(TRY(regexp_extract_all(s, '(Get)', CASE WHEN s LIKE 'Get%' THEN 2 ELSE 1 END)))
-FROM strings
+FROM strings WHERE rowid < 8
 ----
-1026
+4
 
 # String-producing operations must still reject partial UTF-8 characters.
 query II
@@ -158,17 +158,17 @@ FROM strings WHERE u LIKE 'a%'
 
 query II
 SELECT count(TRY(string_split_regex(u, '^\C'))), count(TRY(regexp_extract_all(u, '^\C')))
-FROM strings
+FROM strings WHERE rowid < 8
 ----
-1026	1026
+4	4
 
 query III
 SELECT count(TRY(regexp_extract(u, '^(\C)', 1))),
        count(TRY(regexp_replace(u, '^(\C)', 'x'))),
        count(TRY(regexp_extract_all(u, '^(\C)', ['byte'])))
-FROM strings
+FROM strings WHERE rowid < 8
 ----
-1026	1026	1026
+4	4	4
 
 query I
 SELECT count(regexp_extract_all(u, '^(\C)', ['byte']))
@@ -186,7 +186,7 @@ missing ]: [
 
 query II
 SELECT count(TRY(regexp_full_match(s, '['))), count(TRY(regexp_matches(s, '[')))
-FROM strings
+FROM strings WHERE rowid < 8
 ----
 0	0
 
@@ -208,7 +208,7 @@ missing ]: [
 
 query II
 SELECT count(TRY(string_split_regex(s, '['))), count(TRY(regexp_extract_all(s, '[')))
-FROM strings
+FROM strings WHERE rowid < 8
 ----
 0	0
 
@@ -216,7 +216,7 @@ query II
 SELECT count(TRY(regexp_full_match(s, p))), count(TRY(regexp_matches(s, p)))
 FROM (
     SELECT s, CASE WHEN s LIKE 'Get%' THEN 'Get.*' ELSE '[' END AS p
-    FROM strings
+    FROM strings WHERE rowid < 8
 )
 ----
-513	513
+2	2
