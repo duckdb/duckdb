@@ -1216,30 +1216,22 @@ TEST_CASE("Aggregate lookup history tolerates short unique runs and decays", "[r
 	REQUIRE(fixture.ScanGroupCount() == offset);
 }
 
-TEST_CASE("Aggregate lookup retries recover a small recurring domain after unique input", "[radix_ht_sink]") {
+enum class LookupRetryMode : uint8_t { DEFAULT, NO_HLL, EXTERNAL, MEMORY_PRESSURE };
+
+static void CheckLookupRetry(LookupRetryMode mode) {
 	// Keep chunk metadata at tiny vector sizes from triggering spill before the lookup decision.
 	RadixSinkFixture fixture("8GB");
 	fixture.Keys(0, NumericLimits<idx_t>::Maximum());
 	fixture.Sink();
 	auto &local = fixture.Local();
 	auto &ht = *local.ht;
-	bool hll_enabled = true;
-	bool external = false;
-	bool memory_pressure = false;
-	SECTION("HLL enabled") {
-	}
-	SECTION("HLL disabled") {
-		ht.EnableHLL(false);
-		hll_enabled = false;
-	}
-	SECTION("External aggregation") {
+	const bool external = mode == LookupRetryMode::EXTERNAL;
+	const bool hll_enabled = !external && mode != LookupRetryMode::NO_HLL;
+	if (external) {
 		fixture.Global().config.SetRadixBitsToExternal();
 		REQUIRE(fixture.Global().external);
-		hll_enabled = false;
-		external = true;
-	}
-	SECTION("Memory-pressure retry boundaries") {
-		memory_pressure = true;
+	} else if (!hll_enabled) {
+		ht.EnableHLL(false);
 	}
 	const auto minimum_input = RadixHTAdaptivity::MIN_INPUT_ROWS_BEFORE_LOOKUP_SKIP;
 	idx_t offset = STANDARD_VECTOR_SIZE;
@@ -1261,7 +1253,7 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 	REQUIRE(ht.GetAdaptivityState().GetSkippedInputCount() == 0);
 
 	const auto sink = [&]() {
-		if (memory_pressure) {
+		if (mode == LookupRetryMode::MEMORY_PRESSURE) {
 			ht.AddChunk(fixture.chunk, fixture.payload, fixture.filter);
 			local.adaptivity.HandleSinkBoundary(fixture.Global(), local, true);
 		} else {
@@ -1301,6 +1293,25 @@ TEST_CASE("Aggregate lookup retries recover a small recurring domain after uniqu
 	REQUIRE(ht.GetMaterializedCount() == materialized + 64);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == unique_count);
+}
+
+TEST_CASE("Aggregate lookup retries recover a small recurring domain after unique input", "[radix_ht_sink]") {
+	SECTION("HLL enabled") {
+		CheckLookupRetry(LookupRetryMode::DEFAULT);
+	}
+	SECTION("Memory-pressure retry boundaries") {
+		CheckLookupRetry(LookupRetryMode::MEMORY_PRESSURE);
+	}
+}
+
+TEST_CASE("Aggregate lookup retries recover after unique input with HLL disabled or external aggregation",
+          "[radix_ht_sink][.]") {
+	SECTION("HLL disabled") {
+		CheckLookupRetry(LookupRetryMode::NO_HLL);
+	}
+	SECTION("External aggregation") {
+		CheckLookupRetry(LookupRetryMode::EXTERNAL);
+	}
 }
 
 TEST_CASE("Aggregate growth converges when cardinality is just above an occupancy limit", "[radix_ht_sink]") {
