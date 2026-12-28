@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 
 namespace duckdb {
 class DuckTableEntry;
@@ -19,7 +20,7 @@ struct AppendInfo {
 	idx_t start_row;
 	idx_t count;
 	//! Cached row group version info and offset when the append lands in a single row group (nullptr otherwise)
-	RowVersionManager *version_info;
+	optional_ptr<RowVersionManager> version_info;
 	idx_t start_in_row_group;
 };
 

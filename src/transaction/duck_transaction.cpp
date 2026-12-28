@@ -135,7 +135,7 @@ void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, i
 	append_info->table = &table_entry;
 	append_info->start_row = start_row;
 	append_info->count = row_count;
-	append_info->version_info = version_info.get();
+	append_info->version_info = version_info;
 	append_info->start_in_row_group = start_in_row_group;
 }
 
