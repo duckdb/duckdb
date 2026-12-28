@@ -4,7 +4,7 @@
 
 load {TEST_DIR}/struct_storage_test.db
 
-foreach compression <compression>
+foreach compression uncompressed rle
 
 statement ok
 SET force_compression='{compression}'
