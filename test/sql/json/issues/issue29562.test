@@ -1,0 +1,104 @@
+# name: test/sql/json/issues/issue29562.test
+# description: Non-NULL values after an all-NULL sampled JSON key must not be read as NULL
+# group: [issues]
+
+require json
+
+statement ok
+COPY (
+    SELECT i AS id,
+           CASE WHEN i = 20480 THEN 'abc' END AS k,
+           {'a': CASE WHEN i = 20480 THEN 'abc' END} AS s,
+           [CASE WHEN i = 20480 THEN 'abc' END] AS l
+    FROM range(20481) t(i)
+) TO '{TEST_DIR}/issue29562.json' (FORMAT json);
+
+# The sample stops before row 20480, so NULL-only nodes fall back to VARCHAR instead of SQLNULL.
+query ITTT
+SELECT id, k, s, l
+FROM read_json_auto('{TEST_DIR}/issue29562.json')
+WHERE id = 20480;
+----
+20480	abc	{'a': abc}	[abc]
+
+# Sampling all rows also reads the later value correctly.
+query ITTT
+SELECT id, k, s, l
+FROM read_json_auto('{TEST_DIR}/issue29562.json', sample_size = -1)
+WHERE id = 20480;
+----
+20480	abc	{'a': abc}	[abc]
+
+# The sample ends inside a parsed chunk.
+statement ok
+COPY (SELECT * FROM (VALUES (1, NULL), (2, NULL), (3, 'abc')) t(id, k))
+TO '{TEST_DIR}/issue29562_three.json' (FORMAT json);
+
+query IT
+SELECT typeof(k), k
+FROM read_json('{TEST_DIR}/issue29562_three.json', sample_size = 2)
+WHERE id = 3;
+----
+VARCHAR	abc
+
+# A file with exactly sample_size rows is sampled completely, so all-NULL keys stay SQLNULL.
+statement ok
+COPY (SELECT * FROM (VALUES (1, NULL), (2, NULL)) t(id, k))
+TO '{TEST_DIR}/issue29562_two_null.json' (FORMAT json);
+
+query I
+SELECT DISTINCT typeof(k)
+FROM read_json('{TEST_DIR}/issue29562_two_null.json', sample_size = 2);
+----
+"NULL"
+
+# Only the second file is cut.
+query IT
+SELECT typeof(k), k
+FROM read_json(['{TEST_DIR}/issue29562_two_null.json', '{TEST_DIR}/issue29562_three.json'], sample_size = 2)
+WHERE id = 3;
+----
+VARCHAR	abc
+
+query IT
+SELECT typeof(k), k
+FROM read_json(['{TEST_DIR}/issue29562_two_null.json', '{TEST_DIR}/issue29562_three.json'], sample_size = 2,
+               union_by_name = true)
+WHERE id = 3;
+----
+VARCHAR	abc
+
+# An all-NULL key must not stop an object from being detected as a MAP.
+statement ok
+COPY (SELECT * FROM (VALUES ('{"m":{"a":{"x":1},"b":null}}'), ('{"m":{"c":{"x":2}}}')))
+TO '{TEST_DIR}/issue29562_map.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query TTT
+SELECT typeof(m), m['b'], m['c']
+FROM read_json('{TEST_DIR}/issue29562_map.json', sample_size = 1, map_inference_threshold = 2);
+----
+MAP(VARCHAR, STRUCT(x BIGINT))	NULL	NULL
+MAP(VARCHAR, STRUCT(x BIGINT))	NULL	{'x': 2}
+
+# A malformed row after the sample is not touched while the schema is detected.
+statement ok
+COPY (
+    SELECT CASE WHEN i = 20480 THEN '{"id": 20480, "k": "abc"'
+                ELSE '{"id": ' || i || ', "k": null}' END
+    FROM range(20481) t(i)
+) TO '{TEST_DIR}/issue29562_malformed.json' (FORMAT csv, HEADER false, QUOTE '');
+
+query TT
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_json_auto('{TEST_DIR}/issue29562_malformed.json'));
+----
+id	BIGINT
+k	VARCHAR
+
+query II
+SELECT id, k
+FROM read_json_auto('{TEST_DIR}/issue29562_malformed.json')
+LIMIT 2;
+----
+0	NULL
+1	NULL
