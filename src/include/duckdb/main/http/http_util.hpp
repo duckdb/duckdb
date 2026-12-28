@@ -546,13 +546,13 @@ public:
 	//! Close a client — implementations may cache it for reuse
 	virtual void CloseClient(unique_ptr<HTTPClient> &&client);
 
-	//! Perform a checked request with retries for idempotent methods and retryable responses.
+	//! Perform a checked request. When automatic_retries is enabled, retry eligible methods and responses.
 	//! Exceptions and null provider responses are terminal.
 	unique_ptr<HTTPResponse> Request(BaseRequest &request);
 	unique_ptr<HTTPResponse> Request(BaseRequest &request, unique_ptr<HTTPClient> &client);
 
 	virtual void LogRequest(BaseRequest &request, optional_ptr<HTTPResponse> response);
-	//! Runs before every attempt with the 1-based attempt number and the configured maximum, e.g. to tag headers.
+	//! Runs before every attempt with its 1-based number and maximum attempts, e.g. to tag headers.
 	DUCKDB_API virtual void PrepareAttempt(BaseRequest &request, idx_t attempt, idx_t max_attempts);
 	//! Retry quota shared by all requests of this provider against one host.
 	DUCKDB_API shared_ptr<HTTPRetryQuota> GetRetryQuota(const string &proto_host_port);

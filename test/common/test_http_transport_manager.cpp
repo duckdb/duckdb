@@ -1505,7 +1505,7 @@ TEST_CASE("UPDATE EXTENSIONS does not send an etag to a moved repository", "[htt
 	TestDeleteDirectory(repository_directory);
 }
 
-TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager]") {
+TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_manager][http_single_attempt]") {
 	auto provider = make_shared_ptr<MockHTTPUtil>(HTTPTransportReusePolicy::SHARED);
 	auto manager = HTTPTransportManagerTestHelper::Create(provider, 1);
 	auto session = HTTPTransportManagerTestHelper::CreateSession(*manager);
@@ -1513,6 +1513,7 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	params.retries = GENERATE(0, 1);
 	params.retry_wait_ms = 0;
 	GetRequestInfo request("http://mock.test/completed_error", HTTPHeaders(), params, nullptr, nullptr);
+	request.automatic_retries = GENERATE(false, true);
 	request.error_policy = GENERATE(HTTPErrorPolicy::THROW_ALL_ERRORS, HTTPErrorPolicy::THROW_REQUEST_ERRORS,
 	                                HTTPErrorPolicy::RETURN_ERRORS);
 
@@ -1523,14 +1524,18 @@ TEST_CASE("Completed HTTP failures keep the pooled client", "[http_transport_man
 	}
 	SECTION("exhausted HTTP retries") {
 		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
-		stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
-		attempts += params.retries;
+		if (request.automatic_retries) {
+			stop_reason = HTTPRetryStopReason::RETRY_LIMIT;
+			attempts += params.retries;
+		}
 	}
 	SECTION("host quota refuses an HTTP retry") {
 		provider->state->response_mode = MockResponseMode::RETRYABLE_HTTP_ERROR;
 		auto quota = provider->GetRetryQuota(request.proto_host_port);
 		REQUIRE(quota->TryAcquire(HTTPRetryQuota::INITIAL_CAPACITY));
-		stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
+		if (request.automatic_retries) {
+			stop_reason = params.retries > 0 ? HTTPRetryStopReason::HOST_QUOTA : HTTPRetryStopReason::RETRY_LIMIT;
+		}
 	}
 
 	if (request.error_policy != HTTPErrorPolicy::THROW_ALL_ERRORS) {

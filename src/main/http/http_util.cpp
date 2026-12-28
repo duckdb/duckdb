@@ -610,7 +610,8 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
-		    params.http_util.PrepareAttempt(request, attempt, retry_budget->MaxAttempts());
+		    const bool single_attempt = !request.automatic_retries && !request.retry_budget;
+		    params.http_util.PrepareAttempt(request, attempt, single_attempt ? 1 : retry_budget->MaxAttempts());
 		    response = on_request();
 		    if (!response) {
 			    auto method = EnumUtil::ToString(request.type);

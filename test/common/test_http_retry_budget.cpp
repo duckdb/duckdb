@@ -493,7 +493,7 @@ const char *S3_INTERNAL_ERROR_BODY = "<Error><Code>InternalError</Code><Message>
 } // namespace
 
 TEST_CASE("GET automatic retries are request-local and reusable", "[http][http_single_attempt]") {
-	HTTPFailureTestUtil http_util;
+	AttemptRecordingHTTPUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
@@ -508,16 +508,21 @@ TEST_CASE("GET automatic retries are request-local and reusable", "[http][http_s
 
 	for (bool automatic_retries : {true, false, false, true}) {
 		request.automatic_retries = automatic_retries;
+		http_util.attempts.clear();
 		const auto sends_before = sends;
 		CHECK_FALSE(http_util.Request(request)->Success());
 		CHECK(sends - sends_before == (automatic_retries ? 2 : 1));
 		CHECK(request.automatic_retries == automatic_retries);
 		CHECK(params.retries == 1);
+		const auto max_attempts = automatic_retries ? HTTPRetryBudget(params).MaxAttempts() : 1;
+		REQUIRE(http_util.attempts.size() == sends - sends_before);
+		CHECK(http_util.attempts.front() == std::pair<idx_t, idx_t>(1, max_attempts));
+		CHECK(http_util.attempts.back() == std::pair<idx_t, idx_t>(sends - sends_before, max_attempts));
 	}
 }
 
 TEST_CASE("Single-attempt GET leaves retries and settlement to its coordinator", "[http][http_single_attempt]") {
-	HTTPFailureTestUtil http_util;
+	AttemptRecordingHTTPUtil http_util;
 	HTTPParams params(http_util);
 	params.retries = 1;
 	params.retry_wait_ms = 0;
@@ -542,6 +547,9 @@ TEST_CASE("Single-attempt GET leaves retries and settlement to its coordinator",
 	});
 	CHECK(stop_reason == HTTPRetryStopReason::NONE);
 	CHECK(calls == 2);
+	REQUIRE(http_util.attempts.size() == 2);
+	CHECK(http_util.attempts[0] == std::pair<idx_t, idx_t>(1, budget.MaxAttempts()));
+	CHECK(http_util.attempts[1] == std::pair<idx_t, idx_t>(2, budget.MaxAttempts()));
 	CHECK(budget.RetriesUsed() == 1);
 	CHECK(quota->Available() == available - HTTPRetryQuota::RETRY_COST);
 	SECTION("validated success refunds the explicit retry") {
