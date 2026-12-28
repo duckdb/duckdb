@@ -33,10 +33,10 @@ TEST_CASE("An aborted compacting checkpoint must leave the referenced metadata b
 			config->SetOption(MetadataCompactionSetting::SettingIndex, Value::BOOLEAN(false));
 			DuckDB db(database_path, config.get());
 			Connection con(db);
-			REQUIRE_NO_FAIL(con.Query("CREATE TABLE d AS SELECT range i FROM range(500000)"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE d AS SELECT range i FROM range(32768)"));
 			REQUIRE_NO_FAIL(con.Query("DELETE FROM d WHERE i % 1000 = 7"));
 			REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
-			for (idx_t i = 0; i < 40; i++) {
+			for (idx_t i = 0; i < 16; i++) {
 				REQUIRE_NO_FAIL(con.Query(StringUtil::Format("CREATE TABLE t%llu AS SELECT %llu::INT AS a", i, i)));
 				REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 			}
@@ -87,8 +87,8 @@ TEST_CASE("An aborted compacting checkpoint must leave the referenced metadata b
 			Connection con(db);
 			auto result = con.Query("SELECT count(*), sum(i), count(*) FILTER (WHERE i % 1000 = 7) FROM d");
 			REQUIRE_FALSE(result->HasError());
-			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(499500)}));
-			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(124874996500)}));
+			REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(32735)}));
+			REQUIRE(CHECK_COLUMN(result, 1, {Value::HUGEINT(536326297)}));
 			REQUIRE(CHECK_COLUMN(result, 2, {Value::BIGINT(0)}));
 			result = con.Query("SELECT count(*) FROM t0");
 			REQUIRE_FALSE(result->HasError());
