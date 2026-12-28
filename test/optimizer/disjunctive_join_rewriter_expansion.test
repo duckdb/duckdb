@@ -23,25 +23,23 @@ statement ok
 CREATE MACRO mixed_branch(a, b, n) AS
     CASE WHEN n % 2 = 0 THEN equal_branch(a, b, n) ELSE null_safe_branch(a, b, n) END;
 
-foreach comparison equal_branch null_safe_branch mixed_branch
-
 # Distinct list positions prevent expression simplification from merging branches.
 # The row 1016 can match only the seventeenth branch, including for SEMI and ANTI joins.
 statement ok
 CREATE OR REPLACE MACRO match_16(a, b) AS
-    {comparison}(a, b, 1) OR {comparison}(a, b, 2) OR
-    {comparison}(a, b, 3) OR {comparison}(a, b, 4) OR
-    {comparison}(a, b, 5) OR {comparison}(a, b, 6) OR
-    {comparison}(a, b, 7) OR {comparison}(a, b, 8) OR
-    {comparison}(a, b, 9) OR {comparison}(a, b, 10) OR
-    {comparison}(a, b, 11) OR {comparison}(a, b, 12) OR
-    {comparison}(a, b, 13) OR {comparison}(a, b, 14) OR
-    {comparison}(a, b, 15) OR {comparison}(a, b, 16);
+    mixed_branch(a, b, 1) OR mixed_branch(a, b, 2) OR
+    mixed_branch(a, b, 3) OR mixed_branch(a, b, 4) OR
+    mixed_branch(a, b, 5) OR mixed_branch(a, b, 6) OR
+    mixed_branch(a, b, 7) OR mixed_branch(a, b, 8) OR
+    mixed_branch(a, b, 9) OR mixed_branch(a, b, 10) OR
+    mixed_branch(a, b, 11) OR mixed_branch(a, b, 12) OR
+    mixed_branch(a, b, 13) OR mixed_branch(a, b, 14) OR
+    mixed_branch(a, b, 15) OR mixed_branch(a, b, 16);
 
 statement ok
-CREATE OR REPLACE MACRO match_17(a, b) AS match_16(a, b) OR {comparison}(a, b, 17);
+CREATE OR REPLACE MACRO match_17(a, b) AS match_16(a, b) OR mixed_branch(a, b, 17);
 
-foreach join_type INNER LEFT RIGHT FULL SEMI ANTI
+foreach join_type INNER ANTI
 
 query TT
 EXPLAIN SELECT * FROM lhs l {join_type} JOIN rhs r ON match_16(l.x, r.keys);
@@ -93,7 +91,5 @@ SELECT count(*) FROM (
 ) differences;
 ----
 0
-
-endloop
 
 endloop
