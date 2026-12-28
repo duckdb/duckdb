@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #pragma once
+#include <cstdint>
 #include <string>
 
 // duplicated from string_util.h to avoid linking issues
