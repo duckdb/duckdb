@@ -359,3 +359,39 @@ SELECT a24 FROM (
 );
 ----
 1
+
+query I
+SELECT a24 FROM (
+    SELECT 1 AS a0,
+        pick(a0) AS a1, pick(a1) AS a2, pick(a2) AS a3, pick(a3) AS a4, pick(a4) AS a5,
+        pick(a5) AS a6, pick(a6) AS a7, pick(a7) AS a8, pick(a8) AS a9, pick(a9) AS a10,
+        pick(a10) AS a11, pick(a11) AS a12, pick(a12) AS a13, pick(a13) AS a14, pick(a14) AS a15,
+        pick(a15) AS a16, pick(a16) AS a17, pick(a17) AS a18, pick(a18) AS a19, pick(a19) AS a20,
+        pick(a20) AS a21, pick(a21) AS a22, pick(a22) AS a23, pick(a23) AS a24
+    WHERE (SELECT pick(a24)) = 1
+);
+----
+1
+
+statement error
+SELECT a24 FROM (
+    SELECT missing_col AS a0,
+        pick(a0) AS a1, pick(a1) AS a2, pick(a2) AS a3, pick(a3) AS a4, pick(a4) AS a5,
+        pick(a5) AS a6, pick(a6) AS a7, pick(a7) AS a8, pick(a8) AS a9, pick(a9) AS a10,
+        pick(a10) AS a11, pick(a11) AS a12, pick(a12) AS a13, pick(a13) AS a14, pick(a14) AS a15,
+        pick(a15) AS a16, pick(a16) AS a17, pick(a17) AS a18, pick(a18) AS a19, pick(a19) AS a20,
+        pick(a20) AS a21, pick(a21) AS a22, pick(a22) AS a23, pick(a23) AS a24
+    WHERE pick(a24) = 1
+);
+----
+missing_col
+
+# Alias captured inside a lambda argument to a typed macro
+statement ok
+CREATE MACRO plus_one(x BIGINT) AS x + 1;
+
+query II
+SELECT i + 1 AS n, plus_one(len(list_filter([1, 2, 3], lambda x: x > n))) FROM range(2) t(i);
+----
+1	3
+2	2

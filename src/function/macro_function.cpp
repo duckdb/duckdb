@@ -14,7 +14,7 @@
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 
@@ -22,11 +22,12 @@ namespace duckdb {
 
 namespace {
 
-unique_ptr<Expression> MakeSpeculativeAliasExpression(const Expression &bound_expr) {
+unique_ptr<Expression> MakeSpeculativeAliasExpression(Binder &binder, const Expression &bound_expr, idx_t depth) {
 	if (bound_expr.IsFoldable()) {
 		return bound_expr.Copy();
 	}
-	return make_uniq<BoundReferenceExpression>(bound_expr.GetReturnType(), 0ULL);
+	ColumnBinding binding(binder.GenerateTableIndex(), ProjectionIndex(0));
+	return make_uniq<BoundColumnRefExpression>(bound_expr.GetReturnType(), binding, depth);
 }
 
 //! Speculative ExpressionBinder used during macro overload selection to determine argument types.
@@ -88,12 +89,16 @@ public:
 		if (!calling_binder->TryResolveSpeculativeAlias(colref, depth, alias_index, alias_expr, bound_expr)) {
 			return false;
 		}
+		if (bound_expr && bound_expr->GetReturnType().id() == LogicalTypeId::INVALID) {
+			result = BindResult("Failed to speculatively bind alias");
+			return true;
+		}
 		// Already-bound non-literal expressions (including aggregates, windows, and complex chains) already have
 		// their exact return type (and constant values when foldable); only re-bind constants/column refs to
 		// preserve literal/NULL typing semantics.
 		if (bound_expr && (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
 		                                   alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
-			result = BindResult(MakeSpeculativeAliasExpression(*bound_expr));
+			result = BindResult(MakeSpeculativeAliasExpression(binder, *bound_expr, depth));
 			return true;
 		}
 		if (alias_index.IsValid()) {
@@ -108,11 +113,16 @@ public:
 			visited_select_indexes.erase(alias_index.GetIndex());
 		}
 		if ((!alias_expr || result.HasError()) && bound_expr) {
-			result = BindResult(MakeSpeculativeAliasExpression(*bound_expr));
-		} else if (!bound_expr && depth == 0 && (!lambda_bindings || lambda_bindings->empty()) &&
-		           alias_index.IsValid() && !result.HasError() && result.expression) {
-			calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(),
-			                                      MakeSpeculativeAliasExpression(*result.expression));
+			result = BindResult(MakeSpeculativeAliasExpression(binder, *bound_expr, depth));
+		} else if (!bound_expr && (!lambda_bindings || lambda_bindings->empty()) && alias_index.IsValid()) {
+			if (!result.HasError() && result.expression) {
+				auto cached = MakeSpeculativeAliasExpression(binder, *result.expression, 0);
+				calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(), std::move(cached));
+			} else if (result.HasError()) {
+				ColumnBinding empty_binding(TableIndex(0), ProjectionIndex(0));
+				auto failed = make_uniq<BoundColumnRefExpression>(LogicalType::INVALID, empty_binding);
+				calling_binder->CacheSpeculativeAlias(alias_index.GetIndex(), std::move(failed));
+			}
 		}
 		return true;
 	}
