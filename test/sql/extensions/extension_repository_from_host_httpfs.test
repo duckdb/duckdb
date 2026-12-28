@@ -19,7 +19,14 @@ CREATE EXTENSION REPOSITORY 'lax.example'
 statement ok
 DROP SECRET lax
 
-# A secret scoped to another host does not apply: the request is made (and fails on the name, which does not resolve).
+# Use a refused local proxy for the request failure.
+statement ok
+SET http_proxy='127.0.0.1:1'
+
+statement ok
+SET http_retries=0
+
+# A secret scoped to another host does not apply: the request reaches the proxy.
 statement ok
 CREATE SECRET lax_elsewhere (TYPE http, VERIFY_SSL false, SCOPE 'https://other.example');
 

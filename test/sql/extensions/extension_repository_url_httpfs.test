@@ -20,7 +20,14 @@ SELECT extension_repository_url('lax.example')
 statement ok
 DROP SECRET lax
 
-# A host that does not resolve fails on the read, naming the file it could not read.
+# Use a refused local proxy for the request failure.
+statement ok
+SET http_proxy='127.0.0.1:1'
+
+statement ok
+SET http_retries=0
+
+# A failed request reports the read error, naming the file it could not read.
 statement error
 SELECT extension_repository_url('lax.example')
 ----
