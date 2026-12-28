@@ -108,8 +108,7 @@ def main():
         suite_command[-1] = f"sql:{test_root.as_posix()}/stats/*"
         failed = record(suite_command, results / "stats-suite.log", timeout=900) != 0
     if not failed:
-        print("No failure in isolated runs or the concurrent stats suite. The full CI workload may still differ.")
-        return 0
+        print("No failure in isolated runs or the concurrent stats suite, continuing under GDB.")
 
     record([*command, "--single-threaded"], results / "single-threaded.log")
 
@@ -126,39 +125,53 @@ def main():
     (results / "trace.sql").write_text(sql, encoding="utf8")
     record([binary, "-unsigned", "-bail", "-c", sql], results / "sql-trace.log")
 
-    debuggers = list(Path("C:/rtools42").glob("**/gdb.exe"))
-    if debuggers:
-        # winpthreads assertions exit directly, so stop before process teardown.
-        record(
-            [
-                debuggers[0],
-                "--batch",
-                "-ex",
-                "set pagination off",
-                "-ex",
-                "set breakpoint pending on",
-                "-ex",
-                "break exit",
-                "-ex",
-                "break abort",
-                "-ex",
-                "run",
-                "-ex",
-                "thread apply all bt",
-                "-ex",
-                "info sharedlibrary",
-                "--args",
-                binary,
-                "-unsigned",
-                "-bail",
-                "-c",
-                sql,
-            ],
-            results / "gdb.log",
+    test.write_text(original, encoding="utf8")
+    debugger = Path(os.environ["PROBE_GDB"])
+    if not debugger.is_file():
+        raise FileNotFoundError(debugger)
+    record([debugger, "--version"], results / "gdb-version.log")
+
+    # winpthreads assertions exit directly. Windows x64 passes the exit status in ECX.
+    commands = results / "capture.gdb"
+    commands.write_text(
+        """set pagination off
+set confirm off
+set print thread-events off
+set breakpoint pending on
+set debuginfod enabled off
+break exit
+condition $bpnum $ecx != 0
+break abort
+run
+python
+if gdb.selected_inferior().threads():
+    print("PROBE_STOPPED")
+    gdb.execute("bt 40")
+    gdb.execute("thread apply all bt 20")
+    gdb.execute("info registers")
+    gdb.execute("info sharedlibrary")
+else:
+    print("PROBE_EXITED")
+end
+quit
+""",
+        encoding="utf8",
+    )
+    for attempt in range(1, 21):
+        log = results / f"gdb-{attempt}.log"
+        code = record(
+            [debugger, "--batch", "-x", str(commands), "--args", binary, "-unsigned", "-bail", "-c", sql],
+            log,
+            timeout=120,
         )
-    else:
-        print("Rtools has no GDB installed, no stack trace collected.")
-    return 1
+        output = log.read_text(encoding="utf8", errors="replace")
+        if "PROBE_STOPPED" in output:
+            print("GDB captured a stopped process, inspect the stack and stderr to identify the failure.")
+            return 1
+        if code != 0 or "PROBE_EXITED" not in output:
+            raise RuntimeError(f"GDB did not complete normally, see {log}")
+    print("No failing stack captured in twenty debugger runs.")
+    return int(failed)
 
 
 if __name__ == "__main__":

@@ -133,7 +133,17 @@ jobs:
           save-cache: 'false'
           cache-suffix: ducklake-mingw-probe
 
+      - name: Install standalone GDB after the build
+        id: gdb
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gdb
+
       - name: Reproduce filter stress failure
+        env:
+          PROBE_GDB: ${{ steps.gdb.outputs.msys2-location }}/ucrt64/bin/gdb.exe
         run: python probe/scripts/ci/ducklake_mingw_probe.py
 
       - name: Upload diagnostics and DuckLake binary
