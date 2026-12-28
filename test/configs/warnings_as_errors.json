@@ -39,6 +39,7 @@
         "test/optimizer/aggregate_reuse.test",
         "test/optimizer/arithmetic_simplification.test",
         "test/optimizer/deliminator.test",
+        "test/optimizer/deliminator_tpch.test_slow",
         "test/optimizer/deliminator_nullability.test",
         "test/optimizer/mark_predicates.test",
         "test/optimizer/partial_aggregate_pushdown_throwing_argument.test",

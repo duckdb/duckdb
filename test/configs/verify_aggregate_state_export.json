@@ -30,6 +30,7 @@
         "test/optimizer/join_to_semi_join.test",
         "test/optimizer/join_to_semi_join_adversarial.test",
         "test/optimizer/deliminator.test",
+        "test/optimizer/deliminator_tpch.test_slow",
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
         "test/optimizer/eager_aggregate_execution.test",
         "test/optimizer/eager_aggregate_execution_parquet.test",
