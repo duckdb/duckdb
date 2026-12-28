@@ -1,0 +1,12 @@
+diff --git a/src/storage/mysql_table_set.cpp b/src/storage/mysql_table_set.cpp
+index 314ec2f..6879d1a 100644
+--- a/src/storage/mysql_table_set.cpp
++++ b/src/storage/mysql_table_set.cpp
+@@ -8,6 +8,7 @@
+ #include "duckdb/parser/constraints/not_null_constraint.hpp"
+ #include "duckdb/parser/constraints/unique_constraint.hpp"
+ #include "duckdb/parser/expression/constant_expression.hpp"
++#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+ #include "duckdb/parser/parsed_data/create_table_info.hpp"
+ #include "duckdb/parser/parser.hpp"
+ #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
