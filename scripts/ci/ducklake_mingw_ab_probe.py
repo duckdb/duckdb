@@ -169,7 +169,7 @@ def result_text(value):
 
 
 def validate_direct(output, steps):
-    """Validate CLI JSON results without wrapping or rewriting the SQL queries."""
+    """Validate CLI results without wrapping or rewriting the SQL queries."""
     sections = {}
     current = None
     complete = False
@@ -189,9 +189,20 @@ def validate_direct(output, steps):
     for index, step in enumerate(steps):
         if step.kind != "query":
             continue
-        rows = json.loads("\n".join(sections[index]))
+        text = "\n".join(sections[index])
         expected = [line.split("\t") for line in step.expected]
-        actual = [[result_text(value) for value in row.values()] for row in rows]
+        if re.match(r"EXPLAIN\s+ANALYZE\b", step.sql.lstrip(), flags=re.IGNORECASE):
+            # The shell prints only the plan value, even in JSON mode.
+            if len(expected) != 1 or len(expected[0]) != 2 or expected[0][0] != "analyzed_plan":
+                raise ValueError(f"Step {index}: unsupported EXPLAIN expectation")
+            expected = [expected[0][1:]]
+            actual = [[text]]
+        else:
+            try:
+                rows = json.loads(text)
+            except json.JSONDecodeError as error:
+                raise ValueError(f"Step {index}: expected a JSON result, {error}") from error
+            actual = [[result_text(value) for value in row.values()] for row in rows]
         if len(actual) != len(expected):
             raise ValueError(f"Step {index}: row count mismatch")
         for got, want in zip(actual, expected):
@@ -279,7 +290,17 @@ def file_hash(path):
 
 
 def cli_command(binary, script):
-    return [binary, "-unsigned", "-bail", "-batch", "-init", os.devnull, "-c", f'.read "{script.as_posix()}"']
+    return [
+        binary,
+        "-no-agent",
+        "-unsigned",
+        "-bail",
+        "-batch",
+        "-init",
+        os.devnull,
+        "-c",
+        f'.read "{script.as_posix()}"',
+    ]
 
 
 def prepare_arm(root, results, arm, label, fixture, binary, test_extension, ducklake):

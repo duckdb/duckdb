@@ -26,9 +26,9 @@ SELECT count(*) > 1 FROM example
 true
 
 query II
-SELECT 'analyzed_plan', 'line one' || chr(10) || 'Total Files Read: 1 end'
+EXPLAIN ANALYZE SELECT count(*) FROM example
 ----
-analyzed_plan\t<REGEX>:.*Total Files Read: 1 .*
+analyzed_plan\t<REGEX>:.*Total Time:.*
 """
 
 
@@ -79,16 +79,21 @@ class ResultTest(unittest.TestCase):
             + probe.MARKER
             + '2\n[{"value":true}]\n'
             + probe.MARKER
-            + '3\n[{"a":"analyzed_plan","b":"line one\\nTotal Files Read: 1 end"}]\n'
+            + "3\nline one\nTotal Time: 0.01s\n"
             + probe.COMPLETE
             + "\n"
         )
 
-    def test_real_json_result_shapes(self):
+    def test_cli_result_shapes(self):
         self.assertEqual(probe.classify(0, self.output, steps=self.steps), probe.PASSED)
 
     def test_wrong_or_incomplete_output_fails(self):
-        for output in (self.output.replace(":10", ":9"), self.output.replace(probe.COMPLETE, ""), ""):
+        for output in (
+            self.output.replace(":10", ":9"),
+            self.output.replace("Total Time:", "Unknown property:"),
+            self.output.replace(probe.COMPLETE, ""),
+            "",
+        ):
             with self.subTest(output=output):
                 self.assertEqual(probe.classify(0, output, steps=self.steps), probe.ERROR)
 
@@ -134,15 +139,22 @@ class ArtifactTest(unittest.TestCase):
                 probe.find_one(root, "duckdb.exe")
 
 
-@unittest.skipUnless(os.environ.get("PROBE_CLI"), "Optional local CLI not supplied")
+@unittest.skipUnless(
+    os.environ.get("PROBE_CLI") or os.environ.get("PROBE_TEST_DOWNLOAD"), "CLI or saved test artifact not supplied"
+)
 class CLIProtocolTest(unittest.TestCase):
     def test_executes_original_sql_and_validates_output(self):
         fixture = probe.parse_fixture(SMALL_FIXTURE)
         with tempfile.TemporaryDirectory() as temporary:
-            script = Path(temporary) / "script with spaces.sql"
+            directory = Path(temporary)
+            if os.environ.get("PROBE_CLI"):
+                binary = Path(os.environ["PROBE_CLI"])
+            else:
+                binary, _ = probe.stage_test_archive(Path(os.environ["PROBE_TEST_DOWNLOAD"]), directory / "staging")
+            script = directory / "script with spaces.sql"
             script.write_text(probe.build_direct_sql(fixture.steps, []))
             result = subprocess.run(
-                probe.cli_command(Path(os.environ["PROBE_CLI"]), script),
+                probe.cli_command(binary, script),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
