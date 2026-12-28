@@ -466,13 +466,8 @@ TEST_CASE("Mapped filter serialization retains row obligations and ordered hints
 	con.Rollback();
 }
 
-TEST_CASE("Restored scans readmit required mapped predicates with the receiving binding",
-          "[optimizer][serialization]") {
-	const auto mode = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
-	const bool optional = GENERATE(false, true);
-	const bool with_child = GENERATE(false, true);
-	DuckDB db;
-	Connection con(db);
+static void CheckRestoredMappedPredicates(Connection &con, idx_t mode, bool optional, bool with_child) {
+	CAPTURE(mode, optional, with_child);
 	con.BeginTransaction();
 	auto &context = *con.context;
 	TableFunction writer("mapped_rebinding", {LogicalType::BOOLEAN, LogicalType::UBIGINT}, nullptr);
@@ -603,6 +598,19 @@ TEST_CASE("Restored scans readmit required mapped predicates with the receiving 
 		    ExceptionMatches(ExceptionType::SERIALIZATION, Catch::Contains("serialized multi-column row filter")));
 	}
 	con.Rollback();
+}
+
+TEST_CASE("Restored scans readmit required mapped predicates with the receiving binding",
+          "[optimizer][serialization]") {
+	DuckDB db;
+	Connection con(db);
+	for (idx_t mode = 0; mode <= 10; mode++) {
+		for (bool optional : {false, true}) {
+			for (bool with_child : {false, true}) {
+				CheckRestoredMappedPredicates(con, mode, optional, with_child);
+			}
+		}
+	}
 }
 
 TEST_CASE("Supplied plans check the provider against used mapped filter inputs", "[optimizer][filter_pushdown]") {
