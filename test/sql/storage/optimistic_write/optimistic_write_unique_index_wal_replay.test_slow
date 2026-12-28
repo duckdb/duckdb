@@ -1,4 +1,4 @@
-# name: test/sql/storage/optimistic_write/optimistic_write_unique_index_wal_replay.test
+# name: test/sql/storage/optimistic_write/optimistic_write_unique_index_wal_replay.test_slow
 # description: Replay optimistic row groups for replacements on a table with a unique index
 # group: [optimistic_write]
 

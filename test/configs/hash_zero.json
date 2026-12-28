@@ -56,7 +56,7 @@
         "test/sql/aggregate/aggregates/mode_rewrite_memory.test",
         "test/sql/aggregate/group/test_group_by_skip_lookups.test",
         "test/sql/subquery/any_all/test_multi_column_mark_join_nulls.test",
-        "test/sql/storage/optimistic_write/optimistic_write_unique_index_wal_replay.test",
+        "test/sql/storage/optimistic_write/optimistic_write_unique_index_wal_replay.test_slow",
         "test/sql/parallelism/intraquery/test_transaction_local_parallelism.test",
         "test/sql/delete/test_parallel_delete_transaction_local.test",
         "test/sql/index/art/nodes/test_art_prefix_transform_deprecated_create.test",
