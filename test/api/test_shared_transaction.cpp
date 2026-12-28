@@ -1515,10 +1515,10 @@ TEST_CASE("Shared transaction withholds zonemap cardinality bound", "[api][share
 	                         "GROUP BY big.k) a USING (k) ORDER BY k");
 	REQUIRE_NO_FAIL(
 	    sibling.Query("INSERT INTO w.big SELECT 0, 2, 9999999999999999999999999999999999 FROM range(20000)"));
-	auto res = result->Complete();
-	REQUIRE_NO_FAIL(*res);
-	REQUIRE(CHECK_COLUMN(*res, 0, {0, 1}));
-	REQUIRE(CHECK_COLUMN(*res, 1, {1024, 1024}));
+	result->Complete();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1024, 1024}));
 	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
 #endif
