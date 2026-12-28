@@ -504,6 +504,10 @@ bool BoundCastExpression::CastCanThrow(const LogicalType &source_type, const Log
 	if (target_type.id() == LogicalTypeId::VARCHAR) {
 		return false;
 	}
+	// DATE covers every microsecond TIMESTAMP, including both infinities.
+	if (source_type.id() == LogicalTypeId::TIMESTAMP && target_type.id() == LogicalTypeId::DATE) {
+		return false;
+	}
 	// A geometry -> geometry cast only changes CRS metadata (incompatible CRSs are rejected at bind time)
 	if (source_type.id() == LogicalTypeId::GEOMETRY && target_type.id() == LogicalTypeId::GEOMETRY) {
 		return false;

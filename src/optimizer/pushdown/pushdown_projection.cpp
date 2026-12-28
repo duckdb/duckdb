@@ -1,57 +1,74 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
 
-static bool CanPushProjectionFilter(LogicalProjection &proj, const FilterPushdown::Filter &filter) {
-	if (filter.filter->CanThrow() && !filter.has_barrier) {
-		return false;
+enum class ProjectionFilterAction : uint8_t { KEEP, SPLIT, PUSH, REWRITE };
+
+static ProjectionFilterAction ClassifyProjectionFilter(Optimizer &optimizer, LogicalProjection &proj,
+                                                       const FilterPushdown::Filter &filter,
+                                                       FilterPushdown::ProjectionMode mode) {
+	auto &expr = *filter.filter;
+	if (!filter.has_barrier && expr.CanThrow()) {
+		return ProjectionFilterAction::KEEP;
 	}
-	bool can_push = true;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    *filter.filter, [&](const BoundColumnRefExpression &colref) {
-		    D_ASSERT(colref.Depth() == 0);
-		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    if (proj_expr.IsVolatile()) {
-			    can_push = false;
-		    }
-	    });
-	return can_push;
-}
-
-// A compress expression only holds where it was placed, so a filter must not inline it into a position below
-static bool ReferencesCompressExpression(LogicalProjection &proj, const Expression &expr) {
-	bool references_compress_expression = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &colref) {
-		D_ASSERT(colref.Depth() == 0);
-		if (CMUtils::CompressesInput(proj.GetExpression(colref.Binding()))) {
-			references_compress_expression = true;
-		}
+	bool keep = false;
+	bool computed = false;
+	bool can_throw = false;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+		D_ASSERT(ref.Depth() == 0);
+		auto &input = proj.GetExpression(ref.Binding());
+		// Moving a volatile input duplicates it. Compression only holds at its chosen position.
+		keep |= input.IsVolatile() || CMUtils::CompressesInput(input);
+		computed |= input.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
+		can_throw |= input.CanThrow();
 	});
-	return references_compress_expression;
-}
+	if (keep) {
+		return ProjectionFilterAction::KEEP;
+	}
+	if (!computed) {
+		return ProjectionFilterAction::PUSH;
+	}
+	if (mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS) {
+		return ProjectionFilterAction::SPLIT;
+	}
+	if (filter.has_barrier) {
+		return ProjectionFilterAction::PUSH;
+	}
 
-static bool NeedsProjectionSplit(LogicalProjection &proj, const FilterPushdown::Filter &filter,
-                                 FilterPushdown::ProjectionMode projection_mode) {
-	bool needs_split = false;
-	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-	    *filter.filter, [&](const BoundColumnRefExpression &colref) {
-		    D_ASSERT(colref.Depth() == 0);
-		    auto &proj_expr = proj.GetExpression(colref.Binding());
-		    if ((!filter.has_barrier && proj_expr.CanThrow()) ||
-		        (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
-		         proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF)) {
-			    needs_split = true;
-		    }
-	    });
-	return needs_split;
+	// Substitution can expose a comparison that simplifies to a scan filter.
+	auto &child = proj.children[0];
+	const bool rewrite = child->type == LogicalOperatorType::LOGICAL_GET &&
+	                     child->Cast<LogicalGet>().SupportsFilterPushdown() &&
+	                     BoundComparisonExpression::IsComparison(expr) && !expr.IsVolatile() &&
+	                     !optimizer.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER);
+	if (can_throw) {
+		// A rewrite can eliminate a checked operation. Prove it safe on the original input first.
+		if (!rewrite || !optimizer.binder.GetStatementProperties().IsReadOnly() ||
+		    optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+			return ProjectionFilterAction::SPLIT;
+		}
+		bool unsafe = false;
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+			unsafe |= StatisticsPropagator::ExpressionCanThrow(optimizer, child, proj.GetExpression(ref.Binding()));
+		});
+		if (unsafe) {
+			return ProjectionFilterAction::SPLIT;
+		}
+	}
+	return rewrite ? ProjectionFilterAction::REWRITE : ProjectionFilterAction::PUSH;
 }
 
 static unique_ptr<Expression> CreateColumnReference(const Expression &expr, ColumnBinding binding) {
@@ -167,48 +184,41 @@ unique_ptr<LogicalOperator> FilterPushdown::SplitProjection(unique_ptr<LogicalOp
 unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto &proj = op->Cast<LogicalProjection>();
-	// push filter through logical projection
-	// all the BoundColumnRefExpressions in the filter should refer to the LogicalProjection
-	// we can rewrite them by replacing those references with the expression of the LogicalProjection node
 	auto child_pushdown = CreateChildPushdown();
-	// There are some expressions can not be pushed down. We should keep them
-	// and add an extra filter operator.
 	vector<unique_ptr<Expression>> remain_expressions;
 	vector<unique_ptr<Expression>> split_expressions;
-	auto stays_on_top = [&](const Filter &f) {
-		return !CanPushProjectionFilter(proj, f) || ReferencesCompressExpression(proj, *f.filter);
-	};
-	auto splits_off = [&](const Filter &f) {
-		return NeedsProjectionSplit(proj, f, projection_mode);
-	};
-	// barred expressions may only cross the projection if every other filter does: a filter kept on top of the
-	// projection, or split off below it, would otherwise be evaluated after them
+	auto actions = vector<ProjectionFilterAction>::WithCapacity(filters.size());
+	// A barrier cannot pass a filter that stays above the scan.
 	bool hold_back_barriers = false;
 	for (auto &filter : filters) {
-		if (!filter->has_barrier && (stays_on_top(*filter) || splits_off(*filter))) {
+		auto action = ClassifyProjectionFilter(optimizer, proj, *filter, projection_mode);
+		if (!filter->has_barrier &&
+		    (action == ProjectionFilterAction::KEEP || action == ProjectionFilterAction::SPLIT)) {
 			hold_back_barriers = true;
 		}
+		actions.push_back(action);
 	}
-	for (auto &filter : filters) {
-		auto &f = *filter;
+	for (idx_t i = 0; i < filters.size(); i++) {
+		auto &f = *filters[i];
 		D_ASSERT(f.bindings.size() <= 1);
-		if (stays_on_top(f) || (f.has_barrier && hold_back_barriers)) {
-			// Volatile inputs, throwing filters and filters over compressed columns cannot move across the
-			// projection. Expressions carrying a barrier are the exception: a projection does not remove any rows,
-			// so pushing them through it does not change which rows they are evaluated on - unless another filter
-			// stays behind, see above.
+		auto action = actions[i];
+		if (action == ProjectionFilterAction::KEEP || (f.has_barrier && hold_back_barriers)) {
 			remain_expressions.push_back(std::move(f.filter));
-		} else if (splits_off(f)) {
-			// Compute filter-dependent projection expressions once, below the filter.
+			continue;
+		}
+		if (action == ProjectionFilterAction::SPLIT) {
 			split_expressions.push_back(std::move(f.filter));
-		} else {
-			// rewrite the bindings within this subquery
-			f.filter = ReplaceProjectionBindings(proj, std::move(f.filter));
-			// add the filter to the child pushdown
-			if (child_pushdown.AddFilter(std::move(f.filter)) == FilterResult::UNSATISFIABLE) {
-				// filter statically evaluates to false, strip tree
-				return make_uniq<LogicalEmptyResult>(std::move(op));
-			}
+			continue;
+		}
+		auto pushed = ReplaceProjectionBindings(proj, std::move(f.filter));
+		if (action == ProjectionFilterAction::REWRITE) {
+			LogicalFilter rewritten(std::move(pushed));
+			optimizer.rewriter.VisitOperator(rewritten);
+			pushed =
+			    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(rewritten.expressions));
+		}
+		if (child_pushdown.AddFilter(std::move(pushed)) == FilterResult::UNSATISFIABLE) {
+			return make_uniq<LogicalEmptyResult>(std::move(op));
 		}
 	}
 	child_pushdown.GenerateFilters();

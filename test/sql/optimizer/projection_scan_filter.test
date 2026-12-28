@@ -1,0 +1,76 @@
+# name: test/sql/optimizer/projection_scan_filter.test
+# description: Simplify comparisons on projected expressions into scan filters
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+CREATE TABLE events(ts TIMESTAMP, d AS (CAST(ts AS DATE)), i INT PRIMARY KEY, g AS (i + 1));
+
+statement ok
+INSERT INTO events SELECT TIMESTAMP '2000-01-01' + INTERVAL (i) MINUTE, i FROM range(10000) r(i);
+
+query II
+EXPLAIN SELECT count(*) FROM events WHERE d = DATE '2000-01-03';
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:.*ts >= '2000-01-03.*ts < '2000-01-04.*
+
+query III
+SELECT min(i), max(i), count(*) FROM events WHERE d = DATE '2000-01-03';
+----
+2880	4319	1440
+
+# Expose a point lookup on the indexed key.
+query II
+EXPLAIN SELECT i FROM events WHERE g = 100;
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:.*i = 99.*
+
+query II
+SELECT i, g FROM events WHERE g = 100;
+----
+99	100
+
+# An explicit projection admits the same rewrite.
+query II
+EXPLAIN SELECT i FROM (SELECT i, i + 1 AS inc FROM events) p WHERE inc = 100;
+----
+physical_plan	<REGEX>:.*SEQ_SCAN.*Filters:.*i = 99.*
+
+# Keep fallible inputs above their guards if the comparison cannot be simplified.
+statement ok
+CREATE TABLE strings(s VARCHAR);
+
+statement ok
+INSERT INTO strings VALUES ('x'), ('2');
+
+query I
+SELECT n FROM (SELECT CAST(s AS INT) AS n FROM strings WHERE s <> 'x') p WHERE n = 2;
+----
+2
+
+statement error
+SELECT n FROM (SELECT CAST(s AS INT) AS n FROM strings) p WHERE n = 2;
+----
+Could not convert string 'x'
+
+# Moving the constant to the other side must not hide an overflowing addition.
+statement ok
+CREATE TABLE limits(i INT, g AS (i + 1));
+
+statement ok
+INSERT INTO limits VALUES (1), (2);
+
+statement ok
+UPDATE limits SET i = 2147483647 WHERE i = 2;
+
+statement error
+SELECT i FROM limits WHERE g > 2;
+----
+Overflow in addition
+
+statement error
+SELECT i FROM (SELECT i, i + 1 AS inc FROM limits) p WHERE inc = 2;
+----
+Overflow in addition
