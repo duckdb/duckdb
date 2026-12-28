@@ -12,6 +12,7 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/generated_column_plan.hpp"
 #include "duckdb/main/settings/extensions.hpp"
 #include "duckdb/main/settings/security.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -311,7 +312,7 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 		} else {
 			auto &binding =
 			    bind_context.AddBaseTable(table_index, ref.alias, table_names, table_types, col_ids, *table_entry);
-			if (table_entry->IsDuckTable() && table_entry->HasGeneratedColumns()) {
+			if (GeneratedColumnPlan::AppliesTo(*table_entry)) {
 				binding.provides_generated_columns = true;
 				global_binder_state->has_generated_columns = true;
 			}

@@ -2,6 +2,19 @@
 # description: Generated scan outputs work with filters, indexes, parallel batches and nested types
 # group: [virtual]
 
+# CTAS preserves the declared spelling of stored and generated column names.
+statement ok
+CREATE TABLE mixed_case("Base" INT, "Gen" AS ("Base" + 1));
+
+statement ok
+CREATE TABLE copy_case AS SELECT base, gen FROM mixed_case;
+
+query T
+SELECT column_name FROM duckdb_columns WHERE table_name = 'copy_case' ORDER BY column_index;
+----
+Base
+Gen
+
 statement ok
 CREATE SEQUENCE scan_values;
 

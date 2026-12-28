@@ -21,6 +21,8 @@ class TableCatalogEntry;
 //! References in each definition address declared column positions in the same row.
 class GeneratedColumnPlan {
 public:
+	static bool AppliesTo(const TableCatalogEntry &table);
+
 	GeneratedColumnPlan(ClientContext &context, const TableCatalogEntry &table, const vector<column_t> &requested,
 	                    optional_ptr<Binder> parent = nullptr);
 

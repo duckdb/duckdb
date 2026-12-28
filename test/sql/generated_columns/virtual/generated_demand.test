@@ -61,6 +61,23 @@ SELECT TRY(CAST(x AS TINYINT)) FROM narrow;
 ----
 NULL
 
+# A join can discard a real row after the input projection has evaluated its cast.
+statement ok
+CREATE TABLE items(id INT, s VARCHAR, c AS (CAST(s AS INTEGER)));
+
+statement ok
+INSERT INTO items VALUES (1, '1'), (2, '2'), (3, '3');
+
+statement ok
+UPDATE items SET s = 'x' WHERE id = 2;
+
+# Every key matches so a dynamic join filter cannot skip the invalid row.
+statement error
+SELECT c FROM items JOIN (VALUES (1, '0'), (2, 'x'), (3, '0')) exclusions(id, excluded)
+USING (id) WHERE s <> excluded;
+----
+Could not convert string 'x'
+
 statement ok
 CREATE SEQUENCE counter;
 

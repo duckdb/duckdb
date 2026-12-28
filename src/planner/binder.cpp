@@ -31,6 +31,7 @@
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/returning_binder.hpp"
+#include "duckdb/planner/generated_column_plan.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_sample.hpp"
@@ -574,7 +575,7 @@ BoundStatement Binder::BindReturning(vector<unique_ptr<ParsedExpression>> return
 	for (auto &col : columns.Physical()) {
 		bound_columns.emplace_back(col.Logical().index);
 	}
-	const bool provide_values = table.IsDuckTable() && table.HasGeneratedColumns();
+	const bool provide_values = GeneratedColumnPlan::AppliesTo(table);
 	auto result = BindReturningProjection(std::move(returning_list), table, alias, table_index,
 	                                      std::move(virtual_columns), bound_columns, provide_values);
 	GetStatementProperties().return_type = StatementReturnType::QUERY_RESULT;

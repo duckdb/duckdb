@@ -31,6 +31,10 @@ unique_ptr<Expression> GeneratedColumnPlan::BindDefinition(ExpressionBinder &bin
 	return result;
 }
 
+bool GeneratedColumnPlan::AppliesTo(const TableCatalogEntry &table) {
+	return table.IsDuckTable() && table.HasGeneratedColumns();
+}
+
 GeneratedColumnPlan::GeneratedColumnPlan(ClientContext &context, const TableCatalogEntry &table,
                                          const vector<column_t> &requested, optional_ptr<Binder> parent) {
 	auto binder = Binder::CreateBinder(context, parent, BinderType::VIEW_BINDER);
@@ -188,7 +192,7 @@ void Binder::FinalizeTableBindings(unique_ptr<LogicalOperator> &plan) {
 		}
 		auto &get = op->Cast<LogicalGet>();
 		auto table = get.GetTable();
-		if (table && table->IsDuckTable() && table->HasGeneratedColumns()) {
+		if (table && GeneratedColumnPlan::AppliesTo(*table)) {
 			ProjectGeneratedColumns(*this, op, get, *table);
 		}
 	}
