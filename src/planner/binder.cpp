@@ -63,6 +63,7 @@ shared_ptr<Binder> Binder::CreateBinder(ClientContext &context, optional_ptr<Bin
 
 shared_ptr<GlobalBinderState> GlobalBinderState::CreateTrialState() const {
 	auto result = make_shared_ptr<GlobalBinderState>();
+	result->is_trial = true;
 	result->bound_tables = bound_tables;
 	result->prop = prop;
 	result->mode = mode;
@@ -492,6 +493,10 @@ void Binder::SetAlwaysRequireRebind() {
 
 void Binder::SetExtractsEmptyMemberName() {
 	global_binder_state->extracts_empty_member_name = true;
+}
+
+bool Binder::IsTrial() const {
+	return global_binder_state->is_trial;
 }
 
 bool Binder::ExtractsEmptyMemberName() const {

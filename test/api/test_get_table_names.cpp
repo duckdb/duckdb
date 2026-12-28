@@ -27,6 +27,22 @@ TEST_CASE("Test GetTableNames does not alter view columns", "[api]") {
 	}
 }
 
+TEST_CASE("Test GetTableNames with a set operation ORDER BY expression that reads a table", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE hidden(y INTEGER)"));
+	for (bool qualified : {false, true}) {
+		// the expression is a column of the second SELECT, but over the result it reads the table
+		auto table_names =
+		    con.GetTableNames("WITH MACRO f(x) AS x + (SELECT count(*) FROM hidden) SELECT 100 AS a, 1 AS b UNION ALL "
+		                      "(WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)",
+		                      qualified);
+		REQUIRE(table_names.size() == 1);
+		REQUIRE(table_names.count("hidden"));
+	}
+}
+
 TEST_CASE("Test GetTableNames", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);

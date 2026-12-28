@@ -692,3 +692,33 @@ SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM
 
 statement ok
 COMMIT
+
+# binding a table function evaluates its arguments: deciding where the expression is evaluated cannot do that for a
+# function that writes, as the statement would not know about the write
+statement ok
+CREATE SEQUENCE seq_bind
+
+foreach call nextval('seq_bind') setval('seq_bind',5)
+
+query II
+WITH MACRO f(x) AS (SELECT count(*) FROM range({call}))
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+endloop
+
+# the sequence did not advance
+query I
+SELECT nextval('seq_bind')
+----
+1
+
+# currval only reads
+query II
+WITH MACRO f(x) AS x + (SELECT count(*) FROM range(currval('seq_bind')))
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS -x SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+100	1
+-1	20

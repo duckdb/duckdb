@@ -366,18 +366,17 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 
 // whether an expression can be evaluated over the result of a set operation: it binds over the columns of the result
 // one row at a time, reads at least one of them and nothing else, and is not volatile
-static bool BindsOverResult(ClientContext &context, Binder &parent, const vector<Identifier> &names,
+static bool BindsOverResult(ClientContext &context, Binder &trial, const vector<Identifier> &names,
                             const vector<LogicalType> &types, const ParsedExpression &expr) {
-	auto binder = Binder::CreateBinder(context, &parent, BinderType::TRIAL_BINDER);
 	Identifier alias("unnamed_subquery");
 	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
-	binder->bind_context.AddGenericBinding(binder->GenerateTableIndex(), alias, column_names, types);
+	trial.bind_context.AddGenericBinding(trial.GenerateTableIndex(), alias, column_names, types);
 	unique_ptr<Expression> bound;
 	try {
 		auto copy = expr.Copy();
-		ExpressionBinder::QualifyColumnNames(*binder, copy);
+		ExpressionBinder::QualifyColumnNames(trial, copy);
 		// aggregates, window functions and UNNEST are errors in a WHERE clause
-		WhereBinder row_binder(*binder, context);
+		WhereBinder row_binder(trial, context);
 		auto bind_result = row_binder.Bind(*copy, 0);
 		if (bind_result.HasError()) {
 			return false;
@@ -568,7 +567,13 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 	// the result names come from the leaves that name the result, so an expression over them that only another leaf
 	// selects means its value over the result, if it can be computed there
 	for (auto &expr : resolution.later_leaf_matches) {
-		if (BindsOverResult(context, *this, result.names, result.types, expr.get())) {
+		auto trial = Binder::CreateBinder(context, this, BinderType::TRIAL_BINDER);
+		const bool over_result = BindsOverResult(context, *trial, result.names, result.types, expr.get());
+		// extracting names binds columns as NULL, which can reject a trial that otherwise succeeds: keep its names
+		for (auto &table_name : trial->GetTableNames()) {
+			AddTableName(table_name);
+		}
+		if (over_result) {
 			resolution.needs_result = true;
 			resolution.over_result.push_back(expr);
 		} else {
