@@ -270,6 +270,11 @@ BaseRequest::BaseRequest(
 	HTTPUtil::DecomposeURL(url, path, proto_host_port);
 }
 
+void BaseRequest::ResetAttemptState() {
+	metrics = {};
+	response_delivery.Reset();
+}
+
 bool BaseRequest::OnResponseHeaders(unique_ptr<HTTPResponse> response) noexcept {
 	return response_delivery.OnHeaders(std::move(response), url, response_headers_handler);
 }
@@ -541,10 +546,6 @@ void HTTPUtil::DecomposeURL(const string &input, string &path_out, string &proto
 	}
 }
 
-static void ResetAttemptState(BaseRequest &request) {
-	request.metrics = {};
-}
-
 static HTTPRetryDecision GetRetryDecision(const BaseRequest &request, const HTTPResponse &response) {
 	if (!HTTPUtil::IsIdempotent(request.type) || !response.ShouldRetry()) {
 		return HTTPRetryDecision::Finish();
@@ -595,8 +596,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 	const auto stop_reason = retry_budget->Run(
 	    [&]() {
 		    response.reset();
-		    ResetAttemptState(request);
-		    request.response_delivery.Reset();
+		    request.ResetAttemptState();
 		    // Attempts are numbered per operation, so a re-send after a correction counts as the attempt it is, the
 		    // bound grows with such re-sends, which do not consume retries.
 		    const auto attempt = retry_budget->BeginAttempt();
@@ -692,8 +692,7 @@ unique_ptr<HTTPParams> HTTPUtil::InitializeParameters(Context &context, optional
 
 unique_ptr<HTTPResponse> HTTPClient::Request(BaseRequest &request) {
 	// Direct sends can reuse a request without entering the retry loop.
-	request.response_delivery.Reset();
-	ResetAttemptState(request);
+	request.ResetAttemptState();
 	request.metrics.start_time = Timestamp::GetCurrentTimestamp();
 	const auto start = TimePoint::Tick();
 	auto dispatch = [&]() {

@@ -348,6 +348,8 @@ private:
 	friend class HTTPUtil;
 	friend class HTTPClient;
 
+	void ResetAttemptState();
+
 	struct ResponseDelivery {
 		bool
 		OnHeaders(unique_ptr<HTTPResponse> response, const string &url,
