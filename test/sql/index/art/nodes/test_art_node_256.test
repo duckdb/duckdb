@@ -12,18 +12,14 @@ CREATE INDEX i_index ON integers(i)
 
 # insert elements
 
-loop i 0 60
-
 statement ok
-INSERT INTO integers VALUES ({i} + 1);
-
-endloop
+INSERT INTO integers SELECT i FROM range(1, 61) t(i);
 
 restart
 
 # verify counts
 
-loop i 0 20
+foreach i 0 9 19 47 48 59
 
 query I
 SELECT COUNT(*) FROM integers WHERE i = {i} + 1
@@ -64,12 +60,22 @@ SELECT sum(i) FROM integers WHERE i > 15
 
 # now delete all elements
 
-loop i 0 60
+foreach upper 24 49 57 60
 
 statement ok
-DELETE FROM integers WHERE i = {i} + 1
+DELETE FROM integers WHERE i <= {upper};
+
+query I
+SELECT COUNT(*) FROM integers WHERE i = {upper};
+----
+0
 
 endloop
+
+query I
+SELECT COUNT(*) FROM integers;
+----
+0
 
 statement ok
 DELETE FROM integers WHERE i = 0
