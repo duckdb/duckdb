@@ -6,7 +6,7 @@ statement ok
 SET threads=2;
 
 statement ok
-CREATE TABLE src AS SELECT i, i % 7 AS k, concat('"value", ', i) AS s, CASE WHEN i % 5 = 0 THEN NULL ELSE i * 1.5 END AS d FROM range(8192) t(i);
+CREATE TABLE src AS SELECT i, i % 7 AS k, concat('"value", ', i) AS s, CASE WHEN i % 5 = 0 THEN NULL ELSE i * 1.5 END AS d FROM range(4097) t(i);
 
 # single file with a header
 statement ok
@@ -15,7 +15,7 @@ CREATE TABLE stats_single AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_single
 query IIII
 SELECT count(*), sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_single.csv')) = sum(file_size_bytes), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_single.csv')) = sum(count) FROM stats_single;
 ----
-1	8192	true	true
+1	4097	true	true
 
 # CSV has no footer and no column statistics
 query II
@@ -30,7 +30,7 @@ CREATE TABLE stats_noheader AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_nohe
 query III
 SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_noheader.csv')) = sum(file_size_bytes), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_noheader.csv', header = false)) = sum(count) FROM stats_noheader;
 ----
-8192	true	true
+4097	true	true
 
 # compressed output reports the compressed size on disk
 statement ok
@@ -39,7 +39,7 @@ CREATE TABLE stats_gzip AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_gzip.csv
 query IIII
 SELECT sum(count), (SELECT size FROM read_blob('{TEST_DIR}/csv_stats_gzip.csv.gz')) = sum(file_size_bytes), sum(file_size_bytes) < (SELECT sum(file_size_bytes) FROM stats_single), (SELECT count(*) FROM read_csv('{TEST_DIR}/csv_stats_gzip.csv.gz')) = sum(count) FROM stats_gzip;
 ----
-8192	true	true	true
+4097	true	true	true
 
 # an empty result writes only the header
 statement ok
@@ -60,12 +60,12 @@ EXPLAIN COPY src TO '{TEST_DIR}/csv_stats_plan.csv' (FORMAT csv, RETURN_STATS);
 physical_plan	<REGEX>:.*Batch Copy To File.*
 
 query II
-EXPLAIN COPY (FROM src ORDER BY i) TO '{TEST_DIR}/csv_stats_plan' (FORMAT csv, FILE_SIZE_BYTES '24kB', RETURN_STATS);
+EXPLAIN COPY (FROM src ORDER BY i) TO '{TEST_DIR}/csv_stats_plan' (FORMAT csv, FILE_SIZE_BYTES '12kB', RETURN_STATS);
 ----
 physical_plan	<REGEX>:.*Batch Copy To File.*
 
 query II
-EXPLAIN COPY src TO '{TEST_DIR}/csv_stats_plan' (FORMAT csv, FILE_SIZE_BYTES '24kB', RETURN_STATS);
+EXPLAIN COPY src TO '{TEST_DIR}/csv_stats_plan' (FORMAT csv, FILE_SIZE_BYTES '12kB', RETURN_STATS);
 ----
 physical_plan	<!REGEX>:.*Batch Copy To File.*
 
@@ -79,7 +79,7 @@ physical_plan	<!REGEX>:.*Batch Copy To File.*
 
 # rotation by size, unordered source (parallel copy)
 statement ok
-CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_rotu_parallel' (FORMAT csv, FILE_SIZE_BYTES '24kB', RETURN_STATS)) FROM w;
+CREATE OR REPLACE TABLE stats_multi AS WITH w AS (COPY src TO '{TEST_DIR}/csv_stats_rotu_parallel' (FORMAT csv, FILE_SIZE_BYTES '12kB', RETURN_STATS)) FROM w;
 
 query IIII
 SELECT count(*) > 1, sum(s.count), count(*) FILTER (s.file_size_bytes = b.size) = count(*), count(*) FILTER (s.count = coalesce(r.c, 0)) = count(*)
@@ -87,4 +87,4 @@ FROM stats_multi s
 JOIN read_blob('{TEST_DIR}/csv_stats_rotu_parallel/*.csv') b ON parse_filename(b.filename) = parse_filename(s.filename)
 LEFT JOIN (SELECT parse_filename(filename) f, count(*) c FROM read_csv('{TEST_DIR}/csv_stats_rotu_parallel/*.csv', filename = true) GROUP BY ALL) r ON r.f = parse_filename(s.filename);
 ----
-true	8192	true	true
+true	4097	true	true
