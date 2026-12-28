@@ -163,6 +163,11 @@ public:
 
 	virtual void ScanCommittedRange(idx_t row_group_start, idx_t offset_in_row_group, idx_t count, Vector &result);
 	virtual idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0);
+	//! Whether full-column ScanCount (default ColumnScanState, no pushdown extract/expression) supports
+	//! writing directly into result at a non-zero offset with StringScanType::COPY_STRINGS
+	virtual bool SupportsScanCountWithOffset() const {
+		return false;
+	}
 
 	//! Select
 	virtual void Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
