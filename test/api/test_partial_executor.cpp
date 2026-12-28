@@ -12,12 +12,22 @@
 
 using namespace duckdb;
 
-struct SleepingTask : BaseExecutorTask {
-	using BaseExecutorTask::BaseExecutorTask;
+struct PausedExecutorTask : BaseExecutorTask {
+	PausedExecutorTask(TaskExecutor &executor, std::atomic<idx_t> &remaining, std::promise<void> &started,
+	                   std::shared_future<void> release)
+	    : BaseExecutorTask(executor), remaining(remaining), started(started), release(std::move(release)) {
+	}
 
 	void ExecuteTask() override {
-		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		if (remaining.fetch_sub(1) == 1) {
+			started.set_value();
+		}
+		release.wait();
 	}
+
+	std::atomic<idx_t> &remaining;
+	std::promise<void> &started;
+	std::shared_future<void> release;
 };
 
 struct CountingTask : BaseExecutorTask {
@@ -42,24 +52,43 @@ TEST_CASE("TaskExecutor drains tasks that are in flight when the workers are rem
 	Connection con {db};
 	REQUIRE_NO_FAIL(con.Query("SET threads=5"));
 	REQUIRE_NO_FAIL(con.Query("SET scheduler_process_partial=true"));
-	TaskExecutor executor {*con.context};
 
 	// One task per background worker (threads=5, external=1 -> 4 workers).
-	for (auto i = 0; i < 4; i++) {
-		executor.ScheduleTask(make_uniq<SleepingTask>(executor));
+	static constexpr idx_t WORKER_COUNT = 4;
+	std::atomic<idx_t> remaining {WORKER_COUNT};
+	std::promise<void> started;
+	auto all_started = started.get_future();
+	std::promise<void> resize_started;
+	auto resizing = resize_started.get_future();
+	TaskExecutor executor {*con.context};
+	std::future<void> finished;
+	std::future<unique_ptr<QueryResult>> resized;
+	std::promise<void> release;
+	auto resume = release.get_future().share();
+	for (idx_t i = 0; i < WORKER_COUNT; i++) {
+		executor.ScheduleTask(make_uniq<PausedExecutorTask>(executor, remaining, started, resume));
 	}
 
-	// Let each worker grab a task and enter its sleep.
-	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	auto start_status = all_started.wait_for(std::chrono::seconds(30));
+	if (start_status != std::future_status::ready) {
+		release.set_value();
+	}
+	REQUIRE(start_status == std::future_status::ready);
 
-	// WorkOnTasks finds the producer queue empty, all tasks are in worker hands.
-	auto finished = std::async(std::launch::async, [&] { executor.WorkOnTasks(); });
+	// The queue is empty and all four tasks are held while the worker pool is resized.
+	finished = std::async(std::launch::async, [&] { executor.WorkOnTasks(); });
+	resized = std::async(std::launch::async, [&] {
+		resize_started.set_value();
+		return con.Query("SET threads=1");
+	});
+	resizing.wait();
+	const auto resize_while_paused = resized.wait_for(std::chrono::milliseconds(10));
+	release.set_value();
 
-	// Kill the background workers while their tasks are still running.
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
-	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-
+	REQUIRE(resize_while_paused == std::future_status::timeout);
+	REQUIRE_NO_FAIL(resized.get());
 	REQUIRE(finished.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+	finished.get();
 }
 
 TEST_CASE("TaskExecutor runs exactly one of ExecuteTask or Cancel for every scheduled task") {
