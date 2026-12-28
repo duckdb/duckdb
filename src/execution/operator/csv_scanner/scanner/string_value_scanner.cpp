@@ -2010,8 +2010,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 							// We have to write the cast error message.
 							std::ostringstream error;
 							// Casting Error Message
-							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
+							error << "Could not convert string \"" << std::string(str_ptr, length) << "\" to \'"
 							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
 							auto error_string = error.str();
 							FullLinePosition::SanitizeError(error_string);
@@ -2066,7 +2065,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 							std::ostringstream error;
 							// Casting Error Message
 							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
+							      << over_buffer_string.substr(0, over_buffer_string.size() - extra_delimiter_bytes)
+							      << "\" to \'"
 							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
 							auto error_string = error.str();
 							FullLinePosition::SanitizeError(error_string);
