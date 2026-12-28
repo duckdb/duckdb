@@ -659,8 +659,9 @@ bool ParquetReader::TryInitializeScan(ClientContext &context, GlobalTableFunctio
 	lstate.group_index = gstate.row_group_index;
 	auto &row_group = GetFileMetadata()->row_groups[gstate.row_group_index];
 	if (row_group.num_rows < 0) {
-		throw InvalidInputException("Parquet metadata is corrupt. Row group has invalid number of rows (%lld)",
-		                            row_group.num_rows);
+		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
+		                            "number of rows (%lld)",
+		                            GetFileName(), row_group.num_rows);
 	}
 	gstate.row_group_start += NumericCast<idx_t>(row_group.num_rows);
 	gstate.row_group_index++;

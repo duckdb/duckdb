@@ -6,6 +6,7 @@
 #include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/thread_context.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -47,15 +48,16 @@ idx_t ScanWithRowLimit(Connection &con, optional_idx row_limit) {
 TEST_CASE("Native table scan stops claiming assignments once the row-limit hint is covered", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	const idx_t total_rows = 368640;
 	// three full row groups
+	const idx_t total_rows = 3 * DEFAULT_ROW_GROUP_SIZE;
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT range AS i FROM range(" + to_string(total_rows) + ")"));
 	con.BeginTransaction();
 	// without a hint a single executor drains every assignment
 	REQUIRE(ScanWithRowLimit(con, optional_idx()) == total_rows);
-	// with the hint it still completes the assignment it holds, but claims no further ones
+	// with the hint it still completes the one row group it holds, but claims no further ones. Stopping inside
+	// the claimed row group would also pass a lower bound, yet an ordered LIMIT over a filtered scan with several
+	// threads then no longer returns the first rows, so the count must be exactly one row group
 	auto limited = ScanWithRowLimit(con, 10);
-	CHECK(limited >= 10);
-	CHECK(limited < total_rows);
+	CHECK(limited == DEFAULT_ROW_GROUP_SIZE);
 	con.Rollback();
 }

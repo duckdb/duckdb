@@ -28,11 +28,12 @@ SELECT 42;
 ----
 42
 
-# a negative row-group num_rows errors cleanly, also for scans that read no column at all
+# a negative row-group num_rows errors cleanly, also for scans that read no column at all. The scan names
+# the file, so the broken one can be found in a query over many files
 statement error
 SELECT count(*) FROM read_parquet('data/parquet-testing/broken/negative_row_group_num_rows.parquet');
 ----
-Row group has invalid number of rows (-10)
+negative_row_group_num_rows.parquet": metadata is corrupt. Row group has invalid number of rows (-10)
 
 statement error
 SELECT * FROM read_parquet('data/parquet-testing/broken/negative_row_group_num_rows.parquet');
