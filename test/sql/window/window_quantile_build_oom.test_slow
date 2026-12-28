@@ -1,4 +1,4 @@
-# name: test/sql/window/window_quantile_build_oom.test
+# name: test/sql/window/window_quantile_build_oom.test_slow
 # description: Issue #27591: the quantile and mad window accelerators fail cleanly when their merge sort tree runs out of memory
 # group: [window]
 
