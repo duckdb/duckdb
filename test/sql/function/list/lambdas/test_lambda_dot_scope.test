@@ -46,6 +46,13 @@ FROM (VALUES ({'a': 10}), ({'a': 20})) t(y);
 ----
 1
 
+# A USING column named like the parameter does not hide it.
+query I
+SELECT 1 FROM (VALUES ({'a': 1})) s(x) JOIN (VALUES ({'a': 1})) r(x) USING (x)
+WHERE [x.a.abs() FOR x IN [{'a': -10}]] = [10];
+----
+1
+
 # Capturing the intermediate x would produce two rows instead of one.
 query I
 SELECT (SELECT (SELECT 1 WHERE max(list_transform([y], lambda x: x.a.abs())[1]) = 20)
