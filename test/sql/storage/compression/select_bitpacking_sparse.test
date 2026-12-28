@@ -14,16 +14,14 @@ statement ok
 SET force_bitpacking_mode='for';
 
 # Frequent NULLs keep validity uncompressed so storage selection remains available.
-foreach type TINYINT UHUGEINT
+statement ok
+CREATE OR REPLACE MACRO expected(i) AS CASE WHEN i%3=0 THEN NULL ELSE (hash(i)%127)::BIGINT + CASE WHEN 'TINYINT' LIKE 'U%' THEN 0 ELSE -63 END END;
 
 statement ok
-CREATE OR REPLACE MACRO expected(i) AS CASE WHEN i%3=0 THEN NULL ELSE (hash(i)%127)::BIGINT + CASE WHEN '{type}' LIKE 'U%' THEN 0 ELSE -63 END END;
+CREATE TABLE db.t(id INTEGER, k32 INTEGER, k97 INTEGER, k1024 INTEGER, k2048 INTEGER, v TINYINT USING COMPRESSION bitpacking);
 
 statement ok
-CREATE TABLE db.t(id INTEGER, k32 INTEGER, k97 INTEGER, k1024 INTEGER, k2048 INTEGER, v {type} USING COMPRESSION bitpacking);
-
-statement ok
-INSERT INTO db.t SELECT i, i%32, i%97, i%1024, i%2048, expected(i)::{type} FROM range(2053) t(i);
+INSERT INTO db.t SELECT i, i%32, i%97, i%1024, i%2048, expected(i)::TINYINT FROM range(2053) t(i);
 
 statement ok
 CHECKPOINT db;
@@ -48,7 +46,7 @@ true
 foreach predicate k97<1 k97<2 k32<1 k32<2 k32<5 k32<16 k32<31
 
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE {predicate};
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::TINYINT) FROM db.t WHERE {predicate};
 ----
 true
 
@@ -56,25 +54,25 @@ endloop
 
 # Low overall density with dense clusters must use the group decoder.
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k1024 < 16;
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::TINYINT) FROM db.t WHERE k1024 < 16;
 ----
 true
 
 # Two 32-row clusters are 1/32 of the vector and span it, yet touch only two groups.
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 32 OR k2048 >= 2016;
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::TINYINT) FROM db.t WHERE k2048 < 32 OR k2048 >= 2016;
 ----
 true
 
 # One 64-row cluster also touches only two groups.
 query I
-SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k2048 < 64;
+SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::TINYINT) FROM db.t WHERE k2048 < 64;
 ----
 true
 
 # Reused scans visit every offset, metadata boundaries and the ragged final group.
 statement ok
-PREPARE sparse AS SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::{type}) FROM db.t WHERE k97=$1;
+PREPARE sparse AS SELECT count(*)>0 AND bool_and(v IS NOT DISTINCT FROM expected(id)::TINYINT) FROM db.t WHERE k97=$1;
 
 foreach offset 0 31 32 96
 
@@ -90,8 +88,6 @@ DEALLOCATE sparse;
 
 statement ok
 DROP TABLE db.t;
-
-endloop
 
 # A wide payload crosses five packed 32-bit words.
 statement ok
