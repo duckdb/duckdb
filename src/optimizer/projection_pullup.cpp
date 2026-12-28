@@ -114,7 +114,7 @@ void ProjectionPullup::PullUpNonColrefProjection(unique_ptr<LogicalOperator> &op
 		// unmatched rows instead of null.
 		if (parent_op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		    parent_op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-			auto &join = parent_op.Cast<LogicalComparisonJoin>();
+			auto &join = parent_op.Cast<LogicalJoin>();
 			if (join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT ||
 			    join.join_type == JoinType::OUTER) {
 				// Recurse into child without pulling up
@@ -347,15 +347,26 @@ void ProjectionPullup::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	}
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-		auto &comp_join = op->Cast<LogicalComparisonJoin>();
+		auto &comp_join = op->Cast<LogicalJoin>();
 		if (comp_join.join_type == JoinType::MARK || comp_join.join_type == JoinType::SINGLE) {
 			break; // bail
+		}
+
+		if (!comp_join.ProjectsInput(0)) {
+			// LHS (RIGHT_SEMI / RIGHT_ANTI): cannot pull projections above the join; optimize LHS in its own scope.
+			ProjectionPullup next(optimizer, root, replacements);
+			next.VisitOperator(comp_join.children[0]);
+			ColumnBindingRewrite::ApplyToOperatorBindings(comp_join, replacements);
+			parents.emplace_back(comp_join, comp_join.right_projection_map);
+			VisitChildOfOperatorWithProjectionMap(comp_join.children[1], comp_join.right_projection_map);
+			PopParents(comp_join);
+			return;
 		}
 
 		// We can pull through this operator, add it to the stack
 		parents.emplace_back(comp_join, comp_join.left_projection_map);
 		VisitChildOfOperatorWithProjectionMap(comp_join.children[0], comp_join.left_projection_map);
-		if (comp_join.join_type == JoinType::SEMI || comp_join.join_type == JoinType::ANTI) {
+		if (!comp_join.ProjectsInput(1)) {
 			// RHS: Cannot pull through. Add a projection "barrier"
 			InsertProjectionBelowOp(op, comp_join.children[1], false);
 		} else {
