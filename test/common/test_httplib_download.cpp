@@ -549,7 +549,7 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 	CHECK(response->HasRequestError());
 	CHECK(response->status == HTTPStatusCode::INVALID);
 	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
-	CHECK(request.metrics.response_body_bytes == 0);
+	CHECK_FALSE(request.metrics.response_body_bytes);
 	REQUIRE(request.metrics.start_time);
 	REQUIRE(request.metrics.duration_us);
 	CHECK(*request.metrics.duration_us >= 0);

@@ -202,3 +202,79 @@ index 03d2491..911a0e9 100644
  }
  
  TEST_CASE("Curl GET trailers exclude followed intermediate responses", "[httpfs][curl][response-trailers]") {
+diff --git a/test/unittest/http/range_read_test.cpp b/test/unittest/http/range_read_test.cpp
+index 9fb9302..e8bf9e7 100644
+--- a/test/unittest/http/range_read_test.cpp
++++ b/test/unittest/http/range_read_test.cpp
+@@ -4,6 +4,7 @@
+ #include "hffs.hpp"
+ #include "http/http_test_helper.hpp"
+ #include "http/httpfs.hpp"
++#include "http/httpfs_client.hpp"
+ #include "duckdb/common/error_data.hpp"
+ #include "duckdb/common/string_util.hpp"
+ #include "duckdb/common/file_lookup_info.hpp"
+@@ -16,6 +17,63 @@
+ 
+ namespace duckdb {
+ 
++TEST_CASE("HTTPFS range estimates consume optional request metrics", "[httpfs][request-metrics]") {
++	class RangeMetricsHTTPUtil : public HTTPFSUtil {
++	public:
++		unique_ptr<HTTPResponse> SendRequest(BaseRequest &request, unique_ptr<HTTPClient> &client) override {
++			auto response = HTTPFSUtil::SendRequest(request, client);
++			if (request.type == RequestType::GET_REQUEST) {
++				// Override only after dispatch has finalized the duration and delivered the body.
++				request.metrics = metrics;
++			}
++			return response;
++		}
++
++		HTTPRequestMetrics metrics;
++	};
++	const idx_t read_size = GENERATE(64 * 1024, 128 * 1024);
++	auto provider = make_shared_ptr<RangeMetricsHTTPUtil>();
++	provider->metrics.duration_us = 250000;
++	provider->metrics.time_to_first_byte_seconds = 0.125;
++	bool expect_estimate = false;
++	SECTION("Absent body bytes use the validated range length") {
++		expect_estimate = true;
++	}
++	SECTION("Known zero body bytes do not fall back") {
++		provider->metrics.response_body_bytes = 0;
++	}
++	SECTION("Missing duration skips the sample") {
++		provider->metrics.duration_us.reset();
++	}
++
++	MockS3ServerConfig config;
++	config.object.data = HTTPTestHelper::CreateObjectData(256 * 1024);
++	auto expected = config.object.data.substr(17, read_size);
++	MockS3Server server(std::move(config));
++	DuckDB db(nullptr);
++	Connection con(db);
++	HTTPTestHelper::Configure(db, con, 0, "default", false);
++	db.instance->config.SetHTTPUtil(provider);
++	HTTPTestHelper::RequireQueryOk(con, "SET enable_external_file_cache=false");
++	HTTPTestHelper::RequireQueryOk(con, "BEGIN TRANSACTION");
++	auto &fs = FileSystem::GetFileSystem(*con.context);
++	auto handle = fs.OpenFile(server.HTTPPath(), FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
++	NetworkThroughputEstimate estimate;
++	REQUIRE_FALSE(handle->TryGetNetworkThroughput(estimate));
++	string data(read_size, '?');
++	handle->Read(*con.context, &data[0], read_size, 17);
++	REQUIRE(data == expected);
++	auto requests = server.Observations();
++	REQUIRE(requests.size() == 2);
++	REQUIRE(HTTPTestHelper::CountRequests(requests, "GET", 206, "bytes=17-" + to_string(16 + read_size)) == 1);
++	REQUIRE(handle->TryGetNetworkThroughput(estimate) == expect_estimate);
++	if (expect_estimate) {
++		REQUIRE(estimate.latency_seconds == Approx(0.125));
++		REQUIRE(estimate.bandwidth_bytes_per_s == Approx(read_size * 8.0));
++	}
++	HTTPTestHelper::RequireQueryOk(con, "COMMIT");
++}
++
+ TEST_CASE("HTTP secret selection preserves captured file options", "[httpfs][file_credentials][request-session]") {
+ 	MockS3Server server {MockS3ServerConfig()};
+ 	DuckDB db(nullptr);
