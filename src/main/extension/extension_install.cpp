@@ -123,21 +123,28 @@ vector<string> ExtensionHelper::GetUnexpandedExtensionDirectories(DatabaseInstan
 	return extension_directories;
 }
 
+//! Expands a configured extension directory into the versioned, platform-specific directory that is used
+static string ExpandExtensionDirectory(FileSystem &fs, const string &unexpanded_directory,
+                                       const vector<string> &path_components) {
+	// convert random separators to platform-canonic
+	auto extension_directory = fs.ConvertSeparators(unexpanded_directory);
+	// expand ~ in extension directory
+	extension_directory = fs.ExpandPath(extension_directory);
+
+	// Add path components (version and platform)
+	for (auto &path_ele : path_components) {
+		extension_directory = fs.JoinPath(extension_directory, path_ele);
+	}
+	return extension_directory;
+}
+
 vector<string> ExtensionHelper::GetExtensionDirectoryPath(DatabaseInstance &db, FileSystem &fs) {
 	auto extension_directories = GetUnexpandedExtensionDirectories(db, fs);
 
 	// Process all directories with common path operations
 	auto path_components = PathComponents();
 	for (auto &extension_directory : extension_directories) {
-		// convert random separators to platform-canonic
-		extension_directory = fs.ConvertSeparators(extension_directory);
-		// expand ~ in extension directory
-		extension_directory = fs.ExpandPath(extension_directory);
-
-		// Add path components (version and platform)
-		for (auto &path_ele : path_components) {
-			extension_directory = fs.JoinPath(extension_directory, path_ele);
-		}
+		extension_directory = ExpandExtensionDirectory(fs, extension_directory, path_components);
 	}
 
 	return extension_directories;
@@ -189,16 +196,18 @@ string ExtensionHelper::ExtensionDirectory(DatabaseInstance &db, FileSystem &fs)
 #ifdef WASM_LOADABLE_EXTENSIONS
 	throw PermissionException("ExtensionDirectory functionality is not supported in duckdb-wasm");
 #endif
-	auto extension_directories = GetExtensionDirectoryPath(db, fs);
-	// TODO: This should never be the case given the implementation of GetExtensionDirectoryPath
+	// the settings are read once: the ~ check below and the created directory refer to the same selection, even
+	// when another connection changes the extension directory settings in the meantime
+	auto unexpanded_directories = GetUnexpandedExtensionDirectories(db, fs);
+	// TODO: This should never be the case given the implementation of GetUnexpandedExtensionDirectories
 	// should we still keep this check?
-	D_ASSERT(!extension_directories.empty());
+	D_ASSERT(!unexpanded_directories.empty());
 
-	string extension_directory = extension_directories[0]; // Use first/primary directory
+	auto &unexpanded_directory = unexpanded_directories[0]; // Use first/primary directory
+	string extension_directory = ExpandExtensionDirectory(fs, unexpanded_directory, PathComponents());
 	{
 		if (!fs.DirectoryExists(extension_directory)) {
 			// a selected directory starting with ~ expands into the home directory, so it needs a usable one
-			auto unexpanded_directory = GetUnexpandedExtensionDirectories(db, fs)[0];
 			if (!unexpanded_directory.empty() && unexpanded_directory[0] == '~') {
 				string home_directory = fs.GetHomeDirectory();
 				if (home_directory.empty()) {
