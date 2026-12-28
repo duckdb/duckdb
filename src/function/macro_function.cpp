@@ -91,9 +91,8 @@ public:
 		// Already-bound non-literal expressions (including aggregates, windows, and complex chains) already have
 		// their exact return type (and constant values when foldable); only re-bind constants/column refs to
 		// preserve literal/NULL typing semantics.
-		if (bound_expr &&
-		    (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
-		                     alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
+		if (bound_expr && (!alias_expr || (alias_expr->GetExpressionClass() != ExpressionClass::CONSTANT &&
+		                                   alias_expr->GetExpressionClass() != ExpressionClass::COLUMN_REF))) {
 			result = BindResult(MakeSpeculativeAliasExpression(*bound_expr));
 			return true;
 		}
