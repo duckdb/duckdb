@@ -1,3 +1,5 @@
+#include "duckdb/common/vector_operations/binary_executor.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "core_functions/scalar/list_functions.hpp"
 #include "duckdb/function/create_sort_key.hpp"

@@ -1,5 +1,6 @@
 #include "duckdb/function/table/read_duckdb.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/logging/log_manager.hpp"

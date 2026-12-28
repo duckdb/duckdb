@@ -8,9 +8,11 @@
 
 #pragma once
 
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "utf8proc_wrapper.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

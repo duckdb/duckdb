@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/types/interval.hpp"
 #include "duckdb/common/arrow/appender/append_data.hpp"
 #include "duckdb/function/table/arrow.hpp"
 

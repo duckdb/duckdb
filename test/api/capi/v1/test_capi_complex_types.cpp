@@ -1187,3 +1187,54 @@ TEST_CASE("C API struct with empty member names cannot bypass the storage versio
 	duckdb_destroy_logical_type(&struct_type);
 	duckdb_destroy_logical_type(&child_type);
 }
+
+TEST_CASE("C API array type size validation", "[capi]") {
+	auto int_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	REQUIRE(int_type != nullptr);
+
+	auto size_one = duckdb_create_array_type(int_type, 1);
+	REQUIRE(size_one != nullptr);
+	REQUIRE(duckdb_array_type_array_size(size_one) == 1);
+	duckdb_destroy_logical_type(&size_one);
+
+	auto max_size = duckdb_create_array_type(int_type, 100000);
+	REQUIRE(max_size != nullptr);
+	REQUIRE(duckdb_array_type_array_size(max_size) == 100000);
+	duckdb_destroy_logical_type(&max_size);
+
+	auto zero_size = duckdb_create_array_type(int_type, 0);
+	REQUIRE(zero_size == nullptr);
+
+	auto too_large = duckdb_create_array_type(int_type, 100001);
+	REQUIRE(too_large == nullptr);
+
+	duckdb_destroy_logical_type(&int_type);
+}
+
+TEST_CASE("C API array value size validation", "[capi]") {
+	auto int_type = duckdb_create_logical_type(DUCKDB_TYPE_INTEGER);
+	REQUIRE(int_type != nullptr);
+
+	auto value = duckdb_create_int32(42);
+	REQUIRE(value != nullptr);
+
+	duckdb::vector<duckdb_value> values;
+	values.push_back(value);
+
+	auto size_one_value = duckdb_create_array_value(int_type, values.data(), values.size());
+	REQUIRE(size_one_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(size_one_value)) == 1);
+	duckdb_destroy_value(&size_one_value);
+
+	REQUIRE(duckdb_create_array_value(int_type, values.data(), 0) == nullptr);
+	REQUIRE(duckdb_create_array_value(int_type, values.data(), 100001) == nullptr);
+
+	duckdb::vector<duckdb_value> max_values(100000, value);
+	auto max_value = duckdb_create_array_value(int_type, max_values.data(), max_values.size());
+	REQUIRE(max_value != nullptr);
+	REQUIRE(duckdb_array_type_array_size(duckdb_get_value_type(max_value)) == 100000);
+	duckdb_destroy_value(&max_value);
+
+	duckdb_destroy_value(&value);
+	duckdb_destroy_logical_type(&int_type);
+}

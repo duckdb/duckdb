@@ -3,7 +3,7 @@
         "name": "regr_avgx",
         "parameters": "y,x",
         "description": "Returns the average of the independent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "",
+        "example": "regr_avgx(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrAvgxFun"
     },
@@ -11,7 +11,7 @@
         "name": "regr_avgy",
         "parameters": "y,x",
         "description": "Returns the average of the dependent variable for non-NULL pairs in a group, where x is the independent variable and y is the dependent variable.",
-        "example": "",
+        "example": "regr_avgy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrAvgyFun"
     },
@@ -19,7 +19,7 @@
         "name": "regr_count",
         "parameters": "y,x",
         "description": "Returns the number of non-NULL number pairs in a group.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)",
+        "example": "regr_count(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrCountFun"
     },
@@ -27,7 +27,7 @@
         "name": "regr_intercept",
         "parameters": "y,x",
         "description": "Returns the intercept of the univariate linear regression line for non-NULL pairs in a group.",
-        "example": "AVG(y)-REGR_SLOPE(y, x)*AVG(x)",
+        "example": "regr_intercept(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrInterceptFun"
     },
@@ -35,7 +35,7 @@
         "name": "regr_r2",
         "parameters": "y,x",
         "description": "Returns the coefficient of determination for non-NULL pairs in a group.",
-        "example": "",
+        "example": "regr_r2(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrR2Fun"
     },
@@ -43,31 +43,31 @@
         "name": "regr_slope",
         "parameters": "y,x",
         "description": "Returns the slope of the linear regression line for non-NULL pairs in a group.",
-        "example": "COVAR_POP(x, y) / VAR_POP(x)",
+        "example": "regr_slope(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSlopeFun"
     },
     {
         "name": "regr_sxx",
         "parameters": "y,x",
-        "description": "",
-        "example": "REGR_COUNT(y, x) * VAR_POP(x)",
+        "description": "Returns the sum of squared deviations from the mean of the independent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(x)`, where x is the independent variable and y is the dependent variable.",
+        "example": "regr_sxx(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXXFun"
     },
     {
         "name": "regr_sxy",
         "parameters": "y,x",
-        "description": "Returns the population covariance of input values",
-        "example": "REGR_COUNT(y, x) * COVAR_POP(y, x)",
+        "description": "Returns the sum of products of the deviations from the mean of the independent and the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * covar_pop(y, x)`, where x is the independent variable and y is the dependent variable.",
+        "example": "regr_sxy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSXYFun"
     },
     {
         "name": "regr_syy",
         "parameters": "y,x",
-        "description": "",
-        "example": "REGR_COUNT(y, x) * VAR_POP(y)",
+        "description": "Returns the sum of squared deviations from the mean of the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * var_pop(y)`, where x is the independent variable and y is the dependent variable.",
+        "example": "regr_syy(l_extendedprice, l_quantity)",
         "type": "aggregate_function",
         "struct": "RegrSYYFun"
     }
