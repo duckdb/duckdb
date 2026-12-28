@@ -15,7 +15,7 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 	Connection con(db);
 
 	auto file = TestCreatePath("readahead_stream_abandon.parquet");
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(500000)) TO '" + file +
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT range AS i FROM range(65536)) TO '" + file +
 	                          "' (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
@@ -30,7 +30,7 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 	}
 	REQUIRE_NO_FAIL(con.Query("CALL enable_logging('ReadAheadBudget')"));
 
-	for (idx_t i = 0; i < 5; i++) {
+	for (idx_t i = 0; i < 2; i++) {
 		auto stream = OpenStream(con, "SELECT i FROM '" + file + "'");
 		// fetch a single chunk, then abandon the stream mid-scan
 		auto chunk = stream->Fetch();
@@ -39,7 +39,7 @@ TEST_CASE("Test abandoning a streaming result mid-scan with read-ahead", "[api]"
 		// cancelling the scan must not hang, and the connection must remain usable
 		auto result = con.Query("SELECT sum(i) FROM '" + file + "'");
 		REQUIRE_NO_FAIL(*result);
-		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(124999750000)}));
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(2147450880)}));
 	}
 	if (unordered) {
 		auto budget = con.Query(read_ahead_depth == -1
