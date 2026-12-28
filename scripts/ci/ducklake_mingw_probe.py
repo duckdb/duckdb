@@ -53,7 +53,9 @@ def main():
         if not path.is_file():
             raise FileNotFoundError(path)
 
+    print(f"Logical CPUs: {os.cpu_count()}", flush=True)
     record([binary, "-version"], results / "version.log")
+    record([binary, "-c", "SELECT current_setting('threads');"], results / "threads.log")
     objdump = Path("C:/rtools42/x86_64-w64-mingw32.static.posix/bin/objdump.exe")
     for path in (binary, extension, ducklake):
         if objdump.is_file():
@@ -97,7 +99,16 @@ def main():
             failed = True
             break
     if not failed:
-        print("No failure in five isolated runs. This does not rule out a concurrency-dependent failure.")
+        print("Isolated runs passed, trying the stats suite with the original worker count and batch size.")
+        suite_command = command.copy()
+        suite_command[suite_command.index("--workers") + 1] = "12"
+        suite_command[suite_command.index("--batch-size") + 1] = "10"
+        suite_command[suite_command.index("--batch-timeout") + 1] = "300"
+        suite_command.remove("--fail-require-skip")
+        suite_command[-1] = f"sql:{test_root.as_posix()}/stats/*"
+        failed = record(suite_command, results / "stats-suite.log", timeout=900) != 0
+    if not failed:
+        print("No failure in isolated runs or the concurrent stats suite. The full CI workload may still differ.")
         return 0
 
     record([*command, "--single-threaded"], results / "single-threaded.log")

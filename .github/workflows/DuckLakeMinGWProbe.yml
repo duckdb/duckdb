@@ -14,7 +14,7 @@ permissions:
 jobs:
   reproduce:
     if: github.repository == 'duckdb/duckdb'
-    runs-on: windows-2022
+    runs-on: namespace-profile-windows-x64
     timeout-minutes: 45
     env:
       DUCKDB_VERSION: v2.1.0-dev100148
