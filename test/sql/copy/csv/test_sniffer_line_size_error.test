@@ -1,0 +1,15 @@
+# name: test/sql/copy/csv/test_sniffer_line_size_error.test
+# description: Test the line size error of the sniffer when the scan starts behind the first buffer
+# group: [csv]
+
+statement ok
+COPY (SELECT CASE i WHEN 12 THEN '1,234567890123' ELSE '1,2' END FROM range(14) t(i)) TO '{TEMP_DIR}/line_size_error.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+foreach skip 9 11
+
+statement error
+FROM read_csv('{TEMP_DIR}/line_size_error.csv', skip = ${skip}, buffer_size = 40, max_line_size = 10);
+----
+<REGEX>:.*Original Line: 1,234567890123.*Actual Size:15 bytes.*
+
+endloop
