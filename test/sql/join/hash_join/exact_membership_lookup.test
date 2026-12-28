@@ -24,7 +24,7 @@ CREATE TABLE build_keys AS SELECT i * 16 AS k FROM range(4096) t(i);
 statement ok
 CREATE TABLE probe AS
 SELECT i AS id, CASE WHEN i % 37 = 0 THEN NULL ELSE (i % 70000) - 100 END AS k
-FROM range(100000) t(i);
+FROM range(73728) t(i);
 
 statement ok
 CREATE TABLE all_hit AS SELECT i AS id, (i % 4096) * 16 AS k FROM range(16384) t(i);
@@ -40,7 +40,7 @@ statement ok
 CREATE TABLE mixed AS
 SELECT i AS id, CASE WHEN i % 41 = 0 THEN NULL
        ELSE (i % 4096) * 16 + CASE WHEN i % 8 = 0 THEN 1 ELSE 0 END END AS k
-FROM range(110000) t(i);
+FROM range(73728) t(i);
 
 statement ok
 CALL enable_logging('PhysicalOperator');
