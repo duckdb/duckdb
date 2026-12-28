@@ -57,13 +57,9 @@ public:
 		}
 		if (op.function.in_out_function) {
 			// this is an in-out function, we need to setup the input chunk
-			vector<LogicalType> input_types;
+			input_chunk.data.reserve(op.parameters.size());
 			for (auto &param : op.parameters) {
-				input_types.push_back(param.type());
-			}
-			input_chunk.Initialize(BufferAllocator::Get(context), input_types);
-			for (idx_t c = 0; c < op.parameters.size(); c++) {
-				input_chunk.data[c].Reference(op.parameters[c], count_t(1));
+				input_chunk.data.emplace_back(param, count_t(1));
 			}
 		}
 	}
