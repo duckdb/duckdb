@@ -140,6 +140,9 @@ class Pipeline : public enable_shared_from_this<Pipeline> {
 	friend class PipelineBuildState;
 	friend class MetaPipeline;
 
+	//! Whether this pipeline is the only producer of its sink.
+	bool single_sink_producer = false;
+
 public:
 	explicit Pipeline(Executor &execution_context);
 

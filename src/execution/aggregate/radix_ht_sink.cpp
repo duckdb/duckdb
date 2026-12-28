@@ -16,7 +16,7 @@ RadixHTGlobalSinkState::RadixHTGlobalSinkState(ClientContext &context_p, const R
     : context(context_p),
       temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())),
       finalized(false), external(false), iteration_reused(false), active_threads(0),
-      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
+      number_of_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()), sink_worker_count(number_of_threads),
       memory_limit(BufferManager::GetBufferManager(context).GetOperatorMemoryLimit()),
       block_alloc_size(BufferManager::GetBufferManager(context).GetBlockAllocSize()), radix_ht(radix_ht_p),
       spill_plan(AggregateStateSpilling::TryCreateSpillPlan(radix_ht.GetLayout())),
@@ -54,7 +54,7 @@ idx_t RadixHTGlobalSinkState::CalculateMinimumReservation(const idx_t radix_bits
 	    num_partitions * blocks_per_partition * block_alloc_size + config.sink_capacity * sizeof(ht_entry_t);
 
 	// This really is the minimum reservation that we can do
-	return number_of_threads * ht_size;
+	return sink_worker_count * ht_size;
 }
 
 RadixHTGlobalSinkState::~RadixHTGlobalSinkState() = default;
@@ -142,7 +142,7 @@ void RadixHTLocalSinkState::ResetForReuse(const RadixPartitionedHashTable &radix
 	ht->ResetForNewIteration(gstate.config.GetRadixBits(), combined_group_count);
 	combined_group_count = 0;
 	local_sink_capacity = MaxValue(gstate.config.sink_capacity, ht->Capacity());
-	if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (gstate.sink_worker_count > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		ht->EnableHLL(true);
 	}
 }
@@ -175,6 +175,35 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 		gstate.combined_hll = HyperLogLogP<8>();
 		gstate.combined_hll_complete = true;
 	}
+}
+
+void RadixPartitionedHashTable::InitializeScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
+                                                           const idx_t scheduled_workers) const {
+	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
+	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
+	if (scheduled_workers != 1 || gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
+	    gstate.active_threads != 0 || !gstate.contributions.empty() || gstate.external) {
+		return;
+	}
+
+	const auto previous_worker_count = gstate.sink_worker_count;
+	gstate.sink_worker_count = scheduled_workers;
+	gstate.config.ConfigureInitialWorkers();
+
+	const auto target_bits = MaxValue(gstate.config.GetRadixBits(), gstate.config.GetMaximumSinkRadixBits());
+	const auto required_reservation = gstate.CalculateMinimumReservation(target_bits);
+	const auto memory_budget = gstate.memory_limit / 10 * 8;
+
+	// The larger initial hash table must fit within the sink's memory budget.
+	// Otherwise retain the original configuration.
+	if (required_reservation > memory_budget) {
+		gstate.sink_worker_count = previous_worker_count;
+		gstate.config.ConfigureInitialWorkers();
+
+		return;
+	}
+
+	gstate.SetReservationFloor(context, target_bits);
 }
 
 void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
@@ -307,7 +336,7 @@ static idx_t SpillableLimit(RadixHTGlobalSinkState &gstate, GroupedAggregateHash
 		return thread_limit;
 	}
 	// The arena's minimum reservation can exceed the memory limit.
-	return MinValue(thread_limit, gstate.memory_limit / gstate.number_of_threads / 10 * 8);
+	return MinValue(thread_limit, gstate.memory_limit / gstate.sink_worker_count / 10 * 8);
 }
 
 // Without a spill plan, arena pressure alone must not repeatedly abandon and re-create the same states.
@@ -348,13 +377,13 @@ static void UpdateSinkReservation(ClientContext &context, RadixHTGlobalSinkState
 	const auto aggregate_allocator_size = ht.GetAggregateAllocator()->AllocationSize();
 	// Account for tuple metadata and the headroom deducted by GetThreadLimit.
 	const auto minimum_reservation =
-	    (gstate.minimum_reservation + gstate.number_of_threads * gstate.block_alloc_size) / 8 * 10 +
+	    (gstate.minimum_reservation + gstate.sink_worker_count * gstate.block_alloc_size) / 8 * 10 +
 	    gstate.retained_arena_size.load();
-	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.number_of_threads +
+	temporary_memory_state.SetMinimumReservation(aggregate_allocator_size * gstate.sink_worker_count +
 	                                             minimum_reservation);
 	// Grow from current demand, not the previous request, which might not have been granted.
 	const auto remaining_size =
-	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.number_of_threads * required_size,
+	    MaxValue<idx_t>(gstate.retained_arena_size.load() + 2 * gstate.sink_worker_count * required_size,
 	                    temporary_memory_state.GetRemainingSize());
 	temporary_memory_state.SetRemainingSizeAndUpdateReservation(context.GetContext(), remaining_size);
 }
@@ -373,7 +402,7 @@ static bool AdaptPartitioning(ClientContext &context, RadixHTGlobalSinkState &gs
 		lstate.DetachData(config.GetRadixBits());
 		abandoned = true;
 	}
-	if (gstate.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		return abandoned;
 	}
 	config.AdaptToData(ht);
@@ -392,7 +421,7 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	if (!lstate.ht) {
 		lstate.local_sink_capacity = gstate.config.sink_capacity;
 		lstate.ht = CreateHT(context.client, lstate.local_sink_capacity, gstate.config.GetRadixBits());
-		if (gstate.number_of_threads > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		if (gstate.sink_worker_count > RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 			lstate.ht->EnableHLL(true);
 		}
 	}

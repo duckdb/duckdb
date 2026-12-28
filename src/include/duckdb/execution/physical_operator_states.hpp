@@ -97,6 +97,10 @@ public:
 		state = SinkFinalizeType::READY;
 	}
 
+	//! Called before an initially scheduled single-producer sink receives data.
+	virtual void InitializeScheduledWorkers(ClientContext &context, idx_t scheduled_workers) {
+	}
+
 	//! Called when the rescheduled execution's actual worker count is known, before any data flows.
 	//! Only called for sinks with a single producer pipeline, where no other producer can interfere.
 	virtual void AdjustRescheduledWorkers(ClientContext &context, idx_t scheduled_workers) {

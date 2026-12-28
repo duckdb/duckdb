@@ -231,6 +231,14 @@ public:
 		GlobalSinkState::Reset(context);
 	}
 
+	void InitializeScheduledWorkers(ClientContext &context, idx_t scheduled_workers) override {
+		if (op.groupings.size() != 1 || op.groupings[0].HasDistinct()) {
+			return;
+		}
+		op.groupings[0].table_data.InitializeScheduledWorkers(context, *grouping_states[0].table_state,
+		                                                      scheduled_workers);
+	}
+
 	void AdjustRescheduledWorkers(ClientContext &context, idx_t scheduled_workers) override {
 		ForEachRadixTable([&](const RadixPartitionedHashTable &table, GlobalSinkState &table_state) {
 			table.AdjustScheduledWorkers(context, table_state, scheduled_workers);

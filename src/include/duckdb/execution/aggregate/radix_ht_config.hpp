@@ -28,6 +28,7 @@ public:
 
 public:
 	//! Restart and observe the work performed by local sinks.
+	void ConfigureInitialWorkers();
 	void ResetForNewIteration(idx_t scheduled_workers);
 	//! Record local work before memory pressure can move rows out of the HT.
 	void ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht);
@@ -62,7 +63,7 @@ private:
 public:
 	//! Tuple width and initial hash table capacity.
 	const idx_t row_width;
-	const idx_t sink_capacity;
+	idx_t sink_capacity;
 
 	//! Maximum Sink radix bits (independent of threads)
 	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = 8;
@@ -90,7 +91,7 @@ private:
 	//! Partition widths for this iteration and work reported by its local sinks.
 	idx_t initial_sink_radix_bits;
 	atomic<idx_t> sink_radix_bits;
-	const idx_t maximum_sink_radix_bits;
+	idx_t maximum_sink_radix_bits;
 	PaddedAtomic<idx_t> materialized_rows {0};
 
 	//! Initial partition limit and row widths at which fewer partitions reduce cache misses.
