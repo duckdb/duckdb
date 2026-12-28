@@ -3,7 +3,7 @@
     "name": "st_geomfromwkb",
     "parameters": "wkb",
     "description": "Creates a geometry from Well-Known Binary (WKB) representation",
-    "example": "ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000')",
+    "example": "ST_GeomFromWKB(X'0101000000000000000000F03F0000000000000040')",
     "categories": ["geometry"],
     "type": "scalar_function"
   },
@@ -11,7 +11,7 @@
     "name": "st_geogfromwkb",
     "parameters": "wkb",
     "description": "Creates a geography from Well-Known Binary (WKB) representation, validating the canonical coordinate ranges",
-    "example": "ST_GeogFromWKB(X'01010000000000000000000000000000000000000000000000')",
+    "example": "ST_GeogFromWKB(X'0101000000000000000000F03F0000000000000040')",
     "categories": ["geometry"],
     "type": "scalar_function"
   },
@@ -19,7 +19,7 @@
     "name": "st_aswkb",
     "parameters": "geom",
     "description": "Returns the Well-Known Binary (WKB) representation of the geometry",
-    "example": "st_aswkb(ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000000'))",
+    "example": "st_aswkb('POINT(1 2)'::GEOMETRY)",
     "categories": ["geometry"],
     "type": "scalar_function_set",
     "aliases": ["st_asbinary"]
@@ -28,7 +28,7 @@
     "name": "st_astext",
     "parameters": "geom",
     "description": "Returns the Well-Known Text (WKT) representation of the geometry",
-    "example": "ST_AsText(ST_GeomFromWKB(X'01010000000000000000000000000000000000000000000000'))",
+    "example": "ST_AsText('POINT(1 2)'::GEOMETRY)",
     "categories": ["geometry"],
     "type": "scalar_function_set",
     "aliases": ["st_aswkt"]

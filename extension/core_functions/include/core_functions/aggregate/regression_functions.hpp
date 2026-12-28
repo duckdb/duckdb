@@ -39,7 +39,7 @@ struct RegrCountFun {
 	static constexpr const char *Name = "regr_count";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the number of non-NULL number pairs in a group.";
-	static constexpr const char *Example = "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)";
+	static constexpr const char *Example = "regr_count(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -49,7 +49,7 @@ struct RegrInterceptFun {
 	static constexpr const char *Name = "regr_intercept";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the intercept of the univariate linear regression line for non-NULL pairs in a group.";
-	static constexpr const char *Example = "AVG(y)-REGR_SLOPE(y, x)*AVG(x)";
+	static constexpr const char *Example = "regr_intercept(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -69,7 +69,7 @@ struct RegrSlopeFun {
 	static constexpr const char *Name = "regr_slope";
 	static constexpr const char *Parameters = "y,x";
 	static constexpr const char *Description = "Returns the slope of the linear regression line for non-NULL pairs in a group.";
-	static constexpr const char *Example = "COVAR_POP(x, y) / VAR_POP(x)";
+	static constexpr const char *Example = "regr_slope(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -88,8 +88,8 @@ struct RegrSXXFun {
 struct RegrSXYFun {
 	static constexpr const char *Name = "regr_sxy";
 	static constexpr const char *Parameters = "y,x";
-	static constexpr const char *Description = "Returns the population covariance of input values";
-	static constexpr const char *Example = "REGR_COUNT(y, x) * COVAR_POP(y, x)";
+	static constexpr const char *Description = "Returns the sum of products of the deviations from the mean of the independent and the dependent variable for non-NULL pairs in a group, equal to `regr_count(y, x) * covar_pop(y, x)`, where x is the independent variable and y is the dependent variable.";
+	static constexpr const char *Example = "regr_sxy(l_extendedprice, l_quantity)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
