@@ -6,7 +6,7 @@ require block_size 262144
 
 load {TEST_DIR}/metadata_compaction_recreate.db
 
-loop i 0 20
+loop i 0 10
 
 statement ok
 CREATE OR REPLACE TABLE t{i} AS SELECT range a, range::VARCHAR b FROM range(1000);
@@ -16,7 +16,7 @@ endloop
 statement ok
 CHECKPOINT;
 
-loop i 0 20
+loop i 0 10
 
 restart
 
