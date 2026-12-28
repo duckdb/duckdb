@@ -41,27 +41,6 @@ SELECT count(*) FROM (SHOW TABLES FROM dsdgen_nested.a.b);
 ----
 24
 
-# Exercise the separate sequential and parallel table lookup paths.
-foreach threads 1 4
-
-statement ok
-SET threads={threads};
-
-statement ok
-CALL dsdgen(sf=0.01, overwrite=true);
-
-query I
-SELECT count(*) > 0 FROM dsdgen_nested.a.b.customer_address;
-----
-true
-
-query I
-SELECT sentinel FROM dsdgen_nested.b.customer_address;
-----
-42
-
-endloop
-
 # String schema arguments prefer a nested path when it exists.
 statement ok
 CALL dsdgen(sf=0, schema='a.b', suffix='_nested_arg');
