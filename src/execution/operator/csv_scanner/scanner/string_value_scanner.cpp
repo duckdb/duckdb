@@ -1499,7 +1499,7 @@ void StringValueScanner::ProcessExtraRow() {
 			iterator.pos.buffer_pos++;
 			return;
 		case CSVState::RECORD_SEPARATOR:
-			if (states.states[0] == CSVState::RECORD_SEPARATOR) {
+			if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				iterator.pos.buffer_pos++;
 				lines_read++;
@@ -1525,7 +1525,8 @@ void StringValueScanner::ProcessExtraRow() {
 			}
 			break;
 		case CSVState::CARRIAGE_RETURN:
-			if (states.states[0] != CSVState::RECORD_SEPARATOR && states.states[0] != CSVState::CARRIAGE_RETURN) {
+			if (states.states[0] != CSVState::RECORD_SEPARATOR && states.states[0] != CSVState::NOT_SET &&
+			    states.states[0] != CSVState::CARRIAGE_RETURN) {
 				if (result.IsCommentSet(result)) {
 					result.UnsetComment(result, iterator.pos.buffer_pos);
 				} else {
