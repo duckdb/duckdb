@@ -1,4 +1,4 @@
-# name: test/sql/copy/partitioned/partitioned_outer_asof_join.test
+# name: test/sql/copy/partitioned/partitioned_outer_asof_join.test_slow
 # description: Partitioned COPY of an outer AsOf join result hangs forever (same deadlock as issue #27559)
 # group: [partitioned]
 
