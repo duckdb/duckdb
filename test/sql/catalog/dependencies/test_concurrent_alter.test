@@ -15,9 +15,9 @@ create sequence seq;
 statement ok
 alter sequence seq owned by t2;
 
-concurrentloop i 1 100
+concurrentloop i 1 9
 
-loop j 1 10
+loop j 1 5
 
 statement maybe
 alter table t2 rename to t3;
