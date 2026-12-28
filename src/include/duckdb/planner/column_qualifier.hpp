@@ -36,7 +36,7 @@ public:
 	bool HasTableColumn(const ColumnRefExpression &col_ref);
 	//! Resolve a dotted name, optionally treating its first component as a lambda parameter after table lookup.
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error,
-	                                                           bool lambda_parameter = false);
+	                                                           unique_ptr<ParsedExpression> lambda_parameter = nullptr);
 	//! Returns a qualified column reference from a column reference
 	unique_ptr<ParsedExpression> QualifyColumnName(const ColumnRefExpression &col_ref, ErrorData &error);
 	//! Enables special-handling of lambda parameters by tracking them in the lambda_params vector
@@ -78,7 +78,7 @@ private:
 	                                      optional_ptr<ErrorData> best_error);
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
 	                                                                   ErrorData &error, idx_t &struct_extract_start,
-	                                                                   bool lambda_parameter);
+	                                                                   unique_ptr<ParsedExpression> lambda_parameter);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)

@@ -144,3 +144,27 @@ query I
 SELECT 1 WHERE [x.a.array_append(2) FOR x IN [{'a': [1]}]][1] = [1, 2];
 ----
 1
+
+# A field receiver in a default uses the active lambda parameter.
+statement ok
+CREATE TABLE d(i INTEGER, v INTEGER[] DEFAULT list_transform([{'a': -1}], lambda x: x.a.abs()));
+
+statement ok
+INSERT INTO d(i) VALUES (1);
+
+query I
+SELECT v FROM d;
+----
+[1]
+
+# A CHECK must evaluate the field receiver on each list element.
+statement ok
+CREATE TABLE c(l STRUCT(a INTEGER)[] CHECK (list_sum([x.a.abs() FOR x IN l]) < 5));
+
+statement ok
+INSERT INTO c VALUES ([{'a': -1}]);
+
+statement error
+INSERT INTO c VALUES ([{'a': -5}]);
+----
+CHECK constraint failed

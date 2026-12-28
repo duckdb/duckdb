@@ -335,11 +335,14 @@ ColumnQualifier::ResolveFunction(const FunctionExpression &function, FunctionQua
 	const auto &path = qualified_name.Path();
 	// The entire path before the method name is the receiver.
 	auto colref = make_uniq<ColumnRefExpression>(vector<Identifier>(path.begin(), path.end() - 1));
-	// While qualifying a lambda body, leave the name for binding, which can also find a table of an outer query.
-	const bool is_parameter = (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, path[0])) ||
-	                          LambdaRefExpression::FindMatchingBinding(lambda_bindings, path[0]) != nullptr;
-	if (path.size() >= 3 && is_parameter) {
-		result.receiver = QualifyColumnNameWithManyDots(*colref, error, true);
+	auto parameter = LambdaRefExpression::FindMatchingBinding(lambda_bindings, path[0]);
+	if (path.size() >= 3 &&
+	    (parameter || (lambda_params && LambdaExpression::IsLambdaParameter(*lambda_params, path[0])))) {
+		// Only scalar calls during binding can use the active lambda reference directly.
+		if (lambda_params || func->type != CatalogType::SCALAR_FUNCTION_ENTRY) {
+			parameter = make_uniq<ColumnRefExpression>(path[0]);
+		}
+		result.receiver = QualifyColumnNameWithManyDots(*colref, error, std::move(parameter));
 	} else {
 		result.receiver = QualifyColumnName(*colref, error);
 	}
@@ -492,10 +495,10 @@ optional_ptr<Binding> ColumnQualifier::FindTableColumn(const ColumnRefExpression
 	return nullptr;
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
-                                                                                    ErrorData &error,
-                                                                                    idx_t &struct_extract_start,
-                                                                                    bool lambda_parameter) {
+unique_ptr<ParsedExpression>
+ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref, ErrorData &error,
+                                                       idx_t &struct_extract_start,
+                                                       unique_ptr<ParsedExpression> lambda_parameter) {
 	auto &names = col_ref.ColumnNames();
 	ErrorData best_error;
 	auto binding = FindTableColumn(col_ref, struct_extract_start, best_error);
@@ -505,7 +508,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 	// Only fall back to the lambda parameter after trying all table qualifications.
 	if (lambda_parameter) {
 		struct_extract_start = 1;
-		return make_uniq<ColumnRefExpression>(names[0]);
+		return lambda_parameter;
 	}
 	// part1 could be a column
 	ErrorData unused_error;
@@ -544,10 +547,12 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 	}
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref,
-                                                                            ErrorData &error, bool lambda_parameter) {
+unique_ptr<ParsedExpression>
+ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref, ErrorData &error,
+                                               unique_ptr<ParsedExpression> lambda_parameter) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, lambda_parameter);
+	auto result_expr =
+	    QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, std::move(lambda_parameter));
 	if (!result_expr) {
 		return nullptr;
 	}
