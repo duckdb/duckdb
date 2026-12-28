@@ -1,4 +1,4 @@
-# name: test/parquet/parquet_long_string_stats.test
+# name: test/parquet/parquet_long_string_stats.test_slow
 # description: Test internal issue #2289 - Performance of Parquet reader
 # group: [parquet]
 
