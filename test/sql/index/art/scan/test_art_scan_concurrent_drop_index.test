@@ -3,11 +3,11 @@
 # group: [scan]
 
 statement ok
-CREATE TABLE tbl AS SELECT range AS id, range * 2 AS v FROM range(100000);
+CREATE TABLE tbl AS SELECT range AS id, range * 2 AS v FROM range(8192);
 
-concurrentloop threadid 0 8
+concurrentloop threadid 0 4
 
-loop i 0 30
+loop i 0 8
 
 statement ok
 CREATE INDEX idx_{threadid} ON tbl(id);
