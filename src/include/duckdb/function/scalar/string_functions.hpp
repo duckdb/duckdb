@@ -234,7 +234,7 @@ struct ArrayLengthFun {
 	static constexpr const char *Name = "array_length";
 	static constexpr const char *Parameters = "list::ANY[]\001list::ANY[],dimension::ANY";
 	static constexpr const char *Description = "Returns the length of the `list`.\001`array_length` for lists with dimensions other than 1 not implemented";
-	static constexpr const char *Example = "array_length([1, 2, 3])\001";
+	static constexpr const char *Example = "array_length([1, 2, 3])\001array_length([1, 2, 3], 1)";
 	static constexpr const char *Categories = "list\001";
 
 	static ScalarFunctionSet GetFunctions();

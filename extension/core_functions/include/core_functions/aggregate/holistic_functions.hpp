@@ -50,7 +50,7 @@ struct ModeFun {
 	static constexpr const char *Name = "mode";
 	static constexpr const char *Parameters = "x";
 	static constexpr const char *Description = "Returns the most frequent value for the values within x. NULL values are ignored.";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "mode(l_shipmode)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

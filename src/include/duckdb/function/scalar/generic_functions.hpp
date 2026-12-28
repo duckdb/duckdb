@@ -28,8 +28,8 @@ struct ConstantOrNullFun {
 struct GetVariableFun {
 	static constexpr const char *Name = "getvariable";
 	static constexpr const char *Parameters = "variable_name";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Returns the value of the variable `variable_name`, set with `SET VARIABLE`, or NULL if the variable is not set.";
+	static constexpr const char *Example = "getvariable('my_variable')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

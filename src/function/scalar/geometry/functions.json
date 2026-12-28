@@ -46,6 +46,7 @@
     "name": "st_crs",
     "parameters": "geom",
     "description": "Returns the Coordinate Reference System (CRS) identifier of the geometry",
+    "example": "st_crs('POINT(0 1)'::GEOMETRY('OGC:CRS84'))",
     "categories": ["geometry"],
     "type": "scalar_function_set"
   },
@@ -53,6 +54,7 @@
     "name": "st_setcrs",
     "parameters": "geom,crs",
     "description": "Sets the Coordinate Reference System (CRS) identifier of the geometry",
+    "example": "st_setcrs('POINT(0 1)'::GEOMETRY, 'OGC:CRS84')",
     "categories": ["geometry"],
     "type": "scalar_function_set"
   },
