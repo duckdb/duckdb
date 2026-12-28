@@ -1,0 +1,11 @@
+diff --git a/test/sql/copy/parquet/delta_byte_array_length_mismatch.test b/test/sql/copy/parquet/delta_byte_array_length_mismatch.test_slow
+similarity index 97%
+rename from test/sql/copy/parquet/delta_byte_array_length_mismatch.test
+rename to test/sql/copy/parquet/delta_byte_array_length_mismatch.test_slow
+index 320c76f..7cb9678 100644
+--- a/test/sql/copy/parquet/delta_byte_array_length_mismatch.test
++++ b/test/sql/copy/parquet/delta_byte_array_length_mismatch.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/copy/parquet/delta_byte_array_length_mismatch.test
++# name: test/sql/copy/parquet/delta_byte_array_length_mismatch.test_slow
+ # description: Test reading a delta
