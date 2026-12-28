@@ -11,6 +11,7 @@
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
 #include "core_functions/aggregate/quantile_sort_tree.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "duckdb/common/operator/negate.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/list_segment.hpp"

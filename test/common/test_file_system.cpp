@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
