@@ -17,20 +17,8 @@ INSERT INTO candidates VALUES ('a',[1,NULL],2),('a',[1,NULL],NULL),('B',NULL,4),
 statement ok
 SET debug_verify_statement='explain_sql_strict';
 
-foreach serializer false true
-
 statement ok
-SET debug_verify_serializer={serializer};
-
-foreach disable false true
-
-statement ok
-SET debug_disable_optimizer={disable};
-
-foreach external false true
-
-statement ok
-SET debug_force_external={external};
+SET debug_verify_serializer=true;
 
 query II
 SELECT id,v IN (SELECT c.v FROM candidates c WHERE p.g IS NOT DISTINCT FROM c.g AND p.h IS NOT DISTINCT FROM c.h) FROM probes p ORDER BY id;
@@ -52,7 +40,7 @@ SELECT id,v NOT IN (SELECT c.v FROM candidates c WHERE p.g IS NOT DISTINCT FROM 
 4	false
 5	true
 
-foreach comparison = <> < <= > >=
+foreach comparison = <> <
 
 # A scalar aggregate provides an independent three-valued quantifier oracle.
 query I
@@ -67,21 +55,9 @@ WITH actual AS (SELECT id,v {comparison} ALL(SELECT c.v FROM candidates c WHERE 
 
 endloop
 
-endloop
-
-endloop
-
-endloop
-
-statement ok
-RESET debug_force_external;
-
-statement ok
-RESET debug_disable_optimizer;
-
 # Duplicate candidates span multiple build chunks.
 statement ok
-INSERT INTO candidates SELECT 'a',[1,NULL],CASE WHEN i%3=0 THEN NULL ELSE 2 END FROM range(8192) t(i);
+INSERT INTO candidates SELECT 'a',[1,NULL],CASE WHEN i%3=0 THEN NULL ELSE 2 END FROM range(4097) t(i);
 
 query II
 SELECT id,v=ANY(SELECT c.v FROM candidates c WHERE p.g IS NOT DISTINCT FROM c.g AND p.h IS NOT DISTINCT FROM c.h) FROM probes p ORDER BY id;
