@@ -12,7 +12,8 @@
     {
       "reason": "debug_force_external pins every temporary memory reservation at its minimum, so the read-ahead budget cannot grow.",
       "paths": [
-        "test/sql/copy/parquet/read_ahead/readahead_budget_growth.test"
+        "test/sql/copy/parquet/read_ahead/readahead_budget_growth.test",
+        "test/sql/copy/parquet/read_ahead/readahead_budget_growth_scale.test_slow"
       ]
     },
     {

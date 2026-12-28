@@ -5,13 +5,13 @@
 require parquet
 
 statement ok
-SET threads=16
+SET threads=4
 
 # the budget may grow to min(64 MB x threads, memory_limit / 8) and starts at min(8 MB x threads, memory_limit / 16)
 statement ok
 SET memory_limit='8GB'
 
-loop i 0 64
+loop i 0 24
 
 statement ok
 COPY (SELECT range AS b FROM range(1000)) TO '{TEST_DIR}/budget_growth_{i}.parquet' (FORMAT parquet)
@@ -28,21 +28,21 @@ CALL enable_logging('ReadAheadBudget')
 query I
 SELECT sum(b) FROM read_parquet('{TEST_DIR}/budget_growth_*.parquet')
 ----
-31968000
+11988000
 
 statement ok
 SET GLOBAL debug_local_file_system_delay_ms=0
 
-# every job carries a 16 MB minimum charge, so the 8 MB x 16 threads minimum reservation admits only 8 jobs; the budget
-# must have doubled its way well past that (to the cap, here 1 GB) rather than stay at the minimum or one racy doubling above
+# every job carries a 16 MB minimum charge, so the 8 MB x 4 threads minimum reservation admits only 2 jobs; the budget
+# must have doubled its way well past that (to the cap, here 256 MB) rather than stay at the minimum or one racy doubling above
 query T
-SELECT max(budget_bytes) > 4 * 16 * 8 * 1024 * 1024 FROM duckdb_logs_parsed('ReadAheadBudget')
+SELECT max(budget_bytes) > 4 * 4 * 8 * 1024 * 1024 FROM duckdb_logs_parsed('ReadAheadBudget')
 ----
 true
 
 # ... and a job is admitted only while the backlog is below the budget, so the backlog never exceeds the budget by more
 # than one minimum charge per producing thread
 query T
-SELECT bool_and(pending_bytes <= budget_bytes + 16 * 16 * 1024 * 1024) FROM duckdb_logs_parsed('ReadAheadBudget')
+SELECT bool_and(pending_bytes <= budget_bytes + 4 * 16 * 1024 * 1024) FROM duckdb_logs_parsed('ReadAheadBudget')
 ----
 true
