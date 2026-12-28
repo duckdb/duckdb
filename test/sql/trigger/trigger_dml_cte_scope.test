@@ -3,6 +3,12 @@
 # group: [trigger]
 
 statement ok
+ATTACH '{TEST_DIR}/trigger_dml_cte_scope.db' AS trigger_test (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+USE trigger_test;
+
+statement ok
 CREATE TABLE q(i INTEGER);
 
 statement ok
@@ -15,6 +21,19 @@ FOR EACH STATEMENT INSERT INTO audit SELECT 'del', i FROM o;
 statement ok
 CREATE TRIGGER qi AFTER INSERT ON q REFERENCING NEW TABLE AS n
 FOR EACH STATEMENT INSERT INTO audit SELECT 'ins', i FROM n;
+
+# Exercise the CTE with triggers loaded from storage.
+statement ok
+RESET search_path;
+
+statement ok
+DETACH trigger_test;
+
+statement ok
+ATTACH '{TEST_DIR}/trigger_dml_cte_scope.db' AS trigger_test;
+
+statement ok
+USE trigger_test;
 
 statement ok
 INSERT INTO q VALUES (1);

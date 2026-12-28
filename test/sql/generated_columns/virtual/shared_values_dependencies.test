@@ -75,6 +75,25 @@ SELECT kept, count(*) FROM (VALUES(1),(2)) l(i) LEFT JOIN branching r USING(i) G
 1	1
 NULL	1
 
+# Older readers expand each branch of this stress case independently.
+statement ok
+DROP TABLE branching;
+
+# Leave a bounded branching dependency for historical readers to scan.
+statement ok
+CREATE TABLE branching_small(i BIGINT,
+    g0 AS (generated_add(i, i)),
+    g1 AS (generated_add(g0, g0)),
+    g2 AS (generated_add(g1, g1)));
+
+statement ok
+INSERT INTO branching_small VALUES (1);
+
+query II
+SELECT i, g2 FROM branching_small;
+----
+1	8
+
 # Bound graphs still enforce the depth limit within each individual definition.
 statement ok
 SET max_expression_depth=1000;
