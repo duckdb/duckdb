@@ -357,8 +357,8 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 			}
 			if (is_null) {
 				bool empty = false;
-				if (chunk_col_id < state_machine.options.force_not_null.size()) {
-					empty = state_machine.options.force_not_null[chunk_col_id];
+				if (cur_col_id < state_machine.options.force_not_null.size()) {
+					empty = state_machine.options.force_not_null[cur_col_id];
 				}
 				if (empty) {
 					if (parse_types[chunk_col_id].type_id != LogicalTypeId::VARCHAR) {
