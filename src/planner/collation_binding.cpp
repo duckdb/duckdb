@@ -347,8 +347,9 @@ static bool PushMapCollation(ClientContext &context, unique_ptr<Expression> &sou
                              CollationType type, const CollationBinding &binding) {
 	auto &entry_type = ListType::GetChildType(sql_type);
 	// collate an entry once: the body says whether the map needs rewriting at all, and it is the body the entry list
-	// is transformed with below. Building it here instead of letting the LIST path build its own keeps the work linear
-	// in the nesting depth, as the entries of a nested map would otherwise be collated once per level on each side.
+	// is transformed with below. Building it here instead of letting the LIST path build its own saves collating the
+	// entries a second time at this level. It does not make the whole walk linear in the nesting depth: the entries
+	// are STRUCTs, and PushStructCollation still probes its fields before collating them.
 	const Identifier lambda_parameter("x");
 	auto lambda_body = BuildCollatedElement(context, lambda_parameter, entry_type, type, binding);
 	if (!lambda_body) {
@@ -589,7 +590,7 @@ optional_ptr<const Expression> CollationBinding::GetCollationSource(ClientContex
 
 bool CollationBinding::PushCollation(ClientContext &context, unique_ptr<Expression> &source,
                                      const LogicalType &sql_type, CollationType type) const {
-	// Leave collation of aliased structs, lists and arrays to the registered callbacks.
+	// Leave collation of aliased nested types to the registered callbacks.
 	if (!sql_type.HasAlias()) {
 		if (StructType::IsStruct(sql_type)) {
 			return PushStructCollation(context, source, sql_type, type, *this);
