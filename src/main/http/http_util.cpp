@@ -20,6 +20,10 @@ static constexpr idx_t MAX_BOUNDED_BODY_SIZE = 65536;
 HTTPParams::~HTTPParams() {
 }
 
+unique_ptr<HTTPParams> HTTPParams::Clone() const {
+	return make_uniq<HTTPParams>(*this);
+}
+
 bool HTTPParams::ShouldRedactLogs() const {
 	return !db || Settings::Get<RedactHttpLogsSetting>(*db);
 }
