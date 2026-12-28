@@ -133,6 +133,7 @@
         "test/optimizer/mark_join_correlated_plan.test",
         "test/optimizer/partial_aggregate_pushdown_exported_state_star_join.test",
         "test/optimizer/partial_aggregate_pushdown_exported_state.test",
+        "test/optimizer/partial_aggregate_pushdown_exported_state_scale.test_slow",
         "test/optimizer/partial_aggregate_selective_join_plan.test",
         "test/optimizer/partial_aggregate_uncertain_domain_plan.test",
         "test/optimizer/runtime_key_domain_plan.test",
