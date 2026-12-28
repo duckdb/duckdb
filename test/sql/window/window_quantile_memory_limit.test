@@ -3,13 +3,13 @@
 # group: [window]
 
 statement ok
-SET memory_limit='300MB'
+SET memory_limit='16MB'
 
 # Each expression's quantile states must be freed after finalization.
 query II
 SELECT max(a), max(b) FROM (
 	SELECT median(DISTINCT s) OVER w a, quantile_disc(DISTINCT s, 0.25) OVER w b
-	FROM (SELECT lpad(i::VARCHAR, 40, '0') s FROM range(2048) t(i)) WINDOW w AS (ORDER BY s)
+	FROM (SELECT lpad(i::VARCHAR, 40, '0') s FROM range(384) t(i)) WINDOW w AS (ORDER BY s)
 )
 ----
-0000000000000000000000000000000000001023	0000000000000000000000000000000000000511
+0000000000000000000000000000000000000191	0000000000000000000000000000000000000095

@@ -6,7 +6,7 @@
     {
       "reason": "Naive DISTINCT window evaluation repeatedly verifies entire dictionary string vectors, exceeding the CI timeout.",
       "paths": [
-        "test/sql/window/window_quantile_memory_limit.test"
+        "test/sql/window/window_quantile_memory_limit_stress.test_slow"
       ]
     },
     {
