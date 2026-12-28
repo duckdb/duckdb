@@ -10,12 +10,21 @@ import sys
 def record(command, destination, timeout=300, echo=True):
     print(subprocess.list2cmdline(list(map(str, command))), flush=True)
     with destination.open("w", encoding="utf8") as log:
-        try:
-            result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
-            code = result.returncode
-        except subprocess.TimeoutExpired:
-            code = 124
-            log.write("\nProbe command timed out\n")
+        with subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT) as process:
+            try:
+                code = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        check=False,
+                    )
+                process.kill()
+                process.wait()
+                code = 124
+                log.write("\nProbe command timed out\n")
     if echo:
         print(destination.read_text(encoding="utf8", errors="replace"), flush=True)
     print(f"Exit code: {code}, log: {destination}", flush=True)
@@ -108,12 +117,19 @@ def main():
 
     debuggers = list(Path("C:/rtools42").glob("**/gdb.exe"))
     if debuggers:
+        # winpthreads assertions exit directly, so stop before process teardown.
         record(
             [
                 debuggers[0],
                 "--batch",
                 "-ex",
                 "set pagination off",
+                "-ex",
+                "set breakpoint pending on",
+                "-ex",
+                "break exit",
+                "-ex",
+                "break abort",
                 "-ex",
                 "run",
                 "-ex",
