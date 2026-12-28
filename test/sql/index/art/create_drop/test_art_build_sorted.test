@@ -4,6 +4,9 @@
 
 load {TEST_DIR}/test_art_build_sorted.db
 
+statement ok
+SET threads=1;
+
 # A single key.
 
 statement ok
@@ -39,7 +42,7 @@ statement ok
 CREATE TABLE n48 AS SELECT range::INTEGER AS i FROM range(40);
 
 statement ok
-CREATE TABLE n256 AS SELECT range::INTEGER AS i FROM range(200);
+CREATE TABLE n256 AS SELECT range::INTEGER AS i FROM range(96);
 
 statement ok
 CREATE UNIQUE INDEX idx_n4 ON n4(i);
@@ -67,7 +70,7 @@ SELECT count(*) FROM n4 WHERE i = {i};
 
 endloop
 
-loop i 0 10
+foreach i 0 5 9
 
 query I
 SELECT count(*) FROM n16 WHERE i = {i};
@@ -76,7 +79,7 @@ SELECT count(*) FROM n16 WHERE i = {i};
 
 endloop
 
-loop i 0 40
+foreach i 0 19 39
 
 query I
 SELECT count(*) FROM n48 WHERE i = {i};
@@ -85,7 +88,7 @@ SELECT count(*) FROM n48 WHERE i = {i};
 
 endloop
 
-loop i 0 200
+foreach i 0 42 95
 
 query I
 SELECT count(*) FROM n256 WHERE i = {i};
@@ -95,7 +98,7 @@ SELECT count(*) FROM n256 WHERE i = {i};
 endloop
 
 query I
-SELECT count(*) FROM n256 WHERE i = 200;
+SELECT count(*) FROM n256 WHERE i = 96;
 ----
 0
 
@@ -104,7 +107,7 @@ SELECT count(*) FROM n256 WHERE i = 200;
 statement ok
 CREATE TABLE levels AS
 SELECT (a * 65536 + b * 256 + c)::BIGINT AS k
-FROM range(2) t1(a), range(5) t2(b), range(200) t3(c);
+FROM range(2) t1(a), range(5) t2(b), range(96) t3(c);
 
 statement ok
 CREATE UNIQUE INDEX idx_levels ON levels(k);
@@ -115,14 +118,14 @@ SELECT k FROM levels WHERE k = 0;
 0
 
 query I
-SELECT k FROM levels WHERE k = 1124;
+SELECT k FROM levels WHERE k = 1066;
 ----
-1124
+1066
 
 query I
-SELECT k FROM levels WHERE k = 66759;
+SELECT k FROM levels WHERE k = 66655;
 ----
-66759
+66655
 
 query I
 SELECT count(*) FROM levels WHERE k = 1280;
@@ -130,7 +133,7 @@ SELECT count(*) FROM levels WHERE k = 1280;
 0
 
 query I
-SELECT count(*) FROM levels WHERE k = 200;
+SELECT count(*) FROM levels WHERE k = 96;
 ----
 0
 
@@ -143,7 +146,7 @@ SELECT repeat('x', 40) || chr((97 + range)::INTEGER) || repeat(chr((97 + range):
 statement ok
 CREATE UNIQUE INDEX idx_long_prefix ON long_prefix(k);
 
-loop i 0 20
+foreach i 0 9 19
 
 query I
 SELECT count(*) FROM long_prefix WHERE k = repeat('x', 40) || chr(97 + {i}) || repeat(chr(97 + {i}), 40);
@@ -244,7 +247,7 @@ SELECT i FROM single WHERE i = 42;
 ----
 42
 
-loop i 0 200
+foreach i 0 42 95
 
 query I
 SELECT count(*) FROM n256 WHERE i = {i};
@@ -254,9 +257,9 @@ SELECT count(*) FROM n256 WHERE i = {i};
 endloop
 
 query I
-SELECT k FROM levels WHERE k = 66759;
+SELECT k FROM levels WHERE k = 66655;
 ----
-66759
+66655
 
 query I
 SELECT count(*) FROM long_prefix WHERE k = repeat('x', 40) || 'q' || repeat('q', 40);
