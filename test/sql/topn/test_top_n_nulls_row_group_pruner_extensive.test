@@ -88,18 +88,6 @@ statement ok
 INSERT INTO db.null_prefix_{type} SELECT CAST('2' AS {type}) AS v FROM range(2048)
 
 statement ok
-CREATE TABLE db.null_then_values_{type} AS SELECT NULL::{type} AS v FROM range(2048)
-
-statement ok
-INSERT INTO db.null_then_values_{type} SELECT NULL::{type} AS v FROM range(2048)
-
-statement ok
-INSERT INTO db.null_then_values_{type} SELECT CAST('1' AS {type}) AS v FROM range(2048)
-
-statement ok
-INSERT INTO db.null_then_values_{type} SELECT CAST('2' AS {type}) AS v FROM range(2048)
-
-statement ok
 CREATE TABLE db.null_mixed_value_{type} AS SELECT NULL::{type} AS v FROM range(2048)
 
 statement ok
@@ -248,42 +236,22 @@ SELECT v FROM db.null_prefix_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 4096
 1
 
 query II
-EXPLAIN ANALYZE SELECT v FROM db.null_then_values_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 4096
+EXPLAIN ANALYZE SELECT v FROM db.null_prefix_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
 ----
 analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
 
 query I
-SELECT v FROM db.null_then_values_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 4096
-----
-1
-
-query II
-EXPLAIN ANALYZE SELECT v FROM db.null_then_values_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
-----
-analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
-
-query I
-SELECT v FROM db.null_then_values_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
+SELECT v FROM db.null_prefix_BIGINT ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
 ----
 2
 
 query II
-EXPLAIN ANALYZE SELECT v FROM db.null_then_values_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 4096
+EXPLAIN ANALYZE SELECT v FROM db.null_prefix_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
 ----
 analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
 
 query T
-SELECT v FROM db.null_then_values_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 4096
-----
-1
-
-query II
-EXPLAIN ANALYZE SELECT v FROM db.null_then_values_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
-----
-analyzed_plan	<REGEX>:.*Table Scan.*2,048 rows.*
-
-query T
-SELECT v FROM db.null_then_values_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
+SELECT v FROM db.null_prefix_VARCHAR ORDER BY v NULLS FIRST LIMIT 1 OFFSET 6144
 ----
 2
 
@@ -394,4 +362,3 @@ ORDER BY i NULLS FIRST
 LIMIT 1 OFFSET 4095;
 ----
 NULL
-
