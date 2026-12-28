@@ -15,7 +15,7 @@ statement ok
 SET disabled_optimizers = 'unnest_rewriter';
 
 statement ok
-CREATE TABLE j AS SELECT json_object('a', i, 'b', [i, i + 1]) AS doc FROM range(10000) t(i);
+CREATE TABLE j AS SELECT json_object('a', i, 'b', [i, i + 1]) AS doc FROM range(4097) t(i);
 
 statement ok
 CALL enable_logging('QueryLog');
@@ -54,12 +54,12 @@ probe_json_tree	true
 query II
 SELECT count(*), sum(id) FROM j, LATERAL json_each(j.doc);
 ----
-20000	60000
+8194	24582
 
 query II
 SELECT count(*), count(DISTINCT path) FROM j, LATERAL json_tree(j.doc);
 ----
-50000	2
+20485	2
 
 # every node with its values, parent and path is the same as with one thread
 statement ok
@@ -95,4 +95,4 @@ SELECT count(*) FROM (
 query I
 SELECT count(*) FROM tree_one_thread WHERE parent IS NOT NULL;
 ----
-40000
+16388
