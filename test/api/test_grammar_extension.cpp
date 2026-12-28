@@ -1728,7 +1728,7 @@ void RunEquivalenceCases(bool every_variant) {
 } // namespace
 
 TEST_CASE("What a syntax error hint says to write returns what the intended statement returns",
-          "[api][grammar_extension]") {
+          "[api][grammar_extension][.]") {
 	RunEquivalenceCases(false);
 }
 
