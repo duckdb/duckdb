@@ -229,7 +229,8 @@
       "paths": [
         "test/sql/parallelism/intraquery/depth_first_evaluation_union_and_join.test",
         "test/sql/sample/reservoir_testing_percentage.test",
-        "test/sql/window/test_constant_orderby.test"
+        "test/sql/window/test_constant_orderby.test",
+        "test/sql/window/test_constant_orderby_tpch.test_slow"
       ]
     },
     {
