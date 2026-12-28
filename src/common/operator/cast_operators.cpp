@@ -1543,6 +1543,9 @@ date_t Cast::Operation(timestamp_ns_t input) {
 
 template <>
 dtime_t Cast::Operation(timestamp_ns_t input) {
+	if (!input.IsFinite()) {
+		throw ConversionException("Can't get TIME of infinite TIMESTAMP");
+	}
 	return CastTimestampTargetOperation<timestamp_ns_t, dtime_t>(input);
 }
 
