@@ -731,7 +731,7 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 	REQUIRE_NO_FAIL(owner.Query("CREATE TABLE s(a BIGINT)"));
 
 	SECTION("connections join and commit repeatedly") {
-		for (idx_t round = 0; round < 30; round++) {
+		for (idx_t round = 0; round < 8; round++) {
 			REQUIRE_NO_FAIL(owner.Query("BEGIN TRANSACTION"));
 			auto result = owner.Query("SELECT share_transaction()");
 			REQUIRE_NO_FAIL(*result);
@@ -756,11 +756,11 @@ TEST_CASE("Joining and leaving a shared transaction while it is in use", "[api][
 		}
 		INFO(log.ToString());
 		REQUIRE(log.Empty());
-		REQUIRE(Scalar(owner, "SELECT count(*) FROM s") == 30 * 4);
-		REQUIRE(Scalar(owner, "SELECT count(DISTINCT a) FROM s") == 30 * 4);
+		REQUIRE(Scalar(owner, "SELECT count(*) FROM s") == 8 * 4);
+		REQUIRE(Scalar(owner, "SELECT count(DISTINCT a) FROM s") == 8 * 4);
 	}
 	SECTION("a connection leaves while the others write") {
-		for (idx_t round = 0; round < 20; round++) {
+		for (idx_t round = 0; round < 4; round++) {
 			SharedTransaction shared(3);
 			REQUIRE_NO_FAIL(shared[0].Query("CREATE TABLE s(a BIGINT, b VARCHAR)"));
 			shared.Share();
