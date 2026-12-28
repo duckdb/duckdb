@@ -212,6 +212,15 @@ OpenFileInfo ContractInfo(const string &path, bool deferred, const string &snaps
 }
 
 void RequireSnapshot(CachingFileHandle &handle, const ContractSnapshot &snapshot) {
+	if (!snapshot.bytes.empty()) {
+		const auto count = MinValue<idx_t>(8, snapshot.bytes.size());
+		auto resident = handle.TryReadResident(count, 0);
+		if (resident) {
+			string bytes(count, '\0');
+			resident->CopyTo(data_ptr_cast(&bytes[0]), count);
+			REQUIRE(bytes == snapshot.bytes.substr(0, count));
+		}
+	}
 	FileBufferHandleGroup suffix;
 	SuffixReadResult suffix_result;
 	if (handle.TryReadSuffix(8, suffix, suffix_result)) {
@@ -290,6 +299,9 @@ TEST_CASE("Cache contract matrix preserves snapshots and useful reuse", "[extern
 							}
 							auto old_handle = fs.OpenFile(*con.context, info_a, flags);
 							check(*old_handle, *a);
+							if (reusable && size) {
+								REQUIRE(old_handle->TryReadResident(MinValue<idx_t>(8, size), 0));
+							}
 							auto b = backend.AddSnapshot("b", size + 17, 'B', validators, deadline);
 							{
 								auto handle = fs.OpenFile(*con.context, ContractInfo(path, deferred, "b"), flags);
@@ -313,7 +325,7 @@ TEST_CASE("Cache contract matrix preserves snapshots and useful reuse", "[extern
 									cache.SetEnabled(true);
 								} else if (action == 1) {
 									auto entry = cache.GetOrCreateCachedFile(path);
-									annotated_lock_guard<annotated_mutex> guard(entry->meta_lock);
+									annotated_lock_guard<annotated_shared_mutex> guard(entry->meta_lock);
 									cache.DropBlocks(*entry);
 								}
 								auto handle = fs.OpenFile(*con.context,

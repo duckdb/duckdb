@@ -11,6 +11,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/thread.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -33,13 +34,13 @@ public:
 	using Publication = CachingFileHandle::CachePublication;
 
 	static bool HasUnderlyingHandle(CachingFileHandle &handle) {
-		annotated_lock_guard<annotated_mutex> guard(handle.file_handle_mutex);
+		annotated_lock_guard<annotated_shared_mutex> guard(handle.file_handle_mutex);
 		return handle.file_handle != nullptr;
 	}
 
 	static Publication InitializeSuffix(CachingFileHandle &handle, const FileMetadata &metadata) {
 		auto file_handle = handle.GetFileHandle();
-		annotated_lock_guard<annotated_mutex> guard(handle.file_handle_mutex);
+		annotated_lock_guard<annotated_shared_mutex> guard(handle.file_handle_mutex);
 		return handle.InitializeFileMetadata(file_handle, metadata, true);
 	}
 
@@ -1279,7 +1280,7 @@ TEST_CASE("Suffix reads repopulate evicted cache blocks", "[external_file_cache]
 	auto cached_file = db.instance->GetExternalFileCache().GetOrCreateCachedFile(remote_path);
 	shared_ptr<BlockHandle> buffer;
 	{
-		annotated_lock_guard<annotated_mutex> map_guard(cached_file->map_lock);
+		annotated_lock_guard<annotated_shared_mutex> map_guard(cached_file->map_lock);
 		REQUIRE(cached_file->blocks.size() == 1);
 		auto &block = *cached_file->blocks.begin()->second;
 		annotated_lock_guard<annotated_mutex> block_guard(block.mtx);
@@ -1452,7 +1453,7 @@ TEST_CASE("Parquet execution reader verifies suffix metadata before data reads",
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(4999950000)}));
 	REQUIRE(versioned_fs_ptr->GetSuffixRequests() == 1);
-	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 2);
+	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 1);
 	REQUIRE(versioned_fs_ptr->GetFileSizeRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetLastModifiedRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetVersionTagRequests() == 0);
@@ -1485,7 +1486,7 @@ TEST_CASE("Cached Parquet suffix metadata initializes later data reads", "[exter
 	REQUIRE_NO_FAIL(*data_result);
 	REQUIRE(CHECK_COLUMN(data_result, 0, {Value::BIGINT(4999950000)}));
 	REQUIRE(versioned_fs_ptr->GetSuffixRequests() == 1);
-	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 2);
+	REQUIRE(versioned_fs_ptr->GetStatsRequests() == 1);
 	REQUIRE(versioned_fs_ptr->GetFileSizeRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetLastModifiedRequests() == 0);
 	REQUIRE(versioned_fs_ptr->GetVersionTagRequests() == 0);

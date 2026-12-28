@@ -153,7 +153,8 @@ private:
 	    DUCKDB_REQUIRES(file_handle_mutex);
 	//! Initialize validation and shared cache metadata from one file snapshot.
 	CachePublication InitializeFileMetadata(const shared_ptr<FileHandle> &handle, FileMetadata metadata,
-	                                        bool reconcile_snapshot = false, shared_ptr<CachedFile> target = nullptr);
+	                                        bool reconcile_snapshot = false, shared_ptr<CachedFile> target = nullptr)
+	    DUCKDB_REQUIRES(file_handle_mutex);
 	//! Try to serve a suffix from blocks belonging to one cache generation.
 	bool TryReadCachedSuffix(idx_t request_size, const shared_ptr<CachedFile> &cached_file, FileBufferHandleGroup &data,
 	                         SuffixReadResult &result);
@@ -163,7 +164,7 @@ private:
 	                       const vector<shared_ptr<CacheBlock>> &blocks);
 	//! Whether validation metadata permits using cached blocks.
 	bool CanUseCache();
-	bool CanUseCache(const CacheValidationInfo &cached) const DUCKDB_REQUIRES_SHARED(file_handle_mutex);
+	bool CanUseCache(const CachedFile &file) const DUCKDB_REQUIRES_SHARED(file_handle_mutex, file.meta_lock);
 	//! Read without caching, splitting large reads of cacheable files into parallel reads of at most a block.
 	void ReadUncached(data_ptr_t buffer, idx_t nr_bytes, idx_t location);
 	//! Reconcile cached blocks with validation metadata observed while reading them.
