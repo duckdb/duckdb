@@ -65,6 +65,7 @@
         "test/sql/subquery/any_all/test_multi_column_mark_join_nulls.test",
         "test/sql/storage/optimistic_write/optimistic_write_unique_index_wal_replay.test",
         "test/sql/parallelism/intraquery/test_transaction_local_parallelism.test",
+        "test/sql/parallelism/intraquery/test_transaction_local_parallelism_scale.test_slow",
         "test/sql/delete/test_parallel_delete_transaction_local.test",
         "test/sql/index/art/nodes/test_art_prefix_transform_deprecated_create.test",
         "test/sql/topn/topn_dynamic_filter_cast.test",
