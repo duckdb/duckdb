@@ -747,7 +747,7 @@ TEST_CASE("Filter cache capabilities reject mutable, throwing, and unsupported a
           "[filter][adaptive_cache]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto dynamic_data = make_shared_ptr<DynamicFilterData>(ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(1));
+	auto dynamic_data = DynamicFilterData::Create(ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(1));
 	ExpressionFilter dynamic_filter(CreateDynamicFilterExpression(dynamic_data, LogicalType::BIGINT));
 	REQUIRE_FALSE(TableFilterState::Initialize(*con.context, dynamic_filter)->can_cache);
 

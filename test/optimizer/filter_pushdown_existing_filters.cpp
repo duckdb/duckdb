@@ -1460,7 +1460,7 @@ TEST_CASE("Repeated scan pushdown separates mandatory filters from optional and 
 		                              make_uniq<ExpressionFilter>(CreateSelectivityOptionalFilterExpression(
 		                                  static_hint->expr->Copy(), LogicalType::INTEGER, threshold, 8)));
 	}
-	auto dynamic = make_shared_ptr<DynamicFilterData>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(0));
+	auto dynamic = DynamicFilterData::Create(ExpressionType::COMPARE_EQUAL, Value::INTEGER(0));
 	reference_map_t<const Expression, idx_t> runtime_expressions;
 	for (idx_t i = 0; i < 2; i++) {
 		auto wrapper = CreateOptionalFilterExpression(CreateDynamicFilterExpression(dynamic, LogicalType::INTEGER),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reproduce the DuckLake filter stress crash with the original MinGW artifacts."""
+"""Exercise DuckLake dynamic filters across matching MinGW core and extension builds."""
 
 import os
 from pathlib import Path
@@ -55,7 +55,19 @@ def main():
 
     print(f"Logical CPUs: {os.cpu_count()}", flush=True)
     record([binary, "-version"], results / "version.log")
+    record(["git", "-C", str(root / "duckdb"), "rev-parse", "HEAD"], results / "core-revision.log")
     record([binary, "-c", "SELECT current_setting('threads');"], results / "threads.log")
+    check_extensions = (
+        f"LOAD {sql_string(extension.as_posix())}; "
+        f"LOAD {sql_string(ducklake.as_posix())}; "
+        "SELECT extension_name, loaded, install_mode, install_path FROM duckdb_extensions() "
+        "WHERE extension_name IN ('test', 'ducklake'); "
+        "SELECT CASE WHEN count(*) = 2 AND bool_and(loaded AND install_mode IS DISTINCT FROM 'STATICALLY_LINKED') "
+        "THEN true ELSE error('Probe requires dynamically loaded test and DuckLake extensions') END "
+        "FROM duckdb_extensions() WHERE extension_name IN ('test', 'ducklake');"
+    )
+    if record([binary, "-unsigned", "-bail", "-c", check_extensions], results / "extension-loading.log") != 0:
+        raise RuntimeError("Dynamic extension loading check failed")
     objdump = Path("C:/rtools42/x86_64-w64-mingw32.static.posix/bin/objdump.exe")
     for path in (binary, extension, ducklake):
         if objdump.is_file():
@@ -93,9 +105,12 @@ def main():
         "--test-flags=--autoloading available --skip-compiled",
         f"sql:{test.as_posix()}",
     ]
+    attempts = int(os.environ.get("PROBE_ATTEMPTS", "100"))
+    if attempts < 1:
+        raise ValueError("PROBE_ATTEMPTS must be positive")
     failed = False
-    for attempt in range(1, 6):
-        if record(command, results / f"baseline-{attempt}.log") != 0:
+    for attempt in range(1, attempts + 1):
+        if record(command, results / f"stress-{attempt}.log") != 0:
             failed = True
             break
     if not failed:
@@ -108,7 +123,18 @@ def main():
         suite_command[-1] = f"sql:{test_root.as_posix()}/stats/*"
         failed = record(suite_command, results / "stats-suite.log", timeout=900) != 0
     if not failed:
-        print("No failure in isolated runs or the concurrent stats suite, continuing under GDB.")
+        core_command = command.copy()
+        core_command[core_command.index("--test-root") + 1] = str(root / "duckdb/test/sql/topn")
+        core_command[core_command.index("--working-directory") + 1] = str(root / "duckdb")
+        core_command[core_command.index("--workers") + 1] = "75%"
+        core_command[core_command.index("--batch-size") + 1] = "10"
+        core_command[core_command.index("--batch-timeout") + 1] = "300"
+        core_command.remove("--fail-require-skip")
+        core_command[-1] = "sql:*topn/*.test"
+        if record(core_command, results / "core-topn.log", timeout=900) != 0:
+            return 1
+        print(f"Passed {attempts} isolated runs, the concurrent stats suite and the core Top-N tests.")
+        return 0
 
     record([*command, "--single-threaded"], results / "single-threaded.log")
 
@@ -150,6 +176,29 @@ if gdb.selected_inferior().threads():
     gdb.execute("thread apply all bt 20")
     gdb.execute("info registers")
     gdb.execute("info sharedlibrary")
+    stopped_frame = gdb.selected_frame()
+    frame = gdb.newest_frame()
+    while frame and frame.name() != "rwl_unref":
+        frame = frame.older()
+    if frame:
+        frame.select()
+        for expression in ("rwl", "*rwl", "*(rwlock_t *)*rwl", "&rwl_global", "&cond_locked"):
+            try:
+                print("PROBE_LOCK_STATE", expression, "=", gdb.parse_and_eval(expression))
+            except gdb.error as error:
+                print("PROBE_LOCK_STATE unavailable:", expression, error)
+        if frame.older():
+            frame.older().select()
+            gdb.execute("info symbol $pc")
+            gdb.execute("x/8i $pc")
+    stopped_frame.select()
+    for name in ("rwl_global", "cond_locked"):
+        for symbol in gdb.lookup_static_symbols(name):
+            try:
+                print("PROBE_RUNTIME_GLOBAL", symbol.symtab.objfile.filename, symbol.symtab.filename,
+                      name, "address=", symbol.value().address, "value=", symbol.value())
+            except gdb.error as error:
+                print("PROBE_RUNTIME_GLOBAL unavailable:", name, error)
 else:
     print("PROBE_EXITED")
 end

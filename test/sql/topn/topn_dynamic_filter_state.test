@@ -1,0 +1,108 @@
+# name: test/sql/topn/topn_dynamic_filter_state.test
+# description: Top-N dynamic filter boundary is reset and reused correctly across executions
+# group: [topn]
+
+# A prepared Top-N must not retain a boundary from rows deleted between executions.
+
+statement ok
+CREATE TABLE asc_t AS SELECT i AS d FROM range(10000) r(i);
+
+statement ok
+PREPARE p_asc AS SELECT d FROM asc_t ORDER BY d ASC LIMIT 3;
+
+query I
+EXECUTE p_asc;
+----
+0
+1
+2
+
+# Deletion preserves the prepared statement, but raises the minimum beyond the old boundary.
+statement ok
+DELETE FROM asc_t WHERE d < 6000;
+
+query I
+EXECUTE p_asc;
+----
+6000
+6001
+6002
+
+# Same for a descending top-N, where the boundary tracks the maximum.
+statement ok
+PREPARE p_desc AS SELECT d FROM asc_t ORDER BY d DESC LIMIT 3;
+
+query I
+EXECUTE p_desc;
+----
+9999
+9998
+9997
+
+statement ok
+DELETE FROM asc_t WHERE d > 7000;
+
+query I
+EXECUTE p_desc;
+----
+7000
+6999
+6998
+
+# NULL-heavy data: only the non-NULL rows compete for the boundary.
+statement ok
+CREATE TABLE n_t AS SELECT CASE WHEN i < 5000 THEN NULL ELSE i END AS d FROM range(10000) r(i);
+
+query I
+SELECT d FROM n_t ORDER BY d ASC NULLS LAST LIMIT 3;
+----
+5000
+5001
+5002
+
+query I
+SELECT d FROM n_t ORDER BY d DESC NULLS LAST LIMIT 3;
+----
+9999
+9998
+9997
+
+# All-NULL data: the boundary never becomes a real value, and both orderings return NULLs.
+statement ok
+CREATE TABLE allnull AS SELECT NULL::BIGINT AS d FROM range(10000);
+
+query I
+SELECT d FROM allnull ORDER BY d ASC NULLS LAST LIMIT 3;
+----
+NULL
+NULL
+NULL
+
+query I
+SELECT d FROM allnull ORDER BY d DESC NULLS FIRST LIMIT 3;
+----
+NULL
+NULL
+NULL
+
+# VARCHAR boundary reuse, covering the empty-string initial minimum for string filters.
+statement ok
+CREATE TABLE v_t AS SELECT 'v' || lpad(i::VARCHAR, 5, '0') AS v FROM range(10000) r(i);
+
+statement ok
+PREPARE p_v AS SELECT v FROM v_t ORDER BY v ASC LIMIT 2;
+
+query T
+EXECUTE p_v;
+----
+v00000
+v00001
+
+statement ok
+DELETE FROM v_t WHERE v < 'v05000';
+
+query T
+EXECUTE p_v;
+----
+v05000
+v05001

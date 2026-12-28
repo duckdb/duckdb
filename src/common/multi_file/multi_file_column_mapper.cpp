@@ -1384,14 +1384,17 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
                                                              const shared_ptr<DynamicFilterData> &filter_data,
                                                              const MultiFileIndexMapping &mapping,
                                                              const LogicalType &target_type) {
-	if (!filter_data || !filter_data->initialized) {
+	if (!filter_data) {
 		return nullptr;
 	}
-	annotated_shared_lock<annotated_shared_mutex> lock(filter_data->lock);
-	auto new_constant = filter_data->constant;
-	if (IsEqualityComparisonType(filter_data->comparison_type)) {
+	Value new_constant;
+	if (!filter_data->TryGetConstant(new_constant)) {
+		return nullptr;
+	}
+	auto comparison_type = filter_data->GetComparisonType();
+	if (IsEqualityComparisonType(comparison_type)) {
 		auto lhs_expr = CreateReferenceExpression(target_type);
-		if (auto rewritten = TryRewriteEqualityComparison(context, filter_data->comparison_type, lhs_expr, target_type,
+		if (auto rewritten = TryRewriteEqualityComparison(context, comparison_type, lhs_expr, target_type,
 		                                                  new_constant.type(), new_constant)) {
 			return rewritten;
 		}
@@ -1399,7 +1402,7 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
 	if (!TryCastConstant(context, new_constant, mapping, target_type)) {
 		return nullptr;
 	}
-	return BoundComparisonExpression::Create(filter_data->comparison_type, CreateReferenceExpression(target_type),
+	return BoundComparisonExpression::Create(comparison_type, CreateReferenceExpression(target_type),
 	                                         make_uniq<BoundConstantExpression>(std::move(new_constant)));
 }
 

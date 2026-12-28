@@ -1,0 +1,47 @@
+diff --git a/src/rest/ducklake_rest_filters.cpp b/src/rest/ducklake_rest_filters.cpp
+index 4c97c0621..28758d0f1 100644
+--- a/src/rest/ducklake_rest_filters.cpp
++++ b/src/rest/ducklake_rest_filters.cpp
+@@ -217,9 +217,5 @@ RESTScanFilters DuckLakeRESTFilters::Write(const FilterPushdownInfo &filters, co
+ 			continue;
+ 		}
+-		ExpressionType comparison_type;
+-		{
+-			annotated_shared_lock<annotated_shared_mutex> guard(dynamic_filter_data->lock);
+-			comparison_type = dynamic_filter_data->comparison_type;
+-		}
++		const auto comparison_type = dynamic_filter_data->GetComparisonType();
+ 		// a top-N reads the files with the best values first
+ 		bool seeking_high_values = comparison_type == ExpressionType::COMPARE_GREATERTHAN ||
+diff --git a/src/storage/ducklake_metadata_manager.cpp b/src/storage/ducklake_metadata_manager.cpp
+index e6b719fa8..d7231e78b 100644
+--- a/src/storage/ducklake_metadata_manager.cpp
++++ b/src/storage/ducklake_metadata_manager.cpp
+@@ -5167,9 +5167,5 @@ DuckLakeMetadataManager::GetFilesForTable(DuckLakeTableEntry &table, DuckLakeSna
+ 			auto dynamic_filter_data = ExpressionFilter::GetOptionalDynamicFilterData(*col_filter.table_filter);
+ 			if (dynamic_filter_data) {
+-				ExpressionType comparison_type;
+-				{
+-					annotated_shared_lock<annotated_shared_mutex> l(dynamic_filter_data->lock);
+-					comparison_type = dynamic_filter_data->comparison_type;
+-				}
++				const auto comparison_type = dynamic_filter_data->GetComparisonType();
+ 				// only one column orders the files: a top-N typically has a single ordering column, and several
+ 				// columns would have conflicting requirements (e.g. ORDER BY a DESC, b ASC)
+diff --git a/src/storage/ducklake_multi_file_reader.cpp b/src/storage/ducklake_multi_file_reader.cpp
+index cb215012f..3a10b2c48 100644
+--- a/src/storage/ducklake_multi_file_reader.cpp
++++ b/src/storage/ducklake_multi_file_reader.cpp
+@@ -91,10 +91,8 @@ static void NormalizeListChildNames(vector<MultiFileColumnDefinition> &columns,
+ //! Reads the boundary of a Top-N dynamic filter, which is not set before the first rows arrive
+ static bool TryGetTopNBoundary(DynamicFilterData &filter_data, ExpressionType &comparison_type, Value &constant) {
+-	annotated_shared_lock<annotated_shared_mutex> l(filter_data.lock);
+-	if (!filter_data.initialized) {
++	if (!filter_data.TryGetConstant(constant)) {
+ 		return false;
+ 	}
+-	comparison_type = filter_data.comparison_type;
+-	constant = filter_data.constant;
++	comparison_type = filter_data.GetComparisonType();
+ 	return true;
+ }

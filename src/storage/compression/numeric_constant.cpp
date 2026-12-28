@@ -155,7 +155,8 @@ static bool TryExpressionFiltersNullValues(const Expression &expression, bool &f
 			return true;
 		}
 		auto &data = func_expr->BindInfo()->Cast<DynamicFilterFunctionData>();
-		if (!data.filter_data || !data.filter_data->initialized.load()) {
+		Value constant;
+		if (!data.filter_data || !data.filter_data->TryGetConstant(constant)) {
 			return true;
 		}
 		filters_nulls = true;

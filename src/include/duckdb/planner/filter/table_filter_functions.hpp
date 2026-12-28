@@ -316,22 +316,37 @@ struct PrefixRangeFunctionData : public FunctionData {
 };
 
 //! Runtime dynamic-filter state shared by internal tablefilter functions.
+//! Virtual operations keep lock bookkeeping in the module that created the state.
 struct DynamicFilterData {
 public:
-	DynamicFilterData(ExpressionType comparison_type, Value constant);
+	explicit DynamicFilterData(ExpressionType comparison_type_p) : comparison_type(comparison_type_p) {
+	}
+	virtual ~DynamicFilterData() = default;
 
-	mutable annotated_shared_mutex lock;
-	ExpressionType comparison_type;
-	Value constant DUCKDB_GUARDED_BY(lock);
-	atomic<bool> initialized = {false};
+	//! The comparison type is immutable, so reading it needs no lock.
+	ExpressionType GetComparisonType() const {
+		return comparison_type;
+	}
 
-	unique_ptr<Expression> ToExpression(const Expression &column) const;
+	//! Copy the current constant under the shared lock. Returns false and leaves result untouched if
+	//! the filter is not yet initialized.
+	virtual bool TryGetConstant(Value &result) const = 0;
+	//! A NULL value leaves the boundary unchanged. Otherwise store the constant and mark initialized.
+	virtual void SetValue(Value val) = 0;
+	//! Clear initialized while keeping the current constant.
+	virtual void Reset() = 0;
 
-	void SetValue(Value val);
-	void Reset();
+	//! Build a comparison expression from the current constant, even before initialization or after Reset.
+	virtual unique_ptr<Expression> ToExpression(const Expression &column) const = 0;
+
+	//! Create a concrete instance owned by this module's runtime.
+	static shared_ptr<DynamicFilterData> Create(ExpressionType comparison_type, Value constant);
 	static bool CompareValue(ExpressionType comparison_type, const Value &constant, const Value &value);
 	static FilterPropagateResult CheckStatistics(const BaseStatistics &stats, ExpressionType comparison_type,
 	                                             const Value &constant);
+
+protected:
+	const ExpressionType comparison_type;
 };
 
 //! FunctionData for dynamic filter internal function

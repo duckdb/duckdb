@@ -19,14 +19,58 @@
 
 namespace duckdb {
 
-DynamicFilterData::DynamicFilterData(ExpressionType comparison_type_p, Value constant_p)
-    : comparison_type(comparison_type_p), constant(std::move(constant_p)) {
-}
+namespace {
 
-unique_ptr<Expression> DynamicFilterData::ToExpression(const Expression &column) const {
-	annotated_shared_lock<annotated_shared_mutex> guard(lock);
-	return BoundComparisonExpression::Create(comparison_type, column.Copy(),
-	                                         make_uniq<BoundConstantExpression>(constant));
+//! Keep the implementation private so other modules must use virtual state operations.
+class DynamicFilterDataImpl : public DynamicFilterData {
+public:
+	DynamicFilterDataImpl(ExpressionType comparison_type_p, Value constant_p)
+	    : DynamicFilterData(comparison_type_p), constant(std::move(constant_p)) {
+	}
+
+	bool TryGetConstant(Value &result) const override {
+		annotated_shared_lock<annotated_shared_mutex> guard(lock);
+		if (!initialized) {
+			return false;
+		}
+		result = constant;
+		return true;
+	}
+
+	unique_ptr<Expression> ToExpression(const Expression &column) const override {
+		Value current;
+		{
+			annotated_shared_lock<annotated_shared_mutex> guard(lock);
+			current = constant;
+		}
+		return BoundComparisonExpression::Create(GetComparisonType(), column.Copy(),
+		                                         make_uniq<BoundConstantExpression>(std::move(current)));
+	}
+
+	void SetValue(Value val) override {
+		if (val.IsNull()) {
+			return;
+		}
+		annotated_lock_guard<annotated_shared_mutex> guard(lock);
+		constant = std::move(val);
+		initialized = true;
+	}
+
+	void Reset() override {
+		annotated_lock_guard<annotated_shared_mutex> guard(lock);
+		initialized = false;
+	}
+
+private:
+	mutable annotated_shared_mutex lock;
+	Value constant DUCKDB_GUARDED_BY(lock);
+	bool initialized DUCKDB_GUARDED_BY(lock) = false;
+};
+
+} // namespace
+
+shared_ptr<DynamicFilterData> DynamicFilterData::Create(ExpressionType comparison_type, Value constant) {
+	return make_shared_ptr<DynamicFilterDataImpl>(comparison_type, std::move(constant));
 }
 
 bool DynamicFilterData::CompareValue(ExpressionType comparison_type, const Value &constant, const Value &value) {
@@ -120,17 +164,15 @@ static idx_t DynamicFilterSelect(DataChunk &args, ExpressionState &state, option
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &func_data = func_expr.BindInfo()->Cast<DynamicFilterFunctionData>();
 	auto count = args.size();
-	if (!func_data.filter_data || !func_data.filter_data->initialized.load()) {
+	if (!func_data.filter_data) {
 		return SetAllTrueSelection(count, sel, true_sel, false_sel);
 	}
 
-	ExpressionType comparison_type;
 	Value constant;
-	{
-		annotated_shared_lock<annotated_shared_mutex> lock(func_data.filter_data->lock);
-		comparison_type = func_data.filter_data->comparison_type;
-		constant = func_data.filter_data->constant;
+	if (!func_data.filter_data->TryGetConstant(constant)) {
+		return SetAllTrueSelection(count, sel, true_sel, false_sel);
 	}
+	auto comparison_type = func_data.filter_data->GetComparisonType();
 
 	SelectionVector temp_true;
 	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, temp_true);
@@ -157,16 +199,15 @@ FilterPropagateResult DynamicFilterScalarFun::FilterPrune(const FunctionStatisti
 	if (!data.filter_data) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	annotated_shared_lock<annotated_shared_mutex> lock(data.filter_data->lock);
-	if (!data.filter_data->initialized) {
+	Value constant;
+	if (!data.filter_data->TryGetConstant(constant)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	auto column_stats = input.ChildStats(0);
 	if (!column_stats) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	return DynamicFilterData::CheckStatistics(*column_stats, data.filter_data->comparison_type,
-	                                          data.filter_data->constant);
+	return DynamicFilterData::CheckStatistics(*column_stats, data.filter_data->GetComparisonType(), constant);
 }
 
 string DynamicFilterScalarFun::ToString(const string &column_name, bool has_filter_data) {

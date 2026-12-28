@@ -15,21 +15,17 @@ jobs:
   reproduce:
     if: github.repository == 'duckdb/duckdb'
     runs-on: namespace-profile-windows-x64
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
-      DUCKDB_VERSION: v2.1.0-dev100148
-      DUCKDB_COMMIT: 7bf2ad9c65b3a9075f3baa92df9ddee98c4c6035
+      DUCKDB_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       DUCKDB_PLATFORM: windows_amd64_mingw
       CI_PLATFORM: windows
       CI_BUILD_TYPE: release
       CI_BUILD_DUCKDB_SHELL: 'true'
       CI_EXTENSION_NAME: ducklake
       CI_EXTENSION_CONFIG_PATHS: '["duckdb/.github/config/extensions/ducklake.cmake"]'
-      CI_PREBUILT_DUCKDB_SOURCE: workflow
-      CI_PREBUILT_DUCKDB_ARTIFACT: duckdb-static-libs-windows-amd64-mingw.tar.gz
-      CI_PREBUILT_DUCKDB_PATH: ${{ github.workspace }}/.ci/prebuilt-duckdb
-      CI_DUCKDB_TEST_ARTIFACT: duckdb-test-windows-amd64-mingw.tar.gz
-      CI_DUCKDB_TEST_PATH: ${{ github.workspace }}/.ci/duckdb-test
+      CI_PREBUILT_DUCKDB_SOURCE: disabled
+      PROBE_ATTEMPTS: '100'
       VCPKG_TARGET_TRIPLET: x64-mingw-static
       VCPKG_HOST_TRIPLET: x64-mingw-static
       VCPKG_OVERLAY_PORTS: extension-ci-tools/vcpkg_ports
@@ -45,12 +41,12 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.eol lf
 
-      - name: Prepare original sources
+      - name: Prepare matching PR sources
         uses: duckdb/duckdb-ci/prepare-extension@b7223fb8befe12562ac635024bf3f8fd0e35e348
         with:
           extension-repository: duckdb/extension-template
           extension-ref: main
-          duckdb-repository: duckdb/duckdb
+          duckdb-repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           duckdb-ref: ${{ env.DUCKDB_COMMIT }}
           duckdb-sha: ${{ env.DUCKDB_COMMIT }}
           ci-tools-ref: 7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f
@@ -59,33 +55,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           path: probe
-
-      - name: Download original test binaries
-        uses: actions/download-artifact@v8
-        with:
-          repository: duckdb/duckdb
-          run-id: 52332407823
-          github-token: ${{ github.token }}
-          name: ${{ env.CI_DUCKDB_TEST_ARTIFACT }}
-          path: ${{ env.CI_DUCKDB_TEST_PATH }}
-
-      - name: Download original static libraries
-        uses: actions/download-artifact@v8
-        with:
-          repository: duckdb/duckdb
-          run-id: 52332407823
-          github-token: ${{ github.token }}
-          name: ${{ env.CI_PREBUILT_DUCKDB_ARTIFACT }}
-          path: ${{ env.CI_PREBUILT_DUCKDB_PATH }}
-
-      - name: Download original core extensions
-        uses: actions/download-artifact@v8
-        with:
-          repository: duckdb/duckdb
-          run-id: 52332407823
-          github-token: ${{ github.token }}
-          name: release-core-extensions-windows-amd64-mingw
-          path: .ci/repository/release-core-extensions-windows-amd64-mingw
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ env.DUCKDB_COMMIT }}
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -97,7 +68,7 @@ jobs:
         with:
           max-size: 5GB
           key: ducklake-mingw-probe
-          save: false
+          save: true
 
       - name: Setup Rtools
         uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6
@@ -125,7 +96,7 @@ jobs:
           Set-Content extension_config.cmake ''
           python extension-ci-tools/scripts/ci_phase.py setup
 
-      - name: Build DuckLake against original core
+      - name: Build matching core, test extension and DuckLake
         uses: duckdb/duckdb-ci/build-duckdb@0af507750829adbd49133523e2be2a9cb958a9a2
         with:
           build: python extension-ci-tools/scripts/ci_phase.py build
@@ -155,5 +126,7 @@ jobs:
           path: |
             probe-results/
             build/release/CMakeCache.txt
+            build/release/duckdb.exe
+            build/release/extension/test/test.duckdb_extension
             build/release/extension/ducklake/ducklake.duckdb_extension
             build/release/_deps/ducklake_extension_fc-src/test/sql/stats/filter_stress.test
