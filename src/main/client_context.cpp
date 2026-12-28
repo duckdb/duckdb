@@ -1084,9 +1084,9 @@ unique_ptr<QueryResult> ClientContext::QueryInternal(ClientContextLock &lock, co
 		if (statement) {
 			// Every statement completes before the call returns, so none of them leaves a producer parked for the
 			// consumer's choice
-			auto current_result = SubmitInternal(lock, std::move(statement), query_parameters, true,
-			                                     Retention::RETAINED_AT_SUBMISSION,
-			                                     CallerParticipation::DRIVES_TO_COMPLETION);
+			auto current_result =
+			    SubmitInternal(lock, std::move(statement), query_parameters, true, Retention::RETAINED_AT_SUBMISSION,
+			                   CallerParticipation::DRIVES_TO_COMPLETION);
 			if (!current_result->HasError()) {
 				current_result = CompleteInternal(lock, std::move(current_result));
 			}
