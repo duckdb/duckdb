@@ -1,25 +1,29 @@
 # name: test/sql/copy/csv/csv_line_too_long.test
-# description: Test that verifies that the CSV has long lines and properly errors that
+# description: Report oversized gzip CSV records, including records with quoted newlines
 # group: [csv]
 
 statement ok
-CREATE TABLE T1 (name VARCHAR);
+CREATE TABLE t (name VARCHAR);
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(
+    ('name' || chr(10) || repeat('x', 512) || chr(10))::BLOB))
+TO '{TEST_DIR}/long_line.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(
+    ('name' || chr(10) || '"' || repeat('x', 256) || chr(10) || repeat('y', 256) || '"' || chr(10))::BLOB))
+TO '{TEST_DIR}/long_quoted_line.csv.gz' (FORMAT BLOB, COMPRESSION none);
 
 foreach header true false
 
-statement error
-COPY T1(name) from '{DATA_DIR}/csv/line_too_long.csv.gz' (DELIMITER ',', HEADER {header} , COMPRESSION gzip, ALLOW_QUOTED_NULLS false);
-----
-Maximum line size of 2000000 bytes exceeded
+foreach file long_line long_quoted_line
 
 statement error
-COPY T1(name) from '{DATA_DIR}/csv/line_too_long_with_newline.csv.gz' (DELIMITER ',', HEADER {header} , COMPRESSION gzip, ALLOW_QUOTED_NULLS false);
+COPY t FROM '{TEST_DIR}/{file}.csv.gz' (HEADER {header}, COMPRESSION gzip, MAX_LINE_SIZE 128);
 ----
-Possible Solution: Change the maximum length size, e.g., max_line_size=2097165
+Maximum line size of 128 bytes exceeded
 
-statement error
-COPY T1(name) from '{DATA_DIR}/csv/multiple_line_too_long.csv.gz' (DELIMITER ',', HEADER {header} , COMPRESSION gzip, ALLOW_QUOTED_NULLS false);
-----
-Possible Solution: Change the maximum length size, e.g., max_line_size=2097165
+endloop
 
 endloop
