@@ -1386,7 +1386,7 @@ TEST_CASE("ALTER rejects the old version of a table without transaction-local st
 
 TEST_CASE("A DELETE that checks a foreign key against a table ALTER TABLE SET NOT NULL of a joined connection "
           "replaces meanwhile fails with a transaction conflict",
-          "[api][transaction]") {
+          "[api][transaction][.]") {
 	ScheduleDatabase schedule;
 	auto &owner = *schedule.owner;
 	auto &deleter = *schedule.joined;
