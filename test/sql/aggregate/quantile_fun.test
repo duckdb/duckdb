@@ -1,10 +1,6 @@
 # name: test/sql/aggregate/quantile_fun.test
-# description: Test pg_sequence function
+# description: Test ordered-set and decimal quantile functions
 # group: [aggregate]
-
-set variable sf 0.001
-
-include test/sql/tpch/tpch_setup.test_template
 
 # scalar quantiles
 statement ok
@@ -16,8 +12,10 @@ SET debug_force_external=true;
 statement ok
 SELECT quantile_disc(0.1::decimal(4,1), [0.1, 0.5, 0.9]);
 
-statement ok
-SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY "l_extendedprice") FROM lineitem;
+query I
+SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY i::DECIMAL(15,2)) FROM range(100) t(i);
+----
+49.5
 
 statement ok
 SET default_null_order='nulls_first';
