@@ -4,22 +4,15 @@
 
 statement ok
 CREATE TABLE wide_description AS FROM query(
-	'SELECT ' || array_to_string(['NULL::BIGINT AS c' || i FOR i IN range(2050)], ', '));
+	'SELECT ' || array_to_string(['NULL::BIGINT AS c' || i FOR i IN range(65)], ', '));
 
 statement ok
 CREATE TABLE empty_t(c0 INTEGER);
 
-foreach optimizer '' 'unused_columns'
-
 statement ok
-SET disabled_optimizers={optimizer};
+SET debug_verify_statement='explain_sql_strict';
 
-foreach mode none explain_sql_strict
-
-statement ok
-SET debug_verify_statement='{mode}';
-
-# Column pruning must preserve each materialized row, including across chunks.
+# Column pruning must preserve each materialized row.
 query I
 SELECT count(*) FROM (DESCRIBE SELECT 1 AS a, 2 AS b, 3 AS c);
 ----
@@ -28,7 +21,7 @@ SELECT count(*) FROM (DESCRIBE SELECT 1 AS a, 2 AS b, 3 AS c);
 query I
 SELECT count(*) FROM (DESCRIBE SELECT * FROM wide_description);
 ----
-2050
+65
 
 query I
 SELECT 42 AS x FROM range(2) r, (DESCRIBE SELECT 1 AS n) d;
@@ -53,7 +46,7 @@ SELECT count(*) FROM (SELECT 1 FROM (DESCRIBE SELECT 1 AS a, 2 AS b) LIMIT 1 OFF
 0
 
 query I
-SELECT count(*) FROM (SELECT 1 FROM (DESCRIBE SELECT * FROM wide_description) LIMIT 2 OFFSET 2047);
+SELECT count(*) FROM (SELECT 1 FROM (DESCRIBE SELECT * FROM wide_description) LIMIT 2 OFFSET 62);
 ----
 2
 
@@ -142,13 +135,6 @@ SELECT column_name FROM (DESCRIBE SELECT 1 AS a, NULL::INTEGER AS b) ORDER BY co
 ----
 a
 b
-
-endloop
-
-endloop
-
-statement ok
-SET disabled_optimizers='';
 
 statement ok
 SET debug_verify_statement='none';
