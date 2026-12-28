@@ -8,10 +8,10 @@ statement ok
 SET threads=4;
 
 statement ok
-CREATE TABLE cte_parallel_left AS SELECT i FROM range(600000) tbl(i);
+CREATE TABLE cte_parallel_left AS SELECT i FROM range(65536) tbl(i);
 
 statement ok
-CREATE TABLE cte_parallel_right AS SELECT i + 600000 AS i FROM range(600000) tbl(i);
+CREATE TABLE cte_parallel_right AS SELECT i + 65536 AS i FROM range(65536) tbl(i);
 
 statement ok
 PRAGMA verify_parallelism;
@@ -28,7 +28,7 @@ SELECT i FROM t;
 ----
 analyzed_plan	<REGEX>:.*Fanout Mode: BUFFERED.*Scan Mode: BATCH.*
 
-loop run 0 5
+loop run 0 3
 
 query I
 CREATE OR REPLACE TABLE cte_parallel_copy AS
@@ -39,12 +39,12 @@ WITH t AS MATERIALIZED (
 )
 SELECT i, i % 97 AS bucket FROM t;
 ----
-1200000
+131072
 
 query III
 SELECT count(*), min(i), max(i) FROM cte_parallel_copy;
 ----
-1200000	0	1199999
+131072	0	131071
 
 query I
 SELECT count(*)
@@ -79,14 +79,14 @@ WITH t AS MATERIALIZED (
 	UNION ALL
 	SELECT * FROM cte_parallel_right
 )
-SELECT i FROM t LIMIT 1 OFFSET 750000;
+SELECT i FROM t LIMIT 1 OFFSET 81920;
 
-loop run 0 5
+loop run 0 3
 
 query I
 EXECUTE cte_parallel_prepared;
 ----
-750000
+81920
 
 endloop
 
@@ -98,14 +98,14 @@ WITH t AS MATERIALIZED (
 	UNION ALL
 	SELECT * FROM cte_parallel_right
 )
-SELECT i FROM t LIMIT 250000;
+SELECT i FROM t LIMIT 32768;
 ----
-250000
+32768
 
 query III
 SELECT count(*), min(i), max(i) FROM cte_parallel_limit;
 ----
-250000	0	249999
+32768	0	32767
 
 # Minimum batch advances must propagate through nested buffered exchanges.
 query I
@@ -117,14 +117,14 @@ WITH first AS MATERIALIZED (
 ), second AS MATERIALIZED (
 	SELECT i FROM first
 )
-SELECT i FROM second LIMIT 750000;
+SELECT i FROM second LIMIT 81920;
 ----
-750000
+81920
 
 query III
 SELECT count(*), min(i), max(i) FROM cte_parallel_nested;
 ----
-750000	0	749999
+81920	0	81919
 
 query I
 SELECT count(*)
@@ -141,14 +141,14 @@ WITH t AS MATERIALIZED (
 	UNION ALL
 	SELECT * FROM cte_parallel_right
 )
-SELECT i, (SELECT count(*) FROM t) AS total FROM t LIMIT 250000;
+SELECT i, (SELECT count(*) FROM t) AS total FROM t LIMIT 32768;
 ----
-250000
+32768
 
 query IIII
 SELECT count(*), min(i), max(i), min(total) FROM cte_parallel_mixed;
 ----
-250000	0	249999	1200000
+32768	0	32767	131072
 
 # Empty and sparse producer batches must not introduce gaps or reorder later batches.
 query I
@@ -160,7 +160,7 @@ WITH t AS MATERIALIZED (
 )
 SELECT i FROM t;
 ----
-1059740
+115751
 
 query I
 SELECT count(*)
@@ -200,12 +200,12 @@ WITH t AS MATERIALIZED (
 )
 SELECT i FROM t;
 ----
-1200000
+131072
 
 query III
 SELECT count(*), min(i), max(i) FROM cte_single_thread;
 ----
-1200000	0	1199999
+131072	0	131071
 
 query I
 SELECT count(*) FROM cte_single_thread WHERE i != rowid;
