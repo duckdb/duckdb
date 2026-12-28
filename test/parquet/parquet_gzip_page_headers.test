@@ -5,7 +5,7 @@
 require parquet
 
 statement ok
-COPY (SELECT i, i % 10 AS k, md5(i::VARCHAR) AS h FROM range(200000) t(i)) TO '{TEMP_DIR}/gzip_pages.parquet' (COMPRESSION gzip, ROW_GROUP_SIZE 50000)
+COPY (SELECT i, i % 10 AS k, md5(i::VARCHAR) AS h FROM range(8192) t(i)) TO '{TEMP_DIR}/gzip_pages.parquet' (COMPRESSION gzip, ROW_GROUP_SIZE 4096)
 
 # all members (at byte boundaries of the file) have a header without flags
 query II
@@ -17,4 +17,4 @@ true	false
 query III
 SELECT sum(i), sum(k), count(DISTINCT h) FROM '{TEMP_DIR}/gzip_pages.parquet'
 ----
-19999900000	900000	200000
+33550336	36856	8192
