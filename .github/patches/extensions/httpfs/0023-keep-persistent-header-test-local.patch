@@ -1,0 +1,19 @@
+diff --git a/test/sql/secrets/persistent_key_value_secret.test b/test/sql/secrets/persistent_key_value_secret.test
+index bcc3958..082dc04 100644
+--- a/test/sql/secrets/persistent_key_value_secret.test
++++ b/test/sql/secrets/persistent_key_value_secret.test
+@@ -18,5 +18,11 @@
+ restart
+-
+-# Because this is an https host, the 'EXTRA_HTTP_HEADERS' will be used, as long as this doesn't crash anything
+-# we are happy with this test throwing an IO error.
++
++# A refused local proxy keeps the request failure independent of DNS.
++statement ok
++SET http_proxy='http://127.0.0.1:1';
++
++statement ok
++SET http_retries=0;
++
++# An HTTPS request exercises the persisted EXTRA_HTTP_HEADERS while the proxy refuses the connection.
+ statement error
