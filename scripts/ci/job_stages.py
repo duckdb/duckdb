@@ -298,14 +298,12 @@ def optimized_release_config(*, runner: str, arch: str) -> dict[str, object]:
         "extension_config": "linux_release_extensions.cmake" if is_amd64 else "bundled_extensions.cmake",
         "vcpkg_cache_suffix": "" if is_amd64 else "linux-cli-arm64-glibc",
         "build_jemalloc": "1",
-        "use_ccache": False,
-        "ccache_key": "",
+        "use_ccache": True,
+        "ccache_key": f"linux-cli-{arch}-glibc-thinlto",
         "save_vcpkg_cache": False,
         "lto": "thin",
         "lto_jobs": "8",
-        "extra_cmake_variables": (
-            "-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER= " "-DNATIVE_LTO_STATIC_LIBRARIES=1"
-        ),
+        "extra_cmake_variables": "-DNATIVE_LTO_STATIC_LIBRARIES=1",
         "is_compatibility_build": False,
         "is_canonical_build": True,
         "publish_static": True,

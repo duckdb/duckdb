@@ -490,9 +490,15 @@ class JobStagesTest(unittest.TestCase):
                 "windows_arm64;osx_amd64;linux_amd64_musl;linux_arm64_musl",
             )
             self.assertEqual(len(workflow_dispatch_selection.linux_release_matrix), 4)
+            self.assertTrue(all(config["use_ccache"] for config in workflow_dispatch_selection.linux_release_matrix))
             self.assertEqual(
-                [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix[:2]],
-                ["linux-cli-amd64-glibc", "linux-cli-arm64-glibc"],
+                [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix],
+                [
+                    "linux-cli-amd64-glibc",
+                    "linux-cli-arm64-glibc",
+                    "linux-cli-amd64-glibc-thinlto",
+                    "linux-cli-arm64-glibc-thinlto",
+                ],
             )
             self.assertEqual(
                 [config["build_artifact"] for config in workflow_dispatch_selection.linux_release_matrix],
@@ -527,12 +533,9 @@ class JobStagesTest(unittest.TestCase):
                 [config["publish_source"] for config in workflow_dispatch_selection.linux_release_matrix],
                 [True, False, False, False],
             )
-            self.assertTrue(
-                all(
-                    "-DNATIVE_LTO_STATIC_LIBRARIES=1" in config["extra_cmake_variables"]
-                    for config in workflow_dispatch_selection.linux_release_matrix[2:]
-                )
-            )
+            for config in workflow_dispatch_selection.linux_release_matrix[2:]:
+                self.assertIn("-DNATIVE_LTO_STATIC_LIBRARIES=1", config["extra_cmake_variables"])
+                self.assertNotIn("COMPILER_LAUNCHER=", config["extra_cmake_variables"])
             self.assertTrue(workflow_dispatch_selection.save_cache)
 
     def test_regular_branch_excludes_main_only_jobs(self):

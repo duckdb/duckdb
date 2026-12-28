@@ -775,6 +775,7 @@ jobs:
       GEN: ninja
       DUCKDB_VERSION: ${{ needs.prepare.outputs.duckdb_version }}
       DUCKDB_COMMIT: ${{ needs.prepare.outputs.duckdb_commit }}
+      THINLTO_CACHE_KEY_PREFIX: thinlto-v1-linux-release-${{ matrix.config.arch }}-${{ needs.prepare.outputs.image_version }}-
 
     steps:
     - name: "Checkout"
@@ -784,11 +785,32 @@ jobs:
         fetch_depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
         ref: ${{ needs.prepare.outputs.duckdb_commit }}
 
+    - name: Configure ThinLTO caches
+      if: ${{ matrix.config.lto == 'thin' }}
+      shell: bash
+      run: |
+        workspace="$(cd "$GITHUB_WORKSPACE" && pwd -P)"
+        {
+          printf 'CCACHE_BASEDIR=%s\n' "$workspace"
+          echo 'CCACHE_COMPILERCHECK=content'
+          printf 'DUCKDB_THINLTO_CACHE_DIR=%s/.cache/thinlto\n' "$workspace"
+        } >> "$GITHUB_ENV"
+
     - uses: ./.github/actions/ccache-action
       if: ${{ matrix.config.use_ccache }}
       with:
         key: ${{ matrix.config.ccache_key }}
         save: ${{ fromJson(needs.prepare.outputs.save_cache) }}
+
+    - name: Restore ThinLTO cache
+      if: ${{ matrix.config.lto == 'thin' }}
+      id: thinlto-cache
+      continue-on-error: true
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ env.DUCKDB_THINLTO_CACHE_DIR }}
+        key: ${{ env.THINLTO_CACHE_KEY_PREFIX }}${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ${{ env.THINLTO_CACHE_KEY_PREFIX }}
 
     - name: Build DuckDB
       uses: duckdb/duckdb-ci/build-duckdb@main
@@ -853,6 +875,18 @@ jobs:
         echo "::group::Link checks"
         make linux-release-link-checks
         echo "::endgroup::"
+
+    - name: Save ThinLTO cache
+      if: >-
+        ${{
+          success() && matrix.config.lto == 'thin' && fromJson(needs.prepare.outputs.save_cache) &&
+          steps.thinlto-cache.outputs.cache-primary-key != '' && steps.thinlto-cache.outputs.cache-hit != 'true'
+        }}
+      continue-on-error: true
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ env.DUCKDB_THINLTO_CACHE_DIR }}
+        key: ${{ steps.thinlto-cache.outputs.cache-primary-key }}
 
     - name: Deploy
       if: ${{ matrix.config.publish_source || matrix.config.publish_static || matrix.config.is_canonical_build }}
