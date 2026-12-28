@@ -238,7 +238,7 @@
     {
       "reason": "Without the window self-join the window operator evaluates the aggregates, which fit in the memory limit.",
       "paths": [
-        "test/sql/aggregate/aggregates/arena_states_memory_limit.test"
+        "test/sql/aggregate/aggregates/arena_states_memory_limit_stress.test_slow"
       ]
     },
     {
