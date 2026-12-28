@@ -2,9 +2,29 @@
 # description: Must not report "More than one row returned by a subquery used as an expression"
 # group: [cte]
 
-set variable sf 0.001
+statement ok
+CREATE TABLE supplier(s_suppkey BIGINT, s_nationkey BIGINT, s_name VARCHAR);
 
-include test/sql/tpch/tpch_setup.test_template
+statement ok
+INSERT INTO supplier VALUES (1, 10, 'supplier 1'), (2, 10, 'supplier 2');
+
+statement ok
+CREATE TABLE nation(n_nationkey BIGINT);
+
+statement ok
+INSERT INTO nation VALUES (10);
+
+statement ok
+CREATE TABLE orders(o_orderkey BIGINT, o_orderstatus VARCHAR);
+
+statement ok
+INSERT INTO orders VALUES (1, 'F'), (2, 'F'), (3, 'O');
+
+statement ok
+CREATE TABLE lineitem(l_orderkey BIGINT, l_suppkey BIGINT);
+
+statement ok
+INSERT INTO lineitem VALUES (1, 1), (1, 2), (2, 2), (3, 1);
 
 query II
 SELECT s.s_name, COUNT(*) AS numwait
