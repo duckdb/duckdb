@@ -247,7 +247,14 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 	all_fail_max_line_size = false;
 	idx_t consistent_rows = 0;
-	idx_t num_cols = sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[0].number_of_columns;
+	idx_t first_row = 0;
+	while (set_columns.IsSet() && first_row + 1 < sniffed_column_counts.result_position &&
+	       sniffed_column_counts[first_row].is_comment) {
+		// the comments in front of the first row do not have the given columns
+		first_row++;
+	}
+	idx_t num_cols =
+	    sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[first_row].number_of_columns;
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	// If we are ignoring errors and not null_padding, we pick the most frequent number of columns as the right one
 	const bool use_most_frequent_columns = ignore_errors && !options.null_padding.GetValue();
@@ -263,14 +270,15 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		stats.rows_read = sniffed_column_counts.result_position;
 	}
 	if (set_columns.IsCandidateUnacceptable(num_cols, options.null_padding.GetValue(), ignore_errors,
-	                                        sniffed_column_counts[0].last_value_always_empty)) {
+	                                        sniffed_column_counts[first_row].last_value_always_empty)) {
 		max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
 		// Not acceptable
 		return;
 	}
 	idx_t header_idx = 0;
 	for (idx_t row = 0; row < sniffed_column_counts.result_position; row++) {
-		if (set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns,
+		if (!sniffed_column_counts[row].is_comment &&
+		    set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns,
 		                                        options.null_padding.GetValue(), ignore_errors,
 		                                        sniffed_column_counts[row].last_value_always_empty)) {
 			max_columns_found_error = sniffed_column_counts[row].number_of_columns > max_columns_found_error
@@ -506,14 +514,16 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
+		if (sniffed_column_counts[i].is_comment) {
+			continue;
+		}
 		if (set_columns.IsSet()) {
 			return !set_columns.IsCandidateUnacceptable(
 			    sniffed_column_counts[i].number_of_columns, options.null_padding.GetValue(),
 			    options.ignore_errors.GetValue(), sniffed_column_counts[i].last_value_always_empty);
 		}
-		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
-		    (!options.null_padding.GetValue() && !options.ignore_errors.GetValue() &&
-		     !sniffed_column_counts[i].is_comment)) {
+		if (max_columns_found != sniffed_column_counts[i].number_of_columns && !options.null_padding.GetValue() &&
+		    !options.ignore_errors.GetValue()) {
 			return false;
 		}
 	}
