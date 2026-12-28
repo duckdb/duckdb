@@ -43,13 +43,15 @@ DUCKDB_API uint8_t ComputeMatcherTokenClass(TokenType type, const string &text);
 struct MatcherToken {
 	// NOLINTNEXTLINE: allow implicit conversion from text
 	MatcherToken(string text_p, idx_t offset_p, TokenType type_p, bool unterminated_p = false)
-	    : type(type_p), text(std::move(text_p)), offset(offset_p), unterminated(unterminated_p) {
+	    : type(type_p), tokenizer_type(type_p), text(std::move(text_p)), offset(offset_p),
+	      unterminated(unterminated_p) {
 		length = text.length();
 		token_class = ComputeMatcherTokenClass(type, text);
 	}
 	//! Builds the text in place from a range of the input
 	MatcherToken(const char *data, idx_t size, idx_t offset_p, TokenType type_p, bool unterminated_p = false)
-	    : type(type_p), text(data, size), offset(offset_p), length(size), unterminated(unterminated_p) {
+	    : type(type_p), tokenizer_type(type_p), text(data, size), offset(offset_p), length(size),
+	      unterminated(unterminated_p) {
 		if (type == TokenType::KEYWORD) {
 			token_class = MatcherTokenClass::WORD;
 		} else if (type == TokenType::IDENTIFIER) {
@@ -59,10 +61,14 @@ struct MatcherToken {
 		}
 	}
 	MatcherToken(const char *data, idx_t size, idx_t offset_p, TokenType type_p, PrecomputedTokenClass token_class_p)
-	    : type(type_p), text(data, size), offset(offset_p), length(size), token_class(token_class_p.value) {
+	    : type(type_p), tokenizer_type(type_p), text(data, size), offset(offset_p), length(size),
+	      token_class(token_class_p.value) {
 	}
 
+	//! Matchers re-type the tokens they consume, also when the match is backtracked over
 	TokenType type;
+	//! The type on construction: what a match decides on, so that it does not depend on earlier attempts
+	TokenType tokenizer_type;
 	string text;
 	idx_t offset = 0;
 	idx_t length = 0;

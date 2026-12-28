@@ -18,6 +18,10 @@ public:
 		}
 		return optional_idx(literal_info.LiteralId());
 	}
+
+	bool FirstSetsListAllTokens() const override {
+		return true;
+	}
 };
 
 void MatcherFactory::MatcherConstructionState::Register(string_t rule_name) {
