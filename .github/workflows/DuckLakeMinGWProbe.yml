@@ -8,8 +8,13 @@ on:
       - 'scripts/ci/test_ducklake_mingw_ab_probe.py'
       - 'scripts/ci/ducklake_mingw_ab_gdb.py'
       - 'scripts/ci/ducklake_mingw_probe.py'
+      - 'scripts/ci/rtools_runtime_inventory.py'
   workflow_dispatch:
     inputs:
+      run_ab:
+        description: 'Also rerun the original CLI/test-runner comparison'
+        type: boolean
+        default: false
       core_run_id:
         description: 'Run ID holding the matching MinGW test artifact'
         default: '52332407823'
@@ -22,8 +27,42 @@ permissions:
   actions: read
 
 jobs:
-  reproduce:
+  runtime-inventory:
     if: github.repository == 'duckdb/duckdb'
+    runs-on: namespace-profile-windows-x64
+    timeout-minutes: 15
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Setup original Rtools toolchain
+        uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6
+        with:
+          r-version: devel
+          update-rtools: true
+          rtools-version: '42'
+
+      - name: Inspect compiler and runtime library selection
+        run: python scripts/ci/rtools_runtime_inventory.py
+
+      - name: Upload runtime inventory
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rtools42-runtime-inventory
+          retention-days: 7
+          path: runtime-inventory/
+
+  reproduce:
+    if: github.repository == 'duckdb/duckdb' && github.event_name == 'workflow_dispatch' && inputs.run_ab
     runs-on: namespace-profile-windows-x64
     timeout-minutes: 20
     env:
