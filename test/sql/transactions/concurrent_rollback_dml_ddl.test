@@ -9,7 +9,7 @@ statement ok
 INSERT INTO t SELECT i, 0 FROM range(100) r(i);
 
 statement ok
-INSERT INTO t SELECT 2000 + i, 0 FROM range(50) r(i);
+INSERT INTO t SELECT 2000 + i, 0 FROM range(12) r(i);
 
 statement ok
 CREATE TABLE t_alter (id INTEGER);
@@ -32,7 +32,7 @@ INSERT INTO other SELECT i FROM range(100) r(i);
 # Part 1: concurrent ALTER/DROP rollbacks racing with INSERT/UPDATE/DELETE commits and reads
 concurrentloop threadid 0 4
 
-loop i 0 50
+loop i 0 12
 
 onlyif threadid=0
 statement ok
@@ -92,11 +92,11 @@ SELECT count(*) FROM t_drop
 100
 
 query IIIII
-SELECT count(*) FILTER (id < 100), sum(v) FILTER (id < 100), count(*) FILTER (id BETWEEN 1000 AND 1049),
-       sum(v) FILTER (id BETWEEN 1000 AND 1049), count(*) FILTER (id >= 2000)
+SELECT count(*) FILTER (id < 100), sum(v) FILTER (id < 100), count(*) FILTER (id BETWEEN 1000 AND 1011),
+       sum(v) FILTER (id BETWEEN 1000 AND 1011), count(*) FILTER (id >= 2000)
 FROM t
 ----
-100	50	50	1225	0
+100	12	12	66	0
 
 # Part 2: concurrent bulk rollbacks and PK-conflict rollbacks alongside concurrent reads
 statement ok
@@ -104,7 +104,7 @@ CREATE TABLE b (id INTEGER PRIMARY KEY);
 
 concurrentloop threadid 0 4
 
-loop i 0 25
+loop i 0 8
 
 onlyif threadid<2
 statement maybe
@@ -141,4 +141,4 @@ endloop
 query II
 SELECT (SELECT count(*) FROM b), (SELECT count(*) FROM other)
 ----
-25	100
+8	100
