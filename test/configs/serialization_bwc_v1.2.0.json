@@ -68,6 +68,7 @@
       "reason": "No files found that match the pattern",
       "paths": [
         "test/sql/copy/file_size_bytes.test",
+        "test/sql/copy/file_size_bytes_parallel.test_slow",
         "test/sql/copy/parquet/writer/parquet_write_memory_usage.test"
       ]
     },
