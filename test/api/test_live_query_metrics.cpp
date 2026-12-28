@@ -50,10 +50,10 @@ TEST_CASE("Test live query metrics show that a running query has spilled", "[api
 	REQUIRE_NO_FAIL(con.Query("SET temp_directory = '" + TestCreatePath("live_query_metrics_spill") + "'"));
 	REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
 	REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order = false"));
-	REQUIRE_NO_FAIL(con.Query("SET memory_limit = '100MB'"));
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit = '16MB'"));
 
-	// sorting ~160MB under a 100MB limit spills before the first chunk is returned; the query is still running
-	auto streaming = OpenStream(con, "SELECT i FROM range(20000000) t(i) ORDER BY i DESC");
+	// sorting ~24MB under a 16MB limit spills before the first chunk is returned; the query is still running
+	auto streaming = OpenStream(con, "SELECT i FROM range(3000000) t(i) ORDER BY i DESC");
 	auto chunk = streaming->Fetch();
 	if (streaming->HasError()) {
 		FAIL(streaming->GetError());
