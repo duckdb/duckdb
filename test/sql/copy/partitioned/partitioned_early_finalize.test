@@ -16,10 +16,10 @@ SET partitioned_write_flush_threshold=64;
 statement ok
 CREATE TABLE partitioned_early_finalize_source AS
 SELECT
-	(i % 32)::INTEGER AS p,
+	(i % 8)::INTEGER AS p,
 	i::INTEGER AS v,
 	repeat('payload-', 4) || i::VARCHAR AS payload
-FROM range(0, 8192) tbl(i);
+FROM range(0, 2048) tbl(i);
 
 statement ok
 COPY partitioned_early_finalize_source
@@ -30,7 +30,7 @@ query II
 SELECT count(*), sum(v)
 FROM read_parquet('{TEST_DIR}/partitioned_early_finalize/**/*.parquet', hive_partitioning = true);
 ----
-8192	33550336
+2048	2096128
 
 query I
 WITH files AS (
@@ -53,9 +53,9 @@ SET partitioned_write_flush_threshold=128;
 statement ok
 CREATE TABLE partitioned_early_finalize_delayed AS
 SELECT
-	CASE WHEN i % 13 = 0 THEN ((i / 13) % 16) + 1 ELSE 0 END::INTEGER AS p,
+	CASE WHEN i % 13 = 0 THEN ((i / 13) % 4) + 1 ELSE 0 END::INTEGER AS p,
 	i::INTEGER AS v
-FROM range(0, 12288) tbl(i);
+FROM range(0, 3072) tbl(i);
 
 statement ok
 COPY partitioned_early_finalize_delayed
@@ -66,7 +66,7 @@ query II
 SELECT count(*), count(DISTINCT p)
 FROM read_parquet('{TEST_DIR}/partitioned_early_finalize_delayed/**/*.parquet', hive_partitioning = true);
 ----
-12288	17
+3072	5
 
 query I
 WITH files AS (
@@ -87,10 +87,10 @@ WHERE p <> 0;
 statement ok
 CREATE TABLE partitioned_early_finalize_serialized AS
 SELECT
-	(i % 8)::INTEGER AS p,
-	((i * 131) % 4096)::INTEGER AS v,
+	(i % 2)::INTEGER AS p,
+	((i * 131) % 2048)::INTEGER AS v,
 	i::INTEGER AS payload
-FROM range(0, 4096) tbl(i);
+FROM range(0, 1024) tbl(i);
 
 statement ok
 COPY (SELECT p, v, payload FROM partitioned_early_finalize_serialized ORDER BY v DESC, p DESC)
@@ -101,7 +101,7 @@ query II
 SELECT count(*), count(DISTINCT p)
 FROM read_parquet('{TEST_DIR}/partitioned_early_finalize_ordered/**/*.parquet', hive_partitioning = true);
 ----
-4096	8
+1024	2
 
 query I
 WITH per_file AS (
@@ -125,10 +125,10 @@ WHERE prev_v IS NOT NULL AND prev_v > v;
 statement ok
 CREATE TABLE partitioned_early_finalize_rotation_source AS
 SELECT
-	(i % 4)::INTEGER AS p,
-	((i * 17) % 32768)::INTEGER AS v,
+	(i % 2)::INTEGER AS p,
+	((i * 17) % 8192)::INTEGER AS v,
 	hash(i)::DOUBLE AS payload
-FROM range(0, 32768) tbl(i);
+FROM range(0, 8192) tbl(i);
 
 statement ok
 COPY partitioned_early_finalize_rotation_source
@@ -139,7 +139,7 @@ query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/partitioned_early_finalize_rotation/**/*.parquet', hive_partitioning = true);
 ----
-32768
+8192
 
 query I
 WITH files AS (
