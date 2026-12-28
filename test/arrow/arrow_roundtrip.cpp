@@ -821,13 +821,16 @@ TEST_CASE("Test Arrow extension type with nested storage", "[arrow]") {
 TEST_CASE("Test Arrow VARIANT roundtrip", "[arrow]") {
 	// VARIANT travels as the canonical arrow.parquet.variant extension type: struct<metadata: binary,
 	// value: binary> storage carrying the Variant spec's binary encoding.
+	DuckDB db;
+	Connection con(db);
+	const auto nested_count = to_string(STANDARD_VECTOR_SIZE + 1);
 	vector<string> queries = {
 	    "SELECT 42::VARIANT AS v",
 	    "SELECT {'a': i, 'b': 'x' || i::VARCHAR}::VARIANT AS v FROM range(3000) t(i)",
 	    "SELECT [i, i + 1, NULL]::VARIANT AS v FROM range(100) t(i)",
 	    // a nested VARIANT child is sized by its parent list, not by STANDARD_VECTOR_SIZE
-	    "SELECT [x::VARIANT FOR x IN range(5000)] AS v",
-	    "SELECT {'k': [x::VARIANT FOR x IN range(3000)]} AS v",
+	    "SELECT [x::VARIANT FOR x IN range(" + nested_count + ")] AS v",
+	    "SELECT {'k': [x::VARIANT FOR x IN range(" + nested_count + ")]} AS v",
 	    // mixed types, no NULLs
 	    "SELECT CASE WHEN i % 2 = 0 THEN i::VARIANT ELSE ('s' || i::VARCHAR)::VARIANT END AS v FROM range(10) t(i)",
 	    "SELECT CASE WHEN i % 2 = 0 THEN NULL ELSE i::VARIANT END AS v FROM range(10) t(i)",
@@ -836,7 +839,8 @@ TEST_CASE("Test Arrow VARIANT roundtrip", "[arrow]") {
 	};
 	for (auto &query : queries) {
 		INFO("query: " << query);
-		TestArrowRoundtrip(query);
+		REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, true));
+		REQUIRE(ArrowTestHelper::RunArrowComparison(con, query, false));
 	}
 }
 
