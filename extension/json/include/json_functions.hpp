@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "duckdb/common/serializer/deserialization_policy.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "json_common.hpp"
@@ -26,6 +25,7 @@ struct CastParameters;
 struct CastLocalStateParameters;
 struct JSONScanInfo;
 class BuiltinFunctions;
+class DeserializationPolicy;
 
 // Scalar function stuff
 struct JSONReadFunctionData : public FunctionData {
