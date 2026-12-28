@@ -1,4 +1,4 @@
-# name: test/sql/window/window_value_build_oom.test
+# name: test/sql/window/window_value_build_oom.test_slow
 # description: Issue #27591: a value function with ORDER BY arguments fails cleanly when its merge sort tree runs out of memory
 # group: [window]
 
