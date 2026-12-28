@@ -1,0 +1,311 @@
+# name: test/sql/copy/csv/csv_nested_cast_error.test
+# description: A value inside a nested value that does not cast is an error of the row that holds it
+# group: [csv]
+
+require skip_reload
+
+# STRUCT(a INTEGER)
+statement ok
+COPY (SELECT unnest(['{''a'': 1}', '', '{''a'': x}', '{''a'': 1}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a INTEGER)'});
+----
+Could not convert string "{'a': x}" to 'STRUCT(a INTEGER)'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a INTEGER)'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{'a': x}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# STRUCT(a DATE, b INTEGER)
+statement ok
+COPY (SELECT unnest(['{''a'': 2020-01-01}', '', '{''a'': 2020-13-01, ''b'': 1}', '{''a'': 2020-01-01}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a DATE, b INTEGER)'});
+----
+Could not convert string "{'a': 2020-13-01, 'b': 1}" to 'STRUCT(a DATE, b INTEGER)'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a DATE, b INTEGER)'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{'a': 2020-13-01, 'b': 1}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# STRUCT(a STRUCT(b INTEGER))
+statement ok
+COPY (SELECT unnest(['{''a'': {''b'': 1}}', '', '{''a'': {''b'': x}}', '{''a'': {''b'': 1}}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a STRUCT(b INTEGER))'});
+----
+Could not convert string "{'a': {'b': x}}" to 'STRUCT(a STRUCT(b INTEGER))'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a STRUCT(b INTEGER))'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{'a': {'b': x}}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# STRUCT(a INTEGER[])
+statement ok
+COPY (SELECT unnest(['{''a'': [1]}', '', '{''a'': [1, x]}', '{''a'': [1]}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a INTEGER[])'});
+----
+Could not convert string "{'a': [1, x]}" to 'STRUCT(a INTEGER[])'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(a INTEGER[])'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{'a': [1, x]}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# MAP(VARCHAR, INTEGER)
+statement ok
+COPY (SELECT unnest(['{k=1}', '', '{k=x}', '{k=1}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(VARCHAR, INTEGER)'});
+----
+Could not convert string "{k=x}" to 'MAP(VARCHAR, INTEGER)'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(VARCHAR, INTEGER)'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{k=x}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# MAP(INTEGER, VARCHAR)
+statement ok
+COPY (SELECT unnest(['{1=v}', '', '{x=v}', '{1=v}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(INTEGER, VARCHAR)'});
+----
+Could not convert string "{x=v}" to 'MAP(INTEGER, VARCHAR)'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(INTEGER, VARCHAR)'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{x=v}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# MAP(VARCHAR, STRUCT(b INTEGER))
+statement ok
+COPY (SELECT unnest(['{k={''b'': 1}}', '', '{k={''b'': x}}', '{k={''b'': 1}}'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(VARCHAR, STRUCT(b INTEGER))'});
+----
+Could not convert string "{k={'b': x}}" to 'MAP(VARCHAR, STRUCT(b INTEGER))'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'MAP(VARCHAR, STRUCT(b INTEGER))'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	{k={'b': x}}
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# INTEGER[2]
+statement ok
+COPY (SELECT unnest(['[1, NULL]', '', '[1, x]', '[1, NULL]'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[2]'});
+----
+Could not convert string "[1, x]" to 'INTEGER[2]'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[2]'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	[1, x]
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# STRUCT(b INTEGER)[2]
+statement ok
+COPY (SELECT unnest(['[{''b'': 1}, NULL]', '', '[NULL, {''b'': x}]', '[{''b'': 1}, NULL]'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(b INTEGER)[2]'});
+----
+Could not convert string "[NULL, {'b': x}]" to 'STRUCT(b INTEGER)[2]'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(b INTEGER)[2]'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	[NULL, {'b': x}]
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# INTEGER[]
+statement ok
+COPY (SELECT unnest(['[1, NULL]', '', '[1, x]', '[1, NULL]'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[]'});
+----
+Could not convert string "[1, x]" to 'INTEGER[]'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[]'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	[1, x]
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# STRUCT(b INTEGER)[]
+statement ok
+COPY (SELECT unnest(['[{''b'': 1}]', '', '[{''b'': 1}, {''b'': x}]', '[{''b'': 1}]'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(b INTEGER)[]'});
+----
+Could not convert string "[{'b': 1}, {'b': x}]" to 'STRUCT(b INTEGER)[]'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'STRUCT(b INTEGER)[]'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	[{'b': 1}, {'b': x}]
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# INTEGER[][]
+statement ok
+COPY (SELECT unnest(['[[1], [2]]', '', '[[1], [x]]', '[[1], [2]]'])) TO '{TEST_DIR}/nested_cast_error.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[][]'});
+----
+Could not convert string "[[1], [x]]" to 'INTEGER[][]'
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/nested_cast_error.csv', auto_detect = false, header = false, delim = ';', quote = '', columns = {'a': 'INTEGER[][]'}, store_rejects = true);
+----
+3	2
+
+query II
+SELECT line, csv_line FROM reject_errors;
+----
+3	[[1], [x]]
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a TRY_CAST still only sets the inner value to NULL
+query III
+SELECT TRY_CAST('{''a'': x}' AS STRUCT(a INTEGER)), TRY_CAST('{k=x}' AS MAP(VARCHAR, INTEGER)), TRY_CAST('[1, x]' AS INTEGER[2]);
+----
+{'a': NULL}	{k=NULL}	[1, NULL]
