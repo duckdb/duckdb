@@ -201,7 +201,8 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 	for (auto &name : names) {
 		auto path = fault_fs->MapPath(ReadAheadFaultFileSystem::Prefix() + name);
 		REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
-		    "COPY (SELECT hash(i) AS h, i FROM range(400000) t(i)) TO '%s' (FORMAT parquet)", path)));
+		    "COPY (SELECT hash(i) AS h, i FROM range(163840) t(i)) TO '%s' (FORMAT parquet, ROW_GROUP_SIZE 32768)",
+		    path)));
 		file_list +=
 		    (file_list.empty() ? "" : ", ") + StringUtil::Format("'%s%s'", ReadAheadFaultFileSystem::Prefix(), name);
 	}
@@ -240,7 +241,7 @@ TEST_CASE("Read-ahead reports an async I/O failure instead of hanging or ending 
 	fault_control.DisableFailure();
 	auto recovered = con.Query("SELECT sum(i) FROM read_parquet([" + file_list + "])");
 	REQUIRE_NO_FAIL(*recovered);
-	REQUIRE(CHECK_COLUMN(recovered, 0, {Value::BIGINT(239999400000)}));
+	REQUIRE(CHECK_COLUMN(recovered, 0, {Value::BIGINT(40265072640)}));
 	if (threads > 1) {
 		auto budget = con.Query(read_ahead_depth == -1
 		                            ? "SELECT max(pending_bytes) > 0 FROM duckdb_logs_parsed('ReadAheadBudget')"
