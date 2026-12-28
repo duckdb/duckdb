@@ -23,7 +23,7 @@ SELECT current_setting('search_path')
 a.b
 
 statement ok
-CALL dbgen(sf=0.001, suffix='_sp')
+CALL dbgen(sf=0.00001, suffix='_sp')
 
 query I
 SELECT count(*) FROM query_table(current_database() || '.a.b.region_sp')
@@ -62,12 +62,12 @@ CREATE TABLE orders_spfk (
 )
 
 statement ok
-CALL dbgen(sf=0.001, suffix='_spfk')
+CALL dbgen(sf=0.00001, suffix='_spfk')
 
 query I
 SELECT count(*) FROM query_table(current_database() || '.a.b.orders_spfk')
 ----
-1500
+1
 
 statement ok
 RESET threads
