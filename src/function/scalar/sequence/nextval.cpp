@@ -84,9 +84,9 @@ unique_ptr<FunctionLocalState> NextValLocalFunction(ExpressionState &state, cons
 
 //! Advancing the sequence writes to the transaction, which must be registered as a database modification even when
 //! the statement's own properties do not register it (e.g. a bind-time fold of a table function argument in a
-//! PREPARE). The registration acquires the transaction manager's lock, so it must happen here rather than during
-//! execution: execution can run under a table lock that the transaction manager's commit takes in the opposite
-//! order (e.g. the default of an added column is evaluated under the table's append lock).
+//! PREPARE). The registration happens here, when the function state initializes, rather than during execution:
+//! ModifyDatabase holds the meta transaction's modification_lock while it may start a transaction, and execution can
+//! run under a table's append lock (e.g. the default of an added column), which a commit takes in the opposite order.
 unique_ptr<FunctionLocalState> NextValModifyLocalFunction(ExpressionState &state, const BoundFunctionExpression &expr,
                                                           optional_ptr<const FunctionData> bind_data) {
 	auto result = NextValLocalFunction(state, expr, bind_data);
