@@ -521,6 +521,7 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
   const char *const start_digits = p;
 
   uint64_t i = 0; // an unsigned int avoids signed overflows (which are bad)
+  int64_t integer_underscores = 0;
 
   while ((p != pend)) {
     if(is_integer(*p)) {
@@ -536,6 +537,7 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
 	    }
 		  // skip 1 underscore if it is not the last character and followed by a digit
 		  ++p;
+		  ++integer_underscores;
 		  if(p == pend || !is_integer(*p)) {
 			  return answer;
 		  }
@@ -546,7 +548,7 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
     }
   }
   const char *const end_of_integer_part = p;
-  int64_t digit_count = int64_t(end_of_integer_part - start_digits);
+  int64_t digit_count = int64_t(end_of_integer_part - start_digits) - integer_underscores;
   int64_t exponent = 0;
   if ((p != pend) && (*p == decimal_separator)) {
     ++p;
@@ -562,6 +564,17 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
     }
 
     int64_t skipped_underscores = 0;
+    // the eight digits above may end in front of an underscore
+    if(p != pend && *p == '_' && is_integer(*(p - 1))) {
+      if (strict) {
+        return answer;
+      }
+      ++p;
+      ++skipped_underscores;
+      if(p == pend || !is_integer(*p)) {
+        return answer;
+      }
+    }
     while ((p != pend)) {
       if(is_integer(*p)) {
         uint8_t digit = uint8_t(*p - '0');
@@ -655,7 +668,7 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
     // We need to be mindful of the case where we only have zeroes...
     // E.g., 0.000000000...000.
     const char *start = start_digits;
-    while ((start != pend) && (*start == '0' || *start == decimal_separator)) {
+    while ((start != pend) && (*start == '0' || *start == '_' || *start == decimal_separator)) {
       if(*start == '0') { digit_count --; }
       start++;
     }
@@ -688,7 +701,10 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
         }
       }
       if (i >= minimal_nineteen_digit_integer) { // We have a big integers
-        exponent = end_of_integer_part - p + exp_number;
+        exponent = exp_number;
+        for (; p != end_of_integer_part; ++p) {
+          if (is_integer(*p)) { exponent++; }
+        }
       } else { // We have a value with a fractional component.
           p++; // skip the decimal_separator
           const char *first_after_period = p;
@@ -737,10 +753,15 @@ fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, c
     ++p;
   }
   // skip leading zeroes
-  while ((p != pend) && (*p == '0')) {
+  // parse_number_string only accepts an underscore between two digits, so they can be skipped here
+  while ((p != pend) && (*p == '0' || *p == '_')) {
     ++p;
   }
-  while ((p != pend) && is_integer(*p)) {
+  while ((p != pend) && (is_integer(*p) || *p == '_')) {
+    if (*p == '_') {
+      ++p;
+      continue;
+    }
     if (answer.num_digits < max_digits) {
       answer.digits[answer.num_digits] = uint8_t(*p - '0');
     }
@@ -750,10 +771,12 @@ fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, c
   if ((p != pend) && (*p == decimal_separator)) {
     ++p;
     const char *first_after_period = p;
+    int32_t skipped_underscores = 0;
     // if we have not yet encountered a zero, we have to skip it as well
     if(answer.num_digits == 0) {
       // skip zeros
-      while ((p != pend) && (*p == '0')) {
+      while ((p != pend) && (*p == '0' || *p == '_')) {
+       if (*p == '_') { skipped_underscores++; }
        ++p;
       }
     }
@@ -768,14 +791,19 @@ fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, c
       answer.num_digits += 8;
       p += 8;
     }
-    while ((p != pend) && is_integer(*p)) {
+    while ((p != pend) && (is_integer(*p) || *p == '_')) {
+      if (*p == '_') {
+        skipped_underscores++;
+        ++p;
+        continue;
+      }
       if (answer.num_digits < max_digits) {
         answer.digits[answer.num_digits] = uint8_t(*p - '0');
       }
       answer.num_digits++;
       ++p;
     }
-    answer.decimal_point = int32_t(first_after_period - p);
+    answer.decimal_point = int32_t(first_after_period - p) + skipped_underscores;
   }
   // We want num_digits to be the number of significant digits, excluding
   // leading *and* trailing zeros! Otherwise the truncated flag later is
@@ -786,7 +814,7 @@ fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, c
     // we have at least one non-zero digit.
     const char *preverse = p - 1;
     int32_t trailing_zeros = 0;
-    while ((*preverse == '0') || (*preverse == decimal_separator)) {
+    while ((*preverse == '0') || (*preverse == '_') || (*preverse == decimal_separator)) {
       if(*preverse == '0') { trailing_zeros++; };
       --preverse;
     }
@@ -807,7 +835,11 @@ fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, c
       ++p;
     }
     int32_t exp_number = 0; // exponential part
-    while ((p != pend) && is_integer(*p)) {
+    while ((p != pend) && (is_integer(*p) || *p == '_')) {
+      if (*p == '_') {
+        ++p;
+        continue;
+      }
       uint8_t digit = uint8_t(*p - '0');
       if (exp_number < 0x10000) {
         exp_number = 10 * exp_number + digit;
