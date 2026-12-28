@@ -1,0 +1,197 @@
+# name: test/sql/function/string/test_ilike_non_ascii_pattern.test
+# description: ILIKE over a column whose statistics hold no Unicode answers as lower(s) LIKE lower(pattern) for a pattern that is not ASCII
+# group: [string]
+
+# U+0130 and U+212A are lowercased to the ASCII letters i and k, U+017F stays as it is
+query IIII
+SELECT lower(chr(304)) = 'i', lower(chr(8490)) = 'k', lower(chr(383)) = chr(383), length(chr(304))
+----
+true	true	true	1
+
+# every value is ASCII: the statistics of the column hold no Unicode
+statement ok
+CREATE TABLE t(s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES ('i'), ('x'), ('k'), ('I'), ('K'), ('ix'), ('xi'), ('xix'), (NULL);
+
+# the same values and one that is not ASCII: the statistics of this column can hold Unicode
+statement ok
+CREATE TABLE tu(s VARCHAR);
+
+statement ok
+INSERT INTO tu SELECT * FROM t;
+
+statement ok
+INSERT INTO tu VALUES (chr(233));
+
+# two constants
+query II
+SELECT 'i' ILIKE chr(304), 'x' ILIKE chr(304)
+----
+true	false
+
+query IIIIIIII
+SELECT s, s ILIKE chr(304) a, s NOT ILIKE chr(304) b, s ~~* chr(304) c, s !~~* chr(304) d, s ILIKE chr(304) ESCAPE '!' e, lower(s) = lower(chr(304)) f, s ILIKE chr(304) = (lower(s) LIKE lower(chr(304))) g FROM t ORDER BY s
+----
+I	true	false	true	false	true	true	true
+K	false	true	false	true	false	false	true
+i	true	false	true	false	true	true	true
+ix	false	true	false	true	false	false	true
+k	false	true	false	true	false	false	true
+x	false	true	false	true	false	false	true
+xi	false	true	false	true	false	false	true
+xix	false	true	false	true	false	false	true
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# the column that can hold Unicode answers the same
+query IIIIIIII
+SELECT s, s ILIKE chr(304) a, s NOT ILIKE chr(304) b, s ~~* chr(304) c, s !~~* chr(304) d, s ILIKE chr(304) ESCAPE '!' e, lower(s) = lower(chr(304)) f, s ILIKE chr(304) = (lower(s) LIKE lower(chr(304))) g FROM tu WHERE s <> chr(233) OR s IS NULL ORDER BY s
+----
+I	true	false	true	false	true	true	true
+K	false	true	false	true	false	false	true
+i	true	false	true	false	true	true	true
+ix	false	true	false	true	false	false	true
+k	false	true	false	true	false	false	true
+x	false	true	false	true	false	false	true
+xi	false	true	false	true	false	false	true
+xix	false	true	false	true	false	false	true
+NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+query IIIIIIIII
+SELECT s, s ILIKE chr(304) || '%' a, s ILIKE '%' || chr(304) b, s ILIKE '%' || chr(304) || '%' c, s ILIKE '_' || chr(304) d, s ILIKE chr(304) || '_' e, s ILIKE '_' || chr(304) || '_' f, s ILIKE 'x' || chr(304) || '%' g, s ILIKE '%' || chr(304) || '_' h FROM t WHERE s IS NOT NULL ORDER BY s
+----
+I	true	true	true	false	false	false	false	false
+K	false	false	false	false	false	false	false	false
+i	true	true	true	false	false	false	false	false
+ix	true	false	true	false	true	false	false	true
+k	false	false	false	false	false	false	false	false
+x	false	false	false	false	false	false	false	false
+xi	false	true	true	true	false	false	true	false
+xix	false	false	true	false	false	true	true	true
+
+query IIIIIIIII
+SELECT s, s ILIKE chr(304) || '%' a, s ILIKE '%' || chr(304) b, s ILIKE '%' || chr(304) || '%' c, s ILIKE '_' || chr(304) d, s ILIKE chr(304) || '_' e, s ILIKE '_' || chr(304) || '_' f, s ILIKE 'x' || chr(304) || '%' g, s ILIKE '%' || chr(304) || '_' h FROM tu WHERE s <> chr(233) ORDER BY s
+----
+I	true	true	true	false	false	false	false	false
+K	false	false	false	false	false	false	false	false
+i	true	true	true	false	false	false	false	false
+ix	true	false	true	false	true	false	false	true
+k	false	false	false	false	false	false	false	false
+x	false	false	false	false	false	false	false	false
+xi	false	true	true	true	false	false	true	false
+xix	false	false	true	false	false	true	true	true
+
+# the Kelvin sign
+query IIII
+SELECT s, s ILIKE chr(8490), s NOT ILIKE chr(8490), s ILIKE chr(8490) || '%' FROM t WHERE s ILIKE 'k' ORDER BY s
+----
+K	true	false	true
+k	true	false	true
+
+# as a filter
+query I
+SELECT s FROM t WHERE s ILIKE chr(304) ORDER BY s
+----
+I
+i
+
+query I
+SELECT s FROM tu WHERE s ILIKE chr(304) ORDER BY s
+----
+I
+i
+
+query I
+SELECT count(*) FROM t WHERE s NOT ILIKE chr(304)
+----
+6
+
+query I
+SELECT s FROM t WHERE s ILIKE chr(304) || '%' ORDER BY s
+----
+I
+i
+ix
+
+# an expression over the column whose statistics hold no Unicode either
+query II
+SELECT (s || '') ILIKE chr(304), s::VARCHAR ILIKE chr(304) FROM t WHERE s = 'i'
+----
+true	true
+
+# the pattern from a column: as a projection and as a join condition
+statement ok
+CREATE TABLE p(pat VARCHAR);
+
+statement ok
+INSERT INTO p VALUES (chr(304)), (chr(8490)), ('x');
+
+query IIIII
+SELECT s, pat = chr(304), pat = chr(8490), s ILIKE pat, s NOT ILIKE pat FROM t, p WHERE s IN ('i', 'k', 'x') AND lower(s) = lower(pat) ORDER BY s
+----
+i	true	false	true	false
+k	false	true	true	false
+x	false	false	true	false
+
+query II
+SELECT (SELECT count(*) FROM t JOIN p ON s ILIKE pat), (SELECT count(*) FROM tu JOIN p ON s ILIKE pat)
+----
+5	5
+
+# an ASCII constant against the pattern column: the statistics of the first argument hold no Unicode
+query IIII
+SELECT pat = chr(304), 'i' ILIKE pat, 'k' ILIKE pat, 'i' NOT ILIKE pat FROM p ORDER BY pat
+----
+false	false	false	true
+true	true	false	false
+false	false	true	true
+
+# a prepared pattern and a pattern from a subquery
+statement ok
+PREPARE q AS SELECT s, s ILIKE ? FROM t WHERE s IN ('i', 'x') ORDER BY s
+
+query II
+EXECUTE q(chr(304))
+----
+i	true
+x	false
+
+query II
+SELECT s, s ILIKE (SELECT chr(304)) FROM t WHERE s IN ('i', 'x') ORDER BY s
+----
+i	true
+x	false
+
+# a pattern from a function whose result has no statistics
+statement ok
+CREATE TABLE codes(c INTEGER);
+
+statement ok
+INSERT INTO codes VALUES (304), (120), (8490);
+
+query III
+SELECT s, c, s ILIKE chr(c) FROM t, codes WHERE s IN ('i', 'k', 'x') AND lower(s) = lower(chr(c)) ORDER BY s
+----
+i	304	true
+k	8490	true
+x	120	true
+
+# an ASCII pattern over the ASCII column answers as before
+query IIIIIIII
+SELECT s, s ILIKE '' a, s ILIKE '%' b, s ILIKE 'I' c, s ILIKE 'X_' d, s ILIKE '_I_' e, s ILIKE '%I' f, s NOT ILIKE 'i%' g FROM t WHERE s IS NOT NULL ORDER BY s
+----
+I	false	true	true	false	false	true	false
+K	false	true	false	false	false	false	true
+i	false	true	true	false	false	true	false
+ix	false	true	false	false	false	false	false
+k	false	true	false	false	false	false	true
+x	false	true	false	false	false	false	true
+xi	false	true	false	true	false	true	true
+xix	false	true	false	false	true	false	true
+
+# a non-ASCII pattern whose lowercase is not ASCII matches no ASCII value
+query II
+SELECT count(*) FILTER (WHERE s ILIKE chr(233)), count(*) FILTER (WHERE s ILIKE '%' || chr(383) || '%') FROM t
+----
+0	0

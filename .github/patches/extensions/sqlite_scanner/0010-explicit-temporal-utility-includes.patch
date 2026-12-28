@@ -1,0 +1,13 @@
+diff --git a/src/storage/sqlite_capabilities.cpp b/src/storage/sqlite_capabilities.cpp
+--- a/src/storage/sqlite_capabilities.cpp
++++ b/src/storage/sqlite_capabilities.cpp
+@@ -2,7 +2,9 @@
+
+ #include "duckdb.hpp"
+ #include "duckdb/catalog/default/default_types.hpp"
++#include "duckdb/common/types/date.hpp"
+ #include "duckdb/common/types/decimal.hpp"
++#include "duckdb/common/types/timestamp.hpp"
+ #include "duckdb/parser/expression/cast_expression.hpp"
+ #include "duckdb/parser/expression/columnref_expression.hpp"
+ #include "duckdb/parser/expression/constant_expression.hpp"

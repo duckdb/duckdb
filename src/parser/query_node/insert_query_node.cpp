@@ -181,7 +181,7 @@ optional_ptr<ExpressionListRef> InsertQueryNode::GetValuesList() const {
 	if (node.where_clause || node.qualify || node.having) {
 		return nullptr;
 	}
-	if (!node.cte_map.map.empty()) {
+	if (!node.cte_map.Empty()) {
 		return nullptr;
 	}
 	if (!node.groups.grouping_sets.empty()) {

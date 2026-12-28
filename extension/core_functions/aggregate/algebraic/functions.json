@@ -3,7 +3,7 @@
         "name": "avg",
         "parameters": "x",
         "description": "Calculates the average value for all tuples in x.",
-        "example": "SUM(x) / COUNT(*)",
+        "example": "avg(c_acctbal)",
         "type": "aggregate_function_set",
         "aliases": ["mean"]
     },
@@ -11,21 +11,21 @@
         "name": "corr",
         "parameters": "y,x",
         "description": "Returns the correlation coefficient for non-NULL pairs in a group.",
-        "example": "COVAR_POP(y, x) / (STDDEV_POP(x) * STDDEV_POP(y))",
+        "example": "corr(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_pop",
         "parameters": "y,x",
         "description": "Returns the population covariance of input values.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / COUNT(*)",
+        "example": "covar_pop(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
         "name": "covar_samp",
         "parameters": "y,x",
         "description": "Returns the sample covariance for non-NULL pairs in a group.",
-        "example": "(SUM(x*y) - SUM(x) * SUM(y) / COUNT(*)) / (COUNT(*) - 1)",
+        "example": "covar_samp(l_extendedprice, l_quantity)",
         "type": "aggregate_function"
     },
     {
@@ -40,7 +40,7 @@
         "name": "sem",
         "parameters": "x",
         "description": "Returns the standard error of the mean",
-        "example": "",
+        "example": "sem(c_acctbal)",
         "type": "aggregate_function",
         "struct": "StandardErrorOfTheMeanFun"
     },
@@ -48,7 +48,7 @@
         "name": "stddev_pop",
         "parameters": "x",
         "description": "Returns the population standard deviation.",
-        "example": "sqrt(var_pop(x))",
+        "example": "stddev_pop(c_acctbal)",
         "type": "aggregate_function",
         "struct": "StdDevPopFun"
     },
@@ -56,7 +56,7 @@
         "name": "stddev_samp",
         "parameters": "x",
         "description": "Returns the sample standard deviation",
-        "example": "sqrt(var_samp(x))",
+        "example": "stddev_samp(c_acctbal)",
         "type": "aggregate_function",
         "aliases": ["stddev"],
         "struct": "StdDevSampFun"
@@ -65,14 +65,14 @@
         "name": "var_pop",
         "parameters": "x",
         "description": "Returns the population variance.",
-        "example": "",
+        "example": "var_pop(c_acctbal)",
         "type": "aggregate_function"
     },
     {
         "name": "var_samp",
         "parameters": "x",
         "description": "Returns the sample variance of all input values.",
-        "example": "(SUM(x^2) - SUM(x)^2 / COUNT(x)) / (COUNT(x) - 1)",
+        "example": "var_samp(c_acctbal)",
         "type": "aggregate_function",
         "aliases": ["variance"]
     }

@@ -1,6 +1,9 @@
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/in_clause.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/arg_properties.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -462,8 +465,17 @@ static optional_ptr<const BaseStatistics> TryGetExpressionStats(optional_ptr<Cli
 			child_stats.reserve(func.GetChildren().size());
 			for (auto &child_expr : func.GetChildren()) {
 				if (child_expr->GetExpressionClass() == ExpressionClass::BOUND_LAMBDA) {
-					// a lambda has no value, the callback of its function derives what it produces
-					child_stats.push_back(BaseStatistics::CreateUnknown(child_expr->GetReturnType()));
+					// a lambda has no value, the callback of its function derives what it produces from the
+					// statistics of its captures
+					auto &lambda = child_expr->Cast<BoundLambdaExpression>();
+					vector<unique_ptr<BaseStatistics>> capture_stats;
+					for (auto &capture : lambda.Captures()) {
+						auto capture_stat = TryGetExpressionStats(context_p, *capture, input_stats, owned_stats);
+						capture_stats.push_back(capture_stat ? capture_stat->ToUnique() : nullptr);
+					}
+					auto lambda_stats = LambdaFunctions::CreateCaptureStats(lambda, std::move(capture_stats));
+					child_stats.push_back(lambda_stats ? lambda_stats->Copy()
+					                                   : BaseStatistics::CreateUnknown(child_expr->GetReturnType()));
 					continue;
 				}
 				auto child_stat = TryGetExpressionStats(context_p, *child_expr, input_stats, owned_stats);
@@ -623,6 +635,24 @@ static bool CanPropagateExpressionStatisticsInternal(const Expression &expr) {
 		return CanDeriveExpressionStatistics(BoundComparisonExpression::Left(comparison)) &&
 		       CanDeriveExpressionStatistics(BoundComparisonExpression::Right(comparison));
 	}
+	if (expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL ||
+	    expr.GetExpressionType() == ExpressionType::OPERATOR_IS_NOT_NULL) {
+		const auto &op = expr.Cast<BoundOperatorExpression>();
+		return CanDeriveExpressionStatistics(*op.GetChildren()[0]);
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		const auto &function = expr.Cast<BoundFunctionExpression>();
+		// An optional wrapper's callback describes its private predicate. The wrapper itself can pass every row.
+		if (!function.Function().HasFilterPruneCallback() || IsOptionalInternalFunction(function)) {
+			return false;
+		}
+		for (const auto &child : function.GetChildren()) {
+			if (!CanDeriveExpressionStatistics(*child)) {
+				return false;
+			}
+		}
+		return true;
+	}
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION) {
 		return false;
 	}
@@ -653,6 +683,14 @@ static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientC
 
 unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
                                                                         array_ptr<const BaseStatistics> input_stats) {
+	vector<unique_ptr<BaseStatistics>> owned_stats;
+	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	return result ? result->ToUnique() : nullptr;
+}
+
+unique_ptr<BaseStatistics>
+ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
+                                             const vector<optional_ptr<const BaseStatistics>> &input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
 	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
 	return result ? result->ToUnique() : nullptr;
@@ -1293,7 +1331,7 @@ string ExpressionFilter::InternalFunctionToString(const BoundFunctionExpression 
 		return BloomFilterScalarFun::ToString(column_name, data.key_column_name);
 	} else if (func_name == PrefixRangeScalarFun::NAME) {
 		auto &data = func_expr.BindInfo()->Cast<PrefixRangeFunctionData>();
-		return PrefixRangeScalarFun::ToString(column_name, data.key_column_name);
+		return PrefixRangeScalarFun::ToString(column_name, data.key_column_name, data.mode);
 	} else if (func_name == DynamicFilterScalarFun::NAME) {
 		const auto has_filter_data =
 		    func_expr.BindInfo() && func_expr.BindInfo()->Cast<DynamicFilterFunctionData>().filter_data;
@@ -1351,6 +1389,16 @@ string ExpressionFilter::ToString(array_ptr<const string> column_names) const {
 		    return make_uniq<BoundReferenceExpression>(Identifier(column_names[reference.Index()]),
 		                                               reference.GetReturnType(), reference.Index());
 	    });
+	if (named->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		const auto &function = named->Cast<BoundFunctionExpression>();
+		const auto &children = function.GetChildren();
+		if (function.Function().GetName() == BloomFilterScalarFun::NAME && children.size() > 1) {
+			const auto &data = function.BindInfo()->Cast<BloomFilterFunctionData>();
+			auto keys = StringUtil::Join(children, children.size(), ", ",
+			                             [](const unique_ptr<Expression> &child) { return child->ToString(); });
+			return BloomFilterScalarFun::ToString("(" + keys + ")", data.key_column_name);
+		}
+	}
 	return named->ToString();
 }
 
@@ -1377,9 +1425,14 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const Expression &column) 
 
 unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression> expression, const LogicalGet &get,
                                                           array_ptr<const ProjectionIndex> columns) {
-	for (auto column : columns) {
+	unordered_map<ProjectionIndex, idx_t> additional_slots;
+	for (idx_t i = 0; i < columns.size(); i++) {
+		auto column = columns[i];
 		if (!column.IsValid() || column.GetIndex() >= get.GetColumnIds().size()) {
 			throw InternalException("Table filter column index out of range");
+		}
+		if (column != columns[0]) {
+			additional_slots.emplace(column, i);
 		}
 	}
 	return ExpressionIterator::PreorderReplace(
@@ -1394,21 +1447,24 @@ unique_ptr<Expression> ExpressionFilter::ToScanExpression(unique_ptr<Expression>
 		    if (reference.Depth() != 0 || reference.Binding().table_index != get.table_index) {
 			    throw InternalException("Table filter reference belongs to another scan");
 		    }
-		    for (idx_t i = 0; i < columns.size(); i++) {
-			    if (columns[i] != reference.Binding().column_index) {
-				    continue;
+		    auto projection = reference.Binding().column_index;
+		    idx_t slot = 0;
+		    if (columns.empty() || columns[0] != projection) {
+			    auto entry = additional_slots.find(projection);
+			    if (entry == additional_slots.end()) {
+				    throw InternalException("Table filter reference is missing from its declared scan inputs");
 			    }
-			    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(columns[i]))) {
-				    throw InternalException("Table filter reference type does not match its scan input");
-			    }
-			    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), i);
-			    result->SetQueryLocation(child.GetQueryLocation());
-			    if (child.GetVerificationStats()) {
-				    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
-			    }
-			    return std::move(result);
+			    slot = entry->second;
 		    }
-		    throw InternalException("Table filter reference is missing from its declared scan inputs");
+		    if (child.GetReturnType() != get.GetColumnType(get.GetColumnIndex(projection))) {
+			    throw InternalException("Table filter reference type does not match its scan input");
+		    }
+		    auto result = make_uniq<BoundReferenceExpression>(child.GetAlias(), child.GetReturnType(), slot);
+		    result->SetQueryLocation(child.GetQueryLocation());
+		    if (child.GetVerificationStats()) {
+			    result->SetVerificationStats(child.GetVerificationStats()->ToUnique());
+		    }
+		    return std::move(result);
 	    });
 }
 
@@ -1447,6 +1503,61 @@ unique_ptr<Expression> ExpressionFilter::ToExpression(const LogicalGet &get,
 		    }
 		    return std::move(result);
 	    });
+}
+
+static bool MatchesScanExpression(const Expression &logical, const Expression &scan, const LogicalGet &get,
+                                  array_ptr<const ProjectionIndex> columns) {
+	if (scan.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		if (logical.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    logical.GetReturnType() != scan.GetReturnType()) {
+			return false;
+		}
+		auto &ref = scan.Cast<BoundReferenceExpression>();
+		auto &colref = logical.Cast<BoundColumnRefExpression>();
+		return ref.Index() < columns.size() && colref.Depth() == 0 &&
+		       colref.Binding() == ColumnBinding(get.table_index, columns[ref.Index()]);
+	}
+	if (logical.GetExpressionClass() != scan.GetExpressionClass() ||
+	    logical.GetExpressionType() != scan.GetExpressionType() || logical.GetReturnType() != scan.GetReturnType()) {
+		return false;
+	}
+	auto match_children = [&](const vector<unique_ptr<Expression>> &logical_children,
+	                          const vector<unique_ptr<Expression>> &scan_children) {
+		if (logical_children.size() != scan_children.size()) {
+			return false;
+		}
+		for (idx_t i = 0; i < scan_children.size(); i++) {
+			if (!MatchesScanExpression(*logical_children[i], *scan_children[i], get, columns)) {
+				return false;
+			}
+		}
+		return true;
+	};
+	switch (scan.GetExpressionClass()) {
+	case ExpressionClass::BOUND_CONSTANT:
+	case ExpressionClass::BOUND_PARAMETER:
+		return logical.Equals(scan);
+	case ExpressionClass::BOUND_FUNCTION: {
+		auto &logical_function = logical.Cast<BoundFunctionExpression>();
+		auto &scan_function = scan.Cast<BoundFunctionExpression>();
+		return logical_function.Function() == scan_function.Function() &&
+		       FunctionData::Equals(logical_function.BindInfo().get(), scan_function.BindInfo().get()) &&
+		       match_children(logical_function.GetChildren(), scan_function.GetChildren());
+	}
+	case ExpressionClass::BOUND_OPERATOR:
+		return match_children(logical.Cast<BoundOperatorExpression>().GetChildren(),
+		                      scan.Cast<BoundOperatorExpression>().GetChildren());
+	case ExpressionClass::BOUND_CONJUNCTION:
+		return match_children(logical.Cast<BoundConjunctionExpression>().GetChildren(),
+		                      scan.Cast<BoundConjunctionExpression>().GetChildren());
+	default:
+		return false;
+	}
+}
+
+bool ExpressionFilter::MatchesExpression(const Expression &logical, const LogicalGet &get,
+                                         array_ptr<const ProjectionIndex> columns) const {
+	return MatchesScanExpression(logical, *expr, get, columns) || logical.Equals(*ToExpression(get, columns));
 }
 
 bool ExpressionFilter::Equals(const ExpressionFilter &other_p) const {

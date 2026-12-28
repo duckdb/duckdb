@@ -207,3 +207,40 @@ WHERE substring(zip, 1, 5) IN ('10000', '30000', '40000', '50000', '60000', '700
 
 statement ok
 PRAGMA enable_optimizer;
+
+# An operand that can throw keeps its error when a later operand is never true.
+statement error
+SELECT count(*)
+FROM filter_context_address address
+LEFT JOIN filter_context_sales sales USING (k)
+WHERE price IS NULL OR (state::INTEGER > 0 AND price = 3000000000);
+----
+Could not convert string
+
+# An operand that is always NULL stays. Without it the outer join becomes an inner join, and the cast reads the row without a match.
+statement ok
+CREATE TABLE filter_context_orders(k INTEGER, discount INTEGER);
+
+statement ok
+INSERT INTO filter_context_orders VALUES (1, NULL), (3, NULL);
+
+statement ok
+CREATE TABLE filter_context_prices(k INTEGER, code VARCHAR);
+
+statement ok
+INSERT INTO filter_context_prices VALUES (1, '4'), (2, 'bad'), (3, '4');
+
+statement ok
+CHECKPOINT;
+
+# The SQL export writes this operand as a literal NULL, which the optimizer does drop.
+statement ok
+SET debug_verify_statement='none';
+
+query I
+SELECT count(*)
+FROM filter_context_orders orders
+LEFT JOIN filter_context_prices prices USING (k)
+WHERE discount = 5 OR (orders.k >= prices.k AND code::INTEGER > 3);
+----
+2

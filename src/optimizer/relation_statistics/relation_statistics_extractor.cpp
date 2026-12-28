@@ -154,6 +154,16 @@ optional_idx RelationStatsExtractor::MapJoinGroups(LogicalOperator &op, vector<i
 
 optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(LogicalOperator &input,
                                                                               vector<idx_t> groups) {
+	return EstimateGroupSource(input, std::move(groups), GroupSourceUse::GROUPING_BOUND);
+}
+
+optional<CardinalityValue> RelationStatsExtractor::EstimatePreservedGroupDomain(LogicalOperator &input,
+                                                                                vector<idx_t> groups) {
+	return EstimateGroupSource(input, std::move(groups), GroupSourceUse::COMPLETE_DOMAIN);
+}
+
+optional<CardinalityValue> RelationStatsExtractor::EstimateGroupSource(LogicalOperator &input, vector<idx_t> groups,
+                                                                       GroupSourceUse use) {
 	if (groups.size() < 2) {
 		return {};
 	}
@@ -182,12 +192,32 @@ optional<CardinalityValue> RelationStatsExtractor::EstimateGroupingSourceRows(Lo
 			has_join = true;
 			if (current->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				auto type = current->Cast<LogicalComparisonJoin>().join_type;
+				if (use == GroupSourceUse::COMPLETE_DOMAIN && !((type == JoinType::LEFT && child.GetIndex() == 0) ||
+				                                                (type == JoinType::RIGHT && child.GetIndex() == 1))) {
+					return {};
+				}
 				null_extended |= child.GetIndex() == 0 ? IsRightOuterJoin(type) : IsLeftOuterJoin(type);
 			}
 			current = *current->children[child.GetIndex()];
 		} else {
 			if (!has_join) {
 				return {};
+			}
+			if (use == GroupSourceUse::COMPLETE_DOMAIN) {
+				if (current->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+					return {};
+				}
+				auto &aggregate = current->Cast<LogicalAggregate>();
+				if (groups.size() != aggregate.groups.size() || aggregate.grouping_sets.size() > 1 ||
+				    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets[0].size() != groups.size())) {
+					return {};
+				}
+				std::sort(groups.begin(), groups.end());
+				for (idx_t i = 0; i < groups.size(); i++) {
+					if (groups[i] != i) {
+						return {};
+					}
+				}
 			}
 			auto stats = Extract(*current);
 			if (!stats) {
@@ -455,19 +485,19 @@ optional<RelationStats> RelationStatsExtractor::ExtractInternal(LogicalOperator 
 }
 
 optional<RelationStats> RelationStatsExtractor::ExtractJoinStats(LogicalOperator &op) {
-	QueryGraphManager graph(context);
-	if (!graph.BuildForEstimation(*this, op)) {
+	auto graph = make_uniq<QueryGraphManager>(context);
+	if (!graph->BuildForEstimation(*this, op)) {
 		return {};
 	}
-	CardinalityEstimator estimator(graph.set_manager, graph.GetPredicateModel());
-	estimator.Initialize(graph.relation_manager.GetRelationStats(), graph.GetJoinOperators(),
-	                     graph.relation_manager.GetColumnSources());
+	CardinalityEstimator estimator(*graph);
+	estimator.Initialize(graph->relation_manager.GetRelationStats(), graph->GetJoinOperators(),
+	                     graph->relation_manager.GetColumnSources());
 	unordered_set<RelationIndex> relations;
-	for (idx_t i = 0; i < graph.relation_manager.NumRelations(); i++) {
+	for (idx_t i = 0; i < graph->relation_manager.NumRelations(); i++) {
 		relations.insert(RelationIndex(i));
 	}
-	auto &set = graph.set_manager.GetJoinRelation(relations);
-	return graph.ProjectRetainedStats(estimator, set, op);
+	auto &set = graph->set_manager.GetJoinRelation(relations);
+	return graph->ProjectRetainedStats(estimator, set, op);
 }
 
 const CTEDefinitionScope &RelationStatsExtractor::GetCTEScope() const {

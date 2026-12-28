@@ -2,11 +2,15 @@
 #include "vector_buffer_lifetime.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/common/types/vector_cache.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+
+#include <atomic>
+#include <thread>
 
 using namespace duckdb; // NOLINT
 
@@ -44,6 +48,123 @@ TEST_CASE("StandardVectorBuffer validity capacity covers all entries", "[vector_
 		REQUIRE(buffer.GetValidityMask().RowIsValid(count - 1));
 	}
 }
+
+TEST_CASE("Cached vectors reuse validity without changing retained slices", "[vector_buffer]") {
+	VectorCache cache(Allocator::DefaultAllocator(), LogicalType::BIGINT, MaxValue<idx_t>(STANDARD_VECTOR_SIZE, 4));
+	Vector data(cache);
+	auto &mask = FlatVector::ValidityMutable(data);
+	REQUIRE(mask.CannotHaveNull());
+	REQUIRE(mask.GetAllocationSize() == 0);
+	const auto all_valid_size = data.GetDataSize(4);
+	mask.SetInvalid(1);
+	auto first_bitmap = mask.GetData();
+	// Reset releases this in-place prefix before the next write.
+	FlatVector::SetSize(data, count_t(4));
+	data.Slice(data, 0, 3);
+	REQUIRE(FlatVector::Validity(data).GetData() == first_bitmap);
+	data.ResetFromCache(cache);
+	REQUIRE(mask.CannotHaveNull());
+	REQUIRE(mask.GetAllocationSize() == ValidityMask::STANDARD_MASK_SIZE);
+	REQUIRE(data.GetDataSize(4) == all_valid_size);
+	ValidityMask all_valid_copy = mask;
+	REQUIRE(all_valid_copy.GetAllocationSize() == 0);
+	mask.SetInvalid(2);
+	REQUIRE(mask.GetData() == first_bitmap);
+	REQUIRE(mask.RowIsValid(1));
+
+	FlatVector::SetSize(data, count_t(4));
+	Vector prefix(data, 0, 3);
+	data.ResetFromCache(cache);
+	REQUIRE(mask.CannotHaveNull());
+	mask.SetInvalid(1);
+	REQUIRE(mask.RowIsValid(2));
+	const auto &previous = FlatVector::Validity(prefix);
+	REQUIRE(previous.RowIsValid(1));
+	REQUIRE_FALSE(previous.RowIsValid(2));
+}
+
+TEST_CASE("Cache reset releases oversized validity and detaches borrowed masks", "[vector_buffer]") {
+	ValidityMask oversize((ValidityMask::STANDARD_ENTRY_COUNT + 1) * ValidityMask::BITS_PER_VALUE);
+	oversize.SetInvalid(STANDARD_VECTOR_SIZE);
+	oversize.ResetForCache(STANDARD_VECTOR_SIZE);
+	REQUIRE(oversize.GetAllocationSize() == 0);
+	oversize.SetInvalid(0);
+	REQUIRE(oversize.GetAllocationSize() == ValidityMask::STANDARD_MASK_SIZE);
+
+	validity_t external = 0;
+	ValidityMask borrowed(&external, ValidityMask::BITS_PER_VALUE);
+	borrowed.ResetForCache(ValidityMask::BITS_PER_VALUE);
+	borrowed.SetInvalid(0);
+	REQUIRE(borrowed.RowIsValid(1));
+	REQUIRE(external == 0);
+}
+
+TEST_CASE("Cached validity grows across batches", "[vector_buffer]") {
+	const idx_t count = ValidityMask::BITS_PER_VALUE + 1;
+	ValidityMask mask(1);
+	mask.SetInvalid(0);
+
+	SECTION("larger batch reactivates a small retained bitmap") {
+		mask.ResetForCache(count);
+		mask.SetInvalid(count - 1);
+		REQUIRE(mask.RowIsValid(0));
+		REQUIRE_FALSE(mask.RowIsValid(count - 1));
+	}
+	SECTION("resize an active reused bitmap") {
+		mask.ResetForCache(1);
+		mask.SetInvalid(0);
+		mask.Resize(count);
+		REQUIRE_FALSE(mask.RowIsValid(0));
+		REQUIRE(mask.RowIsValid(count - 1));
+	}
+	REQUIRE(mask.GetAllocationSize() == ValidityMask::ValidityMaskSize(count));
+	REQUIRE(mask.CountValid(count) == count - 1);
+}
+
+TEST_CASE("Cached STRUCT and ARRAY vectors reuse their parent validity", "[vector_buffer]") {
+	for (const auto &type :
+	     {LogicalType::STRUCT({{"v", LogicalType::BIGINT}}), LogicalType::ARRAY(LogicalType::BIGINT, 2)}) {
+		INFO(type.ToString());
+		VectorCache cache(Allocator::DefaultAllocator(), type, 2);
+		Vector data(cache);
+		auto &mask = FlatVector::ValidityMutable(data);
+		mask.SetInvalid(0);
+		auto bitmap = mask.GetData();
+		data.ResetFromCache(cache);
+		REQUIRE(mask.CannotHaveNull());
+		REQUIRE(mask.GetAllocationSize() == sizeof(validity_t));
+		mask.SetInvalid(1);
+		REQUIRE(mask.GetData() == bitmap);
+		REQUIRE(mask.RowIsValid(0));
+	}
+}
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Cached validity can be reused after a slice is released on another thread", "[vector_buffer]") {
+	ValidityMask mask(2);
+	mask.SetInvalid(0);
+	ValidityMask slice;
+	slice.Slice(mask, 0, 2);
+	mask.ResetForCache(2);
+
+	std::atomic<bool> released {false};
+	bool was_valid = true;
+	std::thread reader([slice = std::move(slice), &was_valid, &released]() mutable {
+		was_valid = slice.RowIsValid(0);
+		slice.Reset();
+		released.store(true, std::memory_order_relaxed);
+	});
+	// Let the bitmap's reference count synchronize the read with the subsequent write.
+	while (!released.load(std::memory_order_relaxed)) {
+		std::this_thread::yield();
+	}
+	mask.SetInvalid(1);
+	reader.join();
+	REQUIRE_FALSE(was_valid);
+	REQUIRE(mask.RowIsValid(0));
+	REQUIRE_FALSE(mask.RowIsValid(1));
+}
+#endif
 
 TEST_CASE("Constant slices keep a single physical validity entry", "[vector_buffer]") {
 	const idx_t count = 2 * STANDARD_VECTOR_SIZE + 7;

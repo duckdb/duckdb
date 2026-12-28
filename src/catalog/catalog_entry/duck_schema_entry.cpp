@@ -1,5 +1,6 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/similar_catalog_entry.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
@@ -39,11 +40,21 @@
 #include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 
 namespace duckdb {
+
+// a catalog API caller can create a view or a macro without going through the CREATE binder
+static void CheckStoredQueryIsSupported(Catalog &catalog, const CreateInfo &info) {
+	auto &attached = catalog.GetAttached();
+	if (attached.HasStorageManager()) {
+		attached.GetStorageManager().CheckLimitByIsSupported(info);
+		attached.GetStorageManager().CheckScopedMacrosAreSupported(info);
+	}
+}
 
 static void FindForeignKeyInformation(TableCatalogEntry &table, AlterForeignKeyType alter_fk_type,
                                       vector<unique_ptr<AlterForeignKeyInfo>> &fk_arrays) {
@@ -171,17 +182,36 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 		FindForeignKeyInformation(entry.Cast<TableCatalogEntry>(), AlterForeignKeyType::AFT_DELETE, fk_arrays);
 	}
 
-	OnDropEntry(transaction, entry);
-	auto &set = GetCatalogSet(entry.type);
-	if (!set.DropEntry(transaction, name, cascade, allow_drop_internal)) {
-		return false;
+	// Dropping a table with foreign keys takes several steps. The foreign key constraint is removed from every main
+	// key table and the entry itself is dropped. Any of these steps can fail with an error that does not invalidate
+	// the transaction, so a failure has to leave none of the other steps behind. The main key tables are altered
+	// first, so that the constraints that were removed can be added back if a later step fails.
+	idx_t altered_count = 0;
+	auto restore_foreign_keys = [&]() {
+		for (idx_t i = altered_count; i > 0; i--) {
+			auto &fk_info = *fk_arrays[i - 1];
+			fk_info.type = AlterForeignKeyType::AFT_ADD;
+			Alter(transaction, fk_info);
+		}
+	};
+	bool dropped;
+	try {
+		// remove the foreign key constraint in main key table if main key table's name is valid
+		for (auto &fk_info : fk_arrays) {
+			Alter(transaction, *fk_info);
+			altered_count++;
+		}
+		OnDropEntry(transaction, entry);
+		auto &set = GetCatalogSet(entry.type);
+		dropped = set.DropEntry(transaction, name, cascade, allow_drop_internal);
+	} catch (...) {
+		restore_foreign_keys();
+		throw;
 	}
-
-	// remove the foreign key constraint in main key table if main key table's name is valid
-	for (auto &fk_info : fk_arrays) {
-		Alter(transaction, *fk_info);
+	if (!dropped) {
+		restore_foreign_keys();
 	}
-	return true;
+	return dropped;
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
@@ -237,6 +267,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction tr
 	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY:
 		LegacyCase::Normalize(catalog, info);
+		CheckStoredQueryIsSupported(catalog, info);
 		function = MacroCatalogEntry::Create(catalog, *this, info.Cast<CreateMacroInfo>());
 		break;
 	case CatalogType::AGGREGATE_FUNCTION_ENTRY:
@@ -277,6 +308,7 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateType(CatalogTransaction transa
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateView(CatalogTransaction transaction, CreateViewInfo &info) {
 	// Catalog API callers can install a parsed view without going through the CREATE binder.
 	LegacyCase::Normalize(catalog, info);
+	CheckStoredQueryIsSupported(catalog, info);
 	auto view = make_uniq<ViewCatalogEntry>(catalog, *this, info);
 	return AddEntry(transaction, std::move(view), info.on_conflict);
 }

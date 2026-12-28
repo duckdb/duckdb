@@ -44,7 +44,7 @@ unique_ptr<SortStrategy> SortStrategy::Factory(ClientContext &client,
 		                                  partition_limit);
 	} else if (!partition_bys.empty()) {
 		return make_uniq<HashedSort>(client, partition_bys, order_bys, payload_types, partitions_stats,
-		                             estimated_cardinality, require_payload);
+		                             estimated_cardinality, require_payload, partition_limit);
 	} else if (!order_bys.empty()) {
 		if (TopNSort::CanOptimize(partition_limit, estimated_cardinality)) {
 			return make_uniq<TopNSort>(client, order_bys, payload_types, partition_limit);

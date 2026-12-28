@@ -4,6 +4,8 @@
 #include "duckdb/common/multi_file/multi_file_function.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/serializer/async_file_writer.hpp"
+#include "duckdb/common/compression/compressed_file_writer.hpp"
+#include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/common/serializer/write_stream.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -97,8 +99,7 @@ void BaseCSVData::Finalize() {
 			const char escape = options.dialect_options.state_machine_options.escape.GetValue();
 			// Allow nullstr to be escape character + some non-special character, e.g., "\N" (MySQL default).
 			// In this case, only unquoted occurrences of the nullstr will be recognized as null values.
-			if (options.dialect_options.state_machine_options.strict_mode == false && null_str.size() == 2 &&
-			    null_str[0] == escape && null_str[1] != '\0') {
+			if (null_str.size() == 2 && null_str[0] == escape && null_str[1] != '\0') {
 				continue;
 			}
 			SubstringDetection(escape, null_str, "ESCAPE", "NULL");
@@ -205,7 +206,7 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["prefix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["suffix"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 
-	copy_options["new_line"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
+	copy_options["new_line"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["date_format"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
 	copy_options["dateformat"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
 	copy_options["timestamp_format"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
@@ -221,7 +222,11 @@ static void CSVListCopyOptions(ClientContext &context, CopyOptionsInput &input) 
 	copy_options["nullstr"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["null"] = CopyOption(LogicalType::ANY, CopyOptionMode::READ_WRITE);
 	copy_options["compression"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_WRITE);
-	copy_options["strict_mode"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_WRITE);
+	copy_options["escape_mode"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["embedded_quotes"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["unterminated_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["column_count_mismatch"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
+	copy_options["unescaped_quote"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::READ_ONLY);
 }
 
 //===--------------------------------------------------------------------===//
@@ -243,10 +248,10 @@ public:
 	CSVWriterState writer_local_state;
 };
 
-static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, const string &file_path,
-                                                     FileCompressionType compression) {
+static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, const string &file_path) {
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW | compression;
+	// the file is opened as it is stored, a CompressedFileWriter compresses it
+	auto flags = FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW;
 	// checking a remote path costs a request, so a remote output is opened like one that may exist
 	if (!fs.IsRemoteFile(file_path) && !fs.FileExists(file_path) && !fs.IsPipe(file_path)) {
 		flags |= FileFlags::FILE_FLAGS_EXCLUSIVE_CREATE;
@@ -256,20 +261,30 @@ static unique_ptr<AsyncFileWriter> OpenCSVFileWriter(ClientContext &context, con
 
 struct GlobalWriteCSVData : public GlobalFunctionData {
 	GlobalWriteCSVData(const CSVReaderOptions &options, ClientContext &context, const string &file_path,
-	                   FileCompressionType compression_p)
-	    : file_writer(OpenCSVFileWriter(context, file_path, compression_p)), writer(options, *file_writer),
-	      compression(file_writer->GetFileCompressionType()) {
+	                   const FileCompressionType &compression)
+	    : file_writer(OpenCSVFileWriter(context, file_path)),
+	      compressed_writer(OpenCompressedWriter(context, compression, *file_writer, file_path)),
+	      writer(options, *file_writer,
+	             compressed_writer ? static_cast<WriteStream &>(*compressed_writer) : *file_writer) {
 	}
+
+	//! Set when RETURN_STATS is requested; filled in at finalize
+	optional_ptr<CopyFunctionFileStatistics> written_stats;
 
 	CSVWriter &GetWriter() {
 		return writer;
 	}
 
 	idx_t FileSize() {
-		if (compression == FileCompressionType::UNCOMPRESSED) {
+		if (!compressed_writer) {
 			return writer.BytesWritten();
 		}
 		return writer.FileSize();
+	}
+
+	//! Bytes handed to the file (compressed bytes for a compressed file); valid after Close
+	idx_t TotalBytesWritten() const {
+		return file_writer->GetTotalWritten();
 	}
 
 	unique_ptr<CSVWriterState> GetLocalState(ClientContext &context, const idx_t flush_size) {
@@ -297,13 +312,28 @@ struct GlobalWriteCSVData : public GlobalFunctionData {
 	}
 
 	void Close() {
+		if (compressed_writer) {
+			compressed_writer->Finish();
+		}
 		file_writer->Close();
 	}
 
 private:
+	static unique_ptr<CompressedFileWriter> OpenCompressedWriter(ClientContext &context,
+	                                                             const FileCompressionType &compression,
+	                                                             AsyncFileWriter &file_writer,
+	                                                             const string &file_path) {
+		auto codec = VirtualFileSystem::FindCodec(context, compression, file_path, true);
+		if (codec.empty()) {
+			return nullptr;
+		}
+		return make_uniq<CompressedFileWriter>(context, codec, file_writer, file_path);
+	}
+
+private:
 	unique_ptr<AsyncFileWriter> file_writer;
+	unique_ptr<CompressedFileWriter> compressed_writer;
 	CSVWriter writer;
-	FileCompressionType compression;
 	mutex local_state_lock;
 	vector<unique_ptr<CSVWriterState>> local_states;
 };
@@ -375,6 +405,10 @@ void WriteCSVFinalize(ClientContext &context, const FunctionData &bind_data, Glo
 		writer.WriteRawString(writer.writer_options.newline);
 	}
 	global_state.Close();
+	if (global_state.written_stats) {
+		global_state.written_stats->row_count = writer.RowsWritten();
+		global_state.written_stats->file_size_bytes = global_state.TotalBytesWritten();
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -444,6 +478,14 @@ idx_t WriteCSVFileSizeBytes(GlobalFunctionData &gstate) {
 	return global_state.FileSize();
 }
 
+//===--------------------------------------------------------------------===//
+// Written Statistics
+//===--------------------------------------------------------------------===//
+static void WriteCSVGetWrittenStatistics(ClientContext &context, const FunctionData &bind_data,
+                                         GlobalFunctionData &gstate, CopyFunctionFileStatistics &statistics) {
+	gstate.Cast<GlobalWriteCSVData>().written_stats = statistics;
+}
+
 void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	CopyFunction info("csv");
 	info.copy_to_bind = WriteCSVBind;
@@ -458,6 +500,7 @@ void CSVCopyFunction::RegisterFunction(BuiltinFunctions &set) {
 	info.prepare_batch = WriteCSVPrepareBatch;
 	info.flush_batch = WriteCSVFlushBatch;
 	info.file_size_bytes = WriteCSVFileSizeBytes;
+	info.copy_to_get_written_statistics = WriteCSVGetWrittenStatistics;
 
 	info.copy_from_bind = TableFunctionMultiFileWrapper::MultiFileBindCopy;
 	info.copy_from_function = ReadCSVTableFunction::GetFunction();

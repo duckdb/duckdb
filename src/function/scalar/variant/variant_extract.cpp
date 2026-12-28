@@ -1,3 +1,8 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/constant_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -5,6 +10,9 @@
 #include "duckdb/common/vector/shredded_vector.hpp"
 #include "duckdb/common/vector/variant_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/common/types/variant_iterator.hpp"
+#include "duckdb/common/types/variant_writer.hpp"
+#include "duckdb/function/scalar/variant_path_function.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
 #include "duckdb/function/scalar/variant_functions.hpp"
 #include "duckdb/function/scalar/regexp.hpp"
@@ -167,9 +175,24 @@ static bool TryFromShreddedExtract(const Vector &variant_vec, const vector<Varia
 	}
 }
 
+//! Writes the extracted value, or a NULL if it is missing or a VARIANT null
+static void WriteExtractResult(const optional<VariantNode> &node, VectorWriter<VectorVariantType> &writer) {
+	if (!node || node->IsNull() || node->IsMissing() || node->GetTypeId() == LogicalTypeId::SQLNULL) {
+		writer.WriteNull();
+		return;
+	}
+	writer.WriteValue(*node);
+}
+
 void VariantUtils::VariantExtract(const Vector &variant_vec, const vector<VariantPathComponent> &components,
                                   Vector &result, idx_t count) {
 	if (TryFromShreddedExtract(variant_vec, components, result, count)) {
+		return;
+	}
+	if (variant_vec.GetVectorType() == VectorType::SHREDDED_VECTOR) {
+		//! Extract without unshredding, by copying the extracted values
+		VariantPathFunction::ExecuteUnary<VectorVariantType>(variant_vec, components, result, count,
+		                                                     WriteExtractResult);
 		return;
 	}
 

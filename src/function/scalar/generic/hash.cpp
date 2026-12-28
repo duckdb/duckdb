@@ -7,12 +7,16 @@
 
 namespace duckdb {
 
-static void HashFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	D_ASSERT(args.ColumnCount() > 0);
-	VectorOperations::Hash(args.data[0], result, args.size());
-	for (idx_t i = 1; i < args.ColumnCount(); i++) {
-		VectorOperations::CombineHash(result, args.data[i], args.size());
+void ChunkHasher::HashColumns(const DataChunk &keys, Vector &hashes) {
+	D_ASSERT(keys.ColumnCount() > 0);
+	VectorOperations::Hash(keys.data[0], hashes, keys.size());
+	for (idx_t key = 1; key < keys.ColumnCount(); key++) {
+		VectorOperations::CombineHash(hashes, keys.data[key], keys.size());
 	}
+}
+
+static void HashFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	ChunkHasher::HashColumns(args, result);
 }
 
 ScalarFunction HashFun::GetFunction() {

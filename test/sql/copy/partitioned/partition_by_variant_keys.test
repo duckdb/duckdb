@@ -1,0 +1,108 @@
+# name: test/sql/copy/partitioned/partition_by_variant_keys.test
+# description: A partitioned COPY with VARIANT keys of different types, some of which print the same
+# group: [partitioned]
+
+require parquet
+
+# 1 and '1' are two partitions with one directory, which numbers their files
+foreach thread_count 1 4
+
+statement ok
+SET threads={thread_count};
+
+statement ok
+COPY (SELECT 1 AS id, 1::VARIANT AS v UNION ALL SELECT 2, '1'::VARIANT)
+TO '{TEST_DIR}/variant_same_text_{thread_count}' (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS);
+
+query ITT
+SELECT id, v, variant_typeof(v)
+FROM read_parquet('{TEST_DIR}/variant_same_text_{thread_count}/**/*.parquet', hive_partitioning = false)
+ORDER BY id;
+----
+1	1	INT32
+2	1	VARCHAR
+
+query I
+SELECT list(parse_filename(file) ORDER BY ALL)
+FROM glob('{TEST_DIR}/variant_same_text_{thread_count}/v=1/*.parquet');
+----
+[data_0.parquet, data_1.parquet]
+
+endloop
+
+# the same number stored with a different width
+statement ok
+COPY (SELECT 1 AS id, 1::INTEGER::VARIANT AS v UNION ALL SELECT 2, 1::BIGINT::VARIANT)
+TO '{TEST_DIR}/variant_same_number' (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS);
+
+query ITT
+SELECT id, v, variant_typeof(v)
+FROM read_parquet('{TEST_DIR}/variant_same_number/**/*.parquet', hive_partitioning = false)
+ORDER BY id;
+----
+1	1	INT32
+2	1	INT64
+
+# values that do not cast to each other
+statement ok
+COPY (SELECT 1 AS id, 1::VARIANT AS v UNION ALL SELECT 2, {'a': 1}::VARIANT UNION ALL SELECT 3, [1]::VARIANT)
+TO '{TEST_DIR}/variant_nested' (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS);
+
+query ITT
+SELECT id, v, variant_typeof(v)
+FROM read_parquet('{TEST_DIR}/variant_nested/**/*.parquet', hive_partitioning = false)
+ORDER BY id;
+----
+1	1	INT32
+2	{'a': 1}	OBJECT(a)
+3	[1]	ARRAY(1)
+
+# partitions that are buffered and flushed while the COPY runs
+statement ok
+SET partitioned_write_flush_threshold=3;
+
+statement ok
+SET partitioned_write_max_open_files=100000;
+
+foreach thread_count 1 4
+
+statement ok
+SET threads={thread_count};
+
+# numbers, strings and doubles
+statement ok
+COPY (
+	SELECT i AS id,
+	       CASE i % 3
+	       WHEN 0 THEN (hash(i) % 300)::VARIANT
+	       WHEN 1 THEN ((hash(i) % 300)::VARCHAR || 'a')::VARIANT
+	       ELSE ((hash(i) % 300) / 7.0)::VARIANT END AS v
+	FROM range(40000) t(i)
+)
+TO '{TEST_DIR}/variant_mixed_{thread_count}'
+(FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS, FILENAME_PATTERN 'data_{uuid}');
+
+query III
+SELECT count(*), count(DISTINCT id), sum(id)
+FROM read_parquet('{TEST_DIR}/variant_mixed_{thread_count}/**/*.parquet', hive_partitioning = false);
+----
+40000	40000	799980000
+
+# every number shares its directory with a string
+statement ok
+COPY (
+	SELECT i AS id,
+	       CASE i % 2
+	       WHEN 0 THEN (hash(i) % 300)::VARIANT
+	       ELSE (hash(i) % 300)::VARCHAR::VARIANT END AS v
+	FROM range(40000) t(i)
+)
+TO '{TEST_DIR}/variant_shared_{thread_count}' (FORMAT PARQUET, PARTITION_BY (v), WRITE_PARTITION_COLUMNS);
+
+query IIII
+SELECT count(*), count(DISTINCT id), sum(id), count(DISTINCT variant_typeof(v))
+FROM read_parquet('{TEST_DIR}/variant_shared_{thread_count}/**/*.parquet', hive_partitioning = false);
+----
+40000	40000	799980000	2
+
+endloop

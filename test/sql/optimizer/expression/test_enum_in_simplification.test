@@ -329,9 +329,10 @@ WHERE sym IN (
 ----
 100
 
+# Select sym, since count(*) can be answered from row group statistics without the filter
 query II
 explain
-SELECT count(*)
+SELECT sym
 FROM quote
 WHERE sym IN (
 	'0',

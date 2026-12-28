@@ -1,3 +1,4 @@
+#include "duckdb/planner/bound_statement.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb.hpp"

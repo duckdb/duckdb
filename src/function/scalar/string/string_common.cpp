@@ -1,4 +1,5 @@
 #include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/string_type.hpp"

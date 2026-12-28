@@ -133,3 +133,69 @@ SELECT l[1] FROM lists
 NULL
 NULL
 NULL
+
+# every physical type keeps the bounds of a constant list
+query III
+SELECT t, s.child_stats.min::VARCHAR, s.child_stats.max::VARCHAR FROM (
+	SELECT 'bool' t, STATS([true, false]) s
+	UNION ALL SELECT 'tinyint', STATS([1::TINYINT, -5::TINYINT])
+	UNION ALL SELECT 'smallint', STATS([1::SMALLINT, -500::SMALLINT])
+	UNION ALL SELECT 'bigint', STATS([1::BIGINT, -5000000000::BIGINT])
+	UNION ALL SELECT 'utinyint', STATS([1::UTINYINT, 200::UTINYINT])
+	UNION ALL SELECT 'usmallint', STATS([1::USMALLINT, 60000::USMALLINT])
+	UNION ALL SELECT 'uinteger', STATS([1::UINTEGER, 4000000000::UINTEGER])
+	UNION ALL SELECT 'ubigint', STATS([18446744073709551615::UBIGINT, 7::UBIGINT])
+	UNION ALL SELECT 'hugeint', STATS([170141183460469231731687303715884105727::HUGEINT, -1::HUGEINT])
+	UNION ALL SELECT 'uhugeint', STATS([340282366920938463463374607431768211455::UHUGEINT, 7::UHUGEINT])
+	UNION ALL SELECT 'decimal(4,1)', STATS([1.5::DECIMAL(4,1), -99.9::DECIMAL(4,1)])
+	UNION ALL SELECT 'float', STATS([1.5::FLOAT, -2.5::FLOAT])
+	UNION ALL SELECT 'interval', STATS([INTERVAL 1 MONTH, INTERVAL 31 DAY, INTERVAL 1 DAY])
+) ORDER BY t
+----
+bigint	-5000000000	1
+bool	false	true
+decimal(4,1)	-99.9	1.5
+float	-2.5	1.5
+hugeint	-1	170141183460469231731687303715884105727
+interval	1 day	31 days
+smallint	-500	1
+tinyint	-5	1
+ubigint	7	18446744073709551615
+uhugeint	7	340282366920938463463374607431768211455
+uinteger	1	4000000000
+usmallint	1	60000
+utinyint	1	200
+
+# mixed zeros in a flat list give min -0.0 and max 0.0 in either order, also in fixed-size arrays
+query II
+SELECT signbit(s.child_stats.min::DOUBLE), signbit(s.child_stats.max::DOUBLE) FROM (SELECT STATS([0.0::DOUBLE, -0.0::DOUBLE]) s)
+----
+true	false
+
+query II
+SELECT signbit(s.child_stats.min::DOUBLE), signbit(s.child_stats.max::DOUBLE) FROM (SELECT STATS([-0.0::DOUBLE, 0.0::DOUBLE]) s)
+----
+true	false
+
+query II
+SELECT signbit(s.child_stats.min::DOUBLE), signbit(s.child_stats.max::DOUBLE) FROM (SELECT STATS([0.0::DOUBLE, -0.0::DOUBLE]::DOUBLE[2]) s)
+----
+true	false
+
+# the bounds of a single NaN keep its sign
+query II
+SELECT signbit(s.child_stats.min::DOUBLE), signbit(s.child_stats.max::DOUBLE) FROM (SELECT STATS([-('NaN'::DOUBLE)]) s)
+----
+true	true
+
+# string bounds of a constant list are exact, skip NULL elements and have no total string length
+query III
+SELECT s.child_stats.min, s.child_stats.max, s.child_stats.total_string_length FROM (SELECT STATS(['abcdefghijklmnop', NULL, 'abcdefghijklmnoq']) s)
+----
+abcdefghijklmnop	abcdefghijklmnoq	NULL
+
+# a bound is exact up to 100000 bytes and truncated above, the NULLs and lengths come from the full elements
+query IIII
+SELECT length(e.child_stats.max::VARCHAR), length(t.child_stats.max::VARCHAR), t.child_stats.has_null, t.child_stats.max_string_length FROM (SELECT STATS([repeat('b', 100000)]) e, STATS(['a', NULL, repeat('b', 100001)]) t)
+----
+100000	12	true	100001

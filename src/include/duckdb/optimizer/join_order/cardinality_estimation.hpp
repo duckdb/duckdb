@@ -30,10 +30,15 @@ public:
 class CardinalityEstimation {
 public:
 	CardinalityEstimation(JoinRelationSetManager &set_manager, const JoinPredicateModel &predicate_model,
+	                      optional_ptr<const shared_group_domains_t> shared_group_domains = nullptr,
 	                      CardinalityStage stage = {});
 	~CardinalityEstimation();
 
 public:
+	//! Compare tied min/max addends using the same source and population limits as the join.
+	static CardinalityValue EstimateMinMaxJoin(CardinalityValue domain, const JoinColumnSources &candidate,
+	                                           const DistinctCount &observed, const JoinColumnSources &other);
+
 	//! Prepare once, then answer requests from this evaluation's evidence and caches.
 	void Initialize(vector<RelationStats> relations, const vector<unique_ptr<JoinOrderOperator>> &operators,
 	                const join_column_sources_t &sources);
@@ -92,6 +97,7 @@ private:
 	//! Region-owned predicate identities and fixed placement for this evaluation.
 	JoinRelationSetManager &set_manager;
 	const JoinPredicateModel &predicate_model;
+	optional_ptr<const shared_group_domains_t> shared_group_domains;
 	const CardinalityStage stage;
 
 	//! Conditioned input statistics and ordered evidence used by enumeration and projection.

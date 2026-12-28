@@ -12,8 +12,7 @@
 
 namespace duckdb {
 
-JoinOrderOptimizer::JoinOrderOptimizer(ClientContext &context)
-    : context(context), query_graph_manager(context), depth(1) {
+JoinOrderOptimizer::JoinOrderOptimizer(ClientContext &context) : context(context), depth(1) {
 }
 
 JoinOrderOptimizer JoinOrderOptimizer::CreateChildOptimizer() {
@@ -38,28 +37,26 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 		return plan;
 	}
 
-	// make sure query graph manager has not extracted a relation graph already
 	auto &op = *plan;
 	if (!source_stats) {
 		source_stats = make_shared_ptr<JoinOrderSourceStats>(context, op);
 	}
 
-	// extract the relations that go into the hyper graph.
-	// We optimize the children of any non-reorderable operations we come across.
-	bool reorderable = query_graph_manager.Build(*this, op);
+	// Building the graph can recurse into child optimizers. Keep each region's graph off the call stack.
+	auto graph = make_uniq<QueryGraphManager>(context);
+	bool reorderable = graph->Build(*this, op);
 
 	unique_ptr<LogicalOperator> new_logical_plan = nullptr;
 	RelationStats output_stats;
 
-	auto &relation_manager = query_graph_manager.relation_manager;
+	auto &relation_manager = graph->relation_manager;
 	if (reorderable || (relation_manager.NumRelations() > 1 && relation_manager.HasCompleteStats())) {
 		// A retained join order still has an estimable region when all inputs were captured.
-		auto cardinality_estimator =
-		    CardinalityEstimator(query_graph_manager.set_manager, query_graph_manager.GetPredicateModel());
+		CardinalityEstimator cardinality_estimator(*graph);
 		if (reorderable) {
 			auto cost_model = CostModel(cardinality_estimator);
 			bool inner_region = true;
-			for (auto &join : query_graph_manager.GetJoinOperators()) {
+			for (auto &join : graph->GetJoinOperators()) {
 				inner_region &=
 				    join->type == JoinOrderOperatorType::INNER || join->type == JoinOrderOperatorType::CROSS_PRODUCT;
 			}
@@ -68,21 +65,19 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 			}
 
 			// Initialize a plan enumerator.
-			auto plan_enumerator =
-			    PlanEnumerator(query_graph_manager, cost_model, query_graph_manager.GetQueryGraphEdges());
+			auto plan_enumerator = PlanEnumerator(*graph, cost_model, graph->GetQueryGraphEdges());
 
 			// Initialize the leaf/single node plans
 			plan_enumerator.InitLeafPlans();
 			if (plan_enumerator.SolveJoinOrder()) {
 				// now reconstruct a logical plan from the query graph plan
-				query_graph_manager.plans = plan_enumerator.GetPlans();
-				auto reconstructed = query_graph_manager.Reconstruct(std::move(plan), cardinality_estimator);
+				graph->plans = plan_enumerator.GetPlans();
+				auto reconstructed = graph->Reconstruct(std::move(plan), cardinality_estimator);
 				new_logical_plan = std::move(reconstructed.op);
 				output_stats = std::move(reconstructed.stats);
 			}
 		} else {
-			cardinality_estimator.Initialize(relation_manager.GetRelationStats(),
-			                                 query_graph_manager.GetJoinOperators(),
+			cardinality_estimator.Initialize(relation_manager.GetRelationStats(), graph->GetJoinOperators(),
 			                                 relation_manager.GetColumnSources());
 		}
 		if (!new_logical_plan) {
@@ -90,9 +85,8 @@ unique_ptr<LogicalOperator> JoinOrderOptimizer::Optimize(unique_ptr<LogicalOpera
 			for (idx_t i = 0; i < relation_manager.NumRelations(); i++) {
 				relations.insert(RelationIndex(i));
 			}
-			auto &set = query_graph_manager.set_manager.GetJoinRelation(relations);
-			auto projected =
-			    query_graph_manager.ProjectRetainedStats(cardinality_estimator, set, op, PlanEstimateUpdate::UPDATE);
+			auto &set = graph->set_manager.GetJoinRelation(relations);
+			auto projected = graph->ProjectRetainedStats(cardinality_estimator, set, op, PlanEstimateUpdate::UPDATE);
 			if (projected) {
 				output_stats = std::move(*projected);
 			}

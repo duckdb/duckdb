@@ -48,12 +48,12 @@ void VectorArrayBuffer::SetVectorType(VectorType new_vector_type) {
 
 void VectorArrayBuffer::ResetCapacity(idx_t capacity) {
 	this->capacity = capacity;
-	validity.Reset(capacity);
+	validity.ResetForCache(capacity);
 }
 
 idx_t VectorArrayBuffer::GetDataSize(const LogicalType &type, idx_t count) const {
 	idx_t size = VectorBuffer::GetAllocationSize();
-	size += validity.GetAllocationSize();
+	size += validity.GetDataSize();
 	size += child->GetDataSize(count * array_size);
 	return size;
 }

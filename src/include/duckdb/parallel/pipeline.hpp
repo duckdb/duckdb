@@ -115,12 +115,9 @@ public:
 	                         shared_ptr<Pipeline> cte_dependency, PhysicalCTE &cte, idx_t consumer_idx);
 	void AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pipeline, shared_ptr<Pipeline> cte_dependency,
 	                             bool dependency_added);
-	//! model_runtime_filter_edges must mirror the executor's runtime-filter scheduling condition (initial
-	//! schedule without recursive CTEs), so the analysis sees the edges the executor will add.
-	//! Returns the validated schedule (with runtime-filter edges modeled when requested) so the executor can
-	//! reuse it instead of rebuilding and re-deriving the edges, or nullptr when nothing needed resolution.
-	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-	                                                   bool model_runtime_filter_edges);
+	//! Return the validated initial schedule, including runtime-filter edges, or nullptr when no inputs need
+	//! resolution.
+	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
 
 private:
 	unique_ptr<PipelineBuildStateData> data;

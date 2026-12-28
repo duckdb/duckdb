@@ -10,11 +10,11 @@
 #include "duckdb/main/buffered_data/buffered_data.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/execution.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline_complete_event.hpp"
 #include "duckdb/parallel/pipeline_event.hpp"
-#include "duckdb/parallel/pipeline_executor.hpp"
 #include "duckdb/parallel/pipeline_finish_event.hpp"
 #include "duckdb/parallel/pipeline_initialize_event.hpp"
 #include "duckdb/parallel/pipeline_prepare_finish_event.hpp"
@@ -107,7 +107,8 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	if (schedule->HasCycle(PipelineScheduleGraph::SCHEDULED)) {
 		throw InternalException("Cyclic dependency in pipeline schedule");
 	}
-	if (event_data.initial_schedule && recursive_ctes.empty()) {
+	// Recursive seeds belong to the initial schedule. Iterations use a separate schedule.
+	if (event_data.initial_schedule) {
 		if (reused_resolved_schedule) {
 			// The reused schedule already carries the runtime-filter edges the liveness analysis validated,
 			// so only the stale filters need clearing.
@@ -215,16 +216,6 @@ void Executor::ReschedulePipelines(const vector<shared_ptr<MetaPipeline>> &pipel
 	ScheduleReadyEvents(event_data.ready_events);
 }
 
-bool Executor::NextExecutor() {
-	if (root_pipeline_idx >= root_pipelines.size()) {
-		return false;
-	}
-	root_pipelines[root_pipeline_idx]->Reset();
-	root_executor = make_uniq<PipelineExecutor>(context, *root_pipelines[root_pipeline_idx]);
-	root_pipeline_idx++;
-	return true;
-}
-
 void Executor::VerifyPipeline(Pipeline &pipeline) {
 	D_ASSERT(!pipeline.ToString().empty());
 	auto operators = pipeline.GetOperators();
@@ -287,9 +278,7 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// Resolve graph-dependent input modes after every pipeline and dependency has been constructed.
 		root_pipeline->GetMetaPipelines(to_schedule, true, true);
-		// Model the runtime-filter ordering edges under the same condition ScheduleRuntimeFilters uses below:
-		// this is the initial schedule, so only recursive CTEs disable them.
-		event_data.resolved_schedule = state.ResolveExternalInputs(to_schedule, recursive_ctes.empty());
+		event_data.resolved_schedule = state.ResolveExternalInputs(to_schedule);
 
 		profiler->Initialize(plan);
 		root_pipeline->Ready();
@@ -299,10 +288,6 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 			auto &rec_cte = rec_cte_ref.get().Cast<PhysicalRecursiveCTE>();
 			rec_cte.recursive_meta_pipeline->Ready();
 		}
-
-		// set root pipelines, i.e., all pipelines that end in the final sink
-		root_pipeline->GetPipelines(root_pipelines, false);
-		root_pipeline_idx = 0;
 
 		// number of 'PipelineCompleteEvent's is equal to the number of meta pipelines, so we have to set it here
 		total_pipelines = to_schedule.size();
@@ -385,7 +370,6 @@ void Executor::CancelTasks() {
 		rec_cte.recursive_meta_pipeline.reset();
 	}
 	pipelines.clear();
-	root_pipelines.clear();
 	to_be_rescheduled_tasks.clear();
 	events.clear();
 	// source states can reference the sink and operator states, so release those after the pipelines
@@ -667,7 +651,6 @@ QueryResultState Executor::FinishExecution() {
 		}
 	}
 	pipelines.clear();
-	NextExecutor();
 	if (HasError()) { // LCOV_EXCL_START
 		// an exception has occurred executing one of the pipelines
 		execution_result = QueryResultState::EXECUTION_ERROR;
@@ -681,10 +664,7 @@ void Executor::Reset() {
 	lock_guard<mutex> elock(executor_lock);
 	physical_plan = nullptr;
 	cancelled = false;
-	root_executor.reset();
-	root_pipelines.clear();
 	stateful_operators.clear();
-	root_pipeline_idx = 0;
 	completed_pipelines = 0;
 	total_pipelines = 0;
 	error_manager.Reset();

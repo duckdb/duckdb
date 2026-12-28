@@ -148,8 +148,6 @@ static LikeString LikeMatchFromRegex(duckdb_re2::RE2 &pattern) {
 				return ret;
 			}
 			break;
-		case duckdb_re2::kRegexpEmptyMatch:
-			break;
 		default:
 			// some other regexp op that doesn't have an equivalent to a like string
 			// return false;

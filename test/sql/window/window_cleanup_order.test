@@ -1,0 +1,58 @@
+# name: test/sql/window/window_cleanup_order.test
+# description: Window queries handle early exits, prepared statement reuse and execution errors
+# group: [window]
+
+require core_functions
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_window_mode='separate';
+
+# Stop fetching window results early with LIMIT.
+query I
+SELECT list(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM range(4) t(i) LIMIT 1;
+----
+[0, 1]
+
+# Reusing a prepared plan must recreate its execution states.
+statement ok
+PREPARE window_cleanup AS
+SELECT list(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM range(4) t(i) LIMIT 1;
+
+query I
+EXECUTE window_cleanup;
+----
+[0, 1]
+
+query I
+EXECUTE window_cleanup;
+----
+[0, 1]
+
+statement ok
+DEALLOCATE window_cleanup;
+
+# Check an error while projecting window results.
+statement error
+SELECT CASE WHEN i = 0 THEN error('window cleanup') ELSE i END,
+       list(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM range(4) t(i);
+----
+window cleanup
+
+# Check overflow during window aggregation and then run another query.
+statement error
+SELECT sum(i) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+FROM (VALUES (170141183460469231731687303715884105727::HUGEINT), (1::HUGEINT)) t(i);
+----
+Overflow in HUGEINT addition
+
+query I
+SELECT list(i) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)
+FROM range(4) t(i) LIMIT 1;
+----
+[0, 1]

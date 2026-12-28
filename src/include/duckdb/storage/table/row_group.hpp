@@ -46,6 +46,7 @@ struct PersistentRowGroupData;
 struct RowGroupPointer;
 struct TransactionData;
 class CollectionScanState;
+class ProjectedScanColumns;
 class TableFilter;
 class TableFilterSet;
 struct ColumnFetchState;
@@ -208,8 +209,11 @@ public:
 	//! skipped.
 	bool CheckZonemapSegments(CollectionScanState &state);
 	void Scan(ScanOptions options, CollectionScanState &state, DataChunk &result);
-	//! Verifies that scanned ENUM values are positions in the dictionary of their type
+	//! Verifies scanned values that require post-read validation (e.g. ENUM dictionary bounds)
 	static void VerifyScannedValues(const DataChunk &chunk);
+	//! Returns true if values of this type require post-read validation in VerifyScannedValues
+	static bool RequiresScannedValueVerification(LogicalTypeId type_id);
+	static bool RequiresScannedValueVerification(const LogicalType &type);
 	void Scan(CollectionScanState &state, DataChunk &result, TableScanType type);
 	//! Synchronously prefetches the blocks required to scan the next row_count rows
 	void PrefetchScanIO(CollectionScanState &state, idx_t row_count) const;
@@ -222,7 +226,8 @@ public:
 	//! Prepares the next eligible vector in the assigned range, idempotent, returns false when none remain
 	bool PrepareScan(ScanOptions options, CollectionScanState &state);
 	//! Processes the vector prepared by PrepareScan, clearing the prepared state when the vector is finished
-	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result);
+	void ProcessPreparedScan(ScanOptions options, CollectionScanState &state, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 
 	idx_t GetSelVector(ScanOptions options, CollectionScanState &state, idx_t max_count);
 
@@ -306,6 +311,7 @@ public:
 	void WriteRows(TransactionData transaction, DuckTableEntry &table_entry, idx_t vector_idx, idx_t base_row,
 	               const row_t ids[], idx_t count, row_t offset, bool is_update, WrittenRows &written);
 	RowVersionManager &GetOrCreateVersionInfo();
+	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 
 	// Serialization
 	static void Serialize(RowGroupPointer &pointer, Serializer &serializer, bool supports_per_column_writes);
@@ -337,7 +343,6 @@ private:
 	void FinishVector(CollectionScanState &state);
 	void InitializeAppendInternal(RowGroupAppendState &append_state);
 	optional_ptr<RowVersionManager> GetVersionInfo();
-	optional_ptr<RowVersionManager> GetVersionInfoIfLoaded() const;
 	shared_ptr<RowVersionManager> GetOrCreateVersionInfoPtr();
 
 	ColumnData &GetColumn(storage_t c) const;

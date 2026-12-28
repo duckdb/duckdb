@@ -23,22 +23,25 @@ struct TemplatedValidityData {
 	static constexpr const V MAX_ENTRY = V(~V(0));
 
 public:
-	inline explicit TemplatedValidityData(idx_t count) {
-		auto entry_count = EntryCount(count);
-		owned_data = make_unsafe_uniq_array_uninitialized<V>(entry_count);
-		for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
-			owned_data[entry_idx] = MAX_ENTRY;
-		}
+	inline explicit TemplatedValidityData(idx_t count)
+	    : entry_count(EntryCount(count)), owned_data(make_unsafe_uniq_array_uninitialized<V>(entry_count)) {
+		memset(owned_data.get(), 0xff, GetSize());
 	}
-	inline TemplatedValidityData(const V *validity_mask, idx_t count) {
+	inline TemplatedValidityData(const V *validity_mask, idx_t count)
+	    : entry_count(EntryCount(count)), owned_data(make_unsafe_uniq_array_uninitialized<V>(entry_count)) {
 		D_ASSERT(validity_mask);
-		auto entry_count = EntryCount(count);
-		owned_data = make_unsafe_uniq_array_uninitialized<V>(entry_count);
-		for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
-			owned_data[entry_idx] = validity_mask[entry_idx];
-		}
+		memcpy(owned_data.get(), validity_mask, GetSize());
 	}
 
+	V *GetData() {
+		return owned_data.get();
+	}
+	idx_t GetSize() const {
+		return entry_count * sizeof(V);
+	}
+
+private:
+	idx_t entry_count;
 	unsafe_unique_array<V> owned_data;
 
 public:
@@ -72,6 +75,18 @@ public:
 	}
 	inline explicit TemplatedValidityMask(V *ptr, idx_t capacity) : validity_mask(ptr), capacity(capacity) {
 	}
+	TemplatedValidityMask(const TemplatedValidityMask &other) {
+		Initialize(other);
+	}
+	TemplatedValidityMask &operator=(const TemplatedValidityMask &other) {
+		if (this != &other) {
+			Initialize(other);
+		}
+		return *this;
+	}
+	TemplatedValidityMask(TemplatedValidityMask &&) noexcept = default;
+	TemplatedValidityMask &operator=(TemplatedValidityMask &&) noexcept = default;
+
 	inline TemplatedValidityMask(const TemplatedValidityMask &original, idx_t count) {
 		Copy(original, count);
 	}
@@ -342,11 +357,14 @@ public:
 		return false;
 	}
 
+	idx_t GetDataSize() const {
+		return validity_mask ? ValidityMaskSize(capacity) : 0;
+	}
 	idx_t GetAllocationSize() const {
-		if (!validity_mask) {
-			return 0;
+		if (validity_data) {
+			return validity_data->GetSize();
 		}
-		return EntryCount(capacity) * sizeof(V);
+		return GetDataSize();
 	}
 
 public:
@@ -357,13 +375,25 @@ public:
 	}
 	inline void Initialize(const TemplatedValidityMask &other) {
 		validity_mask = other.validity_mask;
-		validity_data = other.validity_data;
+		if (validity_mask) {
+			validity_data = other.validity_data;
+		} else {
+			// An all-valid view does not need to hold on to the source's spare bitmap.
+			validity_data.reset();
+		}
 		capacity = other.capacity;
 	}
 	inline void Initialize(idx_t count) {
 		capacity = count;
-		validity_data = make_buffer<ValidityBuffer>(count);
-		validity_mask = validity_data->owned_data.get();
+		const auto bytes = ValidityMaskSize(count);
+		// A retained slice shares the bitmap. Acquire the last other owner's release before overwriting it.
+		if (!validity_mask && validity_data && bytes <= validity_data->GetSize() &&
+		    validity_data.use_count(std::memory_order_acquire) == 1) {
+			memset(validity_data->GetData(), 0xff, bytes);
+		} else {
+			validity_data = make_buffer<ValidityBuffer>(count);
+		}
+		validity_mask = validity_data->GetData();
 	}
 	inline void Initialize() {
 		Initialize(capacity);
@@ -375,7 +405,7 @@ public:
 			validity_mask = nullptr;
 		} else {
 			validity_data = make_buffer<ValidityBuffer>(other.validity_mask, count);
-			validity_mask = validity_data->owned_data.get();
+			validity_mask = validity_data->GetData();
 		}
 	}
 
@@ -397,8 +427,17 @@ public:
 	}
 
 public:
+	//! Reset the logical mask while retaining at most one vector-sized allocation for the next batch.
+	void ResetForCache(idx_t target_count) {
+		validity_mask = nullptr;
+		capacity = target_count;
+		if (validity_data && validity_data->GetSize() > STANDARD_MASK_SIZE) {
+			validity_data.reset();
+		}
+	}
 	DUCKDB_API void Resize(idx_t new_size);
 	DUCKDB_API idx_t Capacity() const;
+	//! Copy a contiguous range. The caller must ensure the destination cannot overwrite unread source bits.
 	DUCKDB_API void SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count);
 	DUCKDB_API void Slice(const ValidityMask &other, idx_t source_offset, idx_t count);
 	DUCKDB_API void CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
@@ -413,6 +452,9 @@ public:
 
 	void Write(WriteStream &writer, idx_t count);
 	void Read(ReadStream &reader, idx_t count);
+
+private:
+	bool CanCopyWordsFrom(const ValidityMask &other) const;
 };
 
 //===--------------------------------------------------------------------===//
@@ -498,36 +540,7 @@ struct ValidityArray {
 		SetValidUnsafe(row_idx);
 	}
 
-	inline void Pack(ValidityMask &mask, const idx_t count) const {
-		if (CannotHaveNull()) {
-			mask.Reset(count);
-			return;
-		}
-		mask.Initialize(count);
-
-		const auto entire_entries = count / ValidityMask::BITS_PER_VALUE;
-		const auto ragged = count % ValidityMask::BITS_PER_VALUE;
-		auto bits = mask.GetData();
-		idx_t row_idx = 0;
-		for (idx_t i = 0; i < entire_entries; ++i) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-		if (ragged) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ragged; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-	}
+	DUCKDB_API void Pack(ValidityMask &mask, idx_t count) const;
 
 private:
 	bool *validity_mask = nullptr;

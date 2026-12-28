@@ -69,7 +69,6 @@ void PositionalJoinGlobalState::InitializeScan() {
 }
 
 idx_t PositionalJoinGlobalState::Refill() {
-	// Use source_count (not source.size()) to avoid corruption from shared buffers after Reference+SetChildCardinality
 	if (source_offset >= source_count) {
 		if (!exhausted) {
 			source.Reset();
@@ -96,8 +95,13 @@ idx_t PositionalJoinGlobalState::Refill() {
 }
 
 idx_t PositionalJoinGlobalState::CopyData(DataChunk &output, const idx_t count, const idx_t col_offset) {
-	if (!source_offset && (source_count >= count || exhausted)) {
-		//	Fast track: aligned and has enough data
+	if (exhausted) {
+		// Fast track: RHS exhausted, fill output with NULL constants
+		for (idx_t i = 0; i < source.ColumnCount(); ++i) {
+			ConstantVector::SetNull(output.data[col_offset + i], count_t(count));
+		}
+	} else if (!source_offset && source_count == count) {
+		// Fast track: aligned and exact size match
 		for (idx_t i = 0; i < source.ColumnCount(); ++i) {
 			output.data[col_offset + i].Reference(source.data[i]);
 		}

@@ -46,6 +46,9 @@ public:
 		parameter_names = std::move(names);
 	}
 
+	//! The type of the vector that holds the captures in the argument slot of the lambda: a TUPLE of the captures
+	LogicalType GetCaptureType() const;
+
 	string ToString() const override;
 	bool Equals(const BaseExpression &other) const override;
 	unique_ptr<Expression> Copy() const override;
@@ -56,8 +59,9 @@ public:
 private:
 	//! The lambda expression that we'll use in the expression executor during execution
 	unique_ptr<Expression> lambda_expr;
-	//! Non-lambda constants, column references, and outer lambda parameters that we need to pass
-	//! into the execution chunk
+	//! The column references, parameters and outer lambda parameters that the lambda expression refers to. They
+	//! are evaluated in the scope of the function the lambda is passed to, which finds them as a TUPLE in the
+	//! argument slot of the lambda
 	vector<unique_ptr<Expression>> captures;
 	//! The number of lhs parameters of the lambda function
 	idx_t parameter_count;

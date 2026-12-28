@@ -115,8 +115,9 @@ BoundExpressionSQLExportState::PreserveCollation(const LogicalType &type, BoundE
 		return result;
 	}
 	if (type.id() == LogicalTypeId::VARCHAR) {
+		// COLLATE applies to plain strings, not to aliased types such as aggregate states
 		auto collation = StringType::GetCollation(type);
-		if (!collation.empty()) {
+		if (!collation.empty() && !type.HasAlias()) {
 			result.GetValue() = make_uniq<CollateExpression>(std::move(collation), std::move(result.GetValue()));
 		}
 	} else if (BoundExpressionSQLExportState::HasNestedCollation(type)) {
@@ -372,7 +373,7 @@ BoundExpressionSQLExportResult BoundExpressionSQLExportState::ExportCast(const B
 		return child;
 	}
 	if (expression.GetReturnType().IsAggregateState()) {
-		auto storage_type = expression.GetReturnType().WithAlias("").WithExtensionInfo(nullptr);
+		auto storage_type = ExportAggregateFunction::GetStateStorageType(expression.GetReturnType());
 		auto &source_type = expression.GetChildren()[0]->GetReturnType();
 		// the export reinterprets the storage value, which bypasses a registered cast to the aggregate state
 		if (BoundCastExpression::IsTryCast(expression) || !context.client_context ||
@@ -517,14 +518,11 @@ static bool IsRebindableCaseCast(optional_ptr<ClientContext> context, const Expr
 }
 
 static bool IsNoCaseKey(const Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+	if (!SQLExportHelpers::IsCollationKey(expr)) {
 		return false;
 	}
 	auto &call = expr.Cast<BoundFunctionExpression>();
-	auto &fun = call.Function();
-	return fun.GetCatalogName() == Identifier::SystemCatalog() &&
-	       fun.GetSchemaName() == CollationFunctions::GetSchema() && fun.GetName() == "nocase" &&
-	       call.GetChildren().size() == 1;
+	return call.Function().GetName() == "nocase" && call.GetChildren().size() == 1;
 }
 
 // Recover the argument of COLLATE nocase. After constant folding only the key survives:
