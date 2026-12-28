@@ -177,17 +177,23 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	}
 }
 
-void RadixPartitionedHashTable::InitializeScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
-                                                           const idx_t scheduled_workers) const {
+void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
+                                                       const idx_t scheduled_workers, bool rescheduled) const {
 	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
 	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (scheduled_workers != 1 || gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD ||
-	    gstate.active_threads != 0 || !gstate.contributions.empty() || gstate.external) {
+	if (gstate.active_threads != 0 || !gstate.contributions.empty() || gstate.external) {
+		return;
+	}
+	if (rescheduled) {
+		gstate.ResetConfigForNewIteration(context, scheduled_workers);
+		return;
+	}
+	if (scheduled_workers != 1 || gstate.sink_worker_count <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
 		return;
 	}
 
-	// Keep the original sink policy for arena-backed or opaque aggregate states.
-	// A missing spill plan only identifies inline states when every state can be described.
+	// Preserve the original sink policy for layouts with a spill plan
+	// or aggregates without suitable state serialization metadata.
 	if (gstate.spill_plan) {
 		return;
 	}
@@ -197,35 +203,12 @@ void RadixPartitionedHashTable::InitializeScheduledWorkers(ClientContext &contex
 		}
 	}
 
-	const auto previous_worker_count = gstate.sink_worker_count;
 	gstate.sink_worker_count = scheduled_workers;
 	gstate.config.ConfigureInitialWorkers();
 
 	const auto target_bits = MaxValue(gstate.config.GetRadixBits(), gstate.config.GetMaximumSinkRadixBits());
-	const auto required_reservation = gstate.CalculateMinimumReservation(target_bits);
-	const auto memory_budget = gstate.memory_limit / 10 * 8;
-
-	// The larger initial hash table must fit within the sink's memory budget.
-	// Otherwise retain the original configuration.
-	if (required_reservation > memory_budget) {
-		gstate.sink_worker_count = previous_worker_count;
-		gstate.config.ConfigureInitialWorkers();
-
-		return;
-	}
-
+	D_ASSERT(gstate.CalculateMinimumReservation(target_bits) <= gstate.minimum_reservation);
 	gstate.SetReservationFloor(context, target_bits);
-}
-
-void RadixPartitionedHashTable::AdjustScheduledWorkers(ClientContext &context, GlobalSinkState &gstate_p,
-                                                       const idx_t scheduled_workers) const {
-	auto &gstate = gstate_p.Cast<RadixHTGlobalSinkState>();
-	const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-	if (gstate.active_threads != 0 || !gstate.contributions.empty() || gstate.external) {
-		// data already flowed into this sink, so the configuration can no longer be replaced
-		return;
-	}
-	gstate.ResetConfigForNewIteration(context, scheduled_workers);
 }
 
 void RadixPartitionedHashTable::ResetLocalSinkState(ExecutionContext &context, GlobalSinkState &gstate_p,
@@ -438,6 +421,8 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 	}
 	if (!lstate.registered) {
 		gstate.active_threads++;
+		D_ASSERT(gstate.sink_worker_count == gstate.number_of_threads ||
+		         gstate.active_threads <= gstate.sink_worker_count);
 		lstate.registered = true;
 	}
 

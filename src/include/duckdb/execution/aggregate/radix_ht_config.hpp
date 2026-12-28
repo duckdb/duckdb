@@ -27,8 +27,9 @@ public:
 	explicit RadixHTConfig(RadixHTGlobalSinkState &sink);
 
 public:
-	//! Restart and observe the work performed by local sinks.
+	//! Configure partitioning for the initially scheduled sink workers.
 	void ConfigureInitialWorkers();
+	//! Restart and observe the work performed by local sinks.
 	void ResetForNewIteration(idx_t scheduled_workers);
 	//! Record local work before memory pressure can move rows out of the HT.
 	void ObserveMaterializedRows(LocalState &state, const GroupedAggregateHashTable &ht);
@@ -63,7 +64,7 @@ private:
 public:
 	//! Tuple width and initial hash table capacity.
 	const idx_t row_width;
-	idx_t sink_capacity;
+	const idx_t sink_capacity;
 
 	//! Maximum Sink radix bits (independent of threads)
 	static constexpr idx_t MAXIMUM_FINAL_SINK_RADIX_BITS = 8;

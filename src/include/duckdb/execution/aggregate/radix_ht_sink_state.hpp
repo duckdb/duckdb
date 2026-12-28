@@ -68,7 +68,7 @@ public:
 
 	//! Worker count and memory limits.
 	const idx_t number_of_threads;
-	//! Workers scheduled to feed this sink.
+	//! Configured thread count, refined for eligible single-worker sinks.
 	idx_t sink_worker_count;
 	const idx_t memory_limit;
 	const idx_t block_alloc_size;

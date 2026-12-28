@@ -378,7 +378,7 @@ void Pipeline::Schedule(shared_ptr<Event> &event) {
 		if (single_sink_producer) {
 			lock_guard<mutex> guard(sink->lock);
 			if (sink->sink_state) {
-				sink->sink_state->InitializeScheduledWorkers(GetClientContext(), 1);
+				sink->sink_state->AdjustScheduledWorkers(GetClientContext(), 1, false);
 			}
 		}
 		// could not parallelize this pipeline: push a sequential task instead

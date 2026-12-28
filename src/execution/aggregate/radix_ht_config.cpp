@@ -7,7 +7,7 @@ namespace duckdb {
 
 RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
     : sink(sink_p), row_width(sink.radix_ht.GetLayout().GetRowWidth()), sink_capacity(SinkCapacity()),
-      initial_sink_radix_bits(InitialSinkRadixBits(sink.sink_worker_count)), sink_radix_bits(initial_sink_radix_bits),
+      initial_sink_radix_bits(InitialSinkRadixBits(sink.number_of_threads)), sink_radix_bits(initial_sink_radix_bits),
       maximum_sink_radix_bits(MaximumSinkRadixBits()) {
 	static_assert(MAXIMUM_INITIAL_SINK_RADIX_BITS <= MAXIMUM_FINAL_SINK_RADIX_BITS,
 	              "Initial sink radix bits exceed the final limit");
@@ -16,8 +16,7 @@ RadixHTConfig::RadixHTConfig(RadixHTGlobalSinkState &sink_p)
 }
 
 void RadixHTConfig::ConfigureInitialWorkers() {
-	sink_capacity = SinkCapacity();
-	initial_sink_radix_bits = InitialSinkRadixBits(sink.sink_worker_count);
+	initial_sink_radix_bits = InitialSinkRadixBits(sink.number_of_threads);
 	sink_radix_bits = initial_sink_radix_bits;
 	maximum_sink_radix_bits = MaximumSinkRadixBits();
 }
@@ -198,7 +197,7 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 
 	// Compute number of bits, rounded down, at least as much as initial bits
 	const auto bits =
-	    MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits(sink.sink_worker_count));
+	    MaxValue(RadixPartitioning::RadixBits(max_partitions) - 1, InitialSinkRadixBits(sink.number_of_threads));
 
 	// Avoid returning 0 or underflowed bits
 	if (max_partitions == 0 || bits == 0) {
@@ -211,7 +210,7 @@ idx_t RadixHTConfig::ExternalRadixBits(const bool dynamic) const {
 
 idx_t RadixHTConfig::MaximumSinkRadixBits() const {
 	if (sink.sink_worker_count <= GROW_STRATEGY_THREAD_THRESHOLD) {
-		return InitialSinkRadixBits(sink.sink_worker_count); // Don't repartition unless we go external
+		return InitialSinkRadixBits(sink.number_of_threads); // Don't repartition unless we go external
 	}
 	// If rows are very wide we have to reduce the number of partitions, otherwise cache misses get out of hand
 	idx_t bits = DConstants::INVALID_INDEX;
@@ -231,7 +230,7 @@ idx_t RadixHTConfig::MaximumSinkRadixBits() const {
 }
 
 idx_t RadixHTConfig::SinkCapacity() const {
-	if (sink.sink_worker_count <= GROW_STRATEGY_THREAD_THRESHOLD) {
+	if (sink.number_of_threads <= GROW_STRATEGY_THREAD_THRESHOLD) {
 		// Grow strategy, start off a bit bigger
 		return 262144;
 	}

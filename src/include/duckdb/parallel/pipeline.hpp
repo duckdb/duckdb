@@ -140,9 +140,6 @@ class Pipeline : public enable_shared_from_this<Pipeline> {
 	friend class PipelineBuildState;
 	friend class MetaPipeline;
 
-	//! Whether this pipeline is the only producer of its sink.
-	bool single_sink_producer = false;
-
 public:
 	explicit Pipeline(Executor &execution_context);
 
@@ -303,6 +300,9 @@ private:
 	//! The reason is that when we start a new pipeline we insert the current minimum batch index as a placeholder
 	//! Which leads to duplicate entries in the set of active batch indexes
 	multiset<idx_t> batch_indexes;
+
+	//! Whether this pipeline is the only producer of its sink.
+	bool single_sink_producer = false;
 
 private:
 	void RemoveDependency(const shared_ptr<Pipeline> &pipeline);

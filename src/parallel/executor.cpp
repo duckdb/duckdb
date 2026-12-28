@@ -297,16 +297,10 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// Only refine initial sink scheduling for non-recursive queries.
 		if (recursive_ctes.empty()) {
-			reference_map_t<PhysicalOperator, idx_t> producer_counts;
-			for (auto &pipeline : pipelines) {
-				auto sink = pipeline->GetSink();
-				if (sink) {
-					producer_counts[*sink]++;
+			for (auto &meta_pipeline : to_schedule) {
+				if (meta_pipeline->GetSink() && meta_pipeline->GetPipelineCount() == 1) {
+					meta_pipeline->GetBasePipeline()->single_sink_producer = true;
 				}
-			}
-			for (auto &pipeline : pipelines) {
-				auto sink = pipeline->GetSink();
-				pipeline->single_sink_producer = sink && producer_counts[*sink] == 1;
 			}
 		}
 		for (auto &pipeline : pipelines) {

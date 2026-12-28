@@ -51,6 +51,10 @@ public:
 
 	//! Get the initial pipeline of this MetaPipeline
 	shared_ptr<Pipeline> &GetBasePipeline();
+	//! Get the number of pipelines sharing this sink.
+	idx_t GetPipelineCount() const {
+		return pipelines.size();
+	}
 	//! Get the pipelines of this MetaPipeline
 	void GetPipelines(vector<shared_ptr<Pipeline>> &result, bool recursive);
 	//! Get the MetaPipeline children of this MetaPipeline

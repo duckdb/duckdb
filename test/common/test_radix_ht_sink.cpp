@@ -148,6 +148,44 @@ public:
 	unsafe_vector<idx_t> filter;
 };
 
+TEST_CASE("Sequential aggregate sinks preserve initial sizing", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4, "count(*)");
+	auto &global = fixture.Global();
+	if (global.number_of_threads <= RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		return;
+	}
+
+	const auto initial_workers = global.sink_worker_count;
+	const auto initial_capacity = global.config.sink_capacity;
+	const auto initial_bits = global.config.GetRadixBits();
+	const auto initial_reservation = global.minimum_reservation.load();
+
+	REQUIRE(initial_workers == global.number_of_threads);
+
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 2, false);
+	REQUIRE(global.sink_worker_count == initial_workers);
+
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == 1);
+	REQUIRE(global.config.sink_capacity == initial_capacity);
+	REQUIRE(global.config.GetRadixBits() == initial_bits);
+	REQUIRE(global.config.GetMaximumSinkRadixBits() >= initial_bits);
+	REQUIRE(global.minimum_reservation.load() <= initial_reservation);
+}
+
+TEST_CASE("Sequential scheduling preserves spillable aggregate state policy", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("512MB", true, LogicalType::VARCHAR, 4);
+	auto &global = fixture.Global();
+	const auto initial_workers = global.sink_worker_count;
+	const auto initial_reservation = global.minimum_reservation.load();
+
+	REQUIRE(global.spill_plan != nullptr);
+
+	fixture.radix->AdjustScheduledWorkers(*fixture.con.context, *fixture.global, 1, false);
+	REQUIRE(global.sink_worker_count == initial_workers);
+	REQUIRE(global.minimum_reservation.load() == initial_reservation);
+}
+
 static idx_t PublishedNativeCount(RadixHTGlobalSinkState &global) {
 	idx_t count = 0;
 	for (auto &input : global.contributions) {

@@ -77,9 +77,9 @@ public:
 		GlobalSinkState::Reset(context);
 	}
 
-	void AdjustRescheduledWorkers(ClientContext &context, idx_t scheduled_workers) override {
-		if (op.distinct.sink_state) {
-			op.distinct.sink_state->AdjustRescheduledWorkers(context, scheduled_workers);
+	void AdjustScheduledWorkers(ClientContext &context, idx_t scheduled_workers, bool rescheduled) override {
+		if (rescheduled && op.distinct.sink_state) {
+			op.distinct.sink_state->AdjustScheduledWorkers(context, scheduled_workers, rescheduled);
 		}
 	}
 };
