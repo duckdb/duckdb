@@ -240,6 +240,8 @@ public:
 	FullLinePosition current_line_position;
 	//! Used for CSV line reconstruction on flushed errors, one entry per row of the result
 	vector<FullLinePosition> line_positions_per_row;
+	//! The number of the line of each row of the result, counted from the start of the boundary
+	vector<idx_t> line_numbers_per_row;
 	bool added_last_line = false;
 	bool quoted_new_line = false;
 
