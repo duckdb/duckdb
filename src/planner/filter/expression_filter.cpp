@@ -753,7 +753,7 @@ static optional_ptr<const BaseStatistics> TryGetFilterStats(optional_ptr<ClientC
 unique_ptr<BaseStatistics> ExpressionFilter::TryGetExpressionStatistics(ClientContext &context, const Expression &expr,
                                                                         array_ptr<const BaseStatistics> input_stats) {
 	vector<unique_ptr<BaseStatistics>> owned_stats;
-	auto result = TryGetFilterStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
+	auto result = TryGetExpressionStats(&context, expr, FilterStatisticsView(input_stats), owned_stats);
 	return result ? result->ToUnique() : nullptr;
 }
 
