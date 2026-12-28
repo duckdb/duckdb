@@ -120,6 +120,7 @@
         "test/sql/aggregate/aggregates/test_bitstring_agg_small_types.test",
         "test/issues/general/test_5072.test",
         "test/sql/aggregate/aggregates/arg_min_max_n_tpch.test",
+        "test/sql/aggregate/aggregates/arg_min_max_n_tpch_scale.test_slow",
         "test/sql/aggregate/aggregates/minmax_n_fallible.test",
         "test/sql/aggregate/aggregates/bitstring_agg_empty.test",
         "test/sql/aggregate/aggregates/bitstring_agg_memory_limit.test",
