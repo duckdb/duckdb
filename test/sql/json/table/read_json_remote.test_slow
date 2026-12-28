@@ -1,0 +1,22 @@
+# name: test/sql/json/table/read_json_remote.test_slow
+# description: Read json files straight to columnar data
+# group: [table]
+
+require json
+
+require httpfs
+
+query II
+select * from read_json_auto('https://blobs.duckdb.org/duckdb-data/example_rn.ndjson');
+----
+1	O Brother, Where Art Thou?
+2	Home for the Holidays
+3	The Firm
+4	Broadcast News
+5	Raising Arizona
+
+# Verify the remote JSON file is in the cache
+query I
+select count(*) from duckdb_external_file_cache() where path like '%example_rn.ndjson%';
+----
+1
