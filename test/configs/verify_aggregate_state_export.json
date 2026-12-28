@@ -29,6 +29,7 @@
         "test/optimizer/domain_lineage_plan.test",
         "test/optimizer/join_to_semi_join.test",
         "test/optimizer/join_to_semi_join_adversarial.test",
+        "test/optimizer/join_to_semi_join_adversarial_matrix.test_slow",
         "test/optimizer/deliminator.test",
         "test/optimizer/deliminator_tpch.test_slow",
         "test/optimizer/pushdown/filter_cannot_pushdown.test",
