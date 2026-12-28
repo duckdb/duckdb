@@ -72,6 +72,7 @@
         "test/sql/alter/add_col/test_add_col_stats.test",
         "test/sql/alter/add_col/test_add_col_distinct_stats.test",
         "test/sql/copy/return_stats.test",
+        "test/sql/copy/return_stats_matrix.test_slow",
         "test/sql/copy/parquet/parquet_stats.test",
         "test/sql/copy/parquet/writer/parquet_write_decimals.test",
         "test/sql/copy/parquet/shredded_variant_stats.test",
