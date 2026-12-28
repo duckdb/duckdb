@@ -1,4 +1,4 @@
-# name: test/sql/order/order_merge_byte_partitions.test
+# name: test/sql/order/order_merge_byte_partitions.test_slow
 # description: Merge uneven payload partitions with a partial final vector
 # group: [order]
 
