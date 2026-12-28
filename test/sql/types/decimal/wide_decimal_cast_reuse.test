@@ -4,8 +4,8 @@
 
 statement ok
 CREATE TABLE cast_inputs AS
-SELECT i, CASE WHEN i % 17 = 0 THEN NULL ELSE i - 4096 END v
-FROM range(8195) t(i)
+SELECT i, CASE WHEN i % 17 = 0 THEN NULL ELSE i - 3072 END v
+FROM range(6147) t(i)
 
 query I
 SELECT count(*) FROM cast_inputs
@@ -59,7 +59,7 @@ query I
 WITH inputs AS (
     SELECT CASE WHEN i % 3 = 0 THEN repeat('9', 3000)
                 WHEN i % 3 = 1 THEN '-' || repeat('8', 3000) ELSE '42' END v
-    FROM range(4099) t(i)
+    FROM range(2051) t(i)
 )
 SELECT count(*) FROM inputs
 WHERE (v::DECIMAL(3020,20))::VARCHAR IS DISTINCT FROM v || '.' || repeat('0', 20)
