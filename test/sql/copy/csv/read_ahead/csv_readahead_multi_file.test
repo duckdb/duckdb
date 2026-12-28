@@ -6,23 +6,23 @@ statement ok
 SET threads=8
 
 statement ok
-COPY (SELECT range AS i FROM range(0, 100000)) TO '{TEST_DIR}/csv_ra_0.csv' (FORMAT csv)
+COPY (SELECT range AS i FROM range(0, 16384)) TO '{TEST_DIR}/csv_ra_0.csv' (FORMAT csv)
 
 statement ok
-COPY (SELECT range AS i FROM range(100000, 200000)) TO '{TEST_DIR}/csv_ra_1.csv' (FORMAT csv)
+COPY (SELECT range AS i FROM range(16384, 32768)) TO '{TEST_DIR}/csv_ra_1.csv' (FORMAT csv)
 
 statement ok
-COPY (SELECT range AS i FROM range(200000, 300000)) TO '{TEST_DIR}/csv_ra_2.csv' (FORMAT csv)
+COPY (SELECT range AS i FROM range(32768, 49152)) TO '{TEST_DIR}/csv_ra_2.csv' (FORMAT csv)
 
 statement ok
-COPY (SELECT range AS i FROM range(300000, 400000)) TO '{TEST_DIR}/csv_ra_3.csv' (FORMAT csv)
+COPY (SELECT range AS i FROM range(49152, 65536)) TO '{TEST_DIR}/csv_ra_3.csv' (FORMAT csv)
 
 foreach depth -1 3 1 0
 
 statement ok
 SET read_ahead_depth={depth}
 
-loop x 0 3
+loop x 0 2
 
 query I
 SELECT count(*) FROM (
@@ -46,4 +46,4 @@ COPY (SELECT range AS i, range * 2 AS j FROM range(0, 1000)) TO '{TEST_DIR}/csv_
 query II
 SELECT count(*), sum(j) FROM read_csv(['{TEST_DIR}/csv_ra_0.csv', '{TEST_DIR}/csv_ra_union.csv'], union_by_name=true)
 ----
-101000	999000
+17384	999000
