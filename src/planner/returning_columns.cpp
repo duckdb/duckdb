@@ -19,8 +19,9 @@ vector<LogicalType> ReturningColumns::GetTypes(const TableCatalogEntry &table) c
 	return types;
 }
 
-const vector<column_t> &ReturningColumns::GetGeneratedForSerialization(Serializer &serializer) const {
-	if (!generated.empty() && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+const vector<column_t> &ReturningColumns::GetGeneratedForSerialization(Serializer &serializer,
+                                                                       bool generated_old) const {
+	if ((generated_old || !generated.empty()) && !serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
 		throw SerializationException(
 		    "A bound plan returning generated columns requires storage version v2.1.0 or newer");
 	}

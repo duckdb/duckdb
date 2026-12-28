@@ -51,6 +51,7 @@ public:
 
 	idx_t EstimateCardinality(ClientContext &context) override;
 	string GetName() const override;
+	bool HasGeneratedOldColumns() const;
 
 	DUCKDB_API static void BindExtraColumns(TableCatalogEntry &table, LogicalGet &get, LogicalProjection &proj,
 	                                        LogicalUpdate &update, physical_index_set_t &bound_columns,

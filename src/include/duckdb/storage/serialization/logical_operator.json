@@ -1010,7 +1010,7 @@
         "id": 209,
         "name": "returning_generated_columns",
         "type": "vector<column_t>",
-        "serialize_property": "returning.GetGeneratedForSerialization(serializer)",
+        "serialize_property": "returning.GetGeneratedForSerialization(serializer, HasGeneratedOldColumns())",
         "deserialize_property": "returning.generated"
       }
     ],

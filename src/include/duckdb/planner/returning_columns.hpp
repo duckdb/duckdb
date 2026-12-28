@@ -22,7 +22,7 @@ struct ReturningColumns {
 
 	idx_t ColumnCount(const TableCatalogEntry &table) const;
 	vector<LogicalType> GetTypes(const TableCatalogEntry &table) const;
-	const vector<column_t> &GetGeneratedForSerialization(Serializer &serializer) const;
+	const vector<column_t> &GetGeneratedForSerialization(Serializer &serializer, bool generated_old = false) const;
 };
 
 } // namespace duckdb

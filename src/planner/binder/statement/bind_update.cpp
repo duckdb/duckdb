@@ -122,8 +122,16 @@ void Binder::BindRowIdColumns(TableCatalogEntry &table, LogicalGet &get, vector<
 
 static void BindOldRowCapture(const TriggerTransition &transition, LogicalGet &get, LogicalProjection &proj,
                               LogicalUpdate &update) {
-	// Capture the same logical values used by WHERE and SET, preserving the transition schema.
-	for (auto &column : transition.table.GetColumns().Logical()) {
+	// Keep the stored OLD layout unless a reader needs a generated value.
+	auto &columns = transition.table.GetColumns();
+	bool include_generated = false;
+	for (auto &column : columns.Logical()) {
+		if (column.Generated() && transition.old_requested[column.Oid()]) {
+			include_generated = true;
+			break;
+		}
+	}
+	for (auto &column : include_generated ? columns.Logical() : columns.Physical()) {
 		update.old_row_columns.push_back(proj.expressions.size());
 		if (column.Generated() && !transition.old_requested[column.Oid()]) {
 			proj.expressions.push_back(make_uniq<BoundConstantExpression>(Value(column.Type())));
@@ -225,13 +233,17 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 		if (update->capture_old_rows) {
 			auto &names = transition->old_names;
 			auto &projection = returning_result.plan->Cast<LogicalProjection>();
-			auto offset = update->returning.ColumnCount(table);
+			auto old_slot = update->returning.ColumnCount(table);
+			const bool include_generated = update->HasGeneratedOldColumns();
 			D_ASSERT(names.size() == returning_result.types.size());
 			for (auto &column : table.GetColumns().Logical()) {
 				auto &name = names[column.Oid()];
-				auto slot = ProjectionIndex(offset + column.Oid());
-				projection.expressions.push_back(
-				    make_uniq<BoundColumnRefExpression>(name, column.Type(), ColumnBinding(update_table_index, slot)));
+				if (column.Generated() && !include_generated) {
+					projection.expressions.push_back(make_uniq<BoundConstantExpression>(Value(column.Type())));
+				} else {
+					auto binding = ColumnBinding(update_table_index, ProjectionIndex(old_slot++));
+					projection.expressions.push_back(make_uniq<BoundColumnRefExpression>(name, column.Type(), binding));
+				}
 				returning_result.names.push_back(name);
 				returning_result.types.push_back(column.Type());
 			}

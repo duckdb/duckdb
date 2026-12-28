@@ -32,14 +32,15 @@ vector<ColumnBinding> LogicalUpdate::GetColumnBindings() {
 	return {ColumnBinding(table_index, ProjectionIndex(0))};
 }
 
+bool LogicalUpdate::HasGeneratedOldColumns() const {
+	return old_row_columns.size() > table.GetColumns().PhysicalColumnCount();
+}
+
 void LogicalUpdate::ResolveTypes() {
 	if (return_chunk) {
 		types = returning.GetTypes(table);
 		if (capture_old_rows) {
-			// Older plans capture only the stored columns.
-			auto old_types = old_row_columns.size() == table.GetColumns().PhysicalColumnCount()
-			                     ? table.GetTypes()
-			                     : table.GetColumns().GetColumnTypes();
+			auto old_types = HasGeneratedOldColumns() ? table.GetColumns().GetColumnTypes() : table.GetTypes();
 			D_ASSERT(old_types.size() == old_row_columns.size());
 			types.insert(types.end(), old_types.begin(), old_types.end());
 		}

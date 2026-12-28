@@ -69,3 +69,42 @@ query II
 SELECT k, v FROM t;
 ----
 1	7
+
+# An OLD transition table needs the stored layout when no generated values are requested.
+statement ok
+CREATE TABLE audit(k INTEGER, v INTEGER);
+
+statement ok
+CREATE TRIGGER stored_old AFTER UPDATE ON t REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT k, v FROM o;
+
+statement ok
+UPDATE t SET v = 8;
+
+query II
+FROM audit;
+----
+1	7
+
+# A generated OLD value requires the extended layout even without a RETURNING clause.
+statement ok
+CREATE TRIGGER generated_old AFTER UPDATE ON t REFERENCING OLD TABLE AS o
+FOR EACH STATEMENT INSERT INTO audit SELECT k, h FROM o;
+
+statement error
+UPDATE t SET v = 9;
+----
+returning generated columns requires storage version v2.1.0
+
+statement ok
+SET storage_compatibility_version = 'v2.1.0';
+
+statement ok
+UPDATE t SET v = 10;
+
+query II rowsort
+FROM audit;
+----
+1	18
+1	7
+1	8
