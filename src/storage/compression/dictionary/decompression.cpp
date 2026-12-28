@@ -147,16 +147,21 @@ void CompressedStringScanState::InitializeDictionary(ColumnSegment &segment) {
 	ValidateIndexBuffer();
 
 	dictionary = DictionaryVector::CreateReusableDictionary(segment.GetType(), layout.index_buffer.size());
-	// The strings below borrow bytes from the block, and the dictionary can outlive this scan state's own pin.
-	auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
-	StringVector::AddHandle(dictionary->data, buffer_manager.Pin(segment.GetBlockHandle()));
 	auto dict_child_data = FlatVector::Writer<string_t>(dictionary->data, layout.index_buffer.size());
 	// A separate validity scan can mark a row selecting index zero valid, so initialize its string slot.
 	dict_child_data.WriteStringRef(string_t(nullptr, 0));
 	FlatVector::SetNull(dictionary->data, 0, true);
+	uint32_t max_string_length = 0;
 	for (idx_t i = 1; i < layout.index_buffer.size(); i++) {
 		const auto str_len = GetStringLength(i);
+		max_string_length = MaxValue(max_string_length, str_len);
 		dict_child_data.WriteStringRef(FetchStringFromDict(layout.index_buffer[i], str_len));
+	}
+	if (max_string_length > string_t::INLINE_LENGTH) {
+		// Out-of-line strings borrow bytes from the block, and the dictionary can outlive this scan state's own pin.
+		// Inlined strings carry their bytes, so an all-inlined dictionary leaves the block evictable.
+		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+		StringVector::AddHandle(dictionary->data, buffer_manager.Pin(segment.GetBlockHandle()));
 	}
 }
 
@@ -228,7 +233,7 @@ void CompressedStringScanState::ScanToFlatVector(Vector &result, idx_t result_of
 		ThrowDictionaryIndexOutOfRange();
 	}
 	if (string_scan_type != StringScanType::COPY_STRINGS && dictionary) {
-		// referenced bytes live in the segment's block; the dictionary owns a pin on it
+		// the referenced bytes live in the segment's block, which the dictionary pins when any string is out of line
 		StringVector::AddHeapReference(result, dictionary->data);
 	}
 }

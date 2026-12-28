@@ -145,10 +145,6 @@ public:
 		return block;
 	}
 
-	const shared_ptr<BlockHandle> &GetBlockHandle() const {
-		return block;
-	}
-
 	void VisitBlockIds(BlockIdVisitor &visitor) const;
 
 	const BaseStatistics &GetStats() const {
