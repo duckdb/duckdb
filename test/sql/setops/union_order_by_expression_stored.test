@@ -1,0 +1,36 @@
+# name: test/sql/setops/union_order_by_expression_stored.test
+# description: ORDER BY expressions of a set operation inside a stored view or trigger
+# group: [setops]
+
+# deciding where an expression is evaluated does not add a dependency
+statement ok
+ATTACH '{TEST_DIR}/union_order_by_expression.db' AS stored (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE stored.inserted(i INTEGER)
+
+statement ok
+CREATE TABLE stored.log(a INTEGER, b VARCHAR)
+
+statement ok
+CREATE TABLE stored.spare(y INTEGER)
+
+statement ok
+CREATE MACRO stored.reads_spare(x INTEGER) AS x + 1, (x VARCHAR) AS (SELECT max(y) FROM stored.spare)
+
+statement ok
+CREATE TRIGGER trg AFTER INSERT ON stored.inserted FOR EACH STATEMENT
+INSERT INTO stored.log SELECT 100 AS a, '1' AS b UNION ALL SELECT stored.reads_spare(b), '20' FROM (VALUES (1)) v(b) ORDER BY stored.reads_spare(b)
+
+statement ok
+DROP TABLE stored.spare
+
+# ... or a requirement on the storage version
+statement ok
+CREATE TEMP MACRO empty_name(x INTEGER) AS x + 1, (x VARCHAR) AS ({'': 1})['']
+
+statement ok
+CREATE VIEW stored.v AS SELECT 100 AS a, '1' AS b UNION ALL SELECT empty_name(b), '20' FROM (VALUES (1)) t(b) ORDER BY empty_name(b)
+
+statement ok
+DETACH stored

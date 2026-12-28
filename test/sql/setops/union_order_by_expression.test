@@ -652,3 +652,43 @@ SELECT (
 ----
 [2, 100]
 [2, 100]
+
+# a common table expression that is already in use can be read
+query II
+WITH c AS (SELECT 1 AS y)
+SELECT 100 AS a, 1 AS b UNION ALL SELECT b + (SELECT max(y) FROM c), 20 FROM (VALUES (1)) t(b) ORDER BY b + (SELECT max(y) FROM c)
+----
+100	1
+2	20
+
+# deciding where an expression is evaluated does not set the type of a prepared statement parameter
+statement ok
+PREPARE param AS SELECT 100 AS a, 'q' AS b UNION ALL SELECT x + coalesce(b, $1), 'z' FROM (VALUES (1, 2)) t(b, x) ORDER BY x + coalesce(b, $1)
+
+query I
+SELECT result_types FROM duckdb_prepared_statements() WHERE name = 'param'
+----
+[INTEGER, VARCHAR]
+
+query II
+EXECUTE param(5)
+----
+3	z
+100	q
+
+# ... or a write to a database
+statement ok
+CREATE SEQUENCE seq_read_only
+
+statement ok
+BEGIN TRANSACTION READ ONLY
+
+query II
+WITH MACRO f(x) AS x + nextval('seq_read_only')
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b)
+----
+2	20
+100	1
+
+statement ok
+COMMIT

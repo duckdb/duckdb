@@ -132,7 +132,8 @@ enum class BindingMode : uint8_t {
 enum class BinderType : uint8_t {
 	REGULAR_BINDER,
 	VIEW_BINDER,
-	//! Binds an expression only to see if it binds, the result is discarded: it cannot change enclosing queries or CTEs
+	//! Binds an expression only to see if it binds, the result is discarded: it cannot change enclosing queries or
+	//! CTEs, has its own copy of the global binder state, and does not report catalog lookups
 	TRIAL_BINDER
 };
 
@@ -253,6 +254,11 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
+	//! The copy of the parameters that "parameters" refers to, in the state of a trial binder
+	unique_ptr<BoundParameterMap> trial_parameters;
+
+	//! Create the state of a trial binder: it starts from this state, and changes to it are discarded with the trial
+	shared_ptr<GlobalBinderState> CreateTrialState() const;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.

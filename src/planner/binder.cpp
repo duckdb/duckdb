@@ -26,6 +26,7 @@
 #include "duckdb/parser/statement/list.hpp"
 #include "duckdb/parser/tableref/list.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/planner/bound_parameter_map.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -60,6 +61,27 @@ shared_ptr<Binder> Binder::CreateBinder(ClientContext &context, optional_ptr<Bin
 	return shared_ptr<Binder>(new Binder(context, parent ? parent->shared_from_this() : nullptr, binder_type));
 }
 
+shared_ptr<GlobalBinderState> GlobalBinderState::CreateTrialState() const {
+	auto result = make_shared_ptr<GlobalBinderState>();
+	result->bound_tables = bound_tables;
+	result->prop = prop;
+	result->mode = mode;
+	// the extracted table names, the replacement scans and the using column sets are only added to: these start empty
+	if (parameters) {
+		result->trial_parameters = parameters->Copy();
+		result->parameters = *result->trial_parameters;
+	}
+	result->statement_parameters = statement_parameters;
+	result->trigger_expanded_tables = trigger_expanded_tables;
+	result->trigger_old_capture = trigger_old_capture;
+	result->trigger_old_capture_cte_names = trigger_old_capture_cte_names;
+	result->scoped_macro_barriers = scoped_macro_barriers;
+	result->trigger_creation_table = trigger_creation_table;
+	result->trigger_creation_name = trigger_creation_name;
+	result->extracts_empty_member_name = extracts_empty_member_name;
+	return result;
+}
+
 Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType binder_type)
     : context(context), bind_context(*this), parent(std::move(parent_p)), binder_type(binder_type),
       global_binder_state(parent ? parent->global_binder_state : make_shared_ptr<GlobalBinderState>()),
@@ -67,6 +89,11 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 	IncreaseDepth();
 	if (parent) {
 		entry_retriever.Inherit(parent->entry_retriever);
+		if (binder_type == BinderType::TRIAL_BINDER) {
+			// nothing the trial binds is kept, so it does not add properties, parameter types or dependencies
+			global_binder_state = parent->global_binder_state->CreateTrialState();
+			entry_retriever.SetCallback(nullptr);
+		}
 		inside_subquery = parent->inside_subquery;
 
 		// We have to inherit macro and lambda parameter bindings and from the parent binder, if there is a parent.
