@@ -301,7 +301,8 @@ private:
 	//! Created only by UpdateInternal; never reset during this column's lifetime.
 	unique_ptr<UpdateSegment> updates;
 	//! Bit (vector_index mod 64) is set with release semantics after update info exists, and is never cleared.
-	//! Readers acquire-load this mask: a non-zero bit guarantees updates is initialized, and UpdateSegment locks itself.
+	//! Readers acquire-load this mask: a non-zero bit guarantees updates is initialized, and UpdateSegment locks
+	//! itself.
 	atomic<uint64_t> updated_vectors {0};
 
 protected:
