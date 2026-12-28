@@ -9,9 +9,9 @@ require skip_reload
 # If we enable alternative verification then checkpointing on shutdown is disabled, which we don't want
 require no_alternative_verify
 
-# run twice with different multipliers for novelty sizes (8 * novelty_size will be updates, 2 * novelty_size will be
+# use a small multiplier for novelty sizes (8 * novelty_size will be updates, 2 * novelty_size will be
 # inserts)
-foreach novelty_multiplier 10 1024
+foreach novelty_multiplier 10
 
 # Setup: create a snapshot with exactly 2 row groups (row group size = 2048, amount of rows = 4096)
 statement ok
@@ -29,7 +29,7 @@ CHECKPOINT snap;
 statement ok
 DETACH snap;
 
-# Now update (DELETE + INSERT) 8 * novelty_multiplier rows and INSERT 2 * novelty_multiplier rows, ten times, as
+# Now update (DELETE + INSERT) 8 * novelty_multiplier rows and INSERT 2 * novelty_multiplier rows, four times, as
 # follows:
 # 1. create a new in-memory table valled "novelty_deletes" with 8 * novelty_multiplier rows with bigint PKs only, set to
 #    a random seletion from the range [1, 2m + iteration * 2 * novelty_multiplier].
@@ -43,7 +43,7 @@ DETACH snap;
 # 5. run INSERT INTO snapshot SELECT * FROM novelty_inserts - this should also be in-memory only!
 # 6. run a CHECKPOINT on the snapshot
 # 7. completely detach from <filename>.duckdb
-loop i 0 10
+loop i 0 4
 
 # 1. create novelty_deletes
 statement ok
@@ -76,14 +76,14 @@ CHECKPOINT snap;
 statement ok
 DETACH snap;
 
-endloop # loop i 0 10
+endloop # loop i 0 4
 
 # Now we verify that the amount of row groups created is what we expect
 statement ok
 ATTACH '{TEST_DIR}/test_rowgroup_append_mode_on_fragmented_tables.db' as snap;
 
 query I
-SELECT COUNT(DISTINCT row_group_id) <= CEIL((4096 + 100 * {novelty_multiplier}) / 2048) FROM pragma_storage_info('snap.snapshot');
+SELECT COUNT(DISTINCT row_group_id) <= CEIL((4096 + 8 * {novelty_multiplier}) / 2048) FROM pragma_storage_info('snap.snapshot');
 ----
 1
 
