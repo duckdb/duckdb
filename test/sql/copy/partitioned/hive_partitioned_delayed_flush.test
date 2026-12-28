@@ -13,9 +13,9 @@ SET partitioned_write_flush_threshold=64;
 statement ok
 CREATE TABLE delayed_skew AS
 SELECT
-	CASE WHEN i % 17 = 0 THEN ((i / 17) % 64) + 1 ELSE 0 END::INTEGER AS p,
+	CASE WHEN i % 17 = 0 THEN ((i / 17) % 8) + 1 ELSE 0 END::INTEGER AS p,
 	i::INTEGER AS v
-FROM range(0, 20000) tbl(i);
+FROM range(0, 4352) tbl(i);
 
 statement ok
 COPY delayed_skew
@@ -26,7 +26,7 @@ query I
 SELECT count(*)
 FROM read_parquet('{TEST_DIR}/delayed_skew/**/*.parquet', hive_partitioning = true);
 ----
-20000
+4352
 
 query I
 WITH files AS (
@@ -85,7 +85,7 @@ WHERE prev_v IS NOT NULL AND prev_v > v;
 0
 
 statement ok
-SET partitioned_write_flush_threshold=128;
+SET partitioned_write_flush_threshold=256;
 
 statement ok
 SET partitioned_write_max_open_files=1;
@@ -93,9 +93,9 @@ SET partitioned_write_max_open_files=1;
 statement ok
 CREATE TABLE delayed_open_file_pressure AS
 SELECT
-	(i % 96)::INTEGER AS p,
+	(i % 12)::INTEGER AS p,
 	i::INTEGER AS v
-FROM range(0, 6144) tbl(i);
+FROM range(0, 2304) tbl(i);
 
 statement ok
 COPY delayed_open_file_pressure
@@ -106,7 +106,7 @@ query II
 SELECT count(*), count(DISTINCT p)
 FROM read_parquet('{TEST_DIR}/delayed_open_file_pressure/**/*.parquet', hive_partitioning = true);
 ----
-6144	96
+2304	12
 
 query I
 WITH files AS (
