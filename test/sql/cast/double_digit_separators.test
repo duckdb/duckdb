@@ -1,0 +1,55 @@
+# name: test/sql/cast/double_digit_separators.test
+# description: Underscores in text that is cast to DOUBLE and FLOAT
+# group: [cast]
+
+# an underscore behind eight or sixteen digits of the fraction
+query IIII
+SELECT '0.12345678_9'::DOUBLE, '0.1234567812345678_9'::DOUBLE, '0.12345678_12345678'::DOUBLE, '2.73804493_55'::FLOAT
+----
+0.123456789	0.12345678123456789	0.1234567812345678	2.738045
+
+# underscores are not digits when a number has more than 19 of them
+query III
+SELECT '36685054769736589342_7'::DOUBLE, '1_234_567_890_123_456_789_012'::DOUBLE, '36685054769736589342_7'::FLOAT
+----
+3.668505476973659e+20	1.2345678901234568e+21	3.6685055e+20
+
+query II
+SELECT '1_2_3_4_5_6_7_8_9_0_1'::DOUBLE, '0_0_0_0_0_0_0_0_0_0_0_0_1.5'::DOUBLE
+----
+12345678901.0	1.5
+
+# numbers that need all of their digits to round
+query III
+SELECT '547_3529901787806208.7'::DOUBLE, '-547_3529901787806208.7e1_0'::DOUBLE, '0.0_00547_3529901787806208_7'::DOUBLE
+----
+5.473529901787807e+18	-5.473529901787806e+28	0.0005473529901787806
+
+# the same numbers with and without underscores
+query I
+SELECT count(*)
+FROM (SELECT format('{}{}.{}{}', i, i * 7919 % 1000003, i * 104729, i * 1299709) AS plain FROM range(1, 20001) t(i))
+WHERE plain::DOUBLE <> regexp_replace(plain, '(\d)(\d)', '\1_\2', 'g')::DOUBLE
+   OR plain::FLOAT <> regexp_replace(plain, '(\d)(\d)', '\1_\2', 'g')::FLOAT
+----
+0
+
+foreach text 0.12345678_ 0.12345678__9 12345678901234567890_ 12345678901234567890__1 1.12345678_e5
+
+query I
+SELECT TRY_CAST('${text}' AS DOUBLE)
+----
+NULL
+
+endloop
+
+# a CSV file is read with the same rules
+statement ok
+COPY (SELECT unnest(['0.12345678_9', '36685054769736589342_7', '547_3529901787806208.7'])) TO '{TEMP_DIR}/digit_separators.csv' (HEADER false)
+
+query I
+FROM read_csv('{TEMP_DIR}/digit_separators.csv', header=false, columns={'a': 'DOUBLE'})
+----
+0.123456789
+3.668505476973659e+20
+5.473529901787807e+18
