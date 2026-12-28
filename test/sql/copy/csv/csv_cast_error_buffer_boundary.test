@@ -1,0 +1,28 @@
+# name: test/sql/copy/csv/csv_cast_error_buffer_boundary.test
+# description: The text of a cast error does not depend on where the buffers of the file end
+# group: [csv]
+
+statement ok
+COPY (SELECT * FROM (VALUES ('1||2'), ('"3"||"x""y"'), ('"4"||"z"'), ('5||6')) t(line)) TO '{TEST_DIR}/cast_error_quoted.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+loop buffer_size 12 40
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cast_error_quoted.csv', auto_detect = false, header = false, delim = '||', quote = '"', escape = '"', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = false);
+----
+Error when converting column "b". Could not convert string "x""y" to 'INTEGER'
+
+endloop
+
+# an escape in a value without quotes
+statement ok
+COPY (SELECT * FROM (VALUES ('1||2'), ('x\y||3'), ('4||5')) t(line)) TO '{TEST_DIR}/cast_error_unquoted.csv' (HEADER false, QUOTE '', DELIMITER ';');
+
+loop buffer_size 7 25
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/cast_error_unquoted.csv', auto_detect = false, header = false, delim = '||', quote = '"', escape = '\', escape_mode = 'anywhere', columns = {'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size = {buffer_size}, parallel = false);
+----
+Error when converting column "a". Could not convert string "x\y" to 'INTEGER'
+
+endloop
