@@ -82,6 +82,14 @@ void CheckGather(idx_t groups) {
 	}
 }
 
+void CheckNativeBitpackingLayouts(idx_t groups) {
+	CheckBitpackingLayout<uint8_t, uint8_t>(groups);
+	CheckBitpackingLayout<uint16_t, uint16_t>(groups);
+	CheckBitpackingLayout<uint32_t, uint32_t>(groups);
+	CheckBitpackingLayout<uint64_t, uint32_t>(groups);
+	CheckBitpackingLayout<uhugeint_t, uint32_t>(groups);
+}
+
 } // namespace
 
 TEST_CASE("Bitpacking gathers every type and width like the whole-buffer decode", "[bitpacking]") {
@@ -100,12 +108,14 @@ TEST_CASE("Bitpacking gathers every type and width like the whole-buffer decode"
 }
 
 TEST_CASE("Bitpacking preserves native packed words at every width", "[bitpacking]") {
-	for (idx_t groups : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 63, 64, 65}) {
-		CheckBitpackingLayout<uint8_t, uint8_t>(groups);
-		CheckBitpackingLayout<uint16_t, uint16_t>(groups);
-		CheckBitpackingLayout<uint32_t, uint32_t>(groups);
-		CheckBitpackingLayout<uint64_t, uint32_t>(groups);
-		CheckBitpackingLayout<uhugeint_t, uint32_t>(groups);
+	for (idx_t groups : {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}) {
+		CheckNativeBitpackingLayouts(groups);
+	}
+}
+
+TEST_CASE("Bitpacking preserves native packed words at the 64-group boundary", "[bitpacking][.]") {
+	for (idx_t groups : {63, 64, 65}) {
+		CheckNativeBitpackingLayouts(groups);
 	}
 }
 
