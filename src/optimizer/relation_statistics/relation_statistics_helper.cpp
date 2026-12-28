@@ -539,24 +539,29 @@ RelationStatisticsHelper::ExtractGroupKeyDomain(Expression &expression, const Re
 		auto &input_domain = child_column->total_domain;
 		auto has_input_count = input_domain.IsObserved() ||
 		                       (input_domain.CanEstimateCoverage() && input_domain.distinct_count < cardinality);
-		auto reads_input_domain =
-		    !input_can_be_null && !splits_input_values && has_input_count && !IsMultiColumnExpression(expression);
-		if (is_column || reads_input_domain) {
+		auto reads_key_values = !input_can_be_null && !splits_input_values && !IsMultiColumnExpression(expression);
+		if (is_column) {
 			input_column = child_column;
 			has_known_domain = true;
 			distinct_count = child_column->total_domain;
 			current_domain = child_column->current_domain;
-		}
-		if (is_column) {
 			semi_anti_join_domain_evidence = child_column->semi_anti_join_domain_evidence;
-		} else if (reads_input_domain) {
-			keeps_input_values = KeepsInputValuesApart(expression, context);
+		} else if (reads_key_values) {
 			// a range counts non-NULL values, so it caps only a key that cannot be NULL
 			auto key_stats = DeriveExpressionStats(expression, child_columns, context);
 			auto bound =
 			    key_stats && !key_stats->CanHaveNull() ? NumericStatsDistinctCount(*key_stats) : optional_idx();
-			if (bound.IsValid()) {
-				CapDomainsByRange(distinct_count, current_domain, bound.GetIndex());
+			// without the input's count, a range narrower than the rows still counts the key's values
+			auto has_key_range = bound.IsValid() && CardinalityValue(bound.GetIndex()) < cardinality;
+			if (has_input_count || has_key_range) {
+				input_column = child_column;
+				has_known_domain = true;
+				distinct_count = child_column->total_domain;
+				current_domain = child_column->current_domain;
+				keeps_input_values = KeepsInputValuesApart(expression, context);
+				if (bound.IsValid()) {
+					CapDomainsByRange(distinct_count, current_domain, bound.GetIndex());
+				}
 			}
 		}
 	}

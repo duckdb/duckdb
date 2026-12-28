@@ -62,6 +62,20 @@ EXPLAIN (FORMAT compact) SELECT year(d), count(*) FROM spread_days GROUP BY ALL;
 ----
 physical_plan	<REGEX>:(?s).*GROUP_BY \(est=10000\).*
 
+# a group key that keeps values exports its input's count as its join domain, 9000 real rows
+statement ok
+CREATE TABLE five_hundred_codes AS SELECT (range % 500)::INTEGER AS k FROM range(100000);
+
+statement ok
+CREATE TABLE small_codes AS SELECT (i % 10)::INTEGER AS x FROM range(10000) r(i);
+
+query II
+EXPLAIN (FORMAT compact)
+SELECT count(*) FROM small_codes JOIN (SELECT k + 1 AS k1, count(*) AS c FROM five_hundred_codes GROUP BY ALL) g
+ON small_codes.x = g.k1;
+----
+physical_plan	<REGEX>:(?s).*HASH_JOIN \(est=10000\).*
+
 # a key that merges values exports only the aggregate's row count, as its input's count bounds its groups, 4600 real
 # rows
 statement ok
