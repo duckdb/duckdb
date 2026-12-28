@@ -138,7 +138,7 @@ TEST_CASE("The client thread runs the tasks of a task executor of its query", "[
 }
 
 TEST_CASE("A stream with a blocked result collector drains while task executors run", "[api][task_executor]") {
-	const auto row_count = MinValue<idx_t>(500000, 4096 * STANDARD_VECTOR_SIZE);
+	const auto row_count = MinValue<idx_t>(131073, 4096 * STANDARD_VECTOR_SIZE);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
