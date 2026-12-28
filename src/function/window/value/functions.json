@@ -48,7 +48,7 @@
         "name": "fill",
         "parameters": "expr",
         "description": "Fill in missing values using linear interpolation with ORDER BY as the X-axis.",
-        "example": "fill(CASE WHEN o_orderstatus = 'F' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
+        "example": "fill(CASE WHEN o_orderpriority <> '1-URGENT' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)",
         "categories": "",
 
         "type": "window_function"

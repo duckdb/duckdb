@@ -1,52 +1,26 @@
 # name: test/sql/table_function/duckdb_functions_examples_tpch.test
-# description: Examples in duckdb_functions() that refer to columns use TPC-H columns of a type the function takes
+# description: Examples in duckdb_functions() that refer to columns bind as SELECT <example> FROM <a TPC-H table>
 # group: [table_function]
 
 require json
 
 require tpch
 
-# the test reads only metadata (duckdb_functions(), duckdb_columns(), test_all_types()); the smallest scale factor
-# that still gives every table some rows is enough
+# the examples are only bound, so empty tables are enough
 statement ok
-CALL dbgen(sf = 0.0001);
+CALL dbgen(sf = 0);
 
-# Lists every example that refers to a column that is no TPC-H column, to columns of more than one table,
-# or whose own function call has a column argument without an implicit cast to the parameter type of any
-# overload with that number of arguments. A cast column argument (r_regionkey::VARIANT) fits a parameter
-# of exactly that type.
+# the verify_aggregate_state_export test configuration makes binding fail for aggregates that cannot export their state
+statement ok
+SET debug_verify_aggregate_state_export = false;
+
+# Lists every example that refers to a column and binds on none of the TPC-H tables: a column that no TPC-H table
+# has, columns of more than one table, or arguments that no overload of the function takes (the binder fills in
+# parameters with a default value). json_serialize_plan binds a statement without running it and returns an error
+# as a value, so every failing example is listed. Examples that do not parse are checked by
+# duckdb_functions_examples_parse.test.
 query III
-WITH
--- TPC-H columns: every column outside the system catalog
-tpch AS (
-    SELECT column_name, any_value(table_name) AS table_name, any_value(data_type) AS data_type,
-           count(*) AS n_tables
-    FROM duckdb_columns()
-    WHERE database_name != 'system'
-    GROUP BY column_name
-),
--- implicit casts from each TPC-H column type (one struct field each) to each type in test_all_types()
-casts AS (
-    UNPIVOT (
-        SELECT target, unnest(fits)
-        FROM (
-            UNPIVOT (
-                SELECT struct_pack(
-                    "BIGINT"        := can_cast_implicitly(NULL::BIGINT, COLUMNS(*)),
-                    "DATE"          := can_cast_implicitly(NULL::DATE, COLUMNS(*)),
-                    "DECIMAL(15,2)" := can_cast_implicitly(NULL::DECIMAL(15,2), COLUMNS(*)),
-                    "INTEGER"       := can_cast_implicitly(NULL::INTEGER, COLUMNS(*)),
-                    "VARCHAR"       := can_cast_implicitly(NULL::VARCHAR, COLUMNS(*)))
-                FROM test_all_types()
-                LIMIT 1
-            ) ON * INTO NAME target VALUE fits
-        )
-    ) ON COLUMNS(* EXCLUDE target) INTO NAME col_type VALUE fits
-),
-target_types AS (
-    SELECT column_name AS target, column_type AS param_type FROM (DESCRIBE FROM test_all_types())
-),
-examples AS (
+WITH examples AS (
     SELECT DISTINCT function_name, unnest(examples) AS example
     FROM duckdb_functions()
     -- internal functions are documented separately
@@ -56,93 +30,19 @@ examples AS (
       -- takes the state of an aggregate exported with EXPORT_STATE, which is out of scope
       AND function_name NOT IN ('combine', 'combine_aggr', 'finalize')
 ),
-nodes AS (
-    SELECT e.function_name, e.example, t.path, t.value
-    FROM examples e, json_tree(json_serialize_sql('SELECT ' || e.example)::JSON) t
+-- an example that does not parse gives an error object without a COLUMN_REF, and is left out
+column_examples AS (
+    SELECT DISTINCT function_name, example
+    FROM examples, json_tree(json_serialize_sql('SELECT ' || example)::JSON) t
+    WHERE t.value->>'class' = 'COLUMN_REF'
 ),
-lambdas AS (
-    SELECT function_name, example, path FROM nodes WHERE value->>'class' = 'LAMBDA'
-),
--- every column reference, except lambda parameters
-column_refs AS (
-    SELECT n.function_name, n.example, n.path, n.value->'column_names'->>-1 AS column_name
-    FROM nodes n
-    WHERE n.value->>'class' = 'COLUMN_REF'
-      AND NOT EXISTS (
-          SELECT 1 FROM lambdas l
-          WHERE l.example = n.example AND starts_with(n.path, l.path))
-),
--- the call of the function itself
-calls AS (
-    SELECT function_name, example, value AS call
-    FROM nodes
-    WHERE value->>'class' IN ('FUNCTION', 'WINDOW') AND lower(value->>'function_name') = function_name
-),
--- its arguments that are a column, or a column with a cast
-arguments AS (
-    SELECT c.function_name, c.example, json_array_length(c.call->'arguments') AS n_args,
-           a.key::INT + 1 AS pos,
-           coalesce(a.value->'expression'->'column_names', a.value->'expression'->'child'->'column_names')->>-1
-               AS column_name,
-           a.value->'expression'->'type_expr'->>'type_name' AS cast_type
-    FROM calls c, json_each(c.call->'arguments') a
-    WHERE a.value->'expression'->>'class' = 'COLUMN_REF'
-       OR (a.value->'expression'->>'class' = 'CAST'
-           AND a.value->'expression'->'child'->>'class' = 'COLUMN_REF')
-),
-overloads AS (
-    SELECT function_name, parameter_types, varargs, row_number() OVER () AS overload
-    FROM duckdb_functions()
-),
--- per argument and overload with that number of arguments: does the column fit the parameter?
-argument_fits AS (
-    SELECT a.function_name, a.example, a.pos, o.overload,
-           coalesce(o.parameter_types[a.pos], o.varargs) AS param_type,
-           CASE
-               -- ANY and the template types (T, K, V, ...) take any type
-               WHEN coalesce(o.parameter_types[a.pos], o.varargs) = 'ANY'
-                 OR regexp_matches(coalesce(o.parameter_types[a.pos], o.varargs), '^[A-Z]$') THEN true
-               WHEN a.cast_type IS NOT NULL THEN upper(a.cast_type) = coalesce(o.parameter_types[a.pos], o.varargs)
-               ELSE coalesce((
-                   SELECT bool_or(c.fits)
-                   FROM target_types tt JOIN casts c ON c.target = tt.target
-                   WHERE c.col_type = tpch.data_type
-                     AND (tt.param_type = coalesce(o.parameter_types[a.pos], o.varargs)
-                          -- a DECIMAL parameter without precision: the widest DECIMAL in test_all_types()
-                          OR (coalesce(o.parameter_types[a.pos], o.varargs) = 'DECIMAL'
-                              AND tt.param_type = 'DECIMAL(38,10)'))), false)
-           END AS fits
-    FROM arguments a
-    JOIN overloads o
-      ON o.function_name = a.function_name
-     AND (len(o.parameter_types) = a.n_args OR (o.varargs IS NOT NULL AND a.n_args >= len(o.parameter_types)))
-    -- columns that are no TPC-H column are reported once, below
-    JOIN tpch ON tpch.column_name = a.column_name
-),
-problems AS (
-    SELECT function_name, example, 'not a TPC-H column: ' || column_name AS problem
-    FROM column_refs WHERE column_name NOT IN (SELECT column_name FROM tpch)
-    UNION ALL
-    SELECT r.function_name, r.example, 'columns from several tables: ' || string_agg(DISTINCT t.table_name, ', ')
-    FROM column_refs r JOIN tpch t USING (column_name)
-    GROUP BY ALL HAVING count(DISTINCT t.table_name) > 1
-    UNION ALL
-    SELECT function_name, example, 'column name in several tables: ' || column_name
-    FROM column_refs JOIN tpch USING (column_name) WHERE n_tables > 1
-    UNION ALL
-    SELECT DISTINCT a.function_name, a.example, 'no overload takes ' || a.n_args || ' arguments'
-    FROM arguments a
-    WHERE NOT EXISTS (
-        SELECT 1 FROM overloads o
-        WHERE o.function_name = a.function_name
-          AND (len(o.parameter_types) = a.n_args OR (o.varargs IS NOT NULL AND a.n_args >= len(o.parameter_types))))
-    UNION ALL
-    SELECT function_name, example, 'no overload takes these column types'
-    FROM (SELECT function_name, example, overload, bool_and(fits) AS all_fit FROM argument_fits GROUP BY ALL)
-    GROUP BY ALL HAVING NOT bool_or(all_fit)
-    UNION ALL
-    SELECT 'casts', NULL, 'TPC-H type without a field in the cast matrix: ' || data_type
-    FROM (SELECT DISTINCT data_type FROM tpch) WHERE data_type NOT IN (SELECT col_type FROM casts)
+plans AS (
+    SELECT function_name, example, json_serialize_plan('SELECT ' || example || ' FROM ' || table_name) AS plan
+    FROM column_examples, (SELECT table_name FROM duckdb_tables())
 )
-SELECT DISTINCT function_name, example, problem FROM problems ORDER BY ALL;
+SELECT function_name, example, min(plan->>'error_message')
+FROM plans
+GROUP BY ALL
+HAVING bool_and((plan->>'error')::BOOLEAN)
+ORDER BY ALL;
 ----

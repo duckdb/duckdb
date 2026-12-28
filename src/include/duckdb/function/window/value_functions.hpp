@@ -70,7 +70,7 @@ struct FillFun {
 	static constexpr const char *Name = "fill";
 	static constexpr const char *Parameters = "expr";
 	static constexpr const char *Description = "Fill in missing values using linear interpolation with ORDER BY as the X-axis.";
-	static constexpr const char *Example = "fill(CASE WHEN o_orderstatus = 'F' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
+	static constexpr const char *Example = "fill(CASE WHEN o_orderpriority <> '1-URGENT' THEN o_totalprice END) OVER (PARTITION BY o_custkey ORDER BY o_orderdate)";
 	static constexpr const char *Categories = "";
 
 	static WindowFunction GetFunction();
