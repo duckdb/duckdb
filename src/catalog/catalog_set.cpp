@@ -854,6 +854,21 @@ void CatalogSet::Scan(VisibilityBound bound, const std::function<void(CatalogEnt
 	}
 }
 
+vector<Identifier> CatalogSet::UpdateDefaultGenerator(const vector<Identifier> &names,
+                                                      const std::function<void(DefaultGenerator &)> &update) {
+	lock_guard<mutex> lock(catalog_lock);
+	D_ASSERT(defaults && defaults->LockDuringCreate());
+	vector<Identifier> existing;
+	for (auto &name : names) {
+		if (map.GetEntry(name)) {
+			existing.push_back(name);
+		}
+	}
+	update(*defaults);
+	defaults->created_all_entries = false;
+	return existing;
+}
+
 void CatalogSet::SetDefaultGenerator(unique_ptr<DefaultGenerator> defaults_p) {
 	lock_guard<mutex> lock(catalog_lock);
 	if (defaults && !defaults->created_all_entries) {

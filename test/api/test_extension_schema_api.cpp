@@ -6,6 +6,8 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -203,6 +205,46 @@ static ExtensionLoader CreateExtensionLoader(DuckDB &db, const string &name) {
 	ExtensionInfo extension_info {};
 	ExtensionActiveLoad load_info {*db.instance, extension_info, duckdb::Identifier(name), duckdb::Identifier()};
 	return ExtensionLoader {load_info};
+}
+
+TEST_CASE("Core function registration materializes functions on demand", "[api]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	Connection conn(db);
+	auto &catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+	auto &schema = catalog.GetSchema(transaction, Identifier::DefaultSchema()).Cast<DuckSchemaEntry>();
+	auto &functions = schema.GetCatalogSet(CatalogType::SCALAR_FUNCTION_ENTRY);
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	loader.RegisterFunction(ScalarFunction("reverse", {}, LogicalType::VARCHAR, ReturnMainSchema));
+	if (ExtensionHelper::LoadExtension(db, "core_functions") != ExtensionLoadResult::LOADED_EXTENSION) {
+		return;
+	}
+
+	CHECK(db.ExtensionIsLoaded("core_functions"));
+	CHECK_FALSE(functions.GetHeadEntry("list_sort"));
+	auto result = conn.Query("SELECT reverse(), reverse('abc'), system.main.LIST_SORT([2, 1]) = [1, 2]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {"main_schema"}));
+	CHECK(CHECK_COLUMN(result, 1, {"cba"}));
+	CHECK(CHECK_COLUMN(result, 2, {true}));
+	CHECK(functions.GetHeadEntry("list_sort"));
+
+	CHECK_FALSE(functions.GetHeadEntry("list_grade_up"));
+	loader.RegisterFunction(ScalarFunction("list_grade_up", {}, LogicalType::VARCHAR, ReturnMainSchema));
+	result = conn.Query("SELECT list_grade_up(), list_grade_up([5, 1, 3]) = [2, 3, 1]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {"main_schema"}));
+	CHECK(CHECK_COLUMN(result, 1, {true}));
+
+	CHECK_FALSE(functions.GetHeadEntry("array_sort"));
+	result = conn.Query(
+	    "SELECT count(DISTINCT function_name) FROM duckdb_functions() WHERE extension_name = 'core_functions' "
+	    "AND function_name IN ('array_sort', 'list_sort') AND len(examples) > 0");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {2}));
+	CHECK(functions.GetHeadEntry("array_sort"));
 }
 
 TEST_CASE("Test ExtensionLoader schema API", "[api]") {
