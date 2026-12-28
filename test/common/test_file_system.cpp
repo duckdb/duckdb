@@ -1,4 +1,5 @@
 #include "catch.hpp"
+#include "duckdb/common/types/interval.hpp"
 #include "bound_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_handle.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
@@ -408,6 +409,9 @@ TEST_CASE("Test file operations", "[file_system]") {
 	REQUIRE(file_metadata.file_size == 4096);
 	REQUIRE(file_metadata.file_type == FileType::FILE_TYPE_REGULAR);
 	REQUIRE(file_metadata.last_modification_time > timestamp_t {-1});
+	REQUIRE(fs.GetFileSize(*handle) == file_metadata.file_size);
+	REQUIRE(fs.GetLastModifiedTime(*handle) == file_metadata.last_modification_time);
+	REQUIRE(fs.GetFileType(*handle) == file_metadata.file_type);
 
 	// read the 10 integers back
 	REQUIRE_NOTHROW(handle->Read(FsTestContext(), (void *)test_data, sizeof(int64_t) * INTEGER_COUNT, 0));
