@@ -69,6 +69,13 @@ SinkResultType PhysicalCrossProduct::Sink(ExecutionContext &context, DataChunk &
 	return SinkResultType::NEED_MORE_INPUT;
 }
 
+SinkFinalizeType PhysicalCrossProduct::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
+                                                OperatorSinkFinalizeInput &input) const {
+	auto &sink = input.global_state.Cast<CrossProductGlobalState>();
+	// An empty build rules out output from every pipeline that probes this product.
+	return sink.rhs_materialized.Count() == 0 ? SinkFinalizeType::NO_OUTPUT_POSSIBLE : SinkFinalizeType::READY;
+}
+
 //===--------------------------------------------------------------------===//
 // Operator
 //===--------------------------------------------------------------------===//
