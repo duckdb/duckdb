@@ -1,4 +1,4 @@
-# name: test/sql/storage/partial_blocks/partial_block_tail_memory.test
+# name: test/sql/storage/partial_blocks/partial_block_tail_memory.test_slow
 # description: Segments copied into a partial block release their own buffers before the block is written
 # group: [partial_blocks]
 
