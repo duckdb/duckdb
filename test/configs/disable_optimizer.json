@@ -219,6 +219,7 @@
         "test/sql/optimizer/plan/test_filter_pushdown_large.test",
         "test/optimizer/joins/denominator_cardinality_estimation.test",
         "test/sql/update/update_unordered_row_ids.test",
+        "test/sql/update/update_unordered_row_ids_scale.test_slow",
         "test/optimizer/joins/unnest_list_aggregate_estimate.test"
       ]
     },
