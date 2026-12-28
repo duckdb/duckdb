@@ -1,0 +1,48 @@
+diff --git a/src/spatial/index/rtree/rtree_index_pragmas.cpp b/src/spatial/index/rtree/rtree_index_pragmas.cpp
+index 00f43fc..d4a275a 100644
+--- a/src/spatial/index/rtree/rtree_index_pragmas.cpp
++++ b/src/spatial/index/rtree/rtree_index_pragmas.cpp
+@@ -12,6 +12,7 @@
+ #include "duckdb/catalog/dependency_list.hpp"
+ #include "duckdb/common/mutex.hpp"
+ #include "duckdb/function/function_set.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/extension/extension_loader.hpp"
+ #include "duckdb/optimizer/matcher/expression_matcher.hpp"
+ #include "duckdb/planner/binder.hpp"
+diff --git a/src/spatial/index/rtree/rtree_index_scan.cpp b/src/spatial/index/rtree/rtree_index_scan.cpp
+index a2a62b8..bc624e2 100644
+--- a/src/spatial/index/rtree/rtree_index_scan.cpp
++++ b/src/spatial/index/rtree/rtree_index_scan.cpp
+@@ -10,6 +10,7 @@
+ #include "duckdb/catalog/dependency_list.hpp"
+ #include "duckdb/common/mutex.hpp"
+ #include "duckdb/function/function_set.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/optimizer/matcher/expression_matcher.hpp"
+ #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+ #include "duckdb/planner/expression/bound_constant_expression.hpp"
+diff --git a/src/spatial/modules/main/spatial_functions_table.cpp b/src/spatial/modules/main/spatial_functions_table.cpp
+index a33ca7e..4aa8b39 100644
+--- a/src/spatial/modules/main/spatial_functions_table.cpp
++++ b/src/spatial/modules/main/spatial_functions_table.cpp
+@@ -5,6 +5,7 @@
+ #include "spatial/spatial_types.hpp"
+ #include "spatial/util/function_builder.hpp"
+ #include "duckdb/common/random_engine.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ 
+ namespace duckdb {
+ 
+diff --git a/src/spatial/modules/osm/osm_module.cpp b/src/spatial/modules/osm/osm_module.cpp
+index abbc202..c6da371 100644
+--- a/src/spatial/modules/osm/osm_module.cpp
++++ b/src/spatial/modules/osm/osm_module.cpp
+@@ -3,6 +3,7 @@
+ #include "spatial/modules/osm/osm_module.hpp"
+ 
+ #include "duckdb/function/replacement_scan.hpp"
++#include "duckdb/function/table_function_input.hpp"
+ #include "duckdb/main/database.hpp"
+ #include "duckdb/parser/expression/constant_expression.hpp"
+ #include "duckdb/parser/expression/function_expression.hpp"

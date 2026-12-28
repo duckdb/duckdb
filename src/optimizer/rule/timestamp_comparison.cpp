@@ -90,7 +90,6 @@ unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<re
 
 	auto cast_constant = constant_expr->Copy();
 	auto cast_columnref = BoundCastExpression::Child(*cast_expr).Copy();
-	auto new_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 
 	Value result;
 	if (ExpressionExecutor::TryEvaluateScalar(context, *cast_constant, result)) {
@@ -107,11 +106,8 @@ unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<re
 		auto original_val_for_comparison = make_uniq<BoundConstantExpression>(original_val_ts);
 
 		if (!original_val.IsFinite()) {
-			auto column_copy = cast_columnref->Copy();
-			auto eq_expr = BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(column_copy),
-			                                                 std::move(original_val_for_comparison));
-			new_expr->GetChildrenMutable().push_back(std::move(eq_expr));
-			return std::move(new_expr);
+			return BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, std::move(cast_columnref),
+			                                         std::move(original_val_for_comparison));
 		}
 
 		// add one day and validate the new date
@@ -140,6 +136,7 @@ unique_ptr<Expression> TimeStampComparison::Apply(LogicalOperator &op, vector<re
 		                                                    std::move(val_for_comparison));
 		auto gt_eq_expr = BoundComparisonExpression::Create(
 		    ExpressionType::COMPARE_GREATERTHANOREQUALTO, std::move(left_copy), std::move(original_val_for_comparison));
+		auto new_expr = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
 		new_expr->GetChildrenMutable().push_back(std::move(gt_eq_expr));
 		new_expr->GetChildrenMutable().push_back(std::move(lt_eq_expr));
 		return std::move(new_expr);
