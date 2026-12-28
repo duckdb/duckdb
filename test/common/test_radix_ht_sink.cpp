@@ -825,17 +825,18 @@ TEST_CASE("Owned aggregate combine preserves trailing regions while skipping loo
 	REQUIRE(counts->destroyed.load() == counts->initialized.load());
 }
 
-TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_ht_sink]") {
-	RadixSinkFixture fixture("512MB");
-	fixture.Keys(0, 65536);
+static void CheckSpillBeforeOccupancyLimit(const string &memory_limit, idx_t initial_count, idx_t capacity,
+                                           idx_t spill_count) {
+	RadixSinkFixture fixture(memory_limit);
+	fixture.Keys(0, initial_count);
 	for (idx_t worker = 0; worker < 4; worker++) {
 		fixture.Sink(worker);
 		auto &local = fixture.Local(worker);
-		local.ht->Resize(262144);
+		local.ht->Resize(capacity);
 		local.local_sink_capacity = local.ht->Capacity();
 	}
-	for (idx_t offset = STANDARD_VECTOR_SIZE; offset < 65536; offset += STANDARD_VECTOR_SIZE) {
-		fixture.Keys(offset, 65536);
+	for (idx_t offset = STANDARD_VECTOR_SIZE; offset < initial_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, initial_count);
 		for (idx_t worker = 0; worker < 4; worker++) {
 			fixture.Sink(worker);
 		}
@@ -846,8 +847,8 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		REQUIRE(fixture.Local(worker).ht->Capacity() > global.config.sink_capacity);
 	}
 	bool spilled_below_threshold = false;
-	for (idx_t offset = 0; offset < 262144; offset += STANDARD_VECTOR_SIZE) {
-		fixture.Keys(offset, 262144, 800);
+	for (idx_t offset = 0; offset < spill_count; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, spill_count, 800);
 		for (idx_t worker = 0; worker < 4; worker++) {
 			auto &local = fixture.Local(worker);
 			const auto old_capacity = local.ht->Capacity();
@@ -870,7 +871,15 @@ TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_h
 		REQUIRE(local.contribution->NativeCount() > 0);
 		fixture.Combine(worker);
 	}
-	REQUIRE(fixture.ScanGroupCount() == 327680);
+	REQUIRE(fixture.ScanGroupCount() == initial_count + spill_count);
+}
+
+TEST_CASE("Large aggregate tables spill before their occupancy limit", "[radix_ht_sink]") {
+	CheckSpillBeforeOccupancyLimit("64MB", 8192, 65536, 32768);
+}
+
+TEST_CASE("Large aggregate tables spill before their occupancy limit with wide inputs", "[radix_ht_sink][.]") {
+	CheckSpillBeforeOccupancyLimit("512MB", 65536, 262144, 262144);
 }
 
 TEST_CASE("A sink can spill after an early combine before doubling its table past the limit", "[radix_ht_sink]") {
