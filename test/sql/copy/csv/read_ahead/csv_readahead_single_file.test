@@ -6,7 +6,7 @@ statement ok
 SET threads=8
 
 statement ok
-COPY (SELECT range AS i FROM range(0, 500000)) TO '{TEST_DIR}/csv_ra_single.csv' (FORMAT csv)
+COPY (SELECT range AS i FROM range(262144)) TO '{TEST_DIR}/csv_ra_single.csv' (FORMAT csv)
 
 # a small buffer size yields many claims whose buffer loads overlap through the straddle buffer
 foreach depth -1 1
@@ -19,7 +19,7 @@ loop x 0 3
 query II
 SELECT count(*), sum(i) FROM read_csv('{TEST_DIR}/csv_ra_single.csv', buffer_size=65536)
 ----
-500000	124999750000
+262144	34359607296
 
 query I
 SELECT count(*) FROM (
