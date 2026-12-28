@@ -283,6 +283,17 @@ void Binder::SetStatementParameters(const identifier_map_t<idx_t> &statement_par
 	global_binder_state->statement_parameters = statement_parameters;
 }
 
+void Binder::InheritStatementBindState(Binder &statement_binder) {
+	SetBindingMode(statement_binder.GetBindingMode());
+	auto parameters = statement_binder.GetParameters();
+	if (parameters) {
+		SetParameters(*parameters);
+	}
+	SetStatementParameters(statement_binder.global_binder_state->statement_parameters);
+	SetDecimalWidthLimit(statement_binder.GetFixedDecimalWidthLimit());
+	SetBindingIndexKey(statement_binder.IsBindingIndexKey());
+}
+
 bool Binder::StatementHasParameter(const Identifier &identifier) const {
 	return global_binder_state->statement_parameters.count(identifier) > 0;
 }

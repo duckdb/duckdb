@@ -1,0 +1,825 @@
+# name: test/sql/function/language_function/language_function_replace_inputs.test
+# description: The plain-value inputs a language's callbacks receive
+# group: [language_function]
+
+# Language function tests manage their own storage version (persistent entries need v2.1.0+)
+require noforcestorage
+
+require skip_reload
+
+require allow_unsigned_extensions
+
+# language members need storage v2.1.0: the in-memory database holds them under every test config, including those
+# whose default database is persistent with an older storage version
+statement ok
+USE memory;
+
+statement ok
+LOAD '{BUILD_DIRECTORY}/test/extension/language_function_demo.duckdb_extension';
+
+statement ok
+CREATE TABLE t(i INTEGER, s VARCHAR);
+
+statement ok
+INSERT INTO t VALUES (1, 'a');
+
+# argument types (bound standalone, the declared type for a typed parameter, the column's type for a bare column of the
+# call's own query, UNKNOWN when not bound), the declared parameter types and the RETURNS type
+statement ok
+CREATE FUNCTION f_types(a, b INTEGER, c := 'x') RETURNS VARCHAR LANGUAGE testlang AS 'types';
+
+query T
+SELECT f_types(1, 2);
+----
+INTEGER,INTEGER,VARCHAR|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+SELECT f_types(s, 2::TINYINT, c => i) FROM t;
+----
+VARCHAR,INTEGER,INTEGER|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+SELECT f_types(i + 1, 2, c => (SELECT t.s)) FROM t;
+----
+UNKNOWN,INTEGER,UNKNOWN|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+SELECT f_types('s', 2::TINYINT, c => (SELECT max(i) FROM t));
+----
+VARCHAR,INTEGER,INTEGER|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+SELECT f_types(sum(i), 1) FROM t;
+----
+UNKNOWN,INTEGER,VARCHAR|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+SELECT f_types(x -> x + 1, 1);
+----
+UNKNOWN,INTEGER,VARCHAR|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+# folded constants: NULL is a constant, a column and a volatile call are not, a default folds like an argument
+statement ok
+CREATE FUNCTION f_values(a, b, c := 1 + 1) LANGUAGE testlang AS 'values';
+
+query T
+SELECT f_values(1, NULL);
+----
+1,NULL,2
+
+query T
+SELECT f_values('s' || 'x', i) FROM t;
+----
+'sx',?,2
+
+query T
+SELECT f_values(random(), [1, 2]);
+----
+?,[1, 2],2
+
+# properties: d default, k constant, c references columns of the calling query, v volatile, a aggregate, w window,
+# s subquery, e does not bind standalone. A subquery that references the calling query does not bind standalone
+statement ok
+CREATE FUNCTION f_props(a, b, c := 1) LANGUAGE testlang AS 'props';
+
+query T
+SELECT f_props(i, (SELECT 1)) FROM t;
+----
+c,s,dk
+
+query T
+SELECT f_props(random(), (SELECT max(t2.i) FROM t t2 WHERE t2.i = t.i)) FROM t;
+----
+v,se,dk
+
+query T
+SELECT f_props(sum(i), row_number() OVER ()) FROM t;
+----
+ca,w,dk
+
+# ... the column flag is per argument, also for an aggregate or a window that is not bound on its own
+statement ok
+CREATE FUNCTION two_props(a, b) LANGUAGE testlang AS 'props';
+
+query T
+SELECT two_props(sum(i) OVER (), i) FROM t LIMIT 1;
+----
+cw,c
+
+query T
+SELECT f_props(no_such_column, x -> x);
+----
+c,c,dk
+
+# argument SQL text, before the parameter cast and after the caller qualified its column references
+statement ok
+CREATE FUNCTION f_sql(a, b INTEGER) LANGUAGE testlang AS 'sqltext';
+
+query T
+SELECT f_sql(i + i, i::TINYINT) FROM t;
+----
+(memory.main.t.i + memory.main.t.i),CAST(memory.main.t.i AS TINYINT)
+
+query T
+SELECT f_sql(x -> x, i) FROM t;
+----
+(x -> x),memory.main.t.i
+
+# the called entry, catalog-qualified, the member index, the language and the parameter names
+statement ok
+CREATE FUNCTION f_name(a, b) LANGUAGE testlang AS 'name';
+
+statement ok
+CREATE FUNCTION f_name(a) LANGUAGE testlang AS 'name';
+
+query TT
+SELECT f_name(1), f_name(1, 2);
+----
+memory.main.f_name#1|testlang|a	memory.main.f_name#0|testlang|a,b
+
+# the call site's search path, which a view replaces with its own, led by the view's schema. USE sets the session's
+# entry explicitly, as test configs that attach their own database do
+statement ok
+CREATE FUNCTION f_path() LANGUAGE testlang AS 'path';
+
+statement ok
+USE memory;
+
+query T
+SELECT f_path();
+----
+temp.main,memory.main,main,system.main,system.pg_catalog
+
+statement ok
+CREATE SCHEMA s2;
+
+statement ok
+SET search_path = 's2,main';
+
+query T
+SELECT f_path();
+----
+temp.main,memory.s2,memory.main,main,system.main,system.pg_catalog
+
+statement ok
+CREATE VIEW v_path AS SELECT f_path() AS p;
+
+statement ok
+RESET search_path;
+
+query T
+SELECT p FROM s2.v_path;
+----
+temp.main,memory.s2,main,system.main,system.pg_catalog
+
+# an untyped prepared parameter defers the call to EXECUTE, which sees the parameter's type and value
+statement ok
+PREPARE p_types AS SELECT f_types(?, 1);
+
+query T
+EXECUTE p_types(1);
+----
+INTEGER,INTEGER,VARCHAR|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+query T
+EXECUTE p_types('x');
+----
+VARCHAR,INTEGER,VARCHAR|UNKNOWN,INTEGER,UNKNOWN|VARCHAR
+
+statement ok
+PREPARE p_values AS SELECT f_values(?, 1);
+
+query T
+EXECUTE p_values(3);
+----
+3,1,2
+
+query T
+EXECUTE p_values(4);
+----
+4,1,2
+
+# ... a typed parameter does not defer: the parameter is not a constant of the prepared plan
+statement ok
+CREATE FUNCTION f_typed_values(a INTEGER) LANGUAGE testlang AS 'values';
+
+statement ok
+PREPARE p_typed AS SELECT f_typed_values(?);
+
+query T
+EXECUTE p_typed(3);
+----
+?
+
+query T
+EXECUTE p_typed(4);
+----
+?
+
+# reading an argument's syntax or probing it does not execute it: only asking for its value evaluates it, once per
+# call however often the callback asks
+statement ok
+CREATE FUNCTION f_reads(x) LANGUAGE testlang AS 'reads';
+
+query T
+SELECT f_reads(testlang_counted(1));
+----
+syntax 0, probe 0, value 1
+
+query TT
+SELECT f_reads(testlang_counted(1)), f_reads(testlang_counted(2));
+----
+syntax 0, probe 0, value 1	syntax 0, probe 0, value 1
+
+# an argument that is not foldable is never evaluated
+query T
+SELECT f_reads(testlang_counted(i)) FROM t;
+----
+syntax 0, probe 0, value 0
+
+# ... while binding folds constant subexpressions as every bind does: a nested foldable call runs during the probe, and
+# the value is then the folded constant
+query T
+SELECT f_reads(abs(testlang_counted(1)));
+----
+syntax 0, probe 1, value 0
+
+# only a self-contained argument is probed, in a binder of its own: one without a column, star or positional reference
+# outside its own subqueries, without a reference to a CTE of the calling query, and without a call of a macro or
+# language member that is not built in. Such an argument gets its type and properties
+statement ok
+CREATE TABLE probe_t AS SELECT * FROM range(3) r(i);
+
+statement ok
+CREATE TABLE probe_s AS SELECT 10 AS j;
+
+statement ok
+CREATE FUNCTION l_types(x) LANGUAGE testlang AS 'types';
+
+statement ok
+CREATE FUNCTION l_props(x) LANGUAGE testlang AS 'props';
+
+statement ok
+CREATE MACRO m_props(x) AS testlang('props', x);
+
+query TTTTT
+SELECT l_types(1), l_types(abs(-2) + 0.5), l_types([1, 2]), l_types((SELECT max(i) FROM probe_t)),
+       l_types((SELECT (SELECT j FROM probe_s) + count(*) FROM range(3) r(x)));
+----
+INTEGER|UNKNOWN|UNKNOWN	DECIMAL(12,1)|UNKNOWN|UNKNOWN	INTEGER[]|UNKNOWN|UNKNOWN	BIGINT|UNKNOWN|UNKNOWN	BIGINT|UNKNOWN|UNKNOWN
+
+query TT
+SELECT l_types(list_transform([1, 2], lambda x: x + 1)), l_types(current_user());
+----
+INTEGER[]|UNKNOWN|UNKNOWN	VARCHAR|UNKNOWN|UNKNOWN
+
+query TT
+SELECT l_props((SELECT sum(i) FROM range(3) r(i))), l_props(random());
+----
+s	v
+
+# an argument that is not self-contained is not bound on its own: it has no type and only the replacement binds it,
+# also when it is a subquery. A bare column of the call's own query is looked up for its type, nothing more
+statement ok
+CREATE MACRO m_add_one(x) AS x + 1;
+
+statement ok
+CREATE MACRO tm_rows() AS TABLE SELECT 1 AS a;
+
+query TTTTTT
+SELECT l_types(i), l_types(i + 1), l_types((SELECT i)), l_types(m_add_one(1)), l_types((SELECT a FROM tm_rows())),
+       l_types(l_types(1))
+FROM probe_t LIMIT 1;
+----
+BIGINT|UNKNOWN|UNKNOWN	UNKNOWN|UNKNOWN|UNKNOWN	UNKNOWN|UNKNOWN|UNKNOWN	UNKNOWN|UNKNOWN|UNKNOWN	UNKNOWN|UNKNOWN|UNKNOWN	UNKNOWN|UNKNOWN|UNKNOWN
+
+query TTT
+WITH w AS (SELECT 1 AS a) SELECT l_props(i), l_props((SELECT i)), l_props((SELECT a FROM w)) FROM probe_t LIMIT 1;
+----
+c	se	s
+
+# an argument the replacement uses still binds in the caller's scope, like the macro's
+statement ok
+CREATE FUNCTION l_read_use(x) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO m_use(x) AS x;
+
+statement ok
+CREATE FUNCTION l_drop(x) LANGUAGE testlang AS 'probe:1';
+
+statement ok
+CREATE MACRO m_drop(x) AS 1;
+
+query IIII
+SELECT i, (SELECT l_read_use(probe_t.i) FROM probe_s), l_read_use(m_add_one(i)), m_use(m_add_one(i))
+FROM probe_t ORDER BY i;
+----
+0	0	1	1
+1	1	2	2
+2	2	3	3
+
+query II
+SELECT (SELECT l_read_use((SELECT sum(probe_t.i))) FROM probe_s), (SELECT m_use((SELECT sum(probe_t.i))) FROM probe_s)
+FROM probe_t;
+----
+3	3
+
+# the calling query is left as it is: what a dropped argument references there makes no difference, as for the
+# identical macro. A subquery that aggregates the caller's rows
+query T
+SELECT m_props((SELECT sum(probe_t.i))) FROM probe_t;
+----
+props(3)
+
+query T
+SELECT DISTINCT l_props((SELECT sum(probe_t.i))) FROM probe_t;
+----
+se
+
+query II
+SELECT (SELECT m_drop((SELECT sum(probe_t.i))) FROM probe_s) AS a, (SELECT l_drop((SELECT sum(probe_t.i))) FROM probe_s)
+FROM probe_t;
+----
+1	1
+1	1
+1	1
+
+# ... two subquery levels away
+query II
+SELECT (SELECT (SELECT m_drop((SELECT sum(probe_t.i))) FROM probe_s) FROM probe_s s2),
+       (SELECT (SELECT l_drop((SELECT sum(probe_t.i))) FROM probe_s) FROM probe_s s2)
+FROM probe_t;
+----
+1	1
+1	1
+1	1
+
+# ... a bare column of the call's own query under its GROUP BY, which the probe types without binding it
+query IIIT
+SELECT i % 2 AS g, m_drop(i), l_drop(i), l_types(i) FROM probe_t GROUP BY g ORDER BY g;
+----
+0	1	1	BIGINT|UNKNOWN|UNKNOWN
+1	1	1	BIGINT|UNKNOWN|UNKNOWN
+
+query IT
+SELECT i % 2 AS g, (SELECT m_drop(i)) FROM probe_t GROUP BY g ORDER BY g;
+----
+0	1
+1	1
+
+query IT
+SELECT i % 2 AS g, (SELECT l_drop(i)) FROM probe_t GROUP BY g ORDER BY g;
+----
+0	1
+1	1
+
+# ... a column of an enclosing query under its GROUP BY
+query IIII
+SELECT i % 2 AS g, sum(i), (SELECT m_drop(probe_t.i) FROM probe_s), (SELECT l_drop(probe_t.i) FROM probe_s)
+FROM probe_t GROUP BY g ORDER BY g;
+----
+0	2	1	1
+1	1	1	1
+
+# ... an aggregate a macro call hides from the argument's syntax
+statement ok
+CREATE MACRO hidden_sum(x) AS sum(x);
+
+query II
+SELECT (SELECT m_drop(hidden_sum(t.i))), (SELECT l_drop(hidden_sum(t.i))) FROM probe_t AS t;
+----
+1	1
+1	1
+1	1
+
+# ... a CTE of the calling query whose body aggregates or references the enclosing query's rows
+query II
+SELECT (WITH c AS (SELECT sum(t.i) AS total) SELECT m_drop((SELECT total FROM c))),
+       (WITH c AS (SELECT sum(t.i) AS total) SELECT l_drop((SELECT total FROM c)))
+FROM probe_t AS t;
+----
+1	1
+1	1
+1	1
+
+query III
+SELECT i % 2 AS g, (WITH c AS (SELECT t.i AS v) SELECT m_drop((SELECT v FROM c))),
+       (WITH c AS (SELECT t.i AS v) SELECT l_drop((SELECT v FROM c)))
+FROM probe_t AS t GROUP BY g ORDER BY g;
+----
+0	1	1
+1	1	1
+
+# ... a GROUPING of an enclosing query
+query III
+SELECT g, (SELECT m_drop((SELECT grouping(g)))), (SELECT l_drop((SELECT grouping(g))))
+FROM (SELECT i % 2 AS g FROM probe_t) GROUP BY g ORDER BY g;
+----
+0	1	1
+1	1	1
+
+# ... a column of the enclosing query under HAVING with GROUP BY ALL
+query I
+SELECT i % 2 AS g FROM probe_t GROUP BY ALL HAVING (SELECT l_drop(probe_t.i)) = 1 ORDER BY g;
+----
+0
+1
+
+# ... next to a used argument
+statement ok
+CREATE FUNCTION l_pick(x, y) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO m_pick(x, y) AS x;
+
+query II
+SELECT (SELECT m_pick(probe_t.i, (SELECT sum(probe_t.i))) FROM probe_s) AS a,
+       (SELECT l_pick(probe_t.i, (SELECT sum(probe_t.i))) FROM probe_s) AS b
+FROM probe_t ORDER BY a;
+----
+0	0
+1	1
+2	2
+
+query IIII
+SELECT i % 2 AS g, sum(i), (SELECT m_pick((SELECT sum(i) FROM range(3) r(i)), probe_t.i) FROM probe_s),
+       (SELECT l_pick((SELECT sum(i) FROM range(3) r(i)), probe_t.i) FROM probe_s)
+FROM probe_t GROUP BY g ORDER BY g;
+----
+0	2	3	3
+1	1	3	3
+
+# an error of a used argument raises when the replacement binds it, as for the macro: a CTE over a missing table and
+# a missing column
+statement error
+WITH c AS (SELECT count(*) AS n FROM no_such_table) SELECT m_use((SELECT sum(t.i) + (SELECT n FROM c))) FROM probe_t AS t;
+----
+<REGEX>:Catalog Error:.*no_such_table.*
+
+statement error
+WITH c AS (SELECT count(*) AS n FROM no_such_table) SELECT l_read_use((SELECT sum(t.i) + (SELECT n FROM c))) FROM probe_t AS t;
+----
+<REGEX>:Catalog Error:.*no_such_table.*
+
+statement error
+SELECT (SELECT l_read_use((SELECT no_such_column))) FROM probe_t;
+----
+<REGEX>:Binder Error:.*no_such_column.*
+
+# ... while a dropped argument raises nothing, like the macro's
+query II
+SELECT (SELECT m_drop((SELECT no_such_column))), (SELECT l_drop((SELECT no_such_column))) FROM probe_t LIMIT 1;
+----
+1	1
+
+query II
+SELECT m_drop((SELECT * FROM no_such_table)), l_drop((SELECT * FROM no_such_table));
+----
+1	1
+
+# a prepared statement binds again when a catalog the probe read changes, so the callback sees the new type
+statement ok
+ATTACH ':memory:' AS probe_db;
+
+statement ok
+CREATE TABLE probe_db.x(a INTEGER);
+
+statement ok
+PREPARE p_probe_read AS SELECT l_types((SELECT max(a) FROM probe_db.x));
+
+query T
+EXECUTE p_probe_read;
+----
+INTEGER|UNKNOWN|UNKNOWN
+
+statement ok
+ALTER TABLE probe_db.x ALTER a TYPE VARCHAR;
+
+query T
+EXECUTE p_probe_read;
+----
+VARCHAR|UNKNOWN|UNKNOWN
+
+statement ok
+DETACH probe_db;
+
+# ... and binds again on every execution when a folded value can change between executions
+statement ok
+CREATE FUNCTION read_value(x) LANGUAGE testlang AS 'values';
+
+statement ok
+SET VARIABLE probe_v = 1;
+
+statement ok
+PREPARE p_probe_variable AS SELECT read_value(getvariable('probe_v'));
+
+query T
+EXECUTE p_probe_variable;
+----
+1
+
+statement ok
+SET VARIABLE probe_v = 2;
+
+query T
+EXECUTE p_probe_variable;
+----
+2
+
+# ... also when the probe or the evaluation fails: the callback can turn the failure into a constant that the next
+# execution must not reuse, like the identical macro
+statement ok
+SET VARIABLE probe_w = 'abc';
+
+statement ok
+PREPARE p_probe_failed AS SELECT read_value(getvariable('probe_w') + 1);
+
+query T
+EXECUTE p_probe_failed;
+----
+?
+
+statement ok
+SET VARIABLE probe_w = 41;
+
+query T
+EXECUTE p_probe_failed;
+----
+42
+
+
+# the probe binds with the statement's parameter declarations, which query() checks, like the identical macro
+statement ok
+CREATE FUNCTION keep_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+PREPARE p_query_macro AS SELECT $1::INTEGER AS a, m_use((SELECT * FROM query('SELECT $1::INTEGER'))) AS b;
+
+query II
+EXECUTE p_query_macro(5);
+----
+5	5
+
+statement ok
+PREPARE p_query_lang AS SELECT $1::INTEGER AS a, keep_type((SELECT * FROM query('SELECT $1::INTEGER'))) AS b;
+
+query IT
+EXECUTE p_query_lang(5);
+----
+5	INTEGER|UNKNOWN|UNKNOWN
+
+# the probe of an index key binds within the key's DECIMAL width, not the session's, so the key does not change when
+# the session's width does
+statement ok
+ATTACH '{TEST_DIR}/probe_index_width.db' AS probe_idx (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE FUNCTION probe_idx.probe_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+CREATE TABLE probe_idx.t(i INTEGER);
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+CREATE UNIQUE INDEX ix ON probe_idx.t ((i::VARCHAR || probe_idx.probe_type(1::DECIMAL(30,0) * 1::DECIMAL(30,0))));
+
+statement ok
+INSERT INTO probe_idx.t VALUES (1);
+
+statement ok
+DETACH probe_idx;
+
+statement ok
+RESET max_decimal_width;
+
+statement ok
+ATTACH '{TEST_DIR}/probe_index_width.db' AS probe_idx;
+
+statement error
+INSERT INTO probe_idx.t VALUES (1);
+----
+<REGEX>:Constraint Error: Duplicate key.*DECIMAL\(60,0\).*
+
+statement ok
+DELETE FROM probe_idx.t;
+
+statement ok
+DETACH probe_idx;
+
+# ... and as an index key: the probe takes the index-key mode too, in which a function does not push the default
+# collation, so the key does not change when the session's default collation does
+statement ok
+ATTACH '{TEST_DIR}/probe_index_collation.db' AS probe_col (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE FUNCTION probe_col.folded(x) LANGUAGE testlang AS 'values';
+
+statement ok
+CREATE TABLE probe_col.t(i INTEGER);
+
+statement ok
+SET default_collation = 'nocase';
+
+statement ok
+CREATE UNIQUE INDEX ix ON probe_col.t ((i + CAST(CAST(probe_col.folded(contains('A', 'a')) AS BOOLEAN) AS INTEGER)));
+
+statement ok
+INSERT INTO probe_col.t VALUES (1);
+
+statement ok
+DETACH probe_col;
+
+statement ok
+RESET default_collation;
+
+statement ok
+ATTACH '{TEST_DIR}/probe_index_collation.db' AS probe_col;
+
+statement error
+INSERT INTO probe_col.t VALUES (1);
+----
+<REGEX>:Constraint Error: Duplicate key.*
+
+statement ok
+DETACH probe_col;
+
+# a subquery in an index key is not probed: it would bind outside the key's DECIMAL width, and the replacement's
+# subquery is rejected like the identical macro's
+statement ok
+ATTACH '{TEST_DIR}/probe_index_subquery.db' AS probe_sub (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE FUNCTION probe_sub.probe_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+CREATE FUNCTION probe_sub.probe_use(x) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO probe_sub.macro_type(x) AS typeof(x);
+
+statement ok
+CREATE TABLE probe_sub.t(i INTEGER);
+
+statement ok
+SET max_decimal_width = 38;
+
+statement error
+CREATE UNIQUE INDEX ix_m ON probe_sub.t ((i::VARCHAR || probe_sub.macro_type((SELECT 1::DECIMAL(30,0) * 1::DECIMAL(30,0)))));
+----
+<REGEX>:Binder Error: cannot use subquery in index expressions.*
+
+statement error
+CREATE UNIQUE INDEX ix_u ON probe_sub.t ((i::VARCHAR || probe_sub.probe_use((SELECT 1::DECIMAL(30,0) * 1::DECIMAL(30,0)))));
+----
+<REGEX>:Binder Error: cannot use subquery in index expressions.*
+
+# ... while a replacement that drops the argument keys on its UNKNOWN type, whatever the session's width
+statement ok
+CREATE UNIQUE INDEX ix ON probe_sub.t ((i::VARCHAR || probe_sub.probe_type((SELECT 1::DECIMAL(30,0) * 1::DECIMAL(30,0)))));
+
+statement ok
+INSERT INTO probe_sub.t VALUES (1);
+
+statement ok
+DETACH probe_sub;
+
+statement ok
+RESET max_decimal_width;
+
+statement ok
+ATTACH '{TEST_DIR}/probe_index_subquery.db' AS probe_sub;
+
+statement error
+INSERT INTO probe_sub.t VALUES (1);
+----
+<REGEX>:Constraint Error: Duplicate key.*UNKNOWN\|UNKNOWN\|UNKNOWN.*
+
+statement ok
+DELETE FROM probe_sub.t;
+
+statement ok
+DETACH probe_sub;
+
+# a probe that fails on a missing catalog entry depends on it, which no read records: an index key over it fails like
+# the identical macro, and a prepared statement binds again on every execution
+statement ok
+ATTACH '{TEST_DIR}/probe_index_missing.db' AS probe_missing (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE FUNCTION probe_missing.probe_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+CREATE MACRO probe_missing.macro_type(x) AS typeof(x);
+
+statement ok
+CREATE TABLE probe_missing.t(i INTEGER);
+
+statement error
+CREATE UNIQUE INDEX ix_m ON probe_missing.t ((i::VARCHAR || probe_missing.macro_type(NULL::probe_missing.main.mood)));
+----
+<REGEX>:Catalog Error: Type with name mood does not exist.*
+
+statement error
+CREATE UNIQUE INDEX ix ON probe_missing.t ((i::VARCHAR || probe_missing.probe_type(NULL::probe_missing.main.mood)));
+----
+<REGEX>:Catalog Error: Type with name mood does not exist.*
+
+statement ok
+DETACH probe_missing;
+
+statement ok
+ATTACH ':memory:' AS probe_later;
+
+statement ok
+CREATE FUNCTION inspect_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+PREPARE p_probe_missing AS SELECT inspect_type((SELECT max(a) FROM probe_later.missing));
+
+query T
+EXECUTE p_probe_missing;
+----
+UNKNOWN|UNKNOWN|UNKNOWN
+
+statement ok
+CREATE TABLE probe_later.missing(a INTEGER);
+
+query T
+EXECUTE p_probe_missing;
+----
+INTEGER|UNKNOWN|UNKNOWN
+
+statement ok
+DETACH probe_later;
+
+# a built-in macro can hide a subquery in its body, so an index key does not probe a call of one either: the key is
+# rejected like the identical macro's
+statement ok
+ATTACH '{TEST_DIR}/probe_index_internal.db' AS probe_internal (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE FUNCTION probe_internal.inspect_type(x) LANGUAGE testlang AS 'probe:x';
+
+statement ok
+CREATE MACRO probe_internal.macro_type(x) AS typeof(x) || '|UNKNOWN|UNKNOWN';
+
+statement ok
+CREATE TABLE probe_internal.t(i INTEGER);
+
+statement error
+CREATE UNIQUE INDEX ix_m ON probe_internal.t ((i::VARCHAR || probe_internal.macro_type(pg_catalog.pg_get_viewdef(0::DECIMAL(30,30) * 0::DECIMAL(30,30)))));
+----
+<REGEX>:Binder Error: cannot use subquery in index expressions.*
+
+statement error
+CREATE UNIQUE INDEX ix ON probe_internal.t ((i::VARCHAR || probe_internal.inspect_type(pg_catalog.pg_get_viewdef(0::DECIMAL(30,30) * 0::DECIMAL(30,30)))));
+----
+<REGEX>:Binder Error: cannot use subquery in index expressions.*
+
+statement ok
+CREATE FUNCTION probe_internal.drop_type(x) LANGUAGE testlang AS 'types';
+
+statement ok
+CREATE UNIQUE INDEX ix ON probe_internal.t ((i::VARCHAR || probe_internal.drop_type(pg_catalog.pg_get_viewdef(0::DECIMAL(30,30) * 0::DECIMAL(30,30)))));
+
+statement ok
+INSERT INTO probe_internal.t VALUES (1);
+
+statement ok
+DETACH probe_internal;
+
+statement ok
+SET max_decimal_width = 38;
+
+statement ok
+ATTACH '{TEST_DIR}/probe_index_internal.db' AS probe_internal;
+
+statement ok
+INSERT INTO probe_internal.t VALUES (2);
+
+statement ok
+RESET max_decimal_width;
+
+statement ok
+DETACH probe_internal;
+
+# a missing type named like a call-site CTE is missing: a CTE does not stand for a type, so the statement binds again
+statement ok
+ATTACH ':memory:' AS late_types;
+
+statement ok
+PREPARE p_late_type AS WITH mood AS (SELECT 1) SELECT inspect_type(NULL::late_types.main.mood);
+
+statement ok
+CREATE TYPE late_types.main.mood AS ENUM ('ok');
+
+query T
+EXECUTE p_late_type;
+----
+ENUM('ok')|UNKNOWN|UNKNOWN
+
+statement ok
+DETACH late_types;

@@ -24,6 +24,9 @@ struct FunctionDescription {
 	vector<string> examples;
 	//! Categories (if any)
 	vector<string> categories;
+
+	void Serialize(Serializer &serializer) const;
+	static FunctionDescription Deserialize(Deserializer &deserializer);
 };
 
 struct CreateFunctionInfo : public CreateInfo {
