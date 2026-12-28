@@ -42,3 +42,34 @@ SELECT count(*), count(s), count(*) FILTER (WHERE s IS DISTINCT FROM
 FROM '{TEST_DIR}/rewritten.parquet'
 ----
 32768	16392	0
+
+# The filter leaves partial chunks, so appends continue in the next vector, whose rows reference other strings
+statement ok
+COPY (SELECT i, lpad((i // 8 % 300)::VARCHAR, 1000, 'x') AS s FROM range(8192) t(i)) TO '{TEST_DIR}/many.parquet'
+
+statement ok
+COPY (FROM '{TEST_DIR}/many.parquet' WHERE i % 3 > 0) TO '{TEST_DIR}/many_rewritten.parquet'
+
+query II
+SELECT count(*), count(*) FILTER (WHERE s IS DISTINCT FROM lpad((i // 8 % 300)::VARCHAR, 1000, 'x'))
+FROM '{TEST_DIR}/many_rewritten.parquet'
+----
+5461	0
+
+# UNNEST produces a dictionary without an id, even when the string heap fits in one block.
+statement ok
+CREATE TABLE t AS SELECT repeat('x', 240) || i AS s FROM range(1000) t(i)
+
+statement ok
+COPY (SELECT s, unnest(range(200)) AS j FROM t) TO '{TEST_DIR}/short.parquet'
+    (ROW_GROUP_SIZE 1000000, ROW_GROUP_SIZE_BYTES 8388608)
+
+query I
+SELECT num_row_groups FROM parquet_file_metadata('{TEST_DIR}/short.parquet')
+----
+1
+
+query II
+SELECT count(*), count(DISTINCT (s, j)) FROM '{TEST_DIR}/short.parquet'
+----
+200000	200000

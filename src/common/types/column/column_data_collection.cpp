@@ -558,10 +558,8 @@ static void ColumnDataCopy(ColumnDataMetaData &meta_data, const UnifiedVectorFor
 bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const VectorDataIndex &current_index,
                                      VectorDataIndex &child_index, const UnifiedVectorFormat &source_data,
                                      Vector &source, const idx_t &offset, const idx_t &vector_remaining,
-                                     idx_t &append_count, idx_t &heap_size, data_ptr_t &base_heap_ptr,
-                                     idx_t block_size) {
-	validity_t referenced_data[ValidityMask::STANDARD_ENTRY_COUNT];
-	ValidityMask referenced;
+                                     idx_t &append_count, idx_t &heap_size, data_ptr_t &base_heap_ptr) {
+	bool referenced[STANDARD_VECTOR_SIZE];
 
 	// check if we can do the optimization at all
 	switch (source.GetVectorType()) {
@@ -583,35 +581,17 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 		const auto dictionary_strings = FlatVector::GetData<string_t>(dictionary_vector);
 		const auto &dictionary_validity = FlatVector::Validity(dictionary_vector);
 
-		// Compute total size needed for dictionary strings
+		// Mark the dictionary entries referenced by this append.
 		const auto dictionary_size_idx = dictionary_size.GetIndex();
-		if (dictionary_validity.CannotHaveNull()) {
-			for (idx_t i = 0; i < dictionary_size_idx; i++) {
-				const auto &dictionary_string = dictionary_strings[i];
-				heap_size += !dictionary_string.IsInlined() * dictionary_string.GetSize();
-			}
-		} else {
-			for (idx_t i = 0; i < dictionary_size_idx; i++) {
-				const auto &dictionary_string = dictionary_strings[i];
-				const auto add_size = dictionary_validity.RowIsValidUnsafe(i) && !dictionary_string.IsInlined();
-				heap_size += add_size * dictionary_string.GetSize();
-			}
+		std::fill_n(referenced, dictionary_size_idx, false);
+		for (idx_t i = 0; i < vector_remaining; i++) {
+			referenced[source_data.sel->get_index(offset + i)] = true;
 		}
 
-		// For large dictionaries, copy only entries referenced by this append.
-		if (heap_size > block_size) {
-			referenced.Initialize(referenced_data, dictionary_size_idx);
-			referenced.SetAllInvalid(dictionary_size_idx);
-			heap_size = 0;
-			for (idx_t i = 0; i < vector_remaining; i++) {
-				const auto idx = source_data.sel->get_index(offset + i);
-				if (referenced.RowIsValid(idx)) {
-					continue;
-				}
-				referenced.SetValid(idx);
-				if (dictionary_validity.RowIsValid(idx) && !dictionary_strings[idx].IsInlined()) {
-					heap_size += dictionary_strings[idx].GetSize();
-				}
+		for (idx_t i = 0; i < dictionary_size_idx; i++) {
+			const auto &dictionary_string = dictionary_strings[i];
+			if (referenced[i] && dictionary_validity.RowIsValid(i) && !dictionary_string.IsInlined()) {
+				heap_size += dictionary_string.GetSize();
 			}
 		}
 		if (heap_size == 0) {
@@ -676,7 +656,7 @@ bool ColumnDataCopyCompressedStrings(ColumnDataMetaData &meta_data, const Vector
 		const auto dictionary_size_idx = dictionary_size.GetIndex();
 		for (idx_t i = 0; i < dictionary_size_idx; i++) {
 			const auto &dictionary_string = dictionary_strings[i];
-			if (referenced.RowIsValid(i) && dictionary_validity.RowIsValid(i) && !dictionary_string.IsInlined()) {
+			if (referenced[i] && dictionary_validity.RowIsValid(i) && !dictionary_string.IsInlined()) {
 				string_offsets[i] = current_string_offset;
 				memcpy(base_heap_ptr + current_string_offset, dictionary_string.GetPointer(),
 				       dictionary_string.GetSize());
@@ -836,7 +816,7 @@ void ColumnDataCopy<string_t>(ColumnDataMetaData &meta_data, const UnifiedVector
 		idx_t heap_size = 0;
 		data_ptr_t base_heap_ptr = nullptr;
 		if (!ColumnDataCopyCompressedStrings(meta_data, current_index, child_index, source_data, source, offset,
-		                                     vector_remaining, append_count, heap_size, base_heap_ptr, block_size)) {
+		                                     vector_remaining, append_count, heap_size, base_heap_ptr)) {
 			// 'append_count' is less if we cannot fit that amount of non-inlined strings on one buffer-managed block
 			const auto append_info = AnalyzeColumnDataStringAppend(source_data, offset, vector_remaining, block_size);
 			append_count = append_info.append_count;
