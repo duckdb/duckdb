@@ -3,7 +3,7 @@
 # group: [nested_schema]
 
 statement ok
-ATTACH '{TEST_DIR}/nested_search_path.db' AS nested_search_path (STORAGE_VERSION 'v2.0.0');
+ATTACH ':memory:' AS nested_search_path (STORAGE_VERSION 'v2.0.0');
 
 statement ok
 USE nested_search_path;
