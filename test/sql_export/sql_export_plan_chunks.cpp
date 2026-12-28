@@ -95,15 +95,26 @@ TEST_CASE("Logical plan SQL export copies owned chunk data and selected columns"
           "[sql_export][logical_plan_sql_export][chunk_sql_export]") {
 	DuckDB db(nullptr);
 	Connection connection(db);
-	for (idx_t rows : {0, 5, 4097}) {
+	// Combine two collections to exercise multiple chunks with only a few rows.
+	for (idx_t rows : {0, 5, 10}) {
 		for (bool binary : {false, true}) {
 			CAPTURE(rows, binary);
-			auto result = connection.Query("SELECT i::SMALLINT, CASE WHEN i%3=0 THEN NULL ELSE [i,NULL] END xs, "
-			                               "CASE WHEN i%2=0 THEN NULL ELSE 'a''b' END s FROM range(" +
-			                               to_string(rows) + ") t(i)");
-			REQUIRE_NO_FAIL(*result);
+			auto query_rows = [&](idx_t begin, idx_t end) {
+				auto result = connection.Query("SELECT i::SMALLINT, CASE WHEN i%3=0 THEN NULL ELSE [i,NULL] END xs, "
+				                               "CASE WHEN i%2=0 THEN NULL ELSE 'a''b' END s FROM range(" +
+				                               to_string(begin) + ", " + to_string(end) + ") t(i)");
+				REQUIRE_NO_FAIL(*result);
+				return result;
+			};
+			auto result = query_rows(0, MinValue<idx_t>(rows, 5));
+			auto collection = result->TakeCollection();
+			if (rows == 10) {
+				auto other = query_rows(5, rows)->TakeCollection();
+				collection->Combine(*other);
+				REQUIRE(collection->ChunkCount() == 2);
+			}
 			connection.BeginTransaction();
-			auto get = make_uniq<LogicalColumnDataGet>(TableIndex(1001), result->GetTypes(), result->TakeCollection());
+			auto get = make_uniq<LogicalColumnDataGet>(TableIndex(1001), result->GetTypes(), std::move(collection));
 			get->SetColumnIds({2, 0, 2, 1});
 			unique_ptr<LogicalOperator> plan = std::move(get);
 			if (binary) {
