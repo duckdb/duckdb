@@ -1,0 +1,38 @@
+# name: test/sql/copy/partitioned/hive_partition_filter_evaluation_values.test_slow
+# description: Hive partition filters are evaluated over all files with a single executor per filter
+# group: [partitioned]
+
+require parquet
+
+# escaped values, NULL markers and empty strings
+statement ok
+COPY (SELECT i AS a, ['a/b', 'c d', 'NULL', '', 'x=y', NULL][i + 1] AS p FROM range(6) t(i))
+TO '{TEST_DIR}/hive_filter_eval_escaped' (FORMAT parquet, PARTITION_BY (p));
+
+query II
+SELECT a, p FROM read_parquet('{TEST_DIR}/hive_filter_eval_escaped/*/*.parquet', hive_partitioning=true) WHERE p = 'a/b' OR p = 'c d' OR p = 'x=y' ORDER BY a;
+----
+0	a/b
+1	c d
+4	x=y
+
+query II
+SELECT a, p FROM read_parquet('{TEST_DIR}/hive_filter_eval_escaped/*/*.parquet', hive_partitioning=true) WHERE p IS NULL ORDER BY a;
+----
+5	NULL
+
+query II
+SELECT a, p FROM read_parquet('{TEST_DIR}/hive_filter_eval_escaped/*/*.parquet', hive_partitioning=true) WHERE p = '' ORDER BY a;
+----
+3	(empty)
+
+# "NULL" and empty strings are NULL for non-string types
+statement ok
+COPY (SELECT i AS a, [1, 2, NULL][i + 1] AS p FROM range(3) t(i))
+TO '{TEST_DIR}/hive_filter_eval_int_null' (FORMAT parquet, PARTITION_BY (p));
+
+query II
+SELECT a, p FROM read_parquet('{TEST_DIR}/hive_filter_eval_int_null/*/*.parquet', hive_partitioning=true, hive_types={'p': 'INTEGER'}) WHERE p IS NULL OR p = 2 ORDER BY a;
+----
+1	2
+2	NULL
