@@ -213,7 +213,7 @@ function(duckdb_make_native_lto_archive TARGET)
     if(CMAKE_LTO STREQUAL "thin" AND NOT "$ENV{DUCKDB_THINLTO_CACHE_DIR}" STREQUAL "")
         set(LTO_CACHE_FLAGS
             -Xlinker "--thinlto-cache-dir=$ENV{DUCKDB_THINLTO_CACHE_DIR}"
-            -Xlinker "--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=5g")
+            -Xlinker "--thinlto-cache-policy=prune_interval=0s:cache_size_bytes=1g")
     endif()
     add_custom_command(
         TARGET ${TARGET}
