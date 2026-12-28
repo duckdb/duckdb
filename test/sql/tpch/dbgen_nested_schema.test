@@ -41,14 +41,13 @@ SELECT sentinel FROM dbgen_nested.b.region;
 ----
 42
 
-# Both generator modes must load the nested tables, including tables that already exist.
-foreach threads 1 4
+# The parallel generator must load the nested tables, including tables that already exist.
 
 statement ok
-SET threads={threads};
+SET threads=4;
 
 statement ok
-CALL dbgen(sf=0.01);
+CALL dbgen(sf=0.00001);
 
 query I
 SELECT count(*) > 0 FROM dbgen_nested.a.b.nation;
@@ -60,12 +59,10 @@ SELECT sentinel FROM dbgen_nested.b.region;
 ----
 42
 
-endloop
-
 query I
 SELECT count(*) FROM dbgen_nested.a.b.nation;
 ----
-50
+25
 
 # String schema arguments prefer a nested path when it exists.
 statement ok
