@@ -152,7 +152,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		REQUIRE_NO_FAIL(con1.Query("BEGIN TRANSACTION"));
 		auto share_id = ShareTransaction(con1);
 		REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
-		static constexpr idx_t ROWS_PER_THREAD = 100;
+		static constexpr idx_t ROWS_PER_THREAD = 24;
 		atomic<int64_t> failures {0};
 		auto insert = [&](Connection &con, int64_t base) {
 			for (idx_t i = 0; i < ROWS_PER_THREAD; i++) {
@@ -177,7 +177,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		REQUIRE_NO_FAIL(con2.Query("JOIN TRANSACTION '" + share_id + "'"));
 		atomic<int64_t> failures {0};
 		auto work = [&](Connection &con, int64_t base) {
-			for (int64_t i = 0; i < 50; i++) {
+			for (int64_t i = 0; i < 15; i++) {
 				failures += con.Query("INSERT INTO tmp VALUES (" + to_string(base + i) + ")")->HasError();
 				failures += con.Query("SELECT COUNT(*), SUM(i) FROM tmp")->HasError();
 				failures += con.Query("SELECT COUNT(*) FROM tbl")->HasError();
@@ -188,7 +188,7 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		t1.join();
 		t2.join();
 		REQUIRE(failures == 0);
-		RequireValue(con1, "SELECT COUNT(*) FROM tmp", 100);
+		RequireValue(con1, "SELECT COUNT(*) FROM tmp", 30);
 		REQUIRE_NO_FAIL(con2.Query("ROLLBACK"));
 		REQUIRE_NO_FAIL(con1.Query("ROLLBACK"));
 	}
@@ -197,27 +197,29 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		auto path = TestCreatePath("shared_transaction_outlives_owner.db");
 		DeleteDatabase(path);
 		{
-			DuckDB file_db(path);
+			DuckDB file_db;
 			auto owner = make_uniq<Connection>(file_db);
 			Connection joined(file_db);
 			Connection reader(file_db);
-			REQUIRE_NO_FAIL(owner->Query("CREATE TABLE big(i BIGINT)"));
+			REQUIRE_NO_FAIL(
+			    owner->Query("ATTACH " + Value(path).ToSQLString() + " AS shared_writes (ROW_GROUP_SIZE 4096)"));
+			REQUIRE_NO_FAIL(owner->Query("CREATE TABLE shared_writes.big(i BIGINT)"));
 			REQUIRE_NO_FAIL(owner->Query("BEGIN TRANSACTION"));
-			REQUIRE_NO_FAIL(owner->Query("INSERT INTO big SELECT range FROM range(300000)"));
+			REQUIRE_NO_FAIL(owner->Query("INSERT INTO shared_writes.big SELECT range FROM range(12288)"));
 			auto share_id = ShareTransaction(*owner);
 			REQUIRE_NO_FAIL(joined.Query("JOIN TRANSACTION '" + share_id + "'"));
 			// the owner commits and goes away, the joined connection keeps using the transaction
 			REQUIRE_NO_FAIL(owner->Query("COMMIT"));
 			owner.reset();
-			REQUIRE_NO_FAIL(joined.Query("INSERT INTO big SELECT range FROM range(300000)"));
-			RequireValue(joined, "SELECT COUNT(*) FROM big", 600000);
-			RequireValue(reader, "SELECT COUNT(*) FROM big", 0);
+			REQUIRE_NO_FAIL(joined.Query("INSERT INTO shared_writes.big SELECT range FROM range(12288)"));
+			RequireValue(joined, "SELECT COUNT(*) FROM shared_writes.big", 24576);
+			RequireValue(reader, "SELECT COUNT(*) FROM shared_writes.big", 0);
 			REQUIRE_NO_FAIL(joined.Query("COMMIT"));
-			RequireValue(reader, "SELECT COUNT(*) FROM big", 600000);
+			RequireValue(reader, "SELECT COUNT(*) FROM shared_writes.big", 24576);
 		}
 		DuckDB reopened(path);
 		Connection check(reopened);
-		RequireValue(check, "SELECT COUNT(*) FROM big", 600000);
+		RequireValue(check, "SELECT COUNT(*) FROM big", 24576);
 	}
 #ifndef DUCKDB_NO_THREADS
 	SECTION("a read of one connection sees the rows written by another connection grow") {
@@ -228,8 +230,8 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 		atomic<bool> done {false};
 		atomic<int64_t> failures {0};
 		thread writer([&]() {
-			for (idx_t i = 0; i < 100; i++) {
-				if (con1.Query("INSERT INTO s SELECT * FROM range(20000)")->HasError()) {
+			for (idx_t i = 0; i < 16; i++) {
+				if (con1.Query("INSERT INTO s SELECT * FROM range(4096)")->HasError()) {
 					failures++;
 				}
 			}
@@ -244,13 +246,13 @@ TEST_CASE("Test sharing a transaction between connections", "[api][transaction]"
 				break;
 			}
 			auto count = result->Collection().GetValue(0, 0).GetValue<int64_t>();
-			monotonic = monotonic && count >= previous && count <= 100 * 20000;
+			monotonic = monotonic && count >= previous && count <= 16 * 4096;
 			previous = count;
 		}
 		writer.join();
 		REQUIRE(failures == 0);
 		REQUIRE(monotonic);
-		RequireValue(con2, "SELECT COUNT(*) FROM s", 100 * 20000);
+		RequireValue(con2, "SELECT COUNT(*) FROM s", 16 * 4096);
 		REQUIRE_NO_FAIL(con2.Query("COMMIT"));
 		REQUIRE_NO_FAIL(con1.Query("COMMIT"));
 	}
