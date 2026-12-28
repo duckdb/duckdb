@@ -440,15 +440,14 @@ void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
-//! The C++ codec of a function that FileCompressionCodecFunctions created with the given callback, nullptr otherwise
-optional_ptr<const FileCompressionFunctionInfo>
-GetCodecInfo(const ScalarFunction &function, void (*callback)(DataChunk &, ExpressionState &, Vector &)) {
-	if (!function.HasExtraFunctionInfo()) {
-		return nullptr;
-	}
-	auto function_callback = function.GetFunctionCallback();
-	auto target = function_callback.target<void (*)(DataChunk &, ExpressionState &, Vector &)>();
-	if (!target || *target != callback) {
+//! Identifies native block codecs without inspecting a type-erased scalar callback.
+unique_ptr<FunctionLocalState> InitBlockCodec(ExpressionState &, const BoundFunctionExpression &,
+                                              optional_ptr<const FunctionData>) {
+	return nullptr;
+}
+
+optional_ptr<const FileCompressionFunctionInfo> GetCodecInfo(const ScalarFunction &function) {
+	if (function.GetInitStateCallback() != InitBlockCodec || !function.HasExtraFunctionInfo()) {
 		return nullptr;
 	}
 	return &function.GetExtraFunctionInfo().Cast<FileCompressionFunctionInfo>();
@@ -499,6 +498,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 	                                         LogicalType::BLOB, DecompressSized);
 	decompress_sized_function.GetSignature().GetParameter(0).SetName(Identifier("data"));
 	decompress_sized_function.GetSignature().GetParameter(1).SetName(Identifier("decompressed_size"));
+	decompress_sized_function.SetInitStateCallback(InitBlockCodec);
 
 	vector<ScalarFunction> decompress_functions;
 	if (create_decoder) {
@@ -547,6 +547,7 @@ vector<ScalarFunctionSet> FileCompressionCodecFunctions::CreateFunctions() const
 			compress_functions.back().GetSignature().GetParameter(1).SetName(Identifier("level"));
 		}
 		for (auto &function : compress_functions) {
+			function.SetInitStateCallback(InitBlockCodec);
 			function.SetFallible();
 			function.SetExtraFunctionInfo(info);
 			function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, codec_name);
@@ -713,7 +714,7 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 BlockDecompressionExecutor::BlockDecompressionExecutor(ClientContext &context, const ScalarFunction &function) {
 	const auto arguments = FileCompressionFunction::SizedDecompressArguments();
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
-	auto info = GetCodecInfo(function, DecompressSized);
+	auto info = GetCodecInfo(function);
 	if (info) {
 		decompress_sized = info->decompress_sized;
 		create_decoder = info->create_decoder;
@@ -765,7 +766,7 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 		level = *level_p;
 	}
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
-	auto info = GetCodecInfo(function, CompressAll);
+	auto info = GetCodecInfo(function);
 	if (info && info->compress) {
 		compress = file_frames && info->compress_frame ? info->compress_frame : info->compress;
 		if (!has_level) {
