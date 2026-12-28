@@ -4,8 +4,18 @@ on:
   pull_request:
     paths:
       - '.github/workflows/DuckLakeMinGWProbe.yml'
+      - 'scripts/ci/ducklake_mingw_ab_probe.py'
+      - 'scripts/ci/test_ducklake_mingw_ab_probe.py'
+      - 'scripts/ci/ducklake_mingw_ab_gdb.py'
       - 'scripts/ci/ducklake_mingw_probe.py'
   workflow_dispatch:
+    inputs:
+      core_run_id:
+        description: 'Run ID holding the matching MinGW test artifact'
+        default: '52332407823'
+      probe_run_id:
+        description: 'Run ID holding the ducklake-mingw-probe artifact'
+        default: '52367770334'
 
 permissions:
   contents: read
@@ -15,25 +25,17 @@ jobs:
   reproduce:
     if: github.repository == 'duckdb/duckdb'
     runs-on: namespace-profile-windows-x64
-    timeout-minutes: 60
+    timeout-minutes: 20
     env:
       DUCKDB_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-      DUCKDB_PLATFORM: windows_amd64_mingw
-      CI_PLATFORM: windows
-      CI_BUILD_TYPE: release
-      CI_BUILD_DUCKDB_SHELL: 'true'
-      CI_EXTENSION_NAME: ducklake
-      CI_EXTENSION_CONFIG_PATHS: '["duckdb/.github/config/extensions/ducklake.cmake"]'
-      CI_PREBUILT_DUCKDB_SOURCE: disabled
-      PROBE_ATTEMPTS: '100'
-      VCPKG_TARGET_TRIPLET: x64-mingw-static
-      VCPKG_HOST_TRIPLET: x64-mingw-static
-      VCPKG_OVERLAY_PORTS: extension-ci-tools/vcpkg_ports
-      VCPKG_OVERLAY_TRIPLETS: ${{ github.workspace }}/extension-ci-tools/toolchains
-      VCPKG_BINARY_SOURCES: clear;http,https://vcpkg-cache.duckdb.org,read
-      GEN: ninja
-      CC: gcc
-      CXX: g++
+      # Saved matching pre-fix binaries. The crash predates the owner-dispatch fix
+      # on the PR head, so the probe always runs the artifacts from these runs.
+      PROBE_CORE_RUN_ID: ${{ github.event.inputs.core_run_id || '52332407823' }}
+      PROBE_PROBE_RUN_ID: ${{ github.event.inputs.probe_run_id || '52367770334' }}
+      PROBE_ATTEMPTS: '24'
+      PROBE_GDB_ATTEMPTS: '3'
+      PROBE_TEST_DOWNLOAD: ${{ github.workspace }}/download-test
+      PROBE_PROBE_DOWNLOAD: ${{ github.workspace }}/download-probe
     steps:
       - name: Configure line endings
         shell: bash
@@ -41,70 +43,18 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.eol lf
 
-      - name: Prepare matching PR sources
-        uses: duckdb/duckdb-ci/prepare-extension@b7223fb8befe12562ac635024bf3f8fd0e35e348
-        with:
-          extension-repository: duckdb/extension-template
-          extension-ref: main
-          duckdb-repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          duckdb-ref: ${{ env.DUCKDB_COMMIT }}
-          duckdb-sha: ${{ env.DUCKDB_COMMIT }}
-          ci-tools-ref: 7121a8bdaa5640c26ce2db21d76c3fabfc6a3f2f
-
-      - name: Checkout probe
+      - name: Checkout PR head
         uses: actions/checkout@v6
         with:
-          path: probe
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           ref: ${{ env.DUCKDB_COMMIT }}
 
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
-      - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@d13549f86cd58e3d99fb3f66158fef93990948af
-        with:
-          max-size: 5GB
-          key: ducklake-mingw-probe
-          save: true
-
-      - name: Setup Rtools
-        uses: r-lib/actions/setup-r@d3c5be51b12e724e68f33216ca3c148b66d5f0b6
-        with:
-          r-version: devel
-          update-rtools: true
-          rtools-version: '42'
-
-      - name: Configure vcpkg path
-        shell: pwsh
-        run: |
-          $root = "$(Split-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) -Parent)/vcpkg"
-          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
-          "VCPKG_TOOLCHAIN_PATH=$root/scripts/buildsystems/vcpkg.cmake" >> $env:GITHUB_ENV
-
-      - name: Setup vcpkg
-        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
-        with:
-          vcpkgGitCommitId: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
-          vcpkgDirectory: ${{ env.VCPKG_ROOT }}
-
-      - name: Configure DuckLake only
-        shell: pwsh
-        run: |
-          Set-Content extension_config.cmake ''
-          python extension-ci-tools/scripts/ci_phase.py setup
-
-      - name: Build matching core, test extension and DuckLake
-        uses: duckdb/duckdb-ci/build-duckdb@0af507750829adbd49133523e2be2a9cb958a9a2
-        with:
-          build: python extension-ci-tools/scripts/ci_phase.py build
-          vcpkg-commit: cd61e1e26a038e82d6550a3ebbe0fbbfe7da78e3
-          save-cache: 'false'
-          cache-suffix: ducklake-mingw-probe
-
-      - name: Install standalone GDB after the build
+      - name: Setup standalone GDB
         id: gdb
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e
         with:
@@ -112,21 +62,37 @@ jobs:
           update: true
           install: mingw-w64-ucrt-x86_64-gdb
 
-      - name: Reproduce filter stress failure
+      - name: Download duckdb.exe and test extension (raw MinGW tar)
+        uses: actions/download-artifact@v8
+        with:
+          name: duckdb-test-windows-amd64-mingw.tar.gz
+          path: ${{ env.PROBE_TEST_DOWNLOAD }}
+          run-id: ${{ env.PROBE_CORE_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download DuckLake extension and fixture
+        uses: actions/download-artifact@v8
+        with:
+          name: ducklake-mingw-probe
+          path: ${{ env.PROBE_PROBE_DOWNLOAD }}
+          run-id: ${{ env.PROBE_PROBE_RUN_ID }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check probe helpers against the original fixture
+        env:
+          PROBE_FIXTURE: ${{ env.PROBE_PROBE_DOWNLOAD }}/build/release/_deps/ducklake_extension_fc-src/test/sql/stats/filter_stress.test
+        run: python -m unittest scripts.ci.test_ducklake_mingw_ab_probe
+
+      - name: Run A/B diagnostic
+        shell: bash
         env:
           PROBE_GDB: ${{ steps.gdb.outputs.msys2-location }}/ucrt64/bin/gdb.exe
-        run: python probe/scripts/ci/ducklake_mingw_probe.py
+        run: python scripts/ci/ducklake_mingw_ab_probe.py
 
-      - name: Upload diagnostics and DuckLake binary
+      - name: Upload diagnostic output
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ducklake-mingw-probe
+          name: ducklake-mingw-ab-probe
           retention-days: 7
-          path: |
-            probe-results/
-            build/release/CMakeCache.txt
-            build/release/duckdb.exe
-            build/release/extension/test/test.duckdb_extension
-            build/release/extension/ducklake/ducklake.duckdb_extension
-            build/release/_deps/ducklake_extension_fc-src/test/sql/stats/filter_stress.test
+          path: probe-results/
