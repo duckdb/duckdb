@@ -1,4 +1,4 @@
-# name: test/sql/attach/attach_remote_http_logging.test
+# name: test/sql/attach/attach_remote_http_logging.test_slow
 # description: Reads of an attached remote database go through the attaching session: its HTTP requests are logged
 # group: [attach]
 

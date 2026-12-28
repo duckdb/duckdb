@@ -1,4 +1,4 @@
-# name: test/sql/attach/remote_file_concurrently.test
+# name: test/sql/attach/remote_file_concurrently.test_slow
 # description: Concurrently attach the same read only database
 # group: [attach]
 
