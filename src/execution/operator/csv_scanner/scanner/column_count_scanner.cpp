@@ -16,6 +16,9 @@ inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
+	// the entries are reused for every chunk of rows
+	column_counts[result_position].is_comment = false;
+	column_counts[result_position].is_mid_comment = false;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
 }
