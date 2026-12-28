@@ -677,7 +677,7 @@ static vector<string> LoadedRows(Connection &con, const string &name) {
 	return rows;
 }
 
-TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
+TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api][.]") {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("lc_repo");
 	auto extension_directory = TestCreatePath("lc_ext");
@@ -741,7 +741,7 @@ TEST_CASE("Test that duckdb_extensions marks the loaded copy", "[api]") {
 	}
 }
 
-TEST_CASE("Loaded extension is not reloaded from another repo", "[api]") {
+TEST_CASE("Loaded extension is not reloaded from another repo", "[api][.]") {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("lo_repo");
 	auto extension_directory = TestCreatePath("lo_ext");
@@ -875,7 +875,7 @@ TEST_CASE("Test that a linked extension loaded from a file is not loaded again f
 	}
 }
 
-TEST_CASE("Loaded extension matches repo by name and identity", "[api]") {
+TEST_CASE("Loaded extension matches repo by name and identity", "[api][.]") {
 	// keep test and directory names short so the paths stay within the Windows loader's limit
 	auto repository_directory = TestCreatePath("li_repo");
 	auto &fs = TestLocalFileSystem();
