@@ -1,0 +1,48 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_flush_uninitialized_value.test
+# description: The cast error of a row whose other column holds no value because its own text did not convert
+# group: [rejects]
+
+require skip_reload
+
+# the bytes of a BLOB that are no text, behind a delimiter
+statement ok
+COPY (SELECT '8\x0A\xF0\x9D\x84\x9E,\xAC'::BLOB) TO '{TEST_DIR}/flush_uninitialized_value.csv' (FORMAT BLOB);
+
+# leave text behind in the memory that the scans below get
+statement ok
+COPY (SELECT repeat(i::VARCHAR, 10) AS a, repeat(i::VARCHAR, 12) AS b FROM range(10000) t(i)) TO '{TEST_DIR}/flush_long_text.csv';
+
+loop i 0 10
+
+query II
+SELECT count(DISTINCT a), count(DISTINCT b) FROM read_csv('{TEST_DIR}/flush_long_text.csv', all_varchar = true);
+----
+10000	10000
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flush_uninitialized_value.csv', auto_detect = false, header = false, columns = {'c0': 'BLOB', 'c1': 'BIGNUM'}, delim = ',', quote = '''', escape = '', store_rejects = true);
+----
+
+query IIII
+SELECT line, column_name, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL;
+----
+1	c1	MISSING COLUMNS	1
+2	c0	CAST	1
+2	c1	CAST	1
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# a value that is no valid text is skipped with the other values that do not cast
+statement ok
+COPY (SELECT '00000000-0000-0000-0000-000000000000\x0Ax\xAC\x0Ay\x0A'::BLOB) TO '{TEST_DIR}/flush_invalid_text.csv' (FORMAT BLOB);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/flush_invalid_text.csv', auto_detect = false, header = false, columns = {'a': 'UUID'}, ignore_errors = true);
+----
+00000000-0000-0000-0000-000000000000
