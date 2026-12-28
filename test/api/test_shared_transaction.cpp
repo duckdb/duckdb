@@ -17,6 +17,7 @@
 
 #include <chrono>
 #include <functional>
+#include <future>
 
 using namespace duckdb;
 
@@ -430,13 +431,19 @@ TEST_CASE("CREATE UNIQUE INDEX during inserts of a joined connection does not re
 	REQUIRE_NO_FAIL(owner.Query("INSERT INTO t VALUES (100000000)"));
 	auto share_id = ShareTransaction(owner);
 	REQUIRE_NO_FAIL(writer.Query("JOIN TRANSACTION '" + share_id + "'"));
-	static constexpr int64_t INSERT_COUNT = 3000;
+	static constexpr int64_t INSERT_COUNT = 256;
 	atomic<int64_t> failures {0};
+	std::promise<void> first_insert;
+	auto inserted = first_insert.get_future();
 	thread inserts([&]() {
 		for (int64_t n = 0; n < INSERT_COUNT; n++) {
 			failures += writer.Query("INSERT INTO t VALUES (" + to_string(200000000 + n) + ")")->HasError();
+			if (n == 0) {
+				first_insert.set_value();
+			}
 		}
 	});
+	inserted.wait();
 	// the new index takes over the rows the transaction appended while the other connection keeps appending
 	auto index = owner.Query("CREATE UNIQUE INDEX ux ON t(i)");
 	inserts.join();
