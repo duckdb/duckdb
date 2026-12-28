@@ -1,0 +1,32 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_empty_line_start.test
+# description: Test an empty line at the start of the bytes that a thread reads
+# group: [parallel]
+
+# the skipped line ends where the first thread stops
+foreach first_value,new_line aaaaaaaa,\n aaaaaaa,\r\n
+
+statement ok
+COPY (SELECT unnest(['${first_value},bbbbbb', '', '1,2', '3,4'])) TO '{TEMP_DIR}/empty_line_start.csv' (HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '${new_line}');
+
+foreach options null_padding=false null_padding=true
+
+query II
+FROM read_csv('{TEMP_DIR}/empty_line_start.csv', auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, skip = 1, buffer_size = 64, max_line_size = 8, ${options}) ORDER BY ALL;
+----
+1	2
+3	4
+
+endloop
+
+endloop
+
+# a line as long as the bytes that a thread reads
+statement ok
+COPY (SELECT unnest(['xxxxxxxxx,xxxxxxxxx', 'xxxxxxxxx,xxxxxxxxx', '', 'x,x'])) TO '{TEMP_DIR}/empty_line_start.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query II
+FROM read_csv('{TEMP_DIR}/empty_line_start.csv', auto_detect = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 80, max_line_size = 20) ORDER BY ALL DESC;
+----
+xxxxxxxxx	xxxxxxxxx
+xxxxxxxxx	xxxxxxxxx
+x	x
