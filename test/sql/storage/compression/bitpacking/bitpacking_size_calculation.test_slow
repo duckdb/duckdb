@@ -1,4 +1,4 @@
-# name: test/sql/storage/compression/bitpacking/bitpacking_size_calculation.test
+# name: test/sql/storage/compression/bitpacking/bitpacking_size_calculation.test_slow
 # description: Test for a bug found in the size calculation
 # group: [bitpacking]
 
