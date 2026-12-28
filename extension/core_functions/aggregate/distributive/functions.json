@@ -134,7 +134,7 @@
         "parameters": "arg",
         "description": "Calculates the product of all tuples in arg.",
         "example": "product(A)",
-        "type": "aggregate_function"
+        "type": "aggregate_function_set"
     },
     {
         "name": "skewness",

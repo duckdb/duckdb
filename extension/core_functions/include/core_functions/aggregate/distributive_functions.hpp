@@ -245,7 +245,7 @@ struct ProductFun {
 	static constexpr const char *Example = "product(A)";
 	static constexpr const char *Categories = "";
 
-	static AggregateFunction GetFunction();
+	static AggregateFunctionSet GetFunctions();
 };
 
 struct SkewnessFun {
