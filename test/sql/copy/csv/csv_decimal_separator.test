@@ -95,3 +95,16 @@ statement error
 SELECT * FROM read_csv_auto('{DATA_DIR}/csv/decimal_separators/mixed_format_fail.csv', column_types={'foo': 'double'}, decimal_separator=',', skip=0)
 ----
 Line: 4
+
+# a number that needs all of its digits to round keeps the part behind the separator
+statement ok
+COPY (SELECT unnest(['7,0801822301004873060291311', '41516566,90803619101000005', '-3000047737548647680,45'])) TO '{TEMP_DIR}/long_decimals.csv' (HEADER false, DELIMITER ';')
+
+query II
+SELECT a, a = replace(b, ',', '.')::DOUBLE
+FROM read_csv('{TEMP_DIR}/long_decimals.csv', header=false, delim=';', columns={'a': 'DOUBLE'}, decimal_separator=',') a
+POSITIONAL JOIN read_csv('{TEMP_DIR}/long_decimals.csv', header=false, delim=';', columns={'b': 'VARCHAR'}) b
+----
+7.080182230100487	true
+41516566.90803619	true
+-3.000047737548648e+18	true

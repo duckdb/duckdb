@@ -727,7 +727,7 @@ parsed_number_string parse_number_string(const char *p, const char *pend, const 
 // This function could be optimized. In particular, we could stop after 19 digits
 // and try to bail out. Furthermore, we should be able to recover the computed
 // exponent from the pass in parse_number_string.
-fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, const char decimal_separator = '.') noexcept {
+fastfloat_really_inline decimal parse_decimal(const char *p, const char *pend, const char decimal_separator) noexcept {
   decimal answer;
   answer.num_digits = 0;
   answer.decimal_point = 0;
@@ -2369,8 +2369,8 @@ adjusted_mantissa compute_float(decimal &d) {
 }
 
 template <typename binary>
-adjusted_mantissa parse_long_mantissa(const char *first, const char* last) {
-    decimal d = parse_decimal(first, last);
+adjusted_mantissa parse_long_mantissa(const char *first, const char* last, const char decimal_separator) {
+    decimal d = parse_decimal(first, last, decimal_separator);
     return compute_float<binary>(d);
 }
 
@@ -2494,7 +2494,7 @@ from_chars_result from_chars(const char *first, const char *last,
   }
   // If we called compute_float<binary_format<T>>(pns.exponent, pns.mantissa) and we have an invalid power (am.power2 < 0),
   // then we need to go the long way around again. This is very uncommon.
-  if(am.power2 < 0) { am = parse_long_mantissa<binary_format<T>>(first,last); }
+  if(am.power2 < 0) { am = parse_long_mantissa<binary_format<T>>(first, last, decimal_separator); }
   detail::to_float(pns.negative, am, value);
   return answer;
 }
