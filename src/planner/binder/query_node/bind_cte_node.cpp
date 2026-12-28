@@ -118,9 +118,11 @@ BoundStatement Binder::BindNode(QueryNode &node) {
 	return result;
 }
 
-CTEBindState::CTEBindState(Binder &parent_binder_p, QueryNode &cte_def_p, const vector<Identifier> &aliases_p)
+CTEBindState::CTEBindState(Binder &parent_binder_p, QueryNode &cte_def_p, const vector<Identifier> &aliases_p,
+                           reference_set_t<TableCatalogEntry> &active_triggers_p)
     : parent_binder(parent_binder_p), cte_def(cte_def_p), aliases(aliases_p),
-      active_binder_count(parent_binder.GetEnclosingScopes().size()) {
+      active_binder_count(parent_binder.GetEnclosingScopes().size()), active_triggers(active_triggers_p),
+      enclosing_triggers(active_triggers) {
 }
 
 CTEBindState::~CTEBindState() {
@@ -130,15 +132,26 @@ bool CTEBindState::IsBound() const {
 	return query_binder.get() != nullptr;
 }
 
+//! A lazy CTE belongs to the expression and trigger scopes at its definition.
+struct CTEBindingScope {
+	explicit CTEBindingScope(CTEBindState &state)
+	    : state(state), scopes(state.parent_binder.SaveScopesAfter(state.active_binder_count)) {
+		state.active_triggers.swap(state.enclosing_triggers);
+	}
+	~CTEBindingScope() {
+		state.active_triggers.swap(state.enclosing_triggers);
+		state.parent_binder.RestoreScopes(scopes);
+	}
+
+	CTEBindState &state;
+	vector<reference<ExpressionBinder>> scopes;
+};
+
 void CTEBindState::Bind(CTEBinding &binding) {
 	// we are lazily binding the CTE
 	// we need to bind it as if we were binding it during PrepareCTE
 	query_binder = Binder::CreateBinder(parent_binder.context, parent_binder);
 	query_binder->SetCanContainNulls(true);
-
-	// we clear any expression binders that were added in the mean-time, to ensure we are not binding to any newly added
-	// correlated columns
-	auto stored_binders = parent_binder.SaveScopesAfter(active_binder_count);
 
 	// add this CTE to the query binder on the RHS with "CANNOT_BE_REFERENCED" to detect recursive references to
 	// ourselves
@@ -147,11 +160,10 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	query_binder->bind_context.AddCTEBinding(binding.GetIndex(), binding.GetBindingAlias(), vector<Identifier>(),
 	                                         vector<LogicalType>(), self_type);
 
-	// bind the actual CTE
-	query = query_binder->Bind(cte_def);
-
-	// after binding - we add the active binders we removed back so we can leave the binder in its original state
-	parent_binder.RestoreScopes(stored_binders);
+	{
+		CTEBindingScope scope(*this);
+		query = query_binder->Bind(cte_def);
+	}
 
 	// the result types of the CTE are the types of the LHS
 	types = query.types;
@@ -182,7 +194,8 @@ BoundCTEData Binder::PrepareCTE(const Identifier &ctename, CommonTableExpression
 
 	// instead of eagerly binding the CTE here we add the CTE bind state to the list of CTE bindings
 	// the CTE is bound lazily - when referenced for the first time we perform the binding
-	result.cte_bind_state = make_shared_ptr<CTEBindState>(*this, *statement.query_node, statement.aliases);
+	result.cte_bind_state = make_shared_ptr<CTEBindState>(*this, *statement.query_node, statement.aliases,
+	                                                      global_binder_state->trigger_expanded_tables);
 
 	result.child_binder = Binder::CreateBinder(context, this);
 
