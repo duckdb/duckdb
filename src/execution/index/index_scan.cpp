@@ -1,6 +1,7 @@
 #include "duckdb/execution/index/index_scan.hpp"
 
 #include "duckdb/common/algorithm.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
