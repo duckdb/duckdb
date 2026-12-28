@@ -1,0 +1,22 @@
+# name: test/sql/aggregate/aggregate_state_export/approx_top_k_export_state_combine_memory.test_slow
+# description: Repeated approx_top_k state combines release intermediate allocations
+# group: [aggregate_state_export]
+
+# approx_top_k's parallel combine is approximate (it overestimates counts for values not present in
+# both partial states), so results are only deterministic with a single state - force single-threaded
+# execution so the exact-value comparisons below are stable across vector sizes
+statement ok
+SET threads=1;
+
+# a repeated combine keeps its intermediate states out of the target's arena
+statement ok
+SET memory_limit='64MB';
+
+query I
+SELECT len(finalize(combine_aggr(s, 1000))) FROM (SELECT to_aggregate_state({
+	'k': 2::UBIGINT,
+	'values': [{'value': md5(i::VARCHAR), 'count': 1::UBIGINT}]::STRUCT("value" VARCHAR, "count" UBIGINT)[],
+	'filter': list_transform(range(64), lambda x: 0::UBIGINT)
+}, 'approx_top_k', ['VARCHAR', 'BIGINT']) s FROM range(100000) r(i));
+----
+2
