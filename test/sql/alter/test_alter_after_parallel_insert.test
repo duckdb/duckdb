@@ -6,7 +6,10 @@ statement ok
 SET threads = 2;
 
 statement ok
-CREATE TABLE src AS SELECT range AS i FROM range(1000000);
+PRAGMA verify_parallelism;
+
+statement ok
+CREATE TABLE src AS SELECT range AS i FROM range(32768);
 
 statement ok
 CREATE TABLE tbl (i BIGINT);
@@ -35,7 +38,7 @@ COMMIT;
 query IIII
 SELECT count(*), min(i), max(i), count(j) FROM tbl;
 ----
-1000001	-1	999999	1
+32769	-1	32767	1
 
 statement ok
 BEGIN;
@@ -57,4 +60,4 @@ INSERT INTO tbl2 VALUES (5);
 query I
 SELECT count(*) FROM tbl2;
 ----
-1000000
+32768
