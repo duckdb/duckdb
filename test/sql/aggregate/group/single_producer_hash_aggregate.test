@@ -15,14 +15,17 @@ statement ok
 SET max_temp_directory_size='0B';
 
 query IIIIIIIII
-WITH src AS (
-    SELECT
-        hash(i) % 50000 AS g,
-        i % 8 AS acc,
-        CAST((i % 10000) * 0.01 AS DECIMAL(38,6)) AS val
-    FROM range(1000000) t(i)
-),
-pivoted AS (
+SELECT
+    COUNT(*),
+    CAST(SUM(c0) AS BIGINT),
+    CAST(SUM(c1) AS BIGINT),
+    CAST(SUM(c2) AS BIGINT),
+    CAST(SUM(c3) AS BIGINT),
+    CAST(SUM(c4) AS BIGINT),
+    CAST(SUM(c5) AS BIGINT),
+    CAST(SUM(c6) AS BIGINT),
+    CAST(SUM(c7) AS BIGINT)
+FROM (
     SELECT
         'SRC_' || CAST(g % 7 AS VARCHAR) AS k1,
         DATE '2024-01-01' + CAST(g % 36 AS INT) AS k2,
@@ -38,20 +41,15 @@ pivoted AS (
         SUM(CASE WHEN acc = 5 THEN val ELSE 0 END) AS c5,
         SUM(CASE WHEN acc = 6 THEN val ELSE 0 END) AS c6,
         SUM(CASE WHEN acc = 7 THEN val ELSE 0 END) AS c7
-    FROM src
+    FROM (
+        SELECT
+            hash(i) % 50000 AS g,
+            i % 8 AS acc,
+            CAST((i % 10000) * 0.01 AS DECIMAL(38,6)) AS val
+        FROM range(1000000) t(i)
+    ) src
     GROUP BY k1, k2, k3, k4, k5, k6
-)
-SELECT
-    COUNT(*),
-    CAST(SUM(c0) AS BIGINT),
-    CAST(SUM(c1) AS BIGINT),
-    CAST(SUM(c2) AS BIGINT),
-    CAST(SUM(c3) AS BIGINT),
-    CAST(SUM(c4) AS BIGINT),
-    CAST(SUM(c5) AS BIGINT),
-    CAST(SUM(c6) AS BIGINT),
-    CAST(SUM(c7) AS BIGINT)
-FROM pivoted;
+) pivoted;
 ----
 50000	6245000	6246250	6247500	6248750	6250000	6251250	6252500	6253750
 

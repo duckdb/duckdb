@@ -186,6 +186,17 @@ void RadixPartitionedHashTable::InitializeScheduledWorkers(ClientContext &contex
 		return;
 	}
 
+	// Keep the original sink policy for arena-backed or opaque aggregate states.
+	// A missing spill plan only identifies inline states when every state can be described.
+	if (gstate.spill_plan) {
+		return;
+	}
+	for (const auto &aggregate : gstate.radix_ht.GetLayout().GetAggregates()) {
+		if (aggregate.function.HasStateDestructorCallback() || !aggregate.function.HasGetStateTypeCallback()) {
+			return;
+		}
+	}
+
 	const auto previous_worker_count = gstate.sink_worker_count;
 	gstate.sink_worker_count = scheduled_workers;
 	gstate.config.ConfigureInitialWorkers();
