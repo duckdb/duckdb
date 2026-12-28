@@ -4,7 +4,9 @@
 
 require tpch
 
-# a rollback undoes the generated tables
+statement ok
+SET threads=1
+
 statement ok
 BEGIN TRANSACTION
 
@@ -16,21 +18,7 @@ SELECT count(*) FROM lineitem
 ----
 6
 
-statement ok
-ROLLBACK
-
-statement error
-SELECT count(*) FROM lineitem
-----
-<REGEX>:.*Catalog Error.*lineitem.*does not exist.*
-
-# the generated rows are in the same order regardless of the thread count
-statement ok
-SET threads=1
-
-statement ok
-CALL dbgen(sf=0.00001)
-
+# Both generations run in the same transaction, at different thread counts.
 statement ok
 SET threads=4
 
@@ -51,5 +39,14 @@ SELECT count(*) FROM orders POSITIONAL JOIN orders_parallel p WHERE orders.o_ord
 query I
 SELECT count(*) FROM partsupp POSITIONAL JOIN partsupp_parallel p
 WHERE (partsupp.ps_partkey, partsupp.ps_suppkey) <> (p.ps_partkey, p.ps_suppkey)
+----
+0
+
+# Rolling back the transaction undoes both generations.
+statement ok
+ROLLBACK
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name IN ('lineitem', 'lineitem_parallel')
 ----
 0
