@@ -156,6 +156,9 @@ typedef virtual_column_map_t (*table_function_get_virtual_columns_t)(ClientConte
 typedef vector<column_t> (*table_function_get_row_id_columns)(ClientContext &context,
                                                               optional_ptr<const FunctionData> bind_data);
 
+//! Called on the copy of a scan that was bound again: takes over what pushdown stored in the bind data of the source
+typedef void (*table_function_copy_pushdown_t)(const LogicalGet &source, LogicalGet &copy);
+
 typedef void (*table_function_set_scan_order)(unique_ptr<RowGroupOrderOptions> order_options,
                                               cow_ptr<FunctionData> &bind_data);
 
@@ -294,6 +297,8 @@ public:
 	table_function_set_scan_order set_scan_order;
 	//! (Optional) restricts the scan to a specific subset of partitions (by index in get_partition_stats order)
 	table_function_set_partitions_to_scan_t set_partitions_to_scan = nullptr;
+	//! (Optional) keeps what pushdown stored in the bind data when the scan is copied by binding it again
+	table_function_copy_pushdown_t copy_pushdown = nullptr;
 
 	table_function_serialize_t serialize;
 	table_function_deserialize_t deserialize;

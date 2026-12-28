@@ -20,6 +20,7 @@ add_library_unity(
   nearest_join_optimizer_hooks.cpp
   join_order_conflict_detector.cpp
   join_order_enumeration.cpp
+  join_order_extension_operator.cpp
   join_order_linearized.cpp
   logical_plan_verification.cpp
   multi_column_filter_pushdown.cpp

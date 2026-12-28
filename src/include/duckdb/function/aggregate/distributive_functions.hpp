@@ -11,15 +11,16 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/aggregate_function_decl.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
 
 namespace duckdb {
 
 struct CountStarFun {
 	static constexpr const char *Name = "count_star";
 	static constexpr const char *Parameters = "";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Returns the number of rows in a group, including rows with NULL values. Same as `count(*)`.";
+	static constexpr const char *Example = "count_star()";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunction GetFunction();
@@ -65,7 +66,7 @@ struct AnyValueFun {
 	static constexpr const char *Name = "any_value";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the first non-NULL value from arg. This function is affected by ordering.";
-	static constexpr const char *Example = "";
+	static constexpr const char *Example = "any_value(n_name)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

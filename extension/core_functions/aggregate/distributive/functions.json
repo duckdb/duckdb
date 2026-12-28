@@ -25,7 +25,7 @@
         "name": "arg_min_nulls_last",
         "parameters": "arg,val,N",
         "description": "Finds the rows with N minimum vals, including nulls. Calculates the arg expression at that row.",
-        "example": "arg_min_null_val(A, B, N)",
+        "example": "arg_min_nulls_last(ps_suppkey, ps_supplycost, 3)",
         "type": "aggregate_function_set"
     },
     {
@@ -47,7 +47,7 @@
         "name": "arg_max_nulls_last",
         "parameters": "arg,val,N",
         "description": "Finds the rows with N maximum vals, including nulls. Calculates the arg expression at that row.",
-        "example": "arg_min_null_val(A, B, N)",
+        "example": "arg_max_nulls_last(ps_suppkey, ps_supplycost, 3)",
         "type": "aggregate_function_set"
     },
     {
@@ -104,7 +104,7 @@
         "name": "entropy",
         "parameters": "x",
         "description": "Returns the log-2 entropy of count input-values.",
-        "example": "",
+        "example": "entropy(l_shipmode)",
         "type": "aggregate_function_set"
     },
     {
@@ -119,14 +119,14 @@
         "name": "kurtosis",
         "parameters": "x",
         "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, with a bias correction according to the sample size",
-        "example": "",
+        "example": "kurtosis(c_acctbal)",
         "type": "aggregate_function"
     },
     {
         "name": "kurtosis_pop",
         "parameters": "x",
         "description": "Returns the excess kurtosis (Fisher’s definition) of all input values, without bias correction",
-        "example": "",
+        "example": "kurtosis_pop(c_acctbal)",
         "type": "aggregate_function"
     },
     {

@@ -1,5 +1,7 @@
 #include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/common/types/interval.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/sum_helpers.hpp"
 #include "duckdb/common/bignum.hpp"
