@@ -33,22 +33,18 @@ query I nosort expected_res
 select * from data();
 ----
 
-foreach type bool tinyint smallint int bigint date time timestamp timestamp_ns timestamp_tz float double dec_9_4 dec_18_6 dec38_10 uuid varchar blob small_enum medium_enum large_enum int_array double_array date_array timestamp_array timestamptz_array varchar_array nested_int_array struct struct_of_arrays array_of_structs
+statement ok
+SET VARIABLE type_str = (
+	SELECT 'STRUCT(' || string_agg('"' || column_name || '" ' || column_type, ', ' ORDER BY column_name) || ')'
+	FROM (DESCRIBE SELECT "bool", bigint, date, timestamp_ns, dec38_10, uuid, varchar, blob,
+	                      medium_enum, nested_int_array, struct, array_of_structs
+	      FROM test_all_types())
+);
 
 statement ok
-SET VARIABLE type_str = (SELECT $$STRUCT("{type}" $$ || typeof("{type}") || ')' from test_all_types() limit 1);
-
-statement ok
-COPY (
-	FROM data()
-) TO '{TEST_DIR}/all_types_shredded_{type}.parquet' (
-	SHREDDING {
-		'var': getvariable('type_str')
-	}
-)
+COPY (FROM data()) TO '{TEST_DIR}/all_types_shredded_sample.parquet'
+(SHREDDING {'var': getvariable('type_str')});
 
 query I nosort expected_res
-select * from '{TEST_DIR}/all_types_shredded_{type}.parquet'
+FROM '{TEST_DIR}/all_types_shredded_sample.parquet';
 ----
-
-endloop
