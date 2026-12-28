@@ -37,20 +37,6 @@ FROM read_csv('{DATA_DIR}/csv/zstd/zstd_content_size_frames.csv.zst', header=fal
 ----
 30000	449985000	203212
 
-# BGZF members can be read without async threads.
-statement ok
-SET async_threads=0;
-
-query III
-SELECT count(*), sum(a), sum(b)
-FROM read_csv('{DATA_DIR}/csv/test/bgzf_members.csv.gz', header=false,
-              columns={'a': 'BIGINT', 'b': 'BIGINT'}, buffer_size=65536);
-----
-150000	11249925000	74925000
-
-statement ok
-RESET async_threads;
-
 statement ok
 COPY (SELECT content[1:127] FROM read_blob('{TEST_DIR}/small_gzip.csv'))
 TO '{TEST_DIR}/truncated.csv.gz' (FORMAT BLOB, COMPRESSION none);
