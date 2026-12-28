@@ -48,7 +48,7 @@ struct MapExtractLocalState : public FunctionLocalState {
 };
 
 //! The key type that states the collation the keys are matched with
-static const LogicalType &MatchedKeyType(const LogicalType &map_type, const LogicalType &key_type) {
+static LogicalType MatchedKeyType(const LogicalType &map_type, const LogicalType &key_type) {
 	return ListSearchTypeHasCollation(key_type) ? key_type : MapType::KeyType(map_type);
 }
 
