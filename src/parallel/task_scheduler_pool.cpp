@@ -39,7 +39,7 @@ struct TaskSchedulerThread {
 };
 
 TaskSchedulerPool::TaskSchedulerPool(DatabaseInstance &db_p, TaskSchedulerType pool_type_p)
-    : db(db_p), pool_type(pool_type_p), requested_thread_count(0),
+    : db(db_p), pool_type(pool_type_p), started(pool_type == TaskSchedulerType::REGULAR), requested_thread_count(0),
       current_thread_count(pool_type == TaskSchedulerType::REGULAR ? 1 : 0) {
 #ifndef DUCKDB_NO_THREADS
 	semaphore = make_uniq<LightWeightSemaphoreWrapper>();
@@ -129,7 +129,31 @@ static vector<int> GetAvailableCPUsForPinning(TaskSchedulerType pool_type, Threa
 }
 #endif
 
+void TaskSchedulerPool::StartThreads(TaskScheduler &scheduler) {
+	if (started.load()) {
+		return;
+	}
+	lock_guard<mutex> guard(startup_lock);
+	if (started.load()) {
+		return;
+	}
+	RelaunchThreadsInternal(scheduler, false);
+	// Even a zero-sized pool can have work queued when it is enabled later.
+	started = true;
+}
+
 void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) {
+	if (!started.load()) {
+		lock_guard<mutex> guard(startup_lock);
+		if (!started.load()) {
+			current_thread_count = destroy ? 0 : requested_thread_count.load();
+			return;
+		}
+	}
+	RelaunchThreadsInternal(scheduler, destroy);
+}
+
+void TaskSchedulerPool::RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy) {
 #ifndef DUCKDB_NO_THREADS
 	auto &config = DBConfig::GetConfig(db);
 	auto new_thread_count = destroy ? 0 : requested_thread_count.load();
@@ -188,8 +212,8 @@ void TaskSchedulerPool::RelaunchThreads(TaskScheduler &scheduler, bool destroy) 
 		}
 	}
 	current_thread_count = threads.size() + (pool_type == TaskSchedulerType::REGULAR ? external_threads : 0);
-	// On destroy the scheduler flushes fallback allocations after joining all pools.
-	if (!destroy) {
+	// First submission can come from the block allocator with its flush lock held.
+	if (!destroy && started.load()) {
 		BlockAllocator::Get(db).FlushAll();
 	}
 #endif

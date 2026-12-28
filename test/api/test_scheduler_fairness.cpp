@@ -66,6 +66,47 @@ TEST_CASE("An older query is not starved by newer queries", "[scheduler]") {
 	}
 }
 
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Async scheduler runs work on first use and after enabling workers", "[scheduler]") {
+	DBConfig config;
+	Settings::Set<ThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(1));
+	Settings::Set<AsyncThreadsSetting>(config, SetScope::GLOBAL, Value::BIGINT(2));
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto &scheduler = TaskScheduler::GetScheduler(*con.context);
+	REQUIRE(scheduler.NumberOfAsyncThreads() == 2);
+
+	atomic<bool> first_done {false};
+	atomic<bool> second_done {false};
+	TaskExecutor executor(scheduler, TaskSchedulerType::ASYNC);
+	SECTION("First submission starts the configured pool") {
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+		REQUIRE(scheduler.NumberOfAsyncThreads() == 1);
+		vector<unique_ptr<BaseExecutorTask>> tasks;
+		tasks.push_back(make_uniq<ShortTask>(executor, first_done));
+		tasks.push_back(make_uniq<ShortTask>(executor, second_done));
+		executor.ScheduleTasks(std::move(tasks));
+	}
+	SECTION("Enabling workers picks up previously submitted tasks") {
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=0"));
+		executor.ScheduleTask(make_uniq<ShortTask>(executor, first_done));
+		executor.ScheduleTask(make_uniq<ShortTask>(executor, second_done));
+		CHECK(!first_done);
+		CHECK(!second_done);
+		REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+		REQUIRE(scheduler.NumberOfAsyncThreads() == 1);
+	}
+
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while ((!first_done || !second_done) && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	CHECK(first_done);
+	CHECK(second_done);
+	executor.WorkOnTasks();
+}
+#endif
+
 #if defined(__linux__) && defined(__GLIBC__) && !defined(DUCKDB_NO_THREADS)
 #include <pthread.h>
 #include <sched.h>

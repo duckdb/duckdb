@@ -29,6 +29,7 @@ public:
 public:
 	void SetThreads(idx_t n);
 	idx_t NumberOfThreads();
+	void StartThreads(TaskScheduler &scheduler);
 	void RelaunchThreads(TaskScheduler &scheduler, bool destroy);
 	void Signal(idx_t n);
 #ifndef DUCKDB_NO_THREADS
@@ -37,16 +38,22 @@ public:
 #endif
 
 private:
+	void RelaunchThreadsInternal(TaskScheduler &scheduler, bool destroy);
+
 	DatabaseInstance &db;
 	//! The type of this pool
 	const TaskSchedulerType pool_type;
+	//! Serializes first use of the async pool with resizing.
+	mutex startup_lock;
+	//! The regular pool starts immediately. The async pool starts on first submission.
+	atomic<bool> started;
 	//! The active background threads of the task scheduler
 	vector<unique_ptr<TaskSchedulerThread>> threads;
 	//! Markers used by the various threads, if the markers are set to "false" the thread execution is stopped
 	vector<unique_ptr<atomic<bool>>> markers;
 	//! Requested thread count (set by the 'threads' setting)
 	atomic<idx_t> requested_thread_count;
-	//! The amount of threads currently running
+	//! The configured capacity before startup, and the running thread count afterwards.
 	atomic<idx_t> current_thread_count;
 #ifndef DUCKDB_NO_THREADS
 	//! Semaphore to signal threads in this pool to wake up and execute a task

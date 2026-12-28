@@ -42,7 +42,7 @@ public:
 	unique_ptr<ProducerToken> CreateProducer();
 	//! Returns the number of threads
 	DUCKDB_API idx_t NumberOfThreads();
-	//! Returns the number of async threads
+	//! Returns the async capacity, taking actual worker availability into account once the pool has started.
 	DUCKDB_API idx_t NumberOfAsyncThreads();
 
 	idx_t GetNumberOfTasks() const;

@@ -103,12 +103,18 @@ void TaskScheduler::SetThreadsInternal(TaskSchedulerType pool_type, idx_t n) {
 }
 
 void TaskScheduler::ScheduleTask(ProducerToken &token, shared_ptr<Task> task, TaskSchedulerType pool_type) {
+	if (pool_type == TaskSchedulerType::ASYNC) {
+		GetPool(pool_type).StartThreads(*this);
+	}
 	GetQueue(pool_type).Enqueue(token, std::move(task));
 	SignalForTaskType(pool_type, 1);
 }
 
 void TaskScheduler::ScheduleTasks(ProducerToken &producer, vector<shared_ptr<Task>> &tasks,
                                   TaskSchedulerType pool_type) {
+	if (pool_type == TaskSchedulerType::ASYNC && !tasks.empty()) {
+		GetPool(pool_type).StartThreads(*this);
+	}
 	GetQueue(pool_type).EnqueueBulk(producer, tasks);
 	SignalForTaskType(pool_type, tasks.size());
 }
@@ -175,7 +181,7 @@ void TaskScheduler::ProcessTask(const DBConfig &config, WorkerTask &worker_task)
 		break;
 	case TaskExecutionResult::TASK_NOT_FINISHED:
 		// task is not finished - reschedule immediately
-		// neither the queue nor the signal throws once the task is enqueued, so a retry never enqueues it twice
+		// Scheduling can only throw before enqueueing, so a retry never enqueues the task twice.
 		ScheduleTask(*task->token, task, worker_task.queue->GetPoolType());
 		break;
 	case TaskExecutionResult::TASK_BLOCKED:
