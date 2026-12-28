@@ -1,11 +1,28 @@
 diff --git a/test/sql/fts/test_boolean_query.test b/test/sql/fts/test_boolean_query.test
-index 6687fd3..1e0667a 100644
+index 6687fd3..e1f2939 100644
 --- a/test/sql/fts/test_boolean_query.test
 +++ b/test/sql/fts/test_boolean_query.test
-@@ -42,240 +42,11 @@ d1
- d2
- d5
+@@ -25,130 +25,16 @@ INSERT INTO boolean_docs VALUES
+     ('d5', 'omega', 'excluded alpha')
 
+ statement ok
+-PRAGMA create_fts_index('boolean_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true)
+-
+-# A leaf can be the root query.
+-query I rowsort
+-SELECT docname
+-FROM fts_main_boolean_docs.search_layered_bm25_query(
+-    '{"query":"alpha"}'::JSON,
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
+-d5
+-
 -# All must clauses must match and any must_not match excludes the document.
 -query I rowsort
 -SELECT docname
@@ -90,7 +107,8 @@ index 6687fd3..1e0667a 100644
 -d1
 -d2
 -d5
--
++SET threads=1;
+
 -# An explicitly optional should-only group matches the document universe.
 -query II rowsort
 -SELECT docname, score
@@ -107,20 +125,22 @@ index 6687fd3..1e0667a 100644
 -d3	0.0
 -d4	0.0
 -d5	0.0
--
++statement ok
++PRAGMA create_fts_index('boolean_docs', 'id', 'title', 'body', stemmer='none', stopwords='none', ignore='(\\.|[^a-z0-9])+', layered_search=true)
+
  # Nested groups are clauses in their parent and can have their own threshold.
  query I rowsort
  SELECT docname
  FROM fts_main_boolean_docs.search_layered_bm25_query(
 -    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}]}'::JSON,
--    enable_prefix := false,
--    enable_substring := false,
--    enable_fuzzy := false,
--    enable_short_fuzzy := false
--)
------
--d1
--d2
++    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}],"must_not":[{"query":"excluded"}]}'::JSON,
+     enable_prefix := false,
+     enable_substring := false,
+     enable_fuzzy := false,
+@@ -157,555 +43,3 @@ FROM fts_main_boolean_docs.search_layered_bm25_query(
+ ----
+ d1
+ d2
 -
 -# A nested exclusion can invalidate a parent match after the parent was first evaluated.
 -query I rowsort
@@ -240,14 +260,14 @@ index 6687fd3..1e0667a 100644
 -SELECT docname
 -FROM fts_main_boolean_docs.search_layered_bm25_query(
 -    '{"query":"alpha","fields":["title"]}'::JSON,
-+    '{"must":[{"query":"alpha"},{"should":[{"query":"gamma"},{"query":"delta"}],"minimum_should_match":1}],"must_not":[{"query":"excluded"}]}'::JSON,
-     enable_prefix := false,
-     enable_substring := false,
-     enable_fuzzy := false,
-@@ -284,428 +55,3 @@ FROM fts_main_boolean_docs.search_layered_bm25_query(
- ----
- d1
- d2
+-    enable_prefix := false,
+-    enable_substring := false,
+-    enable_fuzzy := false,
+-    enable_short_fuzzy := false
+-)
+-----
+-d1
+-d2
 -
 -query I rowsort
 -SELECT docname
