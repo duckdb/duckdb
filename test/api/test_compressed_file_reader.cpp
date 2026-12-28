@@ -5,6 +5,7 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/random_engine.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/function/file_compression_function.hpp"
@@ -349,10 +350,9 @@ TEST_CASE("CompressedFileReader: a block of a single zstd frame is decoded witho
 	static constexpr idx_t BLOCK_SIZE = 1ULL << 20;
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto plain_result = con.Query("SELECT string_agg(i::VARCHAR || ',' || md5(i::VARCHAR), chr(10) ORDER BY i) "
-	                              "FROM range(500000) t(i)");
-	REQUIRE_NO_FAIL(*plain_result);
-	const auto plain = plain_result->Collection().GetValue(0, 0).GetValue<string>();
+	string plain(9 * BLOCK_SIZE, '\0');
+	RandomEngine generator(42);
+	generator.RandomData(data_ptr_cast(&plain[0]), plain.size());
 	auto compressed_result = con.Query("SELECT system.compression.zstd_compress($1::BLOB)",
 	                                   Value::BLOB(const_data_ptr_cast(plain.data()), plain.size()));
 	REQUIRE_NO_FAIL(*compressed_result);
