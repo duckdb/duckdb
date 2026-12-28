@@ -1,5 +1,5 @@
 # name: test/sql/types/geo/geometry_crs_cast_old_storage.test
-# description: A cast to a geometry type with a coordinate system can be serialized for storage versions before v2.0.0
+# description: A cast to GEOMETRY with a coordinate system can be serialized for storage versions before v2.0.0
 # group: [geo]
 
 require json
@@ -10,7 +10,13 @@ statement ok
 ATTACH '{TEST_DIR}/geometry_crs_cast_{storage_version}.db' AS db (STORAGE_VERSION '{storage_version}');
 
 statement ok
-CREATE VIEW db.v AS SELECT 'POINT(0 1)'::GEOMETRY('OGC:CRS84') AS g, 'POINT(1 2)'::GEOGRAPHY('OGC:CRS84') AS h;
+CREATE VIEW db.v AS SELECT 'POINT(0 1)'::GEOMETRY('OGC:CRS84') AS g;
+
+# GEOGRAPHY has no representation in storage versions before v2.1.0
+statement error
+CREATE VIEW db.v_geography AS SELECT 'POINT(1 2)'::GEOGRAPHY('OGC:CRS84') AS h;
+----
+The GEOGRAPHY type cannot be written to a storage version older than
 
 statement ok
 CREATE MACRO db.m(x) AS x::GEOMETRY('OGC:CRS84');
@@ -21,10 +27,10 @@ DETACH db;
 statement ok
 ATTACH '{TEST_DIR}/geometry_crs_cast_{storage_version}.db' AS db;
 
-query IIII
-SELECT g, typeof(g), h, typeof(h) FROM db.v;
+query II
+SELECT g, typeof(g) FROM db.v;
 ----
-POINT (0 1)	GEOMETRY('OGC:CRS84')	POINT (1 2)	GEOGRAPHY('OGC:CRS84')
+POINT (0 1)	GEOMETRY('OGC:CRS84')
 
 query I
 SELECT typeof(db.m('POINT(3 4)'));
