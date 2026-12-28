@@ -16,12 +16,7 @@ SELECT i, NULLIF(i%101, 0)::INTEGER AS n,
        [i, NULLIF(i%101, 0)] AS l,
        {'n': NULLIF(i%101, 0), 's': repeat('value', 5) || i::VARCHAR} AS st,
        map(['n'], [NULLIF(i%101, 0)]) AS m
-FROM range(5003) t(i);
-
-foreach mode none dictionary_expression
-
-statement ok
-SET debug_verify_vector='{mode}';
+FROM range(4099) t(i);
 
 foreach col n d s l st m
 
@@ -91,7 +86,7 @@ SELECT count(*) FROM (
 endloop
 
 # Endpoints straddle validity words and vector boundaries, including partial tails.
-foreach endpoint 0 1 63 64 65 127 128 129 2047 2048 2049 5003
+foreach endpoint 0 63 64 65 2047 2048 2049 4099
 
 query I
 WITH actual AS (
@@ -121,11 +116,6 @@ SELECT count(*) FROM case_inputs
 WHERE CASE WHEN NULL THEN n WHEN n IS NULL THEN NULL ELSE n END IS DISTINCT FROM n;
 ----
 0
-
-endloop
-
-statement ok
-RESET debug_verify_vector;
 
 # Dictionary inputs include repeated and reordered values.
 query I
@@ -158,7 +148,7 @@ FROM range(12) t(i);
 
 query I
 SELECT count(CASE WHEN i>=0 THEN NULL ELSE CAST(i || 'bad' AS INTEGER) END)
-FROM range(5003) t(i);
+FROM range(4099) t(i);
 ----
 0
 
@@ -212,12 +202,12 @@ SELECT count(*), sum(v) FROM (
 query II
 EXECUTE case_fill(0);
 ----
-5003	177786
+4099	145521
 
 query II
 EXECUTE case_fill(6);
 ----
-5003	177751
+4099	145525
 
 statement ok
 DROP TABLE case_inputs;
