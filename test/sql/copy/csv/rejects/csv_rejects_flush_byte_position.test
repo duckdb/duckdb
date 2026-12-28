@@ -1,0 +1,32 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_flush_byte_position.test
+# description: The byte position of a cast error does not depend on the buffer that holds the row
+# group: [rejects]
+
+require skip_reload
+
+# a UUID is read as text and converted after the rows are parsed
+statement ok
+COPY (SELECT * FROM (VALUES ('a,x1'), ('b,00000000-0000-0000-0000-000000000000'), ('c,x2'), ('d,x3'), ('e,x4')) t(line)) TO '{TEST_DIR}/flush_byte_position.csv' (HEADER false, QUOTE '', DELIMITER '|', NEW_LINE '\n');
+
+loop buffer_size 42 60
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/flush_byte_position.csv', auto_detect = false, header = false, delim = ',', columns = {'a': 'VARCHAR', 'b': 'UUID'}, buffer_size = {buffer_size}, parallel = false, store_rejects = true);
+----
+b	00000000-0000-0000-0000-000000000000
+
+query IIII
+SELECT line, line_byte_position, byte_position, csv_line FROM reject_errors ORDER BY line;
+----
+1	1	NULL	a,x1
+3	45	NULL	c,x2
+4	50	NULL	d,x3
+5	55	NULL	e,x4
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop

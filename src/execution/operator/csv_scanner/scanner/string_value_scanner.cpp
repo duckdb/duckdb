@@ -1383,7 +1383,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 						if (!(result.line_positions_per_row[line_error].begin ==
 						      result.line_positions_per_row[line_error].end)) {
 							row_byte_pos = result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							    result.result_size, first_nl);
+							    result.requested_size, first_nl);
 						}
 						auto csv_error =
 						    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg, file_col_idx,
@@ -1419,7 +1419,7 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 							    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
 							                        file_col_idx, borked_line, lines_per_batch,
 							                        result.line_positions_per_row[line_error].begin.GetGlobalPosition(
-							                            result.result_size, first_nl),
+							                            result.requested_size, first_nl),
 							                        optional_idx::Invalid(), result_vector.GetType().id(), result.path);
 							error_handler->Error(csv_error);
 						}
