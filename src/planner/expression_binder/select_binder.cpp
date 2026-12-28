@@ -36,7 +36,9 @@ bool SelectBinder::TryResolveAliasReference(const ColumnRefExpression &colref, i
 		                      alias_name);
 	}
 	auto copied_unbound = node.bind_state.BindAlias(alias_index);
-	result = BindExpression(*copied_unbound, depth, false);
+	if (!TryBindAliasGroup(*copied_unbound, alias_index, depth, result)) {
+		result = BindExpression(*copied_unbound, depth, false);
+	}
 	return true;
 }
 

@@ -44,11 +44,14 @@ bool ColumnAliasBinder::BindAlias(ExpressionBinder &enclosing_binder, const Colu
 	}
 
 	// We found an alias, so we bind a copy of the alias expression in place of this expression.
-	auto alias_expr = bind_state.BindAlias(alias_entry->second);
-	visited_select_indexes.insert(alias_entry->second);
+	auto alias_index = alias_entry->second;
+	auto alias_expr = bind_state.BindAlias(alias_index);
+	visited_select_indexes.insert(alias_index);
 
-	result = enclosing_binder.BindExpression(*alias_expr, depth, root_expression);
-	visited_select_indexes.erase(alias_entry->second);
+	if (!enclosing_binder.TryBindAliasGroup(*alias_expr, alias_index, depth, result)) {
+		result = enclosing_binder.BindExpression(*alias_expr, depth, root_expression);
+	}
+	visited_select_indexes.erase(alias_index);
 	return true;
 }
 

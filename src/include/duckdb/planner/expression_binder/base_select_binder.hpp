@@ -60,13 +60,14 @@ protected:
 	//! The row-presence marker of the input aggregated over the groups of the node
 	unique_ptr<Expression> BindGroupedRowPresence(LogicalOperator &input);
 
-	ProjectionIndex TryBindGroup(const ParsedExpression &expr, bool match_constants = false);
+	ProjectionIndex TryBindGroup(const ParsedExpression &expr);
 	ProjectionIndex FindGroup(const ParsedExpression &expr);
 	bool MatchesGroup(const ParsedExpression &expr) override;
 	bool MatchesGroupWithoutSubquery(const ParsedExpression &expr) override;
 	bool HasCompoundGroups() override;
 	unique_ptr<Expression> TryBindCasePredicate(const ParsedExpression &predicate, idx_t depth) override;
 	bool ClaimsAlias(const ColumnRefExpression &colref) override;
+	bool TryBindAliasGroup(const ParsedExpression &expr, idx_t alias_index, idx_t depth, BindResult &result) override;
 	BindResult BindGroup(const ParsedExpression &expr, idx_t depth, ProjectionIndex group_index);
 
 protected:

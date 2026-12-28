@@ -103,6 +103,11 @@ public:
 		return false;
 	}
 
+	//! Bind a reference to an alias that names a select-list entry taken over by a group
+	virtual bool TryBindAliasGroup(const ParsedExpression &expr, idx_t alias_index, idx_t depth, BindResult &result) {
+		return false;
+	}
+
 	virtual bool IsLateralBinder() const {
 		return false;
 	}
