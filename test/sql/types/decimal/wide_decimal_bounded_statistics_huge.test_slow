@@ -1,0 +1,43 @@
+# name: test/sql/types/decimal/wide_decimal_bounded_statistics_huge.test_slow
+# description: The min/max statistics of wide decimals keep at most 32 magnitude bytes, a wider bound is cut and inexact
+# group: [decimal]
+
+# wide decimal columns need the latest storage version, the configs that force the default one on disk cannot hold them
+require no_force_storage
+
+# the statistics of huge values stay small: three 200000-digit values (83 KB blobs) take two 256 KB blocks of data,
+# complete min/max blobs would add half a megabyte of statistics
+statement ok
+ATTACH '{TEST_DIR}/wide_decimal_bounded_statistics_huge.db' AS huge (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE TABLE huge.t(i INTEGER, d DECIMAL(200000,0));
+
+statement ok
+INSERT INTO huge.t SELECT i, (i::VARCHAR || repeat('9', 199990))::DECIMAL(200000,0) FROM range(1, 4) t(i);
+
+statement ok
+CHECKPOINT huge;
+
+query I
+SELECT used_blocks * block_size < 800000 FROM pragma_database_size() WHERE database_name = 'huge';
+----
+true
+
+query IIII
+SELECT s.min_exact, s.max_exact, s.min < (SELECT min(d) FROM huge.t), s.max > (SELECT max(d) FROM huge.t) FROM (SELECT STATS(d) s FROM huge.t LIMIT 1);
+----
+false	false	true	true
+
+query I
+SELECT count(*) FROM huge.t WHERE d > ('2' || repeat('9', 199990))::DECIMAL(200000,0);
+----
+1
+
+query II
+SELECT min(i), max(i) FROM huge.t;
+----
+1	3
+
+statement ok
+DETACH huge;
