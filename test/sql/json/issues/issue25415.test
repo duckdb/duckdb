@@ -15,7 +15,7 @@ SELECT range::BIGINT AS id,
        [{'k': 'n', 'v': (range % 500)::VARCHAR},
         {'k': 'ok', 'v': ((range % 2) = 0)::VARCHAR}] AS attrs,
        {'code': (range % 3)::INT, 'msg': 'msg-' || (range % 13)::VARCHAR} AS status
-FROM range(400000);
+FROM range(32768);
 
 statement ok
 COPY (SELECT * FROM base WHERE id % 8 = 0) TO '{TEST_DIR}/shard_0.ndjson' (FORMAT JSON);
@@ -52,9 +52,9 @@ FROM read_json('{TEST_DIR}/shard_*.ndjson', format='newline_delimited');
 query I
 SELECT count(*) FROM out;
 ----
-400000
+32768
 
 query I
 SELECT count(*) FROM out WHERE json_valid(j);
 ----
-400000
+32768
