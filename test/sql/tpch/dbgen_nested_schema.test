@@ -5,7 +5,7 @@
 require tpch
 
 statement ok
-ATTACH '{TEST_DIR}/dbgen_nested_schema.db' AS dbgen_nested (STORAGE_VERSION 'v2.0.0');
+ATTACH ':memory:' AS dbgen_nested;
 
 statement ok
 USE dbgen_nested;
@@ -101,7 +101,7 @@ SELECT count(*) FROM dbgen_nested."legacy.dot".nation;
 
 # Resolve schema= in the supplied catalog, regardless of parameter order.
 statement ok
-ATTACH '{TEST_DIR}/dbgen_schema_arg.db' AS dbgen_arg (STORAGE_VERSION 'v2.0.0');
+ATTACH ':memory:' AS dbgen_arg;
 
 statement ok
 CREATE SCHEMA dbgen_arg."a.b";
