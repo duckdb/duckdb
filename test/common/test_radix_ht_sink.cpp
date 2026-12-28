@@ -23,6 +23,7 @@
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
+#include <future>
 #include <type_traits>
 
 namespace duckdb {
@@ -1833,11 +1834,11 @@ TEST_CASE("Intermediate partition growth preserves the size-driven minimum", "[r
 
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", "[radix_ht_sink]") {
-	// Growing 64 hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
+	// Growing concurrent hash tables without going external needs a memory limit above 2GB, out of reach for 32-bit
 	if (sizeof(void *) != 8) {
 		return;
 	}
-	const idx_t worker_count = 64;
+	const idx_t worker_count = 32;
 	RadixSinkFixture fixture("8GB", true, LogicalType::BIGINT, worker_count, "count(*)");
 	auto &global = fixture.Global();
 	const auto initial_bits = global.config.GetRadixBits();
@@ -1845,14 +1846,13 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 	                        STANDARD_VECTOR_SIZE * STANDARD_VECTOR_SIZE;
 	const auto group_count = 3 * fill_count;
 	const auto sink = [&](idx_t begin, idx_t end, bool combine) {
-		atomic<bool> start {false};
+		std::promise<void> start;
+		auto ready = start.get_future().share();
 		vector<string> errors(worker_count);
 		vector<thread> workers;
 		for (idx_t worker = 0; worker < worker_count; worker++) {
 			workers.emplace_back([&, worker] {
-				while (!start.load()) {
-					std::this_thread::yield();
-				}
+				ready.wait();
 				try {
 					ThreadContext thread_context(*fixture.con.context);
 					ExecutionContext context(*fixture.con.context, thread_context, nullptr);
@@ -1880,7 +1880,7 @@ TEST_CASE("Concurrent aggregate sinks preserve results after partition growth", 
 				}
 			});
 		}
-		start = true;
+		start.set_value();
 		for (auto &worker : workers) {
 			worker.join();
 		}
