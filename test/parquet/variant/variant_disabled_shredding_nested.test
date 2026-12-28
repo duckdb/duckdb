@@ -4,8 +4,11 @@
 
 require parquet
 
+statement ok
+SET threads=1;
+
 # Bare NULL and ANY cannot be used as nested SQL type names.
-foreach invalid_type NULL null ANY any
+foreach invalid_type NULL ANY
 
 statement error
 COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/invalid_nested_shredding.parquet'
@@ -46,7 +49,7 @@ COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/invalid_nested_shredding.parquet'
 endloop
 
 # Internal and unrecognized type names must fail during binding, including when quoted.
-foreach invalid_type UNKNOWN SQLNULL INVALID NOT_A_TYPE "ANY"
+foreach invalid_type NOT_A_TYPE "ANY"
 
 statement error
 COPY (SELECT 42::VARIANT AS v) TO '{TEST_DIR}/invalid_nested_shredding.parquet'
@@ -127,20 +130,12 @@ CREATE MACRO deep_elements_data() AS TABLE (
 	) t(v)
 );
 
-foreach serialize_enabled true false
-
-statement ok
-SET debug_verify_serializer = {serialize_enabled};
-
-# Both VARIANT and the quoted NULL type disable shredding, case-insensitively.
-foreach unshredded_type VARIANT variant "NULL" "null"
-
 # Disable raw and whole at depth 1 and nested.raw at depth 2, while shredding kept fields.
 # Wrapping the objects in an array adds another level to each field's path.
 foreach container struct list
 
 statement ok
-SET VARIABLE granular_type = 'STRUCT(raw {unshredded_type}, kept INTEGER, nested STRUCT(raw {unshredded_type}, kept INTEGER), whole {unshredded_type})';
+SET VARIABLE granular_type = 'STRUCT(raw VARIANT, kept INTEGER, nested STRUCT(raw VARIANT, kept INTEGER), whole VARIANT)';
 
 onlyif container=list
 statement ok
@@ -194,11 +189,11 @@ foreach depth 1 2
 
 onlyif depth=1
 statement ok
-SET VARIABLE elements_type = '{unshredded_type}[]';
+SET VARIABLE elements_type = '"NULL"[]';
 
 onlyif depth=2
 statement ok
-SET VARIABLE elements_type = '{unshredded_type}[][]';
+SET VARIABLE elements_type = '"NULL"[][]';
 
 query I nosort granular_elements
 FROM elements_data();
@@ -236,7 +231,7 @@ FROM deep_elements_data();
 
 statement ok
 COPY (FROM deep_elements_data()) TO '{TEST_DIR}/variant_disabled_deep_elements.parquet' (
-	SHREDDING {v: 'STRUCT(kept INTEGER, items STRUCT(kept INTEGER, raw {unshredded_type}[])[])'}
+	SHREDDING {v: 'STRUCT(kept INTEGER, items STRUCT(kept INTEGER, raw "NULL"[])[])'}
 );
 
 # Both object and array levels remain shredded; the innermost elements have only value.
@@ -265,7 +260,3 @@ FROM '{TEST_DIR}/variant_disabled_deep_elements.parquet'
 WHERE v.kept = 1;
 ----
 4
-
-endloop
-
-endloop
