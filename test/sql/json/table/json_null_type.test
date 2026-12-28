@@ -1,0 +1,80 @@
+# name: test/sql/json/table/json_null_type.test
+# description: read_json gives a key that is NULL in every sampled file the null_type when not every file is sampled
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT 1 AS id, NULL::VARCHAR AS k) TO '{TEST_DIR}/null_type_null_first.json' (FORMAT json)
+
+statement ok
+COPY (SELECT 2 AS id, 'abc' AS k) TO '{TEST_DIR}/null_type_value_second.json' (FORMAT json)
+
+# only the first file is sampled, and it holds NULL for k - the value in the second file must not be lost
+query TT
+SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 1) ORDER BY id
+----
+1	VARCHAR
+2	VARCHAR
+
+query TT
+SELECT id, k FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 1) ORDER BY id
+----
+1	NULL
+2	abc
+
+# both files are sampled - k really holds a value then
+query TT
+SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 2) ORDER BY id
+----
+1	VARCHAR
+2	VARCHAR
+
+# null_type = 'NULL' keeps the SQLNULL type, which drops the values of the files that were not sampled
+query TT
+SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 1, null_type = 'NULL') ORDER BY id
+----
+1	"NULL"
+2	"NULL"
+
+query TT
+SELECT id, k FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 1, null_type = 'NULL') ORDER BY id
+----
+1	NULL
+2	NULL
+
+# null_type = 'JSON' reads the key as JSON instead
+query TT
+SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_first.json', '{TEST_DIR}/null_type_value_second.json'], maximum_sample_files = 1, null_type = 'JSON') ORDER BY id
+----
+1	JSON
+2	JSON
+
+# the same with a sample of more than one file: three files are read, and only the first two are sampled. The file
+# that is not sampled holds a value for k
+statement ok
+COPY (SELECT 1 AS id, NULL::VARCHAR AS k) TO '{TEST_DIR}/null_type_null_a.json' (FORMAT json)
+
+statement ok
+COPY (SELECT 2 AS id, NULL::VARCHAR AS k) TO '{TEST_DIR}/null_type_null_b.json' (FORMAT json)
+
+statement ok
+COPY (SELECT 3 AS id, 'abc' AS k) TO '{TEST_DIR}/null_type_value_c.json' (FORMAT json)
+
+query II
+SELECT count(*) AS rows, count(k) AS non_null_k FROM read_json(['{TEST_DIR}/null_type_null_a.json', '{TEST_DIR}/null_type_null_b.json', '{TEST_DIR}/null_type_value_c.json'], maximum_sample_files = 2)
+----
+3
+1
+
+query TT
+SELECT id, typeof(k) AS k_type FROM read_json(['{TEST_DIR}/null_type_null_a.json', '{TEST_DIR}/null_type_null_b.json', '{TEST_DIR}/null_type_value_c.json'], maximum_sample_files = 2) ORDER BY id
+----
+1	VARCHAR
+2	VARCHAR
+3	VARCHAR
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/null_type_value_32.json', null_type = 'INTEGER')
+----
+<REGEX>:Binder Error:.*null_type.*must be VARCHAR, JSON or NULL.*

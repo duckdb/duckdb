@@ -290,10 +290,12 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
-                                  vector<Identifier> &names) {
-	// Convert structure to logical type
+                                  vector<Identifier> &names, bool sampled_all_files) {
+	// Convert structure to logical type. A key that held only NULL keeps the SQLNULL type when every file went
+	// into the structure; otherwise it gets the null_type - the files that were not sampled may hold any value
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
-	                                           options.map_inference_threshold);
+	                                           options.map_inference_threshold, 0,
+	                                           sampled_all_files ? LogicalType::SQLNULL : options.null_type);
 
 	// Auto-detect record type
 	if (options.record_type == JSONRecordType::AUTO_DETECT) {
@@ -348,7 +350,9 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
                           vector<Identifier> &names) {
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
-	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names);
+	const bool sampled_all_files = !json_data.multi_file_options || json_data.multi_file_options->sampled_all_files;
+	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
+	                   sampled_all_files);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

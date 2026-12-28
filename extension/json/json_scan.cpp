@@ -167,7 +167,8 @@ void JSONScan::AddAutoDetectParameters(TableFunction &table_function) {
 		options.Add("maximum_depth", LogicalType::BIGINT)
 		    .Add("field_appearance_threshold", LogicalType::DOUBLE)
 		    .Add("convert_strings_to_integers", LogicalType::BOOLEAN)
-		    .Add("map_inference_threshold", LogicalType::BIGINT);
+		    .Add("map_inference_threshold", LogicalType::BIGINT)
+		    .Add("null_type", LogicalType::VARCHAR);
 	});
 }
 
@@ -291,6 +292,19 @@ bool JSONScan::ParseOption(ClientContext &context, const Identifier &key, const 
 			throw BinderException("read_json_auto \"map_inference_threshold\" parameter must be 0 or positive, "
 			                      "or -1 to disable map inference for consistent objects.");
 			// LCOV_EXCL_STOP
+		}
+		return true;
+	}
+	if (key == "null_type") {
+		auto arg = StringUtil::Upper(StringValue::Get(value));
+		if (StringUtil::CIEquals(arg, "VARCHAR")) {
+			options.null_type = LogicalType::VARCHAR;
+		} else if (StringUtil::CIEquals(arg, "JSON")) {
+			options.null_type = LogicalType::JSON();
+		} else if (StringUtil::CIEquals(arg, "NULL")) {
+			options.null_type = LogicalType::SQLNULL;
+		} else {
+			throw BinderException("read_json_auto \"null_type\" parameter must be VARCHAR, JSON or NULL, got %s", arg);
 		}
 		return true;
 	}

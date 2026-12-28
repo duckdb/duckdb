@@ -1141,6 +1141,8 @@ MultiFileReaderBindData MultiFileReader::BindReader(ClientContext &context, vect
 	if (file_options.maximum_sample_files > 1) {
 		return BindSampledReader(context, return_types, names, files, result, options, file_options);
 	}
+	// the schema is taken from the first file alone - other files may hold values it does not account for
+	file_options.sampled_all_files = files.GetExpandResult() != FileExpandResult::MULTIPLE_FILES;
 	auto bind_data = BindFirstReader(context, return_types, names, files, result, options, file_options);
 	ReadFilesForStatistics(context, files, result, options, file_options);
 	return bind_data;
@@ -1211,6 +1213,9 @@ MultiFileReaderBindData MultiFileReader::BindSampledReader(ClientContext &contex
 		}
 		sampled_files.push_back(std::move(file));
 	}
+	// remember whether the schema was determined from every file - files that were not sampled may hold values
+	// that the schema does not account for
+	file_options.sampled_all_files = sampled_all_files;
 	if (sampled_files.size() <= 1) {
 		// only a single file - there is nothing to combine
 		return BindFirstReader(context, return_types, names, files, result, options, file_options);
