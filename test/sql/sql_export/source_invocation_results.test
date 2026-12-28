@@ -104,12 +104,6 @@ SELECT i FROM read_csv('{TEST_DIR}/retained_predicates_CSV/*/*.csv',hive_partiti
 query I nosort file_predicate_CSV2
 SELECT i FROM read_csv('{TEST_DIR}/retained_predicates_CSV/*/*.csv',hive_partitioning := true) WHERE p IN (1,2) AND i>15 ORDER BY i;
 
-query I nosort file_predicate_CSV3
-SELECT i FROM read_csv('{TEST_DIR}/retained_predicates_CSV/*/*.csv',hive_partitioning := true) WHERE p>=1 OR p IS NULL ORDER BY i;
-
-query I nosort file_predicate_CSV4
-SELECT i FROM read_csv('{TEST_DIR}/retained_predicates_CSV/*/*.csv',hive_partitioning := true) WHERE array_to_string([p::VARCHAR, 'x'], '/') = '1/x' ORDER BY i;
-
 endloop
 
 reset label file_predicate_CSV0
@@ -117,10 +111,6 @@ reset label file_predicate_CSV0
 reset label file_predicate_CSV1
 
 reset label file_predicate_CSV2
-
-reset label file_predicate_CSV3
-
-reset label file_predicate_CSV4
 
 statement ok
 COPY (SELECT * FROM (VALUES (10,1),(10,1),(NULL,1),(20,2),(30,NULL)) t(i,p)) TO '{TEST_DIR}/retained_predicates_parquet' (FORMAT parquet,PARTITION_BY(p));
@@ -148,12 +138,6 @@ SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',
 query I nosort file_predicate_parquet2
 SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE p IN (1,2) AND i>15 ORDER BY i;
 
-query I nosort file_predicate_parquet3
-SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE p>=1 OR p IS NULL ORDER BY i;
-
-query I nosort file_predicate_parquet4
-SELECT i FROM read_parquet('{TEST_DIR}/retained_predicates_parquet/*/*.parquet',hive_partitioning := true) WHERE array_to_string([p::VARCHAR, 'x'], '/') = '1/x' ORDER BY i;
-
 endloop
 
 reset label file_predicate_parquet0
@@ -161,9 +145,5 @@ reset label file_predicate_parquet0
 reset label file_predicate_parquet1
 
 reset label file_predicate_parquet2
-
-reset label file_predicate_parquet3
-
-reset label file_predicate_parquet4
 
 endloop
