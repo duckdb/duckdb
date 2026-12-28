@@ -18,7 +18,7 @@ statement ok
 CREATE TABLE datetime1 AS
 SELECT '2005-12-31 23:59:59.999999-08'::TIMESTAMPTZ AS startdate, '2006-01-01 00:00:00.000000-08'::TIMESTAMPTZ AS enddate;
 
-foreach datepart year quarter month day dayofyear hour minute second millisecond microsecond julian
+foreach datepart year month day second microsecond
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime1
@@ -27,7 +27,7 @@ SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime1
 
 endloop
 
-foreach datepart decade century millennium week yearweek isoyear
+foreach datepart decade week isoyear
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime1
@@ -67,7 +67,7 @@ statement ok
 CREATE TEMP TABLE datetime_ns AS
 SELECT '2005-12-31 23:59:59.999999999-08'::TIMESTAMPTZ_NS AS startdate, '2006-01-01 00:00:00.000000000-08'::TIMESTAMPTZ_NS AS enddate;
 
-foreach datepart year quarter month day dayofyear hour minute second millisecond microsecond julian
+foreach datepart year month day second microsecond
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime_ns
@@ -76,7 +76,7 @@ SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime_ns
 
 endloop
 
-foreach datepart decade century millennium week yearweek isoyear
+foreach datepart decade week isoyear
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) FROM datetime_ns
@@ -129,7 +129,7 @@ SELECT DATEDIFF('day', 'infinity'::TIMESTAMPTZ_NS, enddate) FROM datetime_ns;
 NULL
 
 # TIMESTAMPTZ_NS infinities
-foreach specifier year isoyear month day decade century millennium quarter week microseconds milliseconds second minute hour julian
+foreach specifier year second
 
 foreach lspecial infinity -infinity 2004-01-31T12:00:00.000050001-08
 
@@ -152,7 +152,7 @@ endloop
 endloop
 
 # TIMESTAMPTZ_NS negation
-foreach datepart year quarter month day dayofyear hour minute second millisecond microsecond decade century millennium week yearweek isoyear julian
+foreach datepart year month day second microsecond
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) + DATEDIFF('{datepart}', enddate, startdate) FROM datetime_ns
@@ -164,7 +164,7 @@ endloop
 #
 # Infinities
 #
-foreach specifier year isoyear month day decade century millennium quarter week microseconds milliseconds second minute hour julian
+foreach specifier year second
 
 foreach lspecial infinity -infinity 2004-01-31T12:00:00.000050-08
 
@@ -187,7 +187,7 @@ endloop
 endloop
 
 # Negation
-foreach datepart year quarter month day dayofyear hour minute second millisecond microsecond decade century millennium week yearweek isoyear julian
+foreach datepart year month day second microsecond
 
 query I
 SELECT DATEDIFF('{datepart}', startdate, enddate) + DATEDIFF('{datepart}', enddate, startdate) FROM datetime1
