@@ -1437,11 +1437,10 @@ struct CbRtOperator {
 } // namespace
 
 ScalarFunction CbrtFun::GetFunction() {
-	auto func = NameXArgument(
+	// not annotated monotone: libm cbrt is not monotone on every platform (glibc libm inverts adjacent doubles)
+	return NameXArgument(
 	    ScalarFunction({}, LogicalType::DOUBLE, ScalarFunction::UnaryFunction<double, double, CbRtOperator>),
 	    LogicalType::DOUBLE);
-	func.SetUnaryArgProperties(ArgProperties().NonDecreasing());
-	return func;
 }
 
 //===--------------------------------------------------------------------===//
