@@ -179,6 +179,7 @@
         "test/optimizer/joins/greedy_input_join_order.test",
         "test/sql/storage/compression/alp/alp_sampling_ratio.test",
         "test/sql/storage/compression/select_bitpacking_sparse.test",
+        "test/sql/storage/compression/select_bitpacking_sparse_matrix.test_slow",
         "test/sql/subquery/scalar/test_scalar_subquery_cte.test"
       ]
     }
