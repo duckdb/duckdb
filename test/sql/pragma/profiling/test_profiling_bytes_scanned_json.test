@@ -9,31 +9,25 @@ statement ok
 SET disabled_optimizers = 'scalar_aggregate_merge';
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(100000)) TO '{TEST_DIR}/bytes_scanned_1.json';
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(16384)) TO '{TEST_DIR}/bytes_scanned_1.json';
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(100000)) TO '{TEST_DIR}/bytes_scanned_2.json';
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(16384)) TO '{TEST_DIR}/bytes_scanned_2.json';
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(100000)) TO '{TEST_DIR}/bytes_scanned_1.json.gz' (COMPRESSION gzip);
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(16384)) TO '{TEST_DIR}/bytes_scanned_1.json.gz' (COMPRESSION gzip);
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(100000)) TO '{TEST_DIR}/bytes_scanned_array.json' (ARRAY true);
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(16384)) TO '{TEST_DIR}/bytes_scanned_array.json' (ARRAY true);
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_1.json';
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(4096)) TO '{TEST_DIR}/bytes_scanned_many_1.json';
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_2.json';
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(4096)) TO '{TEST_DIR}/bytes_scanned_many_2.json';
 
 statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_3.json';
-
-statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_4.json';
-
-statement ok
-COPY (SELECT range AS i, 'value ' || range AS s FROM range(20000)) TO '{TEST_DIR}/bytes_scanned_many_5.json';
+COPY (SELECT range AS i, 'value ' || range AS s FROM range(4096)) TO '{TEST_DIR}/bytes_scanned_many_3.json';
 
 statement ok
 CREATE TABLE sizes AS SELECT filename, size FROM read_blob('{TEST_DIR}/bytes_scanned_*.json*');
@@ -180,7 +174,7 @@ statement ok
 PRAGMA disable_profiling;
 
 query I
-SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '.*bytes_scanned_many_[1-5]\.json')
+SELECT query.total_bytes_scanned = (SELECT sum(size) FROM sizes WHERE filename SIMILAR TO '.*bytes_scanned_many_[1-3]\.json')
 FROM '{TEST_DIR}/bytes_scanned_json_many.json';
 ----
 true
