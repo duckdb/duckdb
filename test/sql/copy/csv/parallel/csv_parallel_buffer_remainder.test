@@ -1,0 +1,30 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_buffer_remainder.test
+# description: Test buffer sizes that are not a multiple of the bytes that a thread reads
+# group: [parallel]
+
+statement ok
+COPY (SELECT printf('%03d', i) AS a, 'xxxxx' AS b FROM range(60) t(i)) TO '{TEMP_DIR}/buffer_remainder.csv' (HEADER false);
+
+loop buffer_size 192 288
+
+query IIII
+SELECT count(*), sum(a), count(DISTINCT a), min(b) FROM read_csv('{TEMP_DIR}/buffer_remainder.csv', auto_detect = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size = ${buffer_size}, max_line_size = 12);
+----
+60	1770	60	xxxxx
+
+query II
+SELECT count(*), sum(a) FROM read_csv('{TEMP_DIR}/buffer_remainder.csv', auto_detect = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, skip = 20, buffer_size = ${buffer_size}, max_line_size = 12);
+----
+40	1580
+
+endloop
+
+# the maximum line size sets the bytes that a thread reads
+loop buffer_size 24 48
+
+query II
+SELECT count(*), sum(a) FROM read_csv('{TEMP_DIR}/buffer_remainder.csv', auto_detect = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size = ${buffer_size}, max_line_size = 12);
+----
+60	1770
+
+endloop
