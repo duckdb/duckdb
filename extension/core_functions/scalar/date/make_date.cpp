@@ -7,6 +7,11 @@
 #include "duckdb/common/vector_operations/ternary_executor.hpp"
 #include "duckdb/common/vector_operations/variadic_executor.hpp"
 #include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 
 #include <cmath>
 
@@ -139,6 +144,36 @@ void ExecuteMakeTimestampNs(DataChunk &input, ExpressionState &state, Vector &re
 	return;
 }
 
+bool ArgCanBeConstant(ClientContext &context, const Expression &expr, const BaseStatistics &stats, int64_t target) {
+	if (expr.IsFoldable()) {
+		Value val;
+		if (!ExpressionExecutor::TryEvaluateScalar(context, expr, val)) {
+			return true;
+		}
+		if (val.IsNull()) {
+			return false;
+		}
+		return val.GetValue<int64_t>() == target;
+	}
+	if (stats.GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(stats)) {
+		return true;
+	}
+	auto min_val = NumericStats::GetMin<int64_t>(stats);
+	auto max_val = NumericStats::GetMax<int64_t>(stats);
+	return min_val <= target && target <= max_val;
+}
+
+unique_ptr<BaseStatistics> MakeDatePropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+	// February 29 succeeds for leap years and throws for non-leap years, so two working endpoints do not prove
+	// that every year between them succeeds.
+	auto &children = input.expr.GetChildren();
+	if (children.size() < 3 || (ArgCanBeConstant(context, *children[1], input.child_stats[1], 2) &&
+	                            ArgCanBeConstant(context, *children[2], input.child_stats[2], 29))) {
+		return nullptr;
+	}
+	return StatisticsPropagator::PropagateFiniteMonotoneBounds(context, input);
+}
+
 } // namespace
 
 ScalarFunctionSet MakeDateFun::GetFunctions() {
@@ -151,6 +186,7 @@ ScalarFunctionSet MakeDateFun::GetFunctions() {
 	    .AddParameter("year", LogicalType::BIGINT)
 	    .AddParameter("month", LogicalType::BIGINT)
 	    .AddParameter("day", LogicalType::BIGINT);
+	ymd_fun.SetStatisticsCallback(MakeDatePropagateStatistics);
 	make_date.AddFunction(ymd_fun);
 
 	child_list_t<LogicalType> make_date_children {
@@ -185,6 +221,7 @@ ScalarFunctionSet MakeTimestampFun::GetFunctions() {
 	    .AddParameter("hour", LogicalType::BIGINT)
 	    .AddParameter("minute", LogicalType::BIGINT)
 	    .AddParameter("seconds", LogicalType::DOUBLE);
+	full_fun.SetStatisticsCallback(MakeDatePropagateStatistics);
 	operator_set.AddFunction(full_fun);
 	ScalarFunction micros_fun({}, LogicalType::TIMESTAMP, ExecuteMakeTimestamp<int64_t>);
 	micros_fun.GetSignature().AddParameter("micros", LogicalType::BIGINT);

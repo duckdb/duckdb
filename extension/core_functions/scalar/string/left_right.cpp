@@ -72,6 +72,7 @@ static unique_ptr<BaseStatistics> LeftPropagateStats(ClientContext &context, Fun
 	if (length < 0 || length > NumericLimits<uint32_t>::Maximum()) {
 		return nullptr;
 	}
+	input.proven_non_throwing = true;
 	return PropagateStringSliceStats(input, /*start_character_index=*/0,
 	                                 /*character_count=*/NumericCast<idx_t>(length));
 }

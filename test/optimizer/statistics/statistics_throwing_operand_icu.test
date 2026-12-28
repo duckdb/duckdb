@@ -1,0 +1,21 @@
+# name: test/optimizer/statistics/statistics_throwing_operand_icu.test
+# description: Verify proven_non_throwing via duckdb_v2_scalar_function_stats_propagate_monotone_bounds (ICU era)
+# group: [statistics]
+
+require icu
+
+statement ok
+SET explain_output = 'optimized_only';
+
+statement ok
+SET TimeZone = 'UTC';
+
+statement ok
+CREATE TABLE tz_dates AS
+SELECT TIMESTAMPTZ '2024-01-15 00:00:00+00' + INTERVAL (i) DAY AS tz
+FROM range(3) t(i);
+
+query II
+EXPLAIN SELECT count(*) FROM tz_dates WHERE era(tz) > 5;
+----
+logical_opt	<REGEX>:.*Empty Result.*

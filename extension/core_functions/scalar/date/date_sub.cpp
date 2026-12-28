@@ -481,6 +481,7 @@ static unique_ptr<BaseStatistics> DateSubMonthStatistics(ClientContext &, Functi
 	auto result = BaseStatistics::CreateUnknown(LogicalType::BIGINT);
 	NumericStats::SetMin(result, min_months > 0 ? min_months - 1 : min_months);
 	NumericStats::SetMax(result, max_months < 0 ? max_months + 1 : max_months);
+	input.proven_non_throwing = true;
 	return result.ToUnique();
 }
 

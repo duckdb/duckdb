@@ -428,6 +428,9 @@ unique_ptr<BaseStatistics> ArraySlicePropagateStats(ClientContext &context, Func
 		character_count =
 		    end_character_count > start_character_index ? (end_character_count - start_character_index) : 0;
 	}
+	if (start_character_index < NumericLimits<uint32_t>::Maximum()) {
+		input.proven_non_throwing = true;
+	}
 	return PropagateStringSliceStats(input, start_character_index, character_count);
 }
 

@@ -404,6 +404,9 @@ unique_ptr<BaseStatistics> SubstringStatsFromSharedPrefix(FunctionStatisticsInpu
 	auto has_parameters = TryGetSubstringStatsParameters(expr, parameters);
 	unique_ptr<BaseStatistics> result;
 	if (has_parameters) {
+		if (parameters.start_character_index < NumericLimits<uint32_t>::Maximum()) {
+			input.proven_non_throwing = true;
+		}
 		result = PropagateStringSliceStats(input, parameters.start_character_index, parameters.character_count);
 	}
 

@@ -2064,6 +2064,7 @@ unique_ptr<BaseStatistics> PropagateModuloStats(ClientContext &context, Function
 		// x % 0 is NULL
 		result.SetHasNull();
 	}
+	input.proven_non_throwing = true;
 	return result.ToUnique();
 }
 

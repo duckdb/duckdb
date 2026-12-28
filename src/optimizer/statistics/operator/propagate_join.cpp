@@ -169,7 +169,9 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 		}
 
 		const auto stats_left = PropagateExpression(condition.LeftReference());
+		const bool left_can_throw = expr_can_throw;
 		const auto stats_right = PropagateExpression(condition.RightReference());
+		const bool right_can_throw = expr_can_throw;
 		if (join.join_type != JoinType::MARK) {
 			// Ordinary joins reject both FALSE and NULL candidate pairs.
 			condition.SetComparisonType(SimplifyDistinctComparison(condition.GetComparisonType(), stats_left.get(),
@@ -181,6 +183,8 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 		const bool all_null = !is_distinct &&
 		                      (HasNoValidValue(stats_left.get()) || HasNoValidValue(stats_right.get())) &&
 		                      IsRemovable(condition.GetLHS()) && IsRemovable(condition.GetRHS());
+		const bool is_removable = IsRemovableInCurrentDomain(condition.GetLHS(), left_can_throw) &&
+		                          IsRemovableInCurrentDomain(condition.GetRHS(), right_can_throw);
 		if (all_null && !(stats_left && stats_right)) {
 			if (HandleJoinNeverMatches(join, node_ptr)) {
 				return;
@@ -192,52 +196,54 @@ void StatisticsPropagator::PropagateStatistics(LogicalComparisonJoin &join, uniq
 				// nothing to do here
 				continue;
 			}
-			auto prune_result = all_null
-			                        ? FilterPropagateResult::FILTER_FALSE_OR_NULL
-			                        : PropagateComparison(*stats_left, *stats_right, condition.GetComparisonType());
 			// Add stats to logical_join for perfect hash join
 			condition.SetLeftStats(stats_left->ToUnique());
 			condition.SetRightStats(stats_right->ToUnique());
-			switch (prune_result) {
-			case FilterPropagateResult::FILTER_FALSE_OR_NULL:
-			case FilterPropagateResult::FILTER_ALWAYS_FALSE:
-				// filter is always false or null, none of the join conditions matter
-				if (HandleJoinNeverMatches(join, node_ptr)) {
-					return;
-				}
-				break;
-			case FilterPropagateResult::FILTER_ALWAYS_TRUE:
-				// filter is always true
-				// If this is the inequality for an AsOf join,
-				// then we must leave it in because it also flags
-				// the semantics of restricting to a single match
-				// so we can't replace it with an equi-join on the remaining conditions.
-				if (join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
-					switch (condition.GetComparisonType()) {
-					case ExpressionType::COMPARE_GREATERTHAN:
-					case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-					case ExpressionType::COMPARE_LESSTHAN:
-					case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-						continue;
-					default:
-						break;
+			if (all_null || is_removable) {
+				auto prune_result = all_null
+				                        ? FilterPropagateResult::FILTER_FALSE_OR_NULL
+				                        : PropagateComparison(*stats_left, *stats_right, condition.GetComparisonType());
+				switch (prune_result) {
+				case FilterPropagateResult::FILTER_FALSE_OR_NULL:
+				case FilterPropagateResult::FILTER_ALWAYS_FALSE:
+					// filter is always false or null, none of the join conditions matter
+					if (HandleJoinNeverMatches(join, node_ptr)) {
+						return;
 					}
+					break;
+				case FilterPropagateResult::FILTER_ALWAYS_TRUE:
+					// filter is always true
+					// If this is the inequality for an AsOf join,
+					// then we must leave it in because it also flags
+					// the semantics of restricting to a single match
+					// so we can't replace it with an equi-join on the remaining conditions.
+					if (join.type == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
+						switch (condition.GetComparisonType()) {
+						case ExpressionType::COMPARE_GREATERTHAN:
+						case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+						case ExpressionType::COMPARE_LESSTHAN:
+						case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+							continue;
+						default:
+							break;
+						}
+					}
+					if (join.conditions.size() > 1) {
+						// there are multiple conditions: erase this condition
+						join.conditions.erase_at(i);
+						i--;
+						removed_expressions = true;
+						continue;
+					}
+					// this is the only condition and it is always true: all conditions are true
+					if (HandleJoinAlwaysMatches(join, node_ptr)) {
+						removed_expressions = true;
+						return;
+					}
+					break;
+				default:
+					break;
 				}
-				if (join.conditions.size() > 1) {
-					// there are multiple conditions: erase this condition
-					join.conditions.erase_at(i);
-					i--;
-					removed_expressions = true;
-					continue;
-				}
-				// this is the only condition and it is always true: all conditions are true
-				if (HandleJoinAlwaysMatches(join, node_ptr)) {
-					removed_expressions = true;
-					return;
-				}
-				break;
-			default:
-				break;
 			}
 		}
 		// after we have propagated, we can update the statistics on both sides

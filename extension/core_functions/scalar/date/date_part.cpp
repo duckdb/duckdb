@@ -251,6 +251,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, YearOperator>(input.child_stats);
 		}
 	};
@@ -263,6 +264,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			// min/max of month operator is [1, 12]
 			return PropagatePartWithinParentStatistics<1, 12, T, MonthOperator, YearOperator>(input.child_stats);
 		}
@@ -284,6 +286,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			// min/max of day operator is [1, 31]
 			return PropagatePartWithinParentStatistics<1, 31, T, DayOperator, YearMonthParentOperator>(
 			    input.child_stats);
@@ -304,6 +307,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, DecadeOperator>(input.child_stats);
 		}
 	};
@@ -332,6 +336,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, CenturyOperator>(input.child_stats);
 		}
 	};
@@ -354,6 +359,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, MillenniumOperator>(input.child_stats);
 		}
 	};
@@ -371,6 +377,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			// min/max of quarter operator is [1, 4]
 			return PropagatePartWithinParentStatistics<1, 4, T, QuarterOperator, YearOperator>(input.child_stats);
 		}
@@ -391,6 +398,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateSimpleDatePartStatistics<0, 6, T>(input.child_stats);
 		}
 	};
@@ -404,6 +412,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateSimpleDatePartStatistics<1, 7, T>(input.child_stats);
 		}
 	};
@@ -416,6 +425,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagatePartWithinParentStatistics<1, 366, T, DayOfYearOperator, YearOperator>(input.child_stats);
 		}
 	};
@@ -428,6 +438,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagatePartWithinParentStatistics<1, 53, T, WeekOperator, ISOYearOperator>(input.child_stats);
 		}
 	};
@@ -440,6 +451,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, ISOYearOperator>(input.child_stats);
 		}
 	};
@@ -472,6 +484,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			// Endpoint bounds do not contain the values in between once the range reaches the
 			// subtracted-week encoding. Positive ISO years are non-decreasing in the date.
 			auto &nstats = input.child_stats[0];
@@ -502,7 +515,11 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
-			return PropagateDatePartStatistics<T, EpochNanosecondsOperator>(input.child_stats);
+			auto result = PropagateDatePartStatistics<T, EpochNanosecondsOperator>(input.child_stats);
+			if (result) {
+				input.proven_non_throwing = true;
+			}
+			return result;
 		}
 	};
 
@@ -521,7 +538,11 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
-			return PropagateDatePartStatistics<T, EpochMicrosecondsOperator>(input.child_stats);
+			auto result = PropagateDatePartStatistics<T, EpochMicrosecondsOperator>(input.child_stats);
+			if (result) {
+				input.proven_non_throwing = true;
+			}
+			return result;
 		}
 	};
 
@@ -533,6 +554,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateDatePartStatistics<T, EpochMillisOperator>(input.child_stats);
 		}
 
@@ -671,6 +693,7 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			input.proven_non_throwing = true;
 			return PropagateSimpleDatePartStatistics<0, 1, T>(input.child_stats);
 		}
 	};
@@ -706,6 +729,9 @@ struct DatePart {
 
 		template <class T>
 		static unique_ptr<BaseStatistics> PropagateStatistics(ClientContext &context, FunctionStatisticsInput &input) {
+			if (!std::is_same<T, date_t>::value) {
+				input.proven_non_throwing = true;
+			}
 			return PropagateSimpleDatePartStatistics<0, 0, T>(input.child_stats);
 		}
 	};
@@ -1740,6 +1766,7 @@ int64_t DatePart::TimezoneOperator::Operation(dtime_tz_t input) {
 template <>
 unique_ptr<BaseStatistics> DatePart::TimezoneOperator::PropagateStatistics<dtime_tz_t>(ClientContext &context,
                                                                                        FunctionStatisticsInput &input) {
+	input.proven_non_throwing = true;
 	return PropagateSimpleDatePartStatistics<-16 * 60 * 60 + 1, 16 * 60 * 60 - 1, dtime_tz_t>(input.child_stats);
 }
 

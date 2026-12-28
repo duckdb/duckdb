@@ -86,6 +86,13 @@ public:
 	//! Statistics callback for monotone functions that return NULL for infinite arguments
 	DUCKDB_API static unique_ptr<BaseStatistics> PropagateFiniteMonotoneBounds(ClientContext &context,
 	                                                                           FunctionStatisticsInput &input);
+	//! Whether a numeric or temporal bound value is finite (not NaN or ±infinity)
+	DUCKDB_API static bool IsFiniteValue(const Value &value);
+	//! Whether [lo, hi] spans -infinity (the smallest finite DATE or TIMESTAMP sorts below -infinity)
+	DUCKDB_API static bool RangeContainsNegativeInfinity(const Value &lo, const Value &hi);
+	//! Whether every non-foldable argument has finite, convex bounds suitable for monotone safety proofs
+	DUCKDB_API static bool MonotoneInputsAreFiniteAndConvex(const BoundFunctionExpression &func,
+	                                                        const vector<BaseStatistics> &child_stats);
 	//! The statistics of a column emitted by a scan, or nullptr if the scan has none for it
 	static unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, LogicalGet &get,
 	                                                      const ColumnIndex &column_index);
@@ -227,6 +234,8 @@ private:
 
 	//! Whether an expression can be removed from the plan without an observable effect
 	static bool IsRemovable(const Expression &expr);
+	//! Whether an expression can be removed given whether its propagated form can throw on the current stats domain
+	static bool IsRemovableInCurrentDomain(const Expression &expr, bool can_throw);
 	bool ExpressionIsConstant(Expression &expr, const Value &val);
 	bool ExpressionIsConstantOrNull(Expression &expr, const Value &val);
 
@@ -261,6 +270,8 @@ private:
 	bool filter_bindings_changed = false;
 	//! Whether propagated statistics are attached to the expressions as verification statistics
 	bool attach_verification_stats = true;
+	//! Whether the most recently propagated expression can throw on the current statistics domain
+	bool expr_can_throw = false;
 	//! The chain of operators from the root down to the operator currently being propagated
 	vector<reference<unique_ptr<LogicalOperator>>> propagation_path;
 };

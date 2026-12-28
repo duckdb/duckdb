@@ -210,19 +210,26 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(Expression 
 	case ExpressionClass::BOUND_FUNCTION:
 		return PropagateExpression(expr.Cast<BoundFunctionExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_CONSTANT:
+		expr_can_throw = false;
 		return PropagateExpression(expr.Cast<BoundConstantExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_COLUMN_REF:
+		expr_can_throw = false;
 		return PropagateExpression(expr.Cast<BoundColumnRefExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_OPERATOR:
 		return PropagateExpression(expr.Cast<BoundOperatorExpression>(), expr_ptr);
 	case ExpressionClass::BOUND_REF:
+		expr_can_throw = false;
 		return PropagateExpression(expr.Cast<BoundReferenceExpression>(), expr_ptr);
-	case ExpressionClass::BOUND_LAMBDA:
-		return PropagateExpression(expr.Cast<BoundLambdaExpression>(), expr_ptr);
+	case ExpressionClass::BOUND_LAMBDA: {
+		auto stats = PropagateExpression(expr.Cast<BoundLambdaExpression>(), expr_ptr);
+		expr_can_throw = expr_ptr->CanThrow();
+		return stats;
+	}
 	default:
 		break;
 	}
 	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) { PropagateExpression(child); });
+	expr_can_throw = expr_ptr->CanThrow();
 	return nullptr;
 }
 

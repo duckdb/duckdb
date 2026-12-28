@@ -137,7 +137,9 @@ enums:
       groups by their statistics, or to keep an order through the function. Declared per argument with
       `[[scalar_function_set_argument_monotonicity]]`, and changed for one call with
       `[[scalar_function_bind_set_argument_monotonicity]]`. Declaring a monotonicity the function does not have produces
-      wrong query results. A NULL argument or result is outside the claim.
+      wrong query results. A NULL argument or result is outside the claim. A fallible function declaring monotonicity
+      must not fail on any finite input between two finite inputs on which it succeeds; if it has interior domain holes,
+      it must register a stats callback that declines range propagation over those inputs.
     values:
       FUNCTION_MONOTONICITY_UNKNOWN:
         value: 0
