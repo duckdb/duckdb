@@ -2,6 +2,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -403,15 +404,15 @@ TEST_CASE("Owned chunk SQL export requires an explicit consumer evaluation contr
 
 TEST_CASE("Owned chunk SQL export accounts for intrinsic SINGLE join errors",
           "[sql_export][logical_plan_sql_export][chunk_sql_export]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	// Isolate source chunk boundaries from join-result coalescing.
+	REQUIRE_NO_FAIL(
+	    connection.Query("SET threads=1; SET max_streaming_buffer_size='1b'; SET enable_caching_operators=false"));
 	for (idx_t count : vector<idx_t> {STANDARD_VECTOR_SIZE, STANDARD_VECTOR_SIZE + STANDARD_VECTOR_SIZE / 2}) {
 		for (bool combined : {false, true}) {
 			for (bool error_on_multiple : {false, true}) {
 				CAPTURE(count, combined, error_on_multiple);
-				DuckDB db(nullptr);
-				Connection connection(db);
-				// Isolate source chunk boundaries from join-result coalescing.
-				REQUIRE_NO_FAIL(connection.Query(
-				    "SET threads=1; SET max_streaming_buffer_size='1b'; SET enable_caching_operators=false"));
 				REQUIRE_NO_FAIL(connection.Query(string("SET scalar_subquery_error_on_multiple_rows=") +
 				                                 (error_on_multiple ? "true" : "false")));
 				auto first = connection.Query(combined ? "SELECT 0::BIGINT FROM range(" + to_string(count) + ")"
@@ -464,10 +465,13 @@ TEST_CASE("Owned chunk SQL export accounts for intrinsic SINGLE join errors",
 						if (!chunk) {
 							break;
 						}
+						auto lhs = chunk->data[0].Values<int64_t>();
+						auto rhs = chunk->data[1].Values<int64_t>();
 						bool equal = true;
 						for (idx_t i = 0; i < chunk->size(); i++) {
-							auto expected = Value::BIGINT(rows + i == count ? 1 : 0);
-							equal &= chunk->GetValue(0, i) == expected && chunk->GetValue(1, i) == expected;
+							const int64_t expected = rows + i == count ? 1 : 0;
+							equal &= lhs[i].IsValid() && rhs[i].IsValid() && lhs[i].GetValue() == expected &&
+							         rhs[i].GetValue() == expected;
 						}
 						REQUIRE(equal);
 						rows += chunk->size();
