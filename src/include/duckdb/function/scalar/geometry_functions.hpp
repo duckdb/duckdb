@@ -88,7 +88,7 @@ struct StCrsFun {
 	static constexpr const char *Name = "st_crs";
 	static constexpr const char *Parameters = "geom";
 	static constexpr const char *Description = "Returns the Coordinate Reference System (CRS) identifier of the geometry";
-	static constexpr const char *Example = "st_crs('POINT(0 1)'::GEOMETRY('OGC:CRS84'))";
+	static constexpr const char *Example = "st_crs(st_setcrs('POINT(0 1)'::GEOMETRY, 'OGC:CRS84'))";
 	static constexpr const char *Categories = "geometry";
 
 	static ScalarFunctionSet GetFunctions();
