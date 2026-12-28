@@ -59,13 +59,22 @@ static bool AppendRejectsValues(const LogicalType &type, const ClientProperties 
 
 void ArrowAppendData::AppendChildOfParent(const Vector &child, const UnifiedVectorFormat &parent_format, idx_t from,
                                           idx_t to, idx_t input_size, idx_t child_count) {
-	bool has_null_parent = false;
+	// DuckDB sets the children of a NULL STRUCT or ARRAY row to NULL as well, so copying is only needed for the rare
+	// vector, filled through the C API for instance, that keeps a valid child value under a NULL parent
+	bool has_hidden_value = false;
 	if (!parent_format.validity.CannotHaveNull() && AppendRejectsValues(child.GetType(), options)) {
-		for (idx_t i = from; i < to && !has_null_parent; i++) {
-			has_null_parent = !parent_format.validity.RowIsValid(parent_format.sel->get_index(i));
+		UnifiedVectorFormat child_format;
+		child.ToUnifiedFormat(child_format);
+		for (idx_t i = from; i < to && !has_hidden_value; i++) {
+			if (parent_format.validity.RowIsValid(parent_format.sel->get_index(i))) {
+				continue;
+			}
+			for (idx_t k = 0; k < child_count && !has_hidden_value; k++) {
+				has_hidden_value = child_format.validity.RowIsValid(child_format.sel->get_index(i * child_count + k));
+			}
 		}
 	}
-	if (!has_null_parent) {
+	if (!has_hidden_value) {
 		AppendChild(child, from * child_count, to * child_count, input_size * child_count);
 		return;
 	}
