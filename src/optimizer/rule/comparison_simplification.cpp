@@ -123,6 +123,10 @@ static bool ConstantCastIsInvertible(ClientContext &context, BoundFunctionExpres
 		if (Value::NotDistinctFrom(*roundtrip, constant_value)) {
 			return true;
 		}
+		// only numeric casts round a non-matching constant to an adjacent source value
+		if (!target_type.IsNumeric() || !cast_type.IsNumeric()) {
+			return false;
+		}
 		return CompareWithRoundedConstant(expr, column_ref_left, *roundtrip > constant_value);
 	}
 	if (target_type.id() != LogicalTypeId::DATE || cast_type.id() != LogicalTypeId::TIMESTAMP) {

@@ -7,6 +7,7 @@
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"

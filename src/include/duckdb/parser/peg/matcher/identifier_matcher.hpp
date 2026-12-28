@@ -231,11 +231,9 @@ public:
 			return MatcherResult::Success();
 		}
 		string result_text = token_text;
-		// unlike IdentifierMatcher this rule does not unwrap path literals, it only has to avoid folding them
-		const bool is_path_literal = IsSingleQuoted(result_text) && SupportsStringLiteral();
 		if (IsQuoted(result_text)) {
 			UnquoteIdentifier(result_text);
-		} else if (!is_path_literal) {
+		} else {
 			state.FoldIdentifier(result_text);
 		}
 		return state.AllocateParseResult<IdentifierParseResult>(std::move(result_text), start_offset, token_length);
@@ -243,9 +241,6 @@ public:
 
 	void InitializeFirstSet(MatcherFirstSet &first_set, const GrammarLiteralTable &table) const override {
 		first_set.class_mask = MatcherTokenClass::WORD;
-		if (SupportsStringLiteral()) {
-			first_set.class_mask |= MatcherTokenClass::STRING;
-		}
 		first_set.SetSingleToken();
 	}
 
@@ -256,7 +251,8 @@ private:
 			return false;
 		}
 		auto &token_text = token->text;
-		if (!IsIdentifier(token_text)) {
+		// a string literal is only a name where it stands alone, it cannot follow a qualification
+		if (!IsIdentifier(token_text) || IsSingleQuoted(token_text)) {
 			return false;
 		}
 		state.token_iterator.Advance();
