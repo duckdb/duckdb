@@ -830,6 +830,7 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			if (!error.HasError()) {
 				// after that is successful - append to the table
 				error = storage.AppendToTable(transaction, append_state);
+				D_ASSERT(error.HasError() || append_state.row_group_append_state.row_group);
 			}
 		}
 		if (!error.HasError()) {
@@ -840,7 +841,18 @@ void LocalStorage::Flush(Context &context, DataTable &table, LocalTableStorage &
 			// table_entry is set through the append path (InitializeAppend/Append/LocalMerge/Alter)
 			auto table_entry = storage.table_entry.load();
 			D_ASSERT(table_entry);
-			transaction.PushAppend(*table_entry, NumericCast<idx_t>(append_state.row_start), append_count);
+			auto start_row = NumericCast<idx_t>(append_state.row_start);
+			optional_ptr<RowVersionManager> version_info;
+			idx_t start_in_row_group = 0;
+			auto last_row_group = append_state.row_group_append_state.row_group;
+			// Single-row-group appends cache the target RowVersionManager to avoid a lookup during commit.
+			if (last_row_group && start_row >= last_row_group->GetRowStart()) {
+				version_info = last_row_group->GetNode().GetVersionInfoIfLoaded();
+				start_in_row_group = start_row - last_row_group->GetRowStart();
+				D_ASSERT(version_info);
+				D_ASSERT(start_in_row_group + append_count == last_row_group->GetCount());
+			}
+			transaction.PushAppend(*table_entry, start_row, append_count, version_info, start_in_row_group);
 		}
 	} catch (std::exception &ex) {
 		// the shared table or indexes may be partially modified: no checkpoint may persist them
