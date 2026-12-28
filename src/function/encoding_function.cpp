@@ -151,12 +151,8 @@ vector<string> EncodingFunction::GetEncodings(ClientContext &context) {
 		if (entry.type != CatalogType::SCALAR_FUNCTION_ENTRY) {
 			return;
 		}
-		auto &functions = entry.Cast<ScalarFunctionCatalogEntry>().functions;
-		if (functions.Size() > 0) {
-			auto is_alias = functions.GetFunctionByOffset(0)->GetProperties().GetProperty(IS_ALIAS_PROPERTY);
-			if (is_alias && is_alias->GetValue<bool>()) {
-				return;
-			}
+		if (!entry.Cast<ScalarFunctionCatalogEntry>().alias_of.empty()) {
+			return;
 		}
 		result.push_back(entry.name.GetIdentifierName());
 	});

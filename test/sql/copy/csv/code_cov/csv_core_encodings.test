@@ -65,6 +65,12 @@ FROM read_csv('{TEST_DIR}/utf8_valid.csv', encoding = '{enc}')
 ----
 abcdefghijklm☃
 
+statement error
+SELECT value
+FROM read_csv('{TEST_DIR}/latin1_boundary.csv', encoding = '{enc}', auto_detect = false, columns = {'value': 'VARCHAR'}, header = true)
+----
+This file is not utf-8 encoded.
+
 endloop
 
 foreach enc utf16 utf_16 UTF16 UTF_16
@@ -86,3 +92,14 @@ FROM read_csv('{TEST_DIR}/latin1_boundary.csv', encoding = '{enc}')
 abcdefghijklmnopé
 
 endloop
+
+# CSV unknown encoding error lists canonical names only (no aliases)
+statement error
+FROM read_csv('{TEST_DIR}/utf8_valid.csv', encoding = 'nope')
+----
+<REGEX>:.*The currently supported encodings are:.*\*  latin-1\n.*\*  utf-16\n.*\*  utf-16be\n.*\*  utf-16le\n.*\*  utf-8\n.*
+
+statement error
+FROM read_csv('{TEST_DIR}/utf8_valid.csv', encoding = 'nope')
+----
+<!REGEX>:.*\*  (latin1|latin_1|utf8|utf_8|utf16|utf_16|utf16le|utf_16le|utf_16_le|utf-16-le|utf16be|utf_16be|utf_16_be|utf-16-be)\n.*

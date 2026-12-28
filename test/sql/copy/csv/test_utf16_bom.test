@@ -92,3 +92,35 @@ SELECT column0 FROM read_csv('{TEST_DIR}/utf16_be_non_ascii.csv', encoding = '{e
 aĀbcde
 
 endloop
+
+# utf-16 aliases detect the byte order mark across buffer boundaries
+foreach encoding utf-16 utf16 utf_16
+
+query I
+SELECT value FROM read_csv('{TEST_DIR}/utf16_be_bom.csv', encoding = '{encoding}', buffer_size = 23)
+----
+abcdefghijklm😀
+xyzé
+
+endloop
+
+# explicit byte-order aliases
+foreach encoding utf16be utf_16be utf_16_be utf-16-be
+
+query I
+SELECT value FROM read_csv('{TEST_DIR}/utf16_be.csv', encoding = '{encoding}')
+----
+abcdefghijklm😀
+xyzé
+
+endloop
+
+foreach encoding utf16le utf_16le utf_16_le utf-16-le
+
+query I
+SELECT value FROM read_csv('{TEST_DIR}/utf16_le_bom.csv', encoding = '{encoding}')
+----
+abcdefghijklm😀
+xyzé
+
+endloop

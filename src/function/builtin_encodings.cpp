@@ -271,20 +271,17 @@ void BuiltinFunctions::RegisterEncodingFunctions() {
 	encode_t utf16_be_encode = [](const char *input, idx_t input_size, char *output, idx_t &written) {
 		EncodeUTF8ToUTF16<true>(input, input_size, output, written);
 	};
-	auto register_encoding = [&](ScalarFunctionSet set, bool is_alias) {
-		if (is_alias) {
-			set.ApplyToFunctions([](ScalarFunction &function) {
-				function.GetProperties().SetProperty(EncodingFunction::IS_ALIAS_PROPERTY, Value::BOOLEAN(true));
-			});
-		}
+	auto register_encoding = [&](ScalarFunctionSet set, const char *canonical_name) {
 		CreateScalarFunctionInfo info(std::move(set));
 		EncodingFunction::SetSchema(info);
+		if (info.GetFunctionName() != canonical_name) {
+			info.alias_of = Identifier(canonical_name);
+		}
 		info.internal = true;
 		catalog.CreateFunction(transaction, info);
 	};
 	for (const char *name : {"latin-1", "latin1", "latin_1"}) {
-		register_encoding(EncodingFunction::Create(name, latin1_decode, latin1_encode, 1, 2),
-		                  !StringUtil::Equals(name, "latin-1"));
+		register_encoding(EncodingFunction::Create(name, latin1_decode, latin1_encode, 1, 2), "latin-1");
 	}
 	// A stream is decoded with a fixed byte order, picked by the byte order mark at its start
 	auto byte_order_marks = Value::LIST({ByteOrderMark("\xFE\xFF", "utf-16be"), ByteOrderMark("", "utf-16le")});
@@ -293,15 +290,13 @@ void BuiltinFunctions::RegisterEncodingFunctions() {
 		utf16.ApplyToFunctions([&](ScalarFunction &function) {
 			function.GetProperties().SetProperty(EncodingFunction::BYTE_ORDER_MARKS_PROPERTY, byte_order_marks);
 		});
-		register_encoding(std::move(utf16), !StringUtil::Equals(name, "utf-16"));
+		register_encoding(std::move(utf16), "utf-16");
 	}
-	for (const char *name : {"utf-16le", "utf16le", "utf_16_le", "utf-16-le"}) {
-		register_encoding(EncodingFunction::Create(name, utf16_le_decode, utf16_le_encode, 4, 2),
-		                  !StringUtil::Equals(name, "utf-16le"));
+	for (const char *name : {"utf-16le", "utf16le", "utf_16le", "utf_16_le", "utf-16-le"}) {
+		register_encoding(EncodingFunction::Create(name, utf16_le_decode, utf16_le_encode, 4, 2), "utf-16le");
 	}
-	for (const char *name : {"utf-16be", "utf16be", "utf_16_be", "utf-16-be"}) {
-		register_encoding(EncodingFunction::Create(name, utf16_be_decode, utf16_be_encode, 4, 2),
-		                  !StringUtil::Equals(name, "utf-16be"));
+	for (const char *name : {"utf-16be", "utf16be", "utf_16be", "utf_16_be", "utf-16-be"}) {
+		register_encoding(EncodingFunction::Create(name, utf16_be_decode, utf16_be_encode, 4, 2), "utf-16be");
 	}
 }
 
