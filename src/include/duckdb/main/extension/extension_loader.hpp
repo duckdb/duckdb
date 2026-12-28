@@ -10,7 +10,11 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
+#include "duckdb/function/aggregate_function_set.hpp"
+#include "duckdb/function/table_function_set.hpp"
+#include "duckdb/function/pragma_function_set.hpp"
+#include "duckdb/function/window_function_set.hpp"
 #include "duckdb/main/profiler/metric_info.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"

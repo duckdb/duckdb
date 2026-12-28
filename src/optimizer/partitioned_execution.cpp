@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -11,6 +12,7 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/function/partition_stats.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 

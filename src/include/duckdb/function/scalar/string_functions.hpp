@@ -11,7 +11,8 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
+#include "duckdb/function/scalar_function_set.hpp"
 
 namespace duckdb {
 
@@ -233,7 +234,7 @@ struct ArrayLengthFun {
 	static constexpr const char *Name = "array_length";
 	static constexpr const char *Parameters = "list::ANY[]\001list::ANY[],dimension::ANY";
 	static constexpr const char *Description = "Returns the length of the `list`.\001`array_length` for lists with dimensions other than 1 not implemented";
-	static constexpr const char *Example = "array_length([1, 2, 3])\001";
+	static constexpr const char *Example = "array_length([1, 2, 3])\001array_length([1, 2, 3], 1)";
 	static constexpr const char *Categories = "list\001";
 
 	static ScalarFunctionSet GetFunctions();
@@ -408,8 +409,8 @@ struct HivePartitionComponentFun {
 struct LikeFun {
 	static constexpr const char *Name = "~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `LIKE`: returns whether `string` matches `pattern`, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'hello' ~~ 'h_l%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -418,8 +419,8 @@ struct LikeFun {
 struct NotLikeFun {
 	static constexpr const char *Name = "!~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `NOT LIKE`: returns whether `string` does not match `pattern`, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'hello' !~~ 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -428,8 +429,8 @@ struct NotLikeFun {
 struct GlobPatternFun {
 	static constexpr const char *Name = "~~~";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `GLOB`: returns whether `string` matches `pattern`, where `*` matches any sequence of characters, `?` matches any single character and `[...]` matches any one of the listed characters.";
+	static constexpr const char *Example = "'hello' ~~~ 'h?l*'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -438,8 +439,8 @@ struct GlobPatternFun {
 struct ILikeFun {
 	static constexpr const char *Name = "~~*";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `ILIKE`: returns whether `string` matches `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'HELLO' ~~* 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -448,8 +449,8 @@ struct ILikeFun {
 struct NotILikeFun {
 	static constexpr const char *Name = "!~~*";
 	static constexpr const char *Parameters = "string,pattern";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Operator form of `NOT ILIKE`: returns whether `string` does not match `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.";
+	static constexpr const char *Example = "'HELLO' !~~* 'h%'";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

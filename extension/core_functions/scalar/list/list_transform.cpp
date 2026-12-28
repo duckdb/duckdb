@@ -1,3 +1,6 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/list_functions.hpp"
 
 #include "duckdb/function/lambda_functions.hpp"
@@ -55,6 +58,8 @@ static bool IsMonotoneInElement(const Expression &expr) {
 
 //! The elements of the result have the statistics of the lambda applied to the elements of the list
 static unique_ptr<BaseStatistics> ListTransformStats(ClientContext &context, FunctionStatisticsInput &input) {
+	// the statistics of the elements and the captured columns reach the lambda body first
+	LambdaFunctions::ListLambdaStats(context, input);
 	// only a lambda that reads the element alone, without its index or other columns
 	if (!input.bind_data || input.child_stats.size() != 2) {
 		return nullptr;

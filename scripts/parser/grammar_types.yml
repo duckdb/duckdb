@@ -688,6 +688,8 @@ ExpressionList:
     - SubstringFor
     - SubstringArguments
     - SubstringExpressionList
+    - OverlapsTail
+    - OverlapsRow
     - OverlayArguments
     - OverlayParameters
     - OverlayExpressionList
@@ -856,7 +858,9 @@ QualifiedName:
     - SchemaNameAsUseTarget
     - CatalogNameAsUseTarget
     - CatalogReservedSchemaIdentifier
-    - SchemaReservedIdentifierOrStringLiteral
+    - SchemaReservedIdentifier
+    - QualifiedOwnerName
+    - UnqualifiedOwnerName
 
 OrderByNode:
   type: "OrderByNode"
@@ -1518,6 +1522,9 @@ SecretPersistType:
     - Persistent
     - TempPersistent
     - TemporaryPersistent
+    - CreatePersistence
+    - LocalTemporary
+    - TempOrTemporary
 
 InsertColumnOrder:
   type: "InsertColumnOrder"
@@ -1852,7 +1859,6 @@ IdentifierType:
     - TypeFuncName
     - IdentifierColId
     - CopyFileNameSuffix
-    - ReservedIdentifierOrStringLiteral
     - AttachAlias
     - TargetAlias
     - CollationName

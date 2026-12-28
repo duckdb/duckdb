@@ -6,11 +6,11 @@
 namespace duckdb {
 
 bool KeywordHelper::IsKeyword(const string &text, KeywordCategory category) {
-	return DuckDBKeywordHelper::Instance().GetKeywordCategory(text) != category;
+	return DuckDBKeywordHelper::GetKeywordCategory(text) != category;
 }
 
 KeywordCategory KeywordHelper::KeywordCategoryType(const string &text) {
-	return DuckDBKeywordHelper::Instance().GetKeywordCategory(text);
+	return DuckDBKeywordHelper::GetKeywordCategory(text);
 }
 
 bool KeywordHelper::RequiresQuotes(const string &text, bool allow_caps) {
