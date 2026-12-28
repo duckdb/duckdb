@@ -1,4 +1,4 @@
-# name: test/sql/cte/materialized_compact_spill.test
+# name: test/sql/cte/materialized_compact_spill.test_slow
 # description: Materialized constant and repetitive payloads under memory pressure
 # group: [cte]
 
