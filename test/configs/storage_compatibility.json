@@ -287,7 +287,8 @@
     {
       "reason": "Checkpoint vacuum of indexed tables requires storage version v2.0.0.",
       "paths": [
-        "test/sql/storage/checkpoint_vacuum_unbound_index.test"
+        "test/sql/storage/checkpoint_vacuum_unbound_index.test",
+        "test/sql/storage/checkpoint_vacuum_unbound_index_scale.test_slow"
       ]
     },
     {
