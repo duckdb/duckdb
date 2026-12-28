@@ -31,10 +31,7 @@
         "name": "concat",
         "parameters": "value,...",
         "description": "Concatenates multiple strings or lists. `NULL` inputs are skipped. See also operator `||`.",
-        "examples": [
-            "concat('Hello', ' ', 'World')",
-            "concat([1, 2, 3], NULL, [4, 5, 6])"
-        ],
+        "examples": ["concat('Hello', ' ', 'World')", "concat([1, 2, 3], NULL, [4, 5, 6])"],
         "categories": ["string", "list"],
         "type": "scalar_function"
     },
@@ -51,11 +48,7 @@
         "name": "||",
         "parameters": "arg1,arg2",
         "description": "Concatenates two strings, lists, or blobs. Any `NULL` input results in `NULL`. See also `concat(arg1, arg2, ...)` and `list_concat(list1, list2, ...)`.",
-        "examples": [
-            "'Duck' || 'DB'",
-            "[1, 2, 3] || [4, 5, 6]",
-            "'\\xAA'::BLOB || '\\xBB'::BLOB"
-        ],
+        "examples": ["'Duck' || 'DB'", "[1, 2, 3] || [4, 5, 6]", "'\\xAA'::BLOB || '\\xBB'::BLOB"],
         "type": "scalar_function",
         "categories": ["string","list","blob"],
         "struct": "ConcatOperatorFun"
@@ -235,10 +228,7 @@
         "name": "overlay",
         "parameters": "string,replacement,start,count",
         "description": "Replaces a substring of `string` starting at character `start` with `replacement`. If `count` is not specified, it defaults to the length of `replacement`. Note that a `start` value of `1` refers to the first character of the `string`.",
-        "examples": [
-            "overlay('hello' placing 'xyz' from 2 for 3)",
-            "overlay('hello' placing 'xyz' from 2)"
-        ],
+        "examples": ["overlay('hello' placing 'xyz' from 2 for 3)", "overlay('hello' placing 'xyz' from 2)"],
         "categories": ["string"],
         "type": "scalar_function_set"
     },
@@ -246,10 +236,7 @@
         "name": "substring",
         "parameters": "string,start,length",
         "description": "Extracts substring starting from character `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` characters instead. Note that a `start` value of `1` refers to the first character of the `string`.",
-        "examples": [
-            "substring('Hello', 2)",
-            "substring('Hello', 2, 2)"
-        ],
+        "examples": ["substring('Hello', 2)", "substring('Hello', 2, 2)"],
         "categories": ["string"],
         "type": "scalar_function_set",
         "aliases": ["substr"]
@@ -258,10 +245,7 @@
         "name": "substring_grapheme",
         "parameters": "string,start,length",
         "description": "Extracts substring starting from grapheme clusters `start` up to the end of the string. If optional argument `length` is set, extracts a substring of `length` grapheme clusters instead. Note that a `start` value of `1` refers to the `first` character of the `string`.",
-        "examples": [
-            "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)",
-            "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 2)"
-        ],
+        "examples": ["substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3)", "substring_grapheme('🦆🤦🏼‍♂️🤦🏽‍♀️🦆', 3, 2)"],
         "categories": ["string"],
         "type": "scalar_function_set"
     },
@@ -413,40 +397,40 @@
     {
         "name": "~~",
         "parameters": "string,pattern",
-        "description": "",
-        "example": "",
+        "description": "Operator form of `LIKE`: returns whether `string` matches `pattern`, where `%` matches any sequence of characters and `_` matches any single character.",
+        "example": "'hello' ~~ 'h_l%'",
         "type": "scalar_function",
         "struct": "LikeFun"
     },
     {
         "name": "!~~",
         "parameters": "string,pattern",
-        "description": "",
-        "example": "",
+        "description": "Operator form of `NOT LIKE`: returns whether `string` does not match `pattern`, where `%` matches any sequence of characters and `_` matches any single character.",
+        "example": "'hello' !~~ 'h%'",
         "type": "scalar_function",
         "struct": "NotLikeFun"
     },
     {
         "name": "~~~",
         "parameters": "string,pattern",
-        "description": "",
-        "example": "",
+        "description": "Operator form of `GLOB`: returns whether `string` matches `pattern`, where `*` matches any sequence of characters, `?` matches any single character and `[...]` matches any one of the listed characters.",
+        "example": "'hello' ~~~ 'h?l*'",
         "type": "scalar_function",
         "struct": "GlobPatternFun"
     },
     {
         "name": "~~*",
         "parameters": "string,pattern",
-        "description": "",
-        "example": "",
+        "description": "Operator form of `ILIKE`: returns whether `string` matches `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.",
+        "example": "'HELLO' ~~* 'h%'",
         "type": "scalar_function",
         "struct": "ILikeFun"
     },
     {
         "name": "!~~*",
         "parameters": "string,pattern",
-        "description": "",
-        "example": "",
+        "description": "Operator form of `NOT ILIKE`: returns whether `string` does not match `pattern`, ignoring case, where `%` matches any sequence of characters and `_` matches any single character.",
+        "example": "'HELLO' !~~* 'h%'",
         "type": "scalar_function",
         "struct": "NotILikeFun"
     },
