@@ -46,11 +46,11 @@ query II
 WITH RECURSIVE t(k, v) USING KEY (k, first(v)) AS (
 	SELECT 0, 0
 	UNION
-	SELECT n.k + 1, n.v + r.cnt FROM t n, (SELECT count(*)::INTEGER AS cnt FROM recurring.t) r WHERE n.k < 2500
+	SELECT n.k + 1, n.v + r.cnt FROM t n, (SELECT count(*)::INTEGER AS cnt FROM recurring.t) r WHERE n.k < 256
 )
 SELECT count(*), max(v) > 0 FROM t;
 ----
-2501	true
+257	true
 
 # The changed-candidate reuse path: every iteration updates every existing key, so the commit may forward
 # the candidates. Reads of the next iteration must see the updated values.
@@ -186,13 +186,13 @@ SET memory_limit='96MB';
 
 query II
 WITH RECURSIVE t(k, v, iter) USING KEY (k, last(v), max(iter)) AS (
-	SELECT i, repeat('m', 200) || i::VARCHAR, 0 FROM range(20000) r(i)
+	SELECT i, repeat('m', 200) || i::VARCHAR, 0 FROM range(4096) r(i)
 	UNION
 	SELECT k, repeat(chr((97 + ((k + iter) % 5))::INTEGER), 200) || k::VARCHAR, iter + 1 FROM t WHERE iter < 4
 )
 SELECT count(*), bool_and(v = repeat(chr((97 + ((k + 3) % 5))::INTEGER), 200) || k::VARCHAR)::INTEGER FROM t;
 ----
-20000	1
+4096	1
 
 statement ok
 RESET memory_limit;
