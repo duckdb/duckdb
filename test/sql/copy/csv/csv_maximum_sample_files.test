@@ -2,21 +2,13 @@
 # description: The number of CSV files sampled to determine the schema, and its deprecated files_to_sniff alias
 # group: [csv]
 
-# 33 files of numbers, of which only the 32nd (sampled by default) or the 33rd (not sampled) holds a string
+# 33 files of numbers, with a string in the 33rd file, just beyond the default sample
 loop i 10 43
-
-statement ok
-COPY (SELECT CASE WHEN {i} = 41 THEN 'abc' ELSE '{i}' END AS a) TO '{TEST_DIR}/sample_32_{i}.csv' (HEADER)
 
 statement ok
 COPY (SELECT CASE WHEN {i} = 42 THEN 'abc' ELSE '{i}' END AS a) TO '{TEST_DIR}/sample_33_{i}.csv' (HEADER)
 
 endloop
-
-query I
-SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv'))
-----
-VARCHAR
 
 query I
 SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv'))
@@ -33,46 +25,55 @@ SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_33_*
 ----
 VARCHAR
 
+# Move the string into the default sample by rewriting the 32nd file.
+statement ok
+COPY (SELECT 'abc' AS a) TO '{TEST_DIR}/sample_33_41.csv' (HEADER);
+
 query I
-SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv', maximum_sample_files=31))
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv'))
+----
+VARCHAR
+
+query I
+SELECT column_type FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv', maximum_sample_files=31))
 ----
 BIGINT
 
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv', maximum_sample_files=0)
+SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv', maximum_sample_files=0)
 ----
 <REGEX>:Binder Error:.*maximum_sample_files.*parameter must be positive.*
 
 # giving both the option and its deprecated alias is an error, whatever their order
 statement error
-SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv', maximum_sample_files=1, files_to_sniff=-1)
+SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv', maximum_sample_files=1, files_to_sniff=-1)
 ----
 <REGEX>:Binder Error:.*both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'.*
 
 statement error
-SELECT * FROM read_csv_auto('{TEST_DIR}/sample_32_*.csv', files_to_sniff=-1, maximum_sample_files=1)
+SELECT * FROM read_csv_auto('{TEST_DIR}/sample_33_*.csv', files_to_sniff=-1, maximum_sample_files=1)
 ----
 <REGEX>:Binder Error:.*both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'.*
 
 statement error
-FROM sniff_csv('{TEST_DIR}/sample_32_10.csv', maximum_sample_files=1, files_to_sniff=1)
+FROM sniff_csv('{TEST_DIR}/sample_33_10.csv', maximum_sample_files=1, files_to_sniff=1)
 ----
 <REGEX>:Binder Error:.*both 'maximum_sample_files' and its deprecated alias 'files_to_sniff'.*
 
 # sniff_csv takes the option, and keeps it in the read_csv call it generates
 query II
-SELECT UserArguments, Prompt LIKE '%maximum_sample_files=2%' FROM sniff_csv('{TEST_DIR}/sample_32_10.csv', maximum_sample_files=2)
+SELECT UserArguments, Prompt LIKE '%maximum_sample_files=2%' FROM sniff_csv('{TEST_DIR}/sample_33_10.csv', maximum_sample_files=2)
 ----
 maximum_sample_files=2	true
 
 statement error
-FROM sniff_csv('{TEST_DIR}/sample_32_10.csv', maximum_sample_files=0)
+FROM sniff_csv('{TEST_DIR}/sample_33_10.csv', maximum_sample_files=0)
 ----
 <REGEX>:Binder Error:.*maximum_sample_files.*parameter must be positive.*
 
 # the alias is only accepted by the CSV reader
 statement error
-SELECT * FROM read_single_csv_file('{TEST_DIR}/sample_32_10.csv', files_to_sniff=1)
+SELECT * FROM read_single_csv_file('{TEST_DIR}/sample_33_10.csv', files_to_sniff=1)
 ----
 <REGEX>:Binder Error:.*files_to_sniff.*
 
@@ -81,12 +82,12 @@ SELECT * FROM read_single_csv_file('{TEST_DIR}/sample_32_10.csv', files_to_sniff
 # ------------------------------------------------------------------------------------------------
 
 statement error
-SET enable_logging=true; SET warnings_as_errors=true; SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv', files_to_sniff=1)
+SET enable_logging=true; SET warnings_as_errors=true; SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv', files_to_sniff=1)
 ----
 <REGEX>:.*files_to_sniff.*deprecated.*maximum_sample_files.*
 
 statement error
-SET enable_logging=true; SET warnings_as_errors=true; FROM sniff_csv('{TEST_DIR}/sample_32_10.csv', files_to_sniff=2)
+SET enable_logging=true; SET warnings_as_errors=true; FROM sniff_csv('{TEST_DIR}/sample_33_10.csv', files_to_sniff=2)
 ----
 <REGEX>:.*files_to_sniff.*deprecated.*maximum_sample_files.*
 
@@ -103,7 +104,7 @@ statement ok
 BEGIN
 
 statement ok
-SET enable_logging=true; SELECT * FROM read_csv('{TEST_DIR}/sample_32_*.csv', files_to_sniff=-1)
+SET enable_logging=true; SELECT * FROM read_csv('{TEST_DIR}/sample_33_*.csv', files_to_sniff=-1)
 
 query I
 SELECT DISTINCT message FROM duckdb_logs WHERE log_level = 'WARNING' AND message LIKE '%files_to_sniff%'
@@ -114,6 +115,6 @@ statement ok
 COMMIT
 
 query II
-SELECT UserArguments, Prompt LIKE '%files_to_sniff=2%' FROM sniff_csv('{TEST_DIR}/sample_32_10.csv', files_to_sniff=2)
+SELECT UserArguments, Prompt LIKE '%files_to_sniff=2%' FROM sniff_csv('{TEST_DIR}/sample_33_10.csv', files_to_sniff=2)
 ----
 files_to_sniff=2	true
