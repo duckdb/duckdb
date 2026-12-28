@@ -1,0 +1,11 @@
+diff --git a/test/sql/copy/parquet/test_parquet_force_download.test b/test/sql/copy/parquet/test_parquet_force_download.test_slow
+similarity index 98%
+rename from test/sql/copy/parquet/test_parquet_force_download.test
+rename to test/sql/copy/parquet/test_parquet_force_download.test_slow
+index 87bc984..d717ce0 100644
+--- a/test/sql/copy/parquet/test_parquet_force_download.test
++++ b/test/sql/copy/parquet/test_parquet_force_download.test_slow
+@@ -1,2 +1,2 @@
+-# name: test/sql/copy/parquet/test_parquet_force_download.test
++# name: test/sql/copy/parquet/test_parquet_force_download.test_slow
+ # description: Test Force download
