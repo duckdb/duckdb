@@ -128,6 +128,41 @@ bool FilterCombiner::IsKeyConstraint(const Expression &filter, const vector<refe
 	return false;
 }
 
+// A filter that tells apart values the grouping treats as equal would remove rows from that group.
+// Comparisons, and the boolean operators and IS NULL, BETWEEN and IN built from them, give the same result
+// for operands that are equal, so a filter made only of those and of column references is safe; anything
+// else has to reference columns whose equal values are indistinguishable in the first place.
+bool FilterCombiner::TreatsEqualValuesAlike(const Expression &filter) {
+	bool identical = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &column) {
+		identical = identical && column.GetReturnType().EqualValuesAreIdentical();
+	});
+	if (identical) {
+		return true;
+	}
+	switch (filter.GetExpressionType()) {
+	case ExpressionType::CONJUNCTION_AND:
+	case ExpressionType::CONJUNCTION_OR:
+	case ExpressionType::OPERATOR_NOT:
+	case ExpressionType::OPERATOR_IS_NULL:
+	case ExpressionType::OPERATOR_IS_NOT_NULL:
+	case ExpressionType::COMPARE_BETWEEN:
+	case ExpressionType::COMPARE_IN:
+	case ExpressionType::COMPARE_NOT_IN:
+		break;
+	default:
+		if (!BoundComparisonExpression::IsComparison(filter)) {
+			return false;
+		}
+	}
+	bool alike = true;
+	ExpressionIterator::EnumerateChildren(filter, [&](const Expression &child) {
+		alike =
+		    alike && (child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || TreatsEqualValuesAlike(child));
+	});
+	return alike;
+}
+
 void FilterCombiner::DeduplicateFilters(vector<unique_ptr<Expression>> &filters) {
 	expression_set_t seen;
 	vector<unique_ptr<Expression>> unique_filters;

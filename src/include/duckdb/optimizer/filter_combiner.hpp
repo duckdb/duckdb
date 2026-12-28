@@ -58,6 +58,8 @@ public:
 	static bool CanCopyFilter(const Expression &filter);
 	//! A safe predicate with the same truth value for keys equal under NOT DISTINCT FROM.
 	static bool IsKeyConstraint(const Expression &filter, const vector<reference<const Expression>> &keys);
+	//! Whether the filter has the same truth value for rows whose columns are equal under NOT DISTINCT FROM.
+	static bool TreatsEqualValuesAlike(const Expression &filter);
 	//! Append a linear set of equalities and key constraints in projection output bindings.
 	//! lookup_output maps an exact input expression to an existing output column; source filters are retained.
 	static void GenerateProjectionFilters(
