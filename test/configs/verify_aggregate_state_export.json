@@ -67,6 +67,7 @@
         "test/sql/copy/parquet/parquet_encryption.test",
         "test/sql/copy/parquet/parquet_glob_cache.test",
         "test/sql/copy/parquet/parquet_expression_filter_pruning.test",
+        "test/sql/copy/parquet/parquet_expression_filter_pruning_matrix.test_slow",
         "test/sql/copy/parquet/parquet_nan_setting.test",
         "test/sql/copy/parquet/parquet_nan_setting_matrix.test_slow",
         "test/sql/copy/parquet/parquet_stats.test",
