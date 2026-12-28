@@ -5,7 +5,7 @@
       "reason": "Table function deserialization failure - column type changed",
       "paths": [
         "test/sql/logging/file_system_logging.test",
-        "test/sql/logging/http_logging.test",
+        "test/sql/logging/http_logging.test_slow",
         "test/sql/logging/logging.test",
         "test/sql/logging/logging_types.test",
         "test/sql/storage/compression/roaring/roaring_analyze_array.test",
