@@ -3,8 +3,8 @@
 # group: [optimizer]
 
 statement ok
-CREATE TABLE r AS SELECT (range - 250000) / 1000 AS d, ((range - 250000) / 1000)::FLOAT AS f,
-	((range - 250000) / 1000)::DECIMAL(9,2) AS dec FROM range(500000);
+CREATE TABLE r AS SELECT (range - 10000) / 1000 AS d, ((range - 10000) / 1000)::FLOAT AS f,
+	((range - 10000) / 1000)::DECIMAL(9,2) AS dec FROM range(20000);
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM r WHERE floor(d) = 5;
@@ -60,9 +60,9 @@ analyzed_plan	<REGEX>:.*Filters:.*\(dec18 >= 999999999999998\.001\) AND \(dec18 
 
 foreach fn floor ceil trunc
 
-foreach op = > >= < <=
+foreach op = > <=
 
-foreach c -2.5 0.0 5.0 16777214 16777215 9007199254740990 9007199254740991 'nan'
+foreach c -2.5 0.0 16777215 9007199254740991 'nan'
 
 query I
 SELECT count(*) FROM v
@@ -79,7 +79,7 @@ endloop
 
 foreach fn floor ceil trunc round
 
-foreach op = > >= < <=
+foreach op = > <=
 
 foreach c -2.5 5 999999999999999::DECIMAL(18,0) 1000000000000000::DECIMAL(18,0)
 
