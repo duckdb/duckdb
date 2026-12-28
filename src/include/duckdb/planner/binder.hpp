@@ -129,7 +129,12 @@ enum class BindingMode : uint8_t {
 	EXTRACT_REPLACEMENT_SCANS,
 	EXTRACT_QUALIFIED_NAMES
 };
-enum class BinderType : uint8_t { REGULAR_BINDER, VIEW_BINDER };
+enum class BinderType : uint8_t {
+	REGULAR_BINDER,
+	VIEW_BINDER,
+	//! Binds an expression only to see if it binds, the result is discarded: it cannot change enclosing queries or CTEs
+	TRIAL_BINDER
+};
 
 struct CorrelatedColumnInfo {
 	ColumnBinding binding;

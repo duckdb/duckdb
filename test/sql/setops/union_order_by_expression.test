@@ -447,6 +447,14 @@ SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 0,
 3	3	2
 0	0	3
 
+# the first expression ties, so the repeated expression decides the order
+query III
+SELECT b + 1 AS x, b + 1 AS y, b FROM (VALUES (1), (2)) t(b) UNION ALL SELECT 100, 100, b * 0 FROM (VALUES (1)) t(b) ORDER BY b * 0, b + 1
+----
+100	100	0
+2	2	1
+3	3	2
+
 # when another expression is evaluated over the result already, every expression over the result columns is
 query II
 SELECT 100 AS a, 1 AS b UNION ALL SELECT NULLIF(b, 0), 20 FROM (VALUES (1)) t(b) ORDER BY a IS NULL, NULLIF(b, 0)
@@ -614,3 +622,33 @@ SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM
 ----
 2	20
 100	1
+
+query II
+WITH broken AS (SELECT missing_column), MACRO f(x) AS x + (SELECT 1 FROM broken)
+SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b) LIMIT 1 BY f(b)
+----
+2	20
+100	1
+
+# deciding where an expression is evaluated does not count as a use of a common table expression
+query II
+WITH RECURSIVE r(a, b) AS (
+	SELECT 0, 's'
+	UNION ALL
+	(WITH MACRO f(x INTEGER) AS x + 1, (x VARCHAR) AS (SELECT count(*) FROM r)
+	SELECT 100 AS a, 'q' AS b UNION ALL SELECT f(b), 'r' FROM (VALUES (1)) t(b) ORDER BY f(b))
+)
+SELECT * FROM r LIMIT 9
+----
+0	s
+2	r
+100	q
+
+query I
+SELECT (
+	WITH c AS (SELECT sum(o.x) AS y), MACRO f(x) AS (SELECT max(y) FROM c)
+	SELECT list(a) FROM (SELECT 100 AS a, 1 AS b UNION ALL (WITH MACRO f(x) AS x + 1 SELECT f(b), 20 FROM (VALUES (1)) t(b)) ORDER BY f(b))
+) FROM (VALUES (1), (2)) o(x)
+----
+[2, 100]
+[2, 100]

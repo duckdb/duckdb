@@ -368,9 +368,7 @@ static SetOpModifierResolution ResolveSetOpModifiers(const SetOperationNode &sta
 // one row at a time, reads at least one of them and nothing else, and is not volatile
 static bool BindsOverResult(ClientContext &context, Binder &parent, const vector<Identifier> &names,
                             const vector<LogicalType> &types, const ParsedExpression &expr) {
-	auto binder = Binder::CreateBinder(context, &parent);
-	// binding a name of an enclosing query would change that query
-	binder->SaveScopesAfter(0);
+	auto binder = Binder::CreateBinder(context, &parent, BinderType::TRIAL_BINDER);
 	Identifier alias("unnamed_subquery");
 	auto column_names = BindContext::AliasColumnNames(alias, names, vector<Identifier>());
 	binder->bind_context.AddGenericBinding(binder->GenerateTableIndex(), alias, column_names, types);

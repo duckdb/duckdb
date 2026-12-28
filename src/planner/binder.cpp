@@ -72,7 +72,7 @@ Binder::Binder(ClientContext &context, shared_ptr<Binder> parent_p, BinderType b
 		// We have to inherit macro and lambda parameter bindings and from the parent binder, if there is a parent.
 		macro_binding = parent->macro_binding;
 		lambda_bindings = parent->lambda_bindings;
-		if (binder_type != BinderType::VIEW_BINDER) {
+		if (binder_type == BinderType::REGULAR_BINDER) {
 			// inherit expression binders from parent
 			active_binders = parent->active_binders;
 		}
@@ -204,6 +204,7 @@ BoundStatement Binder::Bind(TableRef &ref) {
 optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 	reference<Binder> current_binder(*this);
 	optional_ptr<CTEBinding> result;
+	bool outside_trial = false;
 	while (true) {
 		auto &current = current_binder.get();
 		auto entry = current.bind_context.GetCTEBinding(name);
@@ -212,13 +213,18 @@ optional_ptr<CTEBinding> Binder::GetCTEBinding(const BindingAlias &name) {
 			// if it cannot be referenced (circular reference) we keep going up the stack
 			// to look for a CTE that can be referenced
 			if (entry->CanBeReferenced()) {
+				if (outside_trial && !entry->IsReferenced()) {
+					// the first reference binds the CTE, which cannot be undone when the trial is discarded
+					throw BinderException("A trial cannot be the first to reference the CTE %s", name.GetAlias());
+				}
 				return entry;
 			}
 			result = entry;
 		}
-		if (!current.parent || current.binder_type != BinderType::REGULAR_BINDER) {
+		if (!current.parent || current.binder_type == BinderType::VIEW_BINDER) {
 			break;
 		}
+		outside_trial = outside_trial || current.binder_type == BinderType::TRIAL_BINDER;
 		current_binder = *current.parent;
 	}
 	return result;

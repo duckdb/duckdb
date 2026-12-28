@@ -146,14 +146,7 @@ void CTEBindState::Bind(CTEBinding &binding) {
 	                                         vector<LogicalType>(), self_type);
 
 	// bind the actual CTE
-	try {
-		query = query_binder->Bind(cte_def);
-	} catch (...) {
-		// the caller can discard the error: leave the CTE unbound
-		query_binder.reset();
-		parent_binder.RestoreScopes(stored_binders);
-		throw;
-	}
+	query = query_binder->Bind(cte_def);
 
 	// after binding - we add the active binders we removed back so we can leave the binder in its original state
 	parent_binder.RestoreScopes(stored_binders);
