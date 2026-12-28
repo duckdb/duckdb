@@ -211,6 +211,7 @@
       "reason": "Time-out without optimizer.",
       "paths": [
         "test/optimizer/join_dependent_filter.test",
+        "test/optimizer/join_dependent_filter_matrix.test_slow",
         "test/optimizer/joins/inequality_only_join_order.test",
         "test/optimizer/joins/no_duplicate_elimination_join.test",
         "test/optimizer/joins/tpcds_nofail.test",
