@@ -6,7 +6,8 @@
   {
     "reason": "FIXME: Different segment counts (could be expected).",
     "paths": [
-      "test/sql/types/geo/geometry_shred_empty.test"
+      "test/sql/types/geo/geometry_shred_empty.test",
+      "test/sql/types/geo/geometry_shred_empty_dimensions.test_slow"
     ]
   },
     {

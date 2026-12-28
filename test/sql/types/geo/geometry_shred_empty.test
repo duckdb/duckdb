@@ -43,16 +43,14 @@ insert into t1 values
 	('MULTIPOLYGON', 	TRUE,	TRUE,	'MULTIPOLYGON ZM EMPTY'::GEOMETRY);
 
 
-# For each geometry type, Z and M combination, create a table with only that geometry
+# Check empty point and collection geometries in two and four dimensions.
 
-foreach type POINT LINESTRING POLYGON MULTIPOINT MULTILINESTRING MULTIPOLYGON
+foreach type POINT MULTIPOINT
 
 foreach has_z FALSE TRUE
 
-foreach has_m FALSE TRUE
-
 statement ok
-create table t2 as select g from t1 where type='{type}' and has_z={has_z} and has_m={has_m};
+create table t2 as select g from t1 where type='{type}' and has_z={has_z} and has_m={has_z};
 
 query I rowsort segment_result
 select segment_type from pragma_storage_info('t2') order by all;
@@ -69,7 +67,7 @@ select stats(g) from t2;
 statement ok
 CHECKPOINT
 
-# Should still containg only GEOMETRY and VALIDITY segments,
+# The table should still contain only GEOMETRY and VALIDITY segments,
 # as these geometries cannot be shredded (they contain empty parts)
 
 # Stats again
@@ -106,6 +104,3 @@ reset label stats_result
 endloop
 
 endloop
-
-endloop
-
