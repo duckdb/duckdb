@@ -57,7 +57,7 @@ static idx_t GetNode256LeafSegmentSize(const IndexStorageInfo &info, StorageVers
 	// Preserve the oversized mask and padding of the persisted legacy layout.
 	struct LegacyNode256Leaf {
 		uint16_t count;
-		validity_t mask[Node256Leaf::CAPACITY / sizeof(validity_t)];
+		alignas(8) validity_t mask[Node256Leaf::CAPACITY / sizeof(validity_t)];
 	};
 	constexpr idx_t compact_size = sizeof(Node256Leaf);
 	constexpr idx_t legacy_size = sizeof(LegacyNode256Leaf);

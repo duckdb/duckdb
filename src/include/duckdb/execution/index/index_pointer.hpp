@@ -95,7 +95,8 @@ private:
 	//! the IndexPointer class into 16 bytes instead of the intended 8 bytes, doubling the
 	//! space requirements
 	//! https://learn.microsoft.com/en-us/cpp/cpp/cpp-bit-fields?view=msvc-170
-	idx_t data;
+	//! Aligned explicitly for the storage format, as 32-bit x86 only aligns 64-bit members to 4 bytes
+	alignas(8) idx_t data;
 };
 
 static_assert(sizeof(IndexPointer) == sizeof(idx_t), "Invalid size for IndexPointer.");
