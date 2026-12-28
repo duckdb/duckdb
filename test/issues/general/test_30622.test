@@ -68,6 +68,12 @@ SELECT * FROM nested WHERE s.a.b;
 ----
 1	{'a': {'b': true}}
 
+# the scan reads only s.a, so the filter is a struct_extract on a plain column
+query I
+SELECT s.a FROM nested WHERE s.a.b;
+----
+{'b': true}
+
 query II
 EXPLAIN SELECT * FROM t WHERE s.b;
 ----
@@ -87,5 +93,39 @@ SELECT * FROM v WHERE contains(v, 'a');
 
 query II
 EXPLAIN SELECT * FROM v WHERE contains(v, 'a');
+----
+physical_plan	<REGEX>:.*v IS NOT NULL.*
+
+# one side of the OR is enough to make the filter true for every non-NULL value
+statement ok
+CREATE TABLE u AS SELECT 'http' || i AS url FROM range(10) t(i) UNION ALL SELECT NULL;
+
+query I
+SELECT count(*) FROM u WHERE url LIKE 'http%' OR url LIKE 'ftp%';
+----
+10
+
+query II
+EXPLAIN SELECT * FROM u WHERE url LIKE 'http%' OR url LIKE 'ftp%';
+----
+physical_plan	<REGEX>:.*url IS NOT NULL.*
+
+# a scan over several Parquet files has no column statistics
+require parquet
+
+statement ok
+COPY (SELECT 'a' AS v UNION ALL SELECT NULL) TO '{TEST_DIR}/test_30622_0.parquet';
+
+statement ok
+COPY (SELECT 'a' AS v UNION ALL SELECT NULL) TO '{TEST_DIR}/test_30622_1.parquet';
+
+query I
+SELECT * FROM '{TEST_DIR}/test_30622_*.parquet' WHERE v LIKE '%';
+----
+a
+a
+
+query II
+EXPLAIN SELECT * FROM '{TEST_DIR}/test_30622_*.parquet' WHERE v LIKE '%';
 ----
 physical_plan	<REGEX>:.*v IS NOT NULL.*
