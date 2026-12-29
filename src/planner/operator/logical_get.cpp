@@ -632,6 +632,9 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		if (is_document) {
 			// a function can bind differently under an alias list
 			empty_ref.column_name_alias = result->bound_aliases;
+		} else {
+			// the names below come from a binding without the alias list: a document of the copy binds the same way
+			result->bound_aliases.clear();
 		}
 		TableFunctionBindInput input(result->parameters, result->named_parameters, result->input_table_types,
 		                             result->input_table_names, function.function_info.get(), nullptr, result->function,
