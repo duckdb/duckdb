@@ -294,7 +294,7 @@ vector<IndexScanPredicate> GetKeyPredicates(const IndexScanTableInput &input, co
 	vector<bool> rejects_null(key_count, false);
 	vector<IndexScanPredicate> result;
 
-	input.filters->VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
+	input.filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
 		if (!mapper.MapsAny(columns)) {
 			return;
 		}
@@ -535,18 +535,8 @@ void MatchPredicate(const IndexType &index_type, const Expression &predicate, bo
 vector<IndexScanKey> GetScanKeys(const IndexScanTableInput &input, const IndexType &index_type,
                                  const BoundIndex &index) {
 	vector<IndexScanKey> result;
-	if (input.filters && input.filters->HasFilters()) {
-		for (auto &predicate : GetKeyPredicates(input, index)) {
-			MatchPredicate(index_type, *predicate.expression, predicate.optional, result);
-		}
-	} else if (input.lookup && index.unbound_expressions.size() == 1) {
-		// An exact key has already been evaluated for each committed row when maintaining this index.
-		const IndexKeyMapper mapper(input, index);
-		const auto &lookup = *input.lookup;
-		auto predicate = mapper.ToKeySpace(lookup.predicate->Copy(), {lookup.columns.data(), lookup.columns.size()});
-		if (predicate) {
-			MatchPredicate(index_type, *predicate, false, result);
-		}
+	for (auto &predicate : GetKeyPredicates(input, index)) {
+		MatchPredicate(index_type, *predicate.expression, predicate.optional, result);
 	}
 	return result;
 }

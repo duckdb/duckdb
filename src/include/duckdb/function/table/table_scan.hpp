@@ -19,8 +19,6 @@ namespace duckdb {
 class BoundIndex;
 struct CreateIndexInfo;
 class DuckTableEntry;
-struct IndexLookup;
-class LogicalFilter;
 class TableCatalogEntry;
 
 struct TableScanBindData : public TableFunctionData {
@@ -41,8 +39,6 @@ struct TableScanBindData : public TableFunctionData {
 	//! The index to build in place when its type has no delta support: its changes are buffered and replayed.
 	//! Set like index_template.
 	shared_ptr<const CreateIndexInfo> index_build_info;
-	//! An exact lookup proposed during physical planning, checked against the visible indexes at execution.
-	shared_ptr<const IndexLookup> index_lookup;
 	//! In what order to scan the row groups
 	unique_ptr<RowGroupOrderOptions> order_options;
 	//! Subset of partition indices to scan, if null, scan all
@@ -59,7 +55,6 @@ public:
 		bind_data->is_create_index = is_create_index;
 		bind_data->index_template = index_template;
 		bind_data->index_build_info = index_build_info;
-		bind_data->index_lookup = index_lookup;
 		bind_data->column_ids = column_ids;
 		bind_data->order_options = order_options ? make_uniq<RowGroupOrderOptions>(*order_options) : nullptr;
 		bind_data->partitions_to_scan =
@@ -72,8 +67,6 @@ public:
 struct TableScanFunction {
 	static void RegisterFunction(BuiltinFunctions &set);
 	static TableFunction GetFunction();
-	//! Offer an exact lookup to a native scan below a filter over a computed projection.
-	static void TryAddIndexLookup(LogicalFilter &filter);
 };
 
 } // namespace duckdb

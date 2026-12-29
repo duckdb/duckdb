@@ -10,23 +10,14 @@
 
 #include "duckdb/common/column_index.hpp"
 #include "duckdb/common/constants.hpp"
-#include "duckdb/common/projection_index.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/execution/index/index_type.hpp"
 
 namespace duckdb {
 
 class ColumnList;
-class Expression;
 class IndexEntry;
 class TableFilterSet;
-
-//! A candidate to probe an index below a projection while leaving the filter and projection in place.
-struct IndexLookup {
-	unique_ptr<Expression> predicate;
-	//! Map references in the predicate from scan outputs to scan column positions.
-	vector<ProjectionIndex> columns;
-};
 
 //! The table scan an index scan answers
 struct IndexScanTableInput {
@@ -34,8 +25,7 @@ struct IndexScanTableInput {
 	const ColumnList &columns;
 	//! The columns the table scan reads; the filters refer to them by position
 	const vector<ColumnIndex> &scan_columns;
-	optional_ptr<const TableFilterSet> filters;
-	optional_ptr<const IndexLookup> lookup;
+	const TableFilterSet &filters;
 	//! The number of rows in the table
 	idx_t table_rows;
 	//! What the scanning transaction sees
