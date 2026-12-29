@@ -541,10 +541,16 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	// The finalize copies the retained arenas while they are live, so keep this arena only if
 	// the retained ones, counted twice for that copy, leave room for it
 	const auto combine_arena = ht.GetAggregateAllocator()->AllocationSize();
+	// The source copies the states of one vector of groups per thread into its results
+	const auto groups = MaxValue<idx_t>(lstate.contribution->NativeCount(), 1);
+	const auto result_size =
+	    combine_arena / groups * MinValue<idx_t>(groups, gstate.number_of_threads * STANDARD_VECTOR_SIZE);
 	// Without temporary storage an export cannot leave memory
 	const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
+	// A thread that exported ran short of memory, so it exports the rest of its states too
 	const auto retention_fits =
-	    !can_export || gstate.retained_arena_size.load() + combine_arena <= gstate.ArenaBudget();
+	    !can_export || (lstate.contribution->exported_bytes == 0 &&
+	                    gstate.retained_arena_size.load() + combine_arena + result_size <= gstate.ArenaBudget());
 	if (gstate.spill_plan && combine_arena != 0 && (!retention_fits || ShouldExportStates(gstate, lstate, ht))) {
 		gstate.config.SetRadixBitsToExternal();
 		ExportLocalData(context.client, gstate, lstate);

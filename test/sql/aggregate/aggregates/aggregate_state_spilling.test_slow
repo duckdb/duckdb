@@ -378,3 +378,15 @@ query II
 SELECT count(*), sum(length(s)) FROM (SELECT i // 125000 g, string_agg(md5(i::VARCHAR), ',') s FROM range(32000000) t(i) GROUP BY g);
 ----
 256	1055999744
+
+# a thread that exported exports its last arena too, which leaves the join above room for its table
+statement ok
+SET threads=4;
+
+statement ok
+SET memory_limit='400MB';
+
+query II
+SELECT count(*), sum(length(a.x) + length(b.x)) FROM (SELECT i % 20000 g, string_agg(md5(i::VARCHAR), ',') x FROM range(8000000) t(i) GROUP BY g) a JOIN (SELECT i % 20011 g, string_agg(md5(i::VARCHAR), ',') x FROM range(8000000) t(i) GROUP BY g) b USING (g);
+----
+20000	527815163

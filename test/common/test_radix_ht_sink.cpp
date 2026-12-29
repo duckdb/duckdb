@@ -1304,7 +1304,8 @@ TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") 
 	REQUIRE(fixture.ScanGroupCount() == 1);
 }
 
-TEST_CASE("A combine exports its arena once the retained arenas leave no room for it", "[radix_ht_sink]") {
+TEST_CASE("A combine exports its arena once the retained arenas leave no room for it and its result copy",
+          "[radix_ht_sink]") {
 	RadixSinkFixture fixture("256MB", true);
 	auto &global = fixture.Global();
 	auto &local = fixture.Local();
@@ -1317,15 +1318,51 @@ TEST_CASE("A combine exports its arena once the retained arenas leave no room fo
 	REQUIRE(local.contribution->exported_bytes == 0);
 	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
 	REQUIRE(global.ArenaBudget() > 4 * arena);
-	// Earlier producers retained arenas, so this arena fits beside the live arenas but not beside the retained ones
-	const auto retained = global.ArenaBudget() - 2 * arena;
+	// Earlier producers retained arenas, so this arena fits beside them, but not with the copy of its groups
+	const auto retained = (global.ArenaBudget() - arena - arena / 2) / 2;
 	global.retained_arena_size += retained;
+	// Rows of other threads leave room for one and a half arenas beside the retained ones
+	const auto rows = global.ArenaBudget() - retained - arena - arena / 2;
+	global.total_row_size += rows;
 	REQUIRE(global.total_arena_size.load() <= global.ArenaBudget());
-	REQUIRE(retained + arena > global.ArenaBudget());
+	REQUIRE(retained + arena <= global.ArenaBudget());
+	REQUIRE(retained + 2 * arena > global.ArenaBudget());
 	fixture.Combine(0);
+	global.total_row_size -= rows;
 	global.retained_arena_size -= retained;
 	REQUIRE(global.contributions.back()->exported_bytes > 0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("A combine sizes its result copy from every state in its arena", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	const idx_t groups = 16 * global.number_of_threads * STANDARD_VECTOR_SIZE;
+	fixture.SetPayload(Value(string(48 * 1024 * 1024 / groups, 'p')));
+	for (idx_t offset = 0; offset < groups; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, groups);
+		fixture.Sink();
+	}
+	// After an abandon the table counts one vector of groups, while the arena holds the states of all of them
+	local.ht->Abandon();
+	fixture.Keys(0, groups);
+	fixture.Sink();
+	REQUIRE(local.ht->Count() == STANDARD_VECTOR_SIZE);
+	REQUIRE(local.contribution->exported_bytes == 0);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	const auto retained = (global.ArenaBudget() - arena - arena / 2) / 2;
+	global.retained_arena_size += retained;
+	const auto rows = global.ArenaBudget() - retained - arena - arena / 2;
+	global.total_row_size += rows;
+	// The copy of one vector of groups per thread fits beside the retained arenas, a copy of the whole arena does not
+	REQUIRE(retained + arena + arena / 4 <= global.ArenaBudget());
+	REQUIRE(retained + 2 * arena > global.ArenaBudget());
+	fixture.Combine(0);
+	global.total_row_size -= rows;
+	global.retained_arena_size -= retained;
+	REQUIRE(global.contributions.back()->exported_bytes == 0);
+	REQUIRE(fixture.ScanGroupCount() == groups);
 }
 
 TEST_CASE("A retaining combine reserves the live arenas beside the retained ones", "[radix_ht_sink]") {
