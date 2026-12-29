@@ -259,9 +259,10 @@ SELECT count(*), sum(length(a.x) + length(b.x)) FROM (SELECT i % 20000 g, string
 ----
 20000	527815163
 
-# a UNION recursion declares its tables before the aggregate above reads the anchor rows
+# a UNION recursion declares its tables before the aggregate above reads the anchor rows,
+# and the aggregate does not count them as its exports
 statement ok
-SET memory_limit='450MB';
+SET memory_limit='400MB';
 
 query II
 WITH RECURSIVE t(k, p) AS (SELECT i, repeat('x', 128) || i::VARCHAR FROM range(900000) s(i) UNION SELECT k, p FROM t WHERE k < 0) SELECT count(*), sum(length(x)) FROM (SELECT k % 20000 g, string_agg(p, ',') x FROM t GROUP BY g);

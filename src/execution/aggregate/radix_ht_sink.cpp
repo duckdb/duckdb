@@ -349,11 +349,12 @@ idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step) const {
 	// base only down to that share
 	const auto granted = number_of_threads * GetThreadLimit();
 	// No share makes room that the pool does not have, as an ungrouped aggregate holds its states undeclared.
-	// This sink's exports can spill, so up to what it exported the pool's column data counts as its own.
+	// This sink's exports can spill, so up to what it exported the pool's column data counts as its own,
+	// less what other operators declared, such as a recursion's tables.
 	const auto used = buffer_manager.GetUsedMemory();
 	const auto exported = total_exported_size.load();
-	const auto own_exports =
-	    exported == 0 ? 0 : MinValue(exported, buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA));
+	const auto column_data = exported == 0 ? 0 : buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA);
+	const auto own_exports = MinValue(exported, column_data - MinValue(column_data, foreign));
 	const auto own_used = total_arena_size.load() + retained + row_size + own_exports;
 	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used) + retained);
 	const auto base = MinValue(MinValue(own_limit, MaxValue(db_available, granted)), pool_available);
