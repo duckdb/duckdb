@@ -120,6 +120,18 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	}
 }
 
+bool StandardColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                         Vector &result, idx_t scan_count) {
+	auto validity_compression = validity->GetCompressionFunction();
+	if (!validity_compression || validity_compression->type == CompressionType::COMPRESSION_EMPTY) {
+		// the validity of empty segments is stored in the data, mixed compression can include empty segments
+		return false;
+	}
+	ScanValidityColumn(transaction, vector_index, state, result, scan_count, *validity);
+	state.NextInternal(scan_count);
+	return true;
+}
+
 void StandardColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
                                 SelectionVector &sel, idx_t sel_count) {
 	// check if we can do a specialized select

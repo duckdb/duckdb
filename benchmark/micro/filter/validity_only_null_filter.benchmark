@@ -1,0 +1,21 @@
+# name: benchmark/micro/filter/validity_only_null_filter.benchmark
+# description: NULL checks on nested columns that are omitted from the result
+# group: [filter]
+
+name Validity-Only NULL Filter
+group micro
+subgroup filter
+storage persistent
+
+load
+CREATE TABLE nested AS
+SELECT i AS id,
+       CASE WHEN i % 4 <> 0 THEN {'a': i, 'b': 'value_' || i} END AS st,
+       CASE WHEN i % 4 <> 0 THEN [i, i + 1, i + 2, i + 3] END AS l
+FROM range(10000000) t(i);
+
+run
+SELECT (SELECT count(*) FROM nested WHERE st IS NULL), (SELECT sum(id) FROM nested WHERE l IS NOT NULL);
+
+result II
+2500000	37500000000000

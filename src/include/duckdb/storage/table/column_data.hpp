@@ -167,6 +167,13 @@ public:
 	//! Select
 	virtual void Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
 	                    SelectionVector &sel, idx_t &count, const TableFilter &filter, TableFilterState &filter_state);
+	//! Evaluates an IS [NOT] NULL filter on the validity alone - returns false without scanning if that is not possible
+	bool TryFilterNullCheck(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	                        SelectionVector &sel, idx_t &count, const TableFilter &filter,
+	                        TableFilterState &filter_state, bool need_values);
+	//! Scans only the validity into a flat result and skips the data - returns false without scanning if unsupported
+	virtual bool TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+	                             Vector &result, idx_t scan_count);
 	virtual void Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
 	                    SelectionVector &sel, idx_t count);
 
@@ -282,6 +289,9 @@ protected:
 	                                             SegmentNode<ColumnSegment> &segment, ExpressionFilter &expr_filter);
 	FilterPropagateResult CheckValidityZonemap(ColumnScanState &state, const ScanFilter &filter,
 	                                           optional_idx &checked_end, ColumnData &validity_column);
+	//! Scans the validity child of this column into a flat result
+	void ScanValidityColumn(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	                        idx_t scan_count, ColumnData &validity_column);
 
 private:
 	void UpdateCompressionFunction(SegmentLock &l, const CompressionFunction &function);

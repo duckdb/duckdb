@@ -349,13 +349,26 @@ idx_t VariantColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t
 	return result_count;
 }
 
-void VariantColumnData::Skip(ColumnScanState &state, idx_t count) {
-	validity->Skip(state.child_states[0], count);
+bool VariantColumnData::TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
+                                        Vector &result, idx_t scan_count) {
+	if (state.storage_index.IsPushdownExtract()) {
+		// the validity of an extracted field is only known after extracting it
+		return false;
+	}
+	ScanValidityColumn(transaction, vector_index, state, result, scan_count, *validity);
+	SkipChildren(state, scan_count);
+	return true;
+}
 
-	// skip inside the sub-columns
+void VariantColumnData::SkipChildren(ColumnScanState &state, idx_t count) {
 	for (idx_t child_idx = 0; child_idx < sub_columns.size(); child_idx++) {
 		sub_columns[child_idx]->Skip(state.child_states[child_idx + 1], count);
 	}
+}
+
+void VariantColumnData::Skip(ColumnScanState &state, idx_t count) {
+	validity->Skip(state.child_states[0], count);
+	SkipChildren(state, count);
 }
 
 void VariantColumnData::InitializeAppend(ColumnAppendState &state) {

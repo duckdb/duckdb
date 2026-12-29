@@ -1,0 +1,164 @@
+# name: test/sql/filter/validity_only_null_filter.test
+# description: IS NULL / IS NOT NULL table filters that only scan the validity
+# group: [filter]
+
+load {TEST_DIR}/validity_only_null_filter.db readwrite v1.5.0
+
+statement ok
+SET variant_minimum_shredding_size=0;
+
+statement ok
+SET geometry_minimum_shredding_size=0;
+
+# every column is NULL when id % 4 = 0
+statement ok
+CREATE TABLE t AS
+SELECT i AS id,
+       CASE WHEN i % 4 <> 0 THEN i END AS num,
+       CASE WHEN i % 4 <> 0 THEN 'value_' || i END AS str,
+       CASE WHEN i % 4 <> 0 THEN [i, NULL, i + 1] END AS lst,
+       CASE WHEN i % 4 <> 0 THEN [i, NULL, i + 1]::BIGINT[3] END AS arr,
+       CASE WHEN i % 4 <> 0 THEN {'a': CASE WHEN i % 6 <> 0 THEN i END, 'b': [i]} END AS st,
+       CASE WHEN i % 4 <> 0 THEN union_value(u := CASE WHEN i % 6 <> 0 THEN i END) END AS un,
+       CASE WHEN i % 4 <> 0 THEN {'a': CASE WHEN i % 6 <> 0 THEN i END}::VARIANT END AS var,
+       CASE WHEN i % 4 <> 0 THEN ('POINT(' || i || ' 1)')::GEOMETRY END AS geo
+FROM range(5003) t(i);
+
+foreach phase transient checkpointed
+
+foreach col num str lst arr st un var geo
+
+# the filter column is not projected
+query II
+SELECT count(*), sum(id) FROM t WHERE {col} IS NULL;
+----
+1251	3127500
+
+query II
+SELECT count(*), sum(id) FROM t WHERE {col} IS NOT NULL;
+----
+3752	9385003
+
+# the filter column is projected
+query III
+SELECT count(*), count({col}), sum(id) FROM t WHERE {col} IS NULL;
+----
+1251	0	3127500
+
+query III
+SELECT count(*), count({col}), sum(id) FROM t WHERE {col} IS NOT NULL;
+----
+3752	3752	9385003
+
+# the filter refines the rows selected by another filter
+query II
+SELECT count(*), sum(id) FROM t WHERE id >= 2000 AND {col} IS NULL;
+----
+751	2628500
+
+endloop
+
+# extracted fields, which are NULL when id % 4 = 0 or id % 6 = 0
+foreach field st.a st.a::VARCHAR var.a
+
+query II
+SELECT count(*), sum(id) FROM t WHERE {field} IS NULL;
+----
+1668	4170834
+
+query II
+SELECT count(*), sum(id) FROM t WHERE {field} IS NOT NULL;
+----
+3335	8341669
+
+endloop
+
+query III
+SELECT count(*), count(st.b), sum(id) FROM t WHERE st.b IS NULL;
+----
+1251	0	3127500
+
+statement ok
+CHECKPOINT;
+
+endloop
+
+# constant validity, combined with updates and deletes
+statement ok
+CREATE TABLE constant_validity AS
+SELECT i AS id, NULL::INTEGER AS all_null, i AS no_null, CASE WHEN i >= 2500 THEN {'a': i} END AS half_null
+FROM range(5000) t(i);
+
+statement ok
+CHECKPOINT;
+
+query III
+SELECT
+    (SELECT count(*) FROM constant_validity WHERE all_null IS NULL),
+    (SELECT count(*) FROM constant_validity WHERE no_null IS NOT NULL),
+    (SELECT sum(id) FROM constant_validity WHERE half_null IS NULL);
+----
+5000	5000	3123750
+
+statement ok
+DELETE FROM constant_validity WHERE id = 20;
+
+statement ok
+BEGIN TRANSACTION;
+
+statement ok
+UPDATE constant_validity SET all_null = 42, no_null = NULL WHERE id IN (10, 2100);
+
+query II
+SELECT
+    (SELECT sum(id) FROM constant_validity WHERE all_null IS NOT NULL),
+    (SELECT sum(id) FROM constant_validity WHERE no_null IS NULL);
+----
+2110	2110
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT
+    (SELECT count(*) FROM constant_validity WHERE all_null IS NULL),
+    (SELECT count(*) FROM constant_validity WHERE no_null IS NOT NULL);
+----
+4999	4999
+
+# DICT_FSST stores the validity in the data, so the validity column cannot be used
+statement ok
+SET force_compression='dict_fsst';
+
+statement ok
+CREATE TABLE empty_validity AS
+SELECT i AS id, CASE WHEN i % 5 <> 0 THEN 'value_' || (i % 40) END AS s FROM range(3000) t(i);
+
+statement ok
+CHECKPOINT;
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('empty_validity')
+WHERE column_name = 's' AND segment_type = 'VALIDITY';
+----
+Empty Validity
+
+query II
+SELECT count(*), sum(id) FROM empty_validity WHERE s IS NULL;
+----
+600	898500
+
+# appending adds an uncompressed validity segment after the empty one
+statement ok
+INSERT INTO empty_validity
+SELECT i, CASE WHEN i % 5 <> 0 THEN 'value_' || (i % 40) END FROM range(3000, 3200) t(i);
+
+query II
+SELECT count(*), sum(id) FROM empty_validity WHERE s IS NULL;
+----
+640	1022400
+
+query II
+SELECT count(*), sum(id) FROM empty_validity WHERE s IS NOT NULL;
+----
+2560	4096000

@@ -52,6 +52,8 @@ public:
 	           idx_t scan_count) override;
 	idx_t ScanCount(ColumnScanState &state, Vector &result, idx_t count, idx_t result_offset = 0) override;
 
+	bool TryScanValidity(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
+	                     idx_t scan_count) override;
 	void Skip(ColumnScanState &state, idx_t count = STANDARD_VECTOR_SIZE) override;
 
 	void InitializeAppend(ColumnAppendState &state) override;
@@ -98,6 +100,9 @@ protected:
 	vector<shared_ptr<ColumnData>> sub_columns;
 	//! The validity column data of the struct
 	shared_ptr<ValidityColumnData> validity;
+
+private:
+	void SkipChildren(ColumnScanState &state, idx_t count);
 };
 
 } // namespace duckdb
