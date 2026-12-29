@@ -8,6 +8,7 @@
 #pragma once
 
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/planner/cte_write_targets.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
@@ -18,13 +19,14 @@ class LogicalMaterializedCTE;
 //! The PartialAggregatePushdown optimizer pushes partial aggregate states below joins when this can reduce join work
 class PartialAggregatePushdown : public LogicalOperatorVisitor {
 public:
-	explicit PartialAggregatePushdown(Optimizer &optimizer);
+	PartialAggregatePushdown(Optimizer &optimizer, const LogicalOperator &root);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 
 private:
 	//! Inline projection chains between the aggregate and comparison join.
 	bool FuseInterveningProjections(LogicalOperator &op);
+	bool AggregateArgumentsCanThrow(unique_ptr<LogicalOperator> &op);
 	//! Double-eager (Yan & Larson "eager group-by-count"): pre-aggregate BOTH join inputs by the join key and
 	//! reconstruct aggregates above by repeating each side's state by the other side's row count.
 	bool TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op);
@@ -36,6 +38,7 @@ private:
 
 private:
 	Optimizer &optimizer;
+	CTEWriteTargets write_targets;
 	unordered_map<idx_t, reference<LogicalMaterializedCTE>> cte_definitions;
 	column_binding_map_t<ColumnBinding> replacement_map;
 };

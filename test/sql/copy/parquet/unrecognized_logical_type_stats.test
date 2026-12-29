@@ -1,0 +1,91 @@
+# name: test/sql/copy/parquet/unrecognized_logical_type_stats.test
+# description: Statistics of a column with an unrecognized LogicalType must not be used (issue #30686)
+# group: [parquet]
+
+require parquet
+
+# Both files have one OPTIONAL INT32 column c with the values -3, 1, 2, 10 and NULL, no ConvertedType and
+# column_orders = [TYPE_ORDER]. Its LogicalType union has member 50 set, which no current reader knows, as a newer
+# writer could produce. The bounds 1 and 10 are the bounds under an absolute-value order, so they leave out -3.
+# abs_bounds.parquet stores them in min_value/max_value with is_min_value_exact and is_max_value_exact set, so min/max
+# would be answered from them, and abs_bounds_deprecated.parquet stores them in the deprecated min/max.
+# The specification says to read such a column by its physical type and to ignore its column order, so the
+# statistics cannot be used to prune.
+
+foreach file abs_bounds abs_bounds_deprecated
+
+query I
+SELECT list(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet';
+----
+[-3, 1, 2, 10, NULL]
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c < 0;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c = -3;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet' WHERE c > 5;
+----
+1
+
+query II
+SELECT min(c), max(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet';
+----
+-3	10
+
+# The file does carry the bounds that the reader ignores
+query II
+SELECT coalesce(stats_min_value, stats_min), coalesce(stats_max_value, stats_max)
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/unrecognized_logical_type/{file}.parquet');
+----
+1	10
+
+endloop
+
+# unknown_double.parquet has one OPTIONAL DOUBLE column c with the values -3, 1, 10, NaN and NULL and the same unknown
+# LogicalType. Its statistics are null_count 1, nan_count 1, min_value 1 and max_value 10, which leave out -3.
+# A column that can hold NaN takes a separate pruning path, which must ignore these bounds too.
+
+query I
+SELECT list(c) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet';
+----
+[-3.0, 1.0, 10.0, nan, NULL]
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c < 0;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c = -3;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/unknown_double.parquet' WHERE c > 5;
+----
+2
+
+# abs_bounds_page_index.parquet holds the INT32 values of abs_bounds.parquet with no row-group statistics. Its page index
+# gives its one page min 1 and max 10, which leave out -3, so the page index must not be used to skip the page either.
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c < 0;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c = -3;
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/unrecognized_logical_type/abs_bounds_page_index.parquet' WHERE c > 5;
+----
+1

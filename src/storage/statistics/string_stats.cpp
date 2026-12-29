@@ -564,8 +564,14 @@ void StringStats::FromConstants(BaseStatistics &stats, const vector<Value> &cons
 		writer.Update(value);
 		StringStatsType type;
 		auto bound = ConstantBound(value, type);
-		MergeBound(min, min_type, bound, type, true);
-		MergeBound(max, max_type, bound, type, false);
+		if (MergeBound(min, min_type, bound, type, true)) {
+			min = bound;
+			min_type = type;
+		}
+		if (MergeBound(max, max_type, bound, type, false)) {
+			max = bound;
+			max_type = type;
+		}
 	}
 	writer.Merge(stats);
 	if (writer.AnyValid()) {
@@ -650,17 +656,13 @@ void StringStats::Copy(BaseStatistics &stats, const BaseStatistics &other) {
 
 void StringStats::MergeStats(BaseStatistics &stats, string_t &target, StringStatsType &target_type,
                              const string_t &source, StringStatsType source_type, bool is_min) {
-	// merge into copies, so a failed AssignString leaves the target unchanged
-	auto bound = target;
-	auto bound_type = target_type;
-	if (MergeBound(bound, bound_type, source, source_type, is_min)) {
-		bound = AssignString(stats, source, is_min);
+	if (MergeBound(target, target_type, source, source_type, is_min)) {
+		target = AssignString(stats, source, is_min);
+		target_type = source_type;
 	}
-	target = bound;
-	target_type = bound_type;
 }
 
-inline bool StringStats::MergeBound(string_t &target, StringStatsType &target_type, const string_t &source,
+inline bool StringStats::MergeBound(const string_t &target, StringStatsType &target_type, const string_t &source,
                                     StringStatsType source_type, bool is_min) {
 	if (target_type == StringStatsType::NO_STATS || source_type == StringStatsType::NO_STATS) {
 		// no min/max available - result is no min/max
@@ -673,8 +675,6 @@ inline bool StringStats::MergeBound(string_t &target, StringStatsType &target_ty
 	}
 	if (target_type == StringStatsType::EMPTY_STATS) {
 		// we don't have min/max, so take the source
-		target = source;
-		target_type = source_type;
 		return true;
 	}
 	// both min/max stats are there - compare
@@ -697,12 +697,7 @@ inline bool StringStats::MergeBound(string_t &target, StringStatsType &target_ty
 			new_is_more_extreme = target_type != StringStatsType::TRUNCATED_STATS;
 		}
 	}
-	if (!new_is_more_extreme) {
-		return false;
-	}
-	target = source;
-	target_type = source_type;
-	return true;
+	return new_is_more_extreme;
 }
 
 void StringStats::Merge(BaseStatistics &stats, const StringStatsData &other_data, StatsMergeType merge_type) {

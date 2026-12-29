@@ -168,3 +168,40 @@ SELECT s.min IS NULL
 FROM (SELECT stats(variant_comparator(col)) s FROM objs LIMIT 1);
 ----
 true
+
+# ------------------------------ Fully shredded on TIMETZ -> only the type rank ------------------------------
+
+statement ok
+SET force_variant_shredding = 'TIMETZ';
+
+statement ok
+CREATE TABLE timetzs(col VARIANT);
+
+statement ok
+INSERT INTO timetzs VALUES
+	('10:00:00+00'::TIMETZ::VARIANT), ('11:00:00+12'::TIMETZ::VARIANT), ('12:00:00+00'::TIMETZ::VARIANT);
+
+statement ok
+CHECKPOINT;
+
+# TIMETZ statistics order the local time first and the comparator the UTC instant, only the type rank 0x0A is a bound
+query III
+SELECT s.fully_shredded.type, c.min::VARCHAR, c.max::VARCHAR
+FROM (SELECT stats(col) s, stats(variant_comparator(col)) c FROM timetzs LIMIT 1);
+----
+TIME WITH TIME ZONE	\x0A	\x0A
+
+# ------------------------------ Types ordered like their statistics keep their bounds ------------------------------
+
+statement ok
+CREATE TEMP TABLE all_types AS
+SELECT bool, tinyint, smallint, int, bigint, hugeint, uhugeint, utinyint, usmallint, uint, ubigint, dec_4_1, float,
+	double, varchar, uuid, date, timestamp_s, timestamp_ms, timestamp, timestamp_ns, timestamp_tz, timestamp_tz_ns, time,
+	time_ns, interval
+FROM test_all_types();
+
+# each lower bound holds more than the one byte type rank
+query IIIIIIIIIIIIIIIIIIIIIIIIII
+SELECT octet_length((stats(variant_comparator(COLUMNS(*)::VARIANT))).min::BLOB) > 1 FROM all_types LIMIT 1;
+----
+true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true	true

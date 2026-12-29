@@ -30,7 +30,7 @@ struct CountFun {
 	static constexpr const char *Name = "count";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the number of non-NULL values in arg.";
-	static constexpr const char *Example = "count(A)";
+	static constexpr const char *Example = "count(o_orderkey)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -40,7 +40,7 @@ struct FirstFun {
 	static constexpr const char *Name = "first";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the first value (NULL or non-NULL) from arg. This function is affected by ordering.";
-	static constexpr const char *Example = "first(A)";
+	static constexpr const char *Example = "first(n_name)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -56,7 +56,7 @@ struct LastFun {
 	static constexpr const char *Name = "last";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Returns the last value of a column. This function is affected by ordering.";
-	static constexpr const char *Example = "last(A)";
+	static constexpr const char *Example = "last(n_name)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -76,7 +76,7 @@ struct MinFun {
 	static constexpr const char *Name = "min";
 	static constexpr const char *Parameters = "arg,n";
 	static constexpr const char *Description = "Returns the minimum value present in arg.";
-	static constexpr const char *Example = "min(A)";
+	static constexpr const char *Example = "min(ps_supplycost)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -86,7 +86,7 @@ struct MaxFun {
 	static constexpr const char *Name = "max";
 	static constexpr const char *Parameters = "arg,n";
 	static constexpr const char *Description = "Returns the maximum value present in arg.";
-	static constexpr const char *Example = "max(A)";
+	static constexpr const char *Example = "max(ps_supplycost)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();
@@ -96,7 +96,7 @@ struct DecimalAverageFun {
 	static constexpr const char *Name = "decimal_average";
 	static constexpr const char *Parameters = "arg";
 	static constexpr const char *Description = "Computes the average of a DECIMAL column using exact integer arithmetic with banker's rounding. Returns a DECIMAL with the same width and scale as the input.";
-	static constexpr const char *Example = "decimal_average(col::DECIMAL(18,2))";
+	static constexpr const char *Example = "decimal_average(c_acctbal)";
 	static constexpr const char *Categories = "";
 
 	static AggregateFunctionSet GetFunctions();

@@ -6,6 +6,8 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
@@ -26,6 +28,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+#include "duckdb/catalog/default/default_functions.hpp"
+#include "duckdb/function/function_list.hpp"
+#include <thread>
 
 using namespace duckdb;
 
@@ -204,6 +209,204 @@ static ExtensionLoader CreateExtensionLoader(DuckDB &db, const string &name) {
 	ExtensionActiveLoad load_info {*db.instance, extension_info, duckdb::Identifier(name), duckdb::Identifier()};
 	return ExtensionLoader {load_info};
 }
+
+TEST_CASE("Core function registration materializes functions on demand", "[api]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	Connection conn(db);
+	auto &catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+	auto &schema = catalog.GetSchema(transaction, Identifier::DefaultSchema()).Cast<DuckSchemaEntry>();
+	auto &functions = schema.GetCatalogSet(CatalogType::SCALAR_FUNCTION_ENTRY);
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	loader.RegisterFunction(ScalarFunction("reverse", {}, LogicalType::VARCHAR, ReturnMainSchema));
+	if (ExtensionHelper::LoadExtension(db, "core_functions") != ExtensionLoadResult::LOADED_EXTENSION) {
+		return;
+	}
+
+	CHECK(db.ExtensionIsLoaded("core_functions"));
+	CHECK_FALSE(functions.GetHeadEntry("list_sort"));
+	auto result = conn.Query("SELECT reverse(), reverse('abc'), system.main.LIST_SORT([2, 1]) = [1, 2]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {"main_schema"}));
+	CHECK(CHECK_COLUMN(result, 1, {"cba"}));
+	CHECK(CHECK_COLUMN(result, 2, {true}));
+	CHECK(functions.GetHeadEntry("list_sort"));
+
+	CHECK_FALSE(functions.GetHeadEntry("list_grade_up"));
+	loader.RegisterFunction(ScalarFunction("list_grade_up", {}, LogicalType::VARCHAR, ReturnMainSchema));
+	result = conn.Query("SELECT list_grade_up(), list_grade_up([5, 1, 3]) = [2, 3, 1]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {"main_schema"}));
+	CHECK(CHECK_COLUMN(result, 1, {true}));
+
+	CHECK_FALSE(functions.GetHeadEntry("array_sort"));
+	result = conn.Query(
+	    "SELECT count(DISTINCT function_name) FROM duckdb_functions() WHERE extension_name = 'core_functions' "
+	    "AND function_name IN ('array_sort', 'list_sort') AND len(examples) > 0");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {2}));
+	CHECK(functions.GetHeadEntry("array_sort"));
+}
+
+TEST_CASE("Core functions remain visible to context-free catalog scans", "[api]") {
+	DuckDB db(nullptr);
+	auto &catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+	auto &schema = catalog.GetSchema(transaction, Identifier::DefaultSchema()).Cast<DuckSchemaEntry>();
+	auto &functions = schema.GetCatalogSet(CatalogType::SCALAR_FUNCTION_ENTRY);
+	if (!db.ExtensionIsLoaded("core_functions")) {
+		return;
+	}
+	CHECK_FALSE(functions.GetHeadEntry("list_sort"));
+	bool found = false;
+	schema.Scan(CatalogType::SCALAR_FUNCTION_ENTRY, [&](CatalogEntry &entry) {
+		if (entry.name == Identifier("list_sort")) {
+			found = true;
+		}
+	});
+	CHECK(found);
+	CHECK(functions.GetHeadEntry("list_sort"));
+}
+
+TEST_CASE("Core functions load after a full catalog scan", "[api]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	Connection conn(db);
+	REQUIRE_NO_FAIL(conn.Query("SELECT count(*) FROM duckdb_functions()"));
+	if (ExtensionHelper::LoadExtension(db, "core_functions") != ExtensionLoadResult::LOADED_EXTENSION) {
+		return;
+	}
+	auto result = conn.Query("SELECT list_sort([2,1]) = [1,2]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {true}));
+	result = conn.Query("SELECT count(*) > 0 FROM duckdb_functions() WHERE function_name = 'list_sort'");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {true}));
+}
+
+// These tests deliberately trigger InternalException, which aborts in crash-on-assert builds.
+#ifndef DUCKDB_CRASH_ON_ASSERT
+TEST_CASE("Failed core function registration removes its lazy function list", "[api]") {
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	Connection conn(db);
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	DefaultMacro macro {"main", "list_sort", "() AS 42"};
+	auto info = DefaultFunctionGenerator::CreateInternalMacroInfo(macro);
+	loader.RegisterFunction(*info);
+	REQUIRE_THROWS(ExtensionHelper::LoadExtension(db, "core_functions"));
+	CHECK_FALSE(db.ExtensionIsLoaded("core_functions"));
+	REQUIRE_FAIL(conn.Query("SELECT acos(0.5)"));
+	auto result = conn.Query("SELECT list_sort()");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {42}));
+}
+
+TEST_CASE("Static function lists reject duplicate names and preserve the installed list", "[api]") {
+	StaticFunctionDefinition definitions[3] {};
+	for (idx_t i = 0; i < 2; i++) {
+		definitions[i].name = "duplicate";
+		definitions[i].alias_of = "";
+	}
+	CHECK_THROWS_WITH(StaticExtensionFunctionList(definitions), Catch::Contains("is listed twice"));
+	definitions[1].name = nullptr;
+	StaticExtensionFunctionList functions(definitions);
+	DuckDB db(nullptr);
+	if (!db.ExtensionIsLoaded("core_functions")) {
+		return;
+	}
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	CHECK_THROWS_WITH(functions.Register(loader), Catch::Contains("already hold the function list"));
+	Connection conn(db);
+	auto result = conn.Query("SELECT list_sort([2,1]) = [1,2]");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {true}));
+}
+
+static ScalarFunction RetryMetadataFunction() {
+	return ScalarFunction("retry_metadata", {LogicalType::INTEGER}, LogicalType::INTEGER, ScalarFunction::NopFunction);
+}
+
+TEST_CASE("Static function metadata can retry after parsing throws", "[api][core_functions]") {
+	StaticFunctionDefinition definitions[] = {
+	    {"retry_metadata", "", "x::INTEGER::INTEGER", "", "", "", RetryMetadataFunction}, {}};
+	StaticExtensionFunctionList functions(definitions);
+	DBConfig config;
+	config.options.load_extensions = false;
+	DuckDB db(nullptr, &config);
+	auto loader = CreateExtensionLoader(db, "test_ext");
+	functions.Register(loader);
+	auto &catalog = Catalog::GetSystemCatalog(*db.instance);
+	auto transaction = CatalogTransaction::GetSystemTransaction(*db.instance);
+	auto &schema = catalog.GetSchema(transaction, Identifier::DefaultSchema()).Cast<DuckSchemaEntry>();
+	auto &entries = schema.GetCatalogSet(CatalogType::SCALAR_FUNCTION_ENTRY);
+	REQUIRE_THROWS_WITH(entries.GetEntry(transaction, "retry_metadata"),
+	                    Catch::Contains("Ill formed function variant"));
+	CHECK_FALSE(entries.GetHeadEntry("retry_metadata"));
+	definitions[0].parameters = "x::INTEGER";
+	REQUIRE(entries.GetEntry(transaction, "retry_metadata"));
+	Connection conn(db);
+	auto result = conn.Query("SELECT retry_metadata(42)");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(CHECK_COLUMN(result, 0, {42}));
+}
+
+#endif
+
+#ifndef DUCKDB_NO_THREADS
+TEST_CASE("Core function metadata supports concurrent first use", "[api][core_functions]") {
+	DuckDB shared_db(nullptr);
+	bool separate_databases = false;
+	SECTION("Connections to one database") {
+	}
+	SECTION("Separate databases") {
+		separate_databases = true;
+	}
+	atomic<idx_t> ready {0};
+	atomic<bool> start {false};
+	atomic<idx_t> failures {0};
+	vector<std::thread> workers;
+	for (idx_t i = 0; i < 8; i++) {
+		workers.emplace_back([&] {
+			ready++;
+			while (!start) {
+				std::this_thread::yield();
+			}
+			try {
+				unique_ptr<DuckDB> local_db;
+				if (separate_databases) {
+					local_db = make_uniq<DuckDB>(nullptr);
+				}
+				Connection conn(local_db ? *local_db : shared_db);
+				auto result = conn.Query("SELECT list_sort([2,1]) = [1,2], acos(1) = 0, sum(i) FROM range(3) t(i)");
+				if (result->HasError()) {
+					failures++;
+					return;
+				}
+				auto &rows = result->Collection();
+				if (rows.GetValue(0, 0) != Value(true) || rows.GetValue(1, 0) != Value(true) ||
+				    rows.GetValue(2, 0) != Value::HUGEINT(3)) {
+					failures++;
+				}
+			} catch (const std::exception &) {
+				failures++;
+			}
+		});
+	}
+	while (ready != workers.size()) {
+		std::this_thread::yield();
+	}
+	start = true;
+	for (auto &worker : workers) {
+		worker.join();
+	}
+	CHECK(failures == 0);
+}
+#endif
 
 TEST_CASE("Test ExtensionLoader schema API", "[api]") {
 	DuckDB db(nullptr);

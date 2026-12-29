@@ -199,3 +199,66 @@ FROM (VALUES ('abc', '(b)'), ('def', '(x)')) t(s, pattern);
 ----
 b
 (empty)
+
+# Struct overload honors 'k' the same way as wrapping scalar regexp_extract
+query I
+SELECT regexp_extract('abcd', '(zzz)', ['g'], 'k')
+----
+{'g': abcd}
+
+query I
+SELECT regexp_extract('abcd', '(zzz)', ['g'], 'k') = struct_pack(g := regexp_extract('abcd', '(zzz)', 1, 'k'))
+----
+true
+
+query I
+SELECT regexp_extract('abcd', '(a)', ['g'], 'k')
+----
+{'g': a}
+
+query I
+SELECT regexp_extract('abcd', '(zzz)(yyy)', ['g1', 'g2'], 'k')
+----
+{'g1': abcd, 'g2': abcd}
+
+query I
+SELECT regexp_extract('abcd', '(ab)(cd)', ['g1', 'g2'], 'k')
+----
+{'g1': ab, 'g2': cd}
+
+# Without 'k', a struct no-match still returns empty strings
+query I
+SELECT regexp_extract('abcd', '(zzz)', ['g'])
+----
+{'g': ''}
+
+query I
+SELECT regexp_extract(NULL, '(zzz)', ['g'], 'k')
+----
+NULL
+
+# Optional unmatched group stays empty: the pattern matched, so 'k' does not apply
+query I
+SELECT regexp_extract('abc', '(a)(x)?', ['g1', 'g2'], 'k')
+----
+{'g1': a, 'g2': ''}
+
+query I
+SELECT regexp_extract('FOO', '(zzz)', ['g'], 'ik')
+----
+{'g': FOO}
+
+query I
+SELECT regexp_extract('', '(zzz)', ['g'], 'k')
+----
+{'g': ''}
+
+# Non-constant input uses the flat execution path
+query II
+SELECT s, regexp_extract(s, '(zzz)', ['g'], 'k')
+FROM (VALUES ('abcd'), ('abczzz'), (NULL), ('')) t(s)
+----
+abcd	{'g': abcd}
+abczzz	{'g': zzz}
+NULL	NULL
+(empty)	{'g': ''}

@@ -110,6 +110,14 @@ ParquetColumnSchema ParquetColumnSchema::FromLogicalType(const Identifier &name,
 
 //! Reader constructors
 
+//! Thrift skips union members it does not know, so a newer logical type leaves no known member set
+static bool HasRecognizedLogicalType(const duckdb_parquet::LogicalType &logical_type) {
+	auto &isset = logical_type.__isset;
+	return isset.STRING || isset.MAP || isset.LIST || isset.ENUM || isset.DECIMAL || isset.DATE || isset.TIME ||
+	       isset.TIMESTAMP || isset.INTEGER || isset.UNKNOWN || isset.JSON || isset.BSON || isset.UUID ||
+	       isset.FLOAT16 || isset.VARIANT || isset.GEOMETRY || isset.GEOGRAPHY;
+}
+
 ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet::SchemaElement &element,
                                                            idx_t max_define, idx_t max_repeat, idx_t schema_index,
                                                            idx_t column_index, ParquetColumnSchemaType schema_type,
@@ -122,6 +130,7 @@ ParquetColumnSchema ParquetColumnSchema::FromSchemaElement(const duckdb_parquet:
 	res.column_index = column_index;
 	res.schema_type = schema_type;
 	res.type = ParquetReader::DeriveLogicalType(element, options, res);
+	res.unrecognized_logical_type = element.__isset.logicalType && !HasRecognizedLogicalType(element.logicalType);
 	return res;
 }
 
