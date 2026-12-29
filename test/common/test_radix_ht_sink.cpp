@@ -1471,6 +1471,8 @@ TEST_CASE("Arena demand leaves room for every state of the next chunk to double"
 	global.total_arena_size += others;
 	REQUIRE(global.StatePressureExceeded(local));
 	global.total_arena_size -= others;
+	// The other threads leave room for that doubling too
+	REQUIRE(global.total_arena_step >= arena);
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }

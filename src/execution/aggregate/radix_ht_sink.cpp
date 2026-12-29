@@ -275,6 +275,17 @@ static idx_t ArenaStates(const RadixHTLocalSinkState &lstate) {
 	return MaxValue<idx_t>(lstate.ht->GetMaterializedCount() + native, 1);
 }
 
+// With few groups, one chunk updates every state and growing states double their allocations. A thread that spills
+// already doubles its arena in its demand and after combine no chunks follow.
+static idx_t ArenaDoubling(const RadixHTLocalSinkState &lstate) {
+	if (lstate.spilling || lstate.GetMaterializedCount() == 0) {
+		return 0;
+	}
+	const auto arena_size = lstate.ht->GetAggregateAllocator()->AllocationSize();
+	const auto states = ArenaStates(lstate);
+	return arena_size / states * MinValue<idx_t>(states, STANDARD_VECTOR_SIZE);
+}
+
 // The arena at the next check. Until this thread spills, the next chunk can start one more arena block or double the
 // states it updates. Once it spills, the arena gets a share of the sink's budget, leaving the rest to the spilled data.
 static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
@@ -289,10 +300,7 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	}
 	// Wide states can grow the arena by more than one block per chunk, so also project the last chunk's growth
 	const auto step = MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
-	// With few groups, one chunk updates every state, and growing states double their allocations
-	const auto states = ArenaStates(lstate);
-	const auto doubling = arena_size / states * MinValue<idx_t>(states, STANDARD_VECTOR_SIZE);
-	return arena_size + MaxValue(MaxValue(step, lstate.last_arena_delta), doubling);
+	return arena_size + MaxValue(MaxValue(step, lstate.last_arena_delta), ArenaDoubling(lstate));
 }
 
 // Add the changes in this thread's row and arena sizes to the sink-wide totals
@@ -301,9 +309,10 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 	const auto total_size = lstate.GetSizeInBytes();
 	const auto row_size = total_size - MinValue(total_size, arena_size);
 	lstate.last_arena_delta = arena_size - MinValue(arena_size, lstate.counted_arena_size);
-	const auto arena_step = MaxValue(MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
-	                                                 ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY),
-	                                 lstate.last_arena_delta);
+	const auto block_step = MinValue<idx_t>(MaxValue<idx_t>(arena_size, gstate.block_alloc_size),
+	                                        ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	// The threads can double their states in the same round of chunks, so the sink-wide step holds each doubling
+	const auto arena_step = MaxValue(MaxValue(block_step, lstate.last_arena_delta), ArenaDoubling(lstate));
 	if (row_size == lstate.counted_row_size && arena_size == lstate.counted_arena_size &&
 	    arena_step == lstate.counted_arena_step) {
 		// Few-group aggregates stop growing, so skip the shared updates
