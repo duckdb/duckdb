@@ -45,7 +45,7 @@ struct AutoDetectState {
 	                vector<shared_ptr<JSONReader>> &sampled_readers_p, MutableDateFormatMap &date_format_map)
 	    : context(context_p), json_data(json_data_p), files(files), sampled_readers(sampled_readers_p),
 	      date_format_map(date_format_map), files_scanned(0), tuples_scanned(0), bytes_scanned(0), total_file_size(0),
-	      sample_complete(true) {
+	      sample_truncated(false) {
 	}
 
 	ClientContext &context;
@@ -57,8 +57,7 @@ struct AutoDetectState {
 	atomic<idx_t> tuples_scanned;
 	atomic<idx_t> bytes_scanned;
 	atomic<idx_t> total_file_size;
-	//! False once a sampled file hit the sample size, which means that it may hold rows that were not sampled
-	atomic<bool> sample_complete;
+	atomic<bool> sample_truncated;
 };
 
 class JSONSchemaTask : public BaseExecutorTask {
@@ -70,8 +69,8 @@ public:
 	      allocator(BufferAllocator::Get(auto_detect_state.context)), string_vector(LogicalType::VARCHAR) {
 	}
 
-	static bool ExecuteInternal(AutoDetectState &auto_detect_state, JSONStructureNode &node, const idx_t file_idx,
-	                            ArenaAllocator &allocator, Vector &string_vector, idx_t remaining) {
+	static idx_t ExecuteInternal(AutoDetectState &auto_detect_state, JSONStructureNode &node, const idx_t file_idx,
+	                             ArenaAllocator &allocator, Vector &string_vector, idx_t remaining) {
 		auto &context = auto_detect_state.context;
 		auto &files = auto_detect_state.files;
 		auto &json_data = auto_detect_state.json_data;
@@ -95,7 +94,6 @@ public:
 		reader.InitializeScan(scan_state, JSONFileReadType::SCAN_ENTIRE_FILE);
 
 		auto file_size = reader.GetFileHandle().StoredFileSize();
-		bool complete = true;
 		bool has_buffered_values = false;
 		while (remaining != 0) {
 			allocator.Reset();
@@ -129,7 +127,10 @@ public:
 		}
 		if (remaining == 0) {
 			// We stopped at sample_size. If input remains, NULL-only nodes may still have non-NULL values later.
-			complete = !has_buffered_values && !reader.HasMoreInput(scan_state);
+			const bool truncated = has_buffered_values || reader.HasMoreInput(scan_state);
+			if (truncated) {
+				auto_detect_state.sample_truncated = true;
+			}
 		}
 		// release the current buffer, otherwise the sampled reader keeps it alive after the bind
 		scan_state.ClearBufferHandle();
@@ -138,15 +139,13 @@ public:
 		auto_detect_state.tuples_scanned += total_tuple_count;
 		++auto_detect_state.files_scanned;
 
-		return complete;
+		return remaining;
 	}
 
 	void ExecuteTask() override {
 		auto &options = auto_detect_state.json_data.options;
 		for (idx_t file_idx = file_idx_start; file_idx < file_idx_end; file_idx++) {
-			if (!ExecuteInternal(auto_detect_state, node, file_idx, allocator, string_vector, options.sample_size)) {
-				auto_detect_state.sample_complete = false;
-			}
+			ExecuteInternal(auto_detect_state, node, file_idx, allocator, string_vector, options.sample_size);
 		}
 	}
 
@@ -283,12 +282,11 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 	}
 	executor.WorkOnTasks();
 
-	json_data.sample_complete = auto_detect_state.sample_complete.load();
-
 	// Merge task nodes into one
 	for (auto &task_node : task_nodes) {
 		JSONStructure::MergeNodes(*node, task_node);
 	}
+	json_data.sample_truncated = auto_detect_state.sample_truncated;
 
 	// set the max threads/estimated per-file cardinality
 	if (auto_detect_state.files_scanned > 0 && auto_detect_state.tuples_scanned > 0) {
@@ -305,14 +303,14 @@ unique_ptr<JSONStructureNode> JSONScan::DetectStructure(ClientContext &context, 
 
 void JSONScan::StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
                                   vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
-                                  vector<Identifier> &names, bool sample_complete) {
+                                  vector<Identifier> &names, bool sample_truncated) {
 	// Containers that were always empty only carry no type information when the sample covered every row
 	// A file without any rows did not observe an empty container, so its column stays JSON
-	LogicalType null_type = sample_complete && node.count > 0 ? LogicalType::SQLNULL : LogicalType::JSON();
+	LogicalType null_type = !sample_truncated && node.count > 0 ? LogicalType::SQLNULL : LogicalType::JSON();
 	// Convert structure to logical type
 	auto type = JSONStructure::StructureToType(context, node, options.max_depth, options.field_appearance_threshold,
 	                                           options.map_inference_threshold, 0, null_type);
-	if (!sample_complete) {
+	if (sample_truncated) {
 		// after the type is chosen: VARCHAR does not match nested types and would turn a MAP into a STRUCT.
 		type = ExpressionBinder::ExchangeType(type, LogicalTypeId::SQLNULL, LogicalType::VARCHAR);
 	}
@@ -371,7 +369,7 @@ void JSONScan::AutoDetect(ClientContext &context, JSONScanData &json_data, const
 	json_data.record_type_auto_detected = json_data.options.record_type == JSONRecordType::AUTO_DETECT;
 	auto node = DetectStructure(context, json_data, files, sampled_readers);
 	StructureToColumns(context, json_data.options, *node, json_data.feature_columns, return_types, names,
-	                   json_data.sample_complete && !json_data.multi_file_scan);
+	                   json_data.sample_truncated || json_data.multi_file_scan);
 	if (json_data.keep_structure) {
 		// keep the structure around so it can be combined with the structures of other files later on
 		json_data.structure = std::move(node);

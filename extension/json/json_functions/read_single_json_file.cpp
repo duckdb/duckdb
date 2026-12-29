@@ -263,14 +263,14 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	}
 	auto &first_file = input.bind_data[0].get().Cast<ReadSingleJSONFileData>();
 	JSONStructureNode merged(first_file.options.case_insensitive_keys);
-	bool sample_complete = input.sampled_all_files;
+	bool any_sample_truncated = !input.sampled_all_files;
 	for (auto &bind_data : input.bind_data) {
 		auto &json_data = bind_data.get().Cast<ReadSingleJSONFileData>();
 		if (!json_data.structure) {
 			// the schema of this file was not auto-detected - fall back to combining the types
 			return nullptr;
 		}
-		sample_complete = sample_complete && json_data.sample_complete;
+		any_sample_truncated = any_sample_truncated || json_data.sample_truncated;
 		JSONStructure::MergeNodes(merged, *json_data.structure);
 	}
 	// the result describes how every file of the scan is read - it is the bind the auto-detection would have
@@ -286,9 +286,9 @@ static unique_ptr<FunctionData> ReadSingleJSONFileCombineSchema(ClientContext &c
 	// the merged structure describes the schema of the scan by itself
 	return_types.clear();
 	names.clear();
-	result->sample_complete = sample_complete;
+	result->sample_truncated = any_sample_truncated;
 	JSONScan::StructureToColumns(context, result->options, merged, result->feature_columns, return_types, names,
-	                             sample_complete);
+	                             any_sample_truncated);
 
 	// the JSON reader looks columns up by their exact key, so the keys are kept before the column names that are
 	// duplicates for us (e.g. "id" and "Id") are renamed
