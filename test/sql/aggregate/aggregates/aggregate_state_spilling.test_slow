@@ -400,6 +400,9 @@ WITH RECURSIVE t(k, p) AS (SELECT i, repeat('x', 128) || i::VARCHAR FROM range(9
 ----
 20000	121368890
 
+# with smaller vectors the nested aggregate below needs more than its limit
+require vector_size 2048
+
 # every import of exported states declares one more arena block, so the aggregate above keeps out of it
 statement ok
 SET memory_limit='2GB';
