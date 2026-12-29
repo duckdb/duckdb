@@ -1337,6 +1337,35 @@ TEST_CASE("A combine sizes its result copy from every state in its arena", "[rad
 	REQUIRE(fixture.ScanGroupCount() == groups);
 }
 
+TEST_CASE("A combine counts one vector of groups per thread in its result copy", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	const idx_t groups = 16 * global.number_of_threads * STANDARD_VECTOR_SIZE;
+	fixture.SetPayload(Value(string(48 * 1024 * 1024 / groups, 'p')));
+	for (idx_t offset = 0; offset < groups; offset += STANDARD_VECTOR_SIZE) {
+		fixture.Keys(offset, groups);
+		fixture.Sink();
+	}
+	REQUIRE(local.contribution->exported_bytes == 0);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	const auto step = local.counted_arena_step;
+	// The copy of one vector per thread is a sixteenth of the arena, of one vector in total a 64th
+	const auto target = arena + arena / 32;
+	idx_t rows = 0;
+	for (idx_t i = 0; i < 8 && global.ArenaBudget(step) > target; i++) {
+		const auto excess = global.ArenaBudget(step) - target;
+		rows += excess;
+		global.total_row_size += excess;
+	}
+	REQUIRE(arena + arena / 64 <= global.ArenaBudget(step));
+	REQUIRE(arena + arena / 16 > global.ArenaBudget(step));
+	fixture.Combine(0);
+	global.total_row_size -= rows;
+	REQUIRE(global.contributions.back()->exported_bytes > 0);
+	REQUIRE(fixture.ScanGroupCount() == groups);
+}
+
 TEST_CASE("A retaining combine reserves the live arenas beside the retained ones", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true, LogicalType::VARCHAR, 3);
 	auto &global = fixture.Global();
