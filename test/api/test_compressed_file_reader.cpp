@@ -594,3 +594,32 @@ TEST_CASE("Block executors run plain codec functions through their expression", 
 	REQUIRE(plain_codec_calls == 10);
 	con.Rollback();
 }
+
+TEST_CASE("Block executors run replacement callbacks on built-in codecs", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto native_compress = FileCompressionFunction::GetCompress(*con.context, "gzip", false);
+	auto native_decompress = FileCompressionFunction::GetSizedDecompress(*con.context, "gzip");
+	REQUIRE(native_compress);
+	REQUIRE(native_decompress);
+
+	const auto replacement = [](DataChunk &, ExpressionState &, Vector &) {
+		throw InvalidInputException("replacement codec callback ran");
+	};
+	ScalarFunction compress(*native_compress);
+	ScalarFunction decompress(*native_decompress);
+	compress.SetFunctionCallback(replacement);
+	decompress.SetFunctionCallback(replacement);
+
+	BlockCompressionExecutor compressor(*con.context, compress, optional<int32_t>());
+	BlockDecompressionExecutor decompressor(*con.context, decompress);
+	const string input = "abc";
+	string output(input.size(), '\0');
+	REQUIRE_THROWS_WITH(compressor.Compress(const_data_ptr_cast(input.data()), input.size()),
+	                    Catch::Contains("replacement codec callback ran"));
+	REQUIRE_THROWS_WITH(decompressor.Decompress(const_data_ptr_cast(input.data()), input.size(),
+	                                            data_ptr_cast(&output[0]), output.size()),
+	                    Catch::Contains("replacement codec callback ran"));
+	con.Rollback();
+}

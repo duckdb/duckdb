@@ -440,14 +440,22 @@ void CompressAll(DataChunk &args, ExpressionState &state, Vector &result) {
 	}
 }
 
-//! Identifies native block codecs without inspecting a type-erased scalar callback.
+//! Marks functions backed by native block codecs.
 unique_ptr<FunctionLocalState> InitBlockCodec(ExpressionState &, const BoundFunctionExpression &,
                                               optional_ptr<const FunctionData>) {
 	return nullptr;
 }
 
-optional_ptr<const FileCompressionFunctionInfo> GetCodecInfo(const ScalarFunction &function) {
+using block_codec_callback_t = decltype(&CompressAll);
+
+optional_ptr<const FileCompressionFunctionInfo> GetCodecInfo(const ScalarFunction &function,
+                                                             block_codec_callback_t callback) {
 	if (function.GetInitStateCallback() != InitBlockCodec || !function.HasExtraFunctionInfo()) {
+		return nullptr;
+	}
+	const auto function_callback = function.GetFunctionCallback();
+	optional_ptr<const block_codec_callback_t> target = function_callback.target<block_codec_callback_t>();
+	if (!target || *target != callback) {
 		return nullptr;
 	}
 	return &function.GetExtraFunctionInfo().Cast<FileCompressionFunctionInfo>();
@@ -714,7 +722,7 @@ idx_t FileDecompressionExecutor::Decode(const_data_ptr_t &in, const_data_ptr_t i
 BlockDecompressionExecutor::BlockDecompressionExecutor(ClientContext &context, const ScalarFunction &function) {
 	const auto arguments = FileCompressionFunction::SizedDecompressArguments();
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
-	auto info = GetCodecInfo(function);
+	auto info = GetCodecInfo(function, DecompressSized);
 	if (info) {
 		decompress_sized = info->decompress_sized;
 		create_decoder = info->create_decoder;
@@ -766,7 +774,7 @@ BlockCompressionExecutor::BlockCompressionExecutor(ClientContext &context, const
 		level = *level_p;
 	}
 	expression = BindCodecFunction(context, function, arguments, LogicalType::BLOB);
-	auto info = GetCodecInfo(function);
+	auto info = GetCodecInfo(function, CompressAll);
 	if (info && info->compress) {
 		compress = file_frames && info->compress_frame ? info->compress_frame : info->compress;
 		if (!has_level) {
