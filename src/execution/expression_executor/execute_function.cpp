@@ -219,7 +219,8 @@ static void SetConstantArgumentCardinality(DataChunk &arguments, vector<buffer_p
 static void RestoreConstantArgumentCardinality(DataChunk &arguments, vector<buffer_ptr<VectorBuffer>> &buffers,
                                                idx_t count) {
 	for (auto &arg : arguments.data) {
-		arg.SetVectorType(VectorType::CONSTANT_VECTOR);
+		// the function can have left a vector that is not flat in the argument, e.g. by slicing it
+		arg.FlattenAndSetConstant();
 	}
 	arguments.SetChildCardinality(count);
 	// the function can have replaced an argument's buffer (e.g. by flattening it)
