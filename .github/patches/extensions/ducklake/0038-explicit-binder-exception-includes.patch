@@ -1,0 +1,30 @@
+diff --git a/src/storage/ducklake_catalog.cpp b/src/storage/ducklake_catalog.cpp
+index fa4d28d39..1e3ef05eb 100644
+--- a/src/storage/ducklake_catalog.cpp
++++ b/src/storage/ducklake_catalog.cpp
+@@ -1,4 +1,5 @@
+ #include "storage/ducklake_catalog.hpp"
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "duckdb/logging/logger.hpp"
+ #include "rest/ducklake_rest_client.hpp"
+ #include "duckdb/catalog/catalog.hpp"
+diff --git a/src/storage/ducklake_update.cpp b/src/storage/ducklake_update.cpp
+index c1aa4683e..2a2a4f1c9 100644
+--- a/src/storage/ducklake_update.cpp
++++ b/src/storage/ducklake_update.cpp
+@@ -1,4 +1,5 @@
+ #include "storage/ducklake_update.hpp"
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "duckdb/execution/physical_plan_generator.hpp"
+ 
+ #include "duckdb/common/mutex.hpp"
+diff --git a/src/storage/ducklake_view_entry.cpp b/src/storage/ducklake_view_entry.cpp
+index 752877c85..0fcc35bfe 100644
+--- a/src/storage/ducklake_view_entry.cpp
++++ b/src/storage/ducklake_view_entry.cpp
+@@ -1,4 +1,5 @@
+ #include "storage/ducklake_view_entry.hpp"
++#include "duckdb/common/exception/binder_exception.hpp"
+ #include "storage/ducklake_transaction.hpp"
+ #include "storage/ducklake_catalog.hpp"
+ #include "duckdb/catalog/catalog.hpp"
