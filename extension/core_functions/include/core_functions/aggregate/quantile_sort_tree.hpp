@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/aggregate_function_input.hpp"
 #include "duckdb/common/bignum.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"

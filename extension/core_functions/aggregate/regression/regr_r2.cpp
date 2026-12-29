@@ -6,6 +6,7 @@
 // power(corr(y,x), 2)
 
 #include "duckdb/function/aggregate_function_helpers.hpp"
+#include "duckdb/function/aggregate_state_layout.hpp"
 #include "core_functions/aggregate/algebraic/corr.hpp"
 #include "core_functions/aggregate/algebraic_functions.hpp"
 #include "core_functions/aggregate/regression_functions.hpp"
