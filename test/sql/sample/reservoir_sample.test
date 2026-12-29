@@ -49,3 +49,63 @@ SELECT count(*) FILTER (WHERE i >= 122880) >= 5
 FROM range(1000000) t(i) USING SAMPLE 10 ROWS (reservoir, 1);
 ----
 true
+
+# Subsample a trailing partial batch smaller than sample_percentage * RESERVOIR_THRESHOLD.
+query II
+SELECT count(*) AS n, count(*) FILTER (WHERE i >= 100000) AS tail
+FROM range(105000) t(i) USING SAMPLE 10 PERCENT (reservoir, 42);
+----
+10500	500
+
+query II
+SELECT count(*) AS n, count(*) FILTER (WHERE i >= 100000) AS tail
+FROM range(105000) t(i) USING SAMPLE 50 PERCENT (reservoir, 42);
+----
+52500	2500
+
+# Ensure the trailing partial batch is sampled across its full range without duplicates.
+query III
+SELECT count(*), count(DISTINCT i), min(i) < 101000 AND max(i) >= 104000
+FROM (SELECT i FROM range(105000) t(i) USING SAMPLE 10 PERCENT (reservoir, 42))
+WHERE i >= 100000;
+----
+500	500	true
+
+# Trailing partial batch whose rounded target sample size is zero.
+query II
+SELECT count(*) AS n, count(*) FILTER (WHERE i >= 100000) AS tail
+FROM range(100004) t(i) USING SAMPLE 10 PERCENT (reservoir, 42);
+----
+10000	0
+
+# Trailing partial batch larger than sample_percentage * RESERVOIR_THRESHOLD.
+query II
+SELECT count(*) AS n, count(*) FILTER (WHERE i >= 100000) AS tail
+FROM range(150000) t(i) USING SAMPLE 10 PERCENT (reservoir, 42);
+----
+15000	5000
+
+# Boundary cases: exact threshold, 100%, 0%, and single tiny batch rounding to 0.
+query II
+SELECT count(*), count(DISTINCT i)
+FROM range(100000) t(i) USING SAMPLE 10 PERCENT (reservoir, 42);
+----
+10000	10000
+
+query II
+SELECT count(*), count(*) FILTER (WHERE i >= 100000)
+FROM range(105000) t(i) USING SAMPLE 100 PERCENT (reservoir, 42);
+----
+105000	5000
+
+query I
+SELECT count(*)
+FROM range(105000) t(i) USING SAMPLE 0 PERCENT (reservoir, 42);
+----
+0
+
+query I
+SELECT count(*)
+FROM range(4) t(i) USING SAMPLE 10 PERCENT (reservoir, 42);
+----
+0
