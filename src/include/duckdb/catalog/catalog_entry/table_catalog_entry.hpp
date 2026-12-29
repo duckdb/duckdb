@@ -26,6 +26,7 @@
 
 namespace duckdb {
 
+class Context;
 class DataTable;
 class DuckTableEntry;
 struct CreateTriggerInfo;

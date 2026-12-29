@@ -21,6 +21,7 @@ namespace duckdb {
 
 struct ParallelTableScanState;
 struct ParallelCollectionScanState;
+class Context;
 class CreateIndexScanState;
 class CollectionScanState;
 class PersistentTableData;

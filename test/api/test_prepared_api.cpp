@@ -6,6 +6,7 @@
 #include "duckdb/parser/sql_statement.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/context.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"

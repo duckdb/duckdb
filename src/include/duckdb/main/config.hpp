@@ -37,6 +37,7 @@
 
 namespace duckdb {
 
+class Context;
 class VirtualFileSystem;
 enum class FileType;
 class ExternalExtensionProvider;

@@ -14,6 +14,7 @@
 
 namespace duckdb {
 
+class Context;
 class CommitDropState;
 
 struct AddConstraintInfo;

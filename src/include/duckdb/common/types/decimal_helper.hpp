@@ -14,6 +14,7 @@
 #include "duckdb/common/types/hugeint.hpp"
 
 namespace duckdb {
+class Context;
 class Vector;
 
 //! The operations on the unscaled value of a fixed-size decimal tier (int16_t, int32_t, int64_t or hugeint_t), the

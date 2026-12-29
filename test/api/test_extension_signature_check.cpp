@@ -1,5 +1,6 @@
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
+#include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/optional_idx.hpp"

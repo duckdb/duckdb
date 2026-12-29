@@ -22,6 +22,7 @@
 #include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 
 namespace duckdb {
+class Context;
 class AsyncTask;
 class AttachedDatabase;
 class BlockManager;

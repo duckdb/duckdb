@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"

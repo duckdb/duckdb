@@ -15,6 +15,7 @@
 namespace duckdb {
 
 class Context;
+class FileSystem;
 struct PrefetchedFileData;
 
 struct DBPathAndType {

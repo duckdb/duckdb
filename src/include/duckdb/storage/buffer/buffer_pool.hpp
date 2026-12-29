@@ -20,6 +20,7 @@
 
 namespace duckdb {
 
+class Context;
 class TemporaryMemoryManager;
 class ObjectCache;
 struct EvictionQueue;
