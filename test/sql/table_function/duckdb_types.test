@@ -7,3 +7,24 @@ SELECT * FROM duckdb_types();
 
 statement ok nosort duckdb_col
 SELECT * FROM duckdb_types;
+
+# the unnamed struct TUPLE is a composite type, like the other nested types
+query II
+SELECT type_name, type_category
+FROM duckdb_types()
+WHERE database_name = 'system'
+  AND type_name IN ('struct', 'row', 'tuple', 'list', 'array', 'map', 'union')
+ORDER BY type_name;
+----
+array	COMPOSITE
+list	COMPOSITE
+map	COMPOSITE
+row	COMPOSITE
+struct	COMPOSITE
+tuple	COMPOSITE
+union	COMPOSITE
+
+query I
+SELECT typcategory FROM pg_catalog.pg_type WHERE typname = 'tuple';
+----
+C
