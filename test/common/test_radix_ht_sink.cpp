@@ -1108,6 +1108,67 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("Cached database and file blocks leave the sink's states resident", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(1024, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	// Scans leave database and file blocks cached until the pool is full, and the pool drops them without a write
+	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+	const auto block_size = buffer_manager.GetBlockAllocSize();
+	vector<shared_ptr<BlockHandle>> cached;
+	while (buffer_manager.GetUsedMemory() + block_size <= buffer_manager.GetMaxMemory()) {
+		const auto tag = cached.size() % 2 ? MemoryTag::EXTERNAL_FILE_CACHE : MemoryTag::BASE_TABLE;
+		cached.push_back(buffer_manager.Allocate(tag, block_size).GetBlockHandle());
+	}
+	// Each kind alone leaves less than half the pool to the arenas
+	REQUIRE(global.ArenaBudget(0, true) > buffer_manager.GetMaxMemory() / 2);
+	idx_t groups = STANDARD_VECTOR_SIZE;
+	// Sink the same bytes at every vector size
+	const idx_t rounds = 8 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 1024);
+	for (idx_t round = 0; round < rounds; round++) {
+		fixture.Keys(groups, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		groups += STANDARD_VECTOR_SIZE;
+	}
+	REQUIRE(local.contribution->exported_bytes == 0);
+	fixture.Combine(0);
+	REQUIRE(global.contributions.back()->exported_bytes == 0);
+	REQUIRE(fixture.ScanGroupCount() == groups);
+}
+
+TEST_CASE("Cached blocks keep room to export the sink's states", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(1024, 'p')));
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+	const auto block_size = buffer_manager.GetBlockAllocSize();
+	vector<shared_ptr<BlockHandle>> cached;
+	while (buffer_manager.GetUsedMemory() + block_size <= buffer_manager.GetMaxMemory()) {
+		cached.push_back(buffer_manager.Allocate(MemoryTag::BASE_TABLE, block_size).GetBlockHandle());
+	}
+	// The arenas grow into the cached blocks while the rest can take their export
+	idx_t groups = STANDARD_VECTOR_SIZE;
+	idx_t cached_size = 0;
+	idx_t arena_size = 0;
+	while (local.contribution->exported_bytes == 0 && groups * 1024 < buffer_manager.GetMaxMemory()) {
+		cached_size = buffer_manager.GetUsedMemory(MemoryTag::BASE_TABLE);
+		arena_size = global.total_arena_size.load();
+		fixture.Keys(groups, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		groups += STANDARD_VECTOR_SIZE;
+	}
+	REQUIRE(local.contribution->exported_bytes != 0);
+	REQUIRE(2 * cached_size >= arena_size);
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == groups);
+}
+
 TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));

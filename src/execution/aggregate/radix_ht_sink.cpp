@@ -329,7 +329,7 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 	lstate.counted_arena_step = arena_step;
 }
 
-idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step) const {
+idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step, bool free_cached) const {
 	// Keep headroom for the sinks' rows, the next arena blocks, the export batches and one in-flight block per thread,
 	// which sibling operators keep pinning while the rows grow
 	const auto row_size = total_row_size.load();
@@ -355,8 +355,14 @@ idx_t RadixHTGlobalSinkState::ArenaBudget(idx_t own_step) const {
 	const auto exported = total_exported_size.load();
 	const auto column_data = exported == 0 ? 0 : buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA);
 	const auto own_exports = MinValue(exported, column_data - MinValue(column_data, foreign));
-	const auto own_used = total_arena_size.load() + retained + row_size + own_exports;
-	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used) + retained);
+	const auto arenas = total_arena_size.load();
+	const auto own_used = arenas + retained + row_size + own_exports;
+	// Cached blocks drop without a write, so those beyond the arenas count as free and the rest stays export room
+	const auto cached = free_cached ? buffer_manager.GetUsedMemory(MemoryTag::BASE_TABLE) +
+	                                      buffer_manager.GetUsedMemory(MemoryTag::EXTERNAL_FILE_CACHE)
+	                                : 0;
+	const auto free_cache = cached - MinValue(cached, arenas);
+	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used + free_cache) + retained);
 	const auto base = MinValue(MinValue(own_limit, MaxValue(db_available, granted)), pool_available);
 	const auto arena_step = total_arena_step.load();
 	const auto headroom = inflight + arena_step - MinValue(arena_step, own_step) + staging;
@@ -369,8 +375,9 @@ bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &
 		return false;
 	}
 	// Export once all arenas plus this thread's next chunk no longer fit the budget
-	const auto total = total_arena_size.load();
-	return total + ArenaDemand(lstate) - lstate.counted_arena_size > ArenaBudget(lstate.counted_arena_step);
+	const auto demand = total_arena_size.load() + ArenaDemand(lstate) - lstate.counted_arena_size;
+	// The budget only grows when cached blocks count as free, so only a budget that trips reads them
+	return demand > ArenaBudget(lstate.counted_arena_step) && demand > ArenaBudget(lstate.counted_arena_step, true);
 }
 
 idx_t RadixHTGlobalSinkState::SpillableSize(const RadixHTLocalSinkState &lstate) const {
@@ -579,7 +586,7 @@ void RadixPartitionedHashTable::Combine(ExecutionContext &context, GlobalSinkSta
 	// Without temporary storage an export cannot leave memory
 	const auto can_export = BufferManager::GetBufferManager(context.client).HasTemporaryDirectory();
 	// No chunk follows a combine, so the budget leaves out this thread's step
-	const auto budget = gstate.ArenaBudget(lstate.counted_arena_step);
+	const auto budget = gstate.ArenaBudget(lstate.counted_arena_step, true);
 	// A thread that exported ran short of memory, so it exports the rest of its states too
 	const auto retention_fits =
 	    !can_export || (lstate.contribution->exported_bytes == 0 &&
