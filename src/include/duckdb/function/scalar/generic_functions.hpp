@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include "duckdb/function/function_set.hpp"
+#include "duckdb/function/scalar_function_decl.hpp"
 
 namespace duckdb {
 
@@ -28,8 +28,8 @@ struct ConstantOrNullFun {
 struct GetVariableFun {
 	static constexpr const char *Name = "getvariable";
 	static constexpr const char *Parameters = "variable_name";
-	static constexpr const char *Description = "";
-	static constexpr const char *Example = "";
+	static constexpr const char *Description = "Returns the value of the variable `variable_name`, set with `SET VARIABLE`, or NULL if the variable is not set.";
+	static constexpr const char *Example = "getvariable('my_variable')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -80,7 +80,7 @@ struct CreateSortKeyFun {
 	static constexpr const char *Name = "create_sort_key";
 	static constexpr const char *Parameters = "key1,...";
 	static constexpr const char *Description = "Constructs a binary-comparable sort key based on a set of input parameters and sort qualifiers";
-	static constexpr const char *Example = "create_sort_key('A', 'DESC')";
+	static constexpr const char *Example = "create_sort_key('A', 'DESC NULLS LAST')";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();
@@ -90,7 +90,7 @@ struct InvokeFun {
 	static constexpr const char *Name = "invoke";
 	static constexpr const char *Parameters = "lambda,arg1,...";
 	static constexpr const char *Description = "Invokes a lambda function with the given arguments";
-	static constexpr const char *Example = "invoke(x -> x + 1, 5)";
+	static constexpr const char *Example = "invoke(lambda x: x + 1, 5)";
 	static constexpr const char *Categories = "";
 
 	static ScalarFunction GetFunction();

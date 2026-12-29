@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/unordered_map.hpp"
