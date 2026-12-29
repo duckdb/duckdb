@@ -14,7 +14,7 @@
                     {"name": "arg"},
                     {"name": "bins"}
                 ],
-                "description": "Returns a MAP with the number of values of `arg` per bin: each value is counted in the first of the `bins` it does not exceed; values above the last bin are counted under the maximum value of their type.",
+                "description": "Returns a MAP with the number of values of `arg` per bin: each value is counted in the smallest of the `bins` it does not exceed; values above every bin are counted in an extra bin if the type has one (see `is_histogram_other_bin`).",
                 "example": "histogram(p_size, [10, 20, 30, 40])"
             }
         ],
