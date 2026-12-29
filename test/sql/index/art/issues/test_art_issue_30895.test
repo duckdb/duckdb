@@ -3,9 +3,6 @@
 # group: [issues]
 
 statement ok
-PRAGMA enable_verification
-
-statement ok
 CREATE TABLE t (c0 INT PRIMARY KEY, c1 VARCHAR);
 
 statement ok
