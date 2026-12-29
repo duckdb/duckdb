@@ -171,6 +171,7 @@ void RadixPartitionedHashTable::ResetGlobalSinkState(ClientContext &context, Glo
 	gstate.total_arena_size = 0;
 	gstate.total_arena_step = 0;
 	gstate.total_row_size = 0;
+	gstate.total_exported_size = 0;
 	gstate.live_sinkers = 0;
 	gstate.partitions.clear();
 	gstate.finalize_done = 0;
@@ -266,7 +267,9 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	// split.
 	const auto sink_bits = gstate.config.GetRadixBits();
 	const auto wide_bits = gstate.exported_radix_bits.load();
+	const auto exported_before = data.exported_bytes;
 	data.Export(context, *gstate.spill_plan, batch_size, wide_bits <= sink_bits + 1 ? wide_bits : sink_bits);
+	gstate.total_exported_size += data.exported_bytes - exported_before;
 }
 
 // The states in this thread's arena. Abandons clear the table count, so count the materialized plus the native ones.
@@ -329,7 +332,8 @@ static void UpdateTotalArenaSize(RadixHTGlobalSinkState &gstate, RadixHTLocalSin
 idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	// Keep headroom for the sinks' rows, the next arena blocks, the export batches and one in-flight block per thread,
 	// which sibling operators keep pinning while the rows grow
-	const auto inflight = number_of_threads * block_alloc_size + total_row_size.load();
+	const auto row_size = total_row_size.load();
+	const auto inflight = number_of_threads * block_alloc_size + row_size;
 	const auto staging = number_of_threads * (GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR);
 	// Leave out what other operators declared, such as a join build side or a sibling sink.
 	// Declared sizes are database-wide, so they cap against the database limit.
@@ -344,7 +348,15 @@ idx_t RadixHTGlobalSinkState::ArenaBudget() const {
 	// The manager already weighed the other declarations when it granted this sink's share, so they shrink the
 	// base only down to that share
 	const auto granted = number_of_threads * GetThreadLimit();
-	const auto base = MinValue(own_limit, MaxValue(db_available, granted));
+	// No share makes room that the pool does not have, as an ungrouped aggregate holds its states undeclared.
+	// This sink's exports can spill, so up to what it exported the pool's column data counts as its own.
+	const auto used = buffer_manager.GetUsedMemory();
+	const auto exported = total_exported_size.load();
+	const auto own_exports =
+	    exported == 0 ? 0 : MinValue(exported, buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA));
+	const auto own_used = total_arena_size.load() + retained + row_size + own_exports;
+	const auto pool_available = db_limit - MinValue(db_limit, used - MinValue(used, own_used) + retained);
+	const auto base = MinValue(MinValue(own_limit, MaxValue(db_available, granted)), pool_available);
 	const auto headroom = inflight + total_arena_step.load() + staging;
 	return base - MinValue(base, headroom);
 }

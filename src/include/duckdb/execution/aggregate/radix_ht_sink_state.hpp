@@ -87,6 +87,8 @@ public:
 	atomic<idx_t> total_arena_step {0};
 	//! Row and pointer table bytes of all sinking threads
 	atomic<idx_t> total_row_size {0};
+	//! State bytes all threads exported
+	atomic<idx_t> total_exported_size {0};
 	//! Threads that are sinking and have not combined yet
 	atomic<idx_t> live_sinkers {0};
 

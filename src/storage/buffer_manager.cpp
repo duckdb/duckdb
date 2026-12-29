@@ -97,6 +97,15 @@ unique_ptr<FileBuffer> BufferManager::ConstructManagedBuffer(idx_t size, idx_t b
 	throw NotImplementedException("This type of BufferManager can not construct managed buffers");
 }
 
+idx_t BufferManager::GetUsedMemory(MemoryTag tag) const {
+	for (auto &info : GetMemoryUsageInfo()) {
+		if (info.tag == tag) {
+			return info.size;
+		}
+	}
+	return 0;
+}
+
 BufferPool &BufferManager::GetBufferPool() const {
 	throw InternalException("This type of BufferManager does not have a buffer pool");
 }

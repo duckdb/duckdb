@@ -1166,6 +1166,61 @@ TEST_CASE("The arena budget leaves room for other operators' reservations", "[ra
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
 
+TEST_CASE("The arena budget leaves room for memory other operators use without declaring it", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("256MB", true);
+	auto &global = fixture.Global();
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	const auto base_budget = global.ArenaBudget();
+	{
+		// Another operator allocates without declaring it, as an ungrouped aggregate does for its states
+		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+		auto other = buffer_manager.GetBufferAllocator().Allocate(base_budget / 2);
+		const auto undeclared_budget = global.ArenaBudget();
+		REQUIRE(undeclared_budget + base_budget / 2 <= base_budget);
+		// Declaring part of that memory does not count it twice
+		auto &context = fixture.con.context->GetContext();
+		auto state = TemporaryMemoryManager::Get(context).Register(context);
+		state->SetRemainingSize(base_budget / 4);
+		REQUIRE(global.ArenaBudget() == undeclared_budget);
+	}
+	// The sink's own exports can spill, so they leave its budget as it was
+	auto &local = fixture.Local();
+	fixture.SetPayload(Value(string(1024, 'p')));
+	idx_t groups = STANDARD_VECTOR_SIZE;
+	global.total_arena_size += base_budget;
+	// Sink up to the same bytes at every vector size
+	const idx_t rounds = 512 * 1024 * 1024 / (STANDARD_VECTOR_SIZE * 1024);
+	for (idx_t round = 0; round < rounds && local.contribution->exported_bytes <= base_budget / 4; round++) {
+		fixture.Keys(groups, NumericLimits<idx_t>::Maximum());
+		fixture.Sink();
+		groups += STANDARD_VECTOR_SIZE;
+	}
+	global.total_arena_size -= base_budget;
+	REQUIRE(local.contribution->exported_bytes > base_budget / 4);
+	const auto exported_budget = global.ArenaBudget();
+	REQUIRE(exported_budget + base_budget / 8 > base_budget);
+	{
+		// while column data beyond the exports counts as another operator's
+		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+		auto other = buffer_manager.Allocate(MemoryTag::COLUMN_DATA, base_budget / 4);
+		REQUIRE(global.ArenaBudget() + base_budget / 4 <= exported_budget);
+	}
+	{
+		// and exports beyond the column data, as spilled ones, make no room
+		auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
+		auto other = buffer_manager.GetBufferAllocator().Allocate(base_budget / 2);
+		const auto exported = global.total_exported_size.load();
+		global.total_exported_size = buffer_manager.GetUsedMemory(MemoryTag::COLUMN_DATA);
+		const auto resident_budget = global.ArenaBudget();
+		global.total_exported_size += base_budget / 4;
+		REQUIRE(global.ArenaBudget() == resident_budget);
+		global.total_exported_size = exported;
+	}
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount() == groups);
+}
+
 TEST_CASE("Declarations that fit the database leave an operator-limited budget unchanged", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("1GB", true);
 	REQUIRE_NO_FAIL(fixture.con.Query("SET operator_memory_limit='256MB'"));
@@ -1197,6 +1252,12 @@ TEST_CASE("A foreign declaration cannot starve the budget below the granted shar
 	auto &buffer_manager = BufferManager::GetBufferManager(*fixture.con.context);
 	other->SetRemainingSizeAndUpdateReservation(fixture.con.context->GetContext(), buffer_manager.GetMaxMemory());
 	REQUIRE(global.ArenaBudget() > 0);
+	{
+		// The share makes no room that the declaring operator already holds
+		const auto granted = global.number_of_threads * global.GetThreadLimit();
+		auto held = buffer_manager.GetBufferAllocator().Allocate(buffer_manager.GetMaxMemory() - granted / 2);
+		REQUIRE(global.ArenaBudget() <= granted / 2);
+	}
 	other.reset();
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
@@ -1240,6 +1301,10 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	global.total_row_size += base_budget / 2;
 	REQUIRE(global.ArenaBudget() < base_budget);
 	global.total_row_size -= base_budget / 2;
+	// The faked rows hold no pool memory, so another operator's declaration sets the base
+	auto &context = fixture.con.context->GetContext();
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetRemainingSize(base_budget / 4);
 	// Rows far below the per-thread blocks still shrink the budget
 	const auto saved_rows = global.total_row_size.load();
 	global.total_row_size = 1024;
@@ -1247,6 +1312,7 @@ TEST_CASE("The arena budget leaves room for the sinks' own rows", "[radix_ht_sin
 	global.total_row_size = 2048;
 	REQUIRE(small_rows_budget == global.ArenaBudget() + 1024);
 	global.total_row_size = saved_rows;
+	other.reset();
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
 }
@@ -1287,6 +1353,10 @@ TEST_CASE("An idle reused worker's combine keeps the live sinker count", "[radix
 TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") {
 	RadixSinkFixture fixture("64MiB", true, LogicalType::VARCHAR, 1);
 	auto &global = fixture.Global();
+	// The finished producers' rows stay in the pool, so another operator's declaration sets the base
+	auto &context = fixture.con.context->GetContext();
+	auto other = TemporaryMemoryManager::Get(context).Register(context);
+	other->SetRemainingSize(BufferManager::GetBufferManager(*fixture.con.context).GetMaxMemory() / 2);
 	fixture.Keys(0, 1);
 	const auto base_budget = global.ArenaBudget();
 	for (idx_t i = 0; i < 40; i++) {
@@ -1298,6 +1368,7 @@ TEST_CASE("Finished producers release their budget charges", "[radix_ht_sink]") 
 	}
 	// Finished producers leave the budget to the ones still running
 	REQUIRE(global.ArenaBudget() + base_budget / 8 >= base_budget);
+	other.reset();
 	fixture.Sink();
 	REQUIRE(fixture.Local().contribution->exported_bytes == 0);
 	fixture.Combine(0);
@@ -1395,6 +1466,8 @@ TEST_CASE("A reset sink counts its sizes from zero again", "[radix_ht_sink]") {
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink(0);
 	REQUIRE(global.total_arena_size.load() > 0);
+	// An export earlier in the iteration counts too
+	global.total_exported_size += STANDARD_VECTOR_SIZE;
 	// The iteration ends before this worker combines, then the sink is reset for the next one
 	fixture.radix->ResetGlobalSinkState(*fixture.con.context, *fixture.global, 2);
 	fixture.radix->ResetLocalSinkState(fixture.context, *fixture.global, *fixture.locals[0]);
@@ -1402,6 +1475,7 @@ TEST_CASE("A reset sink counts its sizes from zero again", "[radix_ht_sink]") {
 	REQUIRE(global.total_arena_step.load() == 0);
 	REQUIRE(global.total_row_size.load() == 0);
 	REQUIRE(global.live_sinkers.load() == 0);
+	REQUIRE(global.total_exported_size.load() == 0);
 	fixture.Sink(0);
 	auto &local = fixture.Local(0);
 	REQUIRE(global.total_arena_size.load() == local.counted_arena_size);
