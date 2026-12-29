@@ -1518,7 +1518,11 @@ TEST_CASE("Arena demand leaves room for every state of the next chunk to double"
 	global.total_arena_size -= others;
 	// The other threads leave room for that doubling too, while this thread's demand holds its own
 	REQUIRE(global.total_arena_step >= arena);
-	const auto fitting = global.ArenaBudget(step) - arena - step - arena / 8;
+	// A state that outgrows one export batch at its next doubling also needs room for its copy beyond that batch
+	const auto next_state = 2 * (arena / STANDARD_VECTOR_SIZE);
+	const auto export_batch = global.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+	const auto copy = next_state - MinValue(next_state, export_batch);
+	const auto fitting = global.ArenaBudget(step) - arena - step - arena / 8 - copy;
 	global.total_arena_size += fitting;
 	REQUIRE_FALSE(global.StatePressureExceeded(local));
 	global.total_arena_size -= fitting;

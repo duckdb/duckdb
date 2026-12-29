@@ -235,6 +235,18 @@ SELECT count(*), sum(length(a)) FROM (SELECT (i % 1000000) * 1000003 AS g, strin
 ----
 1000000	247888899
 
+# a state that outgrows one export batch counts its copy, so the list exports while both arenas and the copy fit
+statement ok
+SET threads=2;
+
+statement ok
+SET memory_limit='100MB';
+
+query I
+SELECT len(list(md5(i::VARCHAR))) FROM (FROM range(500000) t(i) UNION ALL FROM range(500000) t(i)) GROUP BY i < 0;
+----
+1000000
+
 # the finalize split keeps a child's pins only while they fit the bytes its task budget charges
 statement ok
 SET threads=8;

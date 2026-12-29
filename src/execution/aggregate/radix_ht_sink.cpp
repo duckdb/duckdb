@@ -373,7 +373,15 @@ bool RadixHTGlobalSinkState::StatePressureExceeded(const RadixHTLocalSinkState &
 		return false;
 	}
 	// Export once all arenas plus this thread's next chunk no longer fit the budget
-	const auto demand = total_arena_size.load() + ArenaDemand(lstate) - lstate.counted_arena_size;
+	auto demand = total_arena_size.load() + ArenaDemand(lstate) - lstate.counted_arena_size;
+	if (!lstate.spilling && lstate.GetMaterializedCount() != 0) {
+		// An export copies each state whole, so a state that outgrows one export batch after its next doubling also
+		// needs room for its copy beyond that batch
+		const auto state_size = lstate.ht->GetAggregateAllocator()->AllocationSize() / ArenaStates(lstate);
+		const auto next_state = ArenaDoubling(lstate) != 0 ? 2 * state_size : state_size;
+		const auto export_batch = GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR;
+		demand += next_state - MinValue(next_state, export_batch);
+	}
 	// The budget only grows when cached blocks count as free, so only a budget that trips reads them
 	return demand > ArenaBudget(lstate.counted_arena_step) && demand > ArenaBudget(lstate.counted_arena_step, true);
 }
