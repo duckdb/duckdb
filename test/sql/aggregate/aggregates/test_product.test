@@ -67,7 +67,7 @@ select product(i) over (partition by i%2)
 NULL
 
 
-# Exact integer overloads: integer input returns HUGEINT instead of losing precision in a DOUBLE
+# integer input returns an exact HUGEINT
 foreach type TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT
 
 query II
@@ -159,7 +159,7 @@ SELECT product(3::BIGINT) FROM range(81)
 ----
 Out of Range Error: Overflow in multiplication of INT128
 
-# a BIGINT maximum times two overflows the BIGINT, but the product is a HUGEINT
+# BIGINT max * 2 fits in a HUGEINT
 query I
 SELECT product(x) FROM (VALUES (9223372036854775807::BIGINT), (2::BIGINT)) t(x)
 ----
@@ -170,7 +170,7 @@ SELECT product(x) FROM (VALUES (170141183460469231731687303715884105727::HUGEINT
 ----
 Out of Range Error: Overflow in multiplication of INT128
 
-# the edges of the HUGEINT range: the minimum is reachable, its negation is not
+# HUGEINT edges: the minimum fits, its negation does not
 query I
 SELECT product(x) FROM (VALUES (-85070591730234615865843651857942052864::HUGEINT), (2::HUGEINT)) t(x)
 ----
@@ -276,15 +276,14 @@ SELECT product(x) FROM (VALUES (3::BIGINT), (0::BIGINT), (5::BIGINT)) t(x)
 ----
 0
 
-# zero before values that overflow: the running product is 0, so no multiplication overflows
+# zero before an overflow: the result is 0
 query I
 SELECT product(x) FROM (VALUES (0::BIGINT), (9223372036854775807::BIGINT), (9223372036854775807::BIGINT),
     (9223372036854775807::BIGINT), (9223372036854775807::BIGINT)) t(x)
 ----
 0
 
-# zero after values that overflow: the overflow is raised before the zero is reached.
-# The product is checked at every multiplication and there is no special case for zero.
+# zero after an overflow: still an error
 statement error
 SELECT product(x) FROM (VALUES (9223372036854775807::BIGINT), (9223372036854775807::BIGINT),
     (9223372036854775807::BIGINT), (9223372036854775807::BIGINT), (0::BIGINT)) t(x)
@@ -329,8 +328,7 @@ FROM (VALUES (1, 9007199254740993::BIGINT), (2, 3::BIGINT), (3, 5::BIGINT)) t(i,
 2	27021597764222979
 3	15
 
-# moving frames: the window segment tree combines large row ranges into inner nodes. Those nodes may overflow, but
-# a frame that does not overflow must still return its exact product
+# moving frames: big inner tree nodes must not fail small frames
 query I
 SELECT max(p) FROM (SELECT product(v) OVER (ORDER BY o ROWS BETWEEN 3 PRECEDING AND 1 FOLLOWING) p
     FROM (SELECT i o, 2::BIGINT v FROM range(1000) t(i)))
@@ -408,7 +406,7 @@ SELECT list_product([9223372036854775807::BIGINT, 9223372036854775807::BIGINT, 9
 ----
 Out of Range Error: Overflow in multiplication of INT128
 
-# a large table: partial states from several threads are combined
+# large table: threads combine partial states
 query I
 SELECT product(CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END::BIGINT) FROM range(1000000) t(i)
 ----
@@ -424,7 +422,7 @@ SELECT product(CASE WHEN i % 100000 = 0 THEN 3 ELSE 1 END::BIGINT) FROM range(10
 ----
 59049
 
-# the DOUBLE overload is unchanged: DOUBLE, FLOAT, DECIMAL and UHUGEINT input still return DOUBLE
+# DOUBLE, FLOAT, DECIMAL and UHUGEINT still return DOUBLE
 query II
 SELECT product(x), typeof(product(x)) FROM (VALUES (9007199254740993::DOUBLE), (1::DOUBLE)) t(x)
 ----
@@ -477,7 +475,7 @@ SELECT product((90071992547409930000000000001::DECIMAL(38,0) * 1)::DECIMAL(38,0)
 ----
 90071992547409930000000000001	DECIMAL(38,0)
 
-# DECIMAL(38,0) * 1 is a wider DECIMAL(48,0), which does not fit a DECIMAL(38,0) result and keeps the DOUBLE product
+# DECIMAL(38,0) * 1 is wider than 38 digits, so it stays DOUBLE
 query II
 SELECT product(90071992547409930000000000001::DECIMAL(38,0) * 1), typeof(product(90071992547409930000000000001::DECIMAL(38,0) * 1))
 ----
@@ -503,7 +501,7 @@ SELECT product(x), typeof(product(x)) FROM (VALUES (4000000000000::DECIMAL(38,0)
 ----
 64000000000000000000000000000000000000	DECIMAL(38,0)
 
-# the result must fit a DECIMAL(38,0): below 10^38 is fine, 10^38 and above is an error
+# the result must be below 10^38
 query I
 SELECT product(x) FROM (VALUES (10000000000000000000000000000000000000::DECIMAL(38,0)), (9::DECIMAL(38,0))) t(x)
 ----
@@ -577,13 +575,13 @@ SELECT product(x) FROM (VALUES (-3::DECIMAL(10,0)), (0::DECIMAL(10,0)), (7::DECI
 ----
 0
 
-# zero before values that overflow: the running product is 0, so nothing overflows
+# zero before an overflow: the result is 0
 query I
 SELECT product(x) FROM (VALUES (0::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0))) t(x)
 ----
 0
 
-# zero after values that overflow: the overflow is raised, as for the integer overloads
+# zero after an overflow: still an error
 statement error
 SELECT product(x) FROM (VALUES (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (99999999999999999999::DECIMAL(38,0)), (0::DECIMAL(38,0))) t(x)
 ----
@@ -635,7 +633,7 @@ SELECT max(p) FROM (SELECT product(v) OVER (ORDER BY o ROWS BETWEEN 2 PRECEDING 
 ----
 Out of Range Error: Overflow in multiplication of DECIMAL(38) in product()
 
-# a large table: partial states from several threads are combined
+# large table: threads combine partial states
 query I
 SELECT product(CASE WHEN i % 2 = 0 THEN 1 ELSE -1 END::DECIMAL(18,0)) FROM range(1000000) t(i)
 ----
@@ -693,7 +691,7 @@ SELECT product(10::DECIMAL), typeof(product(10::DECIMAL))
 ----
 10.0	DOUBLE
 
-# the aggregate state of DECIMAL(w,0) can be exported and combined
+# DECIMAL(w,0) state can be exported and combined
 query I
 SELECT finalize(combine(product(x) EXPORT_STATE, (SELECT product(y) EXPORT_STATE FROM (VALUES (5::DECIMAL(18,0)), (7::DECIMAL(18,0))) s(y))))
 FROM (VALUES (3::DECIMAL(18,0)), (2::DECIMAL(18,0))) t(x)

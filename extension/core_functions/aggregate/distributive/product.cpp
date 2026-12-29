@@ -40,13 +40,9 @@ struct ProductFunction : public EmptyValAggregate<ProductReduce, ConstantInit<1>
 	}
 };
 
-// Exact product of integer inputs, accumulated in a HUGEINT.
-// Every multiplication is checked. An overflow does not throw right away: it sets a sticky flag, and Finalize throws
-// if the flag is set. This matters for windows: the segment tree combines large row ranges into inner nodes that may
-// overflow even when no frame that reads the tree overflows. A frame that uses an overflowed node always overflows
-// itself (the other factors are non-zero integers, so they cannot make the result smaller), unless the frame holds
-// a zero; then it raises the error as well, matching the non-window aggregate where a zero after an overflow does not
-// clear the overflow.
+// Exact integer product, kept in a HUGEINT.
+// An overflow sets a flag and Finalize throws. We do not throw at once, because
+// window segment trees build large inner nodes that may overflow when no frame does.
 struct ProductHugeintState {
 	static constexpr const char *STATE_NAMES[] = {"product", "overflow"};
 	using STATE_TYPE = OptionalStateType<StructStateType<hugeint_t, bool>>;
@@ -62,7 +58,7 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 		if constexpr (std::is_same<INPUT_TYPE, hugeint_t>::value) {
 			return input;
 		} else {
-			// every other integer input type fits in a HUGEINT
+			// other integer types fit in a HUGEINT
 			if constexpr (std::is_signed<INPUT_TYPE>::value) {
 				return hugeint_t(static_cast<int64_t>(input));
 			} else {
@@ -77,7 +73,7 @@ struct ProductHugeintFunction : public ClusteredStateCopy {
 			return;
 		}
 #if ((__GNUC__ >= 5) || defined(__clang__)) && defined(__SIZEOF_INT128__)
-		// inline fast path: multiply the magnitudes as unsigned 128-bit values, then check the signed range
+		// fast path: multiply magnitudes as unsigned 128-bit, then check the signed range
 		const auto left = static_cast<__uint128_t>(static_cast<uint64_t>(state.val.upper)) << 64 | state.val.lower;
 		const auto right = static_cast<__uint128_t>(static_cast<uint64_t>(value.upper)) << 64 | value.lower;
 		const bool left_negative = state.val.upper < 0;
@@ -179,8 +175,7 @@ AggregateFunction GetProductDoubleFunction() {
 	return fun;
 }
 
-// The product of a DECIMAL with scale 0 is a DECIMAL(38, 0): finalizing throws if it does not fit in it.
-// That is a smaller range than the HUGEINT accumulator holds, so the check is separate from the overflow flag.
+// DECIMAL(w, 0) returns DECIMAL(38, 0). Finalize throws if the result does not fit.
 struct ProductDecimalFunction : public ProductHugeintFunction {
 	template <class T, class STATE>
 	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
@@ -207,8 +202,7 @@ AggregateFunction GetProductDecimalFunction(const LogicalType &type) {
 	return fun;
 }
 
-// DECIMAL(w, 0) is multiplied exactly into a DECIMAL(38, 0). Every other DECIMAL keeps the DOUBLE product it had
-// before: the scale grows with every multiplication, so no fixed DECIMAL type can hold the result.
+// DECIMAL(w, 0) is exact. Other scales stay DOUBLE: the scale grows with each multiply.
 unique_ptr<FunctionData> BindDecimalProduct(BindAggregateFunctionInput &input) {
 	auto &function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
