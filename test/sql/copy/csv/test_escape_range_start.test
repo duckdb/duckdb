@@ -434,3 +434,27 @@ columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, quote = '"', es
 comment = '#', new_line = '\n', buffer_size = 16, max_line_size = 16, parallel = false)
 ----
 6	0
+
+# a comment line longer than max_line_size, which comments may be, ending in an even run before a range start
+statement ok
+COPY (SELECT 'p' || chr(10) || 'p' || chr(10) || 'p' || chr(10) || '#ccccccc\\' || chr(10) || 'x' || chr(10) || 'y'
+|| chr(10)) TO '{TEST_DIR}/escape_long_comment.csv' (HEADER false, QUOTE '', ESCAPE '')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a = 'x') FROM read_csv('{TEST_DIR}/escape_long_comment.csv',
+columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, quote = '', escape = '\', escape_mode = 'anywhere',
+comment = '#', new_line = ['\n', '\r\n'], buffer_size = 64, max_line_size = 4)
+----
+6	1
+
+# a comment line that starts in the buffer before, ending in escapes right before a range inside the next one
+statement ok
+COPY (SELECT repeat('p' || chr(10), 30) || '#' || repeat('c', 17) || '\\' || chr(10) || 'x' || chr(10)
+|| 'y') TO '{TEST_DIR}/escape_comment_buffers.csv' (HEADER false, QUOTE '', ESCAPE '')
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a = 'x') FROM read_csv('{TEST_DIR}/escape_comment_buffers.csv',
+columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, quote = '', escape = '\', escape_mode = 'anywhere',
+comment = '#', new_line = ['\n', '\r\n'], buffer_size = 64, max_line_size = 4)
+----
+32	1

@@ -136,3 +136,52 @@ p
 q
 abcde<LF>z
 c
+
+# skipped rows whose pair a buffer end splits
+statement ok
+COPY (SELECT ('p' || chr(10) || 'h1234' || chr(13) || chr(10) || 'v'
+|| chr(10))::BLOB) TO '{TEST_DIR}/pair_skip.csv' (FORMAT BLOB)
+
+query I
+FROM read_csv('{TEST_DIR}/pair_skip.csv', columns = {'a': 'VARCHAR'}, header = false, skip = 2,
+new_line = ['\n', '\r', '\r\n'], auto_detect = false, buffer_size = 8, parallel = false)
+----
+v
+
+# a carriage return of its own behind a split pair is still invalid with the pair alone in the list
+statement ok
+COPY (SELECT encode('p' || chr(13) || chr(10) || 'q' || chr(13) || chr(10) || '123' || chr(13) || chr(10) || chr(13)
+|| 'a' || chr(13) || chr(10) || 'b' || chr(13) || chr(10))) TO '{TEST_DIR}/pair_lone_cr_behind_pair.csv' (FORMAT BLOB)
+
+loop buffer_size 9 11
+
+statement error
+FROM read_csv('{TEST_DIR}/pair_lone_cr_behind_pair.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = '\r\n', buffer_size = {buffer_size})
+----
+The CSV Parser state machine reached an invalid state.
+
+statement error
+FROM read_csv('{TEST_DIR}/pair_lone_cr_behind_pair.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = '\r\n', buffer_size = {buffer_size}, parallel = false)
+----
+The CSV Parser state machine reached an invalid state.
+
+endloop
+
+# chunks ending right behind a carriage return of its own, with the carriage return in the list
+statement ok
+COPY (SELECT encode(repeat('a' || chr(13), 15) || chr(13) || 'b' || chr(13) || 'c' || chr(13) || 'd'
+|| chr(13))) TO '{TEST_DIR}/pair_cr_chunks.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/pair_cr_chunks.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = ['\r', '\r\n'], buffer_size = 31, max_line_size = 5)
+----
+19	18
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/pair_cr_chunks.csv', columns = {'a': 'VARCHAR'}, header = false,
+auto_detect = false, new_line = ['\n', '\r', '\r\n'], buffer_size = 31, max_line_size = 5)
+----
+19	18

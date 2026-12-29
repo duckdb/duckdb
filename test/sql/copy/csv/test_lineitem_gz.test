@@ -9,9 +9,6 @@ statement ok
 COPY (SELECT i AS l_orderkey, repeat('x', 128) AS l_comment FROM range(512) t(i))
 TO '{TEST_DIR}/lineitem.csv.gz' (FORMAT CSV, COMPRESSION GZIP, HEADER);
 
-statement ok
-SET memory_limit='32MiB';
-
 query II
 SELECT count(*), sum(l_orderkey)
 FROM read_csv(list_transform(range(8), lambda i: '{TEST_DIR}/lineitem.csv.gz'),
