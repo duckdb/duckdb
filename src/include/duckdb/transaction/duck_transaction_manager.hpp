@@ -89,6 +89,10 @@ public:
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);
+	//! Returns the next transaction start timestamp without taking transaction_lock
+	transaction_t GetNextStartTimestamp() const noexcept {
+		return current_start_timestamp.load(std::memory_order_acquire);
+	}
 
 	void PushCatalogEntry(Transaction &transaction_p, CatalogEntry &entry, data_ptr_t extra_data = nullptr,
 	                      idx_t extra_data_size = 0);
@@ -143,7 +147,7 @@ private:
 
 private:
 	//! The current start timestamp used by transactions
-	transaction_t current_start_timestamp;
+	atomic<transaction_t> current_start_timestamp;
 	//! The current transaction ID used by transactions
 	transaction_t current_transaction_id;
 	//! The lowest bound any active transaction reads at. A version preceding it is visible to

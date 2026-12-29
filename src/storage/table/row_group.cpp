@@ -1526,30 +1526,12 @@ void RowGroup::CommitAppend(transaction_t commit_id, idx_t row_group_start, idx_
 	vinfo.CommitAppend(commit_id, row_group_start, count);
 }
 
-void RowGroup::AbortAppend(idx_t start, idx_t count) {
-	if (count == 0) {
-		return;
-	}
-	if (start + count > this->count) {
-		throw InternalException("RowGroup::AbortAppend range out of bounds");
-	}
-	version_info->MarkRevertedAppend();
-	auto &vinfo = GetOrCreateVersionInfo();
-	vinfo.AbortAppend(start, count);
-	Verify();
-}
-
 void RowGroup::RevertAppend(idx_t new_count) {
 	if (new_count > this->count) {
 		throw InternalException("RowGroup::RevertAppend new_count out of range");
 	}
 	// set before reverting: once the reverted rows look visible, readers must already see the flag
 	version_info->MarkRevertedAppend();
-	// version info or columns that are not loaded hold no appended rows
-	auto vinfo = GetVersionInfoIfLoaded();
-	if (vinfo) {
-		vinfo->RevertAppend(new_count);
-	}
 	for (idx_t c = 0; c < GetColumnCount(); c++) {
 		if (ColumnIsLoaded(c)) {
 			columns[c]->RevertAppend(UnsafeNumericCast<row_t>(new_count));
@@ -1559,6 +1541,17 @@ void RowGroup::RevertAppend(idx_t new_count) {
 		*transient = SuballocationBlock();
 	}
 	SetCount(new_count);
+	// Record the revert timestamp after shrinking count so transactions starting after this stamp observe the new
+	// count while older concurrent scans continue seeing the reverted rows' insert ids in vinfo.
+	auto vinfo = GetVersionInfoIfLoaded();
+	if (vinfo) {
+		auto &attached = GetCollection().GetAttached();
+		transaction_t stamp = 0;
+		if (TransactionManager::Get(attached).IsDuckTransactionManager()) {
+			stamp = DuckTransactionManager::Get(attached).GetNextStartTimestamp();
+		}
+		vinfo->RevertAppend(new_count, stamp);
+	}
 	Verify();
 }
 
