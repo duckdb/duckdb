@@ -399,6 +399,14 @@
             {
                 "parameters": [
                     {"name": "timezone", "type": "VARCHAR"},
+                    {"name": "timestamp", "type": "TIME WITH TIME ZONE"}
+                ],
+                "description": "Converts the TIME WITH TIME ZONE `timestamp` to the current offset of the time zone `timezone`.",
+                "example": "timezone('America/Denver', TIMETZ '11:59:44+00')"
+            },
+            {
+                "parameters": [
+                    {"name": "timezone", "type": "VARCHAR"},
                     {"name": "date", "type": "DATE"}
                 ],
                 "description": "Reads `date` at midnight local time in the time zone `timezone` and returns it as a TIMESTAMP WITH TIME ZONE.",
