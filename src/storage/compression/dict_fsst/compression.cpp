@@ -340,7 +340,7 @@ static inline bool AddLookup(DictFSSTCompressionState &state, idx_t lookup, cons
 template <DictionaryAppendState APPEND_STATE>
 static inline bool AddToDictionary(DictFSSTCompressionState &state, const string_t &str,
                                    const bool recalculate_indices_space, bool fail_on_no_space,
-                                   const hash_t str_hash = 0) {
+                                   const hash_t str_hash) {
 	uint32_t str_len = UnsafeNumericCast<uint32_t>(str.GetSize());
 	if (APPEND_STATE == DictionaryAppendState::ENCODED) {
 		//! We delay encoding of new entries.
@@ -643,7 +643,7 @@ DictFSSTCompressResult DictFSSTCompressionState::CompressInternal(UnifiedVectorF
 		}
 		auto &string = encoded_input.data[i - encoded_input.offset];
 		return GetCompressResult(AddToDictionary<DictionaryAppendState::ENCODED_ALL_UNIQUE>(
-		                             *this, string, recalculate_indices_space, fail_on_no_space),
+		                             *this, string, recalculate_indices_space, fail_on_no_space, str_hash),
 		                         true);
 	}
 	};
