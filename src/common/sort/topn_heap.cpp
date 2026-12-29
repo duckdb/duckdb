@@ -293,8 +293,10 @@ TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<Lo
                    idx_t limit, idx_t offset)
     : allocator(allocator), buffer_manager(BufferManager::GetBufferManager(context)), arena_allocator(allocator),
       heap(arena_allocator), payload_types(payload_types_p), orders(orders_p), limit(limit), offset(offset),
-      heap_size(limit + offset), executor(context), sort_key_heap(allocator), matching_sel(STANDARD_VECTOR_SIZE),
-      final_sel(STANDARD_VECTOR_SIZE) {
+      heap_size(limit + offset), executor(context), sort_key_heap(allocator) {
+	if (heap_size == 0) {
+		return;
+	}
 	// initialize the executor and the sort_chunk
 	vector<LogicalType> sort_types;
 	for (auto &order : orders) {
@@ -303,9 +305,8 @@ TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<Lo
 		executor.AddExpression(*expr);
 		modifiers.emplace_back(order.type, order.null_order);
 	}
-	vector<LogicalType> sort_keys_type {LogicalType::BLOB};
-	sort_keys.Initialize(allocator, sort_keys_type);
 	sort_chunk.Initialize(allocator, sort_types);
+
 	heap_data.Initialize(allocator, payload_types, InitialHeapAllocSize());
 
 	//	Can we use a fast aggregate?
@@ -314,6 +315,10 @@ TopNHeap::TopNHeap(ClientContext &context, Allocator &allocator, const vector<Lo
 		topone_state.resize(topone->state_size());
 	} else {
 		//	Set up heap-only data structures
+		vector<LogicalType> sort_keys_type {LogicalType::BLOB};
+		sort_keys.Initialize(allocator, sort_keys_type);
+		matching_sel.Initialize(STANDARD_VECTOR_SIZE);
+		final_sel.Initialize(STANDARD_VECTOR_SIZE);
 		heap.reserve(InitialHeapAllocSize());
 		boundary_selector = make_uniq<TopNBoundarySelector>(context, allocator, orders, not_distinct_from_p);
 	}
@@ -354,18 +359,17 @@ void TopNHeap::AddSingleHeap(DataChunk &input, optional_ptr<TopNBoundaryValue> g
 	}
 
 	// copy over the input row to the payload chunk
-	idx_t match_count = 0;
-	matching_sel.set_index(match_count++, best.GetIndex());
+	sel_t best_idx = UnsafeNumericCast<sel_t>(best.GetIndex());
+	SelectionVector sel(&best_idx, 1);
 	heap_data.Reset();
-	heap_data.Append(input, matching_sel, match_count, VectorAppendMode::ALLOW_RESIZE);
+	heap_data.Append(input, sel, 1, VectorAppendMode::ALLOW_RESIZE);
 
 	// the new best row tightens the dynamic filter
 	if (global_boundary && global_boundary->dynamic_filter) {
-		sort_chunk.Slice(matching_sel, match_count);
-		sort_keys.Reset();
-		auto &sort_keys_vec = sort_keys.data[0];
-		CreateSortKeyHelpers::CreateSortKey(sort_chunk, modifiers, sort_keys_vec, sort_key_state);
-		global_boundary->UpdateValue(FlatVector::GetData<string_t>(sort_keys_vec)[0]);
+		Vector best_key(sort_chunk.data[0], best_idx, best_idx + 1);
+		Vector sort_key(LogicalType::BLOB, 1);
+		CreateSortKeyHelpers::CreateSortKey(best_key, modifiers[0], sort_key);
+		global_boundary->UpdateValue(FlatVector::GetData<string_t>(sort_key)[0]);
 	}
 }
 
@@ -464,8 +468,8 @@ bool TopNHeap::CheckBoundaryValues(DataChunk &sort_chunk, DataChunk &payload, To
 void TopNHeap::Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> global_boundary) {
 	static constexpr idx_t SMALL_HEAP_THRESHOLD = 100;
 
-	if (heap_size == 0) {
-		// LIMIT 0 without OFFSET - the heap can never hold any entry, so there is nothing to do
+	if (heap_size == 0 || input.size() == 0) {
+		// LIMIT 0 without OFFSET or empty chunk - nothing to do
 		return;
 	}
 
@@ -507,15 +511,16 @@ void TopNHeap::Sink(DataChunk &input, optional_ptr<TopNBoundaryValue> global_bou
 
 void TopNHeap::Combine(TopNHeap &other) {
 	// "other" is sorted at this point
-	idx_t match_count = 0;
 	if (topone) {
 		if (topone->combine(other.topone_state.data(), topone_state.data())) {
-			matching_sel.set_index(match_count++, 0);
+			D_ASSERT(other.heap_data.size() == 1);
 			heap_data.Reset();
-			heap_data.Append(other.heap_data, matching_sel, match_count, VectorAppendMode::ALLOW_RESIZE);
+			heap_data.Append(other.heap_data, VectorAppendMode::ALLOW_RESIZE);
 		}
 		return;
 	}
+
+	idx_t match_count = 0;
 
 	// merge the heap of other into this
 	for (idx_t i = 0; i < other.heap.size(); i++) {
@@ -547,11 +552,8 @@ void TopNHeap::Combine(TopNHeap &other) {
 }
 
 void TopNHeap::Finalize() {
-	//	For TopOne there is at most one entry.
-	if (topone && heap_data.size()) {
-		TopNEntry entry;
-		entry.index = 0;
-		AddEntryToHeap(entry);
+	if (topone) {
+		return;
 	}
 
 	std::sort(heap.begin(), heap.end());
@@ -586,6 +588,16 @@ void TopNHeap::Reduce() {
 }
 
 void TopNHeap::InitializeScan(TopNScanState &state, bool exclude_offset) {
+	if (topone) {
+		D_ASSERT(offset == 0);
+		state.scan_order.clear();
+		if (heap_data.size() > 0) {
+			state.scan_order.push_back(0);
+		}
+		state.pos = 0;
+		return;
+	}
+
 	auto heap_copy = heap;
 	state.scan_order.resize(heap_copy.size());
 
