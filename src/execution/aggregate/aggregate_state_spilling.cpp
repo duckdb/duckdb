@@ -92,7 +92,6 @@ AggregateStateExporter::AggregateStateExporter(ClientContext &context_p, const A
 	source.InitializeScan(scan_state, TupleDataPinProperties::DESTROY_AFTER_DONE);
 	source.InitializeScanChunk(scan_state, group_chunk);
 	exported_chunk.Initialize(BufferAllocator::Get(context), plan.exported_types);
-	partition_chunk.Initialize(BufferAllocator::Get(context), plan.exported_types);
 }
 
 void AggregateStateExporter::Export(TupleDataCollection &source, ColumnDataCollection &exported) {
@@ -107,9 +106,10 @@ void AggregateStateExporter::AppendPartitions(DataChunk &chunk,
 		const auto &entry = GETTER::GetValue(it);
 		// One partition at a time, so only one block is pinned
 		SelectionVector sel(partition_state.partition_sel.data() + entry.offset, entry.length);
-		partition_chunk.Reset();
-		partition_chunk.Slice(chunk, sel, entry.length);
-		AppendChunk(*bucket[GETTER::GetKey(it)].front(), partition_chunk);
+		auto &exported = *bucket[GETTER::GetKey(it)].front();
+		exported.InitializeAppend(append_state);
+		exported.Append(append_state, chunk, sel, entry.length);
+		append_state.current_chunk_state.handles.clear();
 	}
 }
 

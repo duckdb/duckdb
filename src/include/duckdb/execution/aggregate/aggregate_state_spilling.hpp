@@ -57,7 +57,6 @@ private:
 	ArenaAllocator allocator;
 	DataChunk group_chunk;
 	DataChunk exported_chunk;
-	DataChunk partition_chunk;
 	Vector state_addresses;
 
 	//! Reusable scan and append state.
