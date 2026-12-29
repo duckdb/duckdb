@@ -5,7 +5,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -428,12 +428,17 @@ static bool PushUnionCollation(ClientContext &context, unique_ptr<Expression> &s
 		error.Throw();
 	}
 	auto tag_type = tag->GetReturnType();
+	// Resolve equality through the catalog so extensions using the planner do not link the comparison executors.
+	auto equal = GetBuiltinScalarFunction(context, "=", {tag_type, tag_type});
 
 	auto body = make_uniq<BoundCaseExpression>(rebuilt_type);
 	for (idx_t i = 0; i < member_count; i++) {
 		BoundCaseCheck check;
-		check.when_expr = BoundComparisonExpression::Create(
-		    ExpressionType::COMPARE_EQUAL, tag->Copy(), make_uniq<BoundConstantExpression>(Value::ENUM(i, tag_type)));
+		vector<unique_ptr<Expression>> operands;
+		operands.push_back(tag->Copy());
+		operands.push_back(make_uniq<BoundConstantExpression>(Value::ENUM(i, tag_type)));
+		check.when_expr =
+		    make_uniq<BoundFunctionExpression>(BoundScalarFunction(equal), std::move(operands), nullptr, true);
 		// union_value names the member it builds with the name of its keyword argument
 		vector<pair<Identifier, unique_ptr<Expression>>> value_arguments;
 		value_arguments.emplace_back(UnionType::GetMemberName(sql_type, i).AsSet(), std::move(members[i]));
