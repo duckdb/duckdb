@@ -643,6 +643,8 @@ void RadixPartitionedHashTable::Finalize(ClientContext &context, GlobalSinkState
 			gstate.count_before_combining += exported->Count();
 			gstate.size_before_combining += exported->SizeInBytes();
 			size += RadixHTConfig::EXPORTED_STATE_MEMORY_MULTIPLIER * exported->SizeInBytes();
+			// Each import can start one more arena block, up to twice its states and at most the largest block
+			size += MinValue<idx_t>(2 * exported->SizeInBytes(), ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
 		}
 		gstate.max_partition_size = MaxValue(gstate.max_partition_size, size);
 		if (single_ht && partition->exported_data.empty()) {
