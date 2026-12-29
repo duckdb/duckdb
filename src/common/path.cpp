@@ -60,7 +60,8 @@ Path Path::FromString(const string &raw) {
 		path_offset = ParseFileSchemes(raw, parsed);
 	}
 #if defined(_WIN32)
-	else if (raw.size() >= 5 && StringUtil::StartsWith(raw, R"(\\)") && raw.find_first_of('\\', 3) != string::npos) {
+	else if (raw.size() >= 5 && IsPathSeparator(raw[0]) && IsPathSeparator(raw[1]) &&
+	         (raw[2] != '?' || StringUtil::StartsWith(raw, R"(\\?\)")) && raw.find_first_of("/\\", 3) != string::npos) {
 		path_offset = ParseUNCScheme(raw, parsed);
 	}
 #endif
@@ -325,7 +326,7 @@ size_t Path::ParseFileSchemes(const string &input, Path &parsed) {
 // - path = < the rest >
 //
 size_t Path::ParseUNCScheme(const string &input, Path &parsed) {
-	D_ASSERT(input.size() >= 4 && input[0] == '\\' && input[1] == '\\');
+	D_ASSERT(input.size() >= 4 && IsPathSeparator(input[0]) && IsPathSeparator(input[1]));
 
 	static const char extended_prefix[] = R"(\\?\)";
 	static const char extended_unc_prefix[] = R"(\\?\UNC\)";
@@ -341,7 +342,7 @@ size_t Path::ParseUNCScheme(const string &input, Path &parsed) {
 	}
 
 	const auto server_begin = extended_unc ? sizeof(extended_unc_prefix) - 1 : 2;
-	const auto share_begin = input.find_first_of('\\', server_begin) + 1;
+	const auto share_begin = input.find_first_of("/\\", server_begin) + 1;
 	auto pos = input.find_first_of("/\\", share_begin);
 	const auto share_len = (pos == string::npos ? input.size() : pos) - share_begin;
 	if (share_begin - server_begin <= 1 || share_len == 0) {
@@ -349,7 +350,9 @@ size_t Path::ParseUNCScheme(const string &input, Path &parsed) {
 	}
 
 	parsed.scheme = extended_unc ? extended_unc_prefix : R"(\\)";
-	parsed.authority = input.substr(server_begin, share_begin + share_len - server_begin);
+	// input may separate server and share with a forward slash
+	const auto authority_len = share_begin + share_len - server_begin;
+	parsed.authority = StringUtil::Replace(input.substr(server_begin, authority_len), "/", "\\");
 	parsed.anchor = '\\';
 	parsed.is_absolute = true;
 	return (pos == string::npos || pos + 1 >= input.size()) ? input.size() : pos + 1;
