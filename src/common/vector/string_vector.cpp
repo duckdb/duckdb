@@ -142,13 +142,24 @@ void VectorStringBuffer::VerifyInternal(const LogicalType &type, const Selection
 	}
 }
 
+class StringSliceBufferHolder : public VectorBufferHolder {
+public:
+	explicit StringSliceBufferHolder(VectorStringBuffer &source)
+	    : VectorBufferHolder(source.buffer_from_this()), auxiliary_data(source.GetAuxiliaryData()) {
+	}
+
+private:
+	//! The source's vector cache can detach the current string heap from its buffer on reset.
+	buffer_ptr<AuxiliaryDataSet> auxiliary_data;
+};
+
 buffer_ptr<VectorBuffer> VectorStringBuffer::SliceInternal(const LogicalType &type, idx_t offset, idx_t end) {
 	auto type_size = GetTypeIdSize(type.InternalType());
 	auto offset_ptr = data_ptr ? data_ptr + type_size * offset : nullptr;
 	auto count = count_t(end - offset);
 	auto result = make_buffer<VectorStringBuffer>(offset_ptr, count);
 	result->GetValidityMask().Slice(validity, offset, count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
+	result->AddAuxiliaryData(make_uniq<StringSliceBufferHolder>(*this));
 	return result;
 }
 
@@ -158,7 +169,7 @@ buffer_ptr<VectorBuffer> VectorStringBuffer::ConstantSliceInternal(const Logical
 	result->GetValidityMask().Set(0, validity.RowIsValid(0));
 	result->SetVectorType(VectorType::CONSTANT_VECTOR);
 	result->SetVectorSize(count);
-	result->AddAuxiliaryData(make_uniq<VectorBufferHolder>(buffer_from_this()));
+	result->AddAuxiliaryData(make_uniq<StringSliceBufferHolder>(*this));
 	return result;
 }
 

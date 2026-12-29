@@ -1,0 +1,17 @@
+# name: benchmark/micro/string/replace_no_match.benchmark
+# description: Replace on 257-byte strings (No Matches)
+# group: [string]
+
+name Replace (No Matches)
+group string
+
+load
+SET threads=1;
+CREATE TABLE strings AS
+SELECT repeat(md5(i::VARCHAR), 8) || '.' AS s FROM range(10000000) t(i);
+
+run
+SELECT sum(strlen(replace(s, '!', 'xy'))) FROM strings;
+
+result I
+2570000000
