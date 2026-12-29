@@ -490,16 +490,18 @@ class JobStagesTest(unittest.TestCase):
                 "windows_arm64;osx_amd64;linux_amd64_musl;linux_arm64_musl",
             )
             self.assertEqual(len(workflow_dispatch_selection.linux_release_matrix), 4)
-            self.assertTrue(all(config["use_ccache"] for config in workflow_dispatch_selection.linux_release_matrix))
+            ccache_keys = [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix]
             self.assertEqual(
-                [config["ccache_key"] for config in workflow_dispatch_selection.linux_release_matrix],
+                ccache_keys,
                 [
                     "linux-cli-amd64-glibc",
                     "linux-cli-arm64-glibc",
-                    "linux-cli-amd64-glibc-thinlto",
-                    "linux-cli-arm64-glibc-thinlto",
+                    "linux-cli-thinlto-amd64-glibc",
+                    "linux-cli-thinlto-arm64-glibc",
                 ],
             )
+            for key in ccache_keys:
+                self.assertFalse(any(other.startswith(f"{key}-") for other in ccache_keys), key)
             self.assertEqual(
                 [config["build_artifact"] for config in workflow_dispatch_selection.linux_release_matrix],
                 [

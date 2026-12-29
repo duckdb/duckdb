@@ -785,8 +785,9 @@ jobs:
         fetch_depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
         ref: ${{ needs.prepare.outputs.duckdb_commit }}
 
+    # Older commits selected via workflow_dispatch can have an empty optimized cache key.
     - name: Configure ThinLTO caches
-      if: ${{ matrix.config.lto == 'thin' }}
+      if: ${{ matrix.config.lto == 'thin' && matrix.config.ccache_key != '' }}
       shell: bash
       run: |
         workspace="$(cd "$GITHUB_WORKSPACE" && pwd -P)"
@@ -797,13 +798,13 @@ jobs:
         } >> "$GITHUB_ENV"
 
     - uses: ./.github/actions/ccache-action
-      if: ${{ matrix.config.use_ccache }}
+      if: ${{ matrix.config.ccache_key != '' }}
       with:
         key: ${{ matrix.config.ccache_key }}
         save: ${{ fromJson(needs.prepare.outputs.save_cache) }}
 
     - name: Restore ThinLTO cache
-      if: ${{ matrix.config.lto == 'thin' }}
+      if: ${{ matrix.config.lto == 'thin' && env.DUCKDB_THINLTO_CACHE_DIR != '' }}
       id: thinlto-cache
       continue-on-error: true
       uses: actions/cache/restore@v5
@@ -869,6 +870,9 @@ jobs:
           fi
         else
           grep -Fq -- '-flto=thin' build/release/compile_commands.json
+          if [[ -n "${DUCKDB_THINLTO_CACHE_DIR:-}" ]]; then
+            grep -Fq -- "--thinlto-cache-dir=$DUCKDB_THINLTO_CACHE_DIR" build/release/build.ninja
+          fi
         fi
         echo "::endgroup::"
 
