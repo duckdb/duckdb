@@ -21,7 +21,8 @@ struct RecursiveCTEDistinctPartition {
 // Sink
 //===--------------------------------------------------------------------===//
 RecursiveCTEUnionState::RecursiveCTEUnionState(ClientContext &context, const PhysicalRecursiveCTE &op)
-    : RecursiveCTEState(context, op), intermediate_table(context, op.GetTypes()) {
+    : RecursiveCTEState(context, op), intermediate_table(context, op.GetTypes()),
+      temporary_memory_state(TemporaryMemoryManager::Get(context.GetContext()).Register(context.GetContext())) {
 	// like the working table, so the iterations alternating between them never copy shared large list children
 	intermediate_table.EnableSharedListChildren();
 	if (!op.UnionAll()) {
@@ -368,7 +369,7 @@ void RecursiveCTEUnionState::DeclareTables(const ColumnDataCollection &rows) {
 	for (auto &partition : distinct_partitions) {
 		table_bytes += partition->ht.GetSizeInBytes();
 	}
-	UpdateTableReservation(table_bytes);
+	temporary_memory_state->SetRemainingSizeAndUpdateReservation(context.GetContext(), MaxValue<idx_t>(table_bytes, 1));
 }
 
 SourceResultType RecursiveCTEUnionState::GetData(ExecutionContext &context, DataChunk &chunk,

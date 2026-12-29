@@ -2426,4 +2426,28 @@ TEST_CASE("Aggregate state export checks for interrupts", "[radix_ht_sink]") {
 	                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
 }
 
+TEST_CASE("A keyed recursion leaves a sibling's grant alone", "[radix_ht_sink]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='1GB'"));
+	REQUIRE_NO_FAIL(con.Query("SET temp_directory = " + Value(TestCreatePath("keyed_grant")).ToSQLString()));
+	auto &context = con.context->GetContext();
+	auto sibling = TemporaryMemoryManager::Get(context).Register(context);
+	const auto asked = BufferManager::GetBufferManager(*con.context).GetMaxMemory() * 4 / 5;
+	sibling->SetRemainingSizeAndUpdateReservation(context, asked);
+	auto result = con.Submit("WITH RECURSIVE r(i) USING KEY (i) AS (SELECT 1 UNION SELECT i + 1 FROM r WHERE i < 2) "
+	                         "SELECT * FROM r");
+	auto lowest = asked;
+	while (true) {
+		sibling->UpdateReservation(context);
+		lowest = MinValue(lowest, sibling->GetReservation());
+		if (IsObservable(result->ExecuteTask())) {
+			break;
+		}
+	}
+	result->Complete();
+	REQUIRE(!result->HasError());
+	REQUIRE(lowest == asked);
+}
+
 } // namespace duckdb
