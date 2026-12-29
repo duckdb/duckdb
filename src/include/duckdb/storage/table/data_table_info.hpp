@@ -14,12 +14,14 @@
 namespace duckdb {
 class AttachedDatabase;
 class DatabaseInstance;
+class CheckpointedTableSize;
 struct CheckpointOptions;
 class TableIOManager;
 class RowGroupCollection;
 
 struct DataTableInfo {
 	friend class DataTable;
+	friend class SingleFileCheckpointWriter;
 
 public:
 	DataTableInfo(AttachedDatabase &db, shared_ptr<TableIOManager> table_io_manager_p, vector<Identifier> schema_path,
@@ -76,6 +78,8 @@ private:
 	optional_idx last_seen_checkpoint;
 	//! The amount of row groups the checkpoint is processing
 	optional_idx checkpoint_row_group_count;
+	//! Atomically replaced when a checkpoint publishes a new row group directory.
+	shared_ptr<CheckpointedTableSize> checkpointed_size;
 };
 
 } // namespace duckdb

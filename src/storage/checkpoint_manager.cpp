@@ -336,6 +336,10 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 	header.meta_block = meta_block.block_pointer;
 	header.block_alloc_size = block_manager.GetBlockAllocSize();
 	header.vector_size = STANDARD_VECTOR_SIZE;
+	// Readers starting after GetStartTimes must not pick up a directory that this header frees.
+	for (auto &entry : pending_table_sizes) {
+		entry.table->checkpointed_size.atomic_store(entry.size);
+	}
 	transaction_t read_stamp, lowest_active_start;
 	transaction_manager.GetStartTimes(read_stamp, lowest_active_start);
 	block_manager.WriteHeader(GetContext(), header, options.visibility_bound, read_stamp, lowest_active_start);
