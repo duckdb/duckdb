@@ -28,10 +28,10 @@ struct CountStarFun {
 
 struct CountFun {
 	static constexpr const char *Name = "count";
-	static constexpr const char *Parameters = "arg";
-	static constexpr const char *Description = "Returns the number of non-NULL values in arg.";
-	static constexpr const char *Example = "count(o_orderkey)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "\001arg";
+	static constexpr const char *Description = "Returns the number of rows in a group, same as `count(*)`.\001Returns the number of non-NULL values in `arg`.";
+	static constexpr const char *Example = "count()\002count(*)\001count(o_orderkey)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
@@ -74,20 +74,20 @@ struct AnyValueFun {
 
 struct MinFun {
 	static constexpr const char *Name = "min";
-	static constexpr const char *Parameters = "arg,n";
-	static constexpr const char *Description = "Returns the minimum value present in arg.";
-	static constexpr const char *Example = "min(ps_supplycost)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg\001arg,n";
+	static constexpr const char *Description = "Returns the minimum value present in `arg`.\001Returns a list of the `n` smallest values present in `arg`, smallest first.";
+	static constexpr const char *Example = "min(ps_supplycost)\001min(ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
 
 struct MaxFun {
 	static constexpr const char *Name = "max";
-	static constexpr const char *Parameters = "arg,n";
-	static constexpr const char *Description = "Returns the maximum value present in arg.";
-	static constexpr const char *Example = "max(ps_supplycost)";
-	static constexpr const char *Categories = "";
+	static constexpr const char *Parameters = "arg\001arg,n";
+	static constexpr const char *Description = "Returns the maximum value present in `arg`.\001Returns a list of the `n` largest values present in `arg`, largest first.";
+	static constexpr const char *Example = "max(ps_supplycost)\001max(ps_supplycost, 3)";
+	static constexpr const char *Categories = "\001";
 
 	static AggregateFunctionSet GetFunctions();
 };
