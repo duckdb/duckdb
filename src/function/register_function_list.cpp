@@ -9,8 +9,7 @@
 #include "duckdb/parser/parsed_data/create_window_function_info.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/catalog/catalog.hpp"
-
-#include <mutex>
+#include "duckdb/common/once_flag.hpp"
 
 namespace duckdb {
 
@@ -119,7 +118,7 @@ struct StaticExtensionFunctionList::State {
 		}
 
 		void SetProperties(CreateFunctionInfo &info) const {
-			std::call_once(initialize, [&] {
+			CallOnce(initialize, [&] {
 				FunctionDescriptions parsed;
 				parsed.alias_of = alias_of;
 				FillFunctionDescriptions(definition, parsed);
@@ -140,7 +139,7 @@ struct StaticExtensionFunctionList::State {
 			vector<FunctionDescription> descriptions;
 		};
 
-		mutable std::once_flag initialize;
+		mutable OnceFlag initialize;
 		mutable vector<FunctionDescription> descriptions;
 	};
 
@@ -154,7 +153,9 @@ StaticExtensionFunctionList::StaticExtensionFunctionList(const StaticFunctionDef
 		const auto &definition = functions[i];
 		auto name = Identifier(definition.name);
 		state->names.push_back(name);
-		state->functions.emplace(std::move(name), make_uniq<State::Metadata>(definition));
+		if (!state->functions.emplace(std::move(name), make_uniq<State::Metadata>(definition)).second) {
+			throw InternalException("Function \"%s\" is listed twice", definition.name);
+		}
 	}
 }
 

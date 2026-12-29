@@ -297,7 +297,9 @@ DefaultFunctionGenerator::DefaultFunctionGenerator(Catalog &catalog, SchemaCatal
 
 void DefaultFunctionGenerator::RegisterExtensionFunctions(
     vector<Identifier> names, std::function<unique_ptr<CatalogEntry>(const Identifier &)> create_entry) {
-	D_ASSERT(!create_extension_entry);
+	if (create_extension_entry) {
+		throw InternalException("The default functions already hold the function list of an extension");
+	}
 	extension_names = std::move(names);
 	create_extension_entry = std::move(create_entry);
 }
