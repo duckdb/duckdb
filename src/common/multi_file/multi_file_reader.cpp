@@ -1220,7 +1220,7 @@ MultiFileReaderBindData MultiFileReader::BindSampledReader(ClientContext &contex
 	vector<Identifier> union_col_names;
 	vector<LogicalType> union_col_types;
 	auto sampled_readers = UnionByName::UnionCols(context, sampled_files, union_col_types, union_col_names, options,
-	                                              file_options, *this, *result.interface);
+	                                              file_options, *this, *result.interface, sampled_all_files);
 	names = union_col_names;
 	return_types = union_col_types;
 

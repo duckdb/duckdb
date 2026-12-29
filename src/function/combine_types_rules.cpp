@@ -2,6 +2,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/insertion_order_preserving_map.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 
@@ -416,6 +417,45 @@ static bool UnequalMatchesStringLiteral(const LogicalType &left, const LogicalTy
 	return left.id() == LogicalTypeId::STRING_LITERAL || right.id() == LogicalTypeId::STRING_LITERAL;
 }
 
+//! A MAP with VARCHAR keys can absorb the fields of a STRUCT (or, when the MAP is empty, become the STRUCT)
+static bool UnequalMatchesMapAndStruct(const LogicalType &left, const LogicalType &right) {
+	if (left.id() == right.id()) {
+		// rule only applies to unequal types
+		return false;
+	}
+	auto &map = left.id() == LogicalTypeId::MAP ? left : right;
+	auto &struct_type = left.id() == LogicalTypeId::MAP ? right : left;
+	if (map.id() != LogicalTypeId::MAP || struct_type.id() != LogicalTypeId::STRUCT) {
+		return false;
+	}
+	return MapType::KeyType(map).id() == LogicalTypeId::VARCHAR;
+}
+
+static bool CombineMapAndStruct(LogicalTypeResolver &logical_type_resolver, const LogicalType &left,
+                                const LogicalType &right, LogicalType &result) {
+	auto &map = left.id() == LogicalTypeId::MAP ? left : right;
+	auto &struct_type = left.id() == LogicalTypeId::MAP ? right : left;
+	auto &struct_children = StructType::GetChildTypes(struct_type);
+	auto &map_value_type = MapType::ValueType(map);
+	if (map_value_type.id() == LogicalTypeId::SQLNULL) {
+		// an all-NULL MAP is an empty object, so it becomes the STRUCT with every field set to NULL
+		result = struct_type;
+		return true;
+	}
+	// the fields of the STRUCT become values of the MAP, so their types are combined with the MAP value type
+	// the same way CombineEqualMap combines the value types of two MAPs
+	LogicalType value_type = map_value_type;
+	for (auto &field : struct_children) {
+		LogicalType new_value_type;
+		if (!logical_type_resolver.Operation(value_type, field.second, new_value_type)) {
+			return false;
+		}
+		value_type = std::move(new_value_type);
+	}
+	result = LogicalType::MAP(MapType::KeyType(map), value_type);
+	return true;
+}
+
 // Rules are matched in order, so the first matching rule wins
 array_ptr<const CombineTypesRule> DefaultCombineTypesRules() {
 	static constexpr CombineTypesRule RULES[] = {
@@ -424,6 +464,7 @@ array_ptr<const CombineTypesRule> DefaultCombineTypesRules() {
 	    {UnequalMatchesNullOrUnknown, CombineNullOrUnknown},
 	    {UnequalMatchesEnum, CombineEnum},
 	    {UnequalMatchesStruct, CombineStructTypes},
+	    {UnequalMatchesMapAndStruct, CombineMapAndStruct},
 	    {UnequalMatchesStringLiteral, CombineStringLiteral},
 	    {UnequalMatchesBignumFloatOrDecimal, CombineBignumFloatOrDecimal},
 	    {EqualMatchesStringLiteral, CombineEqualStringLiteral},

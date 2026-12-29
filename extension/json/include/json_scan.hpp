@@ -66,8 +66,10 @@ public:
 	bool record_type_auto_detected = false;
 	//! The detected structure - only set when "keep_structure" is set and the schema was auto-detected
 	unique_ptr<JSONStructureNode> structure;
-	//! Whether scanning stopped at sample_size before the end of the input
-	bool sample_truncated = false;
+	//! Whether the sample that produced the structure covered all rows of all sampled files
+	bool sample_complete = false;
+	//! Whether the scan reads more files than the ones that were bound here
+	bool multi_file_scan = false;
 };
 
 struct JSONScanInfo : public TableFunctionInfo {
@@ -187,7 +189,7 @@ public:
 	//! Derive the columns that are read from a detected JSON structure
 	static void StructureToColumns(ClientContext &context, JSONReaderOptions &options, const JSONStructureNode &node,
 	                               vector<JSONFeatureColumn> &feature_columns, vector<LogicalType> &return_types,
-	                               vector<Identifier> &names, bool sample_truncated);
+	                               vector<Identifier> &names, bool sample_complete);
 
 	static void Serialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
 	                      const BoundTableFunction &function);

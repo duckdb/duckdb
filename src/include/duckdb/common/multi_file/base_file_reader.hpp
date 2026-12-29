@@ -89,6 +89,11 @@ public:
 	virtual bool SupportsDeletionFilter() const {
 		return false;
 	}
+	//! Whether the reader must see columns and fields of type NULL itself, to validate their contents, instead of
+	//! the column mapper replacing them with NULL
+	virtual bool ValidateNullColumns() const {
+		return false;
+	}
 	//! Adds a virtual column to be projected at the end
 	virtual void AddVirtualColumn(column_t virtual_column_id) {
 		throw InternalException("Reader %s does not support AddVirtualColumn", GetReaderType());

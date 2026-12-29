@@ -809,13 +809,17 @@ static LogicalType StructureToTypeObject(ClientContext &context, const JSONStruc
 	auto &desc = node.descriptions[0];
 
 	if (desc.children.empty()) {
-		if (map_inference_threshold != DConstants::INVALID_INDEX) {
-			// Empty struct - use MAP(VARCHAR, JSON) as a generic container;
-			// JSON() is safe for all output formats and is not affected by ExchangeNullType
-			return LogicalType::MAP(LogicalType::VARCHAR, LogicalType::JSON());
-		} else {
-			return LogicalType::JSON();
+		// an empty object is not the same as a NULL value, but we know nothing about its values either.
+		// a MAP with unknown values keeps it intact and combines with any (map) type, or JSON at the depth limit
+		if (depth + 1 >= max_depth) {
+			return map_inference_threshold != DConstants::INVALID_INDEX
+			           ? LogicalType::MAP(LogicalType::VARCHAR, LogicalType::JSON())
+			           : LogicalType::JSON();
 		}
+		if (map_inference_threshold != DConstants::INVALID_INDEX) {
+			return LogicalType::MAP(LogicalType::VARCHAR, null_type);
+		}
+		return null_type;
 	}
 
 	// A STRUCT whose only field name is empty requires storage version v2.1.0.
@@ -886,7 +890,8 @@ LogicalType JSONStructure::StructureToType(ClientContext &context, const JSONStr
 		return LogicalType::JSON();
 	}
 	if (node.descriptions.empty()) {
-		return LogicalType::JSON(); // no data observed, fall back to generic JSON type
+		// Nothing was observed here, so the type is the one chosen for unknown values
+		return null_type;
 	}
 	if (node.descriptions.size() != 1) { // Inconsistent types, so we resort to JSON
 		return LogicalType::JSON();

@@ -30,7 +30,7 @@ public:
 	static vector<shared_ptr<BaseUnionData>>
 	UnionCols(ClientContext &context, const vector<OpenFileInfo> &files, vector<LogicalType> &union_col_types,
 	          vector<Identifier> &union_col_names, BaseFileReaderOptions &options, MultiFileOptions &file_options,
-	          MultiFileReader &multi_file_reader, MultiFileReaderInterface &interface);
+	          MultiFileReader &multi_file_reader, MultiFileReaderInterface &interface, bool sampled_all_files = true);
 
 	//! Read the union data (schema, cardinality, statistics access) of every file in parallel, without combining the
 	//! schemas. With ignore_errors, a file that cannot be read yields a null entry instead of failing
