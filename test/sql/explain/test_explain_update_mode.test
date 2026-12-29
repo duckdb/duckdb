@@ -251,7 +251,7 @@ EXPLAIN UPDATE t SET name = 'a' RETURNING v
 ----
 physical_plan	<REGEX>:.*Update Mode: Delete \+ Insert.*
 
-# with a FROM clause, and in MERGE and ON CONFLICT DO UPDATE, RETURNING writes every column
+# with a FROM clause, and in MERGE and ON CONFLICT DO UPDATE, every column that is returned is assigned
 query II
 EXPLAIN UPDATE t SET v = s.v FROM s WHERE t.id = s.id RETURNING t.v
 ----

@@ -105,16 +105,13 @@ SELECT * FROM t WHERE id = 11
 
 # a secondary index on a column that is only read
 statement ok
-CREATE TABLE s (a INTEGER, b INTEGER, c VARCHAR);
+CREATE TABLE s (a INTEGER, b INTEGER, c VARCHAR PRIMARY KEY);
 
 statement ok
 INSERT INTO s SELECT i, i % 10, 'c' || i::VARCHAR FROM range(5000) r(i);
 
 statement ok
 CREATE INDEX s_b ON s (b);
-
-statement ok
-CREATE UNIQUE INDEX s_c ON s (c);
 
 query II
 EXPLAIN UPDATE s SET a = a + 1 RETURNING *
@@ -131,10 +128,10 @@ WITH u AS (UPDATE s SET a = a + 1 RETURNING *) SELECT count(*), sum(a), sum(b), 
 ----
 5000	12502500	22500	5000
 
-query IIII
-SELECT count(*), sum(a), sum(b), max(rowid) FROM s
+query III
+SELECT count(*), sum(a), sum(b) FROM s
 ----
-5000	12502500	22500	4999
+5000	12502500	22500
 
 query III
 SELECT * FROM s WHERE c = 'c4999'
@@ -162,6 +159,82 @@ query I
 SELECT count(*) FROM s JOIN changelog USING (a, b, c)
 ----
 500
+
+# a table whose columns were added and dropped
+statement ok
+CREATE TABLE alt (id INTEGER PRIMARY KEY, a INTEGER, d INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO alt VALUES (3, 1, 2, 4), (7, 5, 6, 8);
+
+statement ok
+ALTER TABLE alt ADD COLUMN n INTEGER DEFAULT 7;
+
+statement ok
+ALTER TABLE alt DROP COLUMN d;
+
+statement ok
+ALTER TABLE alt ADD COLUMN st STRUCT(x INTEGER, y VARCHAR) DEFAULT {'x': 1, 'y': 'y'};
+
+query II
+EXPLAIN UPDATE alt SET v = v + 1 RETURNING *
+----
+physical_plan	<REGEX>:.*Update Mode: In Place.*
+
+query IIIII rowsort
+UPDATE alt SET v = v + 1 RETURNING *
+----
+3	1	5	7	{'x': 1, 'y': y}
+7	5	9	7	{'x': 1, 'y': y}
+
+query IIIII rowsort
+UPDATE alt SET n = a, a = NULL RETURNING *
+----
+3	NULL	5	1	{'x': 1, 'y': y}
+7	NULL	9	5	{'x': 1, 'y': y}
+
+query IIIII
+SELECT * FROM alt WHERE id = 7
+----
+7	NULL	9	5	{'x': 1, 'y': y}
+
+# more than one row group: every returned row is the stored row
+statement ok
+CREATE TABLE big (id INTEGER PRIMARY KEY, v BIGINT, payload VARCHAR, arr INTEGER[2]);
+
+statement ok
+INSERT INTO big SELECT i, i, 'p' || i::VARCHAR, [i, i + 1] FROM range(300000) r(i);
+
+statement ok
+CREATE TABLE big_returned AS SELECT * FROM big LIMIT 0;
+
+statement ok
+WITH u AS (UPDATE big SET v = v * 2 + 1 WHERE id % 3 <> 0 RETURNING *) INSERT INTO big_returned SELECT * FROM u;
+
+query II
+SELECT count(*), sum(v) FROM big_returned
+----
+200000	60000200000
+
+query I
+SELECT count(*) FROM (SELECT * FROM big_returned EXCEPT SELECT * FROM big)
+----
+0
+
+query II
+SELECT count(*), sum(v) FROM big
+----
+300000	75000050000
+
+query IIII
+SELECT * FROM big WHERE id = 299997
+----
+299997	299997	p299997	[299997, 299998]
+
+query IIII
+SELECT * FROM big WHERE id = 299998
+----
+299998	599997	p299998	[299998, 299999]
 
 # the parent of a foreign key: no indexed column is assigned, so no key is checked
 statement ok

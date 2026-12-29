@@ -202,10 +202,16 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	// identity), so the parsed AST carries no trigger-internal state.
 	bool capture_old_rows = global_binder_state->trigger_old_capture.count(node) > 0;
 
-	// set return_chunk boolean early because it needs uses update_is_del_and_insert logic
-	if (!node.returning_list.empty() || capture_old_rows) {
-		update->return_chunk = true;
-	}
+	// An update that returns rows needs the full new row. A DuckDB table reads the columns that the update does not
+	// assign from the scan, except:
+	// - with a FROM clause, which can match a row more than once: on a table with an index, only a delete + insert
+	//   stores and returns one match per row
+	// - with generated columns, which are only verified when the full row is inserted
+	const bool return_chunk = !node.returning_list.empty() || capture_old_rows;
+	const bool read_returned_columns =
+	    return_chunk && table.IsDuckTable() && !node.from_table && !table.HasGeneratedColumns();
+	// set early when the returned columns are not read: BindUpdateConstraints then assigns every column
+	update->return_chunk = return_chunk && !read_returned_columns;
 	update->capture_old_rows = capture_old_rows;
 	// bind the default values
 	auto &catalog_name = table.ParentCatalog().GetName();
@@ -232,24 +238,12 @@ BoundStatement Binder::BindNode(UpdateQueryNode &node) {
 	D_ASSERT(proj_tmp->type == LogicalOperatorType::LOGICAL_PROJECTION);
 	auto proj = unique_ptr_cast<LogicalOperator, LogicalProjection>(std::move(proj_tmp));
 
-	// An update that returns rows needs the full new row. It reads the columns it does not assign from the scan,
-	// except where they have to be assigned:
-	// - a FROM clause can match a row more than once: only a delete + insert stores and returns one match per row
-	// - other catalogs plan their own update from the assigned columns
-	// - generated columns are only verified when the full row is inserted
-	const bool assign_returned_columns =
-	    update->return_chunk && (node.from_table || !table.IsDuckTable() || table.HasGeneratedColumns());
-	if (assign_returned_columns) {
-		LogicalUpdate::BindAllColumns(table, *get, *proj, *update);
-	}
-
 	// bind any extra columns necessary for CHECK constraints or indexes
 	table.BindUpdateConstraints(*this, *get, *proj, *update, context);
+	update->return_chunk = return_chunk;
 
 	// project the scanned (OLD) row before rowid so rowid stays the final input column
-	const bool read_returned_columns =
-	    update->return_chunk && !assign_returned_columns && !update->update_is_del_and_insert;
-	if (update->capture_old_rows || read_returned_columns) {
+	if (update->capture_old_rows || (read_returned_columns && !update->update_is_del_and_insert)) {
 		BindOldRowCapture(table, *get, *proj, *update);
 	}
 

@@ -99,6 +99,12 @@ DELETE FROM t WHERE id = 1
 ----
 <REGEX>:TransactionContext Error:.*Conflict.*
 
+# the update is in place: an index on the updated column has to wait for it
+statement error con2
+CREATE INDEX t_v ON t (v)
+----
+<REGEX>:.*outstanding updates.*
+
 # an older snapshot keeps reading the old value
 query III con2
 SELECT * FROM t WHERE id = 1

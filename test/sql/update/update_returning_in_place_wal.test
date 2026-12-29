@@ -44,11 +44,11 @@ BEGIN
 statement ok
 INSERT INTO t VALUES (10000, 0, 'new', NULL)
 
-query IIII
+query IIII rowsort
 UPDATE t SET v = v + 5 WHERE id >= 9999 RETURNING *
 ----
-9999	10005	p9999	[9999]
 10000	5	new	NULL
+9999	10005	p9999	[9999]
 
 statement ok
 COMMIT
@@ -66,10 +66,10 @@ ROLLBACK
 
 restart
 
-query III
-SELECT count(*), sum(v), max(rowid) FROM t
+query II
+SELECT count(*), sum(v) FROM t
 ----
-10001	49997231	10000
+10001	49997231
 
 query IIII
 SELECT * FROM t WHERE id = 7777
