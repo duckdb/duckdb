@@ -104,7 +104,7 @@ void AggregateStateExporter::AppendPartitions(DataChunk &chunk,
 	auto &partition_entries = partition_state.GetMap<true>();
 	for (auto it = partition_entries.begin(); it != partition_entries.end(); ++it) {
 		const auto &entry = GETTER::GetValue(it);
-		// One partition at a time, so only one block is pinned
+		// One partition at a time, so only that partition's chunk stays pinned
 		SelectionVector sel(partition_state.partition_sel.data() + entry.offset, entry.length);
 		auto &exported = *bucket[GETTER::GetKey(it)].front();
 		exported.InitializeAppend(append_state);
