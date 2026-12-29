@@ -1153,7 +1153,7 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto &storage = table.GetStorage();
 	auto index_instance =
 	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
-	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
+		                              unique_info.GetIndexConstraintType(), std::move(index_storage_info));
 
 	RemoveReplayedDeletesFromIndex(storage, *index_instance);
 

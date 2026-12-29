@@ -575,7 +575,7 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 			if (success && options.strict_cast && obj) {
 				options.error_message =
 				    StringUtil::Format("Expected OBJECT, but got %s: %s", JSONCommon::ValTypeToString(obj),
-				                       JSONCommon::ValToString(obj, 50));
+					                   JSONCommon::ValToString(obj, 50));
 				options.object_index = i;
 				success = false;
 			}
@@ -594,7 +594,7 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 					if (success && options.error_duplicate_key) {
 						options.error_message =
 						    StringUtil::Format("Object %s has duplicate key \"%s\"",
-						                       JSONCommon::ValToString(objects[i], 50), string(key_ptr, key_len));
+							                   JSONCommon::ValToString(objects[i], 50), string(key_ptr, key_len));
 						options.object_index = i;
 						success = false;
 					}
@@ -606,7 +606,7 @@ static bool AssignObjectValues(yyjson_val *objects[], yyjson_alc *alc, const idx
 			} else if (success && error_unknown_key && options.error_unknown_key) {
 				options.error_message =
 				    StringUtil::Format("Object %s has unknown key \"%s\"", JSONCommon::ValToString(objects[i], 50),
-				                       string(key_ptr, key_len));
+					                   string(key_ptr, key_len));
 				options.object_index = i;
 				success = false;
 			}
@@ -738,7 +738,7 @@ static bool TransformArrayToList(yyjson_val *arrays[], yyjson_alc *alc, Vector &
 			if (success && options.strict_cast) {
 				options.error_message =
 				    StringUtil::Format("Expected ARRAY, but got %s: %s", JSONCommon::ValTypeToString(arrays[i]),
-				                       JSONCommon::ValToString(arrays[i], 50));
+					                   JSONCommon::ValToString(arrays[i], 50));
 				options.object_index = i;
 				success = false;
 			}
@@ -814,7 +814,7 @@ static bool TransformArrayToTuple(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 			if (success && options.strict_cast && arr && !unsafe_yyjson_is_null(arr)) {
 				options.error_message =
 				    StringUtil::Format("Expected ARRAY, but got %s: %s", JSONCommon::ValTypeToString(arr),
-				                       JSONCommon::ValToString(arr, 50));
+					                   JSONCommon::ValToString(arr, 50));
 				options.object_index = i;
 				success = false;
 			}
@@ -871,7 +871,7 @@ static bool TransformArrayToArray(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 			if (success && options.strict_cast) {
 				options.error_message =
 				    StringUtil::Format("Expected ARRAY, but got %s: %s", JSONCommon::ValTypeToString(arrays[i]),
-				                       JSONCommon::ValToString(arrays[i], 50));
+					                   JSONCommon::ValToString(arrays[i], 50));
 				options.object_index = i;
 				success = false;
 			}
@@ -884,7 +884,7 @@ static bool TransformArrayToArray(yyjson_val *arrays[], yyjson_alc *alc, Vector 
 			if (success && options.strict_cast) {
 				options.error_message =
 				    StringUtil::Format("Expected array of size %u, but got '%s' with size %u", array_size,
-				                       JSONCommon::ValToString(arrays[i], 50), json_arr_size);
+					                   JSONCommon::ValToString(arrays[i], 50), json_arr_size);
 				options.object_index = i;
 				success = false;
 			}
@@ -978,7 +978,7 @@ static bool TransformObjectToMap(yyjson_val *objects[], yyjson_alc *alc, Vector 
 			if (success && options.strict_cast && !unsafe_yyjson_is_obj(obj)) {
 				options.error_message =
 				    StringUtil::Format("Expected OBJECT, but got %s: %s", JSONCommon::ValTypeToString(obj),
-				                       JSONCommon::ValToString(obj, 50));
+					                   JSONCommon::ValToString(obj, 50));
 				options.object_index = i;
 				success = false;
 			}

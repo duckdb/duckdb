@@ -7,7 +7,7 @@ namespace duckdb {
 
 BoundParameterExpression::BoundParameterExpression(const duckdb::Identifier &identifier, duckdb::Identifier alias_p)
     : Expression(ExpressionType::VALUE_PARAMETER, ExpressionClass::BOUND_PARAMETER,
-                 LogicalType(LogicalTypeId::UNKNOWN)),
+	             LogicalType(LogicalTypeId::UNKNOWN)),
       identifier(identifier) {
 	alias = std::move(alias_p);
 }

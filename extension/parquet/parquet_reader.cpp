@@ -968,7 +968,7 @@ unique_ptr<ColumnReader> ParquetReader::CreateReaderRecursive(ClientContext &con
 					    BoundCastExpression::AddCastToType(context, std::move(input), child.GetType());
 					auto expr_schema = make_uniq<ParquetColumnSchema>(
 					    ParquetColumnSchema::FromParentSchema(column_reader->Schema(), cast_expression->GetReturnType(),
-					                                          ParquetColumnSchemaType::EXPRESSION));
+						                                      ParquetColumnSchemaType::EXPRESSION));
 
 					vector<unique_ptr<ColumnReader>> expression_children;
 					expression_children.push_back(std::move(column_reader));
@@ -2858,8 +2858,8 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	const bool lazy_fetch =
 	    state.filter_plan && !filters_look_unselective &&
 	    (state.filter_plan->row_expression ||
-	     std::any_of(state.scan_filters.begin(), state.scan_filters.end(),
-	                 [](const ParquetScanFilter &f) { return !ExpressionFilter::IsRootOptionalFilter(f.filter); }));
+		 std::any_of(state.scan_filters.begin(), state.scan_filters.end(),
+		             [](const ParquetScanFilter &f) { return !ExpressionFilter::IsRootOptionalFilter(f.filter); }));
 
 	vector<ParquetPrefetchColumn> pending_registrations;
 	auto register_column = [&](ColumnReader &child) {

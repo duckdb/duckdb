@@ -401,7 +401,7 @@ TEST_CASE("V2 object cache: a slow creation blocks no other key", "[capi_v2][sta
 	duckdb_v2_object_cache_entry_handle other_entry = nullptr;
 	auto other_result =
 	    duckdb_v2_object_cache_get_or_create(other_cache, type, std::strlen(type), slow_key, std::strlen(slow_key),
-	                                         CreateSlowly, &other_slow, &other_entry, nullptr);
+		                                     CreateSlowly, &other_slow, &other_entry, nullptr);
 	duckdb_v2_object_cache_entry_destroy(&other_entry);
 	// all of the above ran while the slow creation was still going on
 	const bool slow_still_running = released == 0 && !slow.timed_out;

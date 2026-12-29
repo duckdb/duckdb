@@ -1121,7 +1121,7 @@ void CV2VirtualCatalog::DropEntry(CatalogTransaction transaction, CatalogEntry &
 		InvokeCatalogCallback(transaction.GetContext(),
 		                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 			                      drop_cb(Convert(&info), Convert(this), Convert(&vcatalog_transaction),
-			                              Convert(&entry.Cast<CV2VCatalogSchema>()), context, err);
+								          Convert(&entry.Cast<CV2VCatalogSchema>()), context, err);
 		                      });
 		break;
 	}
@@ -1176,7 +1176,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateSchema(CatalogTransaction tr
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&schema_info), Convert(this),
-		                                Convert(&create_info.transaction), context, err);
+							            Convert(&create_info.transaction), context, err);
 	                      });
 	if (!schema_info.result) {
 		throw InvalidInputException("The schema create callback did not report the schema %s.", name);
@@ -1215,7 +1215,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateTable(CatalogTransaction tra
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&table_info), Convert(this),
-		                                Convert(&create_info.transaction), Convert(&schema), context, err);
+							            Convert(&create_info.transaction), Convert(&schema), context, err);
 	                      });
 	if (!table_info.result) {
 		throw InvalidInputException("The table create callback did not report the table %s.", name);
@@ -1242,7 +1242,7 @@ optional_ptr<CatalogEntry> CV2VirtualCatalog::CreateView(CatalogTransaction tran
 	InvokeCatalogCallback(transaction.GetContext(),
 	                      [&](duckdb_v2_context_handle context, duckdb_v2_error_info_handle *err) {
 		                      create_cb(Convert(&create_info), Convert(&view_info), Convert(this),
-		                                Convert(&create_info.transaction), Convert(&schema), context, err);
+							            Convert(&create_info.transaction), Convert(&schema), context, err);
 	                      });
 	if (!view_info.result) {
 		throw InvalidInputException("The view create callback did not report the view %s.", name);
@@ -1315,7 +1315,7 @@ TableFunction CV2VCatalogTable::GetScanFunction(ClientContext &context, unique_p
 		InvokeCatalogCallback(context,
 		                      [&](duckdb_v2_context_handle callback_context, duckdb_v2_error_info_handle *err) {
 			                      bind_cb(Convert(&info), Convert(&database), Convert(&info.transaction),
-			                              Convert(static_cast<CatalogEntry *>(this)), callback_context, err);
+								          Convert(static_cast<CatalogEntry *>(this)), callback_context, err);
 		                      });
 	}
 	auto function = *scan->function;

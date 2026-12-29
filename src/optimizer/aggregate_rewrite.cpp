@@ -147,7 +147,7 @@ unique_ptr<AggregateRewritePlan> FrequencyAggregateRewrite::Create(AggregateRewr
 
 	auto value =
 	    make_uniq<BoundColumnRefExpression>(input.aggregate.GetChildren()[0]->GetReturnType(),
-	                                        ColumnBinding(frequency_group_index, ProjectionIndex(group_count)));
+		                                    ColumnBinding(frequency_group_index, ProjectionIndex(group_count)));
 	unique_ptr<Expression> frequency;
 	if (count_column.IsValid()) {
 		frequency = make_uniq<BoundColumnRefExpression>(

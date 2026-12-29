@@ -58,7 +58,7 @@ static OperandCollations GetOperandCollations(const Expression &expr) {
 		return expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 		               expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN
 		           ? OperandCollations::PUSHED
-		           : OperandCollations::IGNORED;
+				   : OperandCollations::IGNORED;
 	case ExpressionClass::BOUND_FUNCTION:
 		break;
 	default:
@@ -68,7 +68,7 @@ static OperandCollations GetOperandCollations(const Expression &expr) {
 		return expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN ||
 		               BoundComparisonExpression::IsComparison(expr.GetExpressionType())
 		           ? OperandCollations::PUSHED
-		           : OperandCollations::IGNORED;
+				   : OperandCollations::IGNORED;
 	}
 	switch (expr.Cast<BoundFunctionExpression>().Function().GetCollationHandling()) {
 	case FunctionCollationHandling::IGNORE_COLLATIONS:
@@ -590,7 +590,7 @@ LogicalPlanVerificationResult<LogicalPlanSQLExportRelation>
 LogicalExtensionOperator::ToSQL(LogicalPlanSQLExportContext &context, const LogicalPlanVerificationPath &path) {
 	return LogicalPlanSQLExportResult::Failure(
 	    {ExtensionIssue(LogicalPlanVerificationIssueCode::UNSUPPORTED_EXTENSION, path, GetExtensionName(),
-	                    "The extension operator does not implement SQL reconstruction")});
+		                "The extension operator does not implement SQL reconstruction")});
 }
 
 } // namespace duckdb

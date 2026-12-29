@@ -394,8 +394,8 @@ TEST_CASE("Arrow scan of dict-encoded LIST column with NULL sentinel", "[arrow]"
 
 	REQUIRE(
 	    ScanColumnMatches(schema, array,
-	                      "SELECT * FROM (VALUES (['a']), (['b', 'c']), ([]::VARCHAR[]), (NULL), (NULL), (['b', 'c']), "
-	                      "(['a'])) t(d)"));
+		                  "SELECT * FROM (VALUES (['a']), (['b', 'c']), ([]::VARCHAR[]), (NULL), (NULL), (['b', 'c']), "
+		                  "(['a'])) t(d)"));
 }
 
 TEST_CASE("Arrow scan of dict-encoded STRUCT column inside a STRUCT with NULL sentinel", "[arrow]") {

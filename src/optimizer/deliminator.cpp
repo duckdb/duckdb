@@ -407,7 +407,7 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 					}
 					rewritten_conditions[cond_idx] =
 					    JoinCondition(rewritten_conditions[cond_idx].LeftReference()->Copy(),
-					                  rewritten_conditions[cond_idx].RightReference()->Copy(), final_comparison);
+						              rewritten_conditions[cond_idx].RightReference()->Copy(), final_comparison);
 				}
 				found = true;
 				break;

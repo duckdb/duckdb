@@ -124,7 +124,7 @@ ScopedConfigSetting UseTestStreamingCollector(ClientConfig &config) {
 	    config,
 	    [](ClientConfig &config) {
 		    config.get_result_collector = [](ClientContext &context,
-		                                     PreparedStatementData &data) -> unique_ptr<PhysicalOperator> {
+			                                 PreparedStatementData &data) -> unique_ptr<PhysicalOperator> {
 			    return make_uniq<TestStreamingCollector>(*data.physical_plan, data);
 		    };
 	    },

@@ -46,8 +46,8 @@ static bool NeedsProjectionSplit(LogicalProjection &proj, const FilterPushdown::
 		    D_ASSERT(colref.Depth() == 0);
 		    auto &proj_expr = proj.GetExpression(colref.Binding());
 		    if ((!filter.has_barrier && proj_expr.CanThrow()) ||
-		        (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
-		         proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF)) {
+			    (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+			     proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF)) {
 			    needs_split = true;
 		    }
 	    });

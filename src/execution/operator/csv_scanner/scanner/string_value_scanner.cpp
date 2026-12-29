@@ -84,7 +84,7 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
       embedded_quote_fields(state_machine.state_machine_options.ToggleQuotes()),
       extra_delimiter_bytes(state_machine.dialect_options.state_machine_options.delimiter.GetValue().empty()
                                 ? 0
-                                : state_machine.dialect_options.state_machine_options.delimiter.GetValue().size() - 1),
+								: state_machine.dialect_options.state_machine_options.delimiter.GetValue().size() - 1),
       error_handler(error_handler_p), iterator(iterator_p), csv_file_scan(std::move(csv_file_scan_p)),
       lines_read(lines_read_p), used_unstrictness(used_unstrictness),
       current_errors(scan_id, state_machine.options.IgnoreErrors()), sniffing(sniffing_p), path(path_p) {
@@ -459,7 +459,7 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 	case LogicalTypeId::DOUBLE:
 		success =
 		    TryDoubleCast<double>(value_ptr, size, static_cast<double *>(vector_ptr[chunk_col_id])[number_of_rows],
-		                          false, state_machine.options.decimal_separator[0]);
+			                      false, state_machine.options.decimal_separator[0]);
 		break;
 	case LogicalTypeId::FLOAT:
 		success = TryDoubleCast<float>(value_ptr, size, static_cast<float *>(vector_ptr[chunk_col_id])[number_of_rows],
@@ -1229,8 +1229,8 @@ StringValueScanner::StringValueScanner(idx_t scanner_idx_p, const shared_ptr<CSV
     : BaseScanner(buffer_manager, state_machine, error_handler, sniffing, csv_file_scan, boundary),
       scanner_idx(scanner_idx_p),
       result(states, *state_machine, cur_buffer_handle, BufferAllocator::Get(buffer_manager->context), result_size,
-             iterator.pos.buffer_pos, *error_handler, iterator, csv_file_scan, lines_read, sniffing,
-             buffer_manager->GetFilePath(), scanner_idx_p, used_unstrictness),
+	         iterator.pos.buffer_pos, *error_handler, iterator, csv_file_scan, lines_read, sniffing,
+	         buffer_manager->GetFilePath(), scanner_idx_p, used_unstrictness),
       start_pos(0), can_suspend(can_suspend_p) {
 	if (scanner_idx == 0 && csv_file_scan) {
 		lines_read += csv_file_scan->skipped_rows;
@@ -1245,8 +1245,8 @@ StringValueScanner::StringValueScanner(const shared_ptr<CSVBufferManager> &buffe
                                        const CSVIterator &boundary)
     : BaseScanner(buffer_manager, state_machine, error_handler, false, nullptr, boundary), scanner_idx(0),
       result(states, *state_machine, cur_buffer_handle, Allocator::DefaultAllocator(), result_size,
-             iterator.pos.buffer_pos, *error_handler, iterator, csv_file_scan, lines_read, sniffing,
-             buffer_manager->GetFilePath(), 0, used_unstrictness),
+	         iterator.pos.buffer_pos, *error_handler, iterator, csv_file_scan, lines_read, sniffing,
+	         buffer_manager->GetFilePath(), 0, used_unstrictness),
       start_pos(0), can_suspend(false) {
 	if (scanner_idx == 0 && csv_file_scan) {
 		lines_read += csv_file_scan->skipped_rows;
@@ -1384,8 +1384,8 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 						}
 						auto csv_error =
 						    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg, file_col_idx,
-						                        borked_line, lines_per_batch, row_byte_pos, optional_idx::Invalid(),
-						                        result_vector.GetType().id(), result.path);
+							                    borked_line, lines_per_batch, row_byte_pos, optional_idx::Invalid(),
+							                    result_vector.GetType().id(), result.path);
 						error_handler->Error(csv_error);
 					}
 				}
@@ -1414,10 +1414,10 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 							FullLinePosition::SanitizeError(error_msg);
 							auto csv_error =
 							    CSVError::CastError(state_machine->options, names[file_col_idx], error_msg,
-							                        file_col_idx, borked_line, lines_per_batch,
-							                        result.line_positions_per_row[line_error].begin.GetGlobalPosition(
+								                    file_col_idx, borked_line, lines_per_batch,
+								                    result.line_positions_per_row[line_error].begin.GetGlobalPosition(
 							                            result.result_size, first_nl),
-							                        optional_idx::Invalid(), result_vector.GetType().id(), result.path);
+								                    optional_idx::Invalid(), result_vector.GetType().id(), result.path);
 							error_handler->Error(csv_error);
 						}
 					}
@@ -1828,7 +1828,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 				const bool empty_line_follows =
 				    buffer_handle_ptr[iterator.pos.buffer_pos] == '\r' &&
 				    (carriage_return_ends_row || (iterator.pos.buffer_pos + 1 < cur_buffer_handle->actual_size &&
-				                                  buffer_handle_ptr[iterator.pos.buffer_pos + 1] == '\n'));
+					                              buffer_handle_ptr[iterator.pos.buffer_pos + 1] == '\n'));
 				if (empty_line_follows) {
 					// an empty line behind the pair is read here, the next scanner starts behind the first row end
 					state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
@@ -2112,7 +2112,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 	if (result.embedded_quote_fields && !empty_line) {
 		result.UpdateUnitsBeforeField(over_buffer_string.c_str(), over_buffer_string.size() >= tail_extra_bytes
 		                                                              ? over_buffer_string.size() - tail_extra_bytes
-		                                                              : 0);
+																	  : 0);
 	}
 	if (states.NewRow() && !states.IsNotSet()) {
 		if (result.IsCommentSet(result)) {
@@ -2219,7 +2219,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 				const idx_t field_start = result.last_position.buffer_pos;
 				result.final_terminator_size =
 				    FinalTerminatorSize(result.buffer_ptr + field_start,
-				                        previous_buffer_handle->actual_size - field_start, result.state_machine);
+					                    previous_buffer_handle->actual_size - field_start, result.state_machine);
 			}
 			result.AddRow(result, previous_buffer_handle->actual_size);
 		}

@@ -4,7 +4,9 @@ SortIncludes: false
 TabWidth: 4
 IndentWidth: 4
 ColumnLimit: 120
-AllowShortFunctionsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: None
+InsertNewlineAtEOF: true
+LineEnding: LF
 ---
 UseTab: ForIndentation
 DerivePointerAlignment: false
@@ -12,22 +14,45 @@ PointerAlignment: Right
 AlignConsecutiveMacros: true
 AlignTrailingComments: true
 AllowAllArgumentsOnNextLine: true
-AllowAllConstructorInitializersOnNextLine: true
+PackConstructorInitializers: BinPack
 AllowAllParametersOfDeclarationOnNextLine: true
-AlignAfterOpenBracket: Align
+AlignAfterOpenBracket: true
 SpaceBeforeCpp11BracedList: true
 SpaceBeforeCtorInitializerColon: true
 SpaceBeforeInheritanceColon: true
-SpacesInAngles: false
-SpacesInCStyleCastParentheses: false
-SpacesInConditionalStatement: false
+SpacesInAngles: Never
+SpacesInParens: Never
 AllowShortLambdasOnASingleLine: Inline
 AllowShortLoopsOnASingleLine: false
-AlwaysBreakTemplateDeclarations: Yes
+BreakTemplateDeclarations: Yes
 IncludeBlocks: Regroup
 Language: Cpp
 AccessModifierOffset: -4
-KeepEmptyLinesAtTheStartOfBlocks: false
+KeepEmptyLines:
+  AtStartOfBlock: false
+---
+UseTab: ForIndentation
+DerivePointerAlignment: false
+PointerAlignment: Right
+AlignConsecutiveMacros: true
+AlignTrailingComments: true
+AllowAllArgumentsOnNextLine: true
+PackConstructorInitializers: BinPack
+AllowAllParametersOfDeclarationOnNextLine: true
+AlignAfterOpenBracket: true
+SpaceBeforeCpp11BracedList: true
+SpaceBeforeCtorInitializerColon: true
+SpaceBeforeInheritanceColon: true
+SpacesInAngles: Never
+SpacesInParens: Never
+AllowShortLambdasOnASingleLine: Inline
+AllowShortLoopsOnASingleLine: false
+BreakTemplateDeclarations: Yes
+IncludeBlocks: Regroup
+Language: C
+AccessModifierOffset: -4
+KeepEmptyLines:
+  AtStartOfBlock: false
 ---
 Language: Java
 SpaceAfterCStyleCast: true

@@ -49,11 +49,11 @@ TEST_CASE("Value::MAP over entries checks keys of the key type", "[value]") {
 	    std::exception, MapError(DUPLICATE_KEY));
 	REQUIRE_THROWS_MATCHES(
 	    IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")), MapEntry(Value(LogicalType::INTEGER), Value("b")),
-	                   MapEntry(Value::INTEGER(1), Value("c"))}),
+		               MapEntry(Value::INTEGER(1), Value("c"))}),
 	    std::exception, MapError(NULL_KEY));
 	REQUIRE_THROWS_MATCHES(
 	    IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")), MapEntry(Value::INTEGER(1), Value("b")),
-	                   MapEntry(Value(LogicalType::INTEGER), Value("c"))}),
+		               MapEntry(Value(LogicalType::INTEGER), Value("c"))}),
 	    std::exception, MapError(DUPLICATE_KEY));
 }
 
@@ -73,11 +73,11 @@ TEST_CASE("Value::MAP over entries checks the cast keys if a key has another typ
 	// the keys to cast are the first or the last of the list
 	REQUIRE_THROWS_MATCHES(
 	    IntegerKeyMap({MapEntry(Value::DOUBLE(1.2), Value("a")), MapEntry(Value::DOUBLE(1.4), Value("b")),
-	                   MapEntry(Value::INTEGER(2), Value("c"))}),
+		               MapEntry(Value::INTEGER(2), Value("c"))}),
 	    std::exception, MapError(DUPLICATE_KEY));
 	REQUIRE_THROWS_MATCHES(
 	    IntegerKeyMap({MapEntry(Value::INTEGER(2), Value("a")), MapEntry(Value::DOUBLE(1.2), Value("b")),
-	                   MapEntry(Value::DOUBLE(1.4), Value("c"))}),
+		               MapEntry(Value::DOUBLE(1.4), Value("c"))}),
 	    std::exception, MapError(DUPLICATE_KEY));
 	// the first key of another type is the third, so two keys are entered into the set before it
 	REQUIRE_THROWS_MATCHES(IntegerKeyMap({MapEntry(Value::INTEGER(1), Value("a")),

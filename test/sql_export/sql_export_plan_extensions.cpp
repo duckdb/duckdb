@@ -99,8 +99,8 @@ TEST_CASE("Extension SQL reconstruction owns its result and preserves positional
 		    failure, LogicalPlanVerificationIssueCode::UNSUPPORTED_EXPRESSION,
 		    LogicalPlanVerificationPhase::EXPRESSION_EXPORT,
 		    LogicalPlanVerificationPath {LogicalPlanVerificationPathRoot::LOGICAL_PLAN,
-		                                 {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
-		                                  {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}});
+			                             {{LogicalPlanVerificationPathComponentType::OPERATOR_CHILD, 0},
+			                              {LogicalPlanVerificationPathComponentType::OPERATOR_EXPRESSION, 0}}});
 	}
 	DuckDB db;
 	Connection connection(db);

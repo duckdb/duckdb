@@ -237,7 +237,7 @@ static void CheckCompressionOrigins(ClientContext &context, LogicalOperator &pla
 			    bound_parameter_map_t parameters;
 			    auto copy = BinaryDeserializer::Deserialize<Expression>(stream, context, parameters);
 			    REQUIRE(CMUtils::GetExpressionType(copy->Cast<BoundFunctionExpression>()) ==
-			            CMUtils::GetExpressionType(expression));
+				        CMUtils::GetExpressionType(expression));
 		    });
 	});
 	for (auto &child : plan.children) {
@@ -781,18 +781,18 @@ TEST_CASE("Plans stay readable when an aggregate or window function changes its 
 	};
 	vector<Case> cases {
 	    {"SELECT g, changed_result(x) FROM t GROUP BY g ORDER BY g",
-	     "SELECT g, changed_result(x)::INTEGER FROM t GROUP BY g ORDER BY g"},
+		 "SELECT g, changed_result(x)::INTEGER FROM t GROUP BY g ORDER BY g"},
 	    {"SELECT changed_result(x) + 1 FROM t", "SELECT changed_result(x)::INTEGER + 1 FROM t"},
 	    {"SELECT g, sum(x), changed_result(x) FROM t GROUP BY g HAVING changed_result(x) > 3 ORDER BY g",
-	     "SELECT g, sum(x), changed_result(x)::INTEGER FROM t GROUP BY g HAVING changed_result(x)::INTEGER > 3 "
-	     "ORDER BY g"},
+		 "SELECT g, sum(x), changed_result(x)::INTEGER FROM t GROUP BY g HAVING changed_result(x)::INTEGER > 3 "
+		 "ORDER BY g"},
 	    {"SELECT g, changed_result(x), grouping(g) FROM t GROUP BY ROLLUP (g) ORDER BY ALL",
-	     "SELECT g, changed_result(x)::INTEGER, grouping(g) FROM t GROUP BY ROLLUP (g) ORDER BY ALL"},
+		 "SELECT g, changed_result(x)::INTEGER, grouping(g) FROM t GROUP BY ROLLUP (g) ORDER BY ALL"},
 	    {"SELECT g, x, changed_result(x) OVER (PARTITION BY g ORDER BY x) FROM t ORDER BY g, x",
-	     "SELECT g, x, CAST(changed_result(x) OVER (PARTITION BY g ORDER BY x) AS INTEGER) FROM t ORDER BY g, x"},
+		 "SELECT g, x, CAST(changed_result(x) OVER (PARTITION BY g ORDER BY x) AS INTEGER) FROM t ORDER BY g, x"},
 	    {"SELECT g, changed_result(changed_result(x)) OVER (ORDER BY g) FROM t GROUP BY g ORDER BY g",
-	     "SELECT g, CAST(changed_result(changed_result(x)::INTEGER) OVER (ORDER BY g) AS INTEGER) FROM t GROUP BY g "
-	     "ORDER BY g"}};
+		 "SELECT g, CAST(changed_result(changed_result(x)::INTEGER) OVER (ORDER BY g) AS INTEGER) FROM t GROUP BY g "
+		 "ORDER BY g"}};
 	for (auto &test_case : cases) {
 		CAPTURE(test_case.written);
 		Parser parser(*writer.context);

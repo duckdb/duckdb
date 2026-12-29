@@ -10,7 +10,7 @@ DictionaryCompressionCompressState::DictionaryCompressionCompressState(ColumnDat
           info.GetBlockManager().buffer_manager.GetBufferAllocator(),
           max_unique_count_across_all_segments * 2, // * 2 results in less linear probing, improving performance
           1 // maximum_target_capacity_p, 1 because we don't care about target for our use-case, as we
-            // only use PrimitiveDictionary for duplicate checks, and not for writing to any target
+		    // only use PrimitiveDictionary for duplicate checks, and not for writing to any target
       ) {
 	CreateEmptySegment();
 }

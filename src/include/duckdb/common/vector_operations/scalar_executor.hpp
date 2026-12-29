@@ -168,7 +168,7 @@ private:
 					for (; base_idx < next; base_idx++) {
 						result_data[base_idx] =
 						    adapter.Operation(result_validity, base_idx,
-						                      std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
+							                  std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
 					}
 				} else if (ValidityMask::NoneValid(validity_entry)) {
 					base_idx = next;
@@ -178,7 +178,7 @@ private:
 						if (ValidityMask::RowIsValid(validity_entry, base_idx - start)) {
 							result_data[base_idx] =
 							    adapter.Operation(result_validity, base_idx,
-							                      std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
+								                  std::get<Is>(input_data)[InputIndex<Is, CONSTANT_MASK>(base_idx)]...);
 						}
 					}
 				}

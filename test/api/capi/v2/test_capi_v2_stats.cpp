@@ -1058,8 +1058,8 @@ void MinMaxStatsCb(duckdb_v2_table_function_stats_info_handle info, duckdb_v2_co
 		g_mm.set_rc = SetStatsSpec(
 		    factory, result,
 		    Obj({{"child_stats", Tup({Obj({{"min", Int(20)}, {"max", Int(30)}, {"has_null", Bool(false)}}),
-		                              Obj({{"min", Str("apple")}, {"max", Str("pear")}, {"has_null", Bool(false)}})})},
-		         {"has_null", Bool(false)}}),
+			                          Obj({{"min", Str("apple")}, {"max", Str("pear")}, {"has_null", Bool(false)}})})},
+			     {"has_null", Bool(false)}}),
 		    err);
 		g_mm.result_text = StatsText(result);
 		return;
@@ -1717,118 +1717,118 @@ TEST_CASE("V2 stats: statistics of every kind round-trip through a value", "[cap
 	auto s_leaf = Obj({{"type", Str("VARCHAR")}, {"stats", Obj({{"min", Str("a")}, {"max", Str("c")}})}});
 	const RoundTrip cases[] = {
 	    {"DECIMAL(10, 2)", Obj({{"min", Dbl(1.5)}, {"max", Dbl(2.25)}, {"has_null", Bool(false)}}),
-	     "{'min': 1.50, 'max': 2.25, 'has_null': false, 'has_no_null': true}"},
+		 "{'min': 1.50, 'max': 2.25, 'has_null': false, 'has_no_null': true}"},
 	    {"DATE", Obj({{"min", Str("2024-01-01")}, {"max", Str("2024-12-31")}}),
-	     "{'min': 2024-01-01, 'max': 2024-12-31, 'has_null': true, 'has_no_null': true}"},
+		 "{'min': 2024-01-01, 'max': 2024-12-31, 'has_null': true, 'has_no_null': true}"},
 	    // a single bound is kept, but only rendered once both are known
 	    {"DOUBLE", Obj({{"max", Dbl(1.5)}}), "{'has_null': true, 'has_no_null': true}"},
 	    {"VARCHAR",
-	     Obj({{"min", Str("a")},
-	          {"max", Str("z")},
-	          {"has_unicode", Bool(false)},
-	          {"min_string_length", Int(1)},
-	          {"max_string_length", Int(8)},
-	          {"total_string_length", Int(1234)}}),
-	     "{'min': a, 'max': z, 'has_unicode': false, 'min_string_length': 1, 'max_string_length': 8, "
-	     "'total_string_length': 1234, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"min", Str("a")},
+		      {"max", Str("z")},
+		      {"has_unicode", Bool(false)},
+		      {"min_string_length", Int(1)},
+		      {"max_string_length", Int(8)},
+		      {"total_string_length", Int(1234)}}),
+		 "{'min': a, 'max': z, 'has_unicode': false, 'min_string_length': 1, 'max_string_length': 8, "
+		 "'total_string_length': 1234, 'has_null': true, 'has_no_null': true}"},
 	    // a backslash in a string bound is a character
 	    {"VARCHAR", Obj({{"min", Str("C:\\temp")}, {"max", Str("a\\x41")}}),
-	     "{'min': 'C:\\\\temp', 'max': 'a\\\\x41', 'has_unicode': true, 'has_null': true, 'has_no_null': true}"},
+		 "{'min': 'C:\\\\temp', 'max': 'a\\\\x41', 'has_unicode': true, 'has_null': true, 'has_no_null': true}"},
 	    {"INTEGER[]",
-	     Obj({{"child_stats", Obj({{"min", Int(1)}, {"max", Int(3)}, {"has_null", Bool(false)}})},
-	          {"has_null", Bool(false)}}),
-	     "{'child_stats': {'min': 1, 'max': 3, 'has_null': false, 'has_no_null': true}, 'has_null': false, "
-	     "'has_no_null': true}"},
+		 Obj({{"child_stats", Obj({{"min", Int(1)}, {"max", Int(3)}, {"has_null", Bool(false)}})},
+		      {"has_null", Bool(false)}}),
+		 "{'child_stats': {'min': 1, 'max': 3, 'has_null': false, 'has_no_null': true}, 'has_null': false, "
+		 "'has_no_null': true}"},
 	    // list lengths are statistics of the list itself, beside the statistics of its elements
 	    {"INTEGER[]",
-	     Obj({{"min_list_length", Int(0)},
-	          {"max_list_length", Int(4)},
-	          {"total_list_length", Int(17)},
-	          {"child_stats", Obj({{"min", Int(1)}, {"max", Int(3)}})}}),
-	     "{'min_list_length': 0, 'max_list_length': 4, 'total_list_length': 17, 'child_stats': {'min': 1, 'max': 3, "
-	     "'has_null': true, 'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"min_list_length", Int(0)},
+		      {"max_list_length", Int(4)},
+		      {"total_list_length", Int(17)},
+		      {"child_stats", Obj({{"min", Int(1)}, {"max", Int(3)}})}}),
+		 "{'min_list_length': 0, 'max_list_length': 4, 'total_list_length': 17, 'child_stats': {'min': 1, 'max': 3, "
+		 "'has_null': true, 'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
 	    // a single length bound is kept as well
 	    {"VARCHAR[]", Obj({{"max_list_length", Int(2)}}),
-	     "{'max_list_length': 2, 'child_stats': {'has_unicode': true, 'has_null': true, 'has_no_null': true}, "
-	     "'has_null': true, 'has_no_null': true}"},
+		 "{'max_list_length': 2, 'child_stats': {'has_unicode': true, 'has_null': true, 'has_no_null': true}, "
+		 "'has_null': true, 'has_no_null': true}"},
 	    {"INTEGER[2]", Obj({{"child_stats", Obj({{"min", Int(1)}, {"max", Int(3)}})}}),
-	     "{'child_stats': {'min': 1, 'max': 3, 'has_null': true, 'has_no_null': true}, 'has_null': true, "
-	     "'has_no_null': true}"},
+		 "{'child_stats': {'min': 1, 'max': 3, 'has_null': true, 'has_no_null': true}, 'has_null': true, "
+		 "'has_no_null': true}"},
 	    {"STRUCT(a INTEGER, b VARCHAR)",
-	     Obj({{"child_stats", Obj({{"b", Obj({{"min", Str("d")}, {"max", Str("m")}, {"has_null", Bool(false)}})}})}}),
-	     "{'child_stats': {'a': {'has_null': true, 'has_no_null': true}, 'b': {'min': d, 'max': m, 'has_unicode': "
-	     "true, "
-	     "'has_null': false, 'has_no_null': true}}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats", Obj({{"b", Obj({{"min", Str("d")}, {"max", Str("m")}, {"has_null", Bool(false)}})}})}}),
+		 "{'child_stats': {'a': {'has_null': true, 'has_no_null': true}, 'b': {'min': d, 'max': m, 'has_unicode': "
+		 "true, "
+		 "'has_null': false, 'has_no_null': true}}, 'has_null': true, 'has_no_null': true}"},
 	    // a NULL child leaves that field's statistics unchanged
 	    {"STRUCT(a INTEGER, b VARCHAR)",
-	     Obj({{"child_stats", Obj({{"a", Null()}, {"b", Obj({{"min", Str("d")}, {"max", Str("m")}})}})}}),
-	     "{'child_stats': {'a': {'has_null': true, 'has_no_null': true}, 'b': {'min': d, 'max': m, 'has_unicode': "
-	     "true, "
-	     "'has_null': true, 'has_no_null': true}}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats", Obj({{"a", Null()}, {"b", Obj({{"min", Str("d")}, {"max", Str("m")}})}})}}),
+		 "{'child_stats': {'a': {'has_null': true, 'has_no_null': true}, 'b': {'min': d, 'max': m, 'has_unicode': "
+		 "true, "
+		 "'has_null': true, 'has_no_null': true}}, 'has_null': true, 'has_no_null': true}"},
 	    {"MAP(VARCHAR, INTEGER)",
-	     Obj({{"child_stats", Obj({{"child_stats", Obj({{"value", Obj({{"min", Int(0)}, {"max", Int(7)}})}})}})}}),
-	     "{'child_stats': {'child_stats': {'key': {'has_unicode': true, 'has_null': true, 'has_no_null': true}, "
-	     "'value': {'min': 0, 'max': 7, 'has_null': true, 'has_no_null': true}}, 'has_null': true, "
-	     "'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats", Obj({{"child_stats", Obj({{"value", Obj({{"min", Int(0)}, {"max", Int(7)}})}})}})}}),
+		 "{'child_stats': {'child_stats': {'key': {'has_unicode': true, 'has_null': true, 'has_no_null': true}, "
+		 "'value': {'min': 0, 'max': 7, 'has_null': true, 'has_no_null': true}}, 'has_null': true, "
+		 "'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
 	    // the elements of a TUPLE are positional: a TUPLE of statistics, a NULL element leaving one unchanged
 	    {"TUPLE(INTEGER, VARCHAR)",
-	     Obj({{"child_stats", Tup({Obj({{"min", Int(1)}, {"max", Int(9)}, {"has_null", Bool(false)}}),
-	                               Obj({{"min", Str("d")}, {"max", Str("m")}})})}}),
-	     "{'child_stats': ({'min': 1, 'max': 9, 'has_null': false, 'has_no_null': true}, {'min': d, 'max': m, "
-	     "'has_unicode': true, 'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats", Tup({Obj({{"min", Int(1)}, {"max", Int(9)}, {"has_null", Bool(false)}}),
+		                           Obj({{"min", Str("d")}, {"max", Str("m")}})})}}),
+		 "{'child_stats': ({'min': 1, 'max': 9, 'has_null': false, 'has_no_null': true}, {'min': d, 'max': m, "
+		 "'has_unicode': true, 'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
 	    {"TUPLE(INTEGER, VARCHAR)", Obj({{"child_stats", Tup({Null(), Obj({{"min", Str("d")}, {"max", Str("m")}})})}}),
-	     "{'child_stats': ({'has_null': true, 'has_no_null': true}, {'min': d, 'max': m, 'has_unicode': true, "
-	     "'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
+		 "{'child_stats': ({'has_null': true, 'has_no_null': true}, {'min': d, 'max': m, 'has_unicode': true, "
+		 "'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
 	    // a LIST of statistics is positional as well (stats() renders the elements as an array)
 	    {"TUPLE(INTEGER, INTEGER)",
-	     Obj({{"child_stats",
-	           Arr({Obj({{"min", Int(2)}, {"max", Int(3)}}), Obj({{"min", Int(5)}, {"max", Int(6)}})})}}),
-	     "{'child_stats': ({'min': 2, 'max': 3, 'has_null': true, 'has_no_null': true}, {'min': 5, 'max': 6, "
-	     "'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats",
+		       Arr({Obj({{"min", Int(2)}, {"max", Int(3)}}), Obj({{"min", Int(5)}, {"max", Int(6)}})})}}),
+		 "{'child_stats': ({'min': 2, 'max': 3, 'has_null': true, 'has_no_null': true}, {'min': 5, 'max': 6, "
+		 "'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}"},
 	    // a TUPLE inside a STRUCT, and a LIST of single-element TUPLEs
 	    {"STRUCT(a TUPLE(INTEGER, DOUBLE))",
-	     Obj({{"child_stats",
-	           Obj({{"a", Obj({{"child_stats", Tup({Obj({{"min", Int(1)}, {"max", Int(2)}}), Null()})}})}})}}),
-	     "{'child_stats': {'a': {'child_stats': ({'min': 1, 'max': 2, 'has_null': true, 'has_no_null': true}, "
-	     "{'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}}, 'has_null': true, "
-	     "'has_no_null': true}"},
+		 Obj({{"child_stats",
+		       Obj({{"a", Obj({{"child_stats", Tup({Obj({{"min", Int(1)}, {"max", Int(2)}}), Null()})}})}})}}),
+		 "{'child_stats': {'a': {'child_stats': ({'min': 1, 'max': 2, 'has_null': true, 'has_no_null': true}, "
+		 "{'has_null': true, 'has_no_null': true}), 'has_null': true, 'has_no_null': true}}, 'has_null': true, "
+		 "'has_no_null': true}"},
 	    {"TUPLE(INTEGER)[]",
-	     Obj({{"child_stats",
-	           Obj({{"child_stats", Tup({Obj({{"min", Int(4)}, {"max", Int(8)}, {"has_null", Bool(false)}})})}})}}),
-	     "{'child_stats': {'child_stats': ({'min': 4, 'max': 8, 'has_null': false, 'has_no_null': true},), "
-	     "'has_null': true, 'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"child_stats",
+		       Obj({{"child_stats", Tup({Obj({{"min", Int(4)}, {"max", Int(8)}, {"has_null", Bool(false)}})})}})}}),
+		 "{'child_stats': {'child_stats': ({'min': 4, 'max': 8, 'has_null': false, 'has_no_null': true},), "
+		 "'has_null': true, 'has_no_null': true}, 'has_null': true, 'has_no_null': true}"},
 	    {"GEOMETRY",
-	     Obj({{"extent", Obj({{"x_min", Int(0)},
-	                          {"x_max", Int(10)},
-	                          {"y_min", Int(-5)},
-	                          {"y_max", Int(5)},
-	                          {"z_min", Int(1)},
-	                          {"z_max", Int(2)}})},
-	          {"types", Arr({Str("point"), Str("polygon_z")})},
-	          {"has_empty_geom", Bool(false)},
-	          {"has_empty_part", Bool(false)}}),
-	     "{'extent': {'x_min': 0.0, 'x_max': 10.0, 'y_min': -5.0, 'y_max': 5.0, 'z_min': 1.0, 'z_max': 2.0}, "
-	     "'types': [point, polygon_z], 'has_empty_geom': false, 'has_non_empty_geom': true, 'has_empty_part': false, "
-	     "'has_non_empty_part': true, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"extent", Obj({{"x_min", Int(0)},
+		                      {"x_max", Int(10)},
+		                      {"y_min", Int(-5)},
+		                      {"y_max", Int(5)},
+		                      {"z_min", Int(1)},
+		                      {"z_max", Int(2)}})},
+		      {"types", Arr({Str("point"), Str("polygon_z")})},
+		      {"has_empty_geom", Bool(false)},
+		      {"has_empty_part", Bool(false)}}),
+		 "{'extent': {'x_min': 0.0, 'x_max': 10.0, 'y_min': -5.0, 'y_max': 5.0, 'z_min': 1.0, 'z_max': 2.0}, "
+		 "'types': [point, polygon_z], 'has_empty_geom': false, 'has_non_empty_geom': true, 'has_empty_part': false, "
+		 "'has_non_empty_part': true, 'has_null': true, 'has_no_null': true}"},
 	    {"VARIANT", Obj({{"shredding_state", Str("NOT_SHREDDED")}}),
-	     "{'shredding_state': NOT_SHREDDED, 'has_null': true, 'has_no_null': true}"},
+		 "{'shredding_state': NOT_SHREDDED, 'has_null': true, 'has_no_null': true}"},
 	    // a list of objects whose field n is a BIGINT throughout
 	    {"VARIANT",
-	     Obj({{"shredding_state", Str("SHREDDED")}, {"fully_shredded", Obj({{"child_stats", Obj({{"n", n_leaf}})}})}}),
-	     "{'shredding_state': SHREDDED, 'fully_shredded': {'child_stats': {'n': {'type': BIGINT, 'stats': {'min': 1, "
-	     "'max': 9, 'has_null': false, 'has_no_null': true}}}}, 'has_null': true, 'has_no_null': true}"},
+		 Obj({{"shredding_state", Str("SHREDDED")}, {"fully_shredded", Obj({{"child_stats", Obj({{"n", n_leaf}})}})}}),
+		 "{'shredding_state': SHREDDED, 'fully_shredded': {'child_stats': {'n': {'type': BIGINT, 'stats': {'min': 1, "
+		 "'max': 9, 'has_null': false, 'has_no_null': true}}}}, 'has_null': true, 'has_no_null': true}"},
 	    // a list of objects whose field s is a VARCHAR for some values, with others in the generic layout
 	    {"VARIANT",
-	     Obj({{"shredding_state", Str("SHREDDED")},
-	          {"partially_shredded", Obj({{"child_stats", Obj({{"s", s_leaf}})}})}}),
-	     "{'shredding_state': SHREDDED, 'partially_shredded': {'child_stats': {'s': {'type': VARCHAR, 'stats': "
-	     "{'min': a, 'max': c, 'has_unicode': true, 'has_null': true, 'has_no_null': true}}}}, 'has_null': true, "
-	     "'has_no_null': true}"},
+		 Obj({{"shredding_state", Str("SHREDDED")},
+		      {"partially_shredded", Obj({{"child_stats", Obj({{"s", s_leaf}})}})}}),
+		 "{'shredding_state': SHREDDED, 'partially_shredded': {'child_stats': {'s': {'type': VARCHAR, 'stats': "
+		 "{'min': a, 'max': c, 'has_unicode': true, 'has_null': true, 'has_no_null': true}}}}, 'has_null': true, "
+		 "'has_no_null': true}"},
 	    // objects whose fields are named type and stats: their values are nodes, not a type name
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"type", s_leaf}, {"stats", n_leaf}})}}),
-	     "{'shredding_state': SHREDDED, 'fully_shredded': {'stats': {'type': BIGINT, 'stats': {'min': 1, 'max': 9, "
-	     "'has_null': false, 'has_no_null': true}}, 'type': {'type': VARCHAR, 'stats': {'min': a, 'max': c, "
-	     "'has_unicode': true, 'has_null': true, 'has_no_null': true}}}, 'has_null': true, 'has_no_null': true}"},
+		 "{'shredding_state': SHREDDED, 'fully_shredded': {'stats': {'type': BIGINT, 'stats': {'min': 1, 'max': 9, "
+		 "'has_null': false, 'has_no_null': true}}, 'type': {'type': VARCHAR, 'stats': {'min': a, 'max': c, "
+		 "'has_unicode': true, 'has_null': true, 'has_no_null': true}}}, 'has_null': true, 'has_no_null': true}"},
 	};
 	for (auto &test : cases) {
 		auto stats = StatsOfText(fx.factory, test.type, nullptr);
@@ -1879,15 +1879,15 @@ TEST_CASE("V2 stats: statistics of every kind round-trip through a value", "[cap
 	    {"INTEGER[]", Obj({{"total_list_length", Int(-1)}}), "'total_list_length'"},
 	    {"STRUCT(a INTEGER)", Obj({{"child_stats", Obj({{"b", Obj({{"min", Int(1)}})}})}}), "'child_stats.b'"},
 	    {"STRUCT(a INTEGER)", Obj({{"child_stats", Obj({{"a", Obj({{"min", Int(1)}, {"other", Int(2)}})}})}}),
-	     "'child_stats.a.other'"},
+		 "'child_stats.a.other'"},
 	    // a TUPLE takes one statistics struct per element, by position
 	    {"TUPLE(INTEGER, VARCHAR)", Obj({{"child_stats", Tup({Obj({{"min", Int(1)}})})}}), "'child_stats'"},
 	    {"TUPLE(INTEGER, VARCHAR)", Obj({{"child_stats", Int(5)}}), "'child_stats'"},
 	    {"TUPLE(INTEGER, VARCHAR)", Obj({{"child_stats", Obj({{"element1", Obj({{"min", Int(1)}})}})}}),
-	     "'child_stats'"},
+		 "'child_stats'"},
 	    {"TUPLE(INTEGER, VARCHAR)",
-	     Obj({{"child_stats", Tup({Obj({{"min", Int(1)}}), Obj({{"min", Str("a")}, {"other", Int(2)}})})}}),
-	     "'child_stats.element2.other'"},
+		 Obj({{"child_stats", Tup({Obj({{"min", Int(1)}}), Obj({{"min", Str("a")}, {"other", Int(2)}})})}}),
+		 "'child_stats.element2.other'"},
 	    {"DATE", Obj({{"min", Str("2024-01-01")}, {"max", Int(20241231)}}), "'max'"},
 	    {"GEOMETRY", Obj({{"extent", Obj({{"x_min", Str("left")}})}}), "'extent.x_min'"},
 	    {"GEOMETRY", Obj({{"extent", Obj({{"w_min", Int(1)}})}}), "'extent.w_min'"},
@@ -1895,19 +1895,19 @@ TEST_CASE("V2 stats: statistics of every kind round-trip through a value", "[cap
 	    {"GEOMETRY", Obj({{"types", Str("point")}}), "'types'"},
 	    {"VARIANT", Obj({{"shredding_state", Str("SOMEWHAT")}}), "'shredding_state'"},
 	    {"VARIANT", Obj({{"shredding_state", Str("NOT_SHREDDED")}, {"fully_shredded", empty_int_leaf}}),
-	     "'fully_shredded'"},
+		 "'fully_shredded'"},
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"type", Str("NOSUCHTYPE")}, {"stats", Obj({})}})}}),
-	     "'fully_shredded.type'"},
+		 "'fully_shredded.type'"},
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"type", Str("VARIANT")}, {"stats", Obj({})}})}}),
-	     "'fully_shredded.type'"},
+		 "'fully_shredded.type'"},
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"type", Str("INTEGER")}, {"stats", Obj({{"min", Str("x")}})}})}}),
-	     "'fully_shredded.stats.min'"},
+		 "'fully_shredded.stats.min'"},
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"x", Obj({{"type", Str("INTEGER")}})}})}}), "'fully_shredded.x"},
 	    {"VARIANT", Obj({{"fully_shredded", Obj({})}}), "'fully_shredded'"},
 	    // a NULL node describes nothing, so the tree is empty
 	    {"VARIANT", Obj({{"fully_shredded", Obj({{"x", Null()}})}}), "'fully_shredded'"},
 	    {"VARIANT", Obj({{"fully_shredded", empty_int_leaf}, {"partially_shredded", empty_int_leaf}}),
-	     "'partially_shredded'"},
+		 "'partially_shredded'"},
 	};
 	for (auto &test : malformed) {
 		auto stats = StatsOfText(fx.factory, test.type, nullptr);
@@ -1937,13 +1937,13 @@ TEST_CASE("V2 stats: the output of stats() sets the statistics it shows", "[capi
 	};
 	const Shown cases[] = {
 	    {"r", "TUPLE(INTEGER, VARCHAR)",
-	     "{'child_stats': ({'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true}, {'min': x0, 'max': x9, "
-	     "'has_unicode': false, 'min_string_length': 2, 'max_string_length': 2, 'total_string_length': 20, "
-	     "'has_null': false, 'has_no_null': true}), 'has_null': false, 'has_no_null': true}"},
+		 "{'child_stats': ({'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true}, {'min': x0, 'max': x9, "
+		 "'has_unicode': false, 'min_string_length': 2, 'max_string_length': 2, 'total_string_length': 20, "
+		 "'has_null': false, 'has_no_null': true}), 'has_null': false, 'has_no_null': true}"},
 	    {"s", "STRUCT(n INTEGER, p TUPLE(INTEGER))",
-	     "{'child_stats': {'n': {'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true}, 'p': {'child_stats': "
-	     "({'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true},), 'has_null': false, 'has_no_null': true}}, "
-	     "'has_null': false, 'has_no_null': true}"},
+		 "{'child_stats': {'n': {'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true}, 'p': {'child_stats': "
+		 "({'min': 0, 'max': 9, 'has_null': false, 'has_no_null': true},), 'has_null': false, 'has_no_null': true}}, "
+		 "'has_null': false, 'has_no_null': true}"},
 	};
 	for (auto &test : cases) {
 		auto shown = StatsQueryValue(fx.conn, std::string("SELECT stats(") + test.column + ") FROM pairs LIMIT 1");

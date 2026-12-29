@@ -192,7 +192,7 @@ TEST_CASE("Bound expression SQL export reconstructs registered casts", "[sql_exp
 	         {LogicalType::ARRAY(LogicalType::INTEGER, 2), LogicalType::ARRAY(LogicalType::BIGINT, 2)},
 	         {LogicalType::STRUCT({{"v", LogicalType::INTEGER}}), LogicalType::STRUCT({{"v", LogicalType::BIGINT}})},
 	         {LogicalType::MAP(LogicalType::VARCHAR, LogicalType::INTEGER),
-	          LogicalType::MAP(LogicalType::VARCHAR, LogicalType::BIGINT)},
+			  LogicalType::MAP(LogicalType::VARCHAR, LogicalType::BIGINT)},
 	         {LogicalType::UNION({{"v", LogicalType::INTEGER}}), LogicalType::UNION({{"v", LogicalType::BIGINT}})}}) {
 		INFO(nested_types.first.ToString());
 		auto nested = DefaultCast(Constant(Value(nested_types.first)), nested_types.second);
@@ -308,8 +308,8 @@ TEST_CASE("Bound expression SQL export drops plan-local table filter hints",
           "[sql_export][bound_expression_sql_export]") {
 	auto filter = CreateOptionalFilterExpression(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
 	    LogicalType::INTEGER);
 	BoundExpressionSQLExportContext standalone;
 	REQUIRE(BoundExpressionSQLExporter::Export(*filter, standalone).HasError());
@@ -321,16 +321,16 @@ TEST_CASE("Bound expression SQL export drops plan-local table filter hints",
 	REQUIRE(exported.GetValue()->Equals(*ConstantExpression::Boolean(true)));
 	auto mapped = ExpressionFilter::CreateOptionalFilter(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 1ULL)),
 	    vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
 	auto mapped_export = BoundExpressionSQLExporter::Export(*mapped->expr, plan_context);
 	REQUIRE(mapped_export.IsSuccess());
 	REQUIRE(mapped_export.GetValue()->Equals(*ConstantExpression::Boolean(true)));
 	auto adaptive = CreateSelectivityOptionalFilterExpression(
 	    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHAN,
-	                                      make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
-	                                      make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
+		                                  make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+		                                  make_uniq<BoundConstantExpression>(Value::INTEGER(10))),
 	    LogicalType::INTEGER, 0.9f, 6);
 	REQUIRE(BoundExpressionSQLExporter::Export(*adaptive, standalone).HasError());
 	auto adaptive_export = BoundExpressionSQLExporter::Export(*adaptive, plan_context);
@@ -352,7 +352,7 @@ TEST_CASE("Bound expression SQL export rejects repeated volatile exclusive BETWE
 	REQUIRE(random_expression);
 	auto volatile_between =
 	    BoundBetweenExpression::Create(*connection.context, random_expression->Copy(), Constant(Value::DOUBLE(0)),
-	                                   Constant(Value::DOUBLE(1)), false, false);
+		                               Constant(Value::DOUBLE(1)), false, false);
 	BoundExpressionSQLExportContext empty_context;
 	auto volatile_result = BoundExpressionSQLExporter::Export(*volatile_between, empty_context);
 	REQUIRE(volatile_result.HasError());

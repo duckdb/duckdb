@@ -346,8 +346,8 @@ TEST_CASE("Stable C++API: VARIANT reader and writer keep the elements of a mixed
 	REQUIRE(same == std::vector<std::string> {"true", "true", "true"});
 	auto copied = CollectText(
 	    conn.Execute("SELECT variant_extract(variant_extract(variant_extract(variant_copy(v), 1), 2), 'A')::VARCHAR "
-	                 "FROM " +
-	                 values + " WHERE i = 2"));
+		             "FROM " +
+		             values + " WHERE i = 2"));
 	REQUIRE(copied == std::vector<std::string> {"2"});
 
 	auto result = conn.Execute("SELECT [1::VARIANT, variant_empty_key(3)]::VARIANT");

@@ -1589,7 +1589,7 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 					}
 					rewritten_conditions[cond_idx] =
 					    JoinCondition(rewritten_conditions[cond_idx].LeftReference()->Copy(),
-					                  rewritten_conditions[cond_idx].RightReference()->Copy(), final_comparison);
+						              rewritten_conditions[cond_idx].RightReference()->Copy(), final_comparison);
 				}
 				found = true;
 				break;
@@ -2385,7 +2385,7 @@ DelimJoinCTERewriter::MaterializeDelimJoinAsCTE(unique_ptr<LogicalOperator> &pla
 	auto dedup_cte_child = std::move(plan);
 	auto dedup_cte =
 	    make_uniq<LogicalMaterializedCTE>(dedup_cte_name, dedup_cte_index, dedup_types.size(), std::move(dedup),
-	                                      std::move(dedup_cte_child), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+		                                  std::move(dedup_cte_child), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
 	if (can_restrict_input && join.join_type == JoinType::MARK) {
 		result.mark_domain = dedup_cte.get();
 	}
@@ -2478,7 +2478,7 @@ DelimJoinCTERewriter::RewriteResult DelimJoinCTERewriter::RewriteDelimJoinsToCTE
 		}
 		auto materialized =
 		    MaterializeDelimJoinAsCTE(plan, rewrite_root, null_rejecting_filter_above, preserve_evidence_side,
-		                              preserve_nested_evidence_side, input_domain);
+			                          preserve_nested_evidence_side, input_domain);
 		result.mark_domain = materialized.mark_domain;
 		for (auto &replacement : materialized.replacements.ScopedToBoundary(plan->GetColumnBindings())) {
 			// a dedup-ref elimination edge can race an edge recorded by an enclosed materialization for the same

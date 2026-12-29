@@ -26,7 +26,7 @@ TupleDataCollection::TupleDataCollection(BufferManager &buffer_manager, shared_p
                                          MemoryTag tag_p, shared_ptr<ArenaAllocator> stl_allocator_p, Context &context)
     : scheduler(TaskScheduler::GetScheduler(buffer_manager.GetDatabase())),
       stl_allocator(stl_allocator_p ? std::move(stl_allocator_p)
-                                    : make_shared_ptr<ArenaAllocator>(buffer_manager.GetBufferAllocator())),
+	                                : make_shared_ptr<ArenaAllocator>(buffer_manager.GetBufferAllocator())),
       layout_ptr(std::move(layout_ptr_p)), layout(*layout_ptr), tag(tag_p),
       allocator(make_shared_ptr<TupleDataAllocator>(buffer_manager, layout_ptr, tag, stl_allocator, context)),
       segments(*stl_allocator), scatter_functions(*stl_allocator), gather_functions(*stl_allocator) {
@@ -36,7 +36,7 @@ TupleDataCollection::TupleDataCollection(BufferManager &buffer_manager, shared_p
 TupleDataCollection::TupleDataCollection(ClientContext &context, shared_ptr<TupleDataLayout> layout_ptr, MemoryTag tag,
                                          shared_ptr<ArenaAllocator> stl_allocator)
     : TupleDataCollection(BufferManager::GetBufferManager(context), std::move(layout_ptr), tag,
-                          std::move(stl_allocator), context) {
+	                      std::move(stl_allocator), context) {
 }
 
 TupleDataCollection::~TupleDataCollection() {

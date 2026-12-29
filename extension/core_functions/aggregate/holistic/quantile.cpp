@@ -930,7 +930,7 @@ struct ContinuousQuantileFunction {
 		auto &arguments = input.GetArguments();
 		auto impl =
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
-		                                                                           : function.GetArguments()[0]);
+			                                                                       : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
 		return BindQuantile(input);
 	}
@@ -964,7 +964,7 @@ struct ContinuousQuantileListFunction {
 		auto &arguments = input.GetArguments();
 		auto impl =
 		    GetAggregate(function.GetArguments()[0].id() == LogicalTypeId::DECIMAL ? arguments[0]->GetReturnType()
-		                                                                           : function.GetArguments()[0]);
+			                                                                       : function.GetArguments()[0]);
 		function.ReplaceImplementation(impl);
 		return BindQuantile(input);
 	}

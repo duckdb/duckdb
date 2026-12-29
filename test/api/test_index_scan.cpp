@@ -104,7 +104,7 @@ public:
 
 	explicit BucketIndex(CreateIndexInput &input)
 	    : BoundIndex(input.name, TYPE_NAME, input.constraint_type, input.column_ids, input.table_io_manager,
-	                 input.unbound_expressions, input.db),
+		             input.unbound_expressions, input.db),
 	      info(input.index_info) {
 		if (logical_types.size() != 1 || logical_types[0] != LogicalType::INTEGER) {
 			throw InvalidInputException("BUCKET indexes need one INTEGER key");

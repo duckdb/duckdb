@@ -19,7 +19,7 @@ duckdb::vector<duckdb::vector<Value>> VariantLayout(Connection &con, const strin
 		for (idx_t row = 0; row < chunk->size(); row++) {
 			rows.push_back(
 			    {VariantVector::GetKeys(variant).GetValue(row), VariantVector::GetChildren(variant).GetValue(row),
-			     VariantVector::GetValues(variant).GetValue(row), VariantVector::GetData(variant).GetValue(row)});
+				 VariantVector::GetValues(variant).GetValue(row), VariantVector::GetData(variant).GetValue(row)});
 		}
 	}
 	return rows;

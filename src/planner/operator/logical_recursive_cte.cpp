@@ -11,7 +11,7 @@ LogicalRecursiveCTE::LogicalRecursiveCTE(Identifier ctename_p, TableIndex table_
                                          bool union_all, vector<unique_ptr<Expression>> key_targets,
                                          unique_ptr<LogicalOperator> top, unique_ptr<LogicalOperator> bottom)
     : LogicalCTE(std::move(ctename_p), table_index, column_count, std::move(top), std::move(bottom),
-                 LogicalOperatorType::LOGICAL_RECURSIVE_CTE),
+	             LogicalOperatorType::LOGICAL_RECURSIVE_CTE),
       union_all(union_all), key_targets(std::move(key_targets)) {
 }
 

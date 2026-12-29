@@ -323,7 +323,7 @@ PhysicalWindow::PhysicalWindow(PhysicalPlan &physical_plan, ClientContext &conte
                                vector<unique_ptr<Expression>> select_list, idx_t estimated_cardinality,
                                optional_idx partition_limit)
     : PhysicalWindow(physical_plan, context, std::move(types), std::move(select_list), estimated_cardinality,
-                     vector<column_t>(), partition_limit) {
+	                 vector<column_t>(), partition_limit) {
 }
 
 unique_ptr<WindowExecutor> WindowExecutor::Factory(BoundWindowExpression &wexpr, ClientContext &client,

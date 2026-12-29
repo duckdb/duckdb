@@ -36,7 +36,7 @@ public:
 	    : SQLExportExtensionOperator(
 	          "sql_export_opaque_projection",
 	          {ColumnBinding(TableIndex(2001), ProjectionIndex(0)), ColumnBinding(TableIndex(2001), ProjectionIndex(1)),
-	           ColumnBinding(TableIndex(2001), ProjectionIndex(2))},
+			   ColumnBinding(TableIndex(2001), ProjectionIndex(2))},
 	          {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT}, {TableIndex(2001)}),
 	      physical_expressions(std::move(physical_expressions_p)) {
 	}
@@ -424,9 +424,9 @@ TEST_CASE("Owned chunk SQL export accounts for intrinsic SINGLE join errors",
 				    TableIndex(1002), vector<LogicalType> {LogicalType::BIGINT}, right->TakeCollection()));
 				join->conditions.emplace_back(
 				    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-				                                        ColumnBinding(TableIndex(1001), ProjectionIndex(0))),
+					                                    ColumnBinding(TableIndex(1001), ProjectionIndex(0))),
 				    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-				                                        ColumnBinding(TableIndex(1002), ProjectionIndex(0))),
+					                                    ColumnBinding(TableIndex(1002), ProjectionIndex(0))),
 				    ExpressionType::COMPARE_EQUAL);
 				join->ResolveOperatorTypes();
 				REQUIRE_FALSE(join->conditions[0].GetLHS().CanThrow());
@@ -516,9 +516,9 @@ TEST_CASE("Owned chunk SQL export preserves selected rows after a cross product"
 			connection.BeginTransaction();
 			unique_ptr<LogicalOperator> plan = make_uniq<LogicalCrossProduct>(
 			    make_uniq<LogicalColumnDataGet>(TableIndex(1001), vector<LogicalType> {LogicalType::BIGINT},
-			                                    std::move(left)),
+				                                std::move(left)),
 			    make_uniq<LogicalColumnDataGet>(TableIndex(1002), vector<LogicalType> {LogicalType::BIGINT},
-			                                    right->TakeCollection()));
+				                                right->TakeCollection()));
 			plan->ResolveOperatorTypes();
 			if (consumer == 2) {
 				plan = OrderValues(std::move(plan));

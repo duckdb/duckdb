@@ -12,7 +12,7 @@ ColumnRefExpression::ColumnRefExpression() : ParsedExpression(ExpressionType::CO
 
 ColumnRefExpression::ColumnRefExpression(Identifier column_name, Identifier table_name)
     : ColumnRefExpression(table_name.empty() ? vector<Identifier> {std::move(column_name)}
-                                             : vector<Identifier> {std::move(table_name), std::move(column_name)}) {
+	                                         : vector<Identifier> {std::move(table_name), std::move(column_name)}) {
 }
 
 ColumnRefExpression::ColumnRefExpression(Identifier column_name, const BindingAlias &alias)

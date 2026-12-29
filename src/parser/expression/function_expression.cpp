@@ -35,7 +35,7 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<u
                                        unique_ptr<ParsedExpression> filter, unique_ptr<OrderModifier> order_bys,
                                        bool distinct, bool is_operator, bool export_state_p)
     : FunctionExpression(QualifiedName(function_name), std::move(children_p), std::move(filter), std::move(order_bys),
-                         distinct, is_operator, export_state_p) {
+	                     distinct, is_operator, export_state_p) {
 }
 
 FunctionExpression::FunctionExpression(const QualifiedName &function_name, vector<FunctionArgument> children,
@@ -55,7 +55,7 @@ FunctionExpression::FunctionExpression(const Identifier &function_name, vector<F
                                        unique_ptr<ParsedExpression> filter, unique_ptr<OrderModifier> order_bys,
                                        bool distinct, bool is_operator, bool export_state)
     : FunctionExpression(QualifiedName(function_name), std::move(children), std::move(filter), std::move(order_bys),
-                         distinct, is_operator, export_state) {
+	                     distinct, is_operator, export_state) {
 }
 
 string FunctionExpression::ToString() const {

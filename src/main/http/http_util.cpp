@@ -619,7 +619,7 @@ unique_ptr<HTTPResponse> HTTPUtil::ExecuteRequestWithRetry(const std::function<u
 		    }
 		    response->url = request.url;
 		    return request.response_delivery.CallbackStopped() ? HTTPRetryDecision::Finish()
-		                                                       : GetRetryDecision(request, *response);
+			                                                   : GetRetryDecision(request, *response);
 	    },
 	    retry_cb);
 

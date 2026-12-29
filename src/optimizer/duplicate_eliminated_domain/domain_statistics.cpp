@@ -154,7 +154,7 @@ void DomainStatistics::Evaluate(Entry &entry) {
 			if (child.stats) {
 				result.key_production_work =
 				    DomainCostModel::EstimateDomainProductionWork(child.stats->cardinality.GetDouble(),
-				                                                  result.stats->cardinality.GetDouble()) +
+					                                              result.stats->cardinality.GetDouble()) +
 				    child.key_production_work;
 			}
 		}

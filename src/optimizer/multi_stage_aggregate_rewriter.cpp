@@ -218,7 +218,7 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 			first_children.push_back(AggregateRewriteHelper::CopyAndRebind(*child, input_replacements));
 			auto first_aggregate =
 			    function_binder.BindAggregateFunction(FirstFunctionGetter::GetFunction(child->GetReturnType()),
-			                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
+				                                      std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
 			value_binding = ColumnBinding(distinct_aggregate_index, ProjectionIndex(distinct_aggregates.size()));
 			distinct_aggregates.push_back(std::move(first_aggregate));
 		}
@@ -438,7 +438,7 @@ static BranchResult CreateRewriteBranch(Optimizer &optimizer, LogicalAggregate &
 				if (input_cte_index.IsValid()) {
 					sources.push_back(
 					    AggregateRewriteHelper::CreateCTERef(optimizer, TableIndex(input_cte_index.GetIndex()),
-					                                         input_types, input_names, input_bindings, replacements));
+						                                     input_types, input_names, input_bindings, replacements));
 				} else {
 					// The validation above guarantees that the input is moved exactly once when no CTE is needed.
 					sources.push_back(std::move(input)); // NOLINT(bugprone-use-after-move)
@@ -882,7 +882,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op) {
 	for (idx_t group_idx = 0; group_idx < aggr.groups.size(); group_idx++) {
 		projection_expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(),
-		                                        ColumnBinding(branches[0].table_index, ProjectionIndex(group_idx))));
+			                                    ColumnBinding(branches[0].table_index, ProjectionIndex(group_idx))));
 		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
 		    ColumnBinding(final_projection_index, ProjectionIndex(group_idx));
 	}

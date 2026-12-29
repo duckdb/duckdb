@@ -69,7 +69,7 @@ public:
 	TopKeyFilterState(ExecutionContext &context, const PhysicalTopKeyFilter &op)
 	    : op(op), executor(context.client),
 	      selector(context.client, BufferManager::GetBufferManager(context.client).GetBufferAllocator(), op.orders,
-	               op.not_distinct_from),
+		           op.not_distinct_from),
 	      seen(SEEN_HASH_SLOTS, 0), hashes(LogicalType::HASH), pass_sel(STANDARD_VECTOR_SIZE),
 	      candidate_sel(STANDARD_VECTOR_SIZE), new_sel(STANDARD_VECTOR_SIZE) {
 		vector<LogicalType> key_types;

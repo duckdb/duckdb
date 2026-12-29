@@ -916,7 +916,7 @@ void DependencyManager::AddOwnership(CatalogTransaction transaction, CatalogEntr
 	DependencyInfo info {
 	    /*dependent = */ DependencyDependent {GetLookupProperties(owner), DependencyDependentFlags().SetOwnedBy()},
 	    /*subject = */ DependencySubject {GetLookupProperties(entry), DependencySubjectFlags().SetOwnership(),
-	                                      optional_idx()}};
+		                                  optional_idx()}};
 	CreateDependency(transaction, info);
 }
 

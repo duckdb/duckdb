@@ -54,7 +54,7 @@ void ConstPrefixHandle::Verify(ART &art, const NodePtr &node_ptr) {
 		                     D_ASSERT(count != 0);
 		                     D_ASSERT(count <= max_count);
 		                     const bool has_next_prefix = child_ptr.HasMetadata() && child_ptr.GetType() == PREFIX &&
-		                                                  child_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET;
+							                              child_ptr.GetGateStatus() == GateStatus::GATE_NOT_SET;
 		                     if (prev_count != 0 && has_next_prefix) {
 			                     D_ASSERT(prev_count + count > max_count);
 		                     }

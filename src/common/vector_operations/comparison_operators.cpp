@@ -557,7 +557,7 @@ static void ListOrArrayComparator(const Vector &left, const Vector &right, int8_
 		// resolve the rows whose list ran out of elements, and compact the selections to the rest
 		remaining_count =
 		    ListOrArrayExhausted(left_format, right_format, left_child_sel, right_child_sel, index_in_list, result_data,
-		                         remaining_count, remaining_lhs_sel, remaining_rhs_sel, remaining_result_sel, accessor);
+			                     remaining_count, remaining_lhs_sel, remaining_rhs_sel, remaining_result_sel, accessor);
 		if (remaining_count == 0) {
 			break;
 		}

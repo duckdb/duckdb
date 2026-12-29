@@ -28,7 +28,7 @@ public:
 	template <typename... ARGS>
 	explicit ParserException(QueryLocation error_location, const string &msg, ARGS &&...params)
 	    : ParserException(Exception::InitializeExtraInfo(error_location),
-	                      ConstructMessage(msg, std::forward<ARGS>(params)...)) {
+		                  ConstructMessage(msg, std::forward<ARGS>(params)...)) {
 	}
 	template <typename... ARGS>
 	explicit ParserException(const ParsedExpression &expr, const string &msg, ARGS &&...params)

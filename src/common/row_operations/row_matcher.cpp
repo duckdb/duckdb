@@ -59,7 +59,7 @@ static idx_t TemplatedMatchLoop(const TupleDataVectorFormat &lhs_format, Selecti
 		        lhs_data[lhs_idx], Load<T>(rhs_location + rhs_offset_in_row),
 		        LHS_ALL_VALID ? false : !lhs_validity.RowIsValidUnsafe(lhs_idx),
 		        RHS_ALL_VALID ? false
-		                      : !ValidityBytes::RowIsValid(
+				              : !ValidityBytes::RowIsValid(
 		                            ValidityBytes(rhs_location, rhs_column_count).GetValidityEntryUnsafe(entry_idx),
 		                            idx_in_entry))) {
 			sel.set_index(match_count++, idx);
@@ -296,7 +296,7 @@ idx_t RowMatcher::Match(DataChunk &lhs, const vector<TupleDataVectorFormat> &lhs
 		const auto &match_function = match_functions[fun_idx];
 		count =
 		    match_function.function(lhs.data[col_idx], lhs_formats[col_idx], sel, count, *rhs_layout, rhs_row_locations,
-		                            col_idx, match_function.child_functions, no_match_sel, no_match_count);
+			                        col_idx, match_function.child_functions, no_match_sel, no_match_count);
 	}
 	return count;
 }

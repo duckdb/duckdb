@@ -313,7 +313,7 @@ static string ExecuteJsonSerializedSqlPragmaFunction(ClientContext &context, con
 PragmaFunctionSet JSONFunctions::GetExecuteJsonSerializedSqlPragmaFunction() {
 	return PragmaFunctionSet(
 	    PragmaFunction::PragmaCall("json_execute_serialized_sql", ExecuteJsonSerializedSqlPragmaFunction,
-	                               FunctionSignature().AddPositionalOnly("serialized_sql", LogicalType::VARCHAR)));
+		                           FunctionSignature().AddPositionalOnly("serialized_sql", LogicalType::VARCHAR)));
 }
 
 //----------------------------------------------------------------------

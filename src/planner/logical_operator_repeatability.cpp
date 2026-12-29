@@ -23,7 +23,7 @@ static bool ExpressionIsRepeatable(unique_ptr<Expression> &expression) {
 		repeatable =
 		    repeatable &&
 		    (!window.AggregateFunction() ||
-		     window.AggregateFunction()->GetStability() != FunctionStability::VOLATILE) &&
+			 window.AggregateFunction()->GetStability() != FunctionStability::VOLATILE) &&
 		    (!window.WindowFunction() || window.WindowFunction()->GetStability() != FunctionStability::VOLATILE);
 	});
 	return repeatable;

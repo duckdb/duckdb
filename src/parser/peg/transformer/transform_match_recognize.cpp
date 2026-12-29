@@ -381,7 +381,7 @@ PEGTransformerFactory::TransformRowPatternPermute(PEGTransformer &transformer,
 		// alternation is left-associative here, as it is when it is written out
 		result =
 		    result ? make_uniq_base<ParsedExpression, AlternationExpression>(std::move(result), std::move(arrangement))
-		           : std::move(arrangement);
+			       : std::move(arrangement);
 	} while (std::next_permutation(order.begin(), order.end()));
 	return result;
 }

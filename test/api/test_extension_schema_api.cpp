@@ -359,7 +359,7 @@ TEST_CASE("Stored CASE views use the destination format at creation and after re
 							}
 							MetaTransaction::Get(*con.context)
 							    .ModifyDatabase(*con.context, catalog.GetAttached(),
-							                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+								                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 							catalog.CreateView(*con.context, *info);
 						});
 					}
@@ -407,7 +407,7 @@ TEST_CASE("The catalog API checks the storage version of a stored LIMIT BY", "[a
 						auto &catalog = Catalog::GetCatalog(*con.context, "probe");
 						MetaTransaction::Get(*con.context)
 						    .ModifyDatabase(*con.context, catalog.GetAttached(),
-						                    DatabaseModificationType::CREATE_CATALOG_ENTRY);
+							                DatabaseModificationType::CREATE_CATALOG_ENTRY);
 						switch (info.type) {
 						case CatalogType::VIEW_ENTRY:
 							catalog.CreateView(*con.context, info.Cast<CreateViewInfo>());

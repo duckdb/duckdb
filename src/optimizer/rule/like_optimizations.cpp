@@ -20,7 +20,7 @@ LikeOptimizationRule::LikeOptimizationRule(ExpressionRewriter &rewriter) : Rule(
 	// we match on LIKE ("~~"), NOT LIKE ("!~~"), GLOB ("~~~"), NOT GLOB ("!~~~"), ILIKE ("~~*"), and NOT ILIKE ("!~~*")
 	func->function =
 	    make_uniq<ManyFunctionMatcher>(identifier_set_t {Identifier("!~~"), Identifier("~~"), Identifier("!~~~"),
-	                                                     Identifier("~~~"), Identifier("~~*"), Identifier("!~~*")});
+		                                                 Identifier("~~~"), Identifier("~~*"), Identifier("!~~*")});
 	root = std::move(func);
 }
 

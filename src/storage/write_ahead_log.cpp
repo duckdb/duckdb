@@ -59,8 +59,8 @@ WriteStream &WriteAheadLog::Initialize() {
 	if (!Initialized()) {
 		auto new_writer =
 		    make_uniq<BufferedFileWriter>(FileSystem::Get(GetDatabase()), GetDatabase().GetContext(), wal_path,
-		                                  FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
-		                                      FileFlags::FILE_FLAGS_APPEND | FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS);
+			                              FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE |
+			                                  FileFlags::FILE_FLAGS_APPEND | FileFlags::FILE_FLAGS_MULTI_CLIENT_ACCESS);
 		if (init_state == WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE) {
 			auto target_size = storage_manager.GetWALSize();
 			new_writer->Truncate(target_size);

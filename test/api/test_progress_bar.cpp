@@ -284,7 +284,7 @@ TEST_CASE("Test Progress Bar CSV", "[progress-bar][.]") {
 	test_progress.Start();
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE test_2 AS SELECT * FROM  read_csv('data/csv/test/test.csv', columns=STRUCT_PACK(a "
-	              ":= 'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
+		          ":= 'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
 	test_progress.End();
 
 	// Insert into existing tables
@@ -295,7 +295,7 @@ TEST_CASE("Test Progress Bar CSV", "[progress-bar][.]") {
 	test_progress.Start();
 	REQUIRE_NO_FAIL(
 	    con.Query("INSERT INTO test SELECT * FROM  read_csv('data/csv/test/test.csv', columns=STRUCT_PACK(a := "
-	              "'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
+		          "'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
 	test_progress.End();
 
 	// copy from
@@ -318,7 +318,7 @@ TEST_CASE("Test Progress Bar CSV", "[progress-bar][.]") {
 	test_progress.Start();
 	REQUIRE_NO_FAIL(
 	    con.Query("CREATE TABLE test_2 AS SELECT * FROM  read_csv('data/csv/test/test.csv', columns=STRUCT_PACK(a "
-	              ":= 'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
+		          ":= 'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
 	test_progress.End();
 
 	// Insert into existing tables
@@ -329,7 +329,7 @@ TEST_CASE("Test Progress Bar CSV", "[progress-bar][.]") {
 	test_progress.Start();
 	REQUIRE_NO_FAIL(
 	    con.Query("INSERT INTO test SELECT * FROM  read_csv('data/csv/test/test.csv', columns=STRUCT_PACK(a := "
-	              "'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
+		          "'INTEGER', b := 'INTEGER', c := 'VARCHAR'), sep=',', auto_detect='false')"));
 	test_progress.End();
 
 	// copy from

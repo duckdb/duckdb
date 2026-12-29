@@ -54,7 +54,7 @@ static void ReplaceTableIndex(unique_ptr<Expression> &expr, TableIndex old_index
 			    return;
 		    }
 		    ref = make_uniq<BoundColumnRefExpression>(colref.GetAlias(), colref.GetReturnType(),
-		                                              ColumnBinding(new_index, binding.column_index), colref.Depth());
+			                                          ColumnBinding(new_index, binding.column_index), colref.Depth());
 	    });
 }
 
@@ -130,7 +130,7 @@ unique_ptr<LogicalOperator> Binder::PlanDistinct(BoundDistinctModifier &distinct
 		first_children.push_back(make_uniq<BoundColumnRefExpression>(type, child_bindings[i]));
 		auto first_aggregate =
 		    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(context, FirstFun::Name, {type}),
-		                                          std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
+			                                      std::move(first_children), nullptr, AggregateType::NON_DISTINCT);
 		first_aggregate->GetOrderBysMutable() = first_order ? first_order->Copy() : nullptr;
 		projections.push_back(make_uniq<BoundColumnRefExpression>(
 		    type, ColumnBinding(aggregate_index, ProjectionIndex(aggregates.size()))));

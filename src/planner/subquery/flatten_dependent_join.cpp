@@ -133,7 +133,7 @@ FlattenDependentJoins::SubtreeAccess FlattenDependentJoins::GetSubtreeAccess(Log
 		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 		    **expr_ptr, [&](const BoundColumnRefExpression &bound_colref) {
 			    result.correlated |= bound_colref.Depth() > 0 &&
-			                         correlated_aliases.find(bound_colref.Binding()) != correlated_aliases.end();
+				                     correlated_aliases.find(bound_colref.Binding()) != correlated_aliases.end();
 		    });
 	});
 	for (auto &child : op.children) {
@@ -1012,7 +1012,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownAggregate(u
 		FunctionBinder function_binder(binder.context);
 		aggr.expressions.push_back(
 		    function_binder.BindAggregateFunction(GetBuiltinAggregateFunction(binder.context, CountStarFun::Name, {}),
-		                                          {}, nullptr, AggregateType::NON_DISTINCT));
+			                                      {}, nullptr, AggregateType::NON_DISTINCT));
 		marker_binding = ColumnBinding(aggr.aggregate_index, marker_index);
 	}
 	unique_ptr<LogicalOperator> empty_results;
@@ -1101,7 +1101,7 @@ FlattenDependentJoins::UnnestingState FlattenDependentJoins::PushDownAggregate(u
 		JoinCondition multiplier_condition(
 		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT, marker_binding),
 		    make_uniq<BoundColumnRefExpression>(LogicalType::BIGINT,
-		                                        ColumnBinding(multiplier_index, ProjectionIndex(0))),
+			                                    ColumnBinding(multiplier_index, ProjectionIndex(0))),
 		    ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 		multiplier_join->conditions.push_back(std::move(multiplier_condition));
 		multiplier_join->children.push_back(std::move(plan));

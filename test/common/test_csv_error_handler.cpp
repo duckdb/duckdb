@@ -20,7 +20,7 @@ TEST_CASE("The CSV error handler raises the earliest stored error with its own e
 		REQUIRE_THROWS_MATCHES(
 		    handler.ErrorIfNeeded(), std::exception,
 		    ExceptionMatches(ExceptionType::CONVERSION, Catch::Contains("CSV Error on Line: 16") &&
-		                                                    Catch::Contains("a value that does not convert")));
+			                                                Catch::Contains("a value that does not convert")));
 	}
 	SECTION("a row with too many columns behind which another range stored its error first") {
 		handler.Error(CSVError("a value that does not convert", CAST_ERROR, third_range));
@@ -30,7 +30,7 @@ TEST_CASE("The CSV error handler raises the earliest stored error with its own e
 		REQUIRE_THROWS_MATCHES(
 		    handler.ErrorIfAny(), std::exception,
 		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CSV Error on Line: 16") &&
-		                                                       Catch::Contains("a row with too many columns")));
+			                                                   Catch::Contains("a row with too many columns")));
 	}
 	SECTION("an error that can be raised at once while an earlier one is stored") {
 		handler.Error(CSVError("a value that does not convert", CAST_ERROR, second_range));
@@ -39,6 +39,6 @@ TEST_CASE("The CSV error handler raises the earliest stored error with its own e
 		REQUIRE_THROWS_MATCHES(
 		    handler.Error(CSVError("a row with too many columns", TOO_MANY_COLUMNS, third_range)), std::exception,
 		    ExceptionMatches(ExceptionType::CONVERSION, Catch::Contains("CSV Error on Line: 16") &&
-		                                                    Catch::Contains("a value that does not convert")));
+			                                                Catch::Contains("a value that does not convert")));
 	}
 }

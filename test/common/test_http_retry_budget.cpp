@@ -32,7 +32,7 @@ TEST_CASE("HTTP response success is derived from status and request errors", "[h
 	CHECK(response.Success() == success);
 	const auto error_type =
 	    GENERATE(HTTPRequestErrorType::UNKNOWN, HTTPRequestErrorType::TIMEOUT, HTTPRequestErrorType::CONNECT,
-	             HTTPRequestErrorType::TLS, HTTPRequestErrorType::TRANSPORT);
+		         HTTPRequestErrorType::TLS, HTTPRequestErrorType::TRANSPORT);
 	response.request_error = {error_type, string()};
 	CHECK_FALSE(response.Success());
 	response.request_error = {};
@@ -1003,8 +1003,8 @@ TEST_CASE("HTTP request failures retain retry-quota diagnostics", "[http]") {
 	REQUIRE_THROWS_MATCHES(
 	    http_util.Request(request), std::exception,
 	    ExceptionMatches(request_error ? ExceptionType::IO : ExceptionType::HTTP,
-	                     Catch::Contains("to '" + url + "'") &&
-	                         Catch::Contains("retry quota for '" + request.proto_host_port + "' exhausted")));
+		                 Catch::Contains("to '" + url + "'") &&
+		                     Catch::Contains("retry quota for '" + request.proto_host_port + "' exhausted")));
 }
 
 TEST_CASE("HTTP setup failures are terminal", "[http]") {

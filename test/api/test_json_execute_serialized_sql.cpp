@@ -161,8 +161,8 @@ TEST_CASE("json_execute_serialized_sql looks up objects with and without an exte
 	dependency_free_calls = 0;
 	result =
 	    con.Query("WITH RECURSIVE c AS (SELECT * FROM json_execute_serialized_sql(json_serialize_sql('SELECT * "
-	              "FROM outside_object, dependency_free_object'))), walk(depth) AS (SELECT 0 UNION ALL SELECT depth + "
-	              "1 FROM walk WHERE depth < (SELECT count(*) + 2 FROM c)) SELECT max(depth) FROM walk");
+		          "FROM outside_object, dependency_free_object'))), walk(depth) AS (SELECT 0 UNION ALL SELECT depth + "
+		          "1 FROM walk WHERE depth < (SELECT count(*) + 2 FROM c)) SELECT max(depth) FROM walk");
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
 	REQUIRE(replacement_calls == 1 + 4);
 	REQUIRE(dependency_free_calls == 1 + 4);
@@ -217,7 +217,7 @@ TEST_CASE("json_execute_serialized_sql logs the text of its statement once for e
 	// the prepare at each of the two binds writes one entry without text
 	result =
 	    con.Query("SELECT message, count(*) FROM duckdb_logs_parsed('QueryLog') WHERE message IN ('', 'SELECT 7 AS "
-	              "seven', '(SELECT 1) UNION ALL (SELECT 2)') GROUP BY ALL ORDER BY ALL");
+		          "seven', '(SELECT 1) UNION ALL (SELECT 2)') GROUP BY ALL ORDER BY ALL");
 	REQUIRE(CHECK_COLUMN(result, 0, {"", "(SELECT 1) UNION ALL (SELECT 2)", "SELECT 7 AS seven"}));
 	REQUIRE(CHECK_COLUMN(result, 1, {2, 3, 1}));
 }

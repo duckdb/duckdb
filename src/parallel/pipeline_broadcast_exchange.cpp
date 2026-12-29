@@ -627,8 +627,8 @@ PipelineBroadcastExchange::PipelineBroadcastExchange(ClientContext &context, vec
                                                      PipelineBroadcastExchangeBufferMode buffer_mode_p)
     : context(context), types(std::move(types_p)), completion_mode(completion_mode_p), buffer_mode(buffer_mode_p),
       order_mode(use_batch_index_p                                   ? PipelineBroadcastExchangeOrderMode::BATCH_INDEX
-                 : source_order_p == OrderPreservationType::NO_ORDER ? PipelineBroadcastExchangeOrderMode::UNORDERED
-                                                                     : PipelineBroadcastExchangeOrderMode::SEQUENTIAL),
+	             : source_order_p == OrderPreservationType::NO_ORDER ? PipelineBroadcastExchangeOrderMode::UNORDERED
+	                                                                 : PipelineBroadcastExchangeOrderMode::SEQUENTIAL),
       source_order(source_order_p),
       max_threads(NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())) {
 	D_ASSERT(!use_batch_index_p || source_order_p != OrderPreservationType::NO_ORDER);
