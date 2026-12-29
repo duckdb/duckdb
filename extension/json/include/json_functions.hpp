@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "json_common.hpp"

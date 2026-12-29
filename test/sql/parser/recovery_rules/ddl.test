@@ -2,6 +2,52 @@
 # description: Syntax errors that match the recovery rules of grammar/recovery/ddl.gram
 # group: [recovery_rules]
 
+# CreateUnlogged
+
+statement error
+CREATE UNLOGGED TABLE x (a INT)
+----
+<REGEX>:(?s).*syntax error at or near "UNLOGGED"\nUNLOGGED is not supported: CREATE TABLE stores it in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection lasts\n\nLINE \d+:.*
+
+statement error
+CREATE OR REPLACE UNLOGGED TABLE main.x AS SELECT 1
+----
+UNLOGGED is not supported: CREATE TABLE stores it in the database, and CREATE TEMPORARY TABLE keeps it for as long as the connection lasts
+
+statement error
+CREATE UNLOGGED VIEW v AS SELECT 1
+----
+UNLOGGED is not supported: CREATE VIEW stores it in the database, and CREATE TEMPORARY VIEW keeps it for as long as the connection lasts
+
+statement error
+CREATE UNLOGGED SEQUENCE s
+----
+UNLOGGED is not supported: CREATE SEQUENCE stores it in the database, and CREATE TEMPORARY SEQUENCE keeps it for as long as the connection lasts
+
+statement error
+CREATE UNLOGGED TYPE ty AS INTEGER
+----
+UNLOGGED is not supported: CREATE TYPE stores it in the database, and CREATE TEMPORARY TYPE keeps it for as long as the connection lasts
+
+statement error
+CREATE UNLOGGED RECURSIVE VIEW v (n) AS SELECT 1
+----
+UNLOGGED is not supported: CREATE RECURSIVE VIEW stores it in the database, and CREATE TEMPORARY RECURSIVE VIEW keeps it for as long as the connection lasts
+
+# only for what v1.5 took UNLOGGED for
+
+statement error
+CREATE UNLOGGED INDEX i ON x (a)
+----
+<REGEX>:(?s).*syntax error at or near "UNLOGGED"\n\nLINE \d+:.*
+
+# behind TEMP the stray word is named
+
+statement error
+CREATE TEMP UNLOGGED TABLE x (a INT)
+----
+<REGEX>:(?s).*syntax error at or near "UNLOGGED"\nUnexpected "UNLOGGED".*
+
 # CreateTableAsColumns
 
 statement error
@@ -122,6 +168,13 @@ statement error
 CREATE TABLE main.x (a INT, b VARCHAR NOTNULL, c INT)
 ----
 NOTNULL is not a column constraint: it is written as two words, write NOT NULL
+
+# a statement that the transformer rejects is not suggested, and the syntax error stays the error
+
+statement error
+CREATE TABLE x (a INT, a INT NOTNULL)
+----
+<REGEX>:Parser Error: syntax error at or near "NOTNULL"\nNOTNULL is not a column constraint: it is written as two words\n.*
 
 # NOTNULL after an expression is a test
 

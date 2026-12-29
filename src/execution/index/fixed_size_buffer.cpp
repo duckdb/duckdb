@@ -106,7 +106,7 @@ shared_ptr<FixedSizeBuffer> FixedSizeBuffer::Persist(PartialBlockManager &partia
 	// Index::Checkpoint has no context, so the blocks are written with the database-wide one
 	auto &context = block_manager.buffer_manager.GetDatabase().GetContext();
 	auto new_block_pointer =
-	    partial_block_manager.Write(context, *result, buffer_handle, NumericCast<uint32_t>(new_allocation_size));
+	    partial_block_manager.Write(context, result, buffer_handle, NumericCast<uint32_t>(new_allocation_size));
 	if (!new_block_pointer) {
 		throw InternalException("failed to write FixedSizeBuffer to a partial block");
 	}

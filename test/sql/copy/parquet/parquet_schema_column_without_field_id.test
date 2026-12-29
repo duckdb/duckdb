@@ -1,0 +1,135 @@
+# name: test/sql/copy/parquet/parquet_schema_column_without_field_id.test
+# description: A file column without a field id does not hide the columns after it when reading by field id
+# group: [parquet]
+
+require parquet
+
+# the column without a field id sits between columns that have one
+statement ok
+COPY (
+	SELECT * FROM (VALUES (1, 'A', 'X', 'B'), (2, 'C', 'Y', NULL)) t(id, a, extra, b)
+) TO '{TEST_DIR}/no_field_id_middle.parquet' (FIELD_IDS {id: 1, a: 2, b: 3});
+
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_middle.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL}
+}) ORDER BY id;
+----
+1	A	B
+2	C	NULL
+
+# the stored value is read, not the default of the declared column
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_middle.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: 'missing'}
+}) ORDER BY id;
+----
+1	A	B
+2	C	NULL
+
+# a declared field id that is not in the file gets its default, even under the name of the column without one
+query IIII
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_middle.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL},
+	4: {name: 'extra', type: 'VARCHAR', default_value: 'missing'}
+}) ORDER BY id;
+----
+1	A	B	missing
+2	C	NULL	missing
+
+# a filter on a column behind it finds the row
+query I
+SELECT id FROM read_parquet('{TEST_DIR}/no_field_id_middle.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL}
+}) WHERE b = 'B';
+----
+1
+
+# it is the first column of the file
+statement ok
+COPY (
+	SELECT * FROM (VALUES ('X', 1, 'A', 'B'), ('Y', 2, 'C', NULL)) t(extra, id, a, b)
+) TO '{TEST_DIR}/no_field_id_first.parquet' (FIELD_IDS {id: 1, a: 2, b: 3});
+
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_first.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL}
+}) ORDER BY id;
+----
+1	A	B
+2	C	NULL
+
+# it is the last column of the file
+statement ok
+COPY (
+	SELECT * FROM (VALUES (1, 'A', 'B', 'X'), (2, 'C', NULL, 'Y')) t(id, a, b, extra)
+) TO '{TEST_DIR}/no_field_id_last.parquet' (FIELD_IDS {id: 1, a: 2, b: 3});
+
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_last.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL}
+}) ORDER BY id;
+----
+1	A	B
+2	C	NULL
+
+# the three files together
+query III
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_*.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL},
+	2: {name: 'a', type: 'VARCHAR', default_value: NULL},
+	3: {name: 'b', type: 'VARCHAR', default_value: NULL}
+}) ORDER BY ALL;
+----
+1	A	B
+1	A	B
+1	A	B
+2	C	NULL
+2	C	NULL
+2	C	NULL
+
+# a field of a struct without a field id, between fields that have one
+statement ok
+COPY (
+	SELECT * FROM (VALUES
+		(1, {'a': 'A', 'extra': 'X', 'b': 'B'}),
+		(2, {'a': 'C', 'extra': 'Y', 'b': NULL}),
+		(3, NULL)
+	) t(id, info)
+) TO '{TEST_DIR}/no_field_id_nested.parquet' (FIELD_IDS {id: 1, info: {__duckdb_field_id: 2, a: 3, b: 4}});
+
+query II
+SELECT * FROM read_parquet('{TEST_DIR}/no_field_id_nested.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL, children: NULL},
+	2: {name: 'info', type: 'STRUCT(a VARCHAR, b VARCHAR)', default_value: NULL, children: MAP {
+		3: {name: 'a', type: 'VARCHAR', default_value: NULL, children: NULL},
+		4: {name: 'b', type: 'VARCHAR', default_value: NULL, children: NULL}
+	}}
+}) ORDER BY id;
+----
+1	{'a': A, 'b': B}
+2	{'a': C, 'b': NULL}
+3	NULL
+
+query I
+SELECT id FROM read_parquet('{TEST_DIR}/no_field_id_nested.parquet', schema = MAP {
+	1: {name: 'id', type: 'INTEGER', default_value: NULL, children: NULL},
+	2: {name: 'info', type: 'STRUCT(a VARCHAR, b VARCHAR)', default_value: NULL, children: MAP {
+		3: {name: 'a', type: 'VARCHAR', default_value: NULL, children: NULL},
+		4: {name: 'b', type: 'VARCHAR', default_value: NULL, children: NULL}
+	}}
+}) WHERE info.b = 'B';
+----
+1

@@ -17,6 +17,8 @@
 
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_lambda_expression.hpp"
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/struct_stats.hpp"
 
 namespace duckdb {
 
@@ -26,6 +28,8 @@ struct LambdaFunctionData : public FunctionData {
 	//! kept in the children do not contain it, so it has to be recovered when they are deserialized.
 	//! Returns nullptr if this bind data carries no lambda (e.g. a NULL list argument).
 	DUCKDB_API virtual unique_ptr<Expression> RecoverLambdaChild() const = 0;
+	//! Replaces the lambda expression that the function executes, e.g. by one that statistics rewrote
+	DUCKDB_API virtual void SetLambdaExpression(unique_ptr<Expression> lambda_expr) = 0;
 };
 
 struct ListLambdaBindData final : public LambdaFunctionData {
@@ -65,6 +69,10 @@ public:
 		return lambda_expr.get();
 	}
 
+	void SetLambdaExpression(unique_ptr<Expression> lambda_expr_p) override {
+		lambda_expr = std::move(lambda_expr_p);
+	}
+
 	//! Defined inline so that this class keeps emitting its vtable in every translation unit that uses it -
 	//! it is constructed both in core and in the core_functions extension
 	unique_ptr<Expression> RecoverLambdaChild() const override {
@@ -93,6 +101,35 @@ public:
 		return StructVector::GetEntries(lambda_slot);
 	}
 
+	//! Returns the statistics of the argument slot of a lambda: a TUPLE of the statistics of its captures, of which
+	//! missing entries are unknown. Returns nullptr for a lambda without captures
+	static unique_ptr<BaseStatistics> CreateCaptureStats(const BoundLambdaExpression &lambda,
+	                                                     vector<unique_ptr<BaseStatistics>> capture_stats) {
+		D_ASSERT(capture_stats.size() == lambda.Captures().size());
+		if (capture_stats.empty()) {
+			return nullptr;
+		}
+		auto result = StructStats::CreateUnknown(lambda.GetCaptureType());
+		for (idx_t i = 0; i < capture_stats.size(); i++) {
+			StructStats::SetChildStats(result, i, std::move(capture_stats[i]));
+		}
+		return result.ToUnique();
+	}
+
+	//! Returns the statistics of the captures of a lambda: the entries of the TUPLE statistics of its argument slot.
+	//! Empty if the slot holds no such statistics, which leaves the statistics of the captures unknown
+	static vector<unique_ptr<BaseStatistics>> GetCaptureStats(const BaseStatistics &lambda_slot_stats) {
+		vector<unique_ptr<BaseStatistics>> capture_stats;
+		if (lambda_slot_stats.GetType().id() != LogicalTypeId::TUPLE) {
+			return capture_stats;
+		}
+		const auto capture_count = StructType::GetChildCount(lambda_slot_stats.GetType());
+		for (idx_t i = 0; i < capture_count; i++) {
+			capture_stats.push_back(StructStats::GetChildStats(lambda_slot_stats, i).ToUnique());
+		}
+		return capture_stats;
+	}
+
 	//! Returns the list child type
 	static LogicalType DetermineListChildType(const LogicalType &child_type);
 
@@ -107,6 +144,11 @@ public:
 	static unique_ptr<FunctionData> ListLambdaBind(ClientContext &, BoundScalarFunction &bound_function,
 	                                               vector<unique_ptr<Expression>> &arguments,
 	                                               const bool has_index = false);
+
+	//! Propagates the list element and capture statistics into the lambda body
+	static unique_ptr<BaseStatistics> ListLambdaStats(ClientContext &context, FunctionStatisticsInput &input);
+	//! Like ListLambdaStats, for list_reduce, whose lambda body also receives the accumulator
+	static unique_ptr<BaseStatistics> ListReduceStats(ClientContext &context, FunctionStatisticsInput &input);
 
 	//! Internally executes list_transform
 	static void ListTransformFunction(DataChunk &args, ExpressionState &state, Vector &result);

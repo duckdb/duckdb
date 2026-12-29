@@ -1,0 +1,64 @@
+# name: test/sql/json/table/read_json_hive_copied_scan.test
+# description: A copy of a scan over Hive-partitioned files reads the files its consumed file filters left
+# group: [table]
+
+require json
+
+statement ok
+COPY (SELECT 10 AS a, 1 AS h, '1' AS g) TO '{TEMP_DIR}/hive_copied_scan' (FORMAT json, PARTITION_BY (h, g));
+
+statement ok
+COPY (SELECT 20 AS a, 2 AS h, 'x' AS g) TO '{TEMP_DIR}/hive_copied_scan' (FORMAT json, PARTITION_BY (h, g), APPEND);
+
+statement ok
+CREATE MACRO pruned_scan() AS TABLE SELECT a FROM read_json('{TEMP_DIR}/hive_copied_scan/*/*/*.json') WHERE h = 1 AND g::INTEGER = 1;
+
+statement ok
+CREATE MACRO empty_scan() AS TABLE SELECT a FROM read_json('{TEMP_DIR}/hive_copied_scan/*/*/*.json') WHERE a > 5 AND a < 3;
+
+# both file filters are consumed before the CTE is inlined: g = 'x' is not cast in any copy
+query II
+WITH c AS (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+80	8
+
+query II
+WITH c AS MATERIALIZED (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+80	8
+
+# the CTE is still inlined
+query II
+EXPLAIN WITH c AS (FROM pruned_scan() UNION ALL FROM pruned_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+physical_plan	<!REGEX>:[\s\S]*CTE[\s\S]*
+
+# a file filter that leaves no file
+statement ok
+CREATE MACRO no_file_scan() AS TABLE SELECT a FROM read_json('{TEMP_DIR}/hive_copied_scan/*/*/*.json') WHERE h = 3 AND g::INTEGER = 1;
+
+query II
+WITH c AS (FROM no_file_scan() UNION ALL FROM no_file_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+NULL	0
+
+# a scan without consumed file filters is bound again as before
+query II
+WITH c AS (FROM empty_scan() UNION ALL SELECT a FROM read_json('{TEMP_DIR}/hive_copied_scan/*/*/*.json') UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+120	8
+
+# file filters on the file name
+statement ok
+CREATE MACRO named_scan() AS TABLE SELECT a FROM read_json('{TEMP_DIR}/hive_copied_scan/*/*/*.json', filename = true, hive_partitioning = false) WHERE contains(filename, 'h=1') AND contains(filename, 'g=1');
+
+query II
+WITH c AS (FROM named_scan() UNION ALL FROM named_scan() UNION ALL FROM empty_scan())
+SELECT sum(a), count(*) FROM (FROM c UNION ALL FROM c UNION ALL FROM c UNION ALL FROM c LIMIT 100);
+----
+80	8

@@ -1,4 +1,5 @@
 #include "duckdb/main/context.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/logging/log_sink.hpp"
 #include "duckdb/logging/log_manager.hpp"
 
