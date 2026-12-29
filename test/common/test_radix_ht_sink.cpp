@@ -1023,8 +1023,8 @@ TEST_CASE("Arena pressure still exports when the reservation cannot grow enough"
 }
 
 TEST_CASE("Arenas stay resident while they fit the limit minus derived transients", "[radix_ht_sink]") {
-	// The arena fits the limit minus the transients, so it stays resident
-	RadixSinkFixture fixture("64MB", true);
+	// The arena, with room for its states to double, fits the limit minus the transients, so it stays resident
+	RadixSinkFixture fixture("128MB", true);
 	fixture.Keys(0, STANDARD_VECTOR_SIZE);
 	fixture.Sink();
 	auto &local = fixture.Local();
@@ -1448,6 +1448,31 @@ TEST_CASE("Arena demand anticipates another chunk of wide per-chunk growth", "[r
 	local.last_arena_delta = saved_delta;
 	fixture.Combine(0);
 	REQUIRE(fixture.ScanGroupCount() == STANDARD_VECTOR_SIZE);
+}
+
+TEST_CASE("Arena demand leaves room for every state of the next chunk to double", "[radix_ht_sink]") {
+	RadixSinkFixture fixture("1GB", true);
+	auto &local = fixture.Local();
+	auto &global = fixture.Global();
+	const Value payload(string(32 * 1024 * 1024 / STANDARD_VECTOR_SIZE, 'p'));
+	fixture.SetPayload(payload);
+	fixture.Keys(0, STANDARD_VECTOR_SIZE);
+	fixture.Sink();
+	// A chunk without growth leaves one arena block as the projected step
+	fixture.SetPayload(Value(LogicalType::VARCHAR));
+	fixture.Sink();
+	REQUIRE(local.contribution->exported_bytes == 0);
+	REQUIRE(local.last_arena_delta == 0);
+	const auto arena = local.ht->GetAggregateAllocator()->AllocationSize();
+	const auto room = arena / 4 * 3;
+	REQUIRE(room > ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
+	// One block or half a doubling of every state fits beside the other arenas, a full doubling does not
+	const auto others = global.ArenaBudget() - arena - room;
+	global.total_arena_size += others;
+	REQUIRE(global.StatePressureExceeded(local));
+	global.total_arena_size -= others;
+	fixture.Combine(0);
+	REQUIRE(fixture.ScanGroupCount(payload) == STANDARD_VECTOR_SIZE);
 }
 
 TEST_CASE("The counted next step covers a chunk that grew the arena by more than one block", "[radix_ht_sink]") {

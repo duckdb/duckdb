@@ -269,8 +269,14 @@ static void ExportLocalData(ClientContext &context, RadixHTGlobalSinkState &gsta
 	data.Export(context, *gstate.spill_plan, batch_size, wide_bits <= sink_bits + 1 ? wide_bits : sink_bits);
 }
 
-// The arena at the next check. Until this thread spills, the next chunk can start one more arena block. Once it spills,
-// the arena gets a share of the sink's budget, leaving the rest to the spilled data.
+// The states in this thread's arena. Abandons clear the table count, so count the materialized plus the native ones.
+static idx_t ArenaStates(const RadixHTLocalSinkState &lstate) {
+	const auto native = lstate.contribution ? lstate.contribution->NativeCount() : 0;
+	return MaxValue<idx_t>(lstate.ht->GetMaterializedCount() + native, 1);
+}
+
+// The arena at the next check. Until this thread spills, the next chunk can start one more arena block or double the
+// states it updates. Once it spills, the arena gets a share of the sink's budget, leaving the rest to the spilled data.
 static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	auto &ht = *lstate.ht;
 	const auto arena_size = ht.GetAggregateAllocator()->AllocationSize();
@@ -283,7 +289,10 @@ static idx_t ArenaDemand(const RadixHTLocalSinkState &lstate) {
 	}
 	// Wide states can grow the arena by more than one block per chunk, so also project the last chunk's growth
 	const auto step = MinValue(arena_size, ArenaAllocator::ARENA_ALLOCATOR_MAX_CAPACITY);
-	return arena_size + MaxValue(step, lstate.last_arena_delta);
+	// With few groups, one chunk updates every state, and growing states double their allocations
+	const auto states = ArenaStates(lstate);
+	const auto doubling = arena_size / states * MinValue<idx_t>(states, STANDARD_VECTOR_SIZE);
+	return arena_size + MaxValue(MaxValue(step, lstate.last_arena_delta), doubling);
 }
 
 // Add the changes in this thread's row and arena sizes to the sink-wide totals
@@ -355,12 +364,9 @@ static bool ShouldExportStates(RadixHTGlobalSinkState &gstate, RadixHTLocalSinkS
 		return false;
 	}
 	// A thread whose single states outgrow an export batch keeps exporting them, so a giant group's finalize holds
-	// partials instead of a resident remainder beside its own copy. Abandons clear the table count, so count the live
-	// states as the materialized plus the native ones.
-	const auto states =
-	    MaxValue<idx_t>(ht.GetMaterializedCount() + (lstate.contribution ? lstate.contribution->NativeCount() : 0), 1);
+	// partials instead of a resident remainder beside its own copy.
 	if (lstate.contribution && lstate.contribution->exported_bytes != 0 &&
-	    arena_size / states >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
+	    arena_size / ArenaStates(lstate) >= gstate.GetThreadLimit() / RadixHTConfig::AGGREGATE_STATE_SPILL_DIVISOR) {
 		return true;
 	}
 	return gstate.force_external || gstate.StatePressureExceeded(lstate);
