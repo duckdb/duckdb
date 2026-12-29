@@ -646,9 +646,6 @@ unique_ptr<LogicalOperator> LogicalGet::Deserialize(Deserializer &deserializer) 
 		// a plan written by an older version does not hold the names of its first binding
 		auto check_names = is_document && !result->bound_names.empty();
 		auto saved_names = result->bound_names;
-		if (is_document) {
-			result->bound_names = bind_names;
-		}
 		if (result->ordinality_idx.IsValid()) {
 			// checked for every reader: the position becomes an iterator offset
 			if (result->ordinality_idx.GetIndex() > bind_return_types.size()) {

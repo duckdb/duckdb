@@ -231,7 +231,7 @@ SELECT json_deserialize_plan(json_serialize_plan('SELECT y FROM json_execute_ser
 ----
 true
 
-# a copy made by an optimizer pass binds without the alias list: its document does not hold the list
+# a copy made by an optimizer pass keeps the names and the alias list of its source, so its document restores as well
 statement ok
 SET VARIABLE copied_sql = (SELECT json_deserialize_plan(json_serialize_plan('SELECT y, count(*) OVER (PARTITION BY y) FROM json_execute_serialized_sql(json_serialize_sql(''SELECT 1 AS a, 2 AS a'')) AS r(x, y)', optimize := true, resolve_bindings := false)).sql);
 
