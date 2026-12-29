@@ -346,7 +346,7 @@ statement ok
 INSERT INTO q SELECT i, i, 'val' || i::VARCHAR FROM range(10000) tbl(i);
 
 statement ok
-UPDATE q SET v = 1000 WHERE id = 42
+UPDATE q SET v = 1000 WHERE id IN (42, 4243)
 
 statement ok con1
 BEGIN
@@ -357,7 +357,7 @@ SELECT v, s FROM q WHERE id = 42
 1000	val42
 
 statement ok
-UPDATE q SET v = NULL, s = 'changed' WHERE id IN (42, 4242)
+UPDATE q SET v = NULL, s = 'changed' WHERE id IN (42, 4242, 4243)
 
 statement ok
 UPDATE q SET v = 7, s = 'changed_again_long_string' WHERE id IN (42, 43, 4242, 4243)
@@ -368,7 +368,7 @@ SELECT id, v, s FROM q WHERE id IN (42, 43, 4242, 4243, 4244) ORDER BY id
 42	1000	val42
 43	43	val43
 4242	4242	val4242
-4243	4243	val4243
+4243	1000	val4243
 4244	4244	val4244
 
 statement ok con1
