@@ -29,7 +29,10 @@ import sys
 import subprocess
 from pathlib import Path
 
-from extension_patch_command import extension_patch_command
+if __package__:
+    from .extension_patch_command import extension_patch_command
+else:
+    from extension_patch_command import extension_patch_command
 
 
 def run_cmd(cmd, cwd=None, check=True):

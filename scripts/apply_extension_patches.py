@@ -6,7 +6,10 @@ import os
 import tempfile
 from shlex import join, quote
 
-from extension_patch_command import extension_patch_command
+if __package__:
+    from .extension_patch_command import extension_patch_command
+else:
+    from extension_patch_command import extension_patch_command
 
 # Get the directory and construct the patch file pattern
 directory = sys.argv[1]
